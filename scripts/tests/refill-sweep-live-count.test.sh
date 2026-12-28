@@ -45,8 +45,12 @@ case "\$1 \$2" in
       if [ -s "$FAKE_DIR/locks.new" ]; then mv "$FAKE_DIR/locks.new" "$FAKE_DIR/locks"; else rm -f "$FAKE_DIR/locks.new" "$FAKE_DIR/locks"; printf '\n' > "$FAKE_DIR/locks"; fi
     fi
     printf 'released: %s\n' "\$3" ;;
-  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
-  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'child live')
+    if [ -n "\${CHILDLIVE_FAIL:-}" ]; then echo 'fleet: child live failed' >&2; exit 1; fi
+    cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show')
+    if [ -n "\${TASKSHOW_FAIL_ID:-}" ] && [ "\$3" = "\${TASKSHOW_FAIL_ID}" ]; then echo 'fleet: task store timeout' >&2; exit 1; fi
+    if [ -f "$FAKE_DIR/task-show-override-\$3" ]; then cat "$FAKE_DIR/task-show-override-\$3"; else printf 'warning before json\n{"assignee":{"member":"alpha"}}\n'; fi ;;
   'task list') cat "$FAKE_DIR/queue" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   'task approvals') printf '{"approvals":[]}\n' ;;
@@ -88,6 +92,18 @@ T_FORE="01FF00FF00FF00FF00FF00FF01"   # foreign stale-lock ticket
 T_WIND="01GG00GG00GG00GG00GG00GG01"   # window-boundary ticket
 T_INDE="01HH00HH00HH00HH00HH00HH01"   # lock without any time fields
 T_REL="01JJ00JJ00JJ00JJ00JJ00JJ01"    # release-refused ticket
+T_KCH="01KK11KK11KK11KK11KK11KK01"    # (k) stale-own lock + live child: retained
+T_LPG="01MM11MM11MM11MM11MM11MM01"    # (l) stale-own lock + fresh task progress: retained
+T_MST="01NN11NN11NN11NN11NN11NN01"    # (m) stale-own lock + stale task progress: released
+T_NCH="01PP11PP11PP11PP11PP11PP01"    # (n1) stale-own lock + unreadable child live: retained
+T_NTS="01QQ11QQ11QQ11QQ11QQ11QQ01"    # (n2) stale-own lock + unreadable task show: retained
+T_CMB="01RR11RR11RR11RR11RR11RR01"    # (o) child + fresh progress together: counted once
+T_BAD="01SS11SS11SS11SS11SS11SS01"    # (p) unparseable progress value: in flight, never stale
+T_QPG="01TT11TT11TT11TT11TT11TT01"    # (q) non-running row with fresh progress: counted
+T_QCD="01VV11VV11VV11VV11VV11VV01"    # (q) progress + live child on one ticket: one count
+T_RLS="01WW11WW11WW11WW11WW11WW01"    # (r) refused release: liveness still checked
+T_RL2="01XX11XX11XX11XX11XX11XX01"    # (r) the open ticket beside the refused lock
+T_FG2="01ZZ11ZZ11ZZ11ZZ11ZZ11ZZ01"    # (s) not_holder stale lock + fresh progress
 
 # One lock row: <ticket> <holder|-> <member|-> <acquired_at epoch|-> <expires_at epoch|->
 lock_row() {
@@ -111,6 +127,7 @@ write_locks() { # every arg is one already-formatted lock row (or the empty stri
 }
 reset_fixture() { # <queue-json>
   rm -f "$FAKE_DIR/child-live" "$FAKE_DIR/release-fail" "$FAKE_DIR/release-calls"
+  rm -f "$FAKE_DIR"/task-show-override-* 2>/dev/null
   : > "$FAKE_CALLS"
   rm -f "$FAKE_DIR/refill-called"
   : > "$FAKE_DIR/fleet-calls"
@@ -288,5 +305,155 @@ while [ "$i" -lt 100 ]; do
   i=$((i + 1)); sleep 0.05
 done
 assert_contains "$calls" "--task $T_OPEN --foreground" '(j) the sweep-side count is freed even when the hub keeps the lock'
+
+# ---- (k) a stale SELF-HELD lock + a LIVE CHILD: retained, never released ---------------------------------
+# Red on the pre-fix program: the stale-own lock was released on age alone, so the live child's
+# ticket dropped out of the count and the seat re-dispatched into a lane that is still running.
+reset_fixture "[{\"task_id\":\"$T_KCH\",\"state\":\"running\",\"title\":\"child hold\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_KCH" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+printf '{"seats":[{"seat":"ns/box/alpha","children":[{"child_id":"lane-k","task_id":"%s","engine":"claude"}]}]}\n' "$T_KCH" > "$FAKE_DIR/child-live"
+run_sweep "$TEST_TMP/k-stderr" AUTOPILOT_REFILL_PER_SEAT=1
+assert_eq "$rc" '0' '(k) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(k) a live child keeps the stale lock from being released'
+assert_contains "$(cat "$FAKE_DIR/locks")" "digest:$T_KCH" '(k) the lock is left held'
+assert_contains "$(cat "$TEST_TMP/k-stderr")" "task=$T_KCH" '(k) the retained lock is named on stderr'
+assert_contains "$(cat "$TEST_TMP/k-stderr")" 'retained' '(k) the line says retained, with a reason'
+assert_contains "$out" '"running":1' '(k) the retained lock keeps the ticket in flight'
+assert_contains "$out" '"digest_locks":1' '(k) counted through the digest lock'
+assert_contains "$out" '"started":0' '(k) nothing is dispatched while the lane is alive'
+assert_contains "$out" '"reason":"per_seat_cap"' '(k) the seat is full until the lane ends'
+rm -f "$FAKE_DIR/child-live"
+
+# ---- (l) a stale self-held lock + task progress inside the window: retained, never released -------------
+reset_fixture "[{\"task_id\":\"$T_LPG\",\"state\":\"running\",\"title\":\"progress hold\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_LPG" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+printf 'warning before json\n{"assignee":{"member":"alpha"},"last_progress_at":"%s"}\n' "$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" > "$FAKE_DIR/task-show-override-$T_LPG"
+run_sweep "$TEST_TMP/l-stderr" AUTOPILOT_REFILL_PER_SEAT=1
+assert_eq "$rc" '0' '(l) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(l) fresh task progress keeps the stale lock from being released'
+assert_contains "$(cat "$FAKE_DIR/locks")" "digest:$T_LPG" '(l) the lock is left held'
+assert_contains "$(cat "$TEST_TMP/l-stderr")" "task=$T_LPG" '(l) the retained lock is named on stderr'
+assert_contains "$(cat "$TEST_TMP/l-stderr")" 'retained' '(l) the line says retained, with a reason'
+assert_contains "$out" '"running":1' '(l) the retained lock keeps the ticket in flight'
+assert_contains "$out" '"digest_locks":1' '(l) counted through the digest lock'
+assert_contains "$out" '"started":0' '(l) nothing is dispatched while progress is fresh'
+
+# ---- (m) guard: a stale self-held lock + READABLE stale progress, no child: still released ---------------
+# A retention must not over-fire: a progress value that is readable and outside the window says
+# nothing is in flight, so the release proceeds exactly as before.
+reset_fixture "[{\"task_id\":\"$T_MST\",\"state\":\"running\",\"title\":\"stale progress\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_MST" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+printf 'warning before json\n{"assignee":{"member":"alpha"},"last_progress_at":"%s"}\n' "$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)" > "$FAKE_DIR/task-show-override-$T_MST"
+run_sweep "$TEST_TMP/m-stderr" AUTOPILOT_REFILL_PER_SEAT=1
+assert_eq "$rc" '0' '(m) sweep exits 0'
+assert_contains "$(cat "$FAKE_DIR/release-calls" 2>/dev/null)" "digest:$T_MST" '(m) readable stale progress does not retain the lock'
+assert_contains "$out" '"running":0' '(m) the ticket is not in flight'
+assert_contains "$out" '"digest_locks":0' '(m) the released lock is not counted'
+i=0; calls=""
+while [ "$i" -lt 100 ]; do
+  calls="$(cat "$FAKE_CALLS" 2>/dev/null)"
+  [ -n "$calls" ] && break
+  i=$((i + 1)); sleep 0.05
+done
+assert_contains "$calls" "--task $T_OPEN --foreground" '(m) the freed seat dispatches the open ticket'
+
+# ---- (n) an UNREADABLE liveness read retains the stale self-held lock (fail closed) ----------------------
+# (n1) `child live` fails: the live-child signal cannot be read, so it proves nothing and the
+# lock must not be released on an incomplete picture.
+reset_fixture "[{\"task_id\":\"$T_NCH\",\"state\":\"running\",\"title\":\"child unreadable\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_NCH" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/n1-stderr" AUTOPILOT_REFILL_PER_SEAT=1 CHILDLIVE_FAIL=1
+assert_eq "$rc" '0' '(n1) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(n1) an unreadable child live keeps the stale lock from being released'
+assert_contains "$(cat "$TEST_TMP/n1-stderr")" "task=$T_NCH" '(n1) the retained lock is named on stderr'
+assert_contains "$(cat "$TEST_TMP/n1-stderr")" 'unreadable' '(n1) the line says the liveness was unreadable'
+assert_contains "$out" '"running":1' '(n1) the ticket stays in flight'
+assert_contains "$out" '"digest_locks":1' '(n1) the retained lock is counted'
+# (n2) `task show` fails for the locked ticket: the progress signal cannot be read either —
+# the lock is retained and still counts toward the machine census.
+reset_fixture "[{\"task_id\":\"$T_NTS\",\"state\":\"running\",\"title\":\"show unreadable\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_NTS" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/n2-stderr" AUTOPILOT_REFILL_PER_SEAT=1 AUTOPILOT_REFILL_MACHINE_CAP=1 TASKSHOW_FAIL_ID="$T_NTS"
+assert_eq "$rc" '0' '(n2) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(n2) an unreadable task show keeps the stale lock from being released'
+assert_contains "$(cat "$TEST_TMP/n2-stderr")" 'retained' '(n2) the line says the lock was retained'
+assert_contains "$(cat "$TEST_TMP/n2-stderr")" 'unreadable' '(n2) the line says the liveness was unreadable'
+assert_contains "$out" '"started":0' '(n2) the retained lock counts for the machine census, so the cap is full and nothing dispatches'
+
+# ---- (o) BOTH a live child and fresh task progress on one ticket: one count, not two ---------------------
+reset_fixture "[{\"task_id\":\"$T_CMB\",\"state\":\"running\",\"title\":\"combo hold\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_CMB" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+printf '{"seats":[{"seat":"ns/box/alpha","children":[{"child_id":"lane-o","task_id":"%s","engine":"claude"}]}]}\n' "$T_CMB" > "$FAKE_DIR/child-live"
+printf 'warning before json\n{"assignee":{"member":"alpha"},"last_progress_at":"%s"}\n' "$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" > "$FAKE_DIR/task-show-override-$T_CMB"
+run_sweep "$TEST_TMP/o-stderr" AUTOPILOT_REFILL_PER_SEAT=1
+assert_eq "$rc" '0' '(o) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(o) any one in-flight signal retains the stale lock'
+assert_contains "$out" '"running":1' '(o) two signals on one ticket count once, not twice'
+assert_contains "$out" '"digest_locks":1' '(o) the retained lock is counted once'
+rm -f "$FAKE_DIR/child-live"
+
+# ---- (p) a PRESENT-but-unparseable last_progress_at is in flight, never stale ----------------------------
+reset_fixture "[{\"task_id\":\"$T_BAD\",\"state\":\"running\",\"title\":\"bad value\",\"refill_ok\":true,\"last_progress_at\":\"not-a-timestamp\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks
+run_sweep "$TEST_TMP/p-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(p) sweep exits 0'
+assert_contains "$out" '"running":1' '(p) an unparseable progress value counts the ticket as in flight'
+assert_contains "$out" '"state_running":1' '(p) counted through its queue row'
+assert_contains "$out" '"started":1' '(p) the open ticket still dispatches under the cap'
+
+# ---- (q) the progress signal is not limited to state=running rows ----------------------------------------
+# Every queue row that carries a last_progress_at is judged; a non-running row with fresh
+# progress counts, deduped by ticket id against the other signals (one ticket, one count when a
+# live child shows up for it too).
+reset_fixture "[{\"task_id\":\"$T_QPG\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"queued with progress\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks
+run_sweep "$TEST_TMP/q-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(q) sweep exits 0'
+assert_contains "$out" '"running":1' '(q) a fresh last_progress_at on a non-running row counts as in flight'
+assert_contains "$out" '"state_running":1' '(q) counted through its queue row'
+assert_contains "$out" '"started":1' '(q) the other open ticket dispatches under the cap'
+reset_fixture "[{\"task_id\":\"$T_QCD\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"queued with progress\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks
+printf '{"seats":[{"seat":"ns/box/alpha","children":[{"child_id":"lane-q","task_id":"%s","engine":"claude"}]}]}\n' "$T_QCD" > "$FAKE_DIR/child-live"
+run_sweep "$TEST_TMP/q2-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(q) sweep exits 0'
+assert_contains "$out" '"running":1' '(q) progress and a live child on one ticket dedupe to one count'
+assert_contains "$out" '"started":1' '(q) the open ticket dispatches under the cap'
+rm -f "$FAKE_DIR/child-live"
+
+# ---- (r) a REFUSED release frees the lock count but NOT the liveness checks -------------------------------
+# The ticket stays off the startable list (the hub still holds the lock) but its row is still
+# judged for in-flight evidence: "excluded from the lock count" and "no longer checked for
+# liveness" are separate.
+reset_fixture "[{\"task_id\":\"$T_RLS\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"refused lock\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_RL2\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open beside\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_RLS" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+: > "$FAKE_DIR/release-fail"
+run_sweep "$TEST_TMP/r-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(r) sweep exits 0'
+assert_eq "$(grep -c . "$FAKE_DIR/release-calls" 2>/dev/null)" '1' '(r) exactly one release attempt, no retry'
+assert_contains "$(cat "$TEST_TMP/r-stderr")" 'release refused' '(r) the refusal is named'
+assert_contains "$out" '"running":1' '(r) the ticket is still checked for liveness after the refused release'
+assert_contains "$out" '"state_running":1' '(r) its fresh progress counts'
+assert_contains "$out" '"digest_locks":0' '(r) the un-released lock is still excluded from the lock count'
+assert_contains "$out" '"reason":"locked"' '(r) the ticket stays off the startable list'
+assert_contains "$out" '"started":1' '(r) the open ticket beside it dispatches under the cap'
+i=0; calls=""
+while [ "$i" -lt 100 ]; do
+  calls="$(cat "$FAKE_CALLS" 2>/dev/null)"
+  [ -n "$calls" ] && break
+  i=$((i + 1)); sleep 0.05
+done
+assert_contains "$calls" "--task $T_RL2 --foreground" '(r) the dispatch went to the open ticket, not the locked one'
+
+# ---- (s) a not_holder stale lock never blocks the liveness checks ------------------------------------------
+reset_fixture "[{\"task_id\":\"$T_FG2\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"foreign lock\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_FG2" other-courier other-seat "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/s-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(s) sweep exits 0'
+assert_contains "$(cat "$TEST_TMP/s-stderr")" 'not_holder' '(s) the foreign lock is logged as not_holder'
+assert_file_absent "$FAKE_DIR/release-calls" '(s) a not_holder lock is never released'
+assert_contains "$out" '"running":1' '(s) the ticket is still checked for liveness'
+assert_contains "$out" '"state_running":1' '(s) its fresh progress counts'
+assert_contains "$out" '"started":1' '(s) the open ticket dispatches under the cap'
 
 finalize_test

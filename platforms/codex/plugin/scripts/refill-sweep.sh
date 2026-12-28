@@ -1181,6 +1181,12 @@ starts_jsonl="$state_dir/refill-sweep-starts.jsonl"
 # Sweep-global census state, filled lazily by sweep_global_prepare() only after a
 # seat's prescan finds a marked ticket (no-marked rounds never scan locks/board).
 lock_ids=""
+# lock_count_ids: the subset of lock_ids that is COUNTED in the census (live, indeterminate,
+# and stale-own locks retained by a still-live signal). The seat walk dedupes against THIS
+# list; lock_ids additionally holds refused releases, which are off the startable list but
+# still judged for liveness (point 4 of the 在跑 review: "excluded from the count" and "no
+# longer checked for liveness" are separate).
+lock_count_ids=""
 digest_total=0
 digest_unreadable=0
 running_counts=""
@@ -1196,17 +1202,26 @@ sweep_global_prepared=0
 #                  `fleet child start --seat <seat> --task <id>` shows up here even when its
 #                  dispatch runs from another clone, outside this repo's manifests and worktrees.
 #                  The gateway in-flight count (board_live) is the per-seat form of this signal.
-#   progress     — the queue row's last_progress_at inside REFILL_SWEEP_LIVE_MINUTES (default
-#                  30 minutes). A just-started dispatch has no progress yet, so the fresh-lock
-#                  signal below covers it.
+#   progress     — a queue row's last_progress_at inside REFILL_SWEEP_LIVE_MINUTES (default
+#                  30 minutes) — EVERY row that carries a value, in any state, deduped by
+#                  ticket id against the other signals. A present value that cannot be parsed
+#                  is IN FLIGHT, never stale (an unparseable progress must not free a seat).
+#                  A just-started dispatch has no progress yet, so the fresh-lock signal
+#                  below covers it.
 #   fresh lock   — its digest:<id> fleet lock was taken inside that same window. A lock row
 #                  without an acquire time is dated from expires_at minus the dispatch-refill
 #                  LOCK_TTL_SECS; neither usable = the age is undecidable and the lock is
 #                  COUNTED (fail closed: an unreadable age must never free a held slot).
-# A state=running queue row is judged by the same rule (a stuck label is not a live run), and a
-# digest lock that ages out is DISPOSED instead of counted: the sweep releases it through the
-# existing lock release when this courier holds it (one stderr line naming the ticket) and only
-# logs it when it cannot (not_holder — no retry, no impersonation of another identity); a dry
+# A state=running queue row is judged by the same rule (a stuck label is not a live run). A
+# SELF-HELD digest lock that ages out of the window is released only when no other in-flight
+# signal still holds the ticket and every liveness read succeeded: a live child, a task
+# last_progress_at inside the window, or a liveness read that cannot be made keeps the lock
+# HELD and counted like a live one (fail closed, one stderr line naming the ticket and the
+# reason — the lock's own age is the third signal, and a stale lock is by definition outside
+# the window, so only the other two plus the reads' readability are checked). With none of
+# those the sweep releases it through the existing lock release. A refused release leaves the
+# ticket off the startable list (lock_ids) but NOT off the liveness checks (lock_count_ids);
+# a not_holder lock is only logged — no retry, no impersonation of another identity; a dry
 # run disposes nothing. The pre-candidate signals keep their own windows and still count:
 #   manifest     — a dispatch-hetero run manifest whose fleet_task is the id, ended_at is absent
 #                  and its pid is still alive (kill -0; EPERM counts alive, the pid belongs to
@@ -1387,9 +1402,68 @@ fi
 # ---- 2. digest locks: count only the in-flight ones, by their assignee, never by lock holder ----
 # Deferred until a seat's prescan finds a marked ticket. Each ACTIVE digest:<id> lock is
 # classified against the in-flight window: live (taken inside it) or indeterminate (no usable
-# time: counted, never disposed) stay in lock_ids and the census; stale is disposed — released
-# through the existing lock release when this courier holds it, only logged when it cannot
-# (not_holder: no retry, no impersonation) — and counts nowhere.
+# time: counted, never disposed) count in lock_ids + lock_count_ids and the census. Stale-own
+# is released only when digest_hold_reason finds no other in-flight signal (a live child, a
+# task progress inside the window) and the liveness reads succeeded — a retained lock counts
+# like a live one; a refused release stays in lock_ids (off the startable list) but never in
+# lock_count_ids (the ticket's liveness is still checked in the seat walk); stale-foreign is
+# logged and counts nowhere (not_holder: no retry, no impersonation).
+# The three in-flight signals are judged TOGETHER when a self-held lock ages out (live child,
+# progress inside the window, lock taken inside the window): the lock's own freshness is the
+# classification itself (stale = outside the window), so a release needs the other two
+# negative AND both liveness reads readable; any positive signal or unreadable read retains
+# the lock and keeps it counted.
+digest_hold_reason() { # <id> -> the in-flight signal keeping a stale self-held lock held, or ""
+  local id="$1" raw="" raw_rc=0 file="" flag=""
+  # Force the once-per-sweep read FIRST: the unreadable flag is only valid after it ran, and
+  # trusting a stale 0 here would release on an liveness that has not even been read yet.
+  read_live_children
+  if [ "$live_child_unreadable" -eq 1 ]; then
+    printf 'liveness unreadable (child live)'
+    return 0
+  fi
+  if live_child_hit "$id"; then
+    printf 'live child'
+    return 0
+  fi
+  raw_rc=0
+  raw="$(task_show_cached "$id")" || raw_rc=$?
+  if [ "$raw_rc" -ne 0 ]; then
+    printf 'liveness unreadable (task show)'
+    return 0
+  fi
+  file="$(refill_json_spill "hold-$id" "$raw")" || { printf 'liveness unreadable (progress spill)'; return 0; }
+  local parse_rc=0
+  flag="$(refill_node_retry node -e 'const fs=require("fs");
+    const s = fs.readFileSync(process.argv[1], "utf8");
+    const windowSecs = Number(process.argv[2]) || 0;
+    const now = Date.now() / 1000;
+    const atEpoch = (v) => {
+      if (typeof v === "number" && Number.isInteger(v) && v > 0) return v < 1e11 ? v : v / 1000;
+      if (typeof v === "string") {
+        if (/^[0-9]+$/.test(v)) { const n = Number(v); return n < 1e11 ? n : n / 1000; }
+        if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z$/.test(v)) {
+          const t = Date.parse(v);
+          if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 19) !== v.slice(0, 19)) return NaN;
+          return t / 1000;
+        }
+      }
+      return NaN;
+    };
+    let j; try { j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)); } catch { process.exit(1); }
+    const v = j ? (j.last_progress_at !== undefined ? j.last_progress_at : (j.task && j.task.last_progress_at)) : undefined;
+    if (v === undefined || v === null || v === "") process.exit(0); // no progress value: nothing holds
+    const at = atEpoch(v);
+    // A present-but-unparseable value is IN FLIGHT (never stale), same rule as the queue rows.
+    if (!Number.isFinite(at) || (now - at) <= windowSecs) console.log("1");
+  ' "$file" "$LIVE_WINDOW_SECS")" || parse_rc=$?
+  if [ "$parse_rc" -ne 0 ]; then
+    refill_record_node_fail shared "node digest hold $id" "$parse_rc"
+    printf 'liveness unreadable (progress parse)'
+    return 0
+  fi
+  [ "$flag" = "1" ] && printf 'progress inside the in-flight window'
+}
 sweep_digest_census() {
 lock_output="$(timeout 30 "$FLEET" lock list --json 2>/dev/null)" || { echo "refill-sweep: lock list unreadable" >&2; exit 3; }
 lock_file="$(refill_json_spill lock "$(printf '%s\n' "$lock_output")")" || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
@@ -1447,6 +1521,7 @@ digest_total=0
 digest_unreadable=0
 running_counts=""
 lock_ids=""
+lock_count_ids=""
 while IFS=$'\t' read -r id status; do
   [ -n "$id" ] || continue
   case "$status" in
@@ -1454,9 +1529,19 @@ while IFS=$'\t' read -r id status; do
       echo "refill-sweep: stale digest lock task=$id lock=digest:$id not held by this courier (not_holder); left in place" >&2
       continue ;;
     stale-own)
-      if [ "$DRY_RUN" -eq 1 ]; then
-        echo "refill-sweep: stale digest lock task=$id lock=digest:$id releasable (dry-run: left held)" >&2
+      # The lock aged out of the window, but age is only ONE of the three in-flight signals:
+      # a live child or a task progress inside the window still holds the ticket, and a
+      # liveness read that cannot be made proves nothing. Any of those retains the lock —
+      # and counts it — instead of releasing it.
+      hold_reason="$(digest_hold_reason "$id")"
+      if [ -n "$hold_reason" ]; then
+        echo "refill-sweep: stale digest lock task=$id lock=digest:$id retained ($hold_reason); left held" >&2
+        # fall through to the counted block: a retained lock counts like a live one
       else
+        if [ "$DRY_RUN" -eq 1 ]; then
+          echo "refill-sweep: stale digest lock task=$id lock=digest:$id releasable (dry-run: left held)" >&2
+          continue
+        fi
         # The existing release path (the same fleet lock release the dispatch entry runs): the
         # answered released: line is the verdict. One attempt, one line: no retry, and a
         # refused answer never impersonates the holder.
@@ -1466,15 +1551,20 @@ while IFS=$'\t' read -r id status; do
           *)
             echo "refill-sweep: stale digest lock task=$id lock=digest:$id release refused (answered: ${rel_out:-no answer})" >&2
             # A refused release leaves the lock held on the hub: the ticket stays off the
-            # startable list (a dispatch would collide with the ACTIVE lock) but the sweep-side
-            # count is freed — it is not counted, not retried, and the hub keeps the lock.
+            # startable list (a dispatch would collide with the ACTIVE lock) but the
+            # sweep-side count is freed — it is NOT counted, not retried, and the hub keeps
+            # the lock. It is deliberately kept out of lock_count_ids: "excluded from the
+            # lock count" and "no longer checked for liveness" are separate, so this ticket
+            # is still judged for in-flight evidence in the seat walk.
             lock_ids="${lock_ids}${id}"$'\n'
             continue ;;
         esac
+        continue
       fi
-      continue ;;
+      ;;
   esac
   lock_ids="${lock_ids}${id}"$'\n'
+  lock_count_ids="${lock_count_ids}${id}"$'\n'
   digest_total=$((digest_total + 1))
   task_rc=0
   task_json="$(task_show_cached "$id")" || task_rc=$?
@@ -1651,7 +1741,9 @@ progress_running() { # <id> -> progress | "" (one fleet read per ticket per swee
 # yet, with each one's task_id: a lane.sh lane registered as `fleet child start --seat <seat>
 # --task <id>` lands here even when its dispatch runs from another clone and its worktree sits
 # outside this repo, so neither the manifest scan nor the worktree list can see it. One read per
-# sweep; unreadable output is no hit (fail open toward dispatching, the other signals still guard).
+# sweep; unreadable output is no hit in the seat walk (fail open toward dispatching, the other
+# signals still guard) — but the digest census reads live_child_unreadable and RETAINS a stale
+# self-held lock instead of releasing it (an unreadable liveness must never free a held seat).
 RUNNING_CHILD_NODE='
 let s = ""; process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
@@ -1672,10 +1764,27 @@ live_child_ids=""
 # unread one. Without this flag an empty child list looks like "not read yet", so every ticket
 # re-issued the fleet request (and every 20s timeout) instead of the documented one read per sweep.
 live_child_read=0
+# 1 when the read or its parse failed. The seat walk stays fail open (no hit); the digest
+# census uses the flag to RETAIN a stale self-held lock — a liveness that cannot be read
+# proves nothing, and a stale lock must not free a held seat.
+live_child_unreadable=0
 read_live_children() { # once per sweep: every task id with an unfinished child record
   [ "$live_child_read" -eq 1 ] && return 0
   live_child_read=1
-  live_child_ids="$(timeout 20 "$FLEET" child live --json 2>/dev/null | node -e "$RUNNING_CHILD_NODE" 2>/dev/null || true)"
+  local raw="" raw_rc=0 parse_rc=0
+  raw="$(timeout 20 "$FLEET" child live --json 2>/dev/null)" || raw_rc=$?
+  if [ "$raw_rc" -ne 0 ]; then
+    live_child_unreadable=1
+    live_child_ids=""
+    return 0
+  fi
+  parse_rc=0
+  live_child_ids="$(printf '%s\n' "$raw" | node -e "$RUNNING_CHILD_NODE" 2>/dev/null)" || parse_rc=$?
+  if [ "$parse_rc" -ne 0 ]; then
+    refill_record_node_fail shared "node child live" "$parse_rc"
+    live_child_unreadable=1
+    live_child_ids=""
+  fi
 }
 live_child_hit() { # <id> -> 0 when a live child record carries this task id
   read_live_children
@@ -2162,8 +2271,12 @@ sweep_seat() { # <member>
       queue_file="$(refill_json_spill queue "$queue_json")" || queue_file=""
     fi
     if [ -n "$queue_file" ]; then
-      # One line per state=running row: <id><TAB>1 when the rows last_progress_at is inside the
-      # in-flight window (epoch seconds, epoch milliseconds, or a UTC Z string), else empty.
+      # One line per row that can carry the progress signal: a state=running row (a stuck
+      # label alone is not a live run — the shell still checks its live child) or ANY row, in
+      # any state, that carries a last_progress_at value; <id><TAB>1 when that value is inside
+      # the in-flight window (epoch seconds, epoch milliseconds, or a UTC Z string) — and ALSO
+      # when the value is present but unparseable (in flight, never stale), else empty. Rows
+      # are deduped by ticket id in the shell against the other signals.
       state_ids="$(refill_node_retry node -e 'const fs=require("fs");
         const windowSecs = Number(process.argv[2]) || 0;
         const now = Date.now() / 1000;
@@ -2181,9 +2294,14 @@ sweep_seat() { # <member>
         };
         for (const r of JSON.parse(fs.readFileSync(process.argv[1], "utf8"))) {
           const id = r && (r.task_id || r.id);
-          if (!(r && r.state === "running" && typeof id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) continue;
-          const at = atEpoch(r.last_progress_at);
-          console.log(id + "\t" + (Number.isFinite(at) && (now - at) <= windowSecs ? "1" : ""));
+          if (!(r && typeof id === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) continue;
+          const running = r.state === "running";
+          const v = r.last_progress_at;
+          const has = v !== undefined && v !== null && v !== "";
+          if (!running && !has) continue;
+          const at = has ? atEpoch(v) : NaN;
+          const live = has && !Number.isFinite(at) ? true : (Number.isFinite(at) && (now - at) <= windowSecs);
+          console.log(id + "\t" + (live ? "1" : ""));
         }' "$queue_file" "$LIVE_WINDOW_SECS")" || state_rc=$?
     else
       state_rc=1
@@ -2195,11 +2313,14 @@ sweep_seat() { # <member>
     fi
     while IFS=$'\t' read -r rid progress_fresh; do
       [ -n "$rid" ] || continue
-      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
+      # lock_count_ids, not lock_ids: a refused release excluded its ticket from the lock
+      # count but NOT from the liveness checks — this row is still judged below.
+      if printf '%s\n' "$lock_count_ids" | grep -Fxq -- "$rid"; then continue; fi
       if printf '%s\n' "$pre_sources" | cut -f1 | grep -Fxq -- "$rid"; then continue; fi
       # A stuck running label is not by itself a live run: the row counts only with live
-      # evidence — progress inside the in-flight window, or a live child record (a just-started
-      # dispatch has neither yet, but its fresh digest lock keeps it counted via the census).
+      # evidence — progress inside the in-flight window (an unparseable value counts), or a
+      # live child record (a just-started dispatch has neither yet, but its fresh digest lock
+      # keeps it counted via the census).
       if [ "$progress_fresh" = "1" ] || live_child_hit "$rid"; then
         pre_sources="${pre_sources}${rid}"$'\t'"state_running"$'\n'
         run_state=$((run_state + 1))
@@ -2208,7 +2329,8 @@ sweep_seat() { # <member>
     done <<< "$state_ids"
     while IFS=$'\t' read -r rid _pre_title; do
       [ -n "$rid" ] || continue
-      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$rid"; then continue; fi
+      # lock_count_ids, not lock_ids: a refused release keeps its ticket's liveness checkable.
+      if printf '%s\n' "$lock_count_ids" | grep -Fxq -- "$rid"; then continue; fi
       if printf '%s\n' "$pre_sources" | cut -f1 | grep -Fxq -- "$rid"; then continue; fi
       src="$(running_hit_source "$rid")"
       if [ -z "$src" ]; then
@@ -2358,7 +2480,8 @@ sweep_seat() { # <member>
       _ctitle="${row#*$'\t'}"
       [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
-      # A digest lock held on this ticket keeps it off the startable list, but
+      # A digest lock held on this ticket keeps it off the startable list — including a
+      # stale-own lock whose release was refused (it is in lock_ids but not lock_count_ids):
       # the skip is recorded: `locked` names the holder instead of dropping it.
       if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then
         record_reason "$cid" "locked"

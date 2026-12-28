@@ -757,12 +757,12 @@ review_head_sha_pin() {
   # (d) Pin worktree under TMPDIR (dispatch scratch precedent). Arm the EXIT trap BEFORE mktemp
   # so a precondition exit (cleanup is not defined yet) still deregisters the worktree.
   trap review_headlock_teardown EXIT
-  local _mktemp_error
-  _mktemp_error="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>&1)" || {
-    HEADLOCK_FAILURE="沒讀到: 無法建立工作樹暫存目錄: $_mktemp_error"
+  local _tmp_err
+  _tmp_err="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>&1)" || {
+    HEADLOCK_FAILURE="沒讀到: 無法建立工作樹暫存目錄: $_tmp_err"
     return 1
   }
-  _lock_tmp="$_mktemp_error"
+  _lock_tmp="$_tmp_err"
   HEADLOCK_CWD="$_lock_tmp/wt"
   HEADLOCK_REPO="$_repo"   # set before add so a failed add is still deregistered
   local _pin_error

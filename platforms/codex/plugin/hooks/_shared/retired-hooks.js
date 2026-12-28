@@ -21,6 +21,9 @@ const RETIRED_STOP_MEMBERS = Object.freeze([
   'config-protection',
   // Wiring removed, the file stays for scripts/replay-stop-guard.js (01MAKP7V4X40WFAHKSXPHECZT1).
   'owner-question-guard',
+  // Removed hooks (01MAKR2MQWD241R4T6S3KGD50Q).
+  'pm-backlog-stop-gate',
+  'pm-p0-stop-gate',
 ]);
 
 module.exports = { RETIRED_STOP_MEMBERS };

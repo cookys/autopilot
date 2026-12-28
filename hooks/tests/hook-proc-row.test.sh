@@ -136,7 +136,7 @@ stop_idle() { # stop_idle <plugin root> <stats file | off> [<command prefix>...]
   printf '{"hook_event_name":"Stop","session_id":"idle-1","transcript_path":"%s","cwd":"%s"}' "$T/idle.jsonl" "$T/repo" | \
     env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_SESSION_ID CLAUDE_PLUGIN_ROOT="$root" AUTOPILOT_GUARD_STATS="$stats" AUTOPILOT_LIVE_DIR="$T/live" \
       FLEET_ADDRESS=ns/host/worker--claude "$@" sh "$root/hooks/stop-aggregator-prefilter.sh" \
-      native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate
+      native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate
 }
 rm -f "$AUTOPILOT_GUARD_STATS"; mkdir -p "$T/state" "$T/nonode"
 printf '#!/bin/sh\necho node >>"%s"\n' "$T/node-calls" >"$T/nonode/node"; chmod +x "$T/nonode/node"

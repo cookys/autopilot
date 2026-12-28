@@ -300,9 +300,6 @@ for stem in $stems; do
     askpm-remind)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$console_program" = 0 ] && drop=1
       ;;
-    pm-p0-stop-gate|pm-backlog-stop-gate)
-      [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && drop=1
-      ;;
     *)
       drop=0
       ;;

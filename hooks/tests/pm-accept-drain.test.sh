@@ -91,6 +91,4 @@ set -e
 assert_neq "$trc" "124" "a TERM-ignoring resume is killed before the outer timeout"
 assert_contains "$(cat "$TEST_TMP/resume-err2")" "狀態未知" "TERM-ignoring resume is the unknown-state die"
 
-# the Stop gate wires the script in (source check) and the block reason carries the Agent calls (functional in pm-backlog-stop-gate.test.js)
-assert_contains "$(cat "$REPO_ROOT/hooks/pm-backlog-stop-gate.js")" "pm-accept-drain.sh" "gate references the drain script"
 finalize_test

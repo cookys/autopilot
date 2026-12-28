@@ -14424,8 +14424,10 @@ offload_repo_url_safe() { # $1 url -> url without userinfo credentials (stdout)
       esac
       case "$auth" in
         *@*)
-          host="${auth#*@}"
-          case "${auth%%@*}" in
+          # Strip to the LAST '@': a password may itself contain '@', and
+          # stopping at the first would leave a credential fragment as host.
+          host="${auth##*@}"
+          case "${auth%@*}" in
             *:*)
               # user:password@ — drop the whole userinfo; a bare user@ is kept.
               printf '%s://%s%s' "$prefix" "$host" "$path"

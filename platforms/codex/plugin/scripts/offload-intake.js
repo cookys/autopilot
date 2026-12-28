@@ -633,17 +633,20 @@ function sameRepoByOwnerName(a, b) {
 function cloneRoots() {
   const raw = process.env.OFFLOAD_INTAKE_CLONE_ROOTS;
   if (raw !== undefined && raw !== '') {
-    return raw.split(':').map((s) => s.trim()).filter(Boolean);
+    // Normalize trailing slashes away (except for "/"): path.dirname of a
+    // candidate joined under a slashed root never equals the raw root.
+    return raw.split(':').map((s) => s.trim().replace(/\/+$/, '') || '/').filter(Boolean);
   }
   return [path.join(os.homedir(), 'projects')];
 }
 
-function findCandidateClone(repoUrl) {
+function candidateClones(repoUrl) {
   const parsed = repoNameFromUrl(repoUrl);
   if (!parsed.ok) {
     return { ok: false, reason: `payload.repo repo name '${parsed.name || '<unparseable>' }' is not a safe clone directory name (searched repo name: '${parsed.name || '<none>'}') — the payload's repo is not a known clone on this host (the adapter never clones)` };
   }
   const name = parsed.name;
+  const candidates = [];
   for (const root of cloneRoots()) {
     const candidate = path.join(root, name);
     if (path.dirname(candidate) !== root) continue; // belt and braces: name is a single segment
@@ -652,9 +655,26 @@ function findCandidateClone(repoUrl) {
     if (!stat.isDirectory()) continue;
     const origin = git(candidate, ['remote', 'get-url', 'origin'], 10000);
     if (origin.rc !== 0 || !origin.out.trim()) continue;
-    if (sameRepoByOwnerName(origin.out.trim(), repoUrl)) return { ok: true, root: candidate };
+    if (sameRepoByOwnerName(origin.out.trim(), repoUrl)) candidates.push(candidate);
   }
-  return { ok: false, reason: `searched repo name '${name}' under clone roots (${cloneRoots().join(':')}) — no clone with a matching origin; the payload's repo is not a known clone on this host (the adapter never clones)` };
+  if (!candidates.length) {
+    return { ok: false, reason: `searched repo name '${name}' under clone roots (${cloneRoots().join(':')}) — no clone with a matching origin; the payload's repo is not a known clone on this host (the adapter never clones)` };
+  }
+  return { ok: true, candidates };
+}
+
+// Try each same-origin candidate in order; a candidate that cannot resolve
+// the base does not end the search — only exhausting all of them declines.
+function adoptCandidateClone(repoUrl, f) {
+  const found = candidateClones(repoUrl);
+  if (!found.ok) return found;
+  let last = null;
+  for (const candidate of found.candidates) {
+    const known = checkRepoKnown(candidate, f);
+    if (known.ok) return { ok: true, root: candidate };
+    last = { candidate, reason: known.reason };
+  }
+  return { ok: false, reason: `${last.reason} (searched repo name '${repoNameFromUrl(repoUrl).name}' and adopted candidate ${last.candidate})` };
 }
 
 // cwd clone first, exactly as before; only when it cannot resolve the base and
@@ -665,18 +685,10 @@ function resolveDispatchRepo(f) {
     const known = checkRepoKnown(cwd.root, f);
     if (known.ok) return { ok: true, root: cwd.root };
     if (!f.repo) return { ok: false, reason: known.reason };
-    const candidate = findCandidateClone(f.repo);
-    if (!candidate.ok) return candidate;
-    const knownCandidate = checkRepoKnown(candidate.root, f);
-    if (knownCandidate.ok) return { ok: true, root: candidate.root };
-    return { ok: false, reason: `${knownCandidate.reason} (searched repo name '${repoNameFromUrl(f.repo).name}' and adopted candidate ${candidate.root})` };
+    return adoptCandidateClone(f.repo, f);
   }
   if (!f.repo || REPO_ROOT_SEAM) return cwd;
-  const candidate = findCandidateClone(f.repo);
-  if (!candidate.ok) return candidate;
-  const knownCandidate = checkRepoKnown(candidate.root, f);
-  if (knownCandidate.ok) return { ok: true, root: candidate.root };
-  return { ok: false, reason: `${knownCandidate.reason} (searched repo name '${repoNameFromUrl(f.repo).name}' and adopted candidate ${candidate.root})` };
+  return adoptCandidateClone(f.repo, f);
 }
 
 // --- rail flags (known fields only; unknown payload fields are ignored) ----------

@@ -2193,6 +2193,52 @@ else
   fail "r4: payload without repo declines as before (rc=$RC rail=$(test -f "$STATE_R4/rail-args.txt" && echo yes || echo no))"
 fi
 
+# r5: clone root with a trailing slash still contains its candidates
+STATE_R5="$(new_state r5)"
+PAYLOAD_R5="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r5",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R5" "$PAYLOAD_R5"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS/" run_intake "$OTHER_CWD" "$STATE_R5" "$STATE_R5/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R5/rail-args.txt" ]; then
+  pass "r5: clone root with trailing slash adopts candidate"
+else
+  fail "r5: trailing-slash clone root adopts candidate (rc=$RC rail=$(test -f "$STATE_R5/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R5/intake-stderr.log" 2>/dev/null))"
+fi
+
+# r6: first same-origin candidate cannot resolve the base -> next candidate tried
+ROOT_BAD="$WORK/clone-roots-bad"
+ROOT_GOOD="$WORK/clone-roots-good"
+mkdir -p "$ROOT_BAD" "$ROOT_GOOD" "$WORK/origin-bare/org"
+git init -q --bare "$WORK/origin-bare/org/target-repo.git"
+BAD_REPO="$ROOT_BAD/target-repo"
+make_repo "$BAD_REPO" >/dev/null
+git -C "$BAD_REPO" remote add origin "$WORK/origin-bare/org/target-repo.git"
+GOOD_REPO="$ROOT_GOOD/target-repo"
+SHA_GOOD="$(make_repo "$GOOD_REPO")"
+git -C "$GOOD_REPO" remote add origin "https://example.com/org/target-repo.git"
+STATE_R6="$(new_state r6)"
+PAYLOAD_R6="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r6",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN SECOND CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_GOOD")"
+write_task "$STATE_R6" "$PAYLOAD_R6"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$ROOT_BAD:$ROOT_GOOD" run_intake "$OTHER_CWD" "$STATE_R6" "$STATE_R6/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R6/rail-args.txt" ]; then
+  pass "r6: unresolvable first candidate falls through to the next same-origin clone"
+else
+  fail "r6: second candidate adopted after first cannot resolve base (rc=$RC rail=$(test -f "$STATE_R6/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R6/intake-stderr.log" 2>/dev/null))"
+fi
+
 # --- z2: two dispatch identities replayed =========================================
 # Identity 1: the sender's courier holds digest:<task> -> the child gets the marker
 # and runs. Identity 2: ANOTHER dispatch (different run_id, different holder) while

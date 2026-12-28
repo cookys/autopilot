@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-tpc-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Diff copy scanned for credentials before a pre-commit rework; removed right after the scan."
+  },
+  {
    "pattern": "autopilot-iso-tmp-*",
    "kind": "scratch",
    "owner": "scripts/isolated-run.sh",
@@ -267,6 +274,13 @@
    "owner": "scripts/dispatch-hetero.sh",
    "retention_days": 1,
    "reason": "opencode seal git setup scratch: object list and git stderr files; removed at function exit, age-reaped if the dispatcher is SIGKILLed mid-function."
+  },
+  {
+   "pattern": "autopilot-tpc-raw-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "pre-commit output staged for the credential and outbound scans in target_precommit_rework_once; removed on every return path, age-reaped if the dispatcher is SIGKILLed."
   },
   {
    "pattern": "dispatch-hetero-*",

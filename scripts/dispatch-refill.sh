@@ -2898,7 +2898,7 @@ run_id="refill-$id8-$$"
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot attempt=$lease_attempt"
   _br_note=""
-  [ -n "$BRANCH_ONLY_FLAG" ] && _br_note="（--branch-only：不審、不併、不推）"
+  [ -n "$BRANCH_ONLY_FLAG" ] && _br_note="  # --branch-only：不審、不併、不推"
   echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json${BRANCH_ONLY_FLAG:+ $BRANCH_ONLY_FLAG}$_br_note"
   # Nothing is dispatched: the EXIT trap releases both claims this dry run took and the lease
   # record this dry run took is ended (stage=done — a dry run must never hold a ticket's lease).

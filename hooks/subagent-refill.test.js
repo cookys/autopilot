@@ -1338,6 +1338,48 @@ test('subagent stop with [要處理] first line wakes even when the refill-hint 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('subagent stop with [要處理] first line wakes the main line even without a cached owner address', () => {
+  const sb = sandbox();
+  markStarted(sb, 'sess-w1addr', 'child-w1addr');
+  const r = wakeStop(sb, 'sess-w1addr', 'child-w1addr', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  }, { FLEET_ADDRESS: '' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1addr');
+  assert.equal(hs.length, 1, 'the [要處理] wake is independent of the owner-address cache');
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  assert.equal(fs.existsSync(sb.argvLog), false, 'no fleet process is spawned to look the address up');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('[要處理] stop with a pending refill and a queued pressure stop wakes the main line only with the action hint', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-w5', state: 'running' }], 1));
+  markStarted(sb, 'sess-w5', 'child-w5');
+  const dir = path.dirname(pendingFile(sb, 'sess-w5'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Leftovers of earlier stops: a pending refill and a queued pressure stop. Delivering either here would
+  // queue a second wake for this stop — the [要處理] action hint is the only wake it may queue.
+  fs.writeFileSync(path.join(dir, 'pending.json'), `${JSON.stringify({ task_id: TASK, at_ms: Date.now() })}\n`);
+  fs.writeFileSync(path.join(dir, 'pressure-stop-queue.json'), JSON.stringify({ ids: ['child-old'], throughMinute: 7, at_ms: Date.now() }));
+  const r = wakeStop(sb, 'sess-w5', 'child-w5', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  });
+  assert.equal(r.status, 0);
+  const hs = hints(sb, 'sess-w5');
+  assert.equal(hs.length, 1, 'only the action hint wakes the parent for this stop');
+  assert.match(hs[0], /\[要處理\]/);
+  assert.ok(fs.existsSync(pendingFile(sb, 'sess-w5')), 'the pending refill stays for the parent\'s next Agent/Task launch');
+  assert.ok(fs.existsSync(path.join(dir, 'pressure-stop-queue.json')), 'the queued pressure stop stays for the parent\'s next Agent/Task launch');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('subagent stop without [要處理] and no background work wakes the main line 0 times', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w2', state: 'running' }], 1));

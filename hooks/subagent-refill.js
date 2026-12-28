@@ -709,46 +709,54 @@ function onSubagentStop(payload) {
     return;
   }
   const address = cachedOwnerAddress(sessionId);
-  if (!address) {
+  const needsAction = firstLineNeedsAction(payload);
+  if (!address && !needsAction) {
     audit(sessionId, 'subagent-stop skipped address not cached');
     return;
   }
 
   const now = Date.now();
-  // One line per child end sent, beside audit.jsonl (which keeps one line per stop): which background entries the
-  // payload carried, so a wrong end can be traced to this hook or ruled out (01M96N3SFM).
-  try {
-    const bg = (Array.isArray(payload.background_tasks) ? payload.background_tasks : []).filter((r) => r && r.id !== agentId).map((r) => [r.id, r.type, r.status]);
-    fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
-  } catch { /* diagnostics only */ }
-  // Same outbox as child start, so an end never overtakes its queued start; sync send only for AUTOPILOT_WRITE_OUTBOX=0.
-  const endArgs = require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now });
-  if (!queueChildWrite(endArgs)) {
-    if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
-    else audit(sessionId, 'child-end not queued');
-  }
-  // 01M9KSDJETM: the child ticket PreToolUse opened for this agent closes on a normal stop, in the same outbox so
-  // the close never precedes its child end. The record file is dropped only once the close is queued or sent; a
-  // close that could not be queued (outbox on but write failed) keeps the file so a later end path can comment it.
-  if (SAFE_AGENT_ID_RE.test(agentId)) {
-    const ctf = path.join(childTaskDir(sessionId), agentId);
-    let childId = '';
-    try { childId = fs.readFileSync(ctf, 'utf8').trim(); } catch { /* no record */ }
-    if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(childId)) {
-      const closeArgs = ['task', 'close', childId, '--note', `子代理結束 agent=${agentId}`];
-      if (queueChildWrite(closeArgs) || process.env.AUTOPILOT_WRITE_OUTBOX === '0') {
-        if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), closeArgs, 1500, 1024 * 1024));
-        try { fs.unlinkSync(ctf); } catch { /* already gone */ }
-      } else {
-        audit(sessionId, 'child-task close not queued');
+  // The stop's bookkeeping needs the cached address; a [要處理] stop without one skips it and still wakes
+  // the main line below — the wake is independent of the owner-address cache (round-1 review).
+  if (address) {
+    // One line per child end sent, beside audit.jsonl (which keeps one line per stop): which background entries the
+    // payload carried, so a wrong end can be traced to this hook or ruled out (01M96N3SFM).
+    try {
+      const bg = (Array.isArray(payload.background_tasks) ? payload.background_tasks : []).filter((r) => r && r.id !== agentId).map((r) => [r.id, r.type, r.status]);
+      fs.mkdirSync(refillDir(sessionId), { recursive: true, mode: 0o700 });
+      fs.appendFileSync(path.join(refillDir(sessionId), 'child-end.jsonl'), `${JSON.stringify({ ts: new Date(now).toISOString(), agent_id: agentId, bg, transcript: typeof payload.agent_transcript_path === 'string' && payload.agent_transcript_path !== '' })}\n`);
+    } catch { /* diagnostics only */ }
+    // Same outbox as child start, so an end never overtakes its queued start; sync send only for AUTOPILOT_WRITE_OUTBOX=0.
+    const endArgs = require('./lib/child-close.js').endArgs({ address, sessionId, agentId, status: 'ok', now });
+    if (!queueChildWrite(endArgs)) {
+      if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), endArgs, 1500, 1024 * 1024));
+      else audit(sessionId, 'child-end not queued');
+    }
+    // 01M9KSDJETM: the child ticket PreToolUse opened for this agent closes on a normal stop, in the same outbox so
+    // the close never precedes its child end. The record file is dropped only once the close is queued or sent; a
+    // close that could not be queued (outbox on but write failed) keeps the file so a later end path can comment it.
+    if (SAFE_AGENT_ID_RE.test(agentId)) {
+      const ctf = path.join(childTaskDir(sessionId), agentId);
+      let childId = '';
+      try { childId = fs.readFileSync(ctf, 'utf8').trim(); } catch { /* no record */ }
+      if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(childId)) {
+        const closeArgs = ['task', 'close', childId, '--note', `子代理結束 agent=${agentId}`];
+        if (queueChildWrite(closeArgs) || process.env.AUTOPILOT_WRITE_OUTBOX === '0') {
+          if (process.env.AUTOPILOT_WRITE_OUTBOX === '0') noteFloor(sessionId, runFleet(fleetBin(), closeArgs, 1500, 1024 * 1024));
+          try { fs.unlinkSync(ctf); } catch { /* already gone */ }
+        } else {
+          audit(sessionId, 'child-task close not queued');
+        }
       }
     }
   }
   // [要處理] first line: the one SubagentStop wake this hook may queue. Queueing after the child end and
   // child-task close (above) keeps the stop's bookkeeping intact; the hint itself is independent of the
-  // refill-hint opt-in and of cached console reads.
-  if (firstLineNeedsAction(payload)) {
+  // refill-hint opt-in and of the cached owner address.
+  if (needsAction) {
+    // This stop's wake budget is spent here: main() must not deliver a pending refill or a queued
+    // pressure stop for it either — only this action hint may wake the parent (round-1 review).
+    payload.__needs_action = true;
     const text = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
     const r = require('./lib/tri-state.js').hint(process.env, {
       session: sessionId,
@@ -2253,9 +2261,10 @@ function main(payloadArg) {
     } catch (err) {
       audit(payload.session_id, `subagent-stop ${err.message}`);
     }
-    // Own background work still running: main() must not deliver a pending refill or a queued pressure
-    // stop either — that would wake the parent 0 times in onSubagentStop only to wake it here.
-    if (payload.__background_alive) return;
+    // A stop whose wake onSubagentStop already decided must not be woken again here: a background-alive
+    // stop wakes the parent 0 times, and a [要處理] stop's one wake is its action hint — delivering a
+    // pending refill or a queued pressure stop for either would queue a wake this stop may not have.
+    if (payload.__background_alive || payload.__needs_action) return;
     // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
     // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
     if (refillHintEnabled()) {

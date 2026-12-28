@@ -63,8 +63,11 @@ const NEVER_BYPASS_PATTERNS = [
   /\b(secret|secrets|credential|credentials|key|keys|pii|redact|leak|token|certificate|password)\b/i, // 憑證或金鑰
   /\bclaude[-_ ]?home\b/i, // 讀寫 ~/.claude
 ];
-// Approval rules are never-bypassed EXCEPT a fleet-approve rule.
-const APPROVAL_PATTERN = /\b(approve|approval|approves|approvals)\b/i;
+// Approval rules are never-bypassed EXCEPT a fleet-approve rule. `_` counts as a
+// separator, not a word character: an underscore-delimited term (expense_approval,
+// approval_gate) is an approval rule. Lookarounds instead of `\b`, which sees no
+// boundary across an underscore and would miss exactly those terms.
+const APPROVAL_PATTERN = /(?<![A-Za-z0-9])(approve|approves|approval|approvals)(?![A-Za-z0-9])/i;
 // A fleet-approve rule: `fleet` immediately qualifying `approve`/`approval` (either order,
 // `-`/`_`/` ` separated, e.g. fleet-approve, fleet_approval, fleet approve). Other
 // approval-bearing rules are NOT fleet-approve.

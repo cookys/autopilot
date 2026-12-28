@@ -615,6 +615,36 @@ test('lib: a fleet-approve phrase does not exempt a separate non-fleet approval 
   }
 });
 
+// `_` is a separator, not a word character: an underscore-delimited approval term
+// (expense_approval, approval_gate) is an approval rule even where `\b` sees no
+// boundary. Red before the fix (the `\b` APPROVAL_PATTERN missed every
+// underscore-delimited term, so `fleet-approve expense_approval` bypassed), green
+// after (the pattern treats non-alphanumerics as separators).
+test('lib: underscore-delimited approval terms stay never-bypassed, also after a fleet-approve strip', () => {
+  for (const rule of ['expense_approval', 'approval_gate', 'auto_approve', 'fleet-approve expense_approval', 'expense_approval fleet-approve', 'fleet approve auto_approve', 'fleet_approval go_approval']) {
+    assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed: the approval term is underscore-delimited`);
+  }
+  // positive control: a fleet-approve-only rule with underscore spelling is still exempt
+  assert.equal(pmSeat.isNeverBypass('fleet_approve'), false, 'fleet_approve alone stays exempt');
+  const home = mkScratch('pm-note-underscore-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet-approve expense_approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'the mixed underscore rule stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 0, 'no audit line for the refused mixed underscore rule');
+    // the bare fleet-approve rule still passes for the PM seat with a note
+    const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet_approve', env });
+    assert.equal(r.ok, true, `the underscore-spelled fleet-approve rule still passes, got ${JSON.stringify(r)}`);
+    assert.equal(passLines(home).length, 1, 'the fleet-approve pass is audited');
+  } finally {
+    rmScratch(home);
+  }
+});
+
 // The other red lines stay closed: tier-2, credentials/keys and claude-home are still never
 // bypassed, even for a PM seat with a qualifying note.
 test('lib: the other red lines are still never-bypassed for a PM seat with a note', () => {

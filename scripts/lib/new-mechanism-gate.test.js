@@ -1307,6 +1307,45 @@ test('plan_ref_external (3): no trailer unchanged (no_plan)', () => {
   assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
 });
 
+// ---- BL-0599 follow-up: a blank Plan: line is judged before the Plan-Ref / Fix-of early returns ----
+const PLAN_REF_OK = 'fleet/docs/plans/2026-12-17-fleet-views-resume.md@cd43e4a7cb';
+test('blank Plan: + valid Plan-Ref: blocked as plan_malformed, never plan_ref_external', () => {
+  for (const line of [
+    `Plan:\nPlan-Ref: ${PLAN_REF_OK}`,
+    `Plan-Ref: ${PLAN_REF_OK}\nPlan:`,
+    // a Plan: line that carries a value but is malformed was already blocked (it never reaches the early return)
+    `Plan: not-a-ref\nPlan-Ref: ${PLAN_REF_OK}`,
+  ]) {
+    const { c, tip, extra } = planRefCtx(line);
+    const r = gate(c, { tip, extra });
+    assert.strictEqual(r.code, 1, `${JSON.stringify(line)} ${JSON.stringify(r)}`); assert.strictEqual(r.out.reason, 'plan_malformed');
+  }
+});
+
+test('blank Plan: + valid Fix-of: blocked as plan_malformed, no review ticket opened', () => {
+  // Fix-of to a task that already has a Plan receipt (the fix_of_planned early return)
+  const { c, tip } = fixOfCtx(PLANNED_ID);
+  const r = gate(c, { tip, extra: [...withMsg(c, `fix\n\nPlan:\nFix-of: ${PLANNED_ID}\n`), '--ledger', path.join(c.d, 'ledger'), '--plan-repo-root', c.planRepo] });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_malformed');
+  assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task open/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
+  // Fix-of to an ordinary existing task (the fix_of early return)
+  const o = fixOfCtx(null);
+  const r2 = gate(o.c, { tip: o.tip, extra: [...withMsg(o.c, 'fix\n\nPlan:\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n'), '--ledger', path.join(o.c.d, 'ledger')] });
+  assert.strictEqual(r2.code, 1, JSON.stringify(r2)); assert.strictEqual(r2.out.reason, 'plan_malformed');
+});
+
+test('no Plan: line + valid Plan-Ref: still passes as plan_ref_external (unchanged)', () => {
+  const { c, tip, extra } = planRefCtx(`Plan-Ref: ${PLAN_REF_OK}`);
+  const r = gate(c, { tip, extra });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_ref_external'); assert.strictEqual(r.out.plan_ref, PLAN_REF_OK);
+});
+
+test('blank Plan: on a change that is not a new mechanism is untouched (no_new_mechanism)', () => {
+  const c = mk(); put(c.root, 'docs/a.md', 'd\n'); const tip = commit(c.root, 'docs');
+  const r = gate(c, { tip, extra: withMsg(c, `docs\n\nPlan:\nPlan-Ref: ${PLAN_REF_OK}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_new_mechanism');
+});
+
 // ---- BL-0599: one merge may hang several plan ids (M1/M2/M3 of one plan on one branch) ----
 const TRIO = [
   { id: 'M1', repo: 'autopilot', paths: ['hooks/m1/'] },

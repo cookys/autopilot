@@ -531,6 +531,9 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const { raws: planRaws, empty: planEmpty } = planTrailers(msg);
   const planRaw = planRaws.length ? planRaws[0] : null;
   const planRef = trailer(msg, 'Plan-Ref');
+  // A blank `Plan:` line is malformed whichever way the message would otherwise pass, so it is judged here,
+  // before the Plan-Ref / Fix-of early returns (those only apply to a message with no Plan: line that carries a value).
+  if (planEmpty) throw new Block('plan_malformed', 'Plan must be <repo>:<path>@<sha>#<id>, got (empty Plan: line)');
   if (planRef && !planRaw && planRefOk(planRef)) return { ...result, result: 'pass', reason: 'plan_ref_external', plan_ref: planRef };
   if (fixOf && !planRaw) {
     const planned = plannedFixOf(fixOf, opts.receipt ? path.dirname(opts.receipt) : opts.ledger, { root, gateCfg, planRepo: opts.planRepo });
@@ -562,7 +565,6 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
   // One merge may hang several plan ids: several `Plan:` lines, or comma-separated refs on one line.
   // Every ref is a full <repo>:<path>@<sha>#<id>; an empty or malformed one blocks, a repeated one counts once.
-  if (planEmpty) throw new Block('plan_malformed', 'Plan must be <repo>:<path>@<sha>#<id>, got (empty Plan: line)');
   const entries = [];
   for (const raw of planRaws) {
     if (/^plan-first$/i.test(raw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');

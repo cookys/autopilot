@@ -333,6 +333,82 @@ assert_eq "1" "$?" "hostfact local-fake: a fake .local hostname is a hit"
 assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-fake: category host_fact"
 assert_not_contains "$HF_OUT" "$HF_LOCAL_HOST" "hostfact local-fake: matched text never printed"
 
+# ── host facts, .local context: bare ident.local in a CODE file is property access ──
+# Fictional names only. Red on the old rules: the bare code lines hit too; green: only the
+# string and the comment hit. Only .local is relaxed — .lan/.internal still hit in code;
+# config/doc files, unknown kinds and undetermined diff hunks keep blocking.
+HF_PRINTER7="printer""7".local
+HF_NODE7="node""7".local
+HF_CODE_JS="$TEST_TMP/hf-ctx-attr.js"
+{ printf 'if (doc.local === 1) return;\n'
+  printf 'const t = table.local,\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"
+  printf '// deploy to %s before release\n' "$HF_NODE7"; } > "$HF_CODE_JS"
+node "$SCAN" "$HF_CODE_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact local-ctx js: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CODE_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js: the string and comment .local still hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx js: a .local inside a string is a hit"
+assert_contains "$HF_OUT" ":4: host_fact" "hostfact local-ctx js: a .local in a comment is a hit"
+assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx js: bare doc.local === is property access, not a host"
+assert_not_contains "$HF_OUT" ":2:" "hostfact local-ctx js: bare table.local, is property access, not a host"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js: matched text never printed"
+HF_CODE_PY="$TEST_TMP/hf-ctx-attr.py"
+{ printf 'p.local = None\n'
+  printf 'host = "%s"\n' "$HF_PRINTER7"
+  printf '# route via %s\n' "$HF_NODE7"; } > "$HF_CODE_PY"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CODE_PY" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx py: the string and comment .local still hit"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx py: a .local inside a string is a hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx py: a .local in a comment is a hit"
+assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx py: bare p.local is attribute access, not a host"
+# 對照題: only .local is relaxed — .lan/.internal in a code file still block.
+HF_LAN_JS="$TEST_TMP/hf-ctx-lan.js"
+printf 'ping %s and ns.internal from the build box\n' "$HF_SUFFIXED" > "$HF_LAN_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LAN_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx lan: .lan/.internal in a code file are still hits"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx lan: only .local is relaxed"
+# Config and doc files keep blocking (no code context at all).
+HF_CTX_MD="$TEST_TMP/hf-ctx-host.md"
+printf 'backup to %s nightly\n' "$HF_NODE7" > "$HF_CTX_MD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_MD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx md: a .local hostname in a doc file is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx md: category host_fact"
+HF_CTX_JSON="$TEST_TMP/hf-ctx-host.json"
+printf '{"target": "%s"}\n' "$HF_NODE7" > "$HF_CTX_JSON"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_JSON" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx json: a .local hostname in a config file is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx json: category host_fact"
+# git diff: the file kind comes from the +++ header; the +, - or space prefix is not code.
+HF_CTX_DIFF_JS="$TEST_TMP/hf-ctx-code.diff"
+{ printf 'diff --git a/app.js b/app.js\n'
+  printf -- '--- a/app.js\n'
+  printf '+++ b/app.js\n'
+  printf '@@ -1,2 +1,3 @@\n'
+  printf ' const ref = doc.local;\n'
+  printf -- '-if (table.local === 2) return;\n'
+  printf '+const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_CTX_DIFF_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff js: only the added string line of the .js hunk hits"
+assert_contains "$HF_OUT" ":7: host_fact" "hostfact local-ctx diff js: the added string line hits"
+assert_not_contains "$HF_OUT" ":5:" "hostfact local-ctx diff js: a context line's bare .local is property access"
+assert_not_contains "$HF_OUT" ":6:" "hostfact local-ctx diff js: a removed line's bare .local is property access"
+HF_CTX_DIFF_MD="$TEST_TMP/hf-ctx-doc.diff"
+{ printf 'diff --git a/notes.md b/notes.md\n'
+  printf -- '--- a/notes.md\n'
+  printf '+++ b/notes.md\n'
+  printf '@@ -1 +1 @@\n'
+  printf -- '-old target\n'
+  printf '+backup to %s nightly\n' "$HF_NODE7"; } > "$HF_CTX_DIFF_MD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_MD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff md: the .md hunk keeps blocking"
+assert_contains "$HF_OUT" ":6: host_fact" "hostfact local-ctx diff md: the added line hits"
+HF_CTX_DIFF_BAD="$TEST_TMP/hf-ctx-undiffable.diff"
+printf 'diff --git a/x b/x\n+backup to %s nightly\n' "$HF_NODE7" > "$HF_CTX_DIFF_BAD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_BAD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff undiffable: a hunk with no determined file keeps blocking"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx diff undiffable: the added line hits"
+
 # List file missing: one warning line, and the three built-in kinds still scan.
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/hf-absent" node "$SCAN" --host-facts \
   "$(hf_file mixed "gateway ${HF_IP} then ${HF_SSH} then ${HF_SUFFIXED}")" 2>&1)"

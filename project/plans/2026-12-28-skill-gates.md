@@ -8,7 +8,7 @@ Fleet-Task: 01MATP235J244DG6MBND4PSE1A
 
 ## 怎麼關
 
-預設沒有任何東西自動套用：設定只在手動 `--emit` 後寫入沙箱 config 目錄或 `--settings` 檔，`--emit --out` 拒寫真實 Claude config 目錄。套用端不帶該設定即回原狀，一行：settings JSON 沒有 `skillOverrides` 時，Claude Code 對所有 skill 回到預設全印。
+預設沒有任何東西自動套用：設定只在手動 `--emit` 後寫入沙箱 config 目錄或 `--settings` 檔，`--emit --out` 拒寫真實 Claude config 目錄（`~/.claude`，以及有設 `CLAUDE_CONFIG_DIR` 時該目錄選到的 profile 目錄；兩者併列保護，不是二選一）。套用端不帶該設定即回原狀，一行：settings JSON 沒有 `skillOverrides` 時，Claude Code 對所有 skill 回到預設全印。
 
 ## 怎麼退回
 
@@ -26,6 +26,7 @@ Fleet-Task: 01MATP235J244DG6MBND4PSE1A
 - `node scripts/skill-gates.js --measure` 的數字與 `references/skill-gates.md` 一致；`--check` 為 ok。
 - `bash scripts/sync-all.sh` 與 `bash scripts/sync-all.sh --check` 全綠，codex 鏡像同步。
 - `scripts/tests/skill-gates.test.js` 全檔不出現家目錄形式路徑字面（`/home/…`、`~/.claude`）。
+- `--emit --out` 指向 `CLAUDE_CONFIG_DIR` 選到的目錄時 exit 2，該目錄的 `settings.json` 內容不變（負控制：拿掉 `configDirs` 的併集就轉紅）。
 
 ```yaml
 scope:

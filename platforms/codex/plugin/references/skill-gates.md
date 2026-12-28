@@ -56,9 +56,10 @@ node scripts/skill-gates.js --emit --role main > <sandbox>/settings.json
 node scripts/skill-gates.js --check
 ```
 
-`--emit --out` refuses any path under the real `~/.claude` config dir
-(exit 2). Merge the emitted JSON into a sandbox config dir, or pass it via
-`claude --settings <file>`; never edit a seat's real config directory.
+`--emit --out` refuses any path under a real config dir — `~/.claude`, or the
+profile dir `CLAUDE_CONFIG_DIR` selects when set (exit 2). Merge the emitted
+JSON into a sandbox config dir, or pass it via `claude --settings <file>`;
+never edit a seat's real config directory.
 
 ## Numbers (measured 2026-12-28, this checkout)
 

@@ -26,8 +26,9 @@
  *
  * So this script only emits `skillOverrides` settings JSON from the defaults
  * in config/skill-gates.json. It never writes the real Claude config dir:
- * --emit --out under ~/.claude is refused (exit 2). Callers pass the emitted
- * JSON via `claude --settings <file>` or merge it into a sandbox config dir.
+ * --emit --out under ~/.claude, or under the profile dir CLAUDE_CONFIG_DIR
+ * selects, is refused (exit 2). Callers pass the emitted JSON via
+ * `claude --settings <file>` or merge it into a sandbox config dir.
  *
  * Subcommands:
  *   --measure [--gates <path>] [--root <dir>] [--json]
@@ -66,7 +67,8 @@ Modes:
   --measure  Per-role opening skill-listing size (description bytes + chars of
              skills left on) vs the full listing, and bytes saved.
   --emit     Print (or write with --out) {"skillOverrides": {...}} for a role.
-             Refuses --out under the real Claude config dir.
+             Refuses --out under a real Claude config dir (~/.claude or the
+             CLAUDE_CONFIG_DIR profile dir).
   --check    Validate config/skill-gates.json against skills on disk.
 
 Exit codes: 0 ok; 1 --check violations; 2 usage / unknown role / unreadable input.`;
@@ -327,24 +329,51 @@ function isWithinDir(candidate, dir) {
   return c === d || c.startsWith(d + path.sep);
 }
 
-/** True when `target` resolves inside the real Claude config dir (~/.claude).
+/** Every config dir a live Claude session reads settings from: the
+ *  `CLAUDE_CONFIG_DIR` profile dir when the caller set one (non-empty), plus
+ *  `~/.claude`. Both are protected, not either-or: a seat that selects a profile
+ *  dir still has a real `~/.claude` used by other profiles, and `--emit --out`
+ *  into either truncates a settings file a session is reading. Same precedence
+ *  as scripts/lib/autocompact-window.js (`env.CLAUDE_CONFIG_DIR` else
+ *  `homedir/.claude`); the union is the conservative read of "never write the
+ *  real config dir". `env` is injectable so a test can name a profile dir
+ *  without mutating the process environment. */
+function configDirs(env = process.env) {
+  const dirs = [path.join(os.homedir(), '.claude')];
+  const override = typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
+  if (override) {
+    const abs = path.isAbsolute(override) ? override : path.resolve(override);
+    if (!dirs.some((dir) => normalizeForCompare(dir) === normalizeForCompare(abs))) dirs.push(abs);
+  }
+  return dirs;
+}
+
+/** True when `target` resolves inside a real Claude config dir (~/.claude, or
+ *  the profile dir `CLAUDE_CONFIG_DIR` selects — see configDirs).
  *  Lexical comparison alone is bypassed by symlinks (a link pointing at
  *  ~/.claude, or ~/.claude itself being a symlink to a profile dir), so both
  *  sides are compared in lexical and realpath form, case-insensitively on
  *  darwin/win32. */
-function isRealConfigPath(target) {
-  const configDir = path.join(os.homedir(), '.claude');
+function isRealConfigPath(target, env = process.env) {
+  const dirs = configDirs(env);
   // Cheap lexical pass on the normalized form; no filesystem access.
-  if (isWithinDir(path.resolve(target), configDir)) return true;
+  const lexicalTarget = path.resolve(target);
+  for (const configDir of dirs) {
+    if (isWithinDir(lexicalTarget, configDir)) return true;
+  }
   // Filesystem-order pass. `target` is passed through un-normalized on
   // purpose: the kernel resolves `..` AFTER following each symlink, so
   // <sandbox>/alias/../.claude/x.json lands in the real config dir even though
   // path.resolve() collapses it to <sandbox>/.claude/x.json. Normalizing here
   // would make the guard check a path the write never uses.
   const realTarget = resolveThroughSymlinks(target);
-  const realConfigDir = resolveThroughSymlinks(configDir);
-  if (realTarget && realConfigDir && isWithinDir(realTarget, realConfigDir)) return true;
-  return Boolean(realTarget) && isWithinDir(realTarget, configDir);
+  if (!realTarget) return false;
+  for (const configDir of dirs) {
+    const realConfigDir = resolveThroughSymlinks(configDir);
+    if (realConfigDir && isWithinDir(realTarget, realConfigDir)) return true;
+    if (isWithinDir(realTarget, configDir)) return true;
+  }
+  return false;
 }
 
 /** True when `p` — or whatever it resolves to — is an existing file that more
@@ -442,6 +471,7 @@ module.exports = {
   measureAll,
   checkGates,
   isRealConfigPath,
+  configDirs,
   splitLinkTarget,
   emitSettings,
   VALID_VALUES,

@@ -15,6 +15,7 @@ const {
   measureAll,
   checkGates,
   isRealConfigPath,
+  configDirs,
   splitLinkTarget,
 } = require('../skill-gates');
 
@@ -376,6 +377,46 @@ test('reverse probe: --emit --out through a hard link to an existing file is ref
     assert.equal(res.rc, 2, res.out);
     assert.ok(res.out.includes('hard link'), res.out);
     assert.equal(fs.readFileSync(victim, 'utf8'), '{"keep":"me"}\n', 'the linked file must be left untouched');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('reverse probe: --emit --out into a CLAUDE_CONFIG_DIR profile dir is refused (exit 2)', () => {
+  // Review finding: the guard knew only the home config dir. A seat that selects
+  // a profile dir with CLAUDE_CONFIG_DIR could point --out at that dir's
+  // settings.json and truncate the settings a live session reads. The write must
+  // be refused and the victim file must survive untouched.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-gates-cfgdir-'));
+  try {
+    const profile = path.join(tmp, 'profile');
+    fs.mkdirSync(profile);
+    const victim = path.join(profile, 'settings.json');
+    fs.writeFileSync(victim, '{"keep":"me"}\n', 'utf8');
+    const res = run(['--emit', '--role', 'main', '--out', victim], { CLAUDE_CONFIG_DIR: profile });
+    assert.equal(res.rc, 2, res.out);
+    assert.ok(res.out.includes('real Claude config dir'), res.out);
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"keep":"me"}\n', 'the profile settings.json must be left untouched');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('isRealConfigPath protects the CLAUDE_CONFIG_DIR dir and still protects the home config dir', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-gates-cfgdir-pure-'));
+  try {
+    const profile = path.join(tmp, 'profile');
+    fs.mkdirSync(profile);
+    const env = { CLAUDE_CONFIG_DIR: profile };
+    assert.equal(isRealConfigPath(path.join(profile, 'settings.json'), env), true);
+    // The union, not either-or: selecting a profile dir must not unprotect the
+    // home config dir.
+    assert.equal(isRealConfigPath(path.join(os.homedir(), '.claude', 'x.json'), env), true);
+    // A sandbox dir is still writable even with a profile dir selected.
+    assert.equal(isRealConfigPath(path.join(tmp, 'sandbox', 'settings.json'), env), false);
+    // An empty/whitespace override means "not set", per the autocompact-window precedence.
+    assert.deepEqual(configDirs({ CLAUDE_CONFIG_DIR: '   ' }), [path.join(os.homedir(), '.claude')]);
+    assert.deepEqual(configDirs({}), [path.join(os.homedir(), '.claude')]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

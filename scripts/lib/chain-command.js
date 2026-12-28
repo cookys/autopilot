@@ -7,7 +7,7 @@
  * are both mirrored into the Codex package, so this file runs there too (hooks/ is not mirrored, so the member
  * list is NOT read here: callers that need it read hooks/post-tool-chain-lib.js, the single source of MEMBERS).
  *
- * parseChainCommand(cmd) -> null   when the executed script is neither post-tool-chain.js nor stop-aggregator.js (M0; its result carries chain: 'stop-aggregator')
+ * parseChainCommand(cmd) -> null   when the executed script is neither post-tool-chain.js, stop-aggregator.js (M0) nor subagent-start-chain.js (each carries chain: <name>)
  *                        -> { members: [stem, ...] }  ordered, as written on the command line
  *                        -> throws Error              when it IS the chain but cannot be read with certainty
  *                           (unterminated quote, unquoted shell operator, no member named, bad member token).
@@ -61,7 +61,7 @@ function parseChainCommand(cmd) {
   let parsed;
   try { parsed = tokenize(cmd); } catch (e) {
     // an unreadable command is only an error when it plausibly is the chain
-    if (/post-tool-chain|stop-aggregator/.test(String(cmd))) throw new Error(`chain command cannot be parsed (${e.message}): ${cmd}`);
+    if (/post-tool-chain|stop-aggregator|subagent-start-chain/.test(String(cmd))) throw new Error(`chain command cannot be parsed (${e.message}): ${cmd}`);
     return null;
   }
   const { tokens, unsafe } = parsed;
@@ -72,7 +72,7 @@ function parseChainCommand(cmd) {
     while (at < tokens.length && tokens[at].startsWith('-')) at += 1;
   }
   const script = at < tokens.length ? path.basename(tokens[at]) : '';
-  if (script !== 'post-tool-chain.js' && script !== 'stop-aggregator.js') return null;
+  if (script !== 'post-tool-chain.js' && script !== 'stop-aggregator.js' && script !== 'subagent-start-chain.js') return null;
   const name = script.replace(/\.js$/, '');
   if (unsafe) throw new Error(`${name} command uses shell syntax this parser does not interpret: ${cmd}`);
   let members = tokens.slice(at + 1);
@@ -86,7 +86,7 @@ function parseChainCommand(cmd) {
   // post-tool-chain keeps its original shape; the Stop aggregator (M0) is told apart by `chain`.
   if (pre) return { members, parallel: true, pre: true };
   if (parallel) return { members, parallel: true };
-  return name === 'post-tool-chain' ? { members } : { members, chain: name };
+  return name === 'post-tool-chain' ? { members } : { members, chain: name }; // stop-aggregator and subagent-start-chain carry their name
 }
 
 // `sh <p>hooks/fleet-hook-run.sh <name> [args]` runs hooks/<name>.js (the wrapper's node fallback). Readers of

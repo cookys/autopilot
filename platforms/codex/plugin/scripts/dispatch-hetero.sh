@@ -51,10 +51,6 @@
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
 #                                             #   Result JSON includes allow_merged:true.
 #       [--allow-umbrella]                    # 已無作用，保留相容。
-#       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
-#                                             #   With no --fleet-task, no env task and no
-#                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
-#                                             #   yet becomes the Fleet-Task (scripts/lib/fill-block.js claim).
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
@@ -300,7 +296,6 @@
 #       [--kimi-bin kimi]                      # explicit local Kimi CLI fixture seam; default broker
 #       [--qoder-bin qoderclicn]               # alternate/pinned Qoder CLI CN (test seam)
 #       [--qoder-config-dir <dir>]             # passed as --config-dir only when set
-#       [--cursor-fast]                        # retained legacy option; refused by the broker
 #       [--agy-edit-only]                      # agy only: forbid shell and git in the worker turn
 #                                              #   (edit files only; the wrapper commits). Default
 #                                              #   off since 2026-12-09: agy runs a short

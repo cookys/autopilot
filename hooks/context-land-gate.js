@@ -232,7 +232,10 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     if (afterStop) cur.afterStop = { at: Date.now(), calls: st.calls || 0, tries: 0 };
     else delete cur.afterStop;
     // The running list travels with the deferral, so the worker's clear can still put it in the handoff.
-    if (carry && Array.isArray(carry.background_tasks)) cur.carry = { background_tasks: carry.background_tasks };
+    if (carry) {
+      cur.carry = {};
+      for (const key of ['background_tasks', 'session_crons']) if (Object.hasOwn(carry, key)) cur.carry[key] = carry[key];
+    }
     else delete cur.carry;
     if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
     else {

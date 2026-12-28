@@ -184,6 +184,7 @@ function liveUnion(profile) {
   let unavailable = false;
   let unavailableReason = null;
   for (const src of Object.values(profile.sources || {})) {
+    if (src && src.status === 'cached') { unavailable = true; unavailableReason = unavailableReason || src.reason || 'cached'; continue; }
     if (!src || src.sections === undefined && src.rows === undefined) continue;
     if (src.status === 'unavailable') unavailable = true; // 'partial'（有 stdout）仍貢獻可比對的單號，不再整段視為不可用
     const groups = src.sections ? LIVE_SECTIONS.map((n) => src.sections[n]).filter(Boolean) : [src];

@@ -10,7 +10,7 @@ const WRITER = path.join(__dirname, 'handoff-write.js');
 const ID1 = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 
 // Sandbox: handoff root, a fake `fleet` (FLEET_BIN), and a throwaway git repo as cwd. No real fleet is touched.
-function sandbox({ resume, operator = 'ok', sleep = 0 } = {}) {
+function sandbox({ resume, operator = 'ok', sleep = 0, envExtra = {} } = {}) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-write-'));
   const resumeFile = path.join(d, 'resume.txt');
   fs.writeFileSync(resumeFile, resume === undefined ? `IN_FLIGHT (2)\n  ${ID1} working x\n  01M8Q7AVS0DF2PRNWNXBK7J5H9 waiting y\nUNLANDED (0)\nNEEDS_REPLY (1)\n  msg-1 hi\n` : resume);
@@ -27,7 +27,7 @@ esac
   const g = (...a) => spawnSync('git', a, { cwd: repo, stdio: 'ignore' });
   g('init', '-q'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
   fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
-  const env = { ...process.env, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, AUTOPILOT_SCRUB_HOSTS: 'fakebox' };
+  const env = { ...process.env, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, AUTOPILOT_SCRUB_HOSTS: 'fakebox', ...envExtra };
   const run = (extra = []) => spawnSync(process.execPath, [WRITER, '--seat', 'pm--claude', '--role', 'pm', '--cwd', repo, ...extra], { env, encoding: 'utf8' });
   const seatDir = path.join(d, 'root', 'pm--claude');
   const read = (res) => fs.readFileSync(path.join(seatDir, JSON.parse(res.stdout).file), 'utf8');
@@ -69,6 +69,92 @@ test('a source that times out degrades to unavailable and the file is still writ
   assert.match(t, /### fleet_resume \(status: unavailable, observed_at: /);
   assert.match(t, /timeout 300ms/);
   assert.match(t, /### git \(status: ok, observed_at: /);
+});
+
+test('the 查單 source gets its own 15 s default: a 5 s fleet read still lands, other sources keep 3 s', () => {
+  const sb = sandbox({ sleep: 5 });
+  const r = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.match(t, /### fleet_resume \(status: ok, observed_at: \d{4}-\d{2}-\d{2}T/);
+  assert.match(t, /"IN_FLIGHT":\{"total":2,"shown":2/);
+  assert.match(t, /### operator \(status: unavailable, observed_at: /);
+  assert.match(t, /"reason":"timeout 3000ms"/);
+});
+
+test('AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS still takes precedence over the 15 s 查單 default', () => {
+  const sb = sandbox({ sleep: 5, envExtra: { AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS: '1500' } });
+  const r = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.match(t, /### fleet_resume \(status: unavailable, observed_at: /);
+  assert.match(t, /"reason":"timeout 1500ms"/);
+});
+
+test('an unreadable fleet read serves the last successful read as status cached, with its original time', () => {
+  const sb = sandbox();
+  const ok = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  const cacheFile = path.join(sb.seatDir, 'FLEET_RESUME_CACHE.json');
+  assert.ok(fs.existsSync(cacheFile), 'a successful 查單 read stores the cache in the seat handoff dir');
+  const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.ok(Number.isFinite(cached.at));
+  assert.ok(Date.parse(cached.observed_at));
+  // the fleet now fails the pm resume read (non-zero exit, no stdout); other sources stay fine
+  fs.writeFileSync(path.join(sb.d, 'fleet'), `#!/bin/sh
+case "$*" in
+  *--check*) echo '{"last_operator":"先做 P1。"}' ;;
+  *tasks*) echo '[]' ;;
+  *) exit 7 ;;
+esac
+`, { mode: 0o755 });
+  const bad = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(bad.status, 0, bad.stderr);
+  const t = sb.read(bad);
+  const m = /### fleet_resume \(status: cached, observed_at: (\S+)\)/.exec(t);
+  assert.ok(m, `fleet_resume served from cache:\n${t.slice(0, 800)}`);
+  const t1 = sb.read(ok);
+  const orig = /### fleet_resume \(status: ok, observed_at: (\S+)\)/.exec(t1)[1];
+  assert.strictEqual(m[1], orig, 'the cached source carries the ORIGINAL read time, not this run');
+  assert.match(t, /"IN_FLIGHT":\{"total":2,"shown":2/);
+  // the cached ticket ids are NOT a live 在途 basis: this run's index row carries no open_ids
+  const rows = fs.readFileSync(path.join(sb.seatDir, 'index.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(rows[0].open_ids.length > 0, 'the live run recorded its open ids');
+  assert.deepStrictEqual(rows[rows.length - 1].open_ids, []);
+  assert.match(t, /work_cursor: /);
+});
+
+test('no cache yet and the fleet unreadable stays unavailable (no fake data)', () => {
+  const sb = sandbox();
+  fs.writeFileSync(path.join(sb.d, 'fleet'), `#!/bin/sh
+case "$*" in
+  *--check*) echo '{"last_operator":"先做 P1。"}' ;;
+  *tasks*) echo '[]' ;;
+  *) exit 7 ;;
+esac
+`, { mode: 0o755 });
+  const r = sb.run(['--trigger', 'manual']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.match(t, /### fleet_resume \(status: unavailable, observed_at: /);
+  assert.ok(!t.includes('status: cached'));
+});
+
+test('liveUnion skips cached sources: their ticket ids are not a live 在途 basis', () => {
+  const { liveUnion } = require('./lib/handoff-note-validate.js');
+  const id = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
+  const cached = liveUnion({
+    sources: { fleet_resume: { status: 'cached', observed_at: '2026-12-01T00:00:00Z', reason: 'x', sections: { IN_FLIGHT: { total: 1, shown: 1, rows: [`${id} working x`] } } } },
+    open_ids: [],
+  });
+  assert.strictEqual(cached.ids.size, 0);
+  assert.strictEqual(cached.unavailable, true);
+  const live = liveUnion({
+    sources: { fleet_resume: { status: 'ok', sections: { IN_FLIGHT: { total: 1, shown: 1, rows: [`${id} working x`] } } } },
+    open_ids: [],
+  });
+  assert.ok(live.ids.has(id));
+  assert.strictEqual(live.unavailable, false);
 });
 
 test('hub_truncated is set when the resume output says 已截斷 (bad way 2)', () => {
@@ -117,10 +203,10 @@ test('scrub rejects with the position, writes nothing, and does not mask (bad wa
 
   const sb2 = sandbox();
   const note = path.join(sb2.d, 'n.md');
-  fs.writeFileSync(note, '第一行\n見 /home/bob/x 與 192.168.0.5\n');
+  fs.writeFileSync(note, `第一行\n見 ${sb2.d}/x 與 fakebox 和 192.168.0.5\n`);
   const r2 = sb2.run(['--trigger', 'manual', '--model-note-file', note]);
   assert.strictEqual(r2.status, 2);
-  assert.match(r2.stderr, /model_note:2:\d+ home_path "\/home\/bob"/);
+  assert.match(r2.stderr, /model_note:2:\d+ hostname "fakebox"/);
   assert.match(r2.stderr, /model_note:2:\d+ ipv4 "192\.168\.0\.5"/);
 });
 

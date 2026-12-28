@@ -233,4 +233,35 @@ function readBackground(dir) {
   } catch { return null; }
 }
 
-module.exports = { writeBackground, readBackground, BACKGROUND_FILE, commit, root, seatDir, normAddress, v2Key, v2Dir, handoffFiles, resolveDir, writeMigratedMarker, readMigratedAddress, withLock, mkdir0700, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };
+function writeBackgroundJson(seat, address, { sessionId, items }, env = process.env) {
+  try {
+    const dir = resolveDir(seat, address, env);
+    mkdir0700(dir);
+    writeAtomic(path.join(dir, 'background.json'), JSON.stringify({ schema_version: 1, seat, session_id: sessionId || null, written_at: new Date().toISOString(), items }));
+    return true;
+  } catch { return false; }
+}
+function readBackgroundJson(dir) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, 'background.json'), 'utf8'));
+    return v && v.schema_version === 1 && (v.items === null || Array.isArray(v.items)) && Number.isFinite(Date.parse(v.written_at)) ? v : null;
+  } catch { return null; }
+}
+
+function writeResumeCache(seat, address, stdout, env = process.env) {
+  try {
+    const dir = resolveDir(seat, address, env);
+    mkdir0700(dir);
+    const at = Date.now();
+    writeAtomic(path.join(dir, 'FLEET_RESUME_CACHE.json'), JSON.stringify({ at, observed_at: new Date(at).toISOString(), stdout }));
+    return true;
+  } catch { return false; }
+}
+function readResumeCache(seat, address, env = process.env) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(resolveDir(seat, address, env), 'FLEET_RESUME_CACHE.json'), 'utf8'));
+    return v && Number.isFinite(v.at) && Number.isFinite(Date.parse(v.observed_at)) && typeof v.stdout === 'string' ? v : null;
+  } catch { return null; }
+}
+
+module.exports = { writeResumeCache, readResumeCache, writeBackgroundJson, readBackgroundJson, writeBackground, readBackground, BACKGROUND_FILE, commit, root, seatDir, normAddress, v2Key, v2Dir, handoffFiles, resolveDir, writeMigratedMarker, readMigratedAddress, withLock, mkdir0700, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };

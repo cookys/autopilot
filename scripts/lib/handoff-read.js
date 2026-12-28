@@ -150,6 +150,14 @@ function wrap(attrs, inner) {
 
 // The list a clear left behind, only for the session that clear opened (source=clear, written within the hour).
 function backgroundLines(dir, source, now) {
+  const snapshot = source === 'clear' ? store.readBackgroundJson(dir) : null;
+  if (snapshot && now - Date.parse(snapshot.written_at) <= BG_FRESH_MS) {
+    const items = snapshot.items || [];
+    const active = items.filter((r) => r.survives_clear !== false);
+    const restart = items.filter((r) => r.survives_clear === false);
+    const line = (r) => `- ${r.id}（${r.kind}）${r.summary || ''}`;
+    return [...active.slice(0, BG_ROWS).map(line), ...(restart.length ? ['要重起', ...restart.slice(0, BG_ROWS).map(line)] : [])];
+  }
   const bg = source === 'clear' ? store.readBackground(dir) : null;
   if (!bg || now - bg.at > BG_FRESH_MS) return [];
   const lines = bg.rows.slice(0, BG_ROWS).map((r) => `- ${r.id}（${r.type}）${r.description || ''}`);
@@ -162,7 +170,7 @@ function fit({ attrs, flags, live, opLine, body, bodyTitle, conflictLines, index
   const sec = (liveText, bodyText, cutNote) => {
     const parts = [];
     if (flags.length) parts.push(flags.join('\n'));
-    if (bgLines.length) parts.push(`${BG_HEAD}（清對話不會停掉它們，做完的通知會送進這個對話）\n${bgLines.join('\n')}`);
+    if (bgLines.length) parts.push(`${BG_HEAD}\n${bgLines.join('\n')}`);
     if (live !== null) parts.push(`## 即時段\n${liveText}`);
     if (bodyText !== null) parts.push(`${bodyTitle}\n${opLine ? `${opLine}\n` : ''}${bodyText}${cutNote || ''}`);
     else if (opLine) parts.push(`${bodyTitle}\n${opLine}`);

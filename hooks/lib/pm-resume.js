@@ -638,7 +638,12 @@ function buildResumeParts(payload, { env = process.env, runner, fromCache = fals
   const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   const fromFallback = (reason) => {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [], unknown: true }, env);
-    return { parts: [{ name: 'resume', text: unknownLine(reason) + lostContactRuns(seat.member, run, env) }], report: null };
+    const text = unknownLine(reason) + lostContactRuns(seat.member, run, env);
+    if (storeMode) {
+      const handoff = storeHandoff(seat, source, null, { env, run });
+      if (handoff.kind !== 'none') { recordRead(); return { parts: [{ name: 'resume', text: text + `\n${handoff.text}` }], report: null }; }
+    }
+    return { parts: [{ name: 'resume', text }], report: null };
   };
   // 即時，因為這段 resume 是席位要照著做的 IN_FLIGHT；讀舊表會把已結的單再派一次。
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);

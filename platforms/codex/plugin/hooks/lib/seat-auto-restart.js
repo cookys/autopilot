@@ -217,6 +217,18 @@ function backgroundList(payload) {
   });
 }
 
+function backgroundJsonItems(payload) {
+  if (!payload || (!Object.hasOwn(payload, 'background_tasks') && !Object.hasOwn(payload, 'session_crons'))) return null;
+  const clean = (v, max) => String(v || '').replace(/[\s<>]+/g, ' ').trim().slice(0, max);
+  const items = runningRows(payload).filter((r) => BG_CLEAR_SURVIVES.has(rowType(r))).map((r) => ({
+    kind: rowType(r) === 'bash' ? 'shell' : rowType(r), id: clean(r.id, 64), summary: clean(r.description, 200), survives_clear: true,
+  }));
+  for (const r of (Array.isArray(payload.session_crons) ? payload.session_crons : [])) {
+    if (r) items.push({ kind: 'cron', id: clean(r.id, 64), summary: clean(r.prompt || r.summary || r.description || r.command, 200), survives_clear: false });
+  }
+  return items;
+}
+
 // Count the distinct bound works from the Stop payload and the session's agent stamps. Under survivesClear the stamps
 // (subagents only) are skipped, but only when the payload carries background_tasks to judge and list them from.
 function hasRunningBackgroundWork(payload, sid, env = process.env, { survivesClear = false } = {}) {
@@ -418,6 +430,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
+    if (action === 'clear') {
+      try { require('../../scripts/lib/handoff-store.js').writeBackgroundJson(member, addr, { sessionId: sid, items: backgroundJsonItems(payload) }, env); } catch { /* best effort */ }
+    }
     if (survivesClear) {
       // The handoff the new session reads must name what is still running. Best effort: never holds the clear.
       try { require('../../scripts/lib/handoff-store.js').writeBackground(member, addr, backgroundList(payload), sid, env); } catch { /* list only */ }
@@ -549,4 +564,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { backgroundJsonItems, writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

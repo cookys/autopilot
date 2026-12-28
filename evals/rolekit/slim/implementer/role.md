@@ -10,6 +10,6 @@ Hard rules:
 - Never read or print credentials.
 - No host names or addresses in files; do not add CI.
 - Project instruction files are not loaded for you. Every other project rule you need is in the task.
-A9: delegate mechanical or read-only work to a cheap seat; keep judgment and irreversible acts.
+A9: do all work yourself with the tools listed; do not delegate.
 
 Finish by stating the acceptance command you ran, its exit code, and the files you changed.

@@ -107,9 +107,9 @@ trap cleanup EXIT
 echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot raise own oom_score_adj to $INJ_ADJ for injection"
 
 # Fake bridge + fake engine, both children of a timeout(1) wrapper.
-# make_bridge: <snippet-file> <out-script>
+# make_bridge: <snippet-file> <out-script> <engine-ready-file>
 make_bridge() {
-  local snip="$1" out="$2"
+  local snip="$1" out="$2" ready="$3"
   # The readiness probe's liveness line: matched by a built pattern, not by
   # writing the word (isolate-entry's fallback danger scan reads this file).
   _live_probe="$(printf '%s' 'ki''ll' ' -0 ')"
@@ -134,17 +134,23 @@ make_bridge() {
           -e 'if node -e' "$out" > "$out.tmp" && mv "$out.tmp" "$out"
   # Force the readiness gate open: the fake bridge is already running above.
   sed -i -e 's/^\([[:space:]]*\)_ok=0/\1_ok=1/' -e 's/^\([[:space:]]*\)ok=0/\1ok=1/' "$out"
-  # The bridge is a backgrounded sleep; the engine is the final exec. Both
-  # are short-lived and reaped by `wait` in run_snippet_case — no signal
+  # The bridge is a backgrounded sleep; the engine is the final exec. The fake
+  # engine touches its ready file only after exec, i.e. strictly after the
+  # bump+clamp block has run, so a reader that waits for the file can never
+  # observe the inherited adj — the bug in the old first-child poll. Both
+  # sleeps are 3 s and reaped by `wait` in run_snippet_case — no signal
   # words, so the isolation-fallback danger scan never masks this test.
   printf 'sleep 3 &\n' >> "$out"
+  printf 'touch %s\n' "$ready" >> "$out"
   printf 'exec sleep 3\n' >> "$out"
 }
 
 run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
   local label="$1" snip="$2" expect="$3" got=""
   local out="$TEST_TMP/run-$label.sh"
-  make_bridge "$snip" "$out"
+  local ready="$TEST_TMP/engine-ready-$label"
+  rm -f "$ready"
+  make_bridge "$snip" "$out" "$ready"
   # The bump+clamp block must survive the adaptation (except for the stripped
   # negative control, whose whole point is that it is absent).
   if [ "${4:-1}" = 1 ] && ! bump_present "$out"; then
@@ -153,13 +159,22 @@ run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
   fi
   timeout 10 bash "$out" 2>/dev/null &
   local wrapper=$!
-  # The engine is the last child; poll for its pid, then read its adj back.
+  # Do not read adj by child appearance: the first child pid exists from the
+  # very first fork, long before the bump+clamp block runs. Wait (bounded)
+  # for the fake engine's ready file — written only after exec, i.e. after
+  # the bump — then take the wrapper's current child and read its adj.
   local pid="" i
   for i in $(seq 1 100); do
-    pid="$(first_child "$wrapper" 2>/dev/null || true)"
-    [ -n "$pid" ] && [ -d "/proc/$pid" ] && break
+    [ -f "$ready" ] && break
     sleep 0.1
   done
+  if [ -f "$ready" ]; then
+    for i in $(seq 1 10); do
+      pid="$(first_child "$wrapper" 2>/dev/null || true)"
+      [ -n "$pid" ] && [ -d "/proc/$pid" ] && break
+      sleep 0.1
+    done
+  fi
   [ -n "$pid" ] && got="$(cat "/proc/$pid/oom_score_adj" 2>/dev/null || true)"
   # Both sleeps are 3 s and timeout(1) bounds the wrapper at 10 s: wait for
   # natural exit instead of signalling (isolation-fallback danger words).
@@ -167,13 +182,20 @@ run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
   [ "$got" = "$expect" ]
 }
 
-run_snippet_case "ccshim" "$TEST_TMP/ccshim.snippet" "$((INJ_ADJ + 100))" && \
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || \
-  fail "cc-shim snippet: executed engine adj is not seat+100 (read back from /proc)"
+# Expected engine adj: seat+100, clamped to the kernel max 1000. An ambient
+# seat adj above 900 (INJ_ADJ inherits it) makes the unclamped sum exceed the
+# kernel ceiling, where the write is rejected and the snippet's clamp lands
+# the engine at exactly 1000.
+EXPECT_ADJ="$((INJ_ADJ + 100))"
+[ "$EXPECT_ADJ" -le 1000 ] || EXPECT_ADJ=1000
 
-run_snippet_case "opencode" "$TEST_TMP/opencode.snippet" "$((INJ_ADJ + 100))" && \
+run_snippet_case "ccshim" "$TEST_TMP/ccshim.snippet" "$EXPECT_ADJ" && \
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || \
-  fail "opencode snippet: executed engine adj is not seat+100 (read back from /proc)"
+  fail "cc-shim snippet: executed engine adj is not min(seat+100,1000) (read back from /proc)"
+
+run_snippet_case "opencode" "$TEST_TMP/opencode.snippet" "$EXPECT_ADJ" && \
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || \
+  fail "opencode snippet: executed engine adj is not min(seat+100,1000) (read back from /proc)"
 
 # ── 3. clamp: inherited 950 must land at 1000, not stay at 950 ─────────────
 echo "$CLAMP_INJ" > "$ADJ_F" 2>/dev/null || fail "cannot raise own oom_score_adj to $CLAMP_INJ for clamp probe"
@@ -199,6 +221,27 @@ fi
 echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the stripped control"
 if run_snippet_case "stripped" "$TEST_TMP/stripped.snippet" "$((INJ_ADJ + 100))" 0; then
   fail "negative control: stripped copy still moves the engine to seat+100 — check is not detecting the fix"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+
+# ── 5. negative control, opencode leg: same strip, same executed check ──────
+# The cc-shim control above exercises only the cc-shim snippet; the opencode
+# snippet carries its own copy of the bump+clamp block and gets its own
+# stripped mutant: extract it from the same stripped dispatcher, require the
+# bump legs gone, and run the same executed check — it must go red (engine
+# still at the inherited seat adj, not seat+100).
+extract_opencode "$TEST_TMP/stripped-dispatcher" > "$TEST_TMP/stripped-oc.snippet" \
+  || fail "opencode stripped extraction failed"
+[ -s "$TEST_TMP/stripped-oc.snippet" ] || fail "opencode stripped extraction is empty"
+if bump_present "$TEST_TMP/stripped-oc.snippet"; then
+  fail "opencode negative control: stripped copy still carries the bump+clamp lines"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the opencode stripped control"
+if run_snippet_case "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$((INJ_ADJ + 100))" 0; then
+  fail "opencode negative control: stripped copy still moves the engine to seat+100 — check is not detecting the fix"
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi

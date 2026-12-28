@@ -51,7 +51,7 @@ const { spawnSync, spawn } = require('child_process');
 const { readContextBudget } = require('../scripts/lib/config-path.js');
 const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
-const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat } = require('./context-budget-lib.js');
+const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, noteCovers } = require('./context-budget-lib.js');
 const { gateHint } = require('./lib/gate-hint.js');
 const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
 const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
@@ -371,7 +371,7 @@ function main() {
     const gate = seatName ? gateStatus(seatName) : null;
     let landed = null;
     // The store note must also be at least as new as the fire (its index row ts): an old valid note does not land a new fire.
-    const noteFresh = gate && gate.valid && Date.parse(gate.ts) >= newestFireAt;
+    const noteFresh = noteCovers(st, gate, newestFireAt);
     if (gate) landed = noteFresh ? gate.path : null;
     else {
       for (const p of paths) {

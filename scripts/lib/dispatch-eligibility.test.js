@@ -158,10 +158,10 @@ test('marked row with body/done_when/doneWhen still reads task show; unreadable 
   }
 })
 
-test('go approvals: a recorded approval no longer refuses (01MATKAC9X5G9PBB9PMWDXQ44C); unreadable still fails closed', () => {
+test('approvals: unreadable read does not refuse (01MATKAC9X5G9PBB9PMWDXQ44C); approval is not a skip', () => {
   const base = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ ...row({}), refill_ok: true }) } }
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true, 'a go approval is not a skip')
-  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'unreadable' }) }).reason, 'approvals_unreadable')
+  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'unreadable' }) }).ok, true, 'unreadable approvals must not block an eligible ticket')
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [] }) }).ok, true)
 })
 

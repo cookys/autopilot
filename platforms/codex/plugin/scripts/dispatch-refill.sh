@@ -44,7 +44,7 @@
 #   --manual     human-only: --task <id> --manual (and no --target) is a hand dispatch, exempt
 #                from the automatic-refill opt-in / live-service refusals (a recorded go approval
 #                is not a skip — 01MATKAC9X5G9PBB9PMWDXQ44C; the automatic refusals are
-#                no_refill_optin, live_service and the approvals_unreadable fail-closed gate).
+#                no_refill_optin and live_service only — approvals are informational).
 #                --manual without --task, or with --target, is a usage error. Automatic entries
 #                never pass it.
 #
@@ -1640,18 +1640,13 @@ refill_optin_gate() {
     opted_in) : ;;
     *) echo "refill: skip task=$id reason=show_unreadable" >&2; printf 'show_unreadable'; return 0 ;;
   esac
-  local appr
-  appr="$(fleet_approvals_row "$id")"
-  local appr_verdict
-  # A recorded approval is NOT a skip (01MATKAC9X5G9PBB9PMWDXQ44C): the verdict is a
-  # readability gate only — unreadable refuses fail closed, a readable read passes.
-  appr_verdict="$(printf '%s' "$appr" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.status==="ok" ? "ok" : "approvals_unreadable")}catch{process.stdout.write("approvals_unreadable")}});' 2>/dev/null)"
-  case "$appr_verdict" in
-    ok) printf 'ok' ;;
-    *)
-      echo "refill: skip task=$id reason=approvals_unreadable" >&2
-      printf 'approvals_unreadable' ;;
-  esac
+  # Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded
+  # approval is NOT a skip and an unreadable read is NOT a refusal — the gate
+  # is gone. The read is still taken (callers may record it) but its verdict
+  # never gates the ticket; the automatic refusals left are the ones above
+  # (no_refill_optin / live_service) and the show read.
+  fleet_approvals_row "$id" >/dev/null 2>&1 || true
+  printf 'ok'
 }
 
 # A version that already completed or failed confirmed stays settled — the same
@@ -1912,6 +1907,18 @@ if [ -n "$TARGET" ]; then
   else
     target_reason="ok"
   fi
+  # Every eligible ticket the round does NOT start names its cause (01MATKAC9X5G9PBB9PMWDXQ44C):
+  # a water-level / slot cap that stops short of the eligible list, a gateway
+  # with no free slot, or an unreadable gateway read. The start loop below
+  # prints the over-cap tail (slots_full / slots_unreadable / cap_exceeded);
+  # here the cases that never reach the loop print for EVERY eligible ticket.
+  if [ -n "$target_eligible_ids" ] && { [ -n "$target_reason" ] || [ "$target_cap" -lt "$target_eligible" ]; }; then
+    case "$target_reason" in
+      at_target) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=at_target" >&2; done ;;
+      slots_full) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=slots_full" >&2; done ;;
+      slots_unreadable) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=slots_unreadable" >&2; done ;;
+    esac
+  fi
   started_ids=""
   target_census() { # <eligible> <started> <reason>
     local at
@@ -1967,6 +1974,20 @@ if [ -n "$TARGET" ]; then
       # visible on stdout, not only in the census. The round exits 0 right after: the classic
       # path must NOT run behind a refused admission (the census is already written; letting
       # 4b re-admit would double-write the record the round declined to reserve).
+      # The refused pin itself names its cause on stderr too (01MATKAC9X5G9PBB9PMWDXQ44C):
+      # cap-bound refusals (target_reason ok but cap 0, or a capacity reason) are
+      # slots_full / slots_unreadable / at_target; other refusals keep target_reason.
+      if [ "$pin_refused" -eq 0 ]; then
+        if [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; then
+          echo "refill: skip task=$cid reason=$target_reason" >&2
+        elif [ "$target_headroom" -eq 0 ]; then
+          echo "refill: skip task=$cid reason=at_target" >&2
+        elif [ "$target_free" = "0" ]; then
+          echo "refill: skip task=$cid reason=slots_full" >&2
+        else
+          echo "refill: skip task=$cid reason=cap_exceeded" >&2
+        fi
+      fi
       echo "TARGET_NOT_STARTED reason=${target_reason:-cap_zero}"
     else
       token="$(node -e 'process.stdout.write(require("crypto").randomBytes(12).toString("hex"))')"
@@ -1996,7 +2017,19 @@ if [ -n "$TARGET" ]; then
   if [ -z "$target_reason" ] || [ "$target_reason" = "ok" ]; then
     n=0
     for cid in $target_eligible_ids; do
-      [ "$n" -lt "$target_cap" ] || break
+      if [ "$n" -ge "$target_cap" ]; then
+        # Over the cap: the ticket is eligible but not started. Name why — a
+        # gateway with a smaller free count than the cap, a slot cap, or the
+        # water level. (The cap-0 cases print above and never reach here.)
+        if [ "$target_free" != "" ] && [ "$target_cap" -eq "$target_free" ] && [ "$target_cap" -lt "$SLOTS" ] && [ "$target_cap" -lt "$target_headroom" ]; then
+          echo "refill: skip task=$cid reason=slots_full" >&2
+        elif [ "$target_cap" -lt "$SLOTS" ]; then
+          echo "refill: skip task=$cid reason=at_target" >&2
+        else
+          echo "refill: skip task=$cid reason=cap_exceeded" >&2
+        fi
+        continue
+      fi
       n=$((n + 1))
       if [ "$DRY_RUN" -eq 1 ]; then
         echo "refill: target dry-run seat=$SEAT task=$cid target=$TARGET active=$target_active reserved=$target_reserved cap=$target_cap"

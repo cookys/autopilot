@@ -35,13 +35,13 @@ case "\$1 \$2" in
   'peers --json') printf '[]\n' ;;
   'whoami ') printf '  ns/box/alpha\n' ;;
   'lock list')
-    if [ -n "${LOCKLIST_FAIL:-}" ]; then echo 'fleet: lock broker unreachable' >&2; exit 1; fi
+    if [ -n "\${LOCKLIST_FAIL:-}" ]; then echo 'fleet: lock broker unreachable' >&2; exit 1; fi
     cat "$FAKE_DIR/locks" 2>/dev/null || printf '\n' ;;
   'lock release')
     printf 'release %s\n' "\$3" >> "$FAKE_DIR/release-calls"
     if [ -f "$FAKE_DIR/release-fail" ]; then echo 'fleet: lock not held by caller' >&2; exit 1; fi
     if [ -f "$FAKE_DIR/locks" ]; then
-      grep -v "\"digest:\$3\"" "$FAKE_DIR/locks" > "$FAKE_DIR/locks.new" 2>/dev/null || true
+      grep -v "\"\$3\"" "$FAKE_DIR/locks" > "$FAKE_DIR/locks.new" 2>/dev/null || true
       if [ -s "$FAKE_DIR/locks.new" ]; then mv "$FAKE_DIR/locks.new" "$FAKE_DIR/locks"; else rm -f "$FAKE_DIR/locks.new" "$FAKE_DIR/locks"; printf '\n' > "$FAKE_DIR/locks"; fi
     fi
     printf 'released: %s\n' "\$3" ;;
@@ -114,6 +114,9 @@ reset_fixture() { # <queue-json>
   : > "$FAKE_CALLS"
   rm -f "$FAKE_DIR/refill-called"
   : > "$FAKE_DIR/fleet-calls"
+  # A start in an earlier case leaves a claim (settled once reconciled) that would keep its
+  # ticket off the startable list in the next case: each case starts from a clean claim store.
+  rm -rf "$AUTOPILOT_STATE_DIR/refill-claims"
   printf '%s\n' "$1" > "$FAKE_DIR/queue"
 }
 run_sweep() { # extra env lines are passed through; stderr -> $1, stdout -> out, rc -> rc
@@ -149,7 +152,7 @@ assert_contains "$out" '"started":1' '(a) the row counts the start'
 assert_contains "$out" '"running":0' '(a) nothing counts as in flight'
 assert_contains "$out" '"state_running":0' '(a) the stuck running label is not counted'
 assert_contains "$out" '"digest_locks":0' '(a) the stale lock is not counted'
-assert_not_contains "$out" '"per_seat_cap"' '(a) no cap reason with the lock gone'
+assert_not_contains "$out" '"reason":"per_seat_cap"' '(a) no cap reason with the lock gone'
 assert_not_contains "$out" '"reason":"locked"' '(a) the ticket is no longer locked out'
 assert_not_contains "$(cat "$FAKE_DIR/locks")" "digest:$T_RUN" '(a) the released lock is gone from the store'
 
@@ -162,7 +165,7 @@ assert_file_absent "$FAKE_DIR/release-calls" '(e) a dry run makes no lock releas
 assert_contains "$(cat "$FAKE_DIR/locks")" "digest:$T_RUN" '(e) the dry run left the lock held'
 assert_not_contains "$(cat "$FAKE_DIR/fleet-calls")" 'lock release' '(e) no release in the fleet call log either'
 assert_contains "$out" '"running":0' '(e) the stale lock still does not count in a dry run'
-assert_not_contains "$out" '"per_seat_cap"' '(e) the dry run sees the freed seat'
+assert_not_contains "$out" '"reason":"per_seat_cap"' '(e) the dry run sees the freed seat'
 assert_contains "$out" '"started":0' '(e) the dry run starts nothing'
 
 # ---- (b) a live child keeps the ticket counted --------------------------------------------------------

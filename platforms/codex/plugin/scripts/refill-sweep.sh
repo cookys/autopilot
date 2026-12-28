@@ -1463,7 +1463,13 @@ while IFS=$'\t' read -r id status; do
         rel_out="$(timeout 10 "$FLEET" lock release "digest:$id" 2>/dev/null)" || rel_out=""
         case "$rel_out" in
           "released:"*) echo "refill-sweep: stale digest lock task=$id lock=digest:$id released" >&2 ;;
-          *) echo "refill-sweep: stale digest lock task=$id lock=digest:$id release refused (answered: ${rel_out:-no answer})" >&2 ;;
+          *)
+            echo "refill-sweep: stale digest lock task=$id lock=digest:$id release refused (answered: ${rel_out:-no answer})" >&2
+            # A refused release leaves the lock held on the hub: the ticket stays off the
+            # startable list (a dispatch would collide with the ACTIVE lock) but the sweep-side
+            # count is freed — it is not counted, not retried, and the hub keeps the lock.
+            lock_ids="${lock_ids}${id}"$'\n'
+            continue ;;
         esac
       fi
       continue ;;

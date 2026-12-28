@@ -18,7 +18,8 @@
 //   --model            the model name the review was dispatched for; default GLM-5.3-Flash.
 //                      Matched case-insensitively, whole-token: "glm" also matches
 //                      "GLM-5.3-Flash" and "glm-4.6", but never "glmish".
-//   --root             repeatable. A directory of review records to scan (default: none, so only
+//   --root             repeatable. A directory of review records to scan (the named shapes above
+//                      plus direct result files recognized by content; default: none, so only
 //                      the dispatch ledger is read).
 //   --repo             the git repo the merge question is asked of (default: this repo).
 //   --ref              the ref a reviewed head is tested for ancestry against (default
@@ -38,7 +39,8 @@
 //      `served_by.runner` (the runner that actually served the response, blank when nothing named
 //      one); record path = the ledger file.
 //
-//   2. review records under each --root, found by NAME, not by content:
+//   2. review records under each --root, found by name — and, for files no name claims, by
+//      content:
 //      - `review.json` — a seat result in the shapes scripts/dispatch-review.sh emits
 //        (schemas/review-result.schema.json): model, runner, verdict, status, head_sha.
 //      - `receipt-<phase>.json` — the hetero-review-loop.js finalize receipt (chain, verdict,
@@ -47,13 +49,29 @@
 //        `verdict`, else the generation's `status`; only the last generation falls back to the
 //        receipt's own `verdict`, since that describes the round rather than one seat in it.
 //      - `seat-<id>.json` under a `review-<phase>/g<N>/` directory — the per-seat artifact.
+//      - any other `*.json` — a direct dispatch-review.sh result (e.g. out-xxx/glm.json from
+//        `--runner local --model GLM-5.3-Flash`) that never reached the usage ledger. Recognized
+//        by CONTENT only: it must parse to an object, name a non-empty string `verdict` and the
+//        engine — `served_model` (the transport's own name for who answered), else `model` — and
+//        the engine must match --model. An engine with a -NVFP4 suffix is the real engine that
+//        served, not a stand-in, and is not listed. Files over MAX_CONTENT_RECORD_BYTES (2 MB)
+//        are named on stderr and skipped; a file that does not parse is simply not a review
+//        result and is skipped without a word.
 //      A record with no timestamp is OUT of every window (there is nothing to filter on, so
 //      printing it would answer a question the record cannot answer); it is counted in `scanned`.
+//      The one exception is a content-recognized direct result: it names no time of its own, so
+//      the file's mtime is its time, and its record_path carries ` (time from mtime)` so the row
+//      says where its time came from. A record whose run_id was already listed (from the ledger,
+//      or an earlier file) is the same review seen twice and is listed once, the earlier row kept.
+//      A direct result carries no seat or ticket at all, and those columns are blank for it.
 //
 // Columns (TSV, one header line, tab-separated, no quoting):
 //   seat  ticket  head_sha  author_engine_family  x_backend  verdict  merged  record_path
 // A field that no record supplies is the literal `unknown`; a field the record supplies as empty
 // (x_backend when nothing named a server, merged when the ref or the commit is unknown) is empty.
+// For a content-recognized direct result, `seat` and `ticket` are blank — the record does not
+// carry the fields at all — and `record_path` carries ` (time from mtime)` when its time is the
+// file mtime rather than a field of the record.
 // Nothing is ever inferred: no engine name is reconstructed from a verdict, no merge status from a
 // branch name.
 //
@@ -73,6 +91,8 @@ const { familyOfEngine } = require('./lib/stage-write');
 const UNKNOWN = 'unknown';
 const DEFAULT_MODEL = 'GLM-5.3-Flash';
 const DEFAULT_REF = 'origin/develop';
+// A content-recognized file larger than this is not a review result worth reading into memory.
+const MAX_CONTENT_RECORD_BYTES = 2 * 1024 * 1024; // 2 MB
 const COLUMNS = ['seat', 'ticket', 'head_sha', 'author_engine_family', 'x_backend', 'verdict', 'merged', 'record_path'];
 const SHAPES = {
   'review.json': 'seat_result',
@@ -279,7 +299,9 @@ function walk(dir, out, depth) {
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) { walk(full, out, depth + 1); continue; }
     if (!st.isFile()) continue;
-    if (SHAPES[name] || RECEIPT_RE.test(name) || SEAT_ARTIFACT_RE.test(name)) out.push(full);
+    // Every *.json is scanned: the name decides its shape, and a name no pattern claims is
+    // judged by content (a direct dispatch-review.sh result).
+    if (name.endsWith('.json')) out.push(full);
   }
 }
 
@@ -360,6 +382,42 @@ function seatResultRecords(doc, file, matches, emit) {
   });
 }
 
+// ---- source 2b: a direct result file, recognized by content ----------------------------------------------------------------
+// A *.json no name pattern claimed, as a direct dispatch-review.sh result (the review named for
+// one model whose result file, e.g. out-xxx/glm.json, never reached the usage ledger). It must
+// name a review conclusion (a non-empty string verdict) and the engine — served_model, the
+// transport's own name for who answered, else model. An engine with a -NVFP4 suffix is the real
+// engine, not a stand-in. Nothing is inferred: a file that names none of these is not a review
+// result and is skipped without a word.
+function directResultRecord(doc, file, st, matches) {
+  const verdict = typeof doc.verdict === 'string' && doc.verdict ? doc.verdict : null;
+  const served = typeof doc.served_model === 'string' && doc.served_model ? doc.served_model : null;
+  const requested = typeof doc.model === 'string' && doc.model ? doc.model : null;
+  const engine = served || requested;
+  if (!verdict || !engine) return null;
+  if (engine.toLowerCase().endsWith('-nvfp4')) return null; // the real engine served: not a stand-in
+  if (!matches(engine)) return null;
+  const ownTime = timeOf(doc);
+  // A result of this shape names no time; the file's mtime is its time, and the row says so.
+  const fromMtime = ownTime === null;
+  return {
+    // A direct result does not carry seat or ticket at all, so those columns are blank for it —
+    // different from a named-and-missing field, which is `unknown`.
+    seat: typeof doc.seat === 'string' && doc.seat ? doc.seat : '',
+    ticket: (typeof doc.fleet_task === 'string' && doc.fleet_task) || (typeof doc.task_id === 'string' && doc.task_id) || '',
+    head: typeof doc.head_sha === 'string' && doc.head_sha ? doc.head_sha : UNKNOWN,
+    family: familyOfEngine(engine),
+    // A direct result names the model that served, not a structured backend: nothing to read.
+    x_backend: '',
+    verdict,
+    record_path: fromMtime ? `${file} (time from mtime)` : file,
+    time_ms: fromMtime ? st.mtimeMs : ownTime,
+    model: engine,
+    run_id: typeof doc.run_id === 'string' && doc.run_id ? doc.run_id : null,
+    from_mtime: fromMtime,
+  };
+}
+
 // ---- main ----------------------------------------------------------------------------------------------------
 function run(argv, env) {
   const args = parseArgs(argv);
@@ -378,7 +436,25 @@ function run(argv, env) {
   const repo = args.repo ? path.resolve(args.repo) : process.cwd();
   const mergeCache = new Map();
   const rows = [];
-  const stats = { ledger_rows: 0, ledger_files: 0, records_scanned: 0, records_without_time: 0 };
+  const stats = { ledger_rows: 0, ledger_files: 0, records_scanned: 0, records_without_time: 0, records_from_mtime: 0 };
+  // Every review already listed, keyed by run_id: a later file naming the same run_id is the same
+  // review seen twice, and the earlier row is the one kept (the ledger is read first, so its row
+  // wins). Nothing else is joined — a record without a run_id cannot be correlated, and is never
+  // guessed to be a duplicate.
+  const listedRunIds = new Set();
+
+  // Every --root record enters through here: a record whose run_id is already listed is not
+  // listed again; a record that names no time cannot be placed in a window and is counted
+  // instead, so "nothing in this window" stays distinguishable from "records exist but carry no
+  // timestamp".
+  const emitFileRecord = (rec) => {
+    if (rec.run_id && listedRunIds.has(rec.run_id)) return;
+    if (rec.time_ms === null) { stats.records_without_time += 1; return; }
+    if (!inWindow(rec.time_ms, sinceMs, untilMs)) return;
+    if (rec.run_id) listedRunIds.add(rec.run_id);
+    if (rec.from_mtime) stats.records_from_mtime += 1;
+    rows.push(rec);
+  };
 
   const ledger = ledgerFiles(env);
   stats.ledger_files = ledger.files.length;
@@ -392,6 +468,7 @@ function run(argv, env) {
       const rec = ledgerRow(row, file);
       if (!matches(rec.model)) continue;
       if (!inWindow(rec.time_ms, sinceMs, untilMs)) continue;
+      if (typeof row.run_id === 'string' && row.run_id) listedRunIds.add(row.run_id);
       rows.push(rec);
     }
   }
@@ -403,20 +480,32 @@ function run(argv, env) {
     walk(abs, found, 0);
     for (const file of found) {
       stats.records_scanned += 1;
-      const doc = readJson(file);
-      if (!doc) { warn(`${file}: not a JSON object; skipped`); continue; }
       const base = path.basename(file);
       const shape = SHAPES[base] || (RECEIPT_RE.test(base) ? 'finalize_receipt' : (SEAT_ARTIFACT_RE.test(base) ? 'seat_result' : null));
-      const emit = (rec) => {
-        // A record that names no time cannot be placed in a window, so it stays out of one —
-        // counted instead, so "nothing in this window" is distinguishable from "records exist but
-        // carry no timestamp".
-        if (rec.time_ms === null) { stats.records_without_time += 1; return; }
-        if (!inWindow(rec.time_ms, sinceMs, untilMs)) return;
-        rows.push(rec);
-      };
-      if (shape === 'finalize_receipt') receiptRecords(doc, file, matches, emit);
-      else seatResultRecords(doc, file, matches, emit);
+      if (shape === null) {
+        // A *.json no name pattern claimed: a direct dispatch-review.sh result, recognized by
+        // content only (see directResultRecord).
+        let st;
+        try {
+          st = fs.statSync(file);
+        } catch (err) {
+          warn(`${file}: cannot stat (${fsErrno(err)}); skipped`);
+          continue;
+        }
+        if (st.size > MAX_CONTENT_RECORD_BYTES) {
+          warn(`${file}: larger than ${MAX_CONTENT_RECORD_BYTES} bytes; skipped`);
+          continue;
+        }
+        const doc = readJson(file);
+        if (!doc) continue; // not a JSON object: not a review result, and there is nothing to name
+        const rec = directResultRecord(doc, file, st, matches);
+        if (rec) emitFileRecord(rec);
+        continue;
+      }
+      const doc = readJson(file);
+      if (!doc) { warn(`${file}: not a JSON object; skipped`); continue; }
+      if (shape === 'finalize_receipt') receiptRecords(doc, file, matches, emitFileRecord);
+      else seatResultRecords(doc, file, matches, emitFileRecord);
     }
   }
 
@@ -436,7 +525,7 @@ function run(argv, env) {
     ].join('\t'));
   }
   process.stdout.write(`${out.join('\n')}\n`);
-  warn(`scanned ${stats.ledger_files} ledger file(s) / ${stats.ledger_rows} row(s); ${stats.records_scanned} record(s) under --root, ${stats.records_without_time} matching record(s) had no timestamp and stayed out of every window`);
+  warn(`scanned ${stats.ledger_files} ledger file(s) / ${stats.ledger_rows} row(s); ${stats.records_scanned} record(s) under --root, ${stats.records_without_time} matching record(s) had no timestamp and stayed out of every window, ${stats.records_from_mtime} direct result(s) named no time of their own and were placed by file mtime`);
   return 0;
 }
 
@@ -444,4 +533,4 @@ if (require.main === module) {
   process.exitCode = run(process.argv.slice(2), process.env);
 }
 
-module.exports = { modelMatcher, timeOf, inWindow, parseArgs, run, COLUMNS, DEFAULT_MODEL, DEFAULT_REF };
+module.exports = { modelMatcher, timeOf, inWindow, parseArgs, run, COLUMNS, DEFAULT_MODEL, DEFAULT_REF, MAX_CONTENT_RECORD_BYTES, directResultRecord };

@@ -22,6 +22,11 @@
 //  14  a torn ledger line is skipped, and its count is reported
 //  15  an unparseable --since/--until exits 2 and prints no TSV
 //  16  parseArgs reports errors on its result, never on process.exitCode
+//  17  a direct-call result file (out-xxx/glm.json) is recognized by content and listed
+//  18  a direct-call result served by a -NVFP4 engine is the real engine and is not listed
+//  19  a direct-call result with no time of its own is windowed by file mtime
+//  20  a review present in both the ledger and a result file is listed once
+//  21  an oversized and an unparseable result file are skipped without failing the run
 
 const assert = require('assert');
 const fs = require('fs');
@@ -416,4 +421,117 @@ test('parseArgs carries the error code on its result, never on process.exitCode'
     process.stdout.write = savedStdoutWrite;
     process.exitCode = savedExitCode;
   }
+});
+
+// A direct `dispatch-review.sh --runner local --model GLM-5.3-Flash` call never reaches the usage
+// ledger and its result lands in a plain-named file (out-xxx/glm.json). Such a file names no
+// time, no seat and no ticket, so the window comes from the file mtime and those columns stay
+// blank; the engine is served_model (the transport's own name for who answered), else model.
+function directResult(over) {
+  return {
+    runner: 'local',
+    model: 'GLM-5.3-Flash',
+    status: 'reviewed',
+    verdict: 'SHIP-AS-IS',
+    findings: 'none',
+    served_model: 'GLM-5.3-Flash',
+    ...over,
+  };
+}
+
+function putMtime(file, iso) {
+  const t = new Date(iso);
+  fs.utimesSync(file, t, t);
+}
+
+test('a direct-call result file is recognized by content and listed', () => {
+  const root = tmp('llsr-root');
+  const file = path.join(root, 'out-abc123', 'glm.json');
+  write(file, directResult({ head_sha: '0123456789abcdef0123456789abcdef01234567' }));
+  putMtime(file, '2026-12-28T12:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0][0], '', 'no seat in the record: blank, not unknown');
+  assert.strictEqual(rows[0][1], '', 'no ticket in the record: blank, not unknown');
+  assert.strictEqual(rows[0][2], '0123456789abcdef0123456789abcdef01234567');
+  assert.strictEqual(rows[0][3], 'zhipu');
+  assert.strictEqual(rows[0][5], 'SHIP-AS-IS');
+  assert.ok(rows[0][7].startsWith(`${file} `), 'the record path is listed');
+  assert.match(rows[0][7], /time from mtime/, 'the row says its time comes from the file mtime');
+});
+
+test('a direct-call result served by a -NVFP4 engine is the real engine and is not listed', () => {
+  const root = tmp('llsr-root');
+  const file = path.join(root, 'out-nvfp4', 'glm.json');
+  write(file, directResult({ served_model: 'GLM-5.3-Flash-NVFP4' }));
+  putMtime(file, '2026-12-28T12:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(body(r.stdout).length, 0, 'the -NVFP4 suffix names the real engine, not a stand-in');
+});
+
+test('a direct-call result with no time of its own is windowed by file mtime', () => {
+  const root = tmp('llsr-root');
+  const inWin = path.join(root, 'out-in', 'glm.json');
+  write(inWin, directResult({ verdict: 'FIX-THEN-SHIP' }));
+  putMtime(inWin, '2026-12-28T06:00:00Z');
+  const outWin = path.join(root, 'out-out', 'glm.json');
+  write(outWin, directResult({ verdict: 'FIX-THEN-SHIP' }));
+  putMtime(outWin, '2026-12-20T06:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 1, 'only the file whose mtime falls in the window is listed');
+  assert.ok(rows[0][7].startsWith(inWin));
+  assert.match(rows[0][7], /time from mtime/);
+});
+
+test('a review that is in both the ledger and a result file is listed once', () => {
+  const state = tmp('llsr-state');
+  ledger(state, [row({ run_id: 'run-dup' })]); // started_at 2026-12-28T00:00:00Z, in the window
+  const root = tmp('llsr-root');
+  const file = path.join(root, 'out-dup', 'glm.json');
+  write(file, directResult({ run_id: 'run-dup' }));
+  putMtime(file, '2026-12-28T12:00:00Z');
+  // The result file alone is a record this listing must see ...
+  const alone = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(alone.status, 0, alone.stderr);
+  const aloneRows = body(alone.stdout);
+  assert.strictEqual(aloneRows.length, 1, 'the result file on its own is listed');
+  assert.ok(aloneRows[0][7].startsWith(file));
+  // ... and with the ledger row of the same run in scope, the review is listed once, from the ledger.
+  const both = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: state });
+  assert.strictEqual(both.status, 0, both.stderr);
+  const rows = body(both.stdout);
+  assert.strictEqual(rows.length, 1, 'the same review is not listed twice');
+  assert.ok(rows[0][7].endsWith('dispatch-usage-202612.jsonl'), 'the ledger row is the one kept');
+});
+
+test('an oversized and an unparseable result file are skipped without failing the run', () => {
+  const { MAX_CONTENT_RECORD_BYTES } = require('./list-standin-reviews.js');
+  const root = tmp('llsr-root');
+  const t = '2026-12-28T12:00:00Z';
+  const big = path.join(root, 'out-big', 'glm.json');
+  write(big, `{"model": "GLM-5.3-Flash", "verdict": "SHIP-AS-IS", "padding": "${'x'.repeat(MAX_CONTENT_RECORD_BYTES)}"}`);
+  putMtime(big, t);
+  const bad = path.join(root, 'out-bad', 'glm.json');
+  write(bad, '{not json');
+  putMtime(bad, t);
+  const noVerdict = path.join(root, 'out-nov', 'glm.json');
+  write(noVerdict, directResult({ verdict: null }));
+  putMtime(noVerdict, t);
+  const noModel = path.join(root, 'out-nom', 'glm.json');
+  write(noModel, { runner: 'local', status: 'reviewed', verdict: 'SHIP-AS-IS', served_model: null });
+  putMtime(noModel, t);
+  const ok = path.join(root, 'out-ok', 'glm.json');
+  write(ok, directResult({ verdict: 'FIX-THEN-SHIP' }));
+  putMtime(ok, t);
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 1, 'only the small, parseable, complete result is listed');
+  assert.ok(rows[0][7].startsWith(ok));
+  assert.match(r.stderr, /larger than/, 'the oversized file is named on stderr, not fatal');
 });

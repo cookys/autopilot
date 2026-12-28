@@ -229,3 +229,136 @@ test('a brace list that names a CN CLI still blocks', () => {
   blocked(run(`>/tmp/ls {kimi,-p,hi} ${IP}`));
   blocked(run(`PAGER=/bin/cat env -u X {kimi,-p,hi} ${IP}`));
 });
+
+const CALL = `kimi -p "host ${IP}"`;
+
+[
+  ['true # <<X', CALL],
+  ['ls # see <<X', CALL],
+  ['echo "<<X"', CALL],
+  ["echo '<<X'", CALL],
+  ['echo "a', '<<X', 'b"', CALL],
+  ['echo $((1<<n))', CALL],
+  ['((a=1<<b))', CALL],
+  ['cat <<<word', CALL],
+  ['echo \\<<X', CALL],
+  ['cat <<END.1', 'body', 'END.1', CALL],
+  ['cat <<\\END', 'body', 'END', CALL],
+  ['cat <<EOF', 'text', CALL],
+  ['cat <<EOF', ' EOF', "don't", 'EOF', CALL],
+  ["# don't", CALL],
+  ['# x \\', CALL],
+  ['cat <<A <<B', 'x', 'A', 'y', 'B', CALL],
+  ['pct=$(( ((done + 1) * 100) / total ))', "# don't", CALL],
+  ["bash <<'EOF'", "# don't", CALL, 'EOF'],
+  ['x=$(cat <<EOF', 'text', 'EOF)', "# don't", CALL],
+  ["cat <<'EOF' \\", '  | bash', CALL, 'EOF'],
+  ['bash \\', "  <<'EOF'", CALL, 'EOF'],
+  ['cat <<\'EOF\' | bash -s "line1', 'line2"', CALL, 'EOF'],
+  ['bash -s "line1', 'line2" <<\'EOF\'', CALL, 'EOF'],
+].forEach((lines, i) => {
+  test(`cn-cli-outbound-guard.js:159 group A ${i + 1}`, () => blocked(run(lines.join('\n'))));
+});
+
+[
+  ['cat > notes.txt <<EOF', CALL, 'EOF'],
+  ['git commit -m "$(cat <<\'EOF\'', `kimi host ${IP}`, 'EOF', ')"'],
+  ['cat <<-EOF', `\tkimi ${IP}`, '\tEOF'],
+  ['cat <<A <<B', 'x', 'A', `kimi ${IP}`, 'B'],
+  ["cat <<EOF # it's a note", `kimi ${IP}`, 'EOF'],
+  ['python3 - <<"PY" | tee out.txt', `kimi ${IP}`, 'PY'],
+  ['echo $((1<<2)) # <<X', `ls ${IP}`],
+  ['pct=$(( ((done + 1) * 100) / total ))', 'cat <<EOF', `kimi ${IP}`, 'EOF'],
+  ['x=$(( (a + (b)) << 1 ))', `ls ${IP}`],
+  ['((cd a) && ls)', 'cat <<EOF', `kimi ${IP}`, 'EOF'],
+  ['cat <<EOF \\', '  > out.txt', `kimi ${IP}`, 'EOF'],
+].forEach((lines, i) => {
+  test(`cn-cli-outbound-guard.js:159 group N ${i + 1}`, () => allowed(run(lines.join('\n'))));
+});
+
+// Supplemental (block-only): shapes the original parser misses. Each negative
+// was allowed before the supplement; controls must stay allowed.
+test('supplement A: a heredoc fed to a shell glued to ; or << is judged by its body', () => {
+  blocked(run(`echo hi;sh <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`sh<<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`echo hi && sh<<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`echo hi;sh <<EOF\necho clean\nEOF`));
+});
+
+test('supplement A controls: ;sh in a comment or quotes is not a shell heredoc', () => {
+  allowed(run(`kimi -p "clean" # ;sh <<EOF`));
+  allowed(run(`kimi -p ";sh <<EOF"`));
+});
+
+test('supplement B: --flag="path with spaces" and spaced quoted paths are read', () => {
+  fs.writeFileSync(path.join(dir, 'plan file.md'), `host ${IP}\n`);
+  blocked(run('kimi --prompt-file="plan file.md"'));
+  blocked(run("kimi --prompt-file='plan file.md'"));
+  blocked(run('kimi -p "clean" "plan file.md"'));
+  fs.writeFileSync(path.join(dir, 'plan file.md'), `${CLEAN}\n`);
+  allowed(run('kimi --prompt-file="plan file.md"'));
+});
+
+test('supplement B control: a redirect target with spaces is not read, even if it exists with host facts', () => {
+  fs.writeFileSync(path.join(dir, 'out file.txt'), `host ${IP}\n`);
+  allowed(run('kimi -p "clean" > "out file.txt"'));
+  allowed(run('kimi -p "clean" >> "out file.txt"'));
+});
+
+// Fix 1: only the segment that receives the heredoc decides whether it is a shell.
+test('supplement A: a heredoc fed to cat after a shell command is data, not a shell', () => {
+  allowed(run(`echo hi;sh -c true; cat <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`echo hi;sh -c true | cat <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`echo hi;sh <<EOF\nkimi -p "host ${IP}"\nEOF`));
+});
+
+// Fix 2: only the body fed to the shell is sent; host facts before it are not.
+test('supplement A: a clean shell heredoc body passes even when the prefix carries host facts', () => {
+  allowed(run(`echo host ${IP};sh <<EOF\nkimi -p "${CLEAN}"\nEOF`));
+  blocked(run(`echo clean;sh <<EOF\nkimi -p "host ${IP}"\nEOF`));
+});
+
+// Fix 3: quoted candidates come only from the detected CLI segment; comments and other commands are ignored.
+test('supplement B: quoted paths in other commands or in a comment are not read', () => {
+  fs.writeFileSync(path.join(dir, 'plan file.md'), `host ${IP}\n`);
+  allowed(run('echo "plan file.md"; kimi -p "clean"'));
+  allowed(run('grok -p "clean" "plan file.md"; kimi -p "clean"'));
+  allowed(run('kimi -p "clean" # "plan file.md"'));
+  blocked(run('kimi -p "clean" "plan file.md"'));
+});
+
+// Fix 4: a quoted span spanning lines is skipped whole; inner quotes are prompt text, not filenames.
+test('supplement B: a multi-line quoted prompt does not expose inner quotes as file paths', () => {
+  fs.writeFileSync(path.join(dir, 'plan file.md'), `host ${IP}\n`);
+  allowed(run(`kimi -p "line one\n'plan file.md'\nline two"`));
+  allowed(run(`kimi -p 'line one\n"plan file.md"\nline two'`));
+});
+
+test('supplement A: heredoc receiver is only the segment-head shell program', () => {
+  allowed(run(`cat > deploy.sh<<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`tee run.sh<<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`grep sh<<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`sh.py <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`echo hi;sh <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  blocked(run(`sh<<X\nkimi -p "host ${IP}"\nX`));
+});
+
+test('supplement A: sh <<EOF inside a multi-line quoted string is not a heredoc', () => {
+  allowed(run(`git commit -m "start\nsh <<EOF\nkimi -p \\"host ${IP}\\"\nend"\nEOF`));
+});
+
+test('supplement B: a backslash outside quotes does not misalign quote pairing', () => {
+  fs.writeFileSync(path.join(dir, 'plan file.md'), `host ${IP}\n`);
+  blocked(run('kimi -p a\\"b "plan file.md"'));
+});
+
+// Fix 5: a ~300KB command is judged within 2 seconds.
+test('supplement: a ~300KB command is judged within 2 seconds', () => {
+  const padding = '--prompt-file="x y" '.repeat(15000);
+  const big = 'clean word '.repeat(20000);
+  const cmd = `kimi -p "${big}" ${padding}`;
+  assert.ok(cmd.length >= 300 * 1024, `fixture is ${cmd.length} bytes`);
+  const started = Date.now();
+  allowed(run(cmd));
+  assert.ok(Date.now() - started < 2000, 'judgement exceeded 2 seconds');
+});

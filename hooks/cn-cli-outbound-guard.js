@@ -248,10 +248,209 @@ function leakClasses(text) {
 
 /** -> null when allowed, else { family, program, classes }. */
 function check(command, cwd) {
+  // The original verdict, unchanged: any hit here is final.
   const clis = cnClis(command);
-  if (clis.length === 0) return null;
-  const classes = leakClasses(outboundText(command, cwd));
-  return classes.length ? { ...clis[0], classes } : null;
+  if (clis.length !== 0) {
+    const classes = leakClasses(outboundText(command, cwd));
+    if (classes.length) return { ...clis[0], classes };
+  }
+  // Block-only supplement: runs only when the original verdict allows. It can
+  // only add blocks for fixed shapes the original parser misses; a shape it
+  // cannot parse is ignored.
+  return supplementalCheck(command, cwd);
+}
+
+// --- Supplemental (block-only) checks ---------------------------------------
+
+const SUPP_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const SUPP_MAX_READ_MS = 2000;
+
+/** The line up to the first unquoted `#`; quotes and backslashes are honoured. Quote state carries across lines. */
+function executablePrefixState(line, quoteIn) {
+  let quote = quoteIn || null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '#') return { text: line.slice(0, i), quote };
+  }
+  return { text: line, quote };
+}
+
+function executablePrefix(line) {
+  return executablePrefixState(line, null).text;
+}
+
+/** The segment of `text[0..upto)` after the last unquoted `;`, `&&`, `||`, `|` or `(`. */
+function lastSegmentBefore(text, upto, quoteIn) {
+  let start = 0;
+  let quote = quoteIn || null;
+  for (let i = 0; i < upto; i++) {
+    const ch = text[i];
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === ';' || ch === '|' || ch === '(') { start = i + 1; continue; }
+    if (ch === '&' && text[i + 1] === '&') { start = i + 2; i++; continue; }
+    if (ch === '|' && text[i + 1] === '|') { start = i + 2; i++; continue; }
+  }
+  return text.slice(start, upto);
+}
+
+
+/** Whether the segment's first word is a shell (the heredoc's receiver). */
+function isShellSegment(segment) {
+  return /^\s*(?:ba|z|da)?sh(?=$|[\s<>])/.test(segment);
+}
+
+function gluedShellHeredocBodies(command) {
+  const lines = command.split('\n');
+  const bodies = [];
+  let active = null; // { delimiter, glued, body: [] }
+  let quote = null; // quote state carried across lines
+  for (const line of lines) {
+    if (active) {
+      if (line.trim() === active.delimiter) { if (active.glued) bodies.push(active.body.join('\n')); active = null; quote = null; }
+      else active.body.push(line);
+      continue;
+    }
+    const exec = executablePrefixState(line, quote).text;
+    // First heredoc operator outside quotes on this line.
+    let scanQuote = quote;
+    for (let i = 0; i < exec.length; i++) {
+      const ch = exec[i];
+      if (ch === '\\' && scanQuote !== "'") { i++; continue; }
+      if (scanQuote) { if (ch === scanQuote) scanQuote = null; continue; }
+      if (ch === "'" || ch === '"') { scanQuote = ch; continue; }
+      if (ch === '<' && exec[i + 1] === '<' && exec[i + 2] !== '<') {
+        let j = i + 2;
+        if (exec[j] === '-') j++;
+        while (j < exec.length && /\s/.test(exec[j])) j++;
+        let delim = null;
+        if (exec[j] === "'" || exec[j] === '"') {
+          const end = exec.indexOf(exec[j], j + 1);
+          if (end !== -1) { delim = exec.slice(j + 1, end); j = end + 1; }
+        } else {
+          const m = /^[A-Za-z_][\w-]*/.exec(exec.slice(j));
+          if (m) delim = m[0];
+        }
+        if (delim) { active = { delimiter: delim, glued: isShellSegment(lastSegmentBefore(exec, i, quote)), body: [] }; quote = null; }
+        break;
+      }
+    }
+    if (!active) quote = scanQuote;
+  }
+  return bodies;
+}
+
+/**
+ * Segments whose program is a barred CLI (including inside `shell -c '...'`).
+ * Only these segments can name a file the CLI would send.
+ */
+function cliSegments(command, depth = 0) {
+  const { familyOf, BARRED_FAMILIES } = require('../scripts/lib/cn-model-dispatch-gate.js');
+  const out = [];
+  for (const seg of splitSegments(stripHeredocBodies(command))) {
+    const ws = words(seg);
+    const p = programOf(ws);
+    if (!p || isNonExecutableName(p.program)) continue;
+    if (isLocalHangarTool(ws[p.index])) continue;
+    if (BARRED_FAMILIES.includes(familyOf(p.program))) out.push(seg);
+    else if (SHELLS.has(p.program) && depth < 3) {
+      const c = ws.indexOf('-c', p.index + 1);
+      if (c !== -1 && ws[c + 1]) out.push(...cliSegments(ws[c + 1], depth + 1));
+    }
+  }
+  return out;
+}
+
+/** Whether the `=` at `k` ends a `--flag` (looked back from `k`, never slicing the prefix). */
+function isFlagEquals(text, k) {
+  let s = k - 1;
+  if (s < 0 || !/[\w-]/.test(text[s])) return false;
+  while (s >= 0 && /[\w-]/.test(text[s])) s--;
+  s++; // first char of the run ending at k
+  for (let p = k - 3; p >= s; p--) {
+    if (text[p] === '-' && text[p + 1] === '-' && /[A-Za-z]/.test(text[p + 2] || '')) return true;
+  }
+  return false;
+}
+
+function quotedSpansOfSegment(seg) {
+  const text = executablePrefix(seg); // a `#` comment is skipped whole
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    // Outside quotes (the cursor only ever lands outside a span here), a
+    // backslash escapes the next character: `a\"b` must not open a quote.
+    if (text[i] === '\\') { i++; continue; }
+    const q = text[i];
+    if (q !== "'" && q !== '"') continue;
+    const open = i;
+    // Move the cursor to the closing quote first, so a multi-line span is
+    // skipped whole and its inner quotes are never read as filenames.
+    let end = -1;
+    for (let j = i + 1; j < text.length; j++) {
+      if (q === '"' && text[j] === '\\') { j++; continue; }
+      if (text[j] === q) { end = j; break; }
+    }
+    if (end === -1) break; // rest of the segment is inside the quote
+    const content = text.slice(i + 1, end);
+    i = end;
+    if (content.includes('\n')) continue;
+    let k = open - 1;
+    while (k >= 0 && (text[k] === ' ' || text[k] === '\t')) k--;
+    const isRedirect = k >= 0 && text[k] === '>';
+    const isFlag = k >= 0 && text[k] === '=' && isFlagEquals(text, k);
+    if (!isRedirect && (isFlag || /\s/.test(content))) out.push(content);
+  }
+  return out;
+}
+
+/**
+ * Quoted spans that name a file to be sent, taken only from segments whose
+ * program is a detected barred CLI: `--flag="path"` / `--flag='path'`
+ * (any path), or any quoted span containing a space. Redirect targets
+ * (`>`, `>>`) are excluded. Returns raw path strings.
+ */
+function quotedFileCandidates(command) {
+  const out = [];
+  for (const seg of cliSegments(command)) out.push(...quotedSpansOfSegment(seg));
+  return out;
+}
+
+function supplementalCheck(command, cwd) {
+  // A: a glued shell heredoc whose body runs a barred CLI while the body
+  // itself (the only content fed to the shell) carries a leak class.
+  for (const body of gluedShellHeredocBodies(command)) {
+    const bodyClis = cnClis(body);
+    if (!bodyClis.length) continue;
+    const classes = leakClasses(body);
+    if (classes.length) return { ...bodyClis[0], classes };
+  }
+  // B: quoted file paths the original whitespace tokenizer cannot see.
+  const clis = cnClis(command);
+  if (!clis.length) return null;
+  const started = Date.now();
+  let total = 0;
+  for (const raw of quotedFileCandidates(command)) {
+    if (!raw || raw.startsWith('-')) continue;
+    const tok = raw.startsWith('~/') ? path.join(process.env.HOME || '', raw.slice(2)) : raw;
+    const file = path.resolve(cwd || process.cwd(), tok);
+    let st;
+    try { st = fs.statSync(file); } catch { continue; }
+    if (!st.isFile()) continue;
+    if (Date.now() - started > SUPP_MAX_READ_MS || total + st.size > SUPP_MAX_TOTAL_BYTES) {
+      return { ...clis[0], classes: ['outbound_file_limit'] };
+    }
+    let content;
+    try { content = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    total += st.size;
+    if (Date.now() - started > SUPP_MAX_READ_MS) return { ...clis[0], classes: ['outbound_file_limit'] };
+    const classes = leakClasses(content);
+    if (classes.length) return { ...clis[0], classes };
+  }
+  return null;
 }
 
 function main() {
@@ -283,4 +482,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { stripHeredocBodies, splitSegments, words, programOf, cnClis, outboundText, leakClasses, check };
+module.exports = { stripHeredocBodies, splitSegments, words, programOf, cnClis, outboundText, leakClasses, check, gluedShellHeredocBodies, quotedFileCandidates, supplementalCheck };

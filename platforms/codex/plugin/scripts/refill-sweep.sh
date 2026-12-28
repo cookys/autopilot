@@ -1435,26 +1435,31 @@ read_hold_queue() {
   fi
   hold_queue_file="$(refill_json_spill hold-queue "$raw")" || hold_queue_unreadable=1
 }
-digest_hold_reason() { # <id> -> the in-flight signal keeping a stale self-held lock held, or ""
+digest_hold_reason() { # <id> -> sets $hold_reason: the in-flight signal keeping a stale self-held lock held, or ""
+  # Runs in the CURRENT shell on purpose: read_live_children / read_hold_queue cache their
+  # once-per-sweep fleet reads in shell flags, which a $( ) call would discard with the
+  # subshell and re-pay (up to a 20 s timeout) on every stale-own lock. The reason is
+  # returned through $hold_reason, not stdout.
   local id="$1" raw="" raw_rc=0 file="" flag=""
+  hold_reason=""
   # Force the once-per-sweep read FIRST: the unreadable flag is only valid after it ran, and
   # trusting a stale 0 here would release on an liveness that has not even been read yet.
   read_live_children
   if [ "$live_child_unreadable" -eq 1 ]; then
-    printf 'liveness unreadable (child live)'
+    hold_reason='liveness unreadable (child live)'
     return 0
   fi
   if live_child_hit "$id"; then
-    printf 'live child'
+    hold_reason='live child'
     return 0
   fi
   raw_rc=0
   raw="$(task_show_cached "$id")" || raw_rc=$?
   if [ "$raw_rc" -ne 0 ]; then
-    printf 'liveness unreadable (task show)'
+    hold_reason='liveness unreadable (task show)'
     return 0
   fi
-  file="$(refill_json_spill "hold-$id" "$raw")" || { printf 'liveness unreadable (progress spill)'; return 0; }
+  file="$(refill_json_spill "hold-$id" "$raw")" || { hold_reason='liveness unreadable (progress spill)'; return 0; }
   local parse_rc=0
   flag="$(refill_node_retry node -e 'const fs=require("fs");
     const s = fs.readFileSync(process.argv[1], "utf8");
@@ -1481,10 +1486,10 @@ digest_hold_reason() { # <id> -> the in-flight signal keeping a stale self-held 
   ' "$file" "$LIVE_WINDOW_SECS")" || parse_rc=$?
   if [ "$parse_rc" -ne 0 ]; then
     refill_record_node_fail shared "node digest hold $id" "$parse_rc"
-    printf 'liveness unreadable (progress parse)'
+    hold_reason='liveness unreadable (progress parse)'
     return 0
   fi
-  [ "$flag" = "1" ] && printf 'progress inside the in-flight window'
+  [ "$flag" = "1" ] && { hold_reason='progress inside the in-flight window'; return 0; }
   # The queue row is the second progress source, independent of `task show`: a
   # last_progress_at on the ticket's queue row inside the window holds the lock exactly like
   # the task-show field does — either source being fresh means the ticket is still being
@@ -1493,7 +1498,7 @@ digest_hold_reason() { # <id> -> the in-flight signal keeping a stale self-held 
   # other liveness read here.
   read_hold_queue
   if [ "$hold_queue_unreadable" -eq 1 ]; then
-    printf 'liveness unreadable (queue rows)'
+    hold_reason='liveness unreadable (queue rows)'
     return 0
   fi
   local qflag_rc=0 qflag=""
@@ -1529,10 +1534,10 @@ digest_hold_reason() { # <id> -> the in-flight signal keeping a stale self-held 
   ' "$hold_queue_file" "$LIVE_WINDOW_SECS" "$id")" || qflag_rc=$?
   if [ "$qflag_rc" -ne 0 ]; then
     refill_record_node_fail shared "node queue hold $id" "$qflag_rc"
-    printf 'liveness unreadable (queue rows)'
+    hold_reason='liveness unreadable (queue rows)'
     return 0
   fi
-  [ "$qflag" = "1" ] && printf 'queue progress inside the in-flight window'
+  [ "$qflag" = "1" ] && hold_reason='queue progress inside the in-flight window'
 }
 sweep_digest_census() {
 lock_output="$(timeout 30 "$FLEET" lock list --json 2>/dev/null)" || { echo "refill-sweep: lock list unreadable" >&2; exit 3; }
@@ -1608,7 +1613,10 @@ while IFS=$'\t' read -r id status; do
       # a live child or a task progress inside the window still holds the ticket, and a
       # liveness read that cannot be made proves nothing. Any of those retains the lock —
       # and counts it — instead of releasing it.
-      hold_reason="$(digest_hold_reason "$id")"
+      # Direct call, not $( ): the once-per-sweep liveness reads (child live, queue rows)
+      # cache in shell flags the subshell would discard, re-paying a fleet read — up to a
+      # 20 s timeout each — on every stale-own lock. The reason comes back in $hold_reason.
+      digest_hold_reason "$id"
       if [ -n "$hold_reason" ]; then
         echo "refill-sweep: stale digest lock task=$id lock=digest:$id retained ($hold_reason); left held" >&2
         # fall through to the counted block: a retained lock counts like a live one

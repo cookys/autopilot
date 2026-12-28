@@ -108,6 +108,9 @@ T_FG2="01ZZ11ZZ11ZZ11ZZ11ZZ11ZZ01"    # (s) not_holder stale lock + fresh progre
 T_NQP="01YY22YY22YY22YY22YY22YY01"    # (t) stale-own lock + fresh QUEUE-ROW progress: retained
 T_QST="01AA33AA33AA33AA33AA33AA01"    # (u) guard: readable STALE queue-row progress: released
 T_FLN="01BB33BB33BB33BB33BB33BB01"    # (v) not_holder stale lock: its ticket stays off the startable list
+T_CW1="01AA44AA44AA44AA44AA44AA01"    # (w) stale-own lock, child live unreadable: one shared read
+T_CW2="01BB44BB44BB44BB44BB44BB01"    # (w) second stale-own lock, same unreadable read
+T_CW3="01CC44CC44CC44CC44CC44CC01"    # (w) third stale-own lock, same unreadable read
 
 # One lock row: <ticket> <holder|-> <member|-> <acquired_at epoch|-> <expires_at epoch|->
 lock_row() {
@@ -506,5 +509,18 @@ while [ "$i" -lt 100 ]; do
 done
 assert_not_contains "$calls" "--task $T_FLN --foreground" '(v) the locked ticket is not dispatched into its own lock'
 assert_contains "$calls" "--task $T_OPEN --foreground" '(v) the open ticket beside it dispatches'
+
+# ---- (w) the once-per-sweep liveness reads stay once across MANY stale-own locks ---------------
+# Red on the command-substitution call: digest_hold_reason ran in $( ), so its read_live_children /
+# read_hold_queue cache flags died with the subshell and every stale-own lock re-issued the fleet
+# reads — with `child live` timing out, each lock paid another 20-second timeout. Three expired
+# self-held locks with `child live` failing must cost exactly one `child live` call.
+reset_fixture "[{\"task_id\":\"$T_CW1\",\"state\":\"running\",\"title\":\"child unreadable 1\",\"refill_ok\":true},{\"task_id\":\"$T_CW2\",\"state\":\"running\",\"title\":\"child unreadable 2\",\"refill_ok\":true},{\"task_id\":\"$T_CW3\",\"state\":\"running\",\"title\":\"child unreadable 3\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_CW1" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")" "$(lock_row "$T_CW2" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")" "$(lock_row "$T_CW3" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/w-stderr" AUTOPILOT_REFILL_PER_SEAT=3 CHILDLIVE_FAIL=1
+assert_eq "$rc" '0' '(w) sweep exits 0'
+assert_eq "$(grep -c '^child live' "$FAKE_DIR/fleet-calls" 2>/dev/null || true)" '1' '(w) child live is read once for three stale-own locks, not once per lock'
+assert_file_absent "$FAKE_DIR/release-calls" '(w) an unreadable child live retains every stale lock'
+assert_contains "$out" '"digest_locks":3' '(w) all three retained locks count'
 
 finalize_test

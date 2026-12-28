@@ -2,7 +2,8 @@
 // SessionStart FLEET_TMUX stash (hooks/session-start.js): when the seat's Bash
 // carries TMUX, park the socket under FLEET_TMUX and unset TMUX for the rest of
 // the session — but only after a behavioural probe proves this fleet honours
-// FLEET_TMUX (`fleet whoami` with and without TMUX answers the same address).
+// FLEET_TMUX (`fleet whoami` with and without TMUX answers the same address,
+// and a third run with neither answers a different one).
 // All fleet calls go through a fake `fleet` in a temp PATH; no real tmux/fleet.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -26,6 +27,12 @@ function fakeFleetBody(mode) {
     case 'old':
       // Only reads TMUX: without it the seat identity is lost.
       return `#!/bin/sh\nif [ -n "\${TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nprintf 'ns/courier/fleet-cli\\n'\n`;
+    case 'address-only':
+      // Resolves the seat from FLEET_ADDRESS and never looks at the tmux
+      // variables, so it answers the same seat with TMUX, with FLEET_TMUX, and
+      // with neither. The with/without comparison therefore agrees while
+      // proving nothing: only the control probe exposes that.
+      return `#!/bin/sh\nprintf '%s\\n' "\${FLEET_ADDRESS:-ns/courier/fleet-cli}"\n`;
     default: throw new Error(`unknown fake fleet mode: ${mode}`);
   }
 }
@@ -89,6 +96,17 @@ test('no TMUX_TMPDIR at stash time: FLEET_TMUX_STASH_TMPDIR is written empty', (
 
 test('old fleet (address differs without TMUX): writes nothing', () => {
   const f = fixture('old');
+  try {
+    assert.strictEqual(run(f), '');
+  } finally { f.cleanup(); }
+});
+
+// Negative control for the probe: equal whoami output alone does not prove the
+// fleet honours FLEET_TMUX. With neither TMUX nor FLEET_TMUX the fake still
+// answers the same seat, so the comparison is vacuous — unsetting TMUX would
+// break the fleet operations that read it. The control probe must block it.
+test('whoami answers the same seat with neither TMUX nor FLEET_TMUX: control probe blocks the stash', () => {
+  const f = fixture('address-only');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }

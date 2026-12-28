@@ -955,11 +955,14 @@ function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) 
 // SessionStart FLEET_TMUX stash: a seat's Bash env carries TMUX, so a bare
 // `tmux` there hits the shared fleet-seatops terminal. Park the socket under
 // FLEET_TMUX and unset TMUX for the rest of the session — but only after a
-// behavioural probe proves this fleet honours FLEET_TMUX: `fleet whoami` run
-// with the current env and again with TMUX removed and FLEET_TMUX set must
-// answer the same address. Any failure (no TMUX / no CLAUDE_ENV_FILE / not a
-// seat / probe error or timeout / different address) writes nothing, so an
-// old fleet that only reads TMUX keeps its identity. TMUX_PANE / TMUX_TMPDIR
+// behavioural probe proves this fleet honours FLEET_TMUX. Three `fleet whoami`
+// runs: with the current env, with TMUX removed and FLEET_TMUX set, and with
+// both absent (control). The first two must answer the same address, and the
+// control must NOT — otherwise the agreement is vacuous (identity read from
+// FLEET_ADDRESS) and says nothing about FLEET_TMUX support. Any failure (no
+// TMUX / no CLAUDE_ENV_FILE / not a seat / probe error or timeout / different
+// address / control resolving to the same seat) writes nothing, so an old
+// fleet that only reads TMUX keeps its identity. TMUX_PANE / TMUX_TMPDIR
 // are untouched. Fail-open: the stash never fails the hook.
 const FLEET_TMUX_PROBE_TIMEOUT_MS = 3000;
 function shellQuote(value) {
@@ -992,6 +995,18 @@ function stashFleetTmux(env) {
     const bin = require('../scripts/lib/fleet-task.js').bin(env);
     const current = fleetTmuxProbe(bin, env);
     if (!current) return false;
+    // Control probe: the same env with neither TMUX nor FLEET_TMUX. The
+    // comparison below is evidence only if the answer actually depends on
+    // those two variables. A fleet that resolves whoami from FLEET_ADDRESS
+    // answers the same seat in all three environments, so `movedAddr ===
+    // current` holds while proving nothing about FLEET_TMUX support — and
+    // unsetting TMUX would then break the fleet operations that do read it.
+    // A control that fails to resolve counts as "not the same seat": the
+    // identity genuinely depends on a tmux variable.
+    const control = { ...env };
+    delete control.TMUX;
+    delete control.FLEET_TMUX;
+    if (fleetTmuxProbe(bin, control) === current) return false;
     const moved = { ...env };
     delete moved.TMUX;
     moved.FLEET_TMUX = tmux;

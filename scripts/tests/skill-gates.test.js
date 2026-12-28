@@ -23,9 +23,9 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts/skill-gates.js');
 const GATES_PATH = path.join(REPO_ROOT, 'config/skill-gates.json');
 
-function run(args, env) {
+function run(args, env, cwd) {
   try {
-    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT_PATH, ...args], { encoding: 'utf8', timeout: 15000, env: env ? { ...process.env, ...env } : process.env }) };
+    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT_PATH, ...args], { encoding: 'utf8', timeout: 15000, env: env ? { ...process.env, ...env } : process.env, cwd }) };
   } catch (err) {
     return { rc: err.status ?? 1, out: (err.stdout || '') + (err.stderr || '') };
   }
@@ -428,6 +428,38 @@ test('isRealConfigPath treats a filesystem-root CLAUDE_CONFIG_DIR as containing 
   assert.equal(isRealConfigPath(root, env), true);
   assert.equal(isRealConfigPath(path.join(root, 'tmp', 'settings.json'), env), true);
   assert.equal(isRealConfigPath(path.join(os.homedir(), '.claude', 'x.json'), env), true);
+});
+
+test('reverse probe: relative CLAUDE_CONFIG_DIR with ".." through a symlink protects the filesystem-resolved profile dir (exit 2)', () => {
+  // Review finding: configDirs trimmed the override and collapsed relative
+  // paths (path.resolve) BEFORE symlinks were resolved, so
+  // `alias/../profile` was named as <cwd>/profile while the kernel resolves
+  // it to the alias target's parent — an --out to the REAL profile's
+  // settings.json slipped through and truncated it. The value must be
+  // preserved and resolved in filesystem order.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-gates-norm-'));
+  const cwdDir = path.join(base, 'cwd');
+  const outside = path.join(base, 'outside');
+  const realProfile = path.join(base, 'profile');
+  fs.mkdirSync(cwdDir);
+  fs.mkdirSync(outside);
+  fs.mkdirSync(realProfile);
+  const victim = path.join(realProfile, 'settings.json');
+  fs.writeFileSync(victim, '{"keep":"me"}\n', 'utf8');
+  fs.symlinkSync(outside, path.join(cwdDir, 'alias'), 'dir');
+  try {
+    // Filesystem order: cwd/alias -> outside, outside/.. -> base, so the
+    // selected profile is base/profile — not the lexically collapsed
+    // base/cwd/profile. Built by string concat on purpose: path.join would
+    // collapse the ".." and normalize the bypass away.
+    const relProfile = ['alias', '..', 'profile'].join(path.sep);
+    const res = run(['--emit', '--role', 'main', '--out', victim], { CLAUDE_CONFIG_DIR: relProfile }, cwdDir);
+    assert.equal(res.rc, 2, res.out);
+    assert.ok(res.out.includes('real Claude config dir'), res.out);
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"keep":"me"}\n', 'the profile settings.json must be left untouched');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('computeRoleListing: name-only keeps the skill discoverable; only user-invocable-only/off drop bytes', () => {

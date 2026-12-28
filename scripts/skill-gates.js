@@ -343,9 +343,18 @@ function isWithinDir(candidate, dir) {
  *  without mutating the process environment. */
 function configDirs(env = process.env) {
   const dirs = [path.join(os.homedir(), '.claude')];
-  const override = typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
-  if (override) {
-    const abs = path.isAbsolute(override) ? override : path.resolve(override);
+  const raw = typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR : '';
+  if (raw.trim()) {
+    // Preserve the value AS GIVEN: the kernel resolves `..` AFTER following
+    // each symlink, so collapsing `alias/../profile` (path.resolve) before
+    // resolving names <cwd>/profile while the session actually reads the
+    // alias target's parent — and `--emit --out` into the real profile's
+    // settings.json would slip through. absoluteUnnormalized makes a
+    // relative value absolute without touching `..`, so
+    // resolveThroughSymlinks applies it in filesystem order. Trim only
+    // decides "is it set" (whitespace-only = unset, autocompact-window
+    // precedence); the path itself is never trimmed.
+    const abs = path.isAbsolute(raw) ? raw : absoluteUnnormalized(raw);
     if (!dirs.some((dir) => normalizeForCompare(dir) === normalizeForCompare(abs))) dirs.push(abs);
   }
   return dirs;

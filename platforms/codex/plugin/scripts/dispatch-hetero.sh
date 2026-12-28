@@ -1793,8 +1793,11 @@ TARGET_PRECOMMIT_TAIL="no new commits"
 # the hook's own output (raw, last TARGET_PRECOMMIT_REWORK_TAIL_MAX bytes) is appended to the
 # brief and the same engine/model/worktree runs exactly once more. TARGET_PRECOMMIT_REWORK is
 # the one field recorded in the result JSON and the manifest: null (no rework) | pass | fail |
-# timeout (second check's status) | skipped_credential (credential-class hit: raw text is never
-# transmitted) | skipped_unsafe (outbound secret scan refuses the raw text: never transmitted).
+# timeout (second check's status) | skipped_credential (credential-class hit in the hook's FULL
+# output or the blocked diff base..tip — or the credential scanner itself failing — decided
+# before the raw tail is cut: raw text is never transmitted) | skipped_unsafe (outbound secret
+# scan refuses the raw text: never transmitted) | unverifiable (second check reported
+# absent/skipped — the hook did not re-run, the first block stands and its info is preserved).
 TARGET_PRECOMMIT_RAW=""
 TARGET_PRECOMMIT_REWORK="null"
 TARGET_PRECOMMIT_REWORK_TAIL_MAX=8192
@@ -7190,10 +7193,18 @@ NODE
   )"
   # fix-once-then-commit: on a blocking run keep the hook's OWN output (raw, last
   # TARGET_PRECOMMIT_REWORK_TAIL_MAX bytes) for the rework decision — the redacted tail above
-  # is the display copy; the raw copy is decided by _tpc_credential_hit + the outbound scan
-  # before it may enter any brief, and is cleared on every non-blocking status.
+  # is the display copy. The raw copy is released only by _tpc_credential_gate, which scans
+  # the hook's FULL output and the blocked commit's diff (base..tip) BEFORE this tail cut —
+  # the cut can split a credential mid-pattern, which a scan of the tail copy alone would
+  # miss — plus the outbound scan before it may enter any brief; it is cleared on every
+  # non-blocking status and on any gate refusal.
   if [ "$TARGET_PRECOMMIT_STATUS" = fail ] || [ "$TARGET_PRECOMMIT_STATUS" = timeout ]; then
-    TARGET_PRECOMMIT_RAW="$(tail -c "$TARGET_PRECOMMIT_REWORK_TAIL_MAX" -- "$out" 2>/dev/null || true)"
+    if _tpc_credential_gate "$out" "$base" "$tip" "$top"; then
+      TARGET_PRECOMMIT_RAW=""
+      TARGET_PRECOMMIT_REWORK="skipped_credential"
+    else
+      TARGET_PRECOMMIT_RAW="$(tail -c "$TARGET_PRECOMMIT_REWORK_TAIL_MAX" -- "$out" 2>/dev/null || true)"
+    fi
   fi
   # 這棵的 index 就是已提交的 tip：HEAD 移到 tip 後，hook 沒改東西就是乾淨的，一般 remove 即可。
   if [ "$tree_loaded" -eq 1 ]; then git -C "$tmp" reset --quiet --soft "$tip" >/dev/null 2>&1 || true; fi
@@ -7201,17 +7212,51 @@ NODE
   rm -f -- "$out" "$cfg_path"
 }
 
-# _tpc_credential_hit <raw-output-file>: 0 when the target hook output carries a credential-class
-# hit — the shared credential pattern set (hooks/_shared/secret-patterns.js), the same class
-# secret_in_diff and leak-guard's credential/key gate report. The matched text never leaves
-# the scanner; only the hit/no-hit decision is returned.
+# _tpc_credential_hit <file>: the scanner verdict for one file, fail-closed. Exit 0 =
+# REFUSE — a credential-class hit, OR any scanner failure (node missing, pattern module
+# missing or unreadable, any other unexpected termination): an unverified scan is never a
+# release. Exit 1 = the scan COMPLETED with zero hits — the only path that releases the
+# text. The shared credential pattern set (hooks/_shared/secret-patterns.js), the same
+# class secret_in_diff and leak-guard's credential/key gate report; the matched text never
+# leaves the scanner. The pattern file is overridable by
+# AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE (test seam — pointing it at anything that
+# fails the scan refuses, never releases).
 _tpc_credential_hit() {
-  node - "$SELF_DIR/../hooks/_shared/secret-patterns.js" "$1" <<'NODE'
-const fs = require('fs');
-const secrets = require(process.argv[2]);
-const hits = secrets.scan(fs.readFileSync(process.argv[3], 'utf8'));
-process.exit(hits.length > 0 ? 0 : 1);
+  local rc=0
+  node - "${AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE:-$SELF_DIR/../hooks/_shared/secret-patterns.js}" "$1" <<'NODE' || rc=$?
+try {
+  const fs = require('fs');
+  const secrets = require(process.argv[2]);
+  const hits = secrets.scan(fs.readFileSync(process.argv[3], 'utf8'));
+  process.exit(hits.length > 0 ? 0 : 2);
+} catch (e) {
+  process.exit(1);
+}
 NODE
+  # rc 2 = completed scan, zero hits. rc 0 = hit. Anything else (1, 127, …) = scanner
+  # failure — refused exactly like a hit.
+  [ "$rc" -eq 2 ] && return 1
+  return 0
+}
+
+# _tpc_credential_gate <hook-output-file> <base> <tip> <top>: the rework release gate, run
+# BEFORE the raw tail is cut. Scans the hook's FULL output and the blocked commit's own
+# diff (base..tip) — the diff too, because the rework re-run works in a tree that carries
+# it. Same fail-closed contract as _tpc_credential_hit: exit 0 = refuse (a hit in either
+# scan, or any scanner failure — including an unreadable diff, the scanner-failure class);
+# exit 1 = both scans completed clean.
+_tpc_credential_gate() {
+  local out_file="$1" base="$2" tip="$3" top="$4" diff_tmp="" hit=0
+  if _tpc_credential_hit "$out_file"; then return 0; fi
+  diff_tmp="$(mktemp "${TMPDIR:-/tmp}/autopilot-tpc-diff-XXXXXX" 2>/dev/null)" || return 0
+  if git -C "$top" diff "$base" "$tip" > "$diff_tmp" 2>/dev/null; then
+    _tpc_credential_hit "$diff_tmp"; hit=$?
+  else
+    hit=0
+  fi
+  rm -f -- "$diff_tmp"
+  if [ "$hit" -eq 1 ]; then return 1; fi
+  return 0
 }
 
 # target_precommit_rework_once — fix-once-then-commit (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C).
@@ -7223,17 +7268,22 @@ NODE
 # so a fix that passes commits via the original path, and one that does not ends as today.
 # Refusals (no rework, run ends as today): credential-class hit in the output (the raw text is
 # never transmitted) and outbound-secret-scan refusal (the same scan that guards every sealed
-# prompt decides it is not safe to send). TARGET_PRECOMMIT_REWORK records the one outcome field.
+# prompt decides it is not sendable). The credential gate runs inside run_target_precommit
+# itself — over the hook's FULL output and the blocked diff, before the tail cut — so a
+# refusal there leaves TARGET_PRECOMMIT_REWORK set and this function a no-op. TARGET_PRECOMMIT_REWORK
+# records the one outcome field; a second check that reports absent/skipped records
+# unverifiable (the hook did not re-run — the first block stands, its info is preserved, and
+# the run ends target_precommit_failed).
 target_precommit_rework_once() {
   [ "${TARGET_PRECOMMIT_REWORK_DONE:-0}" -eq 1 ] && return 0
   TARGET_PRECOMMIT_REWORK_DONE=1
   case "${TARGET_PRECOMMIT_STATUS:-}" in fail|timeout) ;; *) return 0 ;; esac
+  # The credential gate already ran inside run_target_precommit: a refusal (hit or scanner
+  # failure) left the raw text cleared and recorded — nothing left to scan or send.
+  [ "${TARGET_PRECOMMIT_REWORK:-null}" != null ] && return 0
   local raw_tmp
   raw_tmp="$(mktemp "${TMPDIR:-/tmp}/autopilot-tpc-raw-XXXXXX")" || return 0
   printf '%s\n' "$TARGET_PRECOMMIT_RAW" > "$raw_tmp"
-  if _tpc_credential_hit "$raw_tmp"; then
-    rm -f -- "$raw_tmp"; TARGET_PRECOMMIT_RAW=""; TARGET_PRECOMMIT_REWORK="skipped_credential"; return 0
-  fi
   if ! outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$raw_tmp" "target pre-commit output" "${_HF_FLAGS:-}" >/dev/null 2>&1; then
     rm -f -- "$raw_tmp"; TARGET_PRECOMMIT_RAW=""; TARGET_PRECOMMIT_REWORK="skipped_unsafe"; return 0
   fi
@@ -7257,12 +7307,23 @@ target_precommit_rework_once() {
   # wrapper subject on a WIP top-up head. Match those semantics here.
   WRAPPER_COMMITTED=0
   compute_artifacts
+  # A second check that reports absent (the hook no longer exists) or skipped (the setting
+  # turned off) never re-ran the hook — a rework that disarms the check must not pass it.
+  # Restore the first check's block info (the restored fail/timeout is what ends the run
+  # target_precommit_failed) and record the rework unverifiable, never null.
+  local first_status="$TARGET_PRECOMMIT_STATUS" first_hook="$TARGET_PRECOMMIT_HOOK" first_rc="$TARGET_PRECOMMIT_RC" first_tail="$TARGET_PRECOMMIT_TAIL"
   run_target_precommit "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
   case "${TARGET_PRECOMMIT_STATUS:-}" in
     pass) TARGET_PRECOMMIT_REWORK="pass" ;;
     timeout) TARGET_PRECOMMIT_REWORK="timeout" ;;
     fail) TARGET_PRECOMMIT_REWORK="fail" ;;
-    *) TARGET_PRECOMMIT_REWORK="null" ;;
+    *)
+      TARGET_PRECOMMIT_STATUS="$first_status"
+      TARGET_PRECOMMIT_HOOK="$first_hook"
+      TARGET_PRECOMMIT_RC="$first_rc"
+      TARGET_PRECOMMIT_TAIL="$first_tail"
+      TARGET_PRECOMMIT_REWORK="unverifiable"
+      ;;
   esac
 }
 
@@ -23656,7 +23717,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
-    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit target_precommit_rework_once _tpc_credential_hit dispatch_remove_own_worktree 2>/dev/null || true
+    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit target_precommit_rework_once _tpc_credential_hit _tpc_credential_gate dispatch_remove_own_worktree 2>/dev/null || true
     declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

@@ -49,6 +49,8 @@ new_target() {
 # env -i boundary (run_worker allowlists), so the content is hardcoded per case in a
 # contents file (line 1 = first engine call, line 2 = every later call — the rework
 # re-run) and the stub counts calls and captures each --prompt-file for assertions.
+# An optional per-case action file ($name.action2) runs on the second call — the
+# rework run — for cases where the rework "engine" does something besides edit.
 make_stub() {
   local name="$1"
   printf '%s\n%s\n' "${CONTENT:-clean edit}" "${CONTENT2:-${CONTENT:-clean edit}}" > "$TEST_TMP/$name.stub-contents"
@@ -70,6 +72,7 @@ LINE="\$CALLS"
 [ "\$LINE" -gt 2 ] && LINE=2
 C="\$(sed -n "\${LINE}p" "$TEST_TMP/$name.stub-contents")"
 printf '%s\n' "\$C" > result.txt
+[ "\$CALLS" = 2 ] && [ -f "$TEST_TMP/$name.action2" ] && bash "$TEST_TMP/$name.action2" >/dev/null 2>&1 || true
 PF=""
 while [ "\$#" -gt 0 ]; do
   case "\$1" in
@@ -281,5 +284,95 @@ for m in 'home-directory paths' 'tmp-residue-registry.json' 'executable bit' 'sy
   [ "$l" -lt "$_briefline" ] || fail "preamble reminder lands after the brief body: $m"
   _prev=$l
 done
+
+# (k) review fix 1: the credential gate scans the hook's FULL output BEFORE the raw
+# tail is cut. A hit that sits outside the last TARGET_PRECOMMIT_REWORK_TAIL_MAX (8192)
+# bytes — invisible to a scan of the tail copy alone — must refuse the rework:
+# skipped_credential, the engine runs once, and no second brief is ever sent.
+new_target reworkfullcred
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+printf 'pre-commit: staged content leaks key %s%s in the file\n' 'ghp_' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+head -c 9000 /dev/zero | tr '\0' ' '
+printf '\n'
+exit 1
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+CONTENT='leak the marker' CONTENT2='leak the marker again' run_case reworkfullcred
+check_result target_precommit_failed fail reworkfullcred
+assert_eq '"skipped_credential"' "$(printf '%s' "$JSON" | json_field target_precommit.rework)" "full-output credential hit refuses the rework"
+assert_eq "$(calls reworkfullcred)" 1 "full-output credential hit: engine called exactly once"
+assert_file_absent "$TEST_TMP/reworkfullcred.prompt.2" "no second brief was sent after a full-output credential hit"
+assert_not_contains "$(printf '%s' "$JSON" | json_field target_precommit.tail)" 'ghp_''ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' "credential redacted from the display tail"
+
+# (l) review fix 2: the scanner failing is not a clean scan. With the pattern module
+# missing (node exits non-zero instead of the clean zero-hit code) the gate must refuse
+# exactly like a hit: no rework, the engine runs once.
+new_target reworkscannerrc
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached | grep -q BADTOKEN; then
+  echo "pre-commit: staged content contains BADTOKEN" >&2
+  exit 1
+fi
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+CONTENT='leak BADTOKEN in the file' AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE="$TEST_TMP/missing-patterns.js" run_case reworkscannerrc
+check_result target_precommit_failed fail reworkscannerrc
+assert_eq '"skipped_credential"' "$(printf '%s' "$JSON" | json_field target_precommit.rework)" "scanner failure refuses the rework"
+assert_eq "$(calls reworkscannerrc)" 1 "scanner failure: engine called exactly once"
+assert_file_absent "$TEST_TMP/reworkscannerrc.prompt.2" "no second brief was sent after a scanner failure"
+
+# (m) review fix 3: a rework that disarms the check must not pass it. The second check
+# reports absent (the hook no longer exists) — the result stays target_precommit_failed
+# with the FIRST check's block info, and the rework is recorded unverifiable, never null.
+new_target reworkabsent
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached | grep -q BADTOKEN; then
+  echo "pre-commit: staged content contains BADTOKEN" >&2
+  exit 1
+fi
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+cat > "$TEST_TMP/reworkabsent.action2" <<ACT
+rm -f "$TARGET/.git/hooks/pre-commit"
+ACT
+CONTENT='add BADTOKEN to the file' CONTENT2='clean edit' run_case reworkabsent
+assert_eq '"target_precommit_failed"' "$(printf '%s' "$JSON" | json_field status)" "absent second check keeps the run failed"
+assert_eq '"fail"' "$(printf '%s' "$JSON" | json_field target_precommit.status)" "absent second check: first check status is preserved"
+assert_eq '1' "$(printf '%s' "$JSON" | json_field target_precommit.rc)" "absent second check: first check rc is preserved"
+assert_eq '".git/hooks/pre-commit"' "$(printf '%s' "$JSON" | json_field target_precommit.hook)" "absent second check: first check hook is preserved"
+assert_eq '"unverifiable"' "$(printf '%s' "$JSON" | json_field target_precommit.rework)" "absent second check records unverifiable, not null"
+case "$(printf '%s' "$JSON" | json_field error)" in *".git/hooks/pre-commit"*" fail (rc="*) : ;; *) fail "first block info missing from error: $(printf '%s' "$JSON" | json_field error)" ;; esac
+assert_eq "$(calls reworkabsent)" 2 "rework ran, then the check came back absent"
+
+# (n) same disarm via the setting: the second check reports skipped (the target
+# pre-commit turned off between checks) — same preserved failure, unverifiable rework.
+new_target reworkskipped
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached | grep -q BADTOKEN; then
+  echo "pre-commit: staged content contains BADTOKEN" >&2
+  exit 1
+fi
+exit 0
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+cat > "$TEST_TMP/reworkskipped.action2" <<ACT
+mkdir -p "$HOME/.autopilot"
+printf '{"target_precommit":"off"}\n' > "$HOME/.autopilot/config.json"
+ACT
+CONTENT='add BADTOKEN to the file' CONTENT2='clean edit' run_case reworkskipped
+assert_eq '"target_precommit_failed"' "$(printf '%s' "$JSON" | json_field status)" "skipped second check keeps the run failed"
+assert_eq '"fail"' "$(printf '%s' "$JSON" | json_field target_precommit.status)" "skipped second check: first check status is preserved"
+assert_eq '"unverifiable"' "$(printf '%s' "$JSON" | json_field target_precommit.rework)" "skipped second check records unverifiable, not null"
+assert_eq "$(calls reworkskipped)" 2 "rework ran, then the check came back skipped"
 
 finalize_test

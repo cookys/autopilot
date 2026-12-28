@@ -31,19 +31,19 @@ function run(args, env, cwd) {
   }
 }
 
-test('measure: full listing is 33 skills / 7535 bytes; implementer saves all, main saves 9 skills', () => {
+test('measure: full listing is 34 skills / 7900 bytes; implementer saves all, main saves 9 skills', () => {
   const gates = loadGates(GATES_PATH);
   const report = measureAll(REPO_ROOT, gates);
-  assert.equal(report.skill_count, 33);
-  assert.equal(report.roles.foreman.listing_bytes, 7535);
+  assert.equal(report.skill_count, 34);
+  assert.equal(report.roles.foreman.listing_bytes, 7900);
   assert.equal(report.roles.foreman.saved_bytes, 0);
   assert.equal(report.roles.implementer.listing_bytes, 0);
-  assert.equal(report.roles.implementer.saved_bytes, 7535);
+  assert.equal(report.roles.implementer.saved_bytes, 7900);
   assert.equal(report.roles.implementer.on.length, 0);
-  assert.equal(report.roles.implementer.off.length, 33);
+  assert.equal(report.roles.implementer.off.length, 34);
   assert.equal(report.roles.main.off.length, 9);
-  assert.equal(report.roles.main.listing_bytes, 5543);
-  assert.equal(report.roles.main.listing_chars, 4961);
+  assert.equal(report.roles.main.listing_bytes, 5908);
+  assert.equal(report.roles.main.listing_chars, 5126);
   assert.equal(report.roles.main.saved_bytes, 1992);
   assert.equal(report.roles.main.saved_chars, 1802);
 });
@@ -130,12 +130,12 @@ test('reverse probe: deleting a required role fails --check', () => {
   }
 });
 
-test('--emit for implementer covers all 33 skills as user-invocable-only, never off', () => {
+test('--emit for implementer covers all 34 skills as user-invocable-only, never off', () => {
   const res = run(['--emit', '--role', 'implementer']);
   assert.equal(res.rc, 0, res.out);
   const parsed = JSON.parse(res.out);
   assert.deepEqual(Object.keys(parsed), ['skillOverrides']);
-  assert.equal(Object.keys(parsed.skillOverrides).length, 33);
+  assert.equal(Object.keys(parsed.skillOverrides).length, 34);
   assert.ok(Object.values(parsed.skillOverrides).every((v) => v === 'user-invocable-only'));
 });
 

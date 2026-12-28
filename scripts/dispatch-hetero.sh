@@ -14409,7 +14409,7 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
 }
 
 # Strip credentials from a remote url before it may enter an offload payload:
-# scheme://user:password@host/path keeps only scheme://host/path (the password
+# scheme://user:password@example.com/path keeps only scheme://example.com/path (the password
 # must never be written to a fleet task). A plain user@ (ssh username, no colon)
 # and scp-style [user@]host:path carry no password and travel unchanged; local
 # paths are unchanged. Empty stays empty.

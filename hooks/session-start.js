@@ -1672,9 +1672,16 @@ function run() {
         // text stands — only its listedIds clear. The hint block is rebuilt from the local file
         // with an empty listed set.
         if (recentFillPending && typeof recentFillPending.unfiltered === 'function') {
-          const full = recentFillPending.unfiltered();
-          recentFillPending = full;
-          recentFillBlock = full.text || '';
+          // The overflow rewrite can fail for the same reason the record did (disk full): drop the
+          // section, commit nothing, and the next compact retries it.
+          try {
+            recentFillPending = recentFillPending.unfiltered();
+            recentFillBlock = recentFillPending.text || '';
+          } catch (err) {
+            recentFillPending = null;
+            recentFillBlock = '';
+            process.stderr.write(`[session-start] recent-fill skipped: ${String(err && err.message || err).slice(0, 160)}\n`);
+          }
         } else if (recentFillPending) {
           recentFillPending = { ...recentFillPending, listedIds: [] };
         }

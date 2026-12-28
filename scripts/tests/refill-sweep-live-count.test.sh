@@ -33,7 +33,8 @@ printf '%s\n' "\$*" >> "$FAKE_DIR/fleet-calls"
 case "\$1 \$2" in
   'directory --local') printf 'alpha state=live\n' ;;
   'peers --json') printf '[]\n' ;;
-  'whoami ') printf '  ns/box/alpha\n' ;;
+  'whoami ')
+    if [ -n "\${WHOAMI_ADDR_ONLY:-}" ]; then printf 'address:   ns/box/alpha   (this CLI)\nsession: s1\n'; else printf '  ns/box/alpha\n'; fi ;;
   'lock list')
     if [ -n "\${LOCKLIST_FAIL:-}" ]; then echo 'fleet: lock broker unreachable' >&2; exit 1; fi
     cat "$FAKE_DIR/locks" 2>/dev/null || printf '\n' ;;
@@ -522,5 +523,12 @@ assert_eq "$rc" '0' '(w) sweep exits 0'
 assert_eq "$(grep -c '^child live' "$FAKE_DIR/fleet-calls" 2>/dev/null || true)" '1' '(w) child live is read once for three stale-own locks, not once per lock'
 assert_file_absent "$FAKE_DIR/release-calls" '(w) an unreadable child live retains every stale lock'
 assert_contains "$out" '"digest_locks":3' '(w) all three retained locks count'
+
+# ---- (x) the real whoami shape: the own address sits on the `address:` line ----------------------------
+reset_fixture "[{\"task_id\":\"$T_REL\",\"state\":\"running\",\"title\":\"own stale\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_REL" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/x-stderr" WHOAMI_ADDR_ONLY=1
+assert_eq "$rc" '0' '(x) sweep exits 0'
+assert_contains "$(cat "$FAKE_DIR/release-calls" 2>/dev/null)" "digest:$T_REL" '(x) a stale lock held by the address: line identity is released'
 
 finalize_test

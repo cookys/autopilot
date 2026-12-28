@@ -1350,7 +1350,7 @@ if [ "$whoami_rc" -ne 0 ]; then whoami_text=""; fi
 # only a row the hub itself marks mine:true is releasable. Never another seat's lock, never an
 # impersonated identity.
 SWEEP_ID_TOKENS="$(printf '%s\n' "$whoami_text" | awk '
-  { t = $1; if (t == "") next;
+  { t = ($1 == "address:") ? $2 : $1; if (t == "") next;
     n = split(t, p, "/");
     if (n >= 2) { print t; print p[n] }
     else if (t ~ /^[A-Za-z0-9][A-Za-z0-9._@+-]*$/) print t }' | sort -u | tr '\n' ' ')"

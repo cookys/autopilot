@@ -19848,6 +19848,20 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
             sleep 0.05
           done
           [ "$_ok" = 1 ] || exit 2
+          # Memory-cap OOM ordering (scope-memory.sh): the engine gets
+          # oom_score_adj +100, clamped to the kernel max 1000, right before
+          # exec and after the bridge above has already started at the
+          # inherited seat value. This makes the engine tend to rank ahead of
+          # the bridge as the capped scope OOM victim; the order is not
+          # guaranteed. Best effort: any failure keeps the prior ordering.
+          # NOTE: no single quote in this snippet - the whole body is a
+          # single-quoted string in the dispatcher.
+          _oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
+          [ -z "$_oma" ] && _oma=0
+          [ "$_oma" -eq "$_oma" ] 2>/dev/null || _oma=0
+          _omv=$((_oma + 100))
+          [ "$_omv" -gt 1000 ] && _omv=1000
+          echo "$_omv" > /proc/self/oom_score_adj 2>/dev/null || :
         fi
         '
     fi
@@ -20127,6 +20141,19 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           sleep 0.05
         done
         [ "$ok" = 1 ] || exit 2
+        # Memory-cap OOM ordering — same as the cc-shim bridge snippet above:
+        # the engine gets oom_score_adj +100, clamped to the kernel max 1000,
+        # before exec and after the bridge has started at the inherited seat
+        # value, so the engine tends to rank ahead of the bridge as the capped
+        # scope OOM victim; the order is not guaranteed. Best effort: any
+        # failure keeps the prior ordering. No single quote in this snippet -
+        # the whole body is a single-quoted string.
+        oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
+        [ -z "$oma" ] && oma=0
+        [ "$oma" -eq "$oma" ] 2>/dev/null || oma=0
+        omv=$((oma + 100))
+        [ "$omv" -gt 1000 ] && omv=1000
+        echo "$omv" > /proc/self/oom_score_adj 2>/dev/null || :
         exec "$@" < "$in"' \
           _ "$WT" "$OPENCODE_PROMPT_FILE" /opt/opencode/opencode "${OC_ARGV[@]}"
     else

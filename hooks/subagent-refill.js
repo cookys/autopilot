@@ -680,12 +680,34 @@ function ownBackgroundAlive(payload, agentId) {
   }
 }
 
+// Stop wake filter (Fleet-Task 01MAXF9Z2NBFTW2A8BVNQBMEDT): a SubagentStop cannot cancel the harness's
+// own task-notification for the parent session (hook stdout on SubagentStop is subagent-scoped;
+// hooks/_shared/hook-output.js), so this hook only controls the model-facing wake it still drives — the
+// advisory queue handed to the parent on its next UserPromptSubmit (advisory-relay). Own background work
+// still running silences that wake entirely; a [要處理] first line is the only wake this stop may queue.
+const NEEDS_ACTION_PREFIX = '[要處理]';
+function firstLineNeedsAction(payload) {
+  const msg = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
+  const first = msg.split(/\r?\n/, 1)[0] || '';
+  return first.trimStart().startsWith(NEEDS_ACTION_PREFIX);
+}
+
 function onSubagentStop(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
   const started = consumeAgentStartRecord(sessionId, agentId);
+  // Background-alive outranks the address cache: a stop with own work still running must wake the parent
+  // 0 times, and the address skip below would otherwise fall through to main()'s deliver / pressure-stop.
+  if (ownBackgroundAlive(payload, agentId)) {
+    const now = Date.now();
+    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
+    require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'subagent_stop_background_alive', why: 'background_alive' });
+    // Mark so main() skips the deliver / pressure-stop that follow onSubagentStop.
+    payload.__background_alive = true;
+    return;
+  }
   const address = cachedOwnerAddress(sessionId);
   if (!address) {
     audit(sessionId, 'subagent-stop skipped address not cached');
@@ -693,10 +715,6 @@ function onSubagentStop(payload) {
   }
 
   const now = Date.now();
-  if (ownBackgroundAlive(payload, agentId)) {
-    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
-    return;
-  }
   // One line per child end sent, beside audit.jsonl (which keeps one line per stop): which background entries the
   // payload carried, so a wrong end can be traced to this hook or ruled out (01M96N3SFM).
   try {
@@ -728,6 +746,22 @@ function onSubagentStop(payload) {
     }
   }
   if (!refillHintEnabled()) return;
+  // [要處理] first line: the one SubagentStop wake this hook may queue. Queueing after the child end and
+  // child-task close (above) keeps the stop's bookkeeping intact; the hint itself is independent of the
+  // refill-hint opt-in and of cached console reads.
+  if (firstLineNeedsAction(payload)) {
+    const text = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
+    const r = require('./lib/tri-state.js').hint(process.env, {
+      session: sessionId,
+      gate: 'subagent-refill',
+      text: `[子代理 ${agentId}] ${text.slice(0, 2000)}`,
+      key: `subagent-stop:${agentId}:${now}`,
+    });
+    if (r === 'queued' || r === 'deduped') {
+      require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'subagent_stop', why: 'needs_action' });
+    }
+    return;
+  }
   if (!started) {
     audit(sessionId, 'refill hint skipped no SubagentStart record');
     return;
@@ -2219,6 +2253,9 @@ function main(payloadArg) {
     } catch (err) {
       audit(payload.session_id, `subagent-stop ${err.message}`);
     }
+    // Own background work still running: main() must not deliver a pending refill or a queued pressure
+    // stop either — that would wake the parent 0 times in onSubagentStop only to wake it here.
+    if (payload.__background_alive) return;
     // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
     // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
     if (refillHintEnabled()) {

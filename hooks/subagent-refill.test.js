@@ -1250,6 +1250,115 @@ test('own background task already completed: child end is sent and recorded in c
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+// ---- subagent stop wake filter (Fleet-Task 01MAXF9Z2NBFTW2A8BVNQBMEDT) ----
+// "Wakes" are counted as advisory-queue hints for the parent session: the only model-facing channel a
+// SubagentStop hook can still drive after the stop (its stdout is subagent-scoped). Background-alive stops
+// must queue 0; a [要處理] first line must queue 1.
+
+function wakeRows(sb) {
+  const f = path.join(sb.root, 'wake-log.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+}
+
+function wakeStop(sb, sid, agentId, payload, extra) {
+  return run(sb, {
+    hook_event_name: 'SubagentStop',
+    session_id: sid,
+    agent_id: agentId,
+    last_assistant_message: payload.last_assistant_message,
+    background_tasks: payload.background_tasks,
+    agent_transcript_path: payload.agent_transcript_path,
+  }, { AUTOPILOT_WAKE_LOG: path.join(sb.root, 'wake-log.jsonl'), ...extra });
+}
+
+test('subagent stop with own background work still running wakes the main line 0 times', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-w0', state: 'running' }], 1));
+  const tr = path.join(sb.root, 'child-w0.jsonl');
+  fs.writeFileSync(tr, '{"tool_result":"Command running in background with ID: bgsleep1"}\n');
+  markStarted(sb, 'sess-w0', 'child-w0');
+  const r = wakeStop(sb, 'sess-w0', 'child-w0', {
+    background_tasks: [
+      { id: 'child-w0', type: 'subagent', status: 'running' },
+      { id: 'bgsleep1', type: 'shell', status: 'running', description: 'sleep 40' },
+    ],
+    agent_transcript_path: tr,
+    last_assistant_message: '背景任務還在跑。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(hints(sb, 'sess-w0').length, 0, 'no advisory hint queued for the parent session');
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop_background_alive').length, 1);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-w0')), false);
+  const argv = fs.existsSync(sb.argvLog) ? fs.readFileSync(sb.argvLog, 'utf8') : '';
+  assert.doesNotMatch(argv, /child end/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop with [要處理] first line wakes the main line exactly once', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w1', state: 'running' }], 1));
+  markStarted(sb, 'sess-w1', 'child-w1');
+  const r = wakeStop(sb, 'sess-w1', 'child-w1', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1');
+  assert.equal(hs.length, 1);
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  // The wake is queued after the stop's bookkeeping: the child end still goes out.
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-w1/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop without [要處理] and no background work wakes the main line 0 times', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w2', state: 'running' }], 1));
+  markStarted(sb, 'sess-w2', 'child-w2');
+  const r = wakeStop(sb, 'sess-w2', 'child-w2', {
+    background_tasks: [],
+    last_assistant_message: '交件完成，驗收已通過。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(hints(sb, 'sess-w2').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop').length, 0);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('[要處理] on a later line does not wake; background-alive overrides a [要處理] first line', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w3', state: 'running' }], 1));
+  markStarted(sb, 'sess-w3', 'child-w3');
+  const r = wakeStop(sb, 'sess-w3', 'child-w3', {
+    background_tasks: [],
+    last_assistant_message: '先報告結果。\n[要處理] 後續需要決定。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(hints(sb, 'sess-w3').length, 0);
+  const tr = path.join(sb.root, 'child-w4.jsonl');
+  fs.writeFileSync(tr, '{"tool_result":"Command running in background with ID: bgw4"}\n');
+  markStarted(sb, 'sess-w4', 'child-w4');
+  const r2 = wakeStop(sb, 'sess-w4', 'child-w4', {
+    background_tasks: [
+      { id: 'child-w4', type: 'subagent', status: 'running' },
+      { id: 'bgw4', type: 'shell', status: 'running' },
+    ],
+    agent_transcript_path: tr,
+    last_assistant_message: '[要處理] 還在跑背景任務。',
+  });
+  assert.equal(r2.status, 0);
+  assert.equal(hints(sb, 'sess-w4').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop_background_alive').length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 // ---- wake-digest: decision-free nudges merge into one per window (Fleet-Task 01M97S9202ZGTMHRS3VJWVZ209) ----
 
 function digestTurn(sb, extra = {}, tasks) {

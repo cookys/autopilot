@@ -51,26 +51,24 @@ test('a member over its own cap is killed and dropped; the members after it stil
   assert.deepStrictEqual(MEMBERS.map((m) => [m.stem, m.capMs]),
     [['awaiting-owner', 60000], ['subagent-refill', 5000], ['lease-progress-emit', 10000]]);
   const { spawnSync } = require('child_process');
-  // awaiting-owner: write a partial line, then hang past its (shortened) cap. The other two
-  // must still produce their output, in registration order, and the chain exits 0.
-  const fake = (body) => spawnSync(process.execPath, ['-e', body], {
-    input: '', encoding: 'buffer', stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  const spawnSyncFake = (file, args, opts) => {
-    if (file !== process.execPath) return fake('process.exit(1)');
-    if (args[0] && args[0].endsWith('awaiting-owner.js')) {
-      const r = fake("process.stdout.write('PARTIAL\\n');");
-      r.error = { code: 'ETIMEDOUT', message: 'timeout' };
-      return r;
-    }
-    if (args[0] && args[0].endsWith('subagent-refill.js')) return fake("process.stdout.write('SECOND\\n');");
-    return fake("process.stdout.write('THIRD\\n');");
-  };
-  const { code, out, err } = runSubagentStart(JSON.stringify(payload()), undefined, undefined,
-    { spawnSync: spawnSyncFake, caps: { 'awaiting-owner': 200, 'subagent-refill': 5000, 'lease-progress-emit': 10000 } });
+  // Real child processes out of a stub hooks dir (runMemberChild honours opts.dir/opts.caps):
+  // awaiting-owner prints a partial line, then hangs 20 s — well past its shortened 1500 ms cap —
+  // so the chain's real spawnSync `timeout` has to actually kill it. Remove `timeout: capMs` from
+  // subagent-start-chain.js and this test goes red: the child runs to completion, so no ETIMEDOUT
+  // and the whole call takes ~20 s instead of returning right after the cap.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sstart-chain-hang-'));
+  dirs.push(dir);
+  fs.writeFileSync(path.join(dir, 'awaiting-owner.js'), "process.stdout.write('PARTIAL\\n'); setTimeout(() => process.exit(0), 20000);\n");
+  fs.writeFileSync(path.join(dir, 'subagent-refill.js'), "process.stdout.write('SECOND\\n');\n");
+  fs.writeFileSync(path.join(dir, 'lease-progress-emit.js'), "process.stdout.write('THIRD\\n');\n");
+  const caps = { 'awaiting-owner': 1500, 'subagent-refill': 5000, 'lease-progress-emit': 5000 };
+  const started = Date.now();
+  const { code, out, err } = runSubagentStart(JSON.stringify(payload()), undefined, undefined, { dir, caps });
+  const elapsedMs = Date.now() - started;
   assert.strictEqual(code, 0);
   assert.strictEqual(out.toString(), 'PARTIAL\nSECOND\nTHIRD\n');
-  assert.match(err.toString(), /awaiting-owner timed out after 200ms/);
+  assert.match(err.toString(), /awaiting-owner timed out after 1500ms/);
+  assert.ok(elapsedMs < 10000, `chain must return soon after the 1500ms cap, not after the 20s hang; took ${elapsedMs}ms`);
 });
 
 test('one member throwing does not stop the others, and additionalContext merges in registration order', () => {

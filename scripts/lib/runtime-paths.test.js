@@ -475,6 +475,116 @@ test('posix path verdict is unchanged by the root handling', () => {
   assert.deepStrictEqual(v.would_create, ['/nope', '/nope/a', '/nope/a/b']);
 });
 
+// In-memory fs: `tree` maps an absolute path to { uid, gid, mode } (all dirs);
+// lstat/stat consult the map (missing -> ENOENT), mkdirSync records and adds an
+// entry owned by the injected uid. Lets a test report a foreign-owned PARENT of a
+// real fast root without changing uid (the BL-0336 overlay pattern, full-map form).
+function memFs(entries, uid) {
+  const tree = new Map();
+  for (const [p, st] of Object.entries(entries)) tree.set(p, { isDir: true, ...st });
+  const calls = { mkdir: [], chmod: [] };
+  const enoent = (p) => { const error = new Error(`ENOENT: no such file or directory, lstat '${p}'`); error.code = 'ENOENT'; throw error; };
+  const wrap = (st) => ({
+    isDirectory: () => st.isDir,
+    isSymbolicLink: () => false,
+    isFile: () => !st.isDir,
+    uid: st.uid, gid: st.gid, mode: st.mode,
+  });
+  return {
+    fs: {
+      lstatSync: (p) => { const st = tree.get(p); if (!st) enoent(p); return wrap(st); },
+      statSync: (p) => { const st = tree.get(p); if (!st) enoent(p); return wrap(st); },
+      realpathSync: (p) => p,
+      accessSync: () => {},
+      mkdirSync: (p) => { calls.mkdir.push(p); if (!tree.has(p)) tree.set(p, { isDir: true, uid, gid: MYGID, mode: 0o40700 }); },
+      chmodSync: (p) => { calls.chmod.push(p); },
+    },
+    calls, tree,
+  };
+}
+const memDeps = (mem) => ({ fs: mem.fs, uid: ME, gid: MYGID, home: '/nonexistent-home', username: 'me', etc: { group: '', passwd: '' } });
+
+// A real fast root (fastRoot reads the real fs) whose PARENT the injected fs
+// reports as owned by another uid: the live bug shape (fast-root=/data/worktrees,
+// /data owned by uid 1001).
+function foreignParentFixture() {
+  const root = fixture();
+  const fast = path.join(root, 'fast');
+  fs.mkdirSync(fast, { mode: 0o700 });
+  const mem = memFs({
+    '/': { uid: 0, gid: 0, mode: 0o1755 },
+    '/tmp': { uid: 0, gid: 0, mode: 0o1777 },
+    [root]: { uid: OTHER, gid: OTHER, mode: 0o40755 },
+  }, ME);
+  return { root, fast, mem };
+}
+
+test('ensureRailRunsDir: a fast root under a parent owned by another user falls back to the plain chain', () => {
+  const { fast, mem } = foreignParentFixture();
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
+  const r = rp.ensureRailRunsDir(env, memDeps(mem));
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join('/tmp', `autopilot-${ME}`, rp.RUNS_DIR_NAME), 'the fallback is the fast-root=off chain');
+  assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
+  assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`), 'the fallback names why the fast candidate was refused');
+  assert.ok(!mem.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the foreign parent');
+});
+
+test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent falls back to /tmp', () => {
+  const { fast, mem } = foreignParentFixture();
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
+  const r = rp.ensureRailTmpdir(env, memDeps(mem));
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, '/tmp', 'the fallback is the next candidate, like fast-root=off');
+  assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
+  assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`));
+});
+
+test('ensureRailTmpdir: a user-chosen TMPDIR that fails the private walk is refused, never moved', () => {
+  const { root, mem } = foreignParentFixture();
+  const chosen = path.join(root, 'chosen');
+  const r = rp.ensureRailTmpdir({ TMPDIR: chosen }, memDeps(mem));
+  assert.strictEqual(r.ok, false);
+  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
+  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+});
+
+test('ensureRailRunsDir: a usable fast root still wins (ensure, not just print)', () => {
+  const { home, fast } = railFixture();
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
+  const r = rp.ensureRailRunsDir(env);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join(fast, 'tmp', rp.RUNS_DIR_NAME));
+  assert.strictEqual(r.fallback, undefined);
+  assert.strictEqual(modeOf(r.path), 0o700);
+});
+
+test('railRunsDir: a fast root under a parent owned by another user degrades without creating <root>/tmp', () => {
+  const { home, fast } = railFixture();
+  const o = overlay({ [home]: { uid: OTHER } }); // the fixture root's parent chain reports foreign
+  const root = path.dirname(home);
+  const o2 = overlay({ [root]: { uid: OTHER } });
+  const r = rp.railRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o2.fs, home });
+  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }, { fs: o2.fs, uid: ME }), 'plain chain, not <root>/tmp');
+  assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), false, 'no mkdir under the refused parent');
+  void o;
+});
+
+test('CLI: tmpdir --check evaluates only (exit 0 usable, exit 1 with a reason on refusal, nothing created)', () => {
+  const root = fixture();
+  const good = path.join(root, 'tmp');
+  const r0 = spawnSync(process.execPath, [MODULE, 'tmpdir', '--check'], { encoding: 'utf8', env: { PATH: process.env.PATH, TMPDIR: good } });
+  assert.strictEqual(r0.status, 0, r0.stderr);
+  assert.strictEqual(fs.existsSync(good), false, '--check never creates');
+  const leaf = path.join(root, 'link');
+  fs.symlinkSync(root, leaf);
+  const r1 = spawnSync(process.execPath, [MODULE, 'tmpdir', '--check'], { encoding: 'utf8', env: { PATH: process.env.PATH, TMPDIR: leaf } });
+  assert.strictEqual(r1.status, 1);
+  assert.match(r1.stderr, /symbolic link/);
+  const r2 = spawnSync(process.execPath, [MODULE, 'runs-dir', '--check'], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  assert.strictEqual(r2.status, 2, 'only tmpdir takes --check');
+});
+
 test('rail-runs-dir CLI is print-only: --ensure exits 2 instead of ensuring the tmpdir', () => {
   const cli = path.join(__dirname, 'runtime-paths.js');
   const r = spawnSync(process.execPath, [cli, 'rail-runs-dir', '--ensure'], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent/runs' } });

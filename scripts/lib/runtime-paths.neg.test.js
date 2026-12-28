@@ -41,9 +41,13 @@ const CASES = [
   { name: 'shared root chmod-ed too', red: 'a shared system root is never chmod-ed; only the private subdirectory is made',
     from: '    cur = next;\n  }\n  return { decision: \'ok\'', to: "    try { f.chmodSync(next, 0o700); } catch (_e) { /* mutation */ }\n    cur = next;\n  }\n  return { decision: 'ok'" },
   { name: 'railRunsDir skips the fast root', red: 'railRunsDir: with TMPDIR unset the fast root becomes <root>/tmp; AUTOPILOT_DISPATCH_RUNS_DIR wins; off degrades to runsDir',
-    from: '  const root = fastRoot(env);\n  if (root === null) return runsDir(env, deps);', to: '  const root = null; // mutation: no fast root\n  if (root === null) return runsDir(env, deps);' },
+    from: '  const root = fastRoot(env, deps);\n  if (root === null) return runsDir(env, deps);', to: '  const root = null; // mutation: no fast root\n  if (root === null) return runsDir(env, deps);' },
   { name: 'railRunsDir honours an explicit TMPDIR anyway', red: 'railRunsDir: with TMPDIR unset the fast root becomes <root>/tmp; AUTOPILOT_DISPATCH_RUNS_DIR wins; off degrades to runsDir',
     from: '  if (!bare) return runsDir(env, deps); // an explicit TMPDIR (set and not /tmp) is never touched', to: '  if (false) return runsDir(env, deps); // mutation: explicit TMPDIR ignored' },
+  { name: 'rail ensure fallback removed', red: 'ensureRailRunsDir: a fast root under a parent owned by another user falls back to the plain chain',
+    from: 'const plain = ensureRunsDir(plainEnv, deps);', to: 'const plain = { ok: false, path: attempt.path, reason: attempt.reason };' },
+  { name: 'fastRoot parent-ownership walk removed', red: 'railRunsDir: a fast root under a parent owned by another user degrades without creating <root>/tmp',
+    from: '  if (st.uid !== ctx.uid && st.uid !== 0) return null;\n    if (othersCanWrite(st, ctx)) {', to: '  if (false) return null;\n    if (othersCanWrite(st, ctx)) {' },
 ];
 
 function run(modulePath) {

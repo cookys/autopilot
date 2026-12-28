@@ -284,16 +284,32 @@ runs_dir_ensure() {
   RUNS_DIR_ENSURED=""
   if [ -n "${_RUNS_DIR_MEMO:-}" ] && [ -d "$_RUNS_DIR_MEMO" ]; then RUNS_DIR_ENSURED="$_RUNS_DIR_MEMO"; return 0; fi
   [ -n "${_RUNS_DIR_FAILED:-}" ] && return 1
-  local _rd_js _rd_out
+  local _rd_js _rd_out _rd_err
   _rd_js="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime-paths.js"
   if ! command -v node >/dev/null 2>&1; then
     _RUNS_DIR_FAILED=1
     echo "dispatch: manifest not written: node is not on PATH, so the runs directory cannot be checked" >&2
     return 1
   fi
-  if _rd_out="$(node "$_rd_js" runs-dir --ensure 2>&1)" && [ -d "$_rd_out" ]; then # -d: a `node` on PATH that is not node (a test stub) must not be taken for a path
+  # stdout (the path) and stderr (the fallback line / the reason) are captured SEPARATELY: the
+  # rail-fallback line must reach the operator's stderr without corrupting the captured path.
+  # mktemp honors TMPDIR, which may be exactly the broken path under check: fall back to an
+  # explicit /tmp template, then to the old mixed capture (reason inline, no fallback line).
+  _rd_err="$(mktemp -t runtime-paths-err-XXXXXX 2>/dev/null)" \
+    || _rd_err="$(mktemp /tmp/runtime-paths-err-XXXXXX 2>/dev/null)" \
+    || _rd_err=""
+  if _rd_out="$(node "$_rd_js" runs-dir --ensure 2>"${_rd_err:-/dev/null}")" && [ -d "$_rd_out" ]; then # -d: a `node` on PATH that is not node (a test stub) must not be taken for a path
+    # The fast-root fallback line (the rail runs dir moved to the next candidate): pass it through.
+    if [ -n "$_rd_err" ] && [ -s "$_rd_err" ]; then cat "$_rd_err" >&2; fi
+    [ -n "$_rd_err" ] && rm -f "$_rd_err"
     _RUNS_DIR_MEMO="$_rd_out"; RUNS_DIR_ENSURED="$_rd_out"
     return 0
+  fi
+  if [ -n "$_rd_err" ]; then
+    _rd_out="$(cat "$_rd_err" 2>/dev/null)" || _rd_out=""
+    rm -f "$_rd_err"
+  else
+    _rd_out="$(node "$_rd_js" runs-dir --ensure 2>&1)" || true
   fi
   _RUNS_DIR_FAILED=1
   echo "dispatch: manifest not written: $_rd_out" >&2
@@ -306,14 +322,38 @@ runs_tmpdir_ensure() {
   # A real directory that is root-owned and sticky (/tmp, /dev/shm, /var/tmp) is a shared system root: taken as found, no node.
   if [ -d "$TMPDIR" ] && [ ! -L "$TMPDIR" ] && [ -k "$TMPDIR" ] && [ "$(stat -c %u "$TMPDIR" 2>/dev/null)" = "0" ]; then return 0; fi
   # Anything else the user chose: missing => made; existing => checked (owner, links, unsafe parents) by runtime-paths.js.
-  local _rt_js _rt_out
+  # The rail variant may FALL BACK (the fast-root candidate refused by the private-directory walk):
+  # it prints one line naming what was used and why, and the shell points TMPDIR at the fallback so
+  # the rail's own temp files follow (the fast candidate is unusable, not merely unchosen).
+  local _rt_js _rt_out _rt_err
   _rt_js="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime-paths.js"
   command -v node >/dev/null 2>&1 || { echo "dispatch: TMPDIR is set and node is not on PATH to check or create it" >&2; return 1; }
-  if ! _rt_out="$(node "$_rt_js" tmpdir --ensure 2>&1)"; then
-    echo "dispatch: $_rt_out" >&2
-    return 1
+  _rt_err="$(mktemp -t runtime-paths-err-XXXXXX 2>/dev/null)" \
+    || _rt_err="$(mktemp /tmp/runtime-paths-err-XXXXXX 2>/dev/null)" \
+    || _rt_err=""
+  if [ -n "$_rt_err" ]; then
+    if _rt_out="$(node "$_rt_js" tmpdir --ensure 2>"$_rt_err")"; then
+      if [ -s "$_rt_err" ]; then
+        cat "$_rt_err" >&2
+        rm -f "$_rt_err"
+        [ -n "$_rt_out" ] && [ "$_rt_out" != "$TMPDIR" ] && export TMPDIR="$_rt_out"
+      else
+        rm -f "$_rt_err"
+      fi
+      return 0
+    fi
+    _rt_out="$(cat "$_rt_err" 2>/dev/null)" || _rt_out=""
+    rm -f "$_rt_err"
+  else
+    # No side file anywhere: the old mixed capture (reason inline, no fallback line).
+    if ! _rt_out="$(node "$_rt_js" tmpdir --ensure 2>&1)"; then
+      echo "dispatch: $_rt_out" >&2
+      return 1
+    fi
+    return 0
   fi
-  return 0
+  echo "dispatch: $_rt_out" >&2
+  return 1
 }
 
 # prune_dispatch_run_logs -- shared sweeper for the per-rail log directories under the runs

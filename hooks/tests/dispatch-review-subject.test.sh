@@ -46,6 +46,15 @@ assert_eq "no" "$([ -e "$TEST_TMP/reviewer-started" ] && echo yes || echo no)" "
 assert_eq "1" "$EXIT" "unreadable head-sha exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "unreadable head-sha is no_verdict"
 
+# a readable 64-hex (SHA-256 repository) head is preserved whole in the no-verdict result
+tgit init -q --template= --object-format=sha256 "$TEST_TMP/headrepo256"
+tgit -C "$TEST_TMP/headrepo256" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
+HEAD256="$(tgit -C "$TEST_TMP/headrepo256" rev-parse HEAD)"
+assert_eq "64" "${#HEAD256}" "sha256 repository head is 64 hex"
+OUT="$(cd "$TEST_TMP/headrepo256" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD256" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "sha256 no_verdict exit 1"
+assert_contains "$OUT" "\"head_sha\": \"$HEAD256\"" "no_verdict carries the whole 64-hex head_sha"
+
 # no_verdict carries both once the diff precondition has passed
 OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD40" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "no_verdict exit 1"

@@ -807,8 +807,10 @@ function writeRecentListed(stateDir, member, added) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     fs.writeFileSync(tmp, `${JSON.stringify({ ids: capped })}\n`, { mode: 0o600 });
+    // rename publishes the record, so it is the last call that can fail: a false return must mean the
+    // old record still stands.
+    fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, file);
-    fs.chmodSync(file, 0o600);
     return true;
   } catch {
     if (tmp) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }

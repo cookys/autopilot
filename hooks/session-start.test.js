@@ -890,6 +890,21 @@ test('recent listed: a disk that stays full drops the refill section and keeps t
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('writeRecentListed: a failing chmod leaves the old record, so a false return publishes nothing', () => {
+  const { writeRecentListed, readRecentListed } = require('./session-start.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recent-chmod-'));
+  const chmod = fs.chmodSync;
+  try {
+    assert.equal(writeRecentListed(dir, MEMBER, ['msg-a']), true);
+    fs.chmodSync = () => { throw new Error('EPERM'); };
+    assert.equal(writeRecentListed(dir, MEMBER, ['msg-b']), false);
+    assert.deepEqual([...readRecentListed(dir, MEMBER)], ['msg-a']);
+  } finally {
+    fs.chmodSync = chmod;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('recent listed: the record caps at 500 ids, oldest dropped, deduped, atomic 0600', () => {
   const { writeRecentListed, readRecentListed } = require('./session-start.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-listed-cap-'));

@@ -1588,8 +1588,14 @@ queue_row_for_id() {
 # show. An explicit mark (argv[4], in/out/unmarked/weird) is the marker
 # decision eligibility already made and propagated by the parent (target
 # round / sweep spawn); when present it wins outright and no queue fetch or
-# show-row fallback may override it. Without either, classification falls
-# back to the show row.
+# show-row fallback may override it. Without either, the queue row is the
+# only marker source: an unreadable or omitted queue row fails closed
+# (no_refill_optin) instead of falling back to a `refill_ok` present only
+# in task show. For an unmarked row the default is judged on BOTH rows
+# (queue row first, show second) so a `cmd` condition carried only by the
+# queue row still qualifies; an explicit `unmarked` decision already
+# passed that judgment in the parent, so it is not re-judged from show
+# alone here.
 # The opt-in list is read in node through refill-optin.js. An unreadable or
 # unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
@@ -1608,15 +1614,22 @@ refill_optin_gate() {
       try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
       let markRow = row;
+      let queueEstablished = false;
       try {
         const qr = JSON.parse(process.argv[2] || "");
         if (qr && typeof qr === "object" && !Array.isArray(qr)) {
+          queueEstablished = true;
           markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
         }
       } catch {}
       let mark = "out";
-      if (["in", "out", "unmarked", "weird"].includes(process.argv[4])) {
-        mark = process.argv[4];
+      const explicitMark = ["in", "out", "unmarked", "weird"].includes(process.argv[4]) ? process.argv[4] : "";
+      if (explicitMark) {
+        mark = explicitMark;
+      } else if (!queueEstablished) {
+        // Queue marker cannot be established: fail closed. A show-only
+        // refill_ok must never override (or invent) the queue decision.
+        process.stdout.write(status + "\tno_refill_optin"); return;
       } else {
         try { mark = mod.refillMark(markRow, list); } catch {}
       }
@@ -1624,11 +1637,18 @@ refill_optin_gate() {
         // Default: cmd done_when + no wait + not live; a broken list
         // suppresses the default. Live refusal keeps its own reason.
         let live = false;
-        try { live = mod.isLiveService(row); } catch {}
+        try { live = mod.isLiveService(row) || (queueEstablished && mod.isLiveService(markRow)); } catch {}
         if (live) { process.stdout.write(status + "\tlive_service"); return; }
-        let def = false;
-        try { def = mod.defaultRefillEligible(row, row, status); } catch {}
-        if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
+        if (!explicitMark) {
+          // Judge on queue row AND show row: eligibility accepted a
+          // queue-row cmd condition even when show omits done_when.
+          let def = false;
+          try { def = mod.defaultRefillEligible(markRow, row, status); } catch {}
+          if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
+        }
+        // With an explicit mark, the parent already verified the
+        // default from both rows; re-judging from show alone would
+        // lose a queue-row cmd condition.
       } else if (mark !== "in") { process.stdout.write(status + "\tno_refill_optin"); return; }
       let live = false;
       try { live = mod.isLiveService(row); } catch {}

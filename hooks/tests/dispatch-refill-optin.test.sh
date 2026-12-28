@@ -204,6 +204,35 @@ assert_contains "$out" "no_refill_optin" "D4: bad_format list suppresses the def
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D4: ticket-run not called"
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 
+# F1. Pinned --task: queue lookup omits the task (queue file has no row)
+# while show carries refill_ok:true. The show row is not a marker source
+# and the queue marker cannot be established: fail closed, never dispatch
+# on the show-only true.
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+setup_fleet
+printf '[]\n' > "$FLEET_MODE_DIR/queue"
+show_one "show-only true" "do the thing" open true
+out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "F1: omitted queue row fails closed despite show refill_ok:true"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F1: ticket-run not called"
+
+# F2. Pinned --task: unmarked queue row carries the cmd done_when, show
+# omits done_when. The final gate must judge the default on both rows,
+# not show alone.
+setup_fleet
+printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"queue cmd","done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+printf '{"title":"queue cmd","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" "0" "F2: queue-row cmd done_when exits 0"
+assert_contains "$out" "refill: foreground task=$ID_B" "F2: queue-row cmd done_when dispatches"
+
+# F3. Whitespace-only command after `cmd` is not an executable condition.
+setup_fleet; queue_unmarked "$ID_B" "empty cmd"
+printf '{"title":"empty cmd","body":"do the thing","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd   =~ ok"}]}\n' > "$FLEET_MODE_DIR/show_body"
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "F3: whitespace-only cmd does not admit the default"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F3: ticket-run not called"
+
 # Test 6 negative control: a copy with the opt-in judgment removed PICKS the
 # live-looking ticket — the assertion above goes red without the gate.
 MUTANT_DIR="$TEST_TMP/mutant-optin"; mkdir -p "$MUTANT_DIR"

@@ -57,7 +57,7 @@ function isRefillOptedIn(row, list) {
 }
 
 // The done_when command shape: `cmd <command> =~ <needle>` (land-fields.js).
-const DONE_WHEN_CMD_RE = /^cmd\s+(.+?)\s+=~\s*(.+?)\s*$/
+const DONE_WHEN_CMD_RE = /^cmd\s+(\S.*?)\s+=~\s*(\S.*?)\s*$/
 function doneWhenItemTexts(src) {
   const texts = []
   const push = (v) => {

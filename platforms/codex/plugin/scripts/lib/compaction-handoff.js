@@ -1505,13 +1505,19 @@ function budgetWarning(opts = {}) {
     const failure = t2 >= compactAt
       ? 'so T2 is never reached before Claude Code compacts'
       : 'so the gap after T2 is insufficient (間距不足) before Claude Code compacts (T2 is reached, but there is no room left for the handoff)';
+    // The "no handoff reminder comes first" conclusion is only true when T2 itself never arrives: in the
+    // insufficient-gap branch T2 IS reached (the reminder fires), so that sentence would contradict the
+    // "T2 is reached" statement above it — append it only in the never-reached branch.
+    const conclusion = t2 >= compactAt
+      ? ' (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first)'
+      : '';
     // The suggested window is only actionable up to the model's own window: above it no auto-compact window can
     // be set, so do not propose an unreachable number — state the ceiling instead.
     const fits = window !== null && suggested > window
       ? `The model's ${k(window)} window is the ceiling (an auto-compact window cannot exceed it), so the required ${k(gap)} gap after T2 cannot be met at any window; lower the gap or T2 instead. Nothing was changed.`
       : `Window that fits: ${suggested} (t2 + gap + ${AUTOCOMPACT_BUFFER_TOKENS}); takes effect on a later startup. Nothing was changed.`;
     return `Context budget config: auto-compact window ${k(acw)} puts the compaction point at ${k(compactAt)} (${pointSrc} - ${k(AUTOCOMPACT_BUFFER_TOKENS)} buffer), `
-      + `but the effective T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, ${failure} (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first). `
+      + `but the effective T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, ${failure}${conclusion}. `
       + fits;
   } catch {
     // Config parsing or threshold computation threw (e.g. context_budget.window is not a number): state it,

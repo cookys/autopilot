@@ -64,6 +64,9 @@ test('known window where the warning still fires: the stated T2 equals the judgm
   // is insufficient. It must NOT be called "never reached".
   assert.match(w, /gap after T2 is insufficient \(間距不足\)/);
   assert.doesNotMatch(w, /never reached/);
+  // The "no handoff reminder comes first" conclusion is only true when T2 itself is never reached; here
+  // T2 IS reached (the reminder fires), so that sentence contradicts the 間距不足 statement and must not appear.
+  assert.doesNotMatch(w, /no handoff reminder comes first/);
   assert.ok(w.includes(`Window that fits: ${effective + 17_000 + 33_000} (t2 + gap + 33000)`), `suggestion: ${w}`);
 });
 

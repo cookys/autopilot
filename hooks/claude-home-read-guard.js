@@ -4207,7 +4207,9 @@ const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/]
 // 註解行的 // 後面必須是空白或行尾；CR／U+2028／U+2029 會結束 js 註解，一律不收。
 const DOC_COMMENT_LINE_RE = /^\s*\/\/(?:[ \t][^;&|$`<>\\\r\u2028\u2029]*)?$/;
 const DOC_PRINT_LINE_RE = /^\s*process\.std(?:out|err)\.write\(\s*'([A-Za-z][A-Za-z0-9 ,.:()_\/-]*?)(?:\\n)?'\s*\);\s*$/;
-function mentionOnlyDoc(file, followedText, cwd) {
+// affected-suites.js 的對照表列：樣板路徑加一句固定說明。只認這一句的形狀。
+const DOC_TABLE_LINE_RE = /^\s*\[`\$\{[A-Z_]+\}\/[a-z0-9.-]+`, 'every [a-z]+ [a-z]+ must be named in scripts\/CLAUDE\.md'\],\s*$/;
+function mentionOnlyDoc(file, followedText) {
   if (!followedText || !file.endsWith('.md')) return false;
   try {
     const st = fs.statSync(file);
@@ -4217,12 +4219,10 @@ function mentionOnlyDoc(file, followedText, cwd) {
   const name = path.basename(file);
   let mentioned = false;
   for (const line of followedText.split('\n')) {
-    // 寫明另一個相對路徑（scripts/X.md 而判的是 ./X.md）的提及與這個檔無關。
-    const here = [...line.matchAll(/[A-Za-z0-9_.\/-]+/g)].filter((m) => path.basename(m[0]) === name
-      && !(/^[A-Za-z0-9_]/.test(m[0]) && m[0].includes('/') && /['" ]/.test(line[m.index - 1] || '') && expand(m[0], cwd) !== file));
-    if (!here.length) continue;
+    // 任何寫到這個檔名的行都算提及，不論寫的是哪個相對路徑：稿子可能先換工作目錄。
+    if (!line.includes(name)) continue;
     mentioned = true;
-    if (DOC_COMMENT_LINE_RE.test(line)) continue;
+    if (DOC_COMMENT_LINE_RE.test(line) || DOC_TABLE_LINE_RE.test(line)) continue;
     const print = DOC_PRINT_LINE_RE.exec(line);
     if (print && print[1].split(`(${name} `).length === print[1].split(name).length) continue;
     return false;
@@ -4331,7 +4331,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (dropArgs.has(p)) return false;
     if (ownData.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
-    if (mentionOnlyDoc(p, here.followedText, cwd)) return false;
+    if (mentionOnlyDoc(p, here.followedText)) return false;
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {

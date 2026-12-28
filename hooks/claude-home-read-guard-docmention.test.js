@@ -61,6 +61,19 @@ test('a doc that the wrapped node script runs stays judged', () => {
   }
 });
 
+test('another relative path to the same file name stays judged', () => {
+  for (const line of [
+    "process.chdir('..'); cp.execSync('bash p1/CLAUDE.md');",
+    "cp.execSync('bash p1/CLAUDE.md', { cwd: '..' });",
+    "const other = 'scripts/CLAUDE.md';",
+    "  [`${DIR}/x.test.sh`, 'bash p1/CLAUDE.md'],",
+  ]) denied(fixture([PRINT, '// CLAUDE.md', line])('(node tool.js)'), line);
+});
+
+test('the table line this script really uses is allowed', () => {
+  allowed(fixture([PRINT, "  [`${HOOK_TESTS_DIR}/check-claude-md-inventory.test.sh`, 'every shipped script must be named in scripts/CLAUDE.md'],"])('(node tool.js)'));
+});
+
 test('a doc that the command line itself runs stays judged', () => {
   const run = fixture([PRINT]);
   for (const command of ['(bash CLAUDE.md)', '(source CLAUDE.md)', '(node CLAUDE.md)', '(python3 CLAUDE.md)',

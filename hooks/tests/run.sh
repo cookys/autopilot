@@ -55,6 +55,114 @@ unset __git_local_vars
 # touching run.sh's own group.
 set -m
 
+# ── Argument parsing ──
+# Support, in any order: optional --parallel [N] / --jobs N, optional --serial, optional --release, optional substring FILTER.
+# Default is the parallel pool (jobs from default_jobs). --serial (and --jobs 1) is one file at a time:
+# each file is captured and printed when it finishes (not live), with stderr merged into stdout.
+PARALLEL=0
+PARALLEL_N=""
+FILTER=""
+SERIAL_REQ=0
+DRY=0
+DEFAULT_POOL=0
+RELEASE=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --serial)
+      SERIAL_REQ=1
+      shift
+      ;;
+    --dry-run)
+      DRY=1
+      shift
+      ;;
+    --jobs)
+      shift
+      if [ "${1:-}" = "1" ]; then
+        SERIAL_REQ=1
+        shift
+      elif [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; then
+        PARALLEL=1
+        PARALLEL_N="$1"
+        shift
+      else
+        echo "run.sh: --jobs needs a positive integer" >&2
+        exit 2
+      fi
+      ;;
+    --parallel)
+      PARALLEL=1
+      shift
+      # Optional positive integer N immediately after --parallel
+      if [ $# -gt 0 ] && [[ "$1" =~ ^[1-9][0-9]*$ ]]; then
+        PARALLEL_N="$1"
+        shift
+      fi
+      ;;
+    --parallel=*)
+      PARALLEL=1
+      PARALLEL_N="${1#--parallel=}"
+      shift
+      ;;
+    --release)
+      RELEASE=1
+      shift
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      echo "Usage: bash hooks/tests/run.sh [--parallel [N] | --jobs N | --serial] [--dry-run] [--release] [filter]" >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$FILTER" ]; then
+        echo "Unexpected argument: $1 (filter already set to '$FILTER')" >&2
+        exit 2
+      fi
+      FILTER="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ "$SERIAL_REQ" -eq 1 ]; then
+  PARALLEL=0
+  PARALLEL_N=""
+elif [ "$PARALLEL" -eq 0 ]; then
+  PARALLEL=1
+  DEFAULT_POOL=1
+fi
+
+# Worker count when no N was given. Source-side load cap (PM 2026-12-03): <= 6;
+# AUTOPILOT_TEST_JOBS=N overrides, an explicit --jobs/--parallel N never gets here.
+default_jobs() {
+  if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then echo "$AUTOPILOT_TEST_JOBS"; return; fi
+  local n=4
+  if command -v nproc >/dev/null 2>&1; then n="$(nproc)"; fi
+  if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then n=4; fi
+  if [ "${DEFAULT_POOL:-0}" -eq 1 ]; then
+    n=$((n / 2))
+    if [ "$n" -lt 2 ]; then n=2; fi
+  fi
+  if [ "$n" -gt 6 ]; then n=6; fi
+  echo "$n"
+}
+
+# --dry-run prints the pool plan and exits before the reaper or any suite.
+if [ "$DRY" -eq 1 ]; then
+  if [ "$PARALLEL" -eq 1 ]; then
+    if [ -z "$PARALLEL_N" ]; then
+      PARALLEL_N="$(default_jobs)"
+    fi
+    echo "mode: parallel"
+    echo "jobs: $PARALLEL_N"
+  else
+    echo "mode: serial"
+    echo "jobs: 1"
+  fi
+  exit 0
+fi
+
 TESTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 # The runner finds the repo root from its own location (the one literal left: its depth below the root).
 # Every other repo path comes from the layout registry (scripts/lib/repo-layout.js); a key the registry
@@ -367,113 +475,6 @@ __suite_on_interrupt() {
 trap '__suite_on_interrupt INT' INT
 trap '__suite_on_interrupt TERM' TERM
 
-# ── Argument parsing ──
-# Support, in any order: optional --parallel [N] / --jobs N, optional --serial, optional --release, optional substring FILTER.
-# Default is the parallel pool (jobs from default_jobs). --serial (and --jobs 1) is one file at a time:
-# each file is captured and printed when it finishes (not live), with stderr merged into stdout.
-PARALLEL=0
-PARALLEL_N=""
-FILTER=""
-SERIAL_REQ=0
-DRY=0
-DEFAULT_POOL=0
-RELEASE=0
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --serial)
-      SERIAL_REQ=1
-      shift
-      ;;
-    --dry-run)
-      DRY=1
-      shift
-      ;;
-    --jobs)
-      shift
-      if [ "${1:-}" = "1" ]; then
-        SERIAL_REQ=1
-        shift
-      elif [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; then
-        PARALLEL=1
-        PARALLEL_N="$1"
-        shift
-      else
-        echo "run.sh: --jobs needs a positive integer" >&2
-        exit 2
-      fi
-      ;;
-    --parallel)
-      PARALLEL=1
-      shift
-      # Optional positive integer N immediately after --parallel
-      if [ $# -gt 0 ] && [[ "$1" =~ ^[1-9][0-9]*$ ]]; then
-        PARALLEL_N="$1"
-        shift
-      fi
-      ;;
-    --parallel=*)
-      PARALLEL=1
-      PARALLEL_N="${1#--parallel=}"
-      shift
-      ;;
-    --release)
-      RELEASE=1
-      shift
-      ;;
-    -*)
-      echo "Unknown option: $1" >&2
-      echo "Usage: bash hooks/tests/run.sh [--parallel [N] | --jobs N | --serial] [--dry-run] [--release] [filter]" >&2
-      exit 2
-      ;;
-    *)
-      if [ -n "$FILTER" ]; then
-        echo "Unexpected argument: $1 (filter already set to '$FILTER')" >&2
-        exit 2
-      fi
-      FILTER="$1"
-      shift
-      ;;
-  esac
-done
-
-if [ "$SERIAL_REQ" -eq 1 ]; then
-  PARALLEL=0
-  PARALLEL_N=""
-elif [ "$PARALLEL" -eq 0 ]; then
-  PARALLEL=1
-  DEFAULT_POOL=1
-fi
-
-# Worker count when no N was given. Source-side load cap (PM 2026-12-03): <= 6;
-# AUTOPILOT_TEST_JOBS=N overrides, an explicit --jobs/--parallel N never gets here.
-default_jobs() {
-  if [[ "${AUTOPILOT_TEST_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then echo "$AUTOPILOT_TEST_JOBS"; return; fi
-  local n=4
-  if command -v nproc >/dev/null 2>&1; then n="$(nproc)"; fi
-  if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then n=4; fi
-  if [ "${DEFAULT_POOL:-0}" -eq 1 ]; then
-    n=$((n / 2))
-    if [ "$n" -lt 2 ]; then n=2; fi
-  fi
-  if [ "$n" -gt 6 ]; then n=6; fi
-  echo "$n"
-}
-
-# --dry-run prints the pool plan and exits before the reaper or any suite.
-if [ "$DRY" -eq 1 ]; then
-  if [ "$PARALLEL" -eq 1 ]; then
-    if [ -z "$PARALLEL_N" ]; then
-      PARALLEL_N="$(default_jobs)"
-    fi
-    echo "mode: parallel"
-    echo "jobs: $PARALLEL_N"
-  else
-    echo "mode: serial"
-    echo "jobs: 1"
-  fi
-  exit 0
-fi
 
 # ── Execution-oracle lock: refuse a second concurrent "full parallel suite" ──
 # (docs/BACKLOG.md "Depth-0's exclusive ownership of the execution oracle is

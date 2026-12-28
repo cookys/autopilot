@@ -429,7 +429,6 @@ const RE_EXT = /[A-Za-z0-9_][A-Za-z0-9_.\-]*\.[A-Za-z0-9]{1,12}\b/g;
 // is referenced by any text that names the directory (tests build fixture paths from a dir variable).
 const RE_SEG = /\/([A-Za-z0-9_][A-Za-z0-9_.\-]*)(?=[\/"'\s)}\]$]|$)/g;
 const RE_BARE = /(?:^|[\/'"`])([A-Za-z0-9_][A-Za-z0-9_\-]*)(?=['"`)\/\s,;:]|$)/gm;
-const RE_GLOB = /((?:"?\$\{?[A-Za-z_]\w*\}?"?)?[A-Za-z0-9_.\-\/]*)\/\*(\.[A-Za-z0-9]+)?/g;
 // A literal repo-relative platforms/ path. Used only when the seed is a mirror.
 const RE_MIRROR_PATH = /platforms\/[A-Za-z0-9_./\-]+/g;
 // "$REPO_ROOT"/scripts/* and $REPO_ROOT/scripts/*.sh both mean the repo-relative directory scripts.
@@ -522,19 +521,80 @@ function blankFunctionRequires(text, file, imported) {
   }
   return out + text.slice(last);
 }
+// Just the strong (require/source) stems, for buildGraph's first pass: it needs only
+// whether a stem is imported anywhere, not the full mention indexes mentions() builds.
+function strongStems(text) {
+  const out = new Set();
+  for (const m of text.matchAll(RE_REQ)) if (/^[.\/]/.test(m[1])) out.add(base(m[1]).replace(/\.(js|mjs|cjs|json)$/, ''));
+  for (const m of text.matchAll(RE_SRC)) out.add(base(m[1]).replace(/\.(sh|bash|zsh)$/, ''));
+  return out;
+}
 function mentions(text) {
   const exts = new Set(), bares = new Set(), slashBares = new Set(), globs = [], strong = new Set(), requires = new Set(), sources = new Set(), segs = new Set(), paths = new Set();
   for (const m of text.matchAll(RE_SEG)) segs.add(m[1]);
   for (const m of text.matchAll(RE_REQ)) if (/^[.\/]/.test(m[1])) { const stem = base(m[1]).replace(/\.(js|mjs|cjs|json)$/, ''); strong.add(stem); requires.add(stem); }
   for (const m of text.matchAll(RE_SRC)) { const stem = base(m[1]).replace(/\.(sh|bash|zsh)$/, ''); strong.add(stem); sources.add(stem); }
-  for (const m of text.matchAll(RE_EXT)) exts.add(m[0]);
+  // Extension tokens: scan maximal class runs and take the last dot whose following
+  // alnum run is 1-12 chars at a word boundary. RE_EXT's greedy stem backtracked at
+  // every start position of dot-heavy text; semantics verified by differential fuzz.
+  for (const runM of text.matchAll(/[A-Za-z0-9_.\-]+/g)) {
+    const run = runM[0], off = runM.index;
+    let i = 0;
+    while (i < run.length && !/[A-Za-z0-9_]/.test(run[i])) i++;
+    if (i >= run.length) continue;
+    for (let d = run.lastIndexOf('.'); d > i; d = run.lastIndexOf('.', d - 1)) {
+      let k = d + 1;
+      while (k < run.length && /[A-Za-z0-9]/.test(run[k])) k++;
+      const after = off + k < text.length ? text[off + k] : '';
+      if (k - d - 1 >= 1 && k - d - 1 <= 12 && !/[A-Za-z0-9_]/.test(after)) { exts.add(text.slice(off + i, off + k)); break; }
+    }
+  }
   for (const m of text.matchAll(RE_BARE)) {
     if (m[0].startsWith('/')) {
       if (VAR_DIR_BEFORE.test(text.slice(Math.max(0, m.index - 80), m.index))) continue;
       slashBares.add(m[1]);
     } else bares.add(m[1]);
   }
-  for (const m of text.matchAll(RE_GLOB)) globs.push({ dir: globDir(m[1]), ext: m[2] || '' });
+  // Globs: find each `/*` with indexOf, then take the longest (prefix)?(class*) suffix ending
+  // just before it. The anchored suffix match is O(suffix) per `/*`; RE_GLOB's greedy class run
+  // backtracked at every start position of every slash-heavy string (measured: ~1/3 of a
+  // real-tree selection). Semantics verified against RE_GLOB by differential fuzz.
+  for (let at = text.indexOf('/*'); at !== -1;) {
+    let start = at;
+    while (start > 0 && /[A-Za-z0-9_.\-\/]/.test(text[start - 1])) start--;
+    // A `"?$VAR"?` / `"?${VAR}"?` prefix sits just before the class run; its name letters
+    // are class chars, so the scan above may have consumed them. Parse it backwards.
+    {
+      // (b) a trailing '"' or '}' before the run: the name sits before it.
+      if (start > 0 && (text[start - 1] === '"' || text[start - 1] === '}')) {
+        let q = start;
+        if (text[q - 1] === '"') q--;
+        if (q > 0 && text[q - 1] === '}') q--;
+        let r = q;
+        while (r > 0 && /[A-Za-z0-9_]/.test(text[r - 1])) r--;
+        if (r < q && /[A-Za-z_]/.test(text[r])) {
+          let np;
+          if (r > 0 && text[r - 1] === '$') np = r - 1;
+          else if (r >= 2 && text[r - 1] === '{' && text[r - 2] === '$') np = r - 2;
+          if (np !== undefined) { if (np > 0 && text[np - 1] === '"') np--; start = np; }
+        }
+      // (a) name is the first part of the run, '$' or '${' directly before it.
+      } else if (start > 0 && /[A-Za-z_]/.test(text[start])) {
+        let np;
+        if (text[start - 1] === '$') np = start - 1;
+        else if (start >= 2 && text[start - 1] === '{' && text[start - 2] === '$') np = start - 2;
+        if (np !== undefined) { if (np > 0 && text[np - 1] === '"') np--; start = np; }
+      }
+    }
+    let end = at + 2, ext = '';
+    if (text[end] === '.') {
+      let k = end + 1;
+      while (k < text.length && /[A-Za-z0-9]/.test(text[k])) k++;
+      if (k > end + 1) { ext = text.slice(end, k); end = k; }
+    }
+    globs.push({ dir: globDir(text.slice(start, at)), ext });
+    at = text.indexOf('/*', end);
+  }
   for (const m of text.matchAll(RE_MIRROR_PATH)) paths.add(m[0]);
   return { exts, bares, slashBares, globs, strong, requires, sources, segs, paths };
 }
@@ -635,7 +695,14 @@ const stripComments = (t, file) => {
   return t.replace(/^[ \t]*(#|\/\/).*$/gm, '');
 };
 
+const graphCache = new WeakMap(); // buildGraph is a pure function of the tree object; --json used to rebuild it twice
 function buildGraph(tree) {
+  if (graphCache.has(tree)) return graphCache.get(tree);
+  const graph = buildGraphUncached(tree);
+  graphCache.set(tree, graph);
+  return graph;
+}
+function buildGraphUncached(tree) {
   const codeFiles = tree.files.filter((f) => isCode(f) && (isSuite(f) || !NOT_PROPAGATING.test(f)));
   const refs = new Map(); // file -> mentions
   const stripped = new Map();
@@ -645,7 +712,7 @@ function buildGraph(tree) {
     if (t == null) continue;
     const text = stripComments(blankLazyRequires(t, f), f);
     stripped.set(f, text);
-    for (const stem of mentions(text).strong) imported.add(stem);
+    for (const stem of strongStems(text)) imported.add(stem);
   }
   for (const [f, text] of stripped) refs.set(f, { ...mentions(blankFunctionRequires(text, f, imported)), text });
   const byExt = new Map(), byBare = new Map(), bySlashBare = new Map(), bySeg = new Map(), byPath = new Map(); // token -> Set(referrer)
@@ -2146,6 +2213,7 @@ function computeDoc(root, base, head) {
     chains: full ? {} : r.chains, stats: { changed: changed.length, selected: full ? null : r.suites.length, total_suites: allSuites(tree).length, graph_files: r.graphFiles },
   };
   Object.defineProperty(doc, 'runAlways', { value: r.alwaysRun, enumerable: false });
+  Object.defineProperty(doc, 'selection', { value: r, enumerable: false }); // DEFAULT_MAX_WEAK only; main reuses it for --json contrib
   return doc;
 }
 
@@ -2562,8 +2630,11 @@ async function main(argv) {
     if (a.json) {
       let selection = null;
       if (doc.mode === 'selective' && (doc.changed || []).length) {
-        if (!tree) tree = (a.useFiles || !doc.head) ? diskTree(root) : gitTree(root, doc.head);
-        selection = select(doc.changed, tree, maxWeak);
+        if (doc.selection && maxWeak === DEFAULT_MAX_WEAK) selection = doc.selection;
+        else {
+          if (!tree) tree = (a.useFiles || !doc.head) ? diskTree(root) : gitTree(root, doc.head);
+          selection = select(doc.changed, tree, maxWeak);
+        }
       }
       doc.contrib = contribFor(doc.changed || [], doc.suites, selection);
     }

@@ -92,6 +92,12 @@
 #                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
+#                                              #   After the x-lane line an x-fleet-seat line rides when the
+#                                              #   shared seat lib (lib/fleet-task-header.js --seat, the
+#                                              #   dispatch-board-publish.js ownSeatNames order) resolves a seat;
+#                                              #   an unknown seat sends no line (the header is then byte-
+#                                              #   identical to the x-lane-only form). Only the listed-local
+#                                              #   (x-lane) paths send it; external endpoints send neither.
 #                                              #   The check runs once and is reused for the token path and
 #                                              #   the x-lane header. A non-empty file
 #                                              #   $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane> (default
@@ -19581,11 +19587,19 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # (first-party API, not the gateway).
     FLEET_TASK_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --rail dispatch-hetero ${ENDPOINT:+--endpoint "$ENDPOINT"})"
     # Local seats identify the lane to the fleet gateway. Caller headers stay,
-    # then the fleet line, then x-lane on its own line. A listed-endpoint cc-shim
-    # child keeps the inherited-header scrub and gets only the fleet line + x-lane.
-    # The lane value is not printed.
+    # then the fleet line, then x-lane on its own line, then x-fleet-seat on its own
+    # line when the shared seat lib resolves a seat (lib/fleet-task-header.js --seat:
+    # dispatch-board-publish.js ownSeatNames order; '' when unknown, and the header
+    # then stays byte-identical to before). A listed-endpoint cc-shim child keeps the
+    # inherited-header scrub and gets only the fleet line + x-lane + x-fleet-seat.
+    # The lane value and the seat name are not printed.
     if [ "${LOCAL_RUNNER:-0}" -eq 1 ] || [ "${CCSHIM_LOCAL_LANE:-0}" -eq 1 ]; then
       _local_lane="$LOCAL_LANE"
+      # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+      # call, local endpoints only (this branch is exactly the x-lane condition); the
+      # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
+      # header below is byte-identical to the x-lane-only form.
+      _local_lane_seat="$(node "$SELF_DIR/lib/fleet-task-header.js" --seat)"
       _local_prior=""
       if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
         _local_prior="${ANTHROPIC_CUSTOM_HEADERS-}"
@@ -19608,7 +19622,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       else
         FLEET_TASK_HEADER="x-lane: ${_local_lane}"
       fi
-      unset _local_prior
+      if [ -n "$_local_lane_seat" ]; then
+        FLEET_TASK_HEADER="${FLEET_TASK_HEADER}"$'\n'"$_local_lane_seat"
+      fi
+      unset _local_prior _local_lane_seat
     fi
     # --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList: the CLI intermittently injects a
     # "task tools haven't been used recently" reminder into the conversation; on an Anthropic-compatible

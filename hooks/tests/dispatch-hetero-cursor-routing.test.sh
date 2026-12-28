@@ -53,6 +53,19 @@ SENTINEL_DIR="$TEST_TMP/sentinels"
 mkdir -p "$SENTINEL_DIR"
 POISON_DIR="$TEST_TMP/poison-bin"
 mkdir -p "$POISON_DIR"
+# node/git live outside /usr/bin:/bin on some hosts (e.g. /opt/node/bin).
+# dispatch-hetero needs node for the pre-guard routing-table lookup
+# (route_model_to_local_seat, --runner auto leaves RUNNER_SUPPLIED=0), so a
+# PATH of only /usr/bin:/bin makes every guard case die earlier with
+# "node: command not found" and never reach the cursor guard under test.
+# Keep node (and git) reachable, but the poison stubs stay first so any
+# rail binary still resolves to its recording stub, never a real CLI.
+NODE_BIN="$(command -v node || true)"
+GIT_BIN="$(command -v git || true)"
+POISON_EXTRA_PATH=""
+[ -n "$NODE_BIN" ] && POISON_EXTRA_PATH="$(dirname "$NODE_BIN"):$POISON_EXTRA_PATH"
+[ -n "$GIT_BIN" ] && POISON_EXTRA_PATH="$(dirname "$GIT_BIN"):$POISON_EXTRA_PATH"
+POISON_EXTRA_PATH="${POISON_EXTRA_PATH%:}"
 for railbin in grok codex agy cursor-agent; do
   cat > "$POISON_DIR/$railbin" <<STUB
 #!/usr/bin/env bash
@@ -62,7 +75,26 @@ exit 1
 STUB
   chmod +x "$POISON_DIR/$railbin"
 done
-POISON_PATH="$POISON_DIR:/usr/bin:/bin"
+POISON_PATH="$POISON_DIR${POISON_EXTRA_PATH:+:$POISON_EXTRA_PATH}:/usr/bin:/bin"
+# Broker-arm variant of the poison PATH: no cursor-agent stub at all, so
+# dispatch-hetero's local-CLI detection (`command -v cursor-agent`) fails and
+# the broker arm is the one under test. A cursor-agent stub here would not
+# be invoked, but its mere presence on PATH selects the local arm, whose
+# --cursor-fast refusal is a different message ("unavailable with a full
+# model id") — masking the broker arm §8 exists to cover. grok/codex/agy
+# stay poisoned, and cursor-agent cannot be invoked when it is absent.
+POISON_NOCURSOR_DIR="$TEST_TMP/poison-nocursor-bin"
+mkdir -p "$POISON_NOCURSOR_DIR"
+for railbin in grok codex agy; do
+  cat > "$POISON_NOCURSOR_DIR/$railbin" <<STUB
+#!/usr/bin/env bash
+touch "$SENTINEL_DIR/$railbin.invoked"
+echo "unexpected invocation of $railbin: \$*" >&2
+exit 1
+STUB
+  chmod +x "$POISON_NOCURSOR_DIR/$railbin"
+done
+POISON_NOCURSOR_PATH="$POISON_NOCURSOR_DIR${POISON_EXTRA_PATH:+:$POISON_EXTRA_PATH}:/usr/bin:/bin"
 
 no_sentinels_tripped() {
   local f
@@ -281,8 +313,10 @@ assert_contains "$OUT" "--cursor-fast applies only to --runner cursor" \
 
 # ---------------------------------------------------------------------------
 # 8. Negative: broker model + legacy --cursor-fast → die_precondition.
+# Runs on POISON_NOCURSOR_PATH (no cursor-agent on PATH) so the broker arm,
+# not the local-CLI arm, produces the refusal — see the fixture above.
 # ---------------------------------------------------------------------------
-OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
+OUT="$(cd "$SBX" && PATH="$POISON_NOCURSOR_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
   "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-fast-full-id --prompt-file "$PROMPT" \
   --runner cursor --pin-reason "test fixture" --model composer-2.5 --cursor-fast 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "--cursor-fast with a full-id --model → exit 2"

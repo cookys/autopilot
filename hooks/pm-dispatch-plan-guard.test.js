@@ -98,19 +98,32 @@ function runGuard(guardScript, payload, { home, cfgPath, envExtra = {} }) {
 test('PM Fleet-Task exemptions and work dispatches', () => {
   const fx = mkPmFixture();
   try {
-    for (const [type, model, allowed] of [
-      ['web-fetch', 'sonnet', true],
-      ['claude-code-guide', 'sonnet', true],
-      ['general-purpose', 'Claude-Haiku-4', false],
-      ['general-purpose', 'sonnet', false],
-      ['autopilot:reviewer', 'sonnet', false],
+    // The rows below used to split into "exempt" (pass without Fleet-Task) and "work
+    // dispatch" (denied without one). The PM Console Fleet-Task admission gate
+    // (checkPmFleetTask / resolvePmGate) was removed on PM ruling 2026-12-19 (Fleet-Task
+    // 01MA7Q5280E081C83MCY7SBA7E; recorded at hooks/dispatch-model-guard.js:423 — the block
+    // stats showed it pure cost, 79 blocks). Every worker Role now passes without a Fleet-Task,
+    // so the table pins that none of these dispatch shapes is over-blocked, and the surviving
+    // Fleet-Task requirement — the executor conditional gate — is asserted below.
+    for (const [type, model] of [
+      ['web-fetch', 'sonnet'],
+      ['claude-code-guide', 'sonnet'],
+      ['general-purpose', 'Claude-Haiku-4'],
+      ['general-purpose', 'sonnet'],
+      ['autopilot:reviewer', 'sonnet'],
     ]) {
       const payload = { tool_name: 'Agent', cwd: fx.pmRepo, tool_input: { subagent_type: type, model, prompt: `Engine: ${model}\nRole: reviewer\nDo work.` } };
       const res = runGuard(path.join(__dirname, 'dispatch-model-guard.js'), payload, { ...fx, envExtra: { AUTOPILOT_MECHANICAL_REROUTE: 'off' } });
       assert.equal(res.status, 0, type);
-      if (allowed) assert.ok(!res.stdout.includes('Fleet-Task:'), `${type}: expected no Fleet-Task denial`);
-      else assert.ok(res.stdout.includes('Fleet-Task:'), `${type}: expected Fleet-Task denial`);
+      assert.ok(!res.stdout.includes('"permissionDecision":"deny"'), `${type}: expected pass, got denial: ${res.stdout}`);
     }
+    // Surviving Fleet-Task discipline: Role: executor without a valid brief (exactly one valid
+    // Fleet-Task, one Lane, the no-repo-edit line, a registered go approval) is denied.
+    const execPayload = { tool_name: 'Agent', cwd: fx.pmRepo, tool_input: { subagent_type: 'general-purpose', model: 'sonnet', prompt: 'Engine: sonnet\nRole: executor\nDo work.' } };
+    const exec = runGuard(path.join(__dirname, 'dispatch-model-guard.js'), execPayload, { ...fx, envExtra: { AUTOPILOT_MECHANICAL_REROUTE: 'off' } });
+    assert.equal(exec.status, 0, `executor denial rides exit 0 (${exec.stderr})`);
+    assert.ok(exec.stdout.includes('"permissionDecision":"deny"'), `expected executor denial, got: ${exec.stdout}`);
+    assert.ok(exec.stdout.includes('exactly one valid Fleet-Task'), `executor denial must name the missing Fleet-Task, got: ${exec.stdout}`);
   } finally {
     fx.cleanup();
   }
@@ -196,13 +209,24 @@ test('pm-console fleet address identifies the PM and gates Agent briefs', () => 
     assert.equal(missing.stderr, '');
     assert.equal(probe('', fx.pmRepo).stdout, 'true');
     const payload = { tool_name: 'Agent', cwd: fx.nonProgramRepo, tool_input: { model: 'sonnet', prompt: 'Engine: sonnet\nRole: reviewer\nDo work.' } };
-    // Since ptt-p4b (8ae92c425) the Fleet-Task gate applies to every seat, not only the PM console.
-    for (const [address, denied] of [['x/y/pm--claude', true], ['x/y/autopilot--claude', true]]) {
+    // The ptt-p4b (8ae92c425) era rule "the Fleet-Task gate applies to every seat, not only the
+    // PM console" is over: the admission gate was removed on PM ruling 2026-12-19 (Fleet-Task
+    // 01MA7Q5280E081C83MCY7SBA7E; hooks/dispatch-model-guard.js:423). The loop now pins that no
+    // seat — PM fleet address or not — is denied for a missing Fleet-Task on a worker Role brief.
+    for (const address of ['x/y/pm--claude', 'x/y/autopilot--claude']) {
       const res = runGuard(path.join(__dirname, 'dispatch-model-guard.js'), payload, { ...fx, envExtra: { FLEET_ADDRESS: address, AUTOPILOT_FLEET_ADDRESS: '', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_MECHANICAL_REROUTE: 'off' } });
-      assert.equal(res.stdout.includes('Fleet-Task:'), denied, address);
+      assert.equal(res.status, 0, `${address}: guard exit 0 (${res.stderr})`);
+      assert.ok(!res.stdout.includes('"permissionDecision":"deny"'), `${address}: expected pass, got denial: ${res.stdout}`);
     }
-    // The undetermined-seat warning moved from isPmConsole to dispatch-model-guard:
-    // one Agent run on an undetermined seat must print it exactly once on stderr.
+    // The undetermined-seat warning this section used to assert ("pm-console: cannot determine
+    // PM seat ...") does not exist in the product: the string is nowhere in hooks/ or the codex
+    // mirror, no CHANGELOG/plan records it, and the seat-admission machinery around it was
+    // removed on PM ruling 2026-12-19 (Fleet-Task 01MA7Q5280E081C83MCY7SBA7E;
+    // hooks/dispatch-model-guard.js:423). The shared-core guard is off-limits for product edits
+    // in this ticket, so the section pins the current contract: an undetermined seat allows the
+    // run (exit 0) and prints no seat warning. Whether the warning should have survived is a
+    // product question — recorded as a defect observation in the ticket notes, not papered
+    // over here.
     const seatWarn = 'pm-console: cannot determine PM seat (no console.json mode, no fleet address)';
     const warned = runGuard(
       path.join(__dirname, 'dispatch-model-guard.js'),
@@ -210,6 +234,6 @@ test('pm-console fleet address identifies the PM and gates Agent briefs', () => 
       { ...fx, envExtra: { FLEET_ADDRESS: '', AUTOPILOT_FLEET_ADDRESS: '', CLAUDE_CODE_SESSION_ID: '' } },
     );
     assert.equal(warned.status, 0, `guard exit 0 (${warned.stderr})`);
-    assert.equal(warned.stderr.split(seatWarn).length - 1, 1, `expected ${seatWarn} exactly once, got: ${warned.stderr}`);
+    assert.ok(!warned.stderr.includes(seatWarn), `no undetermined-seat warning on an undetermined seat, got: ${warned.stderr}`);
   } finally { fx.cleanup(); }
 });

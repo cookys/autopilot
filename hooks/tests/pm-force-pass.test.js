@@ -10,8 +10,10 @@
 // structured `task_id` / `message_id` field (full 26-char id, MCP call only), else null.
 // A PM address is exactly three segments (namespace/courier/member); a two-segment address is
 // never a valid PM seat. Unwritable audit keeps the block (fail closed). Never bypassed even
-// with note: tier-2 destructive ops, credentials/keys, ~/.claude, fleet approve
-// (lib/pm-seat.js isNeverBypass).
+// with note: tier-2 destructive ops, credentials/keys, ~/.claude (lib/pm-seat.js
+// isNeverBypass). A fleet-approve rule is the sole approval exception: the PM seat may now
+// press the permission confirmation, so a fleet-approve rule force-passes with a note like
+// any other; other approval rules (expense-approval, a bare `approval`) stay never-bypassed.
 //
 // Fleet-Task 01M9REQBEPA0D22J8S571AVPSF.
 //
@@ -25,8 +27,11 @@
 // root-level key; python3 unavailable (empty PATH) -> not the PM and the hook does not throw;
 // audit unwritable -> blocked; PM seat + note on a red-line rule -> never bypassed and
 // claude-home-read-guard (a red-line guard that never calls pm-seat) still denies a PM seat
-// reading the real ~/.claude with a note. A set-but-malformed FLEET_ADDRESS (ns/c/worker+1) is
-// the seat AUTHORITATIVELY: unresolvable, never repaired by the ownerAddress()/whoami fallback
+// reading the real ~/.claude with a note; a fleet-approve rule is exempt from the approval
+// never-bypass pattern — the PM seat with a note passes it and the pass is audited, while a
+// non-fleet approval rule stays refused. A set-but-malformed FLEET_ADDRESS
+// (ns/c/worker+1) is the seat AUTHORITATIVELY: unresolvable, never repaired by the
+// ownerAddress()/whoami fallback
 // (a qualifying note stays blocked even when `fleet whoami --session` resolves the seat to the
 // PM), while FLEET_ADDRESS unset leaves ownerAddress() as the sole seat source (a PM seat still
 // passes as usual).
@@ -545,14 +550,119 @@ test('(g) python3 unavailable (empty PATH) is not the PM and does not throw', ()
   }
 });
 
-test('lib: isNeverBypass covers tier-2 / credentials / claude-home / fleet approve only', () => {
-  for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home', 'fleet-approve', 'approval']) {
+test('lib: isNeverBypass covers tier-2 / credentials / claude-home / non-fleet approval — fleet approve is the sole approval exception', () => {
+  for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home', 'approval', 'approvals', 'approve', 'expense-approval', 'expense-approve', 'go-approval', 'approval-gate', 'auto-approve']) {
     assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed`);
   }
-  for (const rule of ['terminal-call', 'sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read']) {
+  for (const rule of ['terminal-call', 'sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read', 'fleet-approve', 'fleet_approve', 'fleet approve', 'fleet-approval', 'fleet-approvals']) {
     assert.equal(pmSeat.isNeverBypass(rule), false, `${rule} may be bypassed by the PM note`);
   }
   assert.equal(pmSeat.isNeverBypass(''), false, 'no rule: no never-bypass decision');
+});
+
+// The PM may now press the fleet-approve permission confirmation: a fleet-approve rule is
+// exempt from the approval never-bypass pattern, but other approval rules are not. Red
+// before the lib fix (the whole approve|approval pattern was deleted, so bare/other
+// approval rules also passed), green after.
+test('lib: fleet approve is exempt from the approval never-bypass — a PM seat with a note passes it, other approvals stay refused', () => {
+  assert.equal(pmSeat.isNeverBypass('fleet-approve'), false, 'fleet-approve may be bypassed by the PM note');
+  assert.equal(pmSeat.isNeverBypass('approval'), true, 'a bare approval rule stays never-bypassed');
+  assert.equal(pmSeat.isNeverBypass('expense-approval'), true, 'a non-fleet approval rule stays never-bypassed');
+  const home = mkScratch('pm-note-fapprove-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet-approve', env });
+    assert.equal(r.ok, true, `the PM seat with a note passes a fleet-approve rule, got ${JSON.stringify(r)}`);
+    assert.equal(r.record.rule, 'fleet-approve');
+    assert.equal(r.record.reason, 'operator override');
+    assert.equal(passLines(home).length, 1, 'the fleet-approve pass is audited like any pass');
+    // A PM seat with a qualifying note must NOT pass a non-fleet approval rule.
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'expense-approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'expense-approval stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 1, 'no audit line for the refused non-fleet approval');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+// A fleet-approve phrase in the same rule must not exempt a separate non-fleet
+// approval in that rule: only the fleet-approve phrase is exempt, the remaining
+// approval match stays never-bypassed. Red before the fix (isFleetApprove exempted
+// the whole rule), green after (approval re-checked on the fleet-approve-stripped rule).
+test('lib: a fleet-approve phrase does not exempt a separate non-fleet approval in the same rule', () => {
+  for (const rule of ['fleet-approve expense-approval', 'expense-approval fleet-approve', 'fleet approve approval', 'fleet-approval go-approval', 'approve-fleet expense-approve']) {
+    assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed: the non-fleet approval remains`);
+  }
+  for (const rule of ['fleet-approve', 'fleet approve fleet-approval', 'fleet-approve fleet-approvals']) {
+    assert.equal(pmSeat.isNeverBypass(rule), false, `${rule} is fleet-approve only and may be bypassed`);
+  }
+  const home = mkScratch('pm-note-mixed-approve-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet-approve expense-approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'the mixed rule stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 0, 'no audit line for the refused mixed rule');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+// `_` is a separator, not a word character: an underscore-delimited approval term
+// (expense_approval, approval_gate) is an approval rule even where `\b` sees no
+// boundary. Red before the fix (the `\b` APPROVAL_PATTERN missed every
+// underscore-delimited term, so `fleet-approve expense_approval` bypassed), green
+// after (the pattern treats non-alphanumerics as separators).
+test('lib: underscore-delimited approval terms stay never-bypassed, also after a fleet-approve strip', () => {
+  for (const rule of ['expense_approval', 'approval_gate', 'auto_approve', 'fleet-approve expense_approval', 'expense_approval fleet-approve', 'fleet approve auto_approve', 'fleet_approval go_approval']) {
+    assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed: the approval term is underscore-delimited`);
+  }
+  // positive control: a fleet-approve-only rule with underscore spelling is still exempt
+  assert.equal(pmSeat.isNeverBypass('fleet_approve'), false, 'fleet_approve alone stays exempt');
+  const home = mkScratch('pm-note-underscore-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet-approve expense_approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'the mixed underscore rule stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 0, 'no audit line for the refused mixed underscore rule');
+    // the bare fleet-approve rule still passes for the PM seat with a note
+    const r = pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet_approve', env });
+    assert.equal(r.ok, true, `the underscore-spelled fleet-approve rule still passes, got ${JSON.stringify(r)}`);
+    assert.equal(passLines(home).length, 1, 'the fleet-approve pass is audited');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+// The other red lines stay closed: tier-2, credentials/keys and claude-home are still never
+// bypassed, even for a PM seat with a qualifying note.
+test('lib: the other red lines are still never-bypassed for a PM seat with a note', () => {
+  const home = mkScratch('pm-note-redline-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    for (const rule of ['tier2-destructive', 'credential-leak', 'claude-home-read']) {
+      assert.deepEqual(
+        pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule, env }),
+        { ok: false, why: 'never-bypass' },
+        `${rule} stays refused even for the PM seat with a note`,
+      );
+    }
+    assert.equal(passLines(home).length, 0, 'no audit line for the refused red-line calls');
+  } finally {
+    rmScratch(home);
+  }
 });
 
 test('lib: noteOf reads only a structured MCP (mcp__…) note field (at least four chars after trim)', () => {
@@ -652,7 +762,7 @@ test('lib: notePass passes a PM seat with a structured note, audits the structur
     // no config file: fail closed even for a name-PM seat
     assert.deepEqual(pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'x note' }, hook: 'h', rule: 'r', env: { ...env, HOME: path.join(home, 'no-home') } }), { ok: false, why: 'not-pm' });
     // a never-bypass rule: refused before seat/note even matter, and nothing is written
-    assert.deepEqual(pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'x note' }, hook: 'h', rule: 'fleet-approve', env }), { ok: false, why: 'never-bypass' });
+    assert.deepEqual(pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'x note' }, hook: 'h', rule: 'tier2-destructive', env }), { ok: false, why: 'never-bypass' });
     assert.equal(passLines(home).length, 3, 'only the three passes above wrote audit lines');
 
     // an unwritable audit file (state dir under a plain file): fail closed, no pass

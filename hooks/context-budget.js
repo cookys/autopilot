@@ -92,7 +92,7 @@
 'use strict';
 
 const fs = require('fs');
-const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
+const { readContextBudget, applyPerModel, normWindowOverride } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
   lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
@@ -137,14 +137,6 @@ function normPostCompactWarn(raw) {
   const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
   if (!Number.isInteger(n) || n < 0) return null;
   return n;
-}
-
-// Positive integer token count, else null (junk, 0, negatives, fractions are ignored).
-function normWindowOverride(raw) {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw === 'string' && !/^\s*\d+\s*$/.test(raw)) return null;
-  const n = typeof raw === 'number' ? raw : Number(raw.trim());
-  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 function loadConfig() {

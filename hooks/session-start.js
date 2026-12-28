@@ -1015,10 +1015,15 @@ function stashFleetTmux(env) {
     moved.FLEET_TMUX = tmux;
     const movedAddr = fleetTmuxProbe(bin, moved);
     if (!movedAddr || movedAddr !== current) return false;
-    // Record the TMUX_TMPDIR current at stash time (empty when unset) so a
-    // later restore only fires while the sandbox still carries the same
-    // TMUX_TMPDIR; a changed TMUX_TMPDIR means a different sandbox, whose
-    // inherited FLEET_TMUX must not reach the real terminal.
+    // Record the TMUX_TMPDIR current at stash time as the marker's sandbox
+    // identity: a later restore only fires while the sandbox still carries
+    // the same NONEMPTY TMUX_TMPDIR (a changed value means a different
+    // sandbox, whose inherited FLEET_TMUX must not reach the real terminal).
+    // When TMUX_TMPDIR is unset the marker is written empty: it ties no
+    // sandbox identity and never restores — two empty values are equal
+    // everywhere, so empty equality proves nothing — and rides only as a
+    // record that this session stashed unbound (review
+    // stash-sandbox-collision).
     const stashTmpdir = typeof env.TMUX_TMPDIR === 'string' ? env.TMUX_TMPDIR : '';
     fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nexport FLEET_TMUX_STASH_TMPDIR=${shellQuote(stashTmpdir)}\nunset TMUX\n`);
     return true;

@@ -37,7 +37,7 @@ test('tmux environment helper restores FLEET_TMUX only for a matching stash mark
   assert.equal(Object.hasOwn(result, 'TMUX_TMPDIR'), false, 'stale TMUX_TMPDIR dropped when FLEET_TMUX_TMPDIR is unset');
   assert.equal(result.TMUX_PANE, '%1');
   assert.equal(Object.hasOwn(stashed, 'TMUX'), false, 'input untouched');
-  const withTmpdir = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_TMPDIR: '/real-tmpdir', FLEET_TMUX_STASH_TMPDIR: '' });
+  const withTmpdir = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_TMPDIR: '/real-tmpdir', FLEET_TMUX_STASH_TMPDIR: '/sb', TMUX_TMPDIR: '/sb' });
   assert.equal(tmuxEnv(withTmpdir).TMUX, '/real,1,0');
   assert.equal(tmuxEnv(withTmpdir).TMUX_TMPDIR, '/real-tmpdir');
   // A marker whose TMUX_TMPDIR no longer matches (sandbox changed) must not restore.
@@ -55,6 +55,26 @@ test('tmux environment helper restores FLEET_TMUX only for a matching stash mark
   const none = Object.freeze({ TMUX_TMPDIR: '/tmp/tmux-1' });
   assert.deepEqual(tmuxEnv(none), none);
   assert.notEqual(tmuxEnv(none), none);
+});
+
+// Review stash-sandbox-collision: TMUX_TMPDIR equality proves nothing when
+// both sides are empty. SessionStart stashes with TMUX_TMPDIR unset (empty
+// marker); a process in a DIFFERENT sandbox inherits FLEET_TMUX + the empty
+// marker with TMUX_TMPDIR still unset — the marker must tie no identity there
+// and must not restore the original terminal.
+test('an empty stash marker ties no sandbox identity and never restores', () => {
+  const { tmuxEnv } = require('./lib/tmux-env');
+  // Marker defined empty, current TMUX_TMPDIR unset (the inherited case).
+  const unsetTmpdir = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_STASH_TMPDIR: '' });
+  assert.equal(Object.hasOwn(tmuxEnv(unsetTmpdir), 'TMUX'), false);
+  assert.deepEqual(tmuxEnv(unsetTmpdir), unsetTmpdir);
+  // Marker empty AND TMUX_TMPDIR explicitly empty: still no identity.
+  const emptyTmpdir = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_STASH_TMPDIR: '', TMUX_TMPDIR: '' });
+  assert.equal(Object.hasOwn(tmuxEnv(emptyTmpdir), 'TMUX'), false);
+  assert.deepEqual(tmuxEnv(emptyTmpdir), emptyTmpdir);
+  // Control: a NONEMPTY marker still restores when the identity matches.
+  const matched = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_STASH_TMPDIR: '/sb', TMUX_TMPDIR: '/sb' });
+  assert.equal(tmuxEnv(matched).TMUX, '/real,1,0');
 });
 
 function scratch() {
@@ -310,7 +330,7 @@ test('wrap and owner colour: a mixed line stays inside the column count, indent 
   assert.equal(painted.includes('\x1b[36m'), false);
 });
 
-test('open restores fleet tmux only for a matching nonempty sandbox', () => {
+test('open restores fleet tmux only for a matching nonempty sandbox identity', () => {
   const s = scratch();
   try {
     const log = path.join(s.dir, 'env.log');
@@ -328,20 +348,20 @@ require('fs').appendFileSync(process.env.TMUX_ARGV_LOG, JSON.stringify({ tmux: p
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(read(), Array(2).fill({ tmux: '/real/socket,1,0', tmpdir: null }));
     fs.unlinkSync(log);
-    // Stash marker matching the current TMUX_TMPDIR restores (both empty counts).
+    // Stash marker matching the current TMUX_TMPDIR restores.
     r = run(['open', 'room-o'], { ...base, FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_STASH_TMPDIR: '/tmp/tmux-1', TMUX_TMPDIR: '/tmp/tmux-1', FLEET_TMUX_TMPDIR: '/real' });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(read(), Array(2).fill({ tmux: '/real/socket,1,0', tmpdir: '/real' }));
-    fs.unlinkSync(log);
-    r = run(['open', 'room-o'], { ...base, FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_STASH_TMPDIR: '', FLEET_TMUX_TMPDIR: '' });
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(read(), Array(2).fill({ tmux: '/real/socket,1,0', tmpdir: null }));
     fs.unlinkSync(log);
     for (const vars of [
       { FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_SANDBOX: '', TMUX_TMPDIR: '' },
       { ...fleet, TMUX_TMPDIR: '/other' },
       // Stash marker present but the sandbox's TMUX_TMPDIR has since changed.
       { FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_STASH_TMPDIR: '/tmp/tmux-1', TMUX_TMPDIR: '/other' },
+      // Empty marker ties no sandbox identity: an inherited FLEET_TMUX with
+      // an empty marker and no TMUX_TMPDIR must not restore (review
+      // stash-sandbox-collision — two empty values are equal everywhere).
+      { FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_STASH_TMPDIR: '', FLEET_TMUX_TMPDIR: '' },
       // Bare inherited FLEET_TMUX with no marker and no sandbox proof.
       { FLEET_TMUX: '/real/socket,1,0', TMUX_TMPDIR: '/tmp/tmux-1' },
       {},

@@ -95,6 +95,10 @@ test('address: prefix in fleet whoami output still probes equal', () => {
   } finally { f.cleanup(); }
 });
 
+// The empty marker ties NO sandbox identity: tmux-env never restores on it
+// (two empty values are equal everywhere — review stash-sandbox-collision).
+// The stash still writes it as a record; see scripts/roundtable-window.test.js
+// for the restore-side gate.
 test('no TMUX_TMPDIR at stash time: FLEET_TMUX_STASH_TMPDIR is written empty', () => {
   const f = fixture('new');
   try {

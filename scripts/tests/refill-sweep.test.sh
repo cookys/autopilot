@@ -1224,8 +1224,8 @@ python3 - "$MUT_OPTIN_A/lib/refill-optin.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "  if (v === null || v === undefined || v === '') {\n    return !!(list && list.get(row.task_id || row.id) === 'yes')\n  }"
-new = "  if (v === null || v === undefined || v === '') {\n    return true\n  }"
+old = "    return 'unmarked'"
+new = "    return 'in'"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)
@@ -1258,8 +1258,8 @@ python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "    if (!isRefillOptedIn(row, c.optin.list)) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
-new = "    if (false) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+old = "  if (!c.manual) {"
+new = "  if (false) {"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)

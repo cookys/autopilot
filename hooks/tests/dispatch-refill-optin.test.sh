@@ -204,16 +204,16 @@ assert_contains "$out" "no_refill_optin" "D4: bad_format list suppresses the def
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D4: ticket-run not called"
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 
-# F1. Pinned --task: queue lookup omits the task (queue file has no row)
-# while show carries refill_ok:true. The show row is not a marker source
-# and the queue marker cannot be established: fail closed, never dispatch
-# on the show-only true.
+# F1. Pinned --task: the queue read is unreadable (queue file is garbage,
+# so neither fleet form yields a row set) while show carries
+# refill_ok:true. The queue marker cannot be established: fail closed,
+# never dispatch on the show-only true.
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 setup_fleet
-printf '[]\n' > "$FLEET_MODE_DIR/queue"
+printf 'not-json\n' > "$FLEET_MODE_DIR/queue"
 show_one "show-only true" "do the thing" open true
 out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "F1: omitted queue row fails closed despite show refill_ok:true"
+assert_contains "$out" "no_refill_optin" "F1: unreadable queue fails closed despite show refill_ok:true"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F1: ticket-run not called"
 
 # F2. Pinned --task: unmarked queue row carries the cmd done_when, show
@@ -229,9 +229,14 @@ assert_contains "$out" "refill: foreground task=$ID_B" "F2: queue-row cmd done_w
 # F3. Whitespace-only command after `cmd` is not an executable condition.
 setup_fleet; queue_unmarked "$ID_B" "empty cmd"
 printf '{"title":"empty cmd","body":"do the thing","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd   =~ ok"}]}\n' > "$FLEET_MODE_DIR/show_body"
-out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+# Instrument git: a no-command refusal must not scan the repository
+# (no worktree / git work) before refusing.
+mkdir -p "$TEST_TMP/gitlog-bin"; rm -f "$TEST_TMP/git-calls"
+printf '#!/usr/bin/env bash\nprintf %%s\\n "$*" >> "$TEST_TMP/git-calls"\nexec /usr/bin/git "$@"\n' > "$TEST_TMP/gitlog-bin/git"; chmod +x "$TEST_TMP/gitlog-bin/git"
+out="$(PATH="$TEST_TMP/gitlog-bin:$PATH" run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_contains "$out" "no_refill_optin" "F3: whitespace-only cmd does not admit the default"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F3: ticket-run not called"
+assert_eq "$(wc -l < "$TEST_TMP/git-calls" 2>/dev/null || echo 0)" "0" "F3: no repository worktree or git scan on the no-command refusal"
 
 # Test 6 negative control: a copy with the opt-in judgment removed PICKS the
 # live-looking ticket — the assertion above goes red without the gate.

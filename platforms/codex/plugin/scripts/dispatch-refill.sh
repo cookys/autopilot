@@ -1561,12 +1561,14 @@ fi
 # when the queue cannot be read or carries no such row. The queue row is the
 # marker source (refill-optin.js); `fleet task show` is not.
 queue_row_for_id() {
-  local id="$1" q=""
+  local id="$1" q="" searched=0
   q="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" || q=""
-  if [ -z "$q" ]; then
+  if printf '%s' "$q" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.exit(Array.isArray(JSON.parse(s))?0:1))' 2>/dev/null; then searched=1; fi
+  if [ "$searched" -eq 0 ]; then
     q="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" || q=""
+    if printf '%s' "$q" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.exit(Array.isArray(JSON.parse(s))?0:1))' 2>/dev/null; then searched=1; fi
   fi
-  [ -n "$q" ] || return 0
+  [ "$searched" -eq 1 ] || { printf '__QUEUE_UNREADABLE__'; return 0; }
   printf '%s' "$q" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       try {
@@ -1615,21 +1617,42 @@ refill_optin_gate() {
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
       let markRow = row;
       let queueEstablished = false;
-      try {
-        const qr = JSON.parse(process.argv[2] || "");
-        if (qr && typeof qr === "object" && !Array.isArray(qr)) {
-          queueEstablished = true;
-          markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
-        }
-      } catch {}
+      let queueUnreadable = false;
+      if (process.argv[2] === "__QUEUE_UNREADABLE__") {
+        queueUnreadable = true;
+      } else {
+        try {
+          const qr = JSON.parse(process.argv[2] || "");
+          if (qr && typeof qr === "object" && !Array.isArray(qr)) {
+            queueEstablished = true;
+            markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
+          }
+        } catch {}
+      }
       let mark = "out";
-      const explicitMark = ["in", "out", "unmarked", "weird"].includes(process.argv[4]) ? process.argv[4] : "";
+      // Propagated decisions are bound as "<task-id>:<mark>": a bare or
+      // foreign-task mark is untrusted env and is ignored, so the queue
+      // lookup (or fail-closed) decides instead.
+      let explicitMark = "";
+      const _em = /^([^:]+):(in|out|unmarked|weird)$/.exec(process.argv[4] || "");
+      if (_em && _em[1] === process.argv[3]) explicitMark = _em[2];
       if (explicitMark) {
         mark = explicitMark;
-      } else if (!queueEstablished) {
+        // A propagated `unmarked` decision was verified against the list
+        // when the parent classified it; if the list has since become
+        // unreadable / bad_format, do not accept the stale decision.
+        if (mark === "unmarked" && (status === "unreadable" || status === "bad_format")) {
+          process.stdout.write(status + "\tno_refill_optin"); return;
+        }
+      } else if (queueUnreadable) {
         // Queue marker cannot be established: fail closed. A show-only
         // refill_ok must never override (or invent) the queue decision.
         process.stdout.write(status + "\tno_refill_optin"); return;
+      } else if (!queueEstablished) {
+        // Queue read succeeded but omitted this task (a courier pin need
+        // not be in the seat queue): the show row is the marker source.
+        markRow = row;
+        try { mark = mod.refillMark(markRow, list); } catch {}
       } else {
         try { mark = mod.refillMark(markRow, list); } catch {}
       }
@@ -1748,7 +1771,7 @@ if [ -n "$TARGET" ]; then
         # rounds are never --manual): an explicit mark propagated from
         # eligibility wins (no queue re-fetch); otherwise the pin's show row
         # decides opt-in via the queue row, the list is the fallback.
-        if [ -n "${AUTOPILOT_REFILL_MARK:-}" ]; then _qr=""; else _qr="$(queue_row_for_id "$TASK_PIN")"; fi
+        case "${AUTOPILOT_REFILL_MARK:-}" in "$TASK_PIN":*) _qr="" ;; *) _qr="$(queue_row_for_id "$TASK_PIN")" ;; esac
         _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$_qr" "${AUTOPILOT_REFILL_MARK:-}")"
         if [ "$_optin_gate" = "ok" ]; then
           target_candidates="$TASK_PIN"
@@ -2013,7 +2036,7 @@ if [ -n "$TARGET" ]; then
       # spawned child's final gate does not re-fetch the queue (and fall back
       # to the show row) when that fetch fails or omits the task.
       _cid_mark="$(printf '%s\n' "$target_marks" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
-      AUTOPILOT_REFILL_MARK="$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
+      AUTOPILOT_REFILL_MARK="${cid:+$cid:}$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
         setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
         --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
       target_started_pid=$!
@@ -2086,7 +2109,7 @@ if [ -n "$TASK_PIN" ]; then
   # live-service gate; only --task + --manual skips it. The gate runs before the
   # state verdict so an unmarked pin is refused with its own reason.
   if [ "$MANUAL" -eq 0 ]; then
-    if [ -n "${AUTOPILOT_REFILL_MARK:-}" ]; then _pin_qr=""; else _pin_qr="$(queue_row_for_id "$pick_id")"; fi
+    case "${AUTOPILOT_REFILL_MARK:-}" in "$pick_id":*) _pin_qr="" ;; *) _pin_qr="$(queue_row_for_id "$pick_id")" ;; esac
     _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$_pin_qr" "${AUTOPILOT_REFILL_MARK:-}")"
     if [ "$_pin_gate" != "ok" ]; then
       pinned_refusal "auto-refill refusal: reason=$_pin_gate"

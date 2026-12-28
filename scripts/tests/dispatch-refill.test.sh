@@ -344,7 +344,7 @@ assert_file_absent "$HOME/taskargs" 'the result_reported refusal runs no ticket-
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"lane busy fixture"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"lane busy fixture","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
@@ -1881,6 +1881,16 @@ assert_not_contains "$out" 'reason=no_refill_optin' 'show-only-false: show-only 
 # the task, and task show carries refill_ok:false. The child must reuse the
 # mark eligibility made, not fall back to the show row. Pre-fix the child
 # refused no_refill_optin and ticket-run never ran.
+# The pin-size section above replaced the ticket stub with a taskargs writer;
+# restore the target-calls stub so the spawned child is counted here.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+task=""
+prev=""
+for a in "$@"; do [ "$prev" = "--fleet-task" ] && task="$a"; prev="$a"; done
+printf '%s\n' "$task" >> "$HOME/target-calls"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
 MARK_ID="01Z${X22}G"
 MARK_QC="$TEST_TMP/mark-queue-calls"; : > "$MARK_QC"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB

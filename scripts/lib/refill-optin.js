@@ -99,8 +99,12 @@ function defaultRefillEligible(row, shown, listStatus) {
     return !!w
   }
   if (hasWait(waitOf(src)) || (row && hasWait(waitOf(row)))) return false
-  const st = String((src && src.state) || (row && row.state) || '')
-  if (st === 'waiting' || st === 'blocked') return false
+  // Either row's held state refuses: a queue row blocked/waiting must not be
+  // hidden by an open show row (or vice versa).
+  for (const r of [src, row]) {
+    const st = String((r && r.state) || '')
+    if (st === 'waiting' || st === 'blocked') return false
+  }
   return true
 }
 

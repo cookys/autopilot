@@ -1822,21 +1822,28 @@ prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row o
     let rows;
     try { rows = JSON.parse(fs.readFileSync(queueFile, "utf8")); } catch { process.exit(1); }
     if (!Array.isArray(rows)) process.exit(1);
-    const { isRefillOptedIn, readRefillOkList, refillOkFilePath } = require(optinMod);
+    const { isRefillOptedIn, readRefillOkList, refillOkFilePath, refillMark, hasCmdDoneWhen } = require(optinMod);
     const listRes = readRefillOkList(refillOkFilePath());
     const list = listRes.map;
-    let marked = 0, skipped = 0, unmarked = 0;
+    let marked = 0, skipped = 0, unmarked = 0, unmarkedCmd = 0;
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
       if (isRefillOptedIn(r, list)) marked++; else skipped++;
-      try { if (require(optinMod).refillMark(r, list) === "unmarked") unmarked++; } catch {}
+      try {
+        if (refillMark(r, list) === "unmarked") {
+          unmarked++;
+          // The default needs a cmd done_when; prescan may only proceed
+          // without task show when the QUEUE row itself carries one.
+          // A queue row with no done_when evidence is skipped here —
+          // calling task show for every unmarked row defeats the early exit.
+          if (hasCmdDoneWhen(r)) unmarkedCmd++;
+        }
+      } catch {}
     }
     if (marked > 0) process.exit(0);
-    // Unmarked rows may qualify under the default (cmd done_when, no wait,
-    // not live) — that needs task show, so a readable list proceeds.
-    if (unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
+    if (unmarkedCmd > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
     const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
     process.exit(10);
@@ -2324,7 +2331,7 @@ sweep_seat() { # <member>
         # TARGET_ADMITTED=1 means the reservation is in the store and the sweep spawns the run
         # with the reservation token; anything else means no start happened (the census row
         # names why) and the sweep's claim is released, never left dangling.
-        target_out="$(AUTOPILOT_REFILL_MARK="${smark:-}" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+        target_out="$(AUTOPILOT_REFILL_MARK="${sid:+$sid:}${smark:-}" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
           timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --seat "$seat" --repo-root "$REPO_ROOT" \
           --target "$PER_SEAT" --task "$sid" 2>&1 9>&-)"
         target_rc=$?
@@ -2340,10 +2347,10 @@ sweep_seat() { # <member>
         # token handoff the water-level round's own spawn uses). The sweep's claim token,
         # version and run id ride along so ticket-run binds them.
         if command -v setsid >/dev/null 2>&1; then
-          AUTOPILOT_REFILL_MARK="${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          AUTOPILOT_REFILL_MARK="${sid:+$sid:}${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         else
-          AUTOPILOT_REFILL_MARK="${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          AUTOPILOT_REFILL_MARK="${sid:+$sid:}${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         fi
         spawn_pid=$!

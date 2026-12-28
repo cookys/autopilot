@@ -1425,6 +1425,23 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
   let watcher;
   let firstExit = null;
   let firstIdle = false;
+  // Register the stop handlers BEFORE the first tick: the first tick publishes the envelope
+  // mid-tick (writeScopeFiles runs before the sidecars), so a --stop that sees it can signal
+  // us while the tick is still running. Handlers installed after the tick would let the
+  // default SIGTERM action kill the process with no final publish (writer/exit_reason stale).
+  // A signal before the first tick completes is remembered and honoured once it does.
+  let stopping = false;
+  let watcherReady = false;
+  let pendingStop = null;
+  const stopWith = (reason) => {
+    if (stopping) return;
+    if (!watcherReady) { pendingStop = pendingStop || reason; return; }
+    stopping = true;
+    watcher.finalPublish(reason);
+    exitWhenFlushed(0);
+  };
+  process.on('SIGTERM', () => stopWith('stopped'));
+  process.on('SIGINT', () => stopWith('stopped'));
   try {
     const runsDir = path.join(liveBaseOf(env), 'runs');
     fs.mkdirSync(path.join(runsDir, 'paths'), { recursive: true, mode: 0o700 });
@@ -1438,6 +1455,7 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     if (first.error) return fail(first.error);
     firstExit = first.exit || null;
     firstIdle = !first.exit && first.idle === true;
+    watcherReady = true;
     reportLaunch(env, true, null);
     // One review server per host (plan R4.1): ensure it fail-open; it is detached, not our child.
     if (env.AUTOPILOT_REVIEW_SERVER_AUTOSTART !== '0') {
@@ -1452,13 +1470,6 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     return fail(error.message);
   }
 
-  let stopping = false;
-  const stopWith = (reason) => {
-    if (stopping) return;
-    stopping = true;
-    watcher.finalPublish(reason);
-    exitWhenFlushed(0);
-  };
   // One line before the process ends when there is nothing to watch. stdout is the terminal when the watcher is
   // run by hand and the watcher log when it is detached (startWatcherDetached hands it the same fd), so either
   // way the exit is explained instead of the process vanishing.
@@ -1466,17 +1477,19 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     try { process.stdout.write(`nothing to watch: no dispatch running for ${key}\n`); } catch (_error) { /* stdout closed */ }
     stopWith('idle_exit');
   };
-  process.on('SIGTERM', () => stopWith('stopped'));
-  process.on('SIGINT', () => stopWith('stopped'));
-  if (firstIdle) stopIdle();
+  if (pendingStop) stopWith(pendingStop);
+  else if (firstIdle) stopIdle();
   else if (firstExit) stopWith(firstExit);
   const loop = () => {
     setTimeout(() => {
+      if (stopping) return; // a stop signal arrived while the previous tick ran: do not republish over the final publish
       try {
         const r = watcher.tick();
+        if (stopping) return;
         if (r && r.exit) { stopWith(r.exit); return; }
         if (r && r.idle) { stopIdle(); return; } // the last dispatch ended: results are already published, say so and go
       } catch (error) { watcher.log(`tick failed: ${error.message}`); }
+      if (stopping) return;
       loop();
     }, watcher.nextDelayMs());
   };

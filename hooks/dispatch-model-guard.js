@@ -119,8 +119,11 @@ function mainSeatIsNonClaude() {
 }
 // Claude-family model names (alias or full id) that a local/non-Claude seat cannot run:
 // agents/*.md frontmatter or an explicit model: of one of these must not pin the subagent.
+// Aliases match EXACTLY — a local model merely NAMED like one (sonnet-local) is not Claude;
+// full Claude ids carry the claude- prefix (same convention as checkOverloadedClaudeMechanical).
 function isClaudeFamilyModel(m) {
-  return /^(?:sonnet|opus|haiku|fable|claude-)/i.test(String(m || '').trim());
+  const s = String(m || '').trim().toLowerCase();
+  return s === 'sonnet' || s === 'opus' || s === 'haiku' || s === 'fable' || s.startsWith('claude-');
 }
 const SETS_MANAGED_MARKER_RE = /session-mode(?:\.js)?\s+set\s+--level\s+l[56]\b/;
 // Rails the l5/l6 marker refuses unless strict: dispatch-author (and dispatch-consult /

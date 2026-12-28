@@ -4199,6 +4199,36 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
+// 01MAW5KDN37R35MB6QM8S6RJ79：跟讀 node 稿（子 shell 包住的 node x.js）時，稿子只在註解或
+// 印訊息的字面字串裡提到的說明文件，不是稿子要執行的程式。固定形狀正面清單，其他一律照原判。
+// 指令列形狀：整條只有一個子 shell、裡面一支 node 稿；可帶 timeout、旗標或裸字參數、寫到 .log、
+// 2>&1、尾接 echo $?。別的段落（第二個指令、管線、另一個重導目標）一律不收。
+const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
+// 註解行的 // 後面必須是空白或行尾；CR／U+2028／U+2029 會結束 js 註解，一律不收。
+const DOC_COMMENT_LINE_RE = /^\s*\/\/(?:[ \t][^;&|$`<>\\\r\u2028\u2029]*)?$/;
+const DOC_PRINT_LINE_RE = /^\s*process\.std(?:out|err)\.write\(\s*'([A-Za-z][A-Za-z0-9 ,.:()_\/-]*?)(?:\\n)?'\s*\);\s*$/;
+function mentionOnlyDoc(file, followedText, cwd) {
+  if (!followedText || !file.endsWith('.md')) return false;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || (st.mode & 0o111) || st.size > SCRIPT_SCAN_BYTES) return false;
+    if (fs.readFileSync(file, 'utf8').startsWith('#!')) return false;
+  } catch { return false; }
+  const name = path.basename(file);
+  let mentioned = false;
+  for (const line of followedText.split('\n')) {
+    // 寫明另一個相對路徑（scripts/X.md 而判的是 ./X.md）的提及與這個檔無關。
+    const here = [...line.matchAll(/[A-Za-z0-9_.\/-]+/g)].filter((m) => path.basename(m[0]) === name
+      && !(/^[A-Za-z0-9_]/.test(m[0]) && m[0].includes('/') && /['" ]/.test(line[m.index - 1] || '') && expand(m[0], cwd) !== file));
+    if (!here.length) continue;
+    mentioned = true;
+    if (DOC_COMMENT_LINE_RE.test(line)) continue;
+    const print = DOC_PRINT_LINE_RE.exec(line);
+    if (print && print[1].split(`(${name} `).length === print[1].split(name).length) continue;
+    return false;
+  }
+  return mentioned;
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -4301,6 +4331,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (dropArgs.has(p)) return false;
     if (ownData.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
+    if (mentionOnlyDoc(p, here.followedText, cwd)) return false;
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
@@ -4330,7 +4361,11 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
-    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline));
+    // followedText 只在整條指令就是一個子 shell 跑單一 node 稿、且跟讀的正是那支稿時帶下去；
+    // 更深層的跟讀與其他任何指令形狀一律清掉，照原判。
+    const wrapped = depth === 0 ? WRAPPED_NODE_RE.exec(String(fullCommand || '')) : null;
+    const nodeRun = !!wrapped && expand(wrapped[1], cwd) === p;
+    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length, followedText: nodeRun ? content : null }, nextDepth, deadline));
     if (hit) {
       if (!runnerRepinHint) runnerRepinHint = runnerPinDriftFiles(segment, cwd, runnerPins);
       return hit;
@@ -4995,7 +5030,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
         const judge = () => (judged ? null : isShellScript
-          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
+          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length, followedText: null }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
           : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })

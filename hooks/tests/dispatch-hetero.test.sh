@@ -7,7 +7,7 @@
 HELP_OUT="$("$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --help 2>&1)"; HELP_EXIT=$?
 assert_eq "0" "$HELP_EXIT" "--help exit code"
 assert_contains "$HELP_OUT" "node scripts/dispatch.js" "--help names the dispatch entry point"
-assert_contains "$(head -n 500 "$SCRIPT")" "--fleet-task" "header documents --fleet-task"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--fleet-task" "header documents --fleet-task"
 
 # 1b. --fleet-task is a real flag (26-char ULID). A bad value fails in the parser.
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task NOT-A-ULID --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
@@ -70,8 +70,8 @@ pf_drop_wt() {
   git -C "$SBX" branch -D "$2" >/dev/null 2>&1 || true
 }
 
-assert_contains "$(head -n 500 "$SCRIPT")" "--allow-merged" "header documents --allow-merged"
-assert_contains "$(head -n 500 "$SCRIPT")" "--allow-umbrella" "header documents --allow-umbrella"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--allow-merged" "header documents --allow-merged"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--allow-umbrella" "header documents --allow-umbrella"
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "task with child dispatches without flag"

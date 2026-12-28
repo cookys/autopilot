@@ -13915,6 +13915,34 @@
       "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
       "type": "number",
       "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
+    },
+    {
+      "name": "dispatch_defaults",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/model-pool.js",
+        "scripts/lib/dispatch-config.js"
+      ],
+      "needle": "dispatch_defaults",
+      "doc": null,
+      "relates": [],
+      "note": "fleet.model-pool/1 dispatch_defaults section: engine_by_size / engine_by_repo / max_attempts / max_parallel / disk_stop_gb; read via model-pool cache, no extra hub call."
+    },
+    {
+      "name": "AUTOPILOT_REPO",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-config.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Repo slug for engine_by_repo lookup; single source in dispatch-config resolveRepo(): AUTOPILOT_REPO, else git origin last segment, else directory basename."
     }
   ]
 }

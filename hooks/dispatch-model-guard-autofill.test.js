@@ -93,7 +93,7 @@ test('opus with Model-Reason is allowed on the original model without a rewrite'
       cwd: state,
       tool_input: {
         model: 'opus',
-        prompt: 'Engine: opus\nRole: probe\nModel-Reason: hardest judgment\nDo the hard judgment.',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: design hardest judgment\nDo the hard judgment.',
       },
     }, env);
     assert.equal(res.status, 0, res.stderr);

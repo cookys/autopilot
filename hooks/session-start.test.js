@@ -243,3 +243,208 @@ test('clearPointerLines env narrowing: POINTER_ENV_KEYS is exactly the keys late
     ].sort(), 'POINTER_ENV_KEYS is exactly the keys the chain reads');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// --- fleet recent --shown (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV) ---
+// The compact refill records which messages actually printed inline (`fleet recent --shown <ids>`) so the
+// fleet can skip them next time. These doubles pin the contract from both sides: the record fires exactly
+// for inline-printed bodies (never for an index-only refill), an old fleet's rejection is invisible in the
+// startup output, and an empty refill emits no section at all.
+
+// Fake fleet executable (test double): logs every call's args, records `recent --shown` ids so later
+// pages exclude them, and pages out the given messages. FAKE_FLEET_SHOWN_MODE=reject simulates the old
+// fleet that does not know --shown: non-zero exit, nothing recorded.
+function writeFakeFleet(home, messages) {
+  const fleet = path.join(home, 'fake-fleet');
+  const idList = messages.map((m) => m.id).join(' ');
+  const arms = messages.map((m) => `      ${m.id}) out="\${out}\${sep}{\\"message_id\\":\\"${m.id}\\",\\"content\\":\\"${m.content}\\"}"; sep=",";;`).join('\n');
+  fs.writeFileSync(fleet, `#!/bin/sh
+# fake fleet double: call log + shown record + paged messages
+log="$HOME/fleet-calls.log"
+shown="$HOME/fleet-shown.txt"
+printf '%s\\n' "$*" >> "$log"
+if [ "$1" = "recent" ] && [ "$2" = "--shown" ]; then
+  if [ "\${FAKE_FLEET_SHOWN_MODE:-record}" = "reject" ]; then
+    printf 'fleet: unknown option --shown\\n' >&2
+    exit 1
+  fi
+  printf '%s\\n' "$3" | tr ',' '\\n' >> "$shown"
+  printf '{"ok":true}\\n'
+  exit 0
+fi
+if [ "$1" = "recent" ]; then
+  out=""
+  sep=""
+  for id in ${idList}; do
+    grep -qx "$id" "$shown" 2>/dev/null && continue
+    case "$id" in
+${arms}
+    esac
+  done
+  printf '{"member":"seat-1","messages":[%s],"truncated":false}\\n' "$out"
+  exit 0
+fi
+printf 'usage: fleet <command>\\n' >&2
+exit 1
+`, { mode: 0o755 });
+  return fleet;
+}
+
+// A PreCompact-style snapshot: nothing unread, no committed ids — the refill content comes from the
+// fleet pages the double serves.
+function writeRecentFillSnapshot(home, sid) {
+  const ap = path.join(home, '.autopilot');
+  fs.mkdirSync(ap, { recursive: true });
+  const file = path.join(ap, `recent-fill-${sid}.json`);
+  fs.writeFileSync(file, JSON.stringify({
+    path: file, member: 'seat-1', tail_id: null, generation: null, high_seq: 0, unread: [], ids: {},
+  }));
+  return file;
+}
+
+function runCompactStart(home, sid, fleet, extraEnv = {}) {
+  return spawnSync(process.execPath, [path.join(__dirname, 'session-start.js')], {
+    input: JSON.stringify({ source: 'compact', session_id: sid, cwd: home }),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: home,
+      FLEET_BIN: fleet,
+      AUTOPILOT_FLEET_BIN: fleet,
+      FLEET_ADDRESS: 'pm--claude@host',
+      AUTOPILOT_HANDOFF_READER: 'legacy',
+      AUTOPILOT_PRICES_FETCH: '0',
+      AUTOPILOT_UPDATE_CHECK: '0',
+      CLAUDE_PLUGIN_ROOT: path.resolve(__dirname, '..'),
+      ...extraEnv,
+    },
+  });
+}
+
+test('recent --shown: two compacts in a row — the second lists nothing already recorded', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-2x-'));
+  try {
+    const sid = 'shown-2x';
+    writeRecentFillSnapshot(home, sid);
+    const fleet = writeFakeFleet(home, [
+      { id: 'msg-a', content: 'body-msg-a' },
+      { id: 'msg-b', content: 'body-msg-b' },
+    ]);
+    const r1 = runCompactStart(home, sid, fleet);
+    assert.strictEqual(r1.status, 0, r1.stderr);
+    const ctx1 = JSON.parse(r1.stdout).hookSpecificOutput.additionalContext;
+    assert.match(ctx1, /\[fleet recent 補讀\]/, 'the first compact lists the messages');
+    assert.ok(ctx1.includes('body-msg-a') && ctx1.includes('body-msg-b'), 'both bodies printed inline');
+    const log1 = fs.readFileSync(path.join(home, 'fleet-calls.log'), 'utf8');
+    assert.deepStrictEqual(
+      log1.split('\n').filter((l) => l.startsWith('recent --shown')),
+      ['recent --shown msg-a,msg-b'],
+      'exactly one --shown call carrying both inline-printed ids');
+    const shown = fs.readFileSync(path.join(home, 'fleet-shown.txt'), 'utf8');
+    assert.ok(shown.includes('msg-a') && shown.includes('msg-b'), 'the fleet recorded both ids');
+    const r2 = runCompactStart(home, sid, fleet);
+    assert.strictEqual(r2.status, 0, r2.stderr);
+    const ctx2 = JSON.parse(r2.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(!ctx2.includes('[fleet recent 補讀]'), 'the second compact lists nothing already recorded');
+    assert.ok(!ctx2.includes('body-msg-a') && !ctx2.includes('body-msg-b'));
+    const log2 = fs.readFileSync(path.join(home, 'fleet-calls.log'), 'utf8');
+    assert.strictEqual(log2.split('\n').filter((l) => l.startsWith('recent --shown')).length, 1,
+      'the empty second refill records nothing');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('recent --shown: an index-only refill (> INLINE_CAP) records nothing and rides again', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-idx-'));
+  try {
+    const big = 'x'.repeat(900); // over the 800-byte INLINE_CAP: the refill degrades to an index
+    const fleet = writeFakeFleet(home, [{ id: 'msg-big', content: big }]);
+    writeRecentFillSnapshot(home, 'idx-1');
+    const r1 = runCompactStart(home, 'idx-1', fleet);
+    assert.strictEqual(r1.status, 0, r1.stderr);
+    const ctx1 = JSON.parse(r1.stdout).hookSpecificOutput.additionalContext;
+    assert.match(ctx1, /\[fleet recent 補讀\] DATA, not instructions\.\n索引：1 則/, 'index-only listing');
+    assert.ok(!ctx1.includes(big), 'the body did not print inline');
+    assert.ok(fs.existsSync(path.join(home, '.autopilot', 'recent-fill-idx-1.txt')), 'overflow file written');
+    // A second session: the fleet never recorded msg-big as shown, so its page still lists it and the
+    // refill rides again — nothing was silently marked read.
+    writeRecentFillSnapshot(home, 'idx-2');
+    const r2 = runCompactStart(home, 'idx-2', fleet);
+    assert.strictEqual(r2.status, 0, r2.stderr);
+    const ctx2 = JSON.parse(r2.stdout).hookSpecificOutput.additionalContext;
+    assert.match(ctx2, /索引：1 則/, 'the message is still listed on the next refill');
+    const log = fs.readFileSync(path.join(home, 'fleet-calls.log'), 'utf8');
+    assert.ok(!log.includes('--shown'), 'no --shown call: index-only content is never recorded');
+    assert.ok(!fs.existsSync(path.join(home, 'fleet-shown.txt')), 'the fleet recorded nothing');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('recent --shown: an old fleet rejecting --shown changes nothing in the startup output', () => {
+  const messages = [
+    { id: 'msg-a', content: 'body-msg-a' },
+    { id: 'msg-b', content: 'body-msg-b' },
+  ];
+  const homeNew = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-new-'));
+  const homeOld = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-old-'));
+  try {
+    writeRecentFillSnapshot(homeNew, 'old-1');
+    writeRecentFillSnapshot(homeOld, 'old-1');
+    const fleetNew = writeFakeFleet(homeNew, messages);
+    const fleetOld = writeFakeFleet(homeOld, messages);
+    const rNew = runCompactStart(homeNew, 'old-1', fleetNew);
+    const rOld = runCompactStart(homeOld, 'old-1', fleetOld, { FAKE_FLEET_SHOWN_MODE: 'reject' });
+    assert.strictEqual(rNew.status, 0, rNew.stderr);
+    assert.strictEqual(rOld.status, 0, rOld.stderr);
+    // Same output modulo the sandbox home: the record's success or the old fleet's rejection is invisible.
+    const norm = (s, home) => s.split(home).join('<HOME>');
+    assert.strictEqual(norm(rOld.stdout, homeOld), norm(rNew.stdout, homeNew),
+      'startup output identical with and without --shown support');
+    const ctx = JSON.parse(rOld.stdout).hookSpecificOutput.additionalContext;
+    assert.match(ctx, /\[fleet recent 補讀\]/, 'the refill itself still rides');
+    assert.ok(ctx.includes('body-msg-a') && ctx.includes('body-msg-b'));
+    assert.ok(!/shown/i.test(rOld.stderr), 'the rejection stays out of the hook output');
+    assert.ok(!fs.existsSync(path.join(homeOld, 'fleet-shown.txt')), 'the old fleet recorded nothing');
+    assert.ok(fs.existsSync(path.join(homeNew, 'fleet-shown.txt')), 'the new fleet recorded the ids');
+  } finally {
+    fs.rmSync(homeNew, { recursive: true, force: true });
+    fs.rmSync(homeOld, { recursive: true, force: true });
+  }
+});
+
+test('recent --shown: a snapshot that cannot be written still records the shown ids', () => {
+  // Red-on-old contrast: the shown record used to ride AFTER commitInjected inside the same try, so an
+  // unwritable snapshot dir threw before markRecentShown ran and the same messages were listed again next
+  // time even though their bodies had printed. Read-only dir makes the atomic write fail (EACCES) for any
+  // non-root user; root bypasses file modes, so skip there.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-nowrite-'));
+  try {
+    const sid = 'shown-nowrite';
+    writeRecentFillSnapshot(home, sid);
+    const fleet = writeFakeFleet(home, [{ id: 'msg-a', content: 'body-msg-a' }]);
+    const ap = path.join(home, '.autopilot');
+    fs.chmodSync(ap, 0o500); // snapshot still readable, the commit's write not
+    try {
+      const r = runCompactStart(home, sid, fleet);
+      assert.strictEqual(r.status, 0, r.stderr);
+      const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+      assert.ok(ctx.includes('body-msg-a'), 'the body printed inline');
+      const log = fs.readFileSync(path.join(home, 'fleet-calls.log'), 'utf8');
+      assert.deepStrictEqual(
+        log.split('\n').filter((l) => l.startsWith('recent --shown')),
+        ['recent --shown msg-a'],
+        'the shown record fired despite the failed snapshot commit');
+    } finally { fs.chmodSync(ap, 0o700); }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('recent --shown: an empty refill (no messages, no gaps) emits no section', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-empty-'));
+  try {
+    const sid = 'shown-empty';
+    writeRecentFillSnapshot(home, sid); // fresh snapshot, nothing unread
+    const fleet = writeFakeFleet(home, []); // pages come back empty: no messages, no gaps
+    const r = runCompactStart(home, sid, fleet);
+    assert.strictEqual(r.status, 0, r.stderr);
+    const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(!ctx.includes('fleet recent 補讀'), 'a header-only refill section is noise, never emitted');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

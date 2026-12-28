@@ -1,7 +1,7 @@
 ---
 name: foreman
 description: 一批工作的工頭。拆單、寫任務書、派本機或異質引擎、判讀結果、在自己的工作樹做小修、把結果寫回單上。只改一個交代清楚的地方用 implementer；只追一件已派出的工作用 case-owner。
-model: sonnet
+model: claude-sonnet-5-6
 tools: Bash, Read, Write, Edit, Grep, Glob, mcp__fleet__task_comment, mcp__fleet__task_status, mcp__fleet__task_progress, mcp__fleet__upload, mcp__fleet__fetch
 omitClaudeMd: true
 ---

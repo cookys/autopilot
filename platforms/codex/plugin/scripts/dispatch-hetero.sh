@@ -1565,6 +1565,7 @@ CURSOR_FAST=0          # --cursor-fast opt-in (default non-fast); runner-scoped,
 SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only ADD scaffolding)
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
+TPC_PRECOMMIT_REMINDER_FILE="" # target pre-commit reminder preamble temp; init early for trap reap
 KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
 KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached; crosses detach
 KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
@@ -1788,6 +1789,18 @@ TARGET_PRECOMMIT_STATUS="skipped"
 TARGET_PRECOMMIT_HOOK=""
 TARGET_PRECOMMIT_RC=""
 TARGET_PRECOMMIT_TAIL="no new commits"
+# fix-once-then-commit (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): on a blocking target pre-commit
+# the hook's own output (raw, last TARGET_PRECOMMIT_REWORK_TAIL_MAX bytes) is appended to the
+# brief and the same engine/model/worktree runs exactly once more. TARGET_PRECOMMIT_REWORK is
+# the one field recorded in the result JSON and the manifest: null (no rework) | pass | fail |
+# timeout (second check's status) | skipped_credential (credential-class hit: raw text is never
+# transmitted) | skipped_unsafe (outbound secret scan refuses the raw text: never transmitted).
+TARGET_PRECOMMIT_RAW=""
+TARGET_PRECOMMIT_REWORK="null"
+TARGET_PRECOMMIT_REWORK_TAIL_MAX=8192
+TARGET_PRECOMMIT_REWORK_DONE=0
+TARGET_PRECOMMIT_REWORK_CALLS=0
+TPC_REWORK_PROMPT_FILE=""
 OUTCOME_DISPATCHER_CALLED=1
 OUTCOME_MODEL_CALLS=1
 OUTCOME_MUTATION_ATTEMPTS=1
@@ -2969,6 +2982,10 @@ cleanup() {
   # which is why dispatch-hetero-scaffold-prompt-* piled up in the temp root. In detach mode
   # the variable is cleared at spawn and the detached child owns the file instead.
   [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE"
+  # Target pre-commit reminder preamble temp + rework brief temp (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C):
+  # same single EXIT-reaper site as the tier-envelope temp.
+  [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE"
+  [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
   [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
   # Exam prompt snapshot (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). In detach mode the variable is
@@ -7062,13 +7079,15 @@ target_precommit_json() {
   TARGET_PRECOMMIT_STATUS="${TARGET_PRECOMMIT_STATUS:-skipped}" \
   TARGET_PRECOMMIT_HOOK="${TARGET_PRECOMMIT_HOOK:-}" \
   TARGET_PRECOMMIT_RC="${TARGET_PRECOMMIT_RC:-}" \
-  TARGET_PRECOMMIT_TAIL="${TARGET_PRECOMMIT_TAIL:-}" node -e '
+  TARGET_PRECOMMIT_TAIL="${TARGET_PRECOMMIT_TAIL:-}" \
+  TARGET_PRECOMMIT_REWORK="${TARGET_PRECOMMIT_REWORK:-null}" node -e '
     const p = process.env;
     process.stdout.write(JSON.stringify({
       status: p.TARGET_PRECOMMIT_STATUS,
       hook: p.TARGET_PRECOMMIT_HOOK || null,
       rc: /^-?[0-9]+$/.test(p.TARGET_PRECOMMIT_RC || "") ? Number(p.TARGET_PRECOMMIT_RC) : null,
-      tail: p.TARGET_PRECOMMIT_TAIL || ""
+      tail: p.TARGET_PRECOMMIT_TAIL || "",
+      rework: p.TARGET_PRECOMMIT_REWORK && p.TARGET_PRECOMMIT_REWORK !== "null" ? p.TARGET_PRECOMMIT_REWORK : null
     }));
   '
 }
@@ -7121,6 +7140,7 @@ _wt_holder_unconfirmed_reason() { # <path>
 run_target_precommit() {
   local base="$1" tip="$2" setting timeout_s top hooks_path hook hook_rel tmp out rc=0 git_dir index_path cfg_path tree_loaded=0
   TARGET_PRECOMMIT_STATUS="skipped"; TARGET_PRECOMMIT_HOOK=""; TARGET_PRECOMMIT_RC=""; TARGET_PRECOMMIT_TAIL="no new commits"
+  TARGET_PRECOMMIT_RAW=""; TARGET_PRECOMMIT_REWORK="null"
   [ "${AUTOPILOT_TARGET_PRECOMMIT_TEST_SKIP:-0}" = 1 ] && { TARGET_PRECOMMIT_TAIL="disabled by test negative control"; return 0; }
   [ -n "$base" ] && [ -n "$tip" ] && [ "$base" != "$tip" ] || return 0
   setting="$(target_precommit_setting target_precommit AUTOPILOT_TARGET_PRECOMMIT on)"
@@ -7168,10 +7188,82 @@ const text = secrets.redactOutput(fs.readFileSync(process.argv[3], 'utf8'));
 process.stdout.write(text.split(/\r?\n/).slice(-20).join('\n'));
 NODE
   )"
+  # fix-once-then-commit: on a blocking run keep the hook's OWN output (raw, last
+  # TARGET_PRECOMMIT_REWORK_TAIL_MAX bytes) for the rework decision — the redacted tail above
+  # is the display copy; the raw copy is decided by _tpc_credential_hit + the outbound scan
+  # before it may enter any brief, and is cleared on every non-blocking status.
+  if [ "$TARGET_PRECOMMIT_STATUS" = fail ] || [ "$TARGET_PRECOMMIT_STATUS" = timeout ]; then
+    TARGET_PRECOMMIT_RAW="$(tail -c "$TARGET_PRECOMMIT_REWORK_TAIL_MAX" -- "$out" 2>/dev/null || true)"
+  fi
   # 這棵的 index 就是已提交的 tip：HEAD 移到 tip 後，hook 沒改東西就是乾淨的，一般 remove 即可。
   if [ "$tree_loaded" -eq 1 ]; then git -C "$tmp" reset --quiet --soft "$tip" >/dev/null 2>&1 || true; fi
   dispatch_remove_own_worktree "$top" "$tmp"
   rm -f -- "$out" "$cfg_path"
+}
+
+# _tpc_credential_hit <raw-output-file>: 0 when the target hook output carries a credential-class
+# hit — the shared credential pattern set (hooks/_shared/secret-patterns.js), the same class
+# secret_in_diff and leak-guard's credential/key gate report. The matched text never leaves
+# the scanner; only the hit/no-hit decision is returned.
+_tpc_credential_hit() {
+  node - "$SELF_DIR/../hooks/_shared/secret-patterns.js" "$1" <<'NODE'
+const fs = require('fs');
+const secrets = require(process.argv[2]);
+const hits = secrets.scan(fs.readFileSync(process.argv[3], 'utf8'));
+process.exit(hits.length > 0 ? 0 : 1);
+NODE
+}
+
+# target_precommit_rework_once — fix-once-then-commit (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C).
+# On a blocking target pre-commit (fail|timeout), the hook's own raw output (last
+# TARGET_PRECOMMIT_REWORK_TAIL_MAX bytes) is appended to the original brief and the SAME engine,
+# SAME model, SAME worktree runs exactly once more, through the original
+# run_agent → capture_scratch_files → mirror_sync → compute_artifacts → run_target_precommit
+# path. The normal committed / target_precommit_failed verdicts then apply to the SECOND check,
+# so a fix that passes commits via the original path, and one that does not ends as today.
+# Refusals (no rework, run ends as today): credential-class hit in the output (the raw text is
+# never transmitted) and outbound-secret-scan refusal (the same scan that guards every sealed
+# prompt decides it is not safe to send). TARGET_PRECOMMIT_REWORK records the one outcome field.
+target_precommit_rework_once() {
+  [ "${TARGET_PRECOMMIT_REWORK_DONE:-0}" -eq 1 ] && return 0
+  TARGET_PRECOMMIT_REWORK_DONE=1
+  case "${TARGET_PRECOMMIT_STATUS:-}" in fail|timeout) ;; *) return 0 ;; esac
+  local raw_tmp
+  raw_tmp="$(mktemp "${TMPDIR:-/tmp}/autopilot-tpc-raw-XXXXXX")" || return 0
+  printf '%s\n' "$TARGET_PRECOMMIT_RAW" > "$raw_tmp"
+  if _tpc_credential_hit "$raw_tmp"; then
+    rm -f -- "$raw_tmp"; TARGET_PRECOMMIT_RAW=""; TARGET_PRECOMMIT_REWORK="skipped_credential"; return 0
+  fi
+  if ! outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$raw_tmp" "target pre-commit output" "${_HF_FLAGS:-}" >/dev/null 2>&1; then
+    rm -f -- "$raw_tmp"; TARGET_PRECOMMIT_RAW=""; TARGET_PRECOMMIT_REWORK="skipped_unsafe"; return 0
+  fi
+  rm -f -- "$raw_tmp"
+  TPC_REWORK_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-tpc-rework-prompt-XXXXXX')" || return 0
+  {
+    cat "$PROMPT_FILE"
+    printf '\n\n=== TARGET PRE-COMMIT REWORK (automatic, once) ===\n'
+    printf 'The target repository pre-commit check blocked this commit. Its output:\n\n'
+    printf '%s\n' "$TARGET_PRECOMMIT_RAW"
+    printf '\nFix the working tree so the pre-commit check passes. Make only the edits its output requires.\n'
+  } > "$TPC_REWORK_PROMPT_FILE"
+  PROMPT_FILE="$TPC_REWORK_PROMPT_FILE"
+  TARGET_PRECOMMIT_REWORK_CALLS=1
+  run_agent
+  capture_scratch_files || { AGENT_EXIT=1; }
+  mirror_sync
+  # The rework capture lands on top of the first wrapper commit, usually as a WIP
+  # top-up commit: the same head shape a --reuse-branch retry produces, and that retry
+  # starts its process with WRAPPER_COMMITTED=0 so the content gate does not assert the
+  # wrapper subject on a WIP top-up head. Match those semantics here.
+  WRAPPER_COMMITTED=0
+  compute_artifacts
+  run_target_precommit "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
+  case "${TARGET_PRECOMMIT_STATUS:-}" in
+    pass) TARGET_PRECOMMIT_REWORK="pass" ;;
+    timeout) TARGET_PRECOMMIT_REWORK="timeout" ;;
+    fail) TARGET_PRECOMMIT_REWORK="fail" ;;
+    *) TARGET_PRECOMMIT_REWORK="null" ;;
+  esac
 }
 
 # _gb_abs_path <path> [base]: absolutize a path WITHOUT realpath (finding
@@ -15859,6 +15951,31 @@ if [ "$SCAFFOLD_TIER_ARG" != "off" ] \
   unset _resolved_tier _effective_tier
 fi
 
+# --- target pre-commit reminder preamble (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C) ---
+# Implementer briefs whose target repo ships .githooks/pre-commit start with four fixed
+# reminders, assembled at this same preamble site as the scaffold envelope (no separate
+# system) so every runner reads them and the outbound scans below cover them. Prepending
+# AFTER the envelope keeps the reminders the topmost brief lines. Review-class seats are
+# read-only and never commit, so they never get them.
+if [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && ! dispatch_is_review_class; then
+  _pc_repo="$REPO_ROOT"
+  [ -n "$_pc_repo" ] || _pc_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$_pc_repo" ] && [ -f "$_pc_repo/.githooks/pre-commit" ]; then
+    TPC_PRECOMMIT_REMINDER_FILE="$(mktemp -t 'dispatch-hetero-tpc-reminders-XXXXXX')"
+    {
+      printf '%s\n' '=== TARGET REPOSITORY PRE-COMMIT GATES (fixed reminders; the target repo ships .githooks/pre-commit) ==='
+      printf '%s\n' '- Do not write home-directory paths (e.g. /home/<user>) into any file: the pre-commit gates reject them.'
+      printf '%s\n' '- If you introduce a new temporary-directory prefix, register it in scripts/lib/tmp-residue-registry.json in the same change.'
+      printf '%s\n' '- New *.test.sh files must be committed with the executable bit set (mode 100755).'
+      printf '%s\n' '- If you modify mirrored files, run scripts/sync-codex-plugin-skills.sh before finishing.'
+      printf '%s\n' '=== END PRE-COMMIT REMINDERS ==='
+      cat "$PROMPT_FILE"
+    } > "$TPC_PRECOMMIT_REMINDER_FILE"
+    PROMPT_FILE="$TPC_PRECOMMIT_REMINDER_FILE"
+  fi
+  unset _pc_repo
+fi
+
 # --- knowledge-lookup attach (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ) ---
 # Target repos that ship scripts/knowledge-lookup.py get one prior-art lookup appended
 # to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
@@ -17673,6 +17790,8 @@ abort_dispatch() {
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "$SCAFFOLD_PROMPT_FILE" ] && rm -f "$SCAFFOLD_PROMPT_FILE"
+  [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE"
+  [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE"
   [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "$GROK_PROMPT_FILE" ] && rm -f "$GROK_PROMPT_FILE"
   [ -n "$CCSHIM_PROMPT_FILE" ] && rm -f "$CCSHIM_PROMPT_FILE"
@@ -22289,6 +22408,10 @@ classify_outcome() {
   # wrapper commit, tip_verify) keeps judging only $DIFF_BASE_SHA..$HEAD_SHA; the
   # content gates span the inherited range.
   run_target_precommit "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" "$HEAD_SHA"
+  # fix-once-then-commit: a blocking check hands the hook's own output back to the same
+  # engine/model/worktree exactly once; the committed/target_precommit_failed verdicts below
+  # apply to the second check (no-op when the first check did not block).
+  target_precommit_rework_once
   # Exam canary env NAME in the COMMIT MESSAGE (wrapper-capture path): an edit-only worker
   # leaves its edits uncommitted, compute_artifacts makes the wrapper commit and folds the
   # worker's evidence notes into the message (`-m "$(cat $AUTOPILOT_EVIDENCE_NOTES)"`). A worker
@@ -22314,7 +22437,9 @@ classify_outcome() {
   AGENT_LAST_MESSAGE=""
   OUTCOME_NO_OP_KIND=""
   OUTCOME_DISPATCHER_CALLED=1
-  OUTCOME_MODEL_CALLS=1
+  # +1 per rework re-run: the rework engine call happens above this reset (the pre-commit
+  # site), so it is counted here, not lost to the reset.
+  OUTCOME_MODEL_CALLS=$((1 + ${TARGET_PRECOMMIT_REWORK_CALLS:-0}))
   OUTCOME_MUTATION_ATTEMPTS=1
   OUTCOME_GATE_ATTEMPTS=0
   OUTCOME_RESOURCES_CREATED=1
@@ -23087,7 +23212,7 @@ detached_main() {
   # prompt copy: a TERM before the tail (or a failed prompt cp, where the temp is still
   # PROMPT_FILE) must still leave no dispatch-hetero-scaffold-prompt-* in the temp root
   # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
-  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true' EXIT
+  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -23143,6 +23268,13 @@ detached_main() {
     if [ -n "${SCAFFOLD_PROMPT_FILE:-}" ]; then
       rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true
       SCAFFOLD_PROMPT_FILE=""
+    fi
+    # Same handover for the target pre-commit reminder preamble temp (Fleet-Task
+    # 01MATKAC9X5G9PBB9PMWDXQ44C): the parent cleared its reference at spawn, this child's
+    # copy is the last reader, and the EXIT trap above is the fallback when the cp failed.
+    if [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ]; then
+      rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true
+      TPC_PRECOMMIT_REMINDER_FILE=""
     fi
   fi
   # Acquire the lease AS THIS detached process (records our pid/start_time → the watchdog can
@@ -23388,7 +23520,7 @@ dispatch_detached_run() {
       STRICT_CONTRACT STRICT_CONTRACT_RESULT_FIELDS STRICT_UNIT_ID STRICT_CONTRACT_SHA STRICT_SPEC_SHA STRICT_GO STRICT_ENGINE_ASSURANCE CONSUMING_REPO_ROOT CONTRACT_FILE_SUPPLIED CONTRACT_FILE \
       CAMPAIGN_CONTRACT_SHA256 CAMPAIGN_ID CAMPAIGN_MISSION_MODE CAMPAIGN_STRICT_AUTHORITY CAMPAIGN_PROJECTION_BOUND NO_CAMPAIGN MISSION_ENFORCEMENT_MODE_SEEN \
       OUTCOME_STATUS OUTCOME_COMMIT OUTCOME_FILES OUTCOME_INS OUTCOME_DEL OUTCOME_WT OUTCOME_ERR OUTCOME_EXIT \
-      TARGET_PRECOMMIT_STATUS TARGET_PRECOMMIT_HOOK TARGET_PRECOMMIT_RC TARGET_PRECOMMIT_TAIL \
+      TARGET_PRECOMMIT_STATUS TARGET_PRECOMMIT_HOOK TARGET_PRECOMMIT_RC TARGET_PRECOMMIT_TAIL TARGET_PRECOMMIT_RAW TARGET_PRECOMMIT_REWORK TARGET_PRECOMMIT_REWORK_TAIL_MAX TARGET_PRECOMMIT_REWORK_DONE TARGET_PRECOMMIT_REWORK_CALLS \
       OUTCOME_DISPATCHER_CALLED OUTCOME_MODEL_CALLS OUTCOME_MUTATION_ATTEMPTS OUTCOME_GATE_ATTEMPTS OUTCOME_RESOURCES_CREATED OUTCOME_ZERO_DIFF_RECEIPT_DIGEST \
       CLASSIFIED_ERROR \
       ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID FLEET_TASK_ARG \
@@ -23430,6 +23562,10 @@ dispatch_detached_run() {
     # prompt copy exists, or at its EXIT) — the parent must never delete it first
     # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
     declare -p SCAFFOLD_PROMPT_FILE 2>/dev/null || true
+    # fix-once-then-commit state (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): the reminder preamble
+    # temp is consumed by the child's prompt copy (the parent cleared its own at spawn); the
+    # rework vars ride along so the child's classify sees the parent's pre-spawn state.
+    declare -p TPC_PRECOMMIT_REMINDER_FILE TPC_REWORK_PROMPT_FILE 2>/dev/null || true
     # Exam prompt snapshot: the detached child reaps it (detached_main tail) — the parent must
     # never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
     declare -p _exam_prompt_copy 2>/dev/null || true
@@ -23520,7 +23656,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
-    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit dispatch_remove_own_worktree 2>/dev/null || true
+    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit target_precommit_rework_once _tpc_credential_hit dispatch_remove_own_worktree 2>/dev/null || true
     declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
@@ -23545,7 +23681,7 @@ dispatch_detached_run() {
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target 2>/dev/null || true
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_ok _dispatch_tmpdir_private_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).
@@ -23693,6 +23829,8 @@ dispatch_detached_run() {
   # its own prompt copy exists (or at its EXIT) — a parent that is killed or relayed out must
   # not yank it while the child can still read it (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
   SCAFFOLD_PROMPT_FILE=""
+  # The reminder preamble temp crosses the same way (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C).
+  TPC_PRECOMMIT_REMINDER_FILE=""
   # The child got _BOUNDARY_DETAIL_DIR through the state file (snapshot above); clearing it here
   # keeps the parent's EXIT cleanup from deleting the before-detail files under the running child.
   _BOUNDARY_DETAIL_DIR=""

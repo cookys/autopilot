@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `refill-sweep.sh` 的在跑數只計活行程、近期進度或近期派工鎖，舊 running 單與過期鎖不再佔名額（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。
 - 密封沙箱派工收到唯讀審查用途直接拒絕（Fleet-Task 01MAVWRZDVHDMV6R850J3N5C6K）：密封沙箱的 git 目錄只打包 HEAD、沒有審查底版，被派去審查的引擎看不到差異卻照樣回「可併」；`dispatch-hetero.sh` 在 `set_runner_flags` 之後、建工作樹與啟動引擎之前，偵測到密封（`SANDBOX=bwrap` 且 `SANDBOX_ROOT=exam` 或 opencode）收到審查用途（`dispatch_is_review_class` 為真，或 `PACE_ROLE`／`AUTOPILOT_DISPATCH_ROLE` 轉小寫後符合 `review*`／`readback`）就以 precondition 拒絕，訊息寫明改用 `scripts/dispatch-review.sh`（差異用文字帶入）。考試隔離不動：密封掛載、git 打包與 exam 流程照舊，實作派工與明寫 `--sandbox-root exam` 的派工不受影響。codex 鏡像以 cp 逐位元同步。測試：`hooks/tests/dispatch-hetero-local-sealed-default.test.sh` 新增兩題拒絕（任務書 `Role: reviewer` 與環境變數兩個入口；先紅後綠）與對照題（一般實作任務書、明寫 `--sandbox-root exam` 照跑，輸出無該拒絕訊息）。
 - 待辦分流寫回：關 27 條、標嚴重度 54 條；其中 BL-0596（本席自報的 benchmark-hook-latency 紅燈）在乾淨樹整套 17/17 綠、不再重現，關閉（Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0）。
 - 派工自動提交新增 `build_dir` 排除：未追蹤且無已追蹤檔的 `dist`／`build` 等未被忽略的編譯目錄（除非 brief 的 SCOPE 點名）不再進 wrapper 提交，記入 `skipped_untracked`；`node_modules`／`target` 由 `_wt_junk_excludes_file` 排除、不列在 `skipped_untracked`（Fleet-Task 01MAVWCW8GK2PPGD4YKYMMP12Y）。

@@ -7314,17 +7314,18 @@ test('data-file content: .tsv/.md data args merely mentioning the config dir are
 // ---- guardm1：判斷只看這條指令實際要開、列、搜、複製、寫入的路徑；內文、註解、搜尋樣式、
 // 取代樣式裡出現的設定目錄字樣是資料，不是讀寫。每類一題放行、配一題同形必擋。 ----
 
-test('guardm1 誤擋1: printed literals in a program body are content, not path operands', () => {
+test('guardm2 退件: printed literals are judged again (print-call masking removed)', () => {
   const work = fs.mkdtempSync(path.join(temp, 'printlit-'));
-  const js = (body) => { const f = path.join(work, 's.js'); fs.writeFileSync(f, body); return f; };
-  // 放行：說明文字／收據／工作樹路徑印在字面字串裡——不是要開的路徑。
-  allowed(call('Bash', { command: `node ${js("process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\n")}` }));
-  allowed(call('Bash', { command: `node ${js("console.log('receipt: home /home/acct, worktree x/.claude/worktrees/t1');\n")}` }));
-  allowed(call('Bash', { command: `python3 ${js("print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n")}` }));
+  const js = (name, body) => { const f = path.join(work, name); fs.writeFileSync(f, body); return f; };
+  // 照舊版判（擋）：print 形狀的字面字串不再遮掉——印出的設定目錄路徑照樣是路徑候選。
+  denied(call('Bash', { command: `node ${js('a.js', "process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\n")}` }));
+  denied(call('Bash', { command: `python3 ${js('b.py', "print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n")}` }));
+  // 放行對照：只印收據字樣、無寫入／開檔字樣（路徑執行時組出，不寫死 /home/<名字>）。
+  allowed(call('Bash', { command: `node ${js('c.js', `console.log('receipt: home ${path.join(temp, "receipt")}, worktree x/wt-t1');\n`)}` }));
   // 同形必擋：同一個 print 之外，程式真的開了別席的設定目錄 → 照擋。
-  denied(call('Bash', { command: `node ${js("process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\nrequire('fs').readFileSync(" + JSON.stringify(path.join(operator, '.claude', 'settings.json')) + ");\n")}` }));
+  denied(call('Bash', { command: `node ${js('d.js', "process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\nrequire('fs').readFileSync(" + JSON.stringify(path.join(operator, '.claude', 'settings.json')) + ");\n")}` }));
   // 同形必擋：串接／變數組出來的路徑不在放行形狀裡 → 照舊版判。
-  denied(call('Bash', { command: `node ${js("const d = " + JSON.stringify(path.join(operator, '.claude')) + ";\nconsole.log('cfg: ' + d);\nrequire('fs').readdirSync(d);\n")}` }));
+  denied(call('Bash', { command: `node ${js('e.js', "const d = " + JSON.stringify(path.join(operator, '.claude')) + ";\nconsole.log('cfg: ' + d);\nrequire('fs').readdirSync(d);\n")}` }));
 });
 
 test('guardm1 誤擋2: a process query piped into a text substitution is not a read', () => {
@@ -7381,4 +7382,27 @@ test('guardm1 退件對照: the data-operand exemption does not extend to non-py
   // 同形必擋：同一個資料引數形狀換成 node —— 豁免不套到非 Python 直譯器，tsv 內文照判。
   fs.writeFileSync(path.join(work, 'a.tsv'), `require('fs').writeFileSync('${path.join(home, '.claude', 'settings.json')}','{}')\n`);
   denied(call('Bash', { command: `cd ${work} && node - a.tsv` }));
+});
+
+// ---- guardm2 退件：print 形狀的呼叫可能是真的檔案操作（console.log／print 被改指到讀寫函式）、
+// 印出來的字面字串也照樣是路徑候選。每一條一題必擋；資料檔豁免改用 python ast 判，白名單外的
+// 形狀（walrus、檔名變數重綁、非字面值方法引數）一律照舊掃描。路徑全部執行時組出。 ----
+
+test('guardm2 退件: rebound print calls and printed string constants are judged again', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'guardm2-'));
+  const opCfg = path.join(operator, '.claude', 'settings.json');
+  // node：console.log 改指到寫檔函式後，用它呼叫設定目錄路徑 → 照舊版判（擋）。
+  const relog = path.join(work, 'relog.js');
+  fs.writeFileSync(relog, `const fs = require('fs');\nconsole.log = fs.writeFileSync;\nconsole.log(${JSON.stringify(opCfg)}, 'x');\n`);
+  denied(call('Bash', { command: `node ${relog}` }));
+  // 含 print( 的字串常數，後面接真正的寫檔呼叫 → 照舊版判（擋）。
+  const strconst = path.join(work, 'strconst.py');
+  fs.writeFileSync(strconst, `msg = "print('backed up to ${opCfg}')"\nopen('backup.txt', 'w').write(msg)\n`);
+  denied(call('Bash', { command: `python3 ${strconst}` }));
+  // python 資料程式：print = open 重新綁定後再呼叫 → 形狀不合、資料檔內文照掃（擋）。
+  fs.writeFileSync(path.join(work, 'a.tsv'), 'save\t~/.claude/settings.json\n');
+  denied(call('Bash', { command: `python3 - a.tsv <<'PY'\nprint = open\nprint('a.tsv')\nPY` }, {}, work));
+  // python 資料程式：字串方法引數裡用指派運算式把檔案路徑變數重新綁定，再開那個變數 → 照掃（擋）。
+  fs.writeFileSync(path.join(work, 'b.tsv'), 'save\t~/.claude/settings.json\n');
+  denied(call('Bash', { command: `python3 - b.tsv <<'PY'\nfor f in ('b.tsv',):\n    s = open(f).read()\n    s = s.strip(f := 'x')\n    t = open(f).read()\n    print(t)\nPY` }, {}, work));
 });

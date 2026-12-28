@@ -58,56 +58,129 @@ const PY_INTERPRETER_RE = /^python(?:3(?:\.\d+)?)?$/;
 // exec/spawn 當詞幹比對（含 os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），
 // 其餘整字比對；不分大小寫。execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋。
 const DYNAMIC_EXEC_RE = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
-// 資料檔豁免的正面文法：stdin 程式本體的每一行都要落進 PY_DATA_SHAPES 其中一個形狀。open() 的
-// 路徑引數只能是 for 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名——資料檔讀出來的值（指定出來的
-// 變數、下標、巢狀呼叫的結果）因此當不了路徑；巢狀 open、import、exec、看不懂的行，整段不合形狀。
-const PY_DATA_TEXT = "(?:open\\([A-Za-z_]\\w*\\)\\.read\\(\\)(?:(?:\\.(?:split|rsplit|strip|lstrip|rstrip|replace|lower|upper|startswith|endswith)\\([^()\\n]*\\))|\\[\\d+\\])*|[A-Za-z_]\\w*|'[^'\\\\]*')(?:(?:\\.(?:split|rsplit|strip|lstrip|rstrip|replace|lower|upper|startswith|endswith)\\([^()\\n]*\\))|\\[\\d+\\])*";
-const PY_DATA_FOR_TUPLE_RE = /^for ([A-Za-z_]\w*) in \((?:'[^'\\]*'(?:, ?)?)+\):$/;
-const PY_DATA_SHAPES = [
-  { re: /^for ([A-Za-z_]\w*) in open\(([A-Za-z_]\w*)\):$/, bind: 1 },
-  { re: new RegExp(`^([A-Za-z_]\\w*) = (?:${PY_DATA_TEXT})$`), bind: 1 },
-  { re: new RegExp(`^open\\((?:[A-Za-z_]\\w*|'[^'\\\\]*'), 'w'\\)\\.write\\((?:${PY_DATA_TEXT})\\)$`) },
-  { re: new RegExp(`^print\\((?:${PY_DATA_TEXT})\\)$`) },
-  { re: new RegExp(`^if (?:${PY_DATA_TEXT}) (?:==|!=) '[^'\\\\]*':$`) },
-];
-// open() 的路徑引數白單：for 迴圈變數，或不帶 / 與 ~ 的字面檔名。
-function pyDataOpenPathsOk(line, fileVars) {
-  for (const m of line.matchAll(/open\(([^()\n]*)\)/g)) {
-    const first = m[1].split(',')[0].trim();
-    if (fileVars.has(first)) continue;
-    if (/^'[^'\\/~]*'$/.test(first)) continue;
-    return false;
-  }
+// 資料檔豁免的正面文法：程式本體交給 Python 自己的 ast 驗證（pyDataProgramShape，見下），
+// 只准「for 迴圈開資料檔、讀檔切欄、比對、print 或寫固定字面檔名」。open() 的路徑引數只能是
+// for 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名——資料檔讀出來的值（指定出來的變數、下標、
+// 巢狀呼叫的結果）因此當不了路徑；巢狀 open、import、exec、看不懂的節點，整段不合形狀。
+// 資料檔豁免的正面文法改用 Python 自己的 ast（guardm2 退件：不再樣式比對）：`python3 -I -S`
+// 從標準輸入讀程式本體、限時 1 秒，只 parse 不執行；驗證器逐節點比對白名單——資料程式只准
+//「for 迴圈開資料檔、讀檔切欄、比對、print 或寫固定字面檔名」。open() 的路徑引數只能是 for
+// 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名。白名單至少拒絕：指派運算式（NamedExpr／
+// walrus）、對檔案路徑變數重新綁定、字串方法引數帶非字面值、print／open 被重新綁定後再呼叫。
+// 逾時、parse 失敗、python 不在、任何看不懂的節點——一律不豁免，照舊掃描（fail closed）。
+// 名稱像憑證、金鑰、.env 的檔（資料引數與程式裡的字面檔名都算）一律不豁免。
+const PY_AST_VALIDATOR = `
+import ast, re, sys
+CRED = re.compile(r'credential|token|secret|passw(?:or)?d|api[-_]?key|oauth|auth\\.json|\\.netrc|\\.pem$|\\.key$|id_(?:rsa|dsa|ecdsa|ed25519)', re.I)
+ENV = re.compile(r'\\.env$', re.I)
+METHODS = ('split', 'rsplit', 'strip', 'lstrip', 'rstrip', 'replace', 'lower', 'upper', 'startswith', 'endswith')
+class R(Exception):
+  pass
+def litname(a, forvars):
+  if type(a) is ast.Name:
+    if a.id not in forvars:
+      raise R('open of unbound name')
+    return
+  if type(a) is ast.Constant and type(a.value) is str:
+    s = a.value
+    if '/' in s or '~' in s or s in ('', '.', '..') or CRED.search(s) or ENV.search(s):
+      raise R('literal filename')
+    return
+  raise R('open arg ' + type(a).__name__)
+def text(n, bound, forvars, d):
+  if d > 64:
+    raise R('too deep')
+  if type(n) is ast.Constant and type(n.value) is str:
+    return
+  if type(n) is ast.Name:
+    return
+  if type(n) is ast.Subscript and type(n.slice) is ast.Constant and type(n.slice.value) is int:
+    text(n.value, bound, forvars, d + 1)
+    return
+  if type(n) is ast.Call and type(n.func) is ast.Attribute and not n.keywords:
+    if n.func.attr == 'read' and not n.args and type(n.func.value) is ast.Call and type(n.func.value.func) is ast.Name and n.func.value.func.id == 'open' and n.func.value.func.id not in bound and len(n.func.value.args) == 1 and not n.func.value.keywords:
+      litname(n.func.value.args[0], forvars)
+      return
+    if n.func.attr in METHODS and all(type(a) is ast.Constant and type(a.value) in (str, int) for a in n.args):
+      text(n.func.value, bound, forvars, d + 1)
+      return
+  raise R('value ' + type(n).__name__)
+def stmt(s, bound, forvars, d):
+  if d > 32:
+    raise R('too deep')
+  if type(s) is ast.For:
+    if type(s.target) is not ast.Name or s.orelse or s.target.id in forvars:
+      raise R('for shape')
+    if type(s.iter) is ast.Tuple and all(type(e) is ast.Constant and type(e.value) is str for e in s.iter.elts):
+      pass
+    elif type(s.iter) is ast.Call and type(s.iter.func) is ast.Name and s.iter.func.id == 'open' and s.iter.func.id not in bound and len(s.iter.args) == 1 and not s.iter.keywords:
+      litname(s.iter.args[0], forvars)
+    else:
+      raise R('for iter')
+    nfv = set(forvars)
+    nfv.add(s.target.id)
+    nb = set(bound)
+    nb.add(s.target.id)
+    for x in s.body:
+      stmt(x, nb, nfv, d + 1)
+    return
+  if type(s) is ast.Assign:
+    if len(s.targets) != 1 or type(s.targets[0]) is not ast.Name:
+      raise R('assign shape')
+    if s.targets[0].id in forvars:
+      raise R('file path var rebind')
+    text(s.value, bound, forvars, 0)
+    bound.add(s.targets[0].id)
+    return
+  if type(s) is ast.If and not s.orelse:
+    if type(s.test) is not ast.Compare or len(s.test.ops) != 1 or len(s.test.comparators) != 1 or type(s.test.ops[0]) not in (ast.Eq, ast.NotEq):
+      raise R('if test')
+    text(s.test.left, bound, forvars, 0)
+    c = s.test.comparators[0]
+    if type(c) is not ast.Constant or type(c.value) is not str:
+      raise R('if comparator')
+    nb = set(bound)
+    for x in s.body:
+      stmt(x, nb, forvars, d + 1)
+    return
+  if type(s) is ast.Expr and type(s.value) is ast.Call and not s.value.keywords:
+    e = s.value
+    if type(e.func) is ast.Name and e.func.id == 'print' and e.func.id not in bound and len(e.args) <= 1:
+      for a in e.args:
+        text(a, bound, forvars, 0)
+      return
+    if type(e.func) is ast.Attribute and e.func.attr == 'write' and len(e.args) == 1 and type(e.func.value) is ast.Call and type(e.func.value.func) is ast.Name and e.func.value.func.id == 'open' and e.func.value.func.id not in bound and len(e.func.value.args) == 2 and not e.func.value.keywords:
+      m = e.func.value.args[1]
+      if type(m) is not ast.Constant or m.value != 'w':
+        raise R('write mode')
+      litname(e.func.value.args[0], forvars)
+      text(e.args[0], bound, forvars, 0)
+      return
+  raise R('stmt ' + type(s).__name__)
+try:
+  tree = ast.parse(sys.stdin.read())
+  bound = set()
+  forvars = set()
+  for s in tree.body:
+    stmt(s, bound, forvars, 0)
+except Exception:
+  sys.exit(1)
+print('OK')
+`;
+function pyDataProgramShape(bodies) {
+  const program = (Array.isArray(bodies) ? bodies : []).map((b) => String(b ?? '')).join('\n');
+  if (!program.trim() || program.length > 262144) return false;
+  let res;
+  try {
+    res = require('node:child_process').spawnSync('python3', ['-I', '-S', '-c', PY_AST_VALIDATOR], { input: program, timeout: 1000, encoding: 'utf8' });
+  } catch { return false; }
+  if (!res || res.error || res.status !== 0 || String(res.stdout).trim() !== 'OK') return false;
   return true;
 }
-function pyDataProgramShape(bodies) {
-  const lines = [];
-  for (const body of Array.isArray(bodies) ? bodies : []) {
-    for (const raw of String(body).split('\n')) {
-      const line = raw.trim();
-      if (!line || line.startsWith('#')) continue;
-      lines.push(line);
-    }
-  }
-  if (!lines.length) return false;
-  const fileVars = new Set();
-  for (const line of lines) {
-    const m = PY_DATA_FOR_TUPLE_RE.exec(line);
-    if (m) fileVars.add(m[1]);
-  }
-  for (const line of lines) {
-    if (PY_DATA_FOR_TUPLE_RE.test(line)) continue;
-    let ok = false;
-    for (const shape of PY_DATA_SHAPES) {
-      const m = shape.re.exec(line);
-      if (!m) continue;
-      if (shape.bind !== undefined && fileVars.has(m[shape.bind])) break; // 迴圈變數被重綁：資料值可變路徑
-      ok = true;
-      break;
-    }
-    if (!ok || !pyDataOpenPathsOk(line, fileVars)) return false;
-  }
-  return true;
+// 資料檔名稱豁免只看檔名（內文不讀）：憑證、金鑰、.env 這類名稱一律不豁免，照舊掃描。
+function dataFileNameExempt(p) {
+  const base = path.basename(String(p || ''));
+  return DATA_FILE_EXTS.has(path.extname(base)) && !CRED_NAME.test(base) && !/\.env$/i.test(base);
 }
 // 本段自己的 heredoc：運算子要在本段內、結束字有加引號（'…'、"…"），內文從整條命令裡該運算子
 // 那一行的下一行取到收尾字行（整行等於結束字）為止。段內出現未加引號的結束字（shell 會展開內文，
@@ -2690,14 +2763,8 @@ function extractPathCandidates(text, { jsComments = false, masked = false, ure =
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
 // 01MAKJRRJ4GY3V1K0XDS49SZ5S：拿掉程式外面的一般重導（2>&1、>/dev/null、> out.txt），剩下的字給 WRITE_HINT 判。
 // 引號裡的字和 heredoc 內文一字不動。看不懂的引號、註解、heredoc 記號回 null，呼叫端當成有寫入。
-// guardm1 誤擋一：程式內文裡「印出來」的字面字串只是資料——說明文字、收據、工作樹路徑的顯示
-// 樣板——不是這支程式要開、列、寫的路徑。只拿掉固定形狀：print-shaped 呼叫的引數「全部」是
-// 單引號或雙引號字面字串（無變數、無串接、無樣板字串、無命令替換、無換行）。替換以同長度空白
-// 保持行號；其餘形狀一律不動，照舊版判。
-const PRINT_LITERAL_CALL_RE = /\b(?:console\.(?:log|info|warn|error|debug)|process\.(?:stdout|stderr)\.write|print)\((?:\s*'(?:[^'\\\n]|\\.)*'\s*|\s*"(?:[^"\\\n]|\\.)*"\s*)(?:,\s*(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")\s*)*\)\s*;?/g;
-function maskPrintLiteralStrings(text) {
-  return text.replace(PRINT_LITERAL_CALL_RE, (m) => ' '.repeat(m.length));
-}
+// guardm2 退件：不對 print 形狀的呼叫做任何遮蔽——console.log／print 可能被改指到讀寫函式
+//（console.log = fs.writeFileSync、print = open），印出來的字面字串照樣是路徑候選，照舊版判。
 function withoutShellRedirects(src) {
   let out = '';
   const bodies = [];
@@ -3977,7 +4044,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
       const exemptDataFiles = python && !scriptReal && consumesStdin(words[0], words.slice(1)) &&
         pyDataProgramShape(dataFileExemptProgram(segment, fullCommand));
       for (const p of judged) {
-        if (exemptDataFiles && notProgramOperand(p) && DATA_FILE_EXTS.has(path.extname(p))) continue;
+        if (exemptDataFiles && notProgramOperand(p) && dataFileNameExempt(p)) continue;
         const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
         const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
         if (hit) return hit;
@@ -4380,15 +4447,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
-        // guardm1 誤擋一: interpreter bodies judge data positions (printed literal strings) as
-        // content, not as path operands; shell bodies keep the word-based judgment above.
-        const bodyText = isShellScript ? text : maskPrintLiteralStrings(text);
+        // guardm2 退件: interpreter bodies are judged as-is — a print-shaped call may be a real
+        // file operation (console.log/print rebound to a read/write function), so its literal
+        // strings stay path candidates; shell bodies keep the word-based judgment above.
         const judge = () => (judged ? null : isShellScript
           ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
-          : (textWriteDecision(bodyText, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
-            || (OPEN_BODY_HINT.test(bodyText) && textWriteDecision(bodyText, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
+          : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
+            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
         // guardmsg1: only a DISK copy joins the chain — a heredoc body is the command's own
         // text, already covered by the command-line-visible presentation.
         return scriptPath && diskCopy ? withFileJudgment(scriptPath, text, judge) : judge();
@@ -4402,7 +4469,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // 或直譯器不是 python 時，一律照舊掃描。heredoc 寫入體是命令自己的文字，照舊逐個判。
         let dataOperandExempt = false;
         if (script && content !== null && PY_INTERPRETER_RE.test(cmd)
-            && DATA_FILE_EXTS.has(path.extname(scriptPath)) && consumesStdin(cmd, ws.slice(1))) {
+            && dataFileNameExempt(scriptPath) && consumesStdin(cmd, ws.slice(1))) {
           dataOperandExempt = pyDataProgramShape(dataFileExemptProgram(segment, command));
         }
         for (const text of [content, ...heredocWrites]) {

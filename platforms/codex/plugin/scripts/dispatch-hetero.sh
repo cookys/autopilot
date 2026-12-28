@@ -51,10 +51,6 @@
 #       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
 #                                             #   Result JSON includes allow_merged:true.
 #       [--allow-umbrella]                    # 已無作用，保留相容。
-#       [--fill-file <file>]                  # wake-brief text carrying the courier [fill] block.
-#                                             #   With no --fleet-task, no env task and no
-#                                             #   Fleet-Task line in the brief, the oldest listed task nobody claimed
-#                                             #   yet becomes the Fleet-Task (scripts/lib/fill-block.js claim).
 #       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
 #       [--model <id>]                        # no built-in model. An implementer call with no --runner,
 #                                             # and no pace selection or strict-contract pin, uses runner local
@@ -300,7 +296,6 @@
 #       [--kimi-bin kimi]                      # explicit local Kimi CLI fixture seam; default broker
 #       [--qoder-bin qoderclicn]               # alternate/pinned Qoder CLI CN (test seam)
 #       [--qoder-config-dir <dir>]             # passed as --config-dir only when set
-#       [--cursor-fast]                        # retained legacy option; refused by the broker
 #       [--agy-edit-only]                      # agy only: forbid shell and git in the worker turn
 #                                              #   (edit files only; the wrapper commits). Default
 #                                              #   off since 2026-12-09: agy runs a short
@@ -1200,7 +1195,6 @@ reviewer_booking_fields() {
   [ -n "${REVIEWER_BOOKED_JSON:-}" ] && s="$s, \"reviewer_booked\": ${REVIEWER_BOOKED_JSON}"
   printf '%s' "$s"
 }
-FILL_FILE_ARG=""    # --fill-file; wake-brief text with the [fill] block
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
 CAMPAIGN_CONTRACT_FILE=""
@@ -1221,7 +1215,6 @@ CAMPAIGN_STRICT_AUTHORITY=0
 CAMPAIGN_PROJECTION_BOUND=0
 RUNNER="auto"
 NEEDS_FLAG_PARTS=()
-PREFETCH_REFS=()
 PACE_ROLE=""
 ENGINE_CHOICE_JSON=""
 PACE_CHOICE_JSON=""
@@ -1582,7 +1575,6 @@ KIMI_EDIT_ONLY=""       # kimi EDIT-ONLY directive text, computed once at the pr
                         # (KIMI_ARGV_LIMIT is NOT pre-declared here — it is a user env-override
                         # knob, `${KIMI_ARGV_LIMIT:-120000}`, and only used before any fork; a
                         # top-level empty-string init would clobber an inherited env value.)
-CURSOR_FAST=0          # --cursor-fast opt-in (default non-fast); runner-scoped, see usage above
 SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only ADD scaffolding)
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
@@ -3114,7 +3106,9 @@ release_local_lease() {
   return 0
 }
 
-usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; }
+usage() {
+  printf '%s\n' 'dispatch-hetero.sh 是內部派工腳本。一般派工用：node scripts/dispatch.js <單號> <任務書> <大小>' '選填：--engine --repo --base --name --check' '內部參數的合約見 references/hetero-dispatch.md'
+}
 
 # shellcheck source=lib/json-emit.sh
 . "$SELF_DIR/lib/json-emit.sh"
@@ -7190,17 +7184,18 @@ _wt_safe_run() {
 # .local/state/ is runtime HOME state that lands in the worktree when HOME points there
 # (fleet 01MA6R0SP4); only that prefix is excluded.
 _wt_junk_excludes_file() {
-  local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev=""
+  local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev="" pattern
   [ -n "${WT_GITFILE_EXPECTED:-}" ] && [ -d "$WT_GITFILE_EXPECTED" ] || return 1
   if [ ! -f "$f" ]; then
     prev="$(git config --get core.excludesFile 2>/dev/null || true)"
     case "$prev" in "~/"*) prev="${HOME:-}/${prev#\~/}" ;; esac
-    { printf '%s\n' 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/'
-      if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
+    { if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
     } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
-  elif ! grep -qxF '.local/state/' "$f" 2>/dev/null; then
-    printf '%s\n' '.local/state/' >> "$f" 2>/dev/null || true
   fi
+  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && printf '\n' >> "$f" 2>/dev/null
+  for pattern in 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/' '.tmp/' '__pycache__/' '*.pyc' '.pytest_cache/'; do
+    grep -qxF -- "$pattern" "$f" 2>/dev/null || printf '%s\n' "$pattern" >> "$f" 2>/dev/null || true
+  done
   printf '%s' "$f"
 }
 _wt_git() {
@@ -8629,7 +8624,6 @@ while [ $# -gt 0 ]; do
     --allow-umbrella) shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --need-dir) [ $# -ge 2 ] || die_precondition "--need-dir requires a path"; SPARSE_NEED_DIRS+=("$2"); shift 2 ;;
-    --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
     --exam) EXAM=1; shift ;;
@@ -8644,8 +8638,6 @@ while [ $# -gt 0 ]; do
       PIN_REASON="$2"; PIN_REASON_SUPPLIED=1; shift 2 ;;
     --model) MODEL="${2:-}"; MODEL_SUPPLIED=1; MODEL_IS_DEFAULT=0; shift 2 ;;
     --runner) RUNNER="${2:-}"; [ "$RUNNER" = "auto" ] || RUNNER_SUPPLIED=1; shift 2 ;;   # `--runner auto` names no seat: the pool chooses (pace), same as no --runner
-    --rc-alarm-label) [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--rc-alarm-label requires a non-empty label"; RC_ALARM_LABEL="$2"; shift 2 ;;
-    --rc-alarm-owner) [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--rc-alarm-owner requires a non-empty address"; RC_ALARM_OWNER="$2"; shift 2 ;;
     --pace-role)
       [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != --* ]] \
         || die_precondition "--pace-role requires a non-empty role"
@@ -8698,9 +8690,6 @@ while [ $# -gt 0 ]; do
     --needs=*)
       [ -n "${1#--needs=}" ] || die_precondition "--needs requires a comma-separated capability list"
       NEEDS_FLAG_PARTS+=("${1#--needs=}"); shift ;;
-    --prefetch-ref)
-      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--prefetch-ref requires a git ref"
-      PREFETCH_REFS+=("$2"); shift 2 ;;
     --agy-bin) AGY_BIN="${2:-}"; BIN_FLAG_AGY=1; shift 2 ;;
     --grok-bin) GROK_BIN="${2:-}"; BIN_FLAG_GROK=1; shift 2 ;;
     --pi-bin) PI_BIN="${2:-}"; BIN_FLAG_PI=1; shift 2 ;;
@@ -8710,7 +8699,6 @@ while [ $# -gt 0 ]; do
     --kimi-bin) KIMI_BIN="${2:-}"; BIN_FLAG_KIMI=1; shift 2 ;;
     --qoder-bin) QODER_BIN="${2:-}"; BIN_FLAG_QODER=1; shift 2 ;;
     --qoder-config-dir) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--qoder-config-dir requires a non-empty directory"; QODER_CONFIG_DIR="$2"; shift 2 ;;
-    --cursor-fast) CURSOR_FAST=1; shift ;;
     --fast|--codex-fast|--service-tier|--service-tier=*)
       _cnf_val=""
       case "$1" in
@@ -8785,9 +8773,6 @@ while [ $# -gt 0 ]; do
     --intake-repo-root=*) LANE_INTAKE_REPO_ROOT="${1#--intake-repo-root=}"; [ -n "$LANE_INTAKE_REPO_ROOT" ] || die_precondition "--intake-repo-root requires a non-empty directory path"; shift ;;
     --after-run-ticket-run) AFTER_RUN_TICKET_RUN="${2:-}"; shift 2 ;;
     --stage) STAGE="${2:-}"; shift 2 ;;
-    --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
-    --continuation-durable) CONTINUATION_DURABLE="${2:-}"; shift 2 ;;
-    --gc|--reap-unmarked|--yes) die_precondition "$1 was removed at 3.0.0 (BL-0115): dispatch-hetero.sh no longer has a stale-worktree reaper; use 'node scripts/repo-residue-sweep.js reap --auto --dry-run' (automatic time-points list only); for unmarked hetero-* worktrees use 'repo-residue-sweep.js scan', then 'preserve' / 'reap --yes'" ;;
     --help|-h) usage; exit 0 ;;
     *) die_precondition "unknown argument: $1" ;;
   esac
@@ -9831,16 +9816,6 @@ _ticket_resolved() {
     [ -n "$v" ] || v="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
   fi
   if [ -z "$v" ] || [ "$v" != none ]; then
-    local _tl_fill="${FILL_FILE_ARG:-}"
-    if [ -n "$_tl_fill" ] && [ -r "$_tl_fill" ] && [ -z "${FLEET_TASK_ARG:-}" ] \
-        && [ -z "${AUTOPILOT_FLEET_TASK:-}" ] && [ -z "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] \
-        && ! grep -Eq '^[[:space:]]*Fleet-Task:' "$PROMPT_FILE"; then
-      # [fill] list (backlog digestion): no explicit task anywhere -> claim the next listed,
-      # unclaimed one (mkdir <file>.claimed/<id> inside fill-block.js).
-      v="$(node "$SELF_DIR/lib/fill-block.js" claim "$_tl_fill" 2>/dev/null || true)"
-      [ -n "$v" ] && FLEET_TASK_ARG="$v"
-    fi
-    unset _tl_fill
     [ -n "$v" ] || v="$(node "$SELF_DIR/lib/fleet-task-ref.js" resolve-parent \
       ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} \
       --prompt-file "$PROMPT_FILE" 2>/dev/null || true)"
@@ -11635,16 +11610,6 @@ _cap_msg="$(node "$SELF_DIR/lib/runner-binary.js" "${_cap_args[@]}" 2>&1)" || {
   die_capability "$(printf '%s\n' "$_cap_msg" | head -n 1)"
 }
 unset _cap_args _cap_flag _cap_brief _cap_msg
-if [ "${#PREFETCH_REFS[@]}" -gt 0 ]; then
-  _pf_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  [ -n "$_pf_top" ] || die_capability "prefetch_failed: not a git repository"
-  for _pf_ref in "${PREFETCH_REFS[@]}"; do
-    case "$_pf_ref" in -*) die_capability "prefetch_failed: ${_pf_ref} (a ref must not start with -)" ;; esac
-    git -C "$_pf_top" fetch --no-tags -- origin "$_pf_ref" >&2 || die_capability "prefetch_failed: ${_pf_ref}"
-  done
-  unset _pf_top _pf_ref
-fi
-
 # P6 checklist (plan §5.5 + appendix D). Before the worktree. Exit 2 is a refusal
 # with a remedy. Any other failure is one log line and the round continues.
 # A missing --timeout with Size above XS is applied here, then the watchdog is
@@ -11715,11 +11680,6 @@ fi
 rm -f "$_pc_json" "$_pc_err"
 unset _pc_args _pc_repo _pc_common _pc_json _pc_err _pc_rc
 
-# --- --cursor-fast: runner-scoped, never a silent no-op (§3a, Global Constraint 5). ---
-if [ "$CURSOR_FAST" -eq 1 ]; then
-  [ "$IS_CURSOR" -eq 1 ] || die_precondition "--cursor-fast applies only to --runner cursor (got runner: $RUNNER)"
-fi
-
 CURSOR_LOCAL=0
 if [ "$IS_CURSOR" -eq 1 ]; then
   _cursor_broker_sock="$(node -e 'process.stdout.write(require(process.argv[1]).brokerConfig("cursor").socket)' "$SELF_DIR/lib/cursor-broker-client.js")" || die_precondition "cursor broker paths not resolvable"
@@ -11751,12 +11711,10 @@ if [ "$IS_CURSOR" -eq 1 ] && [ ! -e "$_cursor_broker_sock" ] &&
   [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
   MODEL_IS_DEFAULT=0
   cursor_is_enabled_id "$MODEL" || cursor_is_broker_model "$MODEL" || die_precondition "unsupported local cursor model '$MODEL'"
-  [ "$CURSOR_FAST" -eq 0 ] || die_precondition "--cursor-fast is unavailable with a full model id"
 elif [ "$IS_CURSOR" -eq 1 ]; then
   [ "$MODEL_IS_DEFAULT" -eq 0 ] || MODEL="$(cursor_broker_default_model)"
   MODEL_IS_DEFAULT=0
   cursor_is_broker_model "$MODEL" || die_precondition "cursor broker requires a composer model or one of grok-4.7-low/grok-4.7-medium/grok-4.7-high (default $(cursor_broker_default_model)); got '$MODEL'"
-  [ "$CURSOR_FAST" -eq 0 ] || die_precondition "--cursor-fast is unavailable on the cursor broker"
   [ "$BIN_FLAG_CURSOR" -eq 0 ] || die_precondition "--cursor-bin is unavailable on the cursor broker; use AUTOPILOT_CURSOR_GROUP_WRAPPER for tests"
   BROKER_TIMEOUT_S="$(normalize_timeout_seconds "$TIMEOUT")" || die_precondition "invalid cursor broker timeout"
   [[ "$BROKER_TIMEOUT_S" =~ ^[0-9]+$ ]] && [ "$BROKER_TIMEOUT_S" -ge 60 ] && [ "$BROKER_TIMEOUT_S" -le 3600 ] \
@@ -23885,7 +23843,7 @@ dispatch_detached_run() {
   ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
   declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG REVIEWER_BOOKED_JSON WORKER_STARTED_AT \
-      SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
+      SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER WATCHDOG_BROKER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       KNOWLEDGE_LOOKUP_MANIFEST_JSON \

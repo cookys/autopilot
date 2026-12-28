@@ -80,8 +80,7 @@ POISON_PATH="$POISON_DIR${POISON_EXTRA_PATH:+:$POISON_EXTRA_PATH}:/usr/bin:/bin"
 # dispatch-hetero's local-CLI detection (`command -v cursor-agent`) fails and
 # the broker arm is the one under test. A cursor-agent stub here would not
 # be invoked, but its mere presence on PATH selects the local arm, whose
-# --cursor-fast refusal is a different message ("unavailable with a full
-# model id") — masking the broker arm §8 exists to cover. grok/codex/agy
+# broker path is independent of the local CLI. grok/codex/agy
 # stay poisoned, and cursor-agent cannot be invoked when it is absent.
 POISON_NOCURSOR_DIR="$TEST_TMP/poison-nocursor-bin"
 mkdir -p "$POISON_NOCURSOR_DIR"
@@ -300,38 +299,6 @@ fi
 # reader looking. This suite stays scoped to base-dispatch auto-routing only
 # (§3a / Phase 2 acceptance).
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# 7. Negative: --cursor-fast with a non-cursor runner → die_precondition.
-# ---------------------------------------------------------------------------
-OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-fast-wrong-runner --prompt-file "$PROMPT" \
-  --runner grok --pin-reason "test fixture" --model grok-4.5 --cursor-fast 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "--cursor-fast with --runner grok → exit 2"
-assert_contains "$OUT" "--cursor-fast applies only to --runner cursor" \
-  "--cursor-fast + non-cursor runner die_precondition message"
-
-# ---------------------------------------------------------------------------
-# 8. Negative: broker model + legacy --cursor-fast → die_precondition.
-# Runs on POISON_NOCURSOR_PATH (no cursor-agent on PATH) so the broker arm,
-# not the local-CLI arm, produces the refusal — see the fixture above.
-# ---------------------------------------------------------------------------
-OUT="$(cd "$SBX" && PATH="$POISON_NOCURSOR_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-fast-full-id --prompt-file "$PROMPT" \
-  --runner cursor --pin-reason "test fixture" --model composer-2.5 --cursor-fast 2>&1)"; EXIT=$?
-assert_eq "2" "$EXIT" "--cursor-fast with a full-id --model → exit 2"
-assert_contains "$OUT" "--cursor-fast is unavailable on the cursor broker" \
-  "--cursor-fast + full-id die_precondition message"
-
-# Sentinel check must still hold after the two negative-control cases above
-# (both run on $POISON_PATH; no rail binary, including codex, should ever be
-# touched — codex.invoked is NOT tolerated, see no_cursor_rail_sentinels_tripped
-# above for why no legitimate codex.invoked sentinel can ever exist here).
-if no_cursor_rail_sentinels_tripped; then
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-else
-  fail "process-level oracle (post --cursor-fast negatives): a rail binary was invoked: $(ls "$SENTINEL_DIR" 2>/dev/null | tr '\n' ' ')"
-fi
 
 # ---------------------------------------------------------------------------
 # 9. Broker-backed committed dispatch supersedes the retired local CLI cases.

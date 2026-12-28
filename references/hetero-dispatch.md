@@ -94,8 +94,8 @@ usage/slack, never an invented zero. Existing qualification checks still apply.
 Test seams: `AUTOPILOT_CURSOR_BROKER_SOCK`, `AUTOPILOT_CURSOR_WORK_ROOT`, and
 `AUTOPILOT_CURSOR_GROUP_WRAPPER` (executable taking `lanegit -c <command>`). The default is
 `sg`; tests replace it with a no-op wrapper and use a Node stub socket. Retained
-`--cursor-bin` / `--cursor-fast` flags have repository consumers, but the implementer
-refuses them clearly because the broker exposes neither option. Review/author CLI behavior
+`--cursor-bin` flag has repository consumers, but the broker-backed implementer
+refuses it because the broker does not expose that option. Review/author CLI behavior
 is unchanged. Rollback: revert this change and regenerate the Codex package; the legacy
 local implementer then requires its own CLI login again.
 
@@ -891,7 +891,7 @@ Durable acknowledgement and destructive reap currently support SHA-1 object-form
 
 Exit 2 is a usage/environment failure. Bundles default under the git common dir; a relative `--bundle-dir` resolves against the repo root, never caller CWD. The tool never touches remote refs and never treats a name match alone as deletion authority.
 
-Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. `--gc` retries only exact registered own-user worktrees and holds the normal lifetime-flock proof through removal, so a live or unsafe/unsupported lock preserves the worktree and its retry entry.
+Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. Orphan cleanup is handled by the residue sweep.
 
 ## Offload to the build host
 

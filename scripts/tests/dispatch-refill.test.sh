@@ -632,6 +632,13 @@ printf '%s\n' "$task" >> "$HOME/target-calls"
 STUB
 chmod +x "$DISPATCH_REFILL_TICKET_RUN"
 echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+# The target round reads the local gateway's free slots through the ONE slots reader
+# (scripts/lib/local-impl-slot.js). The stub rides the module's own cmd seam; the default
+# 9 free slots leaves every pre-existing cap assertion untouched. Individual cases rewrite
+# the file (or export a failing command) to exercise the bound.
+GW_SLOTS_JSON="$TEST_TMP/gw-slots.json"
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
 rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 # ---- target-below-target: a seat below its target starts up to the water level, no further -------------
@@ -863,6 +870,81 @@ fi
 wait_lines "$HOME/target-calls" 1 || fail 'target-race (last slot): the free slot was never taken'
 assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-race (last slot): exactly one run of the contested ticket (active <= N)'
 assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '2' 'target-race (last slot): both entries wrote their census row'
+# ---- target-gateway-slots: the cap also clamps to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C)
+# cap = min(max(0, N - active - reserved), S, free). The free count comes from the ONE slots
+# reader (scripts/lib/local-impl-slot.js) over the module's own AUTOPILOT_LOCAL_SLOTS_CMD seam;
+# an unreadable read refuses the round (slots_unreadable, fail closed) and a free 0 is a full
+# gateway (slots_full). Negative controls: free 0 and an unreadable read must both stop the round.
+GS1="01T${T22}X" ; GS2="01T${T22}Y" ; GS3="01T${T22}Z"
+install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$GS2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$GS3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+# (a) free 1: three eligible, target 5, slots 4 -> the gateway's single free slot caps the round.
+printf '%s\n' '{"free":1,"draining":false}' > "$GW_SLOTS_JSON"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-a --repo-root "$TEST_TMP/repo" --target 5 --slots 4 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (free 1): the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=1 started=1' 'target-gateway (free 1): the gateway free count caps the round, not S'
+assert_contains "$out" "ids=$GS1" 'target-gateway (free 1): exactly the first ticket starts'
+wait_lines "$HOME/target-calls" 1 || fail 'target-gateway (free 1): the start never ran'
+lease_gone || fail 'target-gateway (free 1): the lease never ended'
+# (b) reverse control: free 0 is a full gateway — nothing starts, the census names slots_full.
+printf '%s\n' '{"free":0,"draining":false}' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-b --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (free 0): the round exits 0'
+assert_contains "$out" 'cap=0 started=0 reason=slots_full' 'target-gateway (free 0): a full gateway starts nothing'
+assert_file_absent "$HOME/target-calls" 'target-gateway (free 0): nothing reached ticket-run'
+# The pinned admission rides the same bound: a full gateway refuses the pin too.
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-b --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --task "$GS1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (pinned, free 0): the round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED reason=slots_full' 'target-gateway (pinned, free 0): the pin is refused with the gateway reason'
+# (c) reverse control: an unreadable gateway refuses the whole round — slots_unreadable.
+printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-c --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (unreadable): the round exits 0'
+assert_contains "$out" 'cap=0 started=0 reason=slots_unreadable' 'target-gateway (unreadable): an unreadable free count starts nothing (fail closed)'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"slots_unreadable"' 'target-gateway (unreadable): the census row names it'
+assert_file_absent "$HOME/target-calls" 'target-gateway (unreadable): nothing reached ticket-run'
+# (d) the active count is THIS script's own lease store: a foreign dispatch (a manual run
+# manifest, a dispatch-ticket job whose status is running) raises neither active nor the cap.
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+printf '%s\n' '{"fleet_task":"01ZZZZZZZZZZZZZZZZZZZZZZZZ","run_id":"manual-1","pid":'"$$"'}' > "$AUTOPILOT_DISPATCH_RUNS_DIR/manual-run.manifest.json"
+printf '%s\n' '{"terminal":"running","pid":'"$$"'}' > "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-01ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-d --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (foreign locks): the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4' 'target-gateway (foreign locks): manual/foreign dispatches count into neither active nor the cap'
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/manual-run.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-01ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
+# ---- target-skip-lines: every filtered candidate names its reason (01MATKAC9X5G9PBB9PMWDXQ44C) ----------
+# The known case: a list-marked-yes ticket vanished from the round with NO output. The silent
+# paths were the record-hold filter, the slot-occupancy filter, and the merged-check tail of
+# candidate_is_startable. Each shape must print refill: skip task=<id> reason=<...> on stderr;
+# on the pre-fix code every assertion below is red (the tickets filter with no line at all).
+SL1="01T${T22}0" ; SL2="01T${T22}6" ; SL3="01T${T22}7"
+SL_REPO="$TEST_TMP/repo-skip-lines"
+mkdir -p "$SL_REPO"
+git -C "$SL_REPO" init -q -b develop
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m initial
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m "landed work
+
+Fleet-Task: $SL1"
+git -C "$SL_REPO" update-ref refs/remotes/origin/develop HEAD
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t checkout -q -b fix/sl3-tip
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m "tip work
+
+Fleet-Task: $SL3"
+install_target_fleet "[{\"task_id\":\"$SL1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$SL2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$SL3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
+printf '%s\n' '{"task_id":"'"$SL2"'","attempt_id":"live-sl2","stage":"running","lease_until":'"$(( $(date +%s) + 6000 ))"',"pid":'"$$"',"seat":"t-skip"}' > "$AUTOPILOT_STATE_DIR/refill-leases/$SL2.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-skip --repo-root "$SL_REPO" --target 2 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-skip-lines: the round exits 0'
+assert_contains "$out" "skip task=$SL1 reason=already_merged" 'target-skip-lines: the merged ticket names already_merged (the known-case shape)'
+assert_contains "$out" "skip task=$SL2 reason=record_held" 'target-skip-lines: the held ticket names record_held'
+assert_contains "$out" "skip task=$SL3 reason=slot_occupied" 'target-skip-lines: the tipped ticket names slot_occupied'
+assert_contains "$out" 'active=1 reserved=0 eligible=0 cap=1 started=0 reason=no_eligible' 'target-skip-lines: nothing is eligible and nothing starts (SL2 counts into active)'
+assert_file_absent "$HOME/target-calls" 'target-skip-lines: nothing reached ticket-run'
+rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$SL2.json"
 # ---- target-no-resident: the round and its starts are strictly single shot ----------------------------------
 # No resident mode: after the round and its spawned run settle, no dispatch-refill, ticket-run or
 # renewal-loop process is left behind (the queue-owner's watch process does not exist here).

@@ -127,10 +127,10 @@ function eligibilityVerdict(row, ctx) {
     }
     if (typeof c.approvals === 'function') {
       const res = c.approvals(effRow)
+      // Readability stays fail closed; a recorded approval is NOT a skip any more
+      // (01MATKAC9X5G9PBB9PMWDXQ44C): the only automatic refusals left are
+      // live_service / root / 金鑰 / 憑證 below.
       if (!res || res.status !== 'ok') return { ok: false, reason: 'approvals_unreadable' }
-      if (Array.isArray(res.approvals) && res.approvals.length > 0) {
-        return { ok: false, reason: 'has_go_approval' }
-      }
     }
     // Check the queue row and `task show` separately: an empty-string or null
     // field on the queue row must not hide a live_service body from `show`.

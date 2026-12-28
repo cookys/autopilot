@@ -17,11 +17,15 @@
 #                (live lease records for this seat — the lease store IS the active count, every
 #                entry passes through this script's admission lease) and reserved (records marked
 #                reserved: 1 from a previous round that has not started), then starts at most
-#                min(max(0, N - active - reserved), S) tickets, S = --slots when given, else
-#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP. Each
-#                start is one detached single-ticket round (a self re-invocation
-#                `--task <id> --foreground`) holding a reservation record until it starts. One
-#                census row {at,seat,target,active,reserved,eligible,cap,started,reason} per round
+#                min(max(0, N - active - reserved), S, F) tickets, S = --slots when given, else
+#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP, and
+#                F = the LOCAL GATEWAY's free-slot count (01MATKAC9X5G9PBB9PMWDXQ44C, read once
+#                through scripts/lib/local-impl-slot.js's slotsFromCmd/slotsFromHttp). A round
+#                that would start something and cannot read F refuses as slots_unreadable; F=0
+#                is slots_full. Each start is one detached single-ticket round (a self
+#                re-invocation `--task <id> --foreground`) holding a reservation record until it
+#                starts. One census row {at,seat,target,active,reserved,eligible,cap,started,
+#                reason} per round
 #                lands in <state>/refill-census.jsonl; started=0 is legal when nothing is
 #                eligible. The sweep and the finished-row AUTOPILOT_AUTO_REFILL hook enter
 #                through this same path; the queue-owner scripts are hard-fail stubs (rc 2)
@@ -38,9 +42,11 @@
 #   --slots N    the GLOBAL cap, digest-slot:1..N (default: $AUTOPILOT_REFILL_SLOTS, else 8).
 #   --dry-run    pick and claim, print the ticket-run command, dispatch nothing, release.
 #   --manual     human-only: --task <id> --manual (and no --target) is a hand dispatch, exempt
-#                from the automatic-refill opt-in / go-approval / live-service refusals
-#                (no_refill_optin, has_go_approval, live_service). --manual without --task, or
-#                with --target, is a usage error. Automatic entries never pass it.
+#                from the automatic-refill opt-in / live-service refusals (a recorded go approval
+#                is not a skip — 01MATKAC9X5G9PBB9PMWDXQ44C; the automatic refusals are
+#                no_refill_optin, live_service and the approvals_unreadable fail-closed gate).
+#                --manual without --task, or with --target, is a usage error. Automatic entries
+#                never pass it.
 #
 # QUEUE READ (the same order and forms the sweep reads — refill-sweep.sh's seat queue read;
 # the task contract names `fleet task list --assignee <seat> --json`, which the shipped CLI
@@ -272,13 +278,17 @@ REFILL_ELIGIBILITY_JS="${DISPATCH_REFILL_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-
 # The queue-owner quota state machine is absorbed here: every auto-refill entry (refill-sweep,
 # the finished-row AUTOPILOT_AUTO_REFILL hook, a manual run) goes through ONE `--target N` round.
 # Strict single shot: no resident mode, no watch, no sleep loop, and no `--once` flag exists.
-#   cap        = min(max(0, N - active - reserved), S); S is --slots when given, else
+#   cap        = min(max(0, N - active - reserved), S, F); S is --slots when given, else
 #                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP.
 #                REFILL_TARGET_SLOTS is deliberately NOT AUTOPILOT_-prefixed: check-config-docs.js
 #                gates every AUTOPILOT_* token against config-keys.json, which is out of u1 scope.
 #   active     = live admission-lease records for THIS seat (the lease store IS the active count:
 #                every entry passes through this script's admission lease, so a live record is a
-#                run in flight).
+#                run in flight). Foreign evidence — another dispatch's locks, manually dispatched
+#                runs, tasks whose status is running — never counts into it (01MATKAC9X5G9PBB9PMWDXQ44C).
+#   free (F)   = the local gateway's free-slot count, read once per starting round through
+#                scripts/lib/local-impl-slot.js (slotsFromCmd/slotsFromHttp). Unreadable refuses
+#                the round (slots_unreadable, fail closed); 0 is a full gateway (slots_full).
 #   reserved   = UNEXPIRED reservation records written by a previous round that have not started
 #                yet (record field "reserved": 1, lease_until > now). The admitting round exits
 #                before the spawned child consumes the reservation, so it is held by TTL, not by the
@@ -690,6 +700,31 @@ target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
     } catch {}
     process.stdout.write(active + "\t" + ids.length + "\t" + ids.join(","));
   ' "$LEASE_DIR" "${1:-}" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null || printf '0\t0\t'
+}
+
+# target_gateway_free — the LOCAL gateway's free-slot count, read through the ONE slots
+# reader (scripts/lib/local-impl-slot.js slotsFromCmd / slotsFromHttp — the same read the
+# local dispatch path owns; no second reader, no second interpretation). The seam is the
+# module's own: AUTOPILOT_LOCAL_SLOTS_CMD first, then AUTOPILOT_LOCAL_SLOTS_URL; with
+# neither, there is nothing to read. Prints the free count and rc 0 when the gateway
+# answered a readable free count; rc 1 (and nothing) otherwise — the caller refuses the
+# round as slots_unreadable (fail closed: never start on an unverifiable cap).
+target_gateway_free() {
+  node -e '
+    const mod = require(process.argv[1]);
+    const env = process.env;
+    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
+    const cmd = (hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD) : "").trim();
+    const url = (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL") ? String(env.AUTOPILOT_LOCAL_SLOTS_URL) : "").trim();
+    const read = cmd ? Promise.resolve(mod.slotsFromCmd(cmd, env))
+      : url ? mod.slotsFromHttp(url, env)
+      : Promise.resolve(null);
+    read.then((slot) => {
+      const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
+      if (free === null) process.exit(1);
+      process.stdout.write(String(free) + "\n");
+    }).catch(() => process.exit(1));
+  ' "$SELF_DIR/lib/local-impl-slot.js" 2>/dev/null
 }
 
 # target_reserve <ticket> <token> — persist the reservation for one start: a record held by THIS
@@ -1479,7 +1514,18 @@ candidate_is_startable() { # <id>
     echo "refill: skip task=$1 reason=no_op_already_equivalent $np" >&2
     return 1
   fi
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
+  # The merged-check tail names its verdict too (01MATKAC9X5G9PBB9PMWDXQ44C): a merged
+  # candidate (rc 3) is skipped as already_merged, any other non-clear rc (git failure,
+  # usage, timeout) as merged_check_unreadable — the same fail-closed skip, now visible.
+  local mc_rc=0
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || mc_rc=$?
+  [ "$mc_rc" -eq 0 ] && return 0
+  if [ "$mc_rc" -eq 3 ]; then
+    echo "refill: skip task=$1 reason=already_merged" >&2
+  else
+    echo "refill: skip task=$1 reason=merged_check_unreadable" >&2
+  fi
+  return 1
 }
 
 # Both queue-read forms must print one JSON array on stdout; anything else is NOT a queue.
@@ -1597,12 +1643,11 @@ refill_optin_gate() {
   local appr
   appr="$(fleet_approvals_row "$id")"
   local appr_verdict
-  appr_verdict="$(printf '%s' "$appr" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.status==="ok" ? (Array.isArray(j.approvals) && j.approvals.length ? "has_go_approval" : "ok") : "approvals_unreadable")}catch{process.stdout.write("approvals_unreadable")}});' 2>/dev/null)"
+  # A recorded approval is NOT a skip (01MATKAC9X5G9PBB9PMWDXQ44C): the verdict is a
+  # readability gate only — unreadable refuses fail closed, a readable read passes.
+  appr_verdict="$(printf '%s' "$appr" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.status==="ok" ? "ok" : "approvals_unreadable")}catch{process.stdout.write("approvals_unreadable")}});' 2>/dev/null)"
   case "$appr_verdict" in
     ok) printf 'ok' ;;
-    has_go_approval)
-      echo "refill: skip task=$id reason=$appr_verdict" >&2
-      printf '%s' "$appr_verdict" ;;
     *)
       echo "refill: skip task=$id reason=approvals_unreadable" >&2
       printf 'approvals_unreadable' ;;
@@ -1816,8 +1861,16 @@ if [ -n "$TARGET" ]; then
         echo "refill: skip task=$cid reason=settled" >&2
         continue
       fi
-      target_record_held "$cid" && continue
-      ticket_occupies_slot "$cid" && continue
+      # Every filter below names its hit on stderr (01MATKAC9X5G9PBB9PMWDXQ44C): a list-marked
+      # ticket that is not dispatched is visible with its reason, never silent.
+      if target_record_held "$cid"; then
+        echo "refill: skip task=$cid reason=record_held" >&2
+        continue
+      fi
+      if ticket_occupies_slot "$cid"; then
+        echo "refill: skip task=$cid reason=slot_occupied" >&2
+        continue
+      fi
       candidate_is_startable "$cid" || continue
       target_eligible_ids="${target_eligible_ids:+$target_eligible_ids }$cid"
     done <<< "$target_candidates"
@@ -1829,10 +1882,31 @@ if [ -n "$TARGET" ]; then
   [ "$target_headroom" -lt 0 ] && target_headroom=0
   target_cap=$target_headroom
   [ "$target_cap" -gt "$SLOTS" ] && target_cap="$SLOTS"
+  # The local gateway's free slots bound the round too (01MATKAC9X5G9PBB9PMWDXQ44C): a round
+  # that would otherwise start something reads /v1/local/slots ONCE through the ONE slots
+  # reader and clamps the cap to the answer. An unreadable read refuses the whole round
+  # (slots_unreadable, fail closed) — a start made on an unverifiable cap is how the seat
+  # overshoots the gateway's real concurrency. A round already blocked (queue failure, or
+  # headroom 0 = at_target) never consults the gateway: nothing would start anyway.
+  target_free=""
+  if [ -z "$target_reason" ] && [ "$target_cap" -gt 0 ]; then
+    target_free="$(target_gateway_free)"
+    case "$target_free" in
+      ''|*[!0-9]*)
+        target_cap=0
+        target_reason="slots_unreadable"
+        ;;
+      *)
+        [ "$target_cap" -gt "$target_free" ] && target_cap="$target_free"
+        ;;
+    esac
+  fi
   if [ -n "$target_reason" ]; then
-    : # the reason stands (queue unreadable/unparseable): cap stays 0, started stays 0
+    : # the reason stands (queue unreadable/unparseable, slots_unreadable): cap stays 0, started stays 0
   elif [ "$target_cap" -eq 0 ] && [ "$target_headroom" -eq 0 ]; then
     target_reason="at_target"
+  elif [ "$target_cap" -eq 0 ] && [ "$target_free" = "0" ]; then
+    target_reason="slots_full"
   elif [ "$target_eligible" -eq 0 ]; then
     target_reason="no_eligible"
   else
@@ -1876,7 +1950,18 @@ if [ -n "$TARGET" ]; then
     # the pinned branch admits when the reason is empty OR "ok" and the cap leaves room.
     # An existing live record for the pin (a reservation or lease this round did NOT write)
     # refuses too — the round's own 4b-equivalent gate: never reserve over a held ticket.
-    if { [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; } || [ "$target_cap" -lt 1 ] || target_record_held "$cid" || ticket_occupies_slot "$cid"; then
+    # The same holds/occupancy judgment as the queue filter, named on stderr too: a pinned
+    # ticket the list marked yes is never refused silently (01MATKAC9X5G9PBB9PMWDXQ44C).
+    pin_refused=0
+    if target_record_held "$cid"; then
+      echo "refill: skip task=$cid reason=record_held" >&2
+      pin_refused=1
+    fi
+    if [ "$pin_refused" -eq 0 ] && ticket_occupies_slot "$cid"; then
+      echo "refill: skip task=$cid reason=slot_occupied" >&2
+      pin_refused=1
+    fi
+    if { [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; } || [ "$target_cap" -lt 1 ] || [ "$pin_refused" -eq 1 ]; then
       # Refused (at_target / no_eligible / queue failure): the census row below names why and
       # the verdict line is the caller's contract (refill-sweep's starts) — a refusal must be
       # visible on stdout, not only in the census. The round exits 0 right after: the classic

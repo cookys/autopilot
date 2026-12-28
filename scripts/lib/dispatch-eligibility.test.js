@@ -158,9 +158,9 @@ test('marked row with body/done_when/doneWhen still reads task show; unreadable 
   }
 })
 
-test('go approvals: any record refuses; unreadable refuses; no record passes', () => {
+test('go approvals: a recorded approval no longer refuses (01MATKAC9X5G9PBB9PMWDXQ44C); unreadable still fails closed', () => {
   const base = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ ...row({}), refill_ok: true }) } }
-  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).reason, 'has_go_approval')
+  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true, 'a go approval is not a skip')
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'unreadable' }) }).reason, 'approvals_unreadable')
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [] }) }).ok, true)
 })
@@ -168,6 +168,8 @@ test('go approvals: any record refuses; unreadable refuses; no record passes', (
 test('live_service: title/body/done_when keyword refuses even when opted in; never admits', () => {
   const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }
   assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '重啟後讀回' }), ctx).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '先換金鑰再部署' }), ctx).reason, 'live_service', '金鑰 is a live_service keyword')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '輪換憑證' }), ctx).reason, 'live_service', '憑證 is a live_service keyword')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: 'root 設定' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, done_when: '線上寫入完成' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }), ctx).reason, 'no_refill_optin', 'opt-in is checked before live_service')

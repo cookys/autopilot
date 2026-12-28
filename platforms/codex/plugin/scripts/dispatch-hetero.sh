@@ -7232,24 +7232,26 @@ NODE
 # release. Exit 1 = the scan COMPLETED with zero hits — the only path that releases the
 # text. The shared credential pattern set (hooks/_shared/secret-patterns.js), the same
 # class secret_in_diff and leak-guard's credential/key gate report; the matched text never
-# leaves the scanner. The pattern file is overridable by
-# AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE (test seam — pointing it at anything that
-# fails the scan refuses, never releases).
+# leaves the scanner. AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE adds a second
+# pattern module (test seam); it never replaces the canonical one.
 _tpc_credential_hit() {
-  local rc=0
-  node - "${AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE:-$SELF_DIR/../hooks/_shared/secret-patterns.js}" "$1" <<'NODE' || rc=$?
+  local rc=0 verdict=""
+  verdict="$(node - "$SELF_DIR/../hooks/_shared/secret-patterns.js" "$1" "${AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE:-}" <<'NODE'
 try {
   const fs = require('fs');
-  const secrets = require(process.argv[2]);
-  const hits = secrets.scan(fs.readFileSync(process.argv[3], 'utf8'));
-  process.exit(hits.length > 0 ? 0 : 2);
+  const text = fs.readFileSync(process.argv[3], 'utf8');
+  // The canonical set always runs; the override can only add a second check.
+  for (const file of [process.argv[2], process.argv[4]].filter(Boolean)) {
+    if (require(file).scan(text).length > 0) process.exit(1);
+  }
+  process.stdout.write('tpc-clean');
 } catch (e) {
   process.exit(1);
 }
 NODE
-  # rc 2 = completed scan, zero hits. rc 0 = hit. Anything else (1, 127, …) = scanner
-  # failure — refused exactly like a hit.
-  [ "$rc" -eq 2 ] && return 1
+)" || rc=$?
+  # Release needs both a successful exit and the explicit clean marker.
+  [ "$rc" -eq 0 ] && [ "$verdict" = "tpc-clean" ] && return 1
   return 0
 }
 

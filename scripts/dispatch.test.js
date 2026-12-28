@@ -43,3 +43,4 @@ test('--repo works when started from an unrelated directory', t => {
   assert.match(f.calls()[0], new RegExp(`--repo-root ${f.root} `));
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
+test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });

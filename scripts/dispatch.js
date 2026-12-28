@@ -58,10 +58,12 @@ function engineNames(o, repo) {
   const get = key => config.effectiveItem(key, ctx)?.value;
   let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`) || get('engine_by_size.M') || [];
   names = Array.isArray(names) ? [...names] : [names];
-  while (names.length < 3) names.push('codex:gpt-6.1-terra');
+  if (names.length < 3) names.push('codex:gpt-6.1-terra');
   // --engine picks who goes first; the table still backs it up when it is down.
-  return o.engine ? [...new Set([o.engine, ...names])] : names;
+  return o.engine ? [o.engine, ...names] : names;
 }
+// Two names can resolve to one engine; retrying it again is not a fallback.
+function distinct(list) { return [...new Map(list.map(e => [`${e.runner}:${e.model}`, e])).values()]; }
 function probe(e) {
   if (process.env.DISPATCH_ENTRY_PROBE === 'off') return true;
   const p = e.local ? run(process.execPath, [path.join(__dirname, 'lib/endpoint-probe.js'), '--endpoint', e.endpoint, '--model', e.model]) : run(process.execPath, [path.join(__dirname, 'lib/engine-preflight.js'), '--candidate', `${e.runner}:${e.model}`]);
@@ -186,7 +188,7 @@ async function main() {
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
-  let engines = []; try { engines = engineNames(o, repo).map(resolveEngine).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);

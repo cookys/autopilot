@@ -529,12 +529,12 @@ function probeLaneValue(endpoint, env = process.env) {
       for (const [key, value] of Object.entries(rec.headers)) {
         if (String(key).toLowerCase() === 'x-lane') {
           const candidate = typeof value === 'string' ? value.trim() : '';
-          if (validLaneValue(candidate)) return candidate;
+          if (validLaneValue(candidate)) return candidate.toLowerCase();
         }
       }
     }
     for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
-      if (validLaneValue(env[key])) return env[key];
+      if (validLaneValue(env[key])) return env[key].toLowerCase();
     }
     return 'autopilot';
   }
@@ -544,7 +544,7 @@ function probeLaneValue(endpoint, env = process.env) {
   // precedence; a name in neither stays unmarked.
   try {
     if (require('./published-local').isPublishedLocalEndpoint(endpoint, '', { env })) {
-      return require('./published-local').seatLaneValue(env);
+      return require('./published-local').seatLaneValue(env).toLowerCase();
     }
   } catch { /* unpublished / unreadable pool: no marking */ }
   return '';

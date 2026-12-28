@@ -53,6 +53,7 @@ case "\$1 \$2" in
     if [ -f "$FAKE_DIR/task-show-override-\$3" ]; then cat "$FAKE_DIR/task-show-override-\$3"; else printf 'warning before json\n{"assignee":{"member":"alpha"}}\n'; fi ;;
   'task list') cat "$FAKE_DIR/queue" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'tasks --json') cat "$FAKE_DIR/queue" ;;
   'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
@@ -104,6 +105,9 @@ T_QCD="01VV11VV11VV11VV11VV11VV01"    # (q) progress + live child on one ticket:
 T_RLS="01WW11WW11WW11WW11WW11WW01"    # (r) refused release: liveness still checked
 T_RL2="01XX11XX11XX11XX11XX11XX01"    # (r) the open ticket beside the refused lock
 T_FG2="01ZZ11ZZ11ZZ11ZZ11ZZ11ZZ01"    # (s) not_holder stale lock + fresh progress
+T_NQP="01YY22YY22YY22YY22YY22YY01"    # (t) stale-own lock + fresh QUEUE-ROW progress: retained
+T_QST="01AA33AA33AA33AA33AA33AA01"    # (u) guard: readable STALE queue-row progress: released
+T_FLN="01BB33BB33BB33BB33BB33BB01"    # (v) not_holder stale lock: its ticket stays off the startable list
 
 # One lock row: <ticket> <holder|-> <member|-> <acquired_at epoch|-> <expires_at epoch|->
 lock_row() {
@@ -425,7 +429,12 @@ rm -f "$FAKE_DIR/child-live"
 # The ticket stays off the startable list (the hub still holds the lock) but its row is still
 # judged for in-flight evidence: "excluded from the lock count" and "no longer checked for
 # liveness" are separate.
-reset_fixture "[{\"task_id\":\"$T_RLS\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"refused lock\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_RL2\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open beside\",\"refill_ok\":true}]"
+# The liveness vehicle here is a task-show progress COMMENT, not the queue row's
+# last_progress_at: a fresh queue-row progress now RETAINS a stale self-held lock before any
+# release (case (t)), so the release attempt this case exercises needs a hold decision that
+# finds no progress value on either source.
+reset_fixture "[{\"task_id\":\"$T_RLS\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"refused lock\",\"refill_ok\":true},{\"task_id\":\"$T_RL2\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open beside\",\"refill_ok\":true}]"
+printf 'warning before json\n{"assignee":{"member":"alpha"},"comments":[{"text":"lane running [tag:progress]","created_at":"%s"}]}\n' "$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" > "$FAKE_DIR/task-show-override-$T_RLS"
 write_locks "$(lock_row "$T_RLS" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
 : > "$FAKE_DIR/release-fail"
 run_sweep "$TEST_TMP/r-stderr" AUTOPILOT_REFILL_PER_SEAT=2
@@ -433,7 +442,7 @@ assert_eq "$rc" '0' '(r) sweep exits 0'
 assert_eq "$(grep -c . "$FAKE_DIR/release-calls" 2>/dev/null)" '1' '(r) exactly one release attempt, no retry'
 assert_contains "$(cat "$TEST_TMP/r-stderr")" 'release refused' '(r) the refusal is named'
 assert_contains "$out" '"running":1' '(r) the ticket is still checked for liveness after the refused release'
-assert_contains "$out" '"state_running":1' '(r) its fresh progress counts'
+assert_contains "$out" '"progress":1' '(r) its fresh progress comment counts'
 assert_contains "$out" '"digest_locks":0' '(r) the un-released lock is still excluded from the lock count'
 assert_contains "$out" '"reason":"locked"' '(r) the ticket stays off the startable list'
 assert_contains "$out" '"started":1' '(r) the open ticket beside it dispatches under the cap'
@@ -455,5 +464,47 @@ assert_file_absent "$FAKE_DIR/release-calls" '(s) a not_holder lock is never rel
 assert_contains "$out" '"running":1' '(s) the ticket is still checked for liveness'
 assert_contains "$out" '"state_running":1' '(s) its fresh progress counts'
 assert_contains "$out" '"started":1' '(s) the open ticket dispatches under the cap'
+
+# ---- (t) a stale self-held lock + QUEUE-ROW progress inside the window: retained -------------------------
+# The queue row is a progress source beside `task show`: EITHER carrying a fresh
+# last_progress_at means something still worked on the ticket, so the lock is retained (and
+# counted) instead of released — 任一來源有 30 分鐘內進度就不放鎖.
+reset_fixture "[{\"task_id\":\"$T_NQP\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"queue progress hold\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_NQP" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/t-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(t) sweep exits 0'
+assert_file_absent "$FAKE_DIR/release-calls" '(t) fresh queue-row progress keeps the stale lock from being released'
+assert_contains "$(cat "$TEST_TMP/t-stderr")" 'retained' '(t) the line says retained, with a reason'
+assert_contains "$(cat "$FAKE_DIR/locks")" "digest:$T_NQP" '(t) the lock is left held'
+assert_contains "$out" '"digest_locks":1' '(t) the retained lock is counted'
+
+# ---- (u) guard: readable STALE queue-row progress alone does not retain the lock -------------------------
+# A retention must not over-fire: a queue-row progress value that is readable and outside the
+# window says nothing is in flight, so the release proceeds exactly as before.
+reset_fixture "[{\"task_id\":\"$T_QST\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"queue progress stale\",\"refill_ok\":true,\"last_progress_at\":\"$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)\"},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_QST" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/u-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(u) sweep exits 0'
+assert_contains "$(cat "$FAKE_DIR/release-calls" 2>/dev/null)" "digest:$T_QST" '(u) stale queue-row progress does not retain the lock'
+assert_contains "$out" '"digest_locks":0' '(u) the released lock is not counted'
+
+# ---- (v) a not_holder stale lock keeps its ticket OFF the startable list ----------------------------------
+# The foreign lock is never released and never counted, but the hub still holds it: a dispatch
+# would collide with the ACTIVE lock. The ticket stays on the exclusion list (reason "locked")
+# while its liveness is still judged in the seat walk (the id is not in lock_count_ids).
+reset_fixture "[{\"task_id\":\"$T_FLN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"foreign locked\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"open one\",\"refill_ok\":true}]"
+write_locks "$(lock_row "$T_FLN" other-courier other-seat "" "$((NOW_EPOCH + 120))")"
+run_sweep "$TEST_TMP/v-stderr" AUTOPILOT_REFILL_PER_SEAT=2
+assert_eq "$rc" '0' '(v) sweep exits 0'
+assert_contains "$(cat "$TEST_TMP/v-stderr")" 'not_holder' '(v) the foreign lock is logged as not_holder'
+assert_contains "$out" '"reason":"locked"' '(v) the locked-out ticket is named with reason locked'
+i=0; calls=""
+while [ "$i" -lt 100 ]; do
+  calls="$(cat "$FAKE_CALLS" 2>/dev/null)"
+  [ -n "$calls" ] && break
+  i=$((i + 1)); sleep 0.05
+done
+assert_not_contains "$calls" "--task $T_FLN --foreground" '(v) the locked ticket is not dispatched into its own lock'
+assert_contains "$calls" "--task $T_OPEN --foreground" '(v) the open ticket beside it dispatches'
 
 finalize_test

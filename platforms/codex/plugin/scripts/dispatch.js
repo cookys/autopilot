@@ -52,7 +52,6 @@ function resolveEngine(name) {
   throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
 }
 function engineNames(o, repo) {
-  if (o.engine) return [o.engine];
   let poolDoc = {}; try { poolDoc = require('./lib/model-pool').loadModelPool({ env: process.env }).doc; } catch {}
   const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
   const ctx = { seat, repo: repoName, poolDoc };
@@ -60,7 +59,8 @@ function engineNames(o, repo) {
   let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`) || get('engine_by_size.M') || [];
   names = Array.isArray(names) ? [...names] : [names];
   while (names.length < 3) names.push('codex:gpt-6.1-terra');
-  return names;
+  // --engine picks who goes first; the table still backs it up when it is down.
+  return o.engine ? [...new Set([o.engine, ...names])] : names;
 }
 function probe(e) {
   if (process.env.DISPATCH_ENTRY_PROBE === 'off') return true;
@@ -75,7 +75,7 @@ function sandbox(repo, base, commands) {
   if (run('which', ['bwrap']).status !== 0) { console.log('沒有 bwrap，驗收沒試跑'); return false; }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-check-'));
   const wt = path.join(temp, 'tree');
-  if (git(repo, 'worktree', 'add', '--detach', wt, base).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); fs.rmSync(temp, { recursive: true, force: true }); return false; }
+  if (run('git', ['-C', repo, 'worktree', 'add', '--detach', wt, base], { timeout: 20000 }).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); fs.rmSync(temp, { recursive: true, force: true }); return false; }
   let fatal = false; const start = Date.now();
   try {
     for (const cmd of commands) {
@@ -104,7 +104,7 @@ function fleet(action, engine, o, name, status) {
 function fingerprint(wt) {
   if (!wt) return '';
   const head = git(wt, 'rev-parse', 'HEAD').stdout || '';
-  const status = run('git', ['-C', wt, 'status', '--porcelain', '-z'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).stdout || '';
+  const status = run('git', ['-C', wt, 'status', '--porcelain', '-z', '--untracked-files=all'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).stdout || '';
   const files = status.split('\0').filter(Boolean).map(s => s.slice(3));
   return head + status + files.map(f => { try { return `${f}:${fs.statSync(path.join(wt, f)).mtimeMs}`; } catch { return f; } }).join('|');
 }
@@ -114,7 +114,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   const fd = fs.openSync(log, 'w');
-  const child = spawn('bash', args, { detached: true, stdio: ['ignore', 'pipe', fd] });
+  const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd] });
   fs.closeSync(fd);
   let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
@@ -154,7 +154,7 @@ async function dispatch(o, repo, base, text, engines) {
   if (git(repo, 'check-ref-format', '--branch', branch).status !== 0) { console.error('分支名稱無效 — 更換 --name'); return 2; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-'));
   const prompt = path.join(dir, 'prompt.md');
-  fs.writeFileSync(prompt, text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄與 /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n');
+  fs.writeFileSync(prompt, text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n');
   const attempts = [];
   const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
@@ -165,7 +165,7 @@ async function dispatch(o, repo, base, text, engines) {
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
     if (last.signal || !retry.includes(last.status)) break;
   }
-  const tested = last.status === 'committed' && last.result.tip_verify === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
+  const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
   console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir }));
@@ -178,9 +178,10 @@ async function main() {
   if (!sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
   let text = ''; try { text = fs.readFileSync(path.resolve(o.brief), 'utf8'); } catch { problems.push('任務書讀不到 — 提供可讀檔案'); }
   const repo = path.resolve(o.repo || git(process.cwd(), 'rev-parse', '--show-toplevel').stdout?.trim() || process.cwd());
-  if (git(repo, 'remote', 'get-url', 'origin').status === 0 && git(repo, 'fetch', '-q', 'origin').status !== 0) console.log('警告：無法 fetch origin');
+  if (git(repo, 'remote', 'get-url', 'origin').status === 0 && run('git', ['-C', repo, 'fetch', '-q', 'origin'], { timeout: 10000 }).status !== 0) console.log('警告：無法 fetch origin');
   const base = o.base || (git(repo, 'rev-parse', '--verify', 'origin/develop').status === 0 ? 'origin/develop' : 'origin/HEAD');
-  if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
+  if (git(repo, 'rev-parse', '--verify', `${base}^{commit}`).status !== 0) problems.push(`在 ${repo} 找不到提交 ${base} — 用 --repo 指到含它的 repo，或改 --base`);
+  else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}

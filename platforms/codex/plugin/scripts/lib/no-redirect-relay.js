@@ -9,6 +9,15 @@
 // and never logged. Upstream address comes from AUTOPILOT_NO_REDIRECT_UPSTREAM_URL
 // (or the first stdin line); state path comes from --state <path>. The process
 // exits by itself when its parent shell ends.
+//
+// --backend-file <path> (Fleet-Task 01MAY3M5MHDSBVBNB6X6K65ZMS): additionally record
+// WHICH backend answered. A local gateway can name a stand-in behind the requested
+// model, and the response header x-backend is the only trustworthy signal (served_model
+// comes from the executor's own transcript and cannot be trusted). One line per
+// upstream response: "x_backend <value>" when the header was present, "x_backend
+// missing" when it was not. Only that header value is written — never a key, never an
+// authorization header, never a body. Absent the flag the relay behaves exactly as
+// before, so existing callers are unchanged.
 
 const fs = require('node:fs');
 const http = require('node:http');
@@ -16,13 +25,34 @@ const https = require('node:https');
 
 function parseArgs(argv) {
   let statePath = '';
+  let backendPath = '';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--state' && i + 1 < argv.length) statePath = argv[++i];
     else if (a.startsWith('--state=')) statePath = a.slice('--state='.length);
+    else if (a === '--backend-file' && i + 1 < argv.length) backendPath = argv[++i];
+    else if (a.startsWith('--backend-file=')) backendPath = a.slice('--backend-file='.length);
     else if (!a.startsWith('-') && !statePath) statePath = a;
   }
-  return { statePath };
+  return { statePath, backendPath };
+}
+
+// Sanitize one x-backend header value for the record file. Visible ASCII only,
+// bounded length, whitespace collapsed — a backend id is a short identifier and
+// nothing else may ride along. Returns '' when nothing usable remains.
+function sanitizeBackendValue(raw) {
+  const s = String(raw == null ? '' : raw).replace(/[\r\n\t]/g, ' ').trim();
+  if (!s) return '';
+  const clean = s.replace(/[^\x21-\x7e]/g, '').slice(0, 200);
+  return clean || '';
+}
+
+function recordBackend(backendPath, responseHeaders) {
+  if (!backendPath) return;
+  const value = sanitizeBackendValue(responseHeaders && responseHeaders['x-backend']);
+  // One line per response so a caller can see disagreement between requests.
+  const line = value ? `x_backend ${value}\n` : 'x_backend missing\n';
+  try { fs.appendFileSync(backendPath, line); } catch {}
 }
 
 function readUpstreamFromStdin() {
@@ -68,7 +98,7 @@ function shortRefusal(status) {
 }
 
 async function main() {
-  const { statePath } = parseArgs(process.argv.slice(2));
+  const { statePath, backendPath } = parseArgs(process.argv.slice(2));
   if (!statePath) {
     process.stderr.write('no-redirect-relay: missing --state\n');
     process.exit(2);
@@ -129,6 +159,7 @@ async function main() {
           }
           return;
         }
+        recordBackend(backendPath, response.headers);
         res.writeHead(status, response.headers);
         res.flushHeaders();
         response.pipe(res);

@@ -82,7 +82,7 @@ import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { DECIDE_DOCK_MAX_ROWS, PANE_COLS, decideDockNext, wideNext } from './wide/geometry'
+import { PANE_COLS, decideDockFor, decideDockRows, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -2318,6 +2318,8 @@ let v74Open = false
 let bandWide = false
 // decide dock: at >= 200 columns the decide page goes to the right dock Pane (width only, never rows); the band keeps one row
 let decideDock = false
+// dock height latch: the rows the dock last drew; decideDockRows holds it against host shrinkage
+let dockHeldRows = 0
 // the host Pane was opened for the wide layout: closed again when the band leaves wide (the narrow frame has no host Pane)
 let wideHostOpen = false
 export let wideDecideOverflow: WideDecideOverflow = { steps: [], list: [] } // rows the wide 待決 page could not fit: P2's pane draws them (steps after the question, the list's tail)
@@ -3246,8 +3248,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // drop to the main column (209x49: 115), and switching on those would close the Pane, widen the band again and reopen it on every draw
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
-    bandWide = v5On && wideNext(bandWide, termCols, rows)
-    decideDock = v74 && rows < DECIDE_DOCK_MAX_ROWS && decideDockNext(decideDock, termCols)
+    decideDock = v74 && decideDockFor(decideDock, termCols, rows, (e as { viewport?: { rows?: number } }).viewport?.rows)
+    bandWide = v5On && !decideDock && wideNext(bandWide, termCols, rows)
+    if (!decideDock) dockHeldRows = 0
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
@@ -3880,6 +3883,8 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // program holds no other value for the dock's own height. The band box (boxRows path) is a different
   // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
   // is that surface, never producible by the dock path from a 40-row host value.
+  const dockRows = decideDock && boxRows === null ? decideDockRows(e.props.scroll?.bodyRows ?? 24, dockHeldRows) : null
+  if (dockRows !== null) dockHeldRows = dockRows
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },
@@ -3887,7 +3892,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

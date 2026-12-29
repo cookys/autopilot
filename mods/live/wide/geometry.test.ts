@@ -58,13 +58,14 @@ test('decideDockFor: rows 10..16 dock at width >= 200 on a tall terminal, not be
   expect(decideDockFor(true, 196, 12, 49)).toBe(false)
 })
 
-test('decideDockRows: held height wins over a smaller host allocation, agents never shrink it', () => {
-  expect(decideDockRows(35, 41)).toBe(41)
+test('decideDockRows: available host allocation wins, held never locks the height', () => {
+  expect(decideDockRows(44, 51)).toBe(44)
+  expect(decideDockRows(35, 41)).toBe(35)
   expect(decideDockRows(41, 35)).toBe(41)
-  expect(decideDockRows(35, 41, 12, 99)).toBe(41)
+  expect(decideDockRows(35, 41, 12, 99)).toBe(35)
   expect(decideDockRows(20, 0)).toBe(20)
   expect(decideDockRows(20)).toBe(20)
-  expect(decideDockRows(-5, 0)).toBe(0)
+  expect(decideDockRows(-5, 51)).toBe(0)
 })
 
 const st = (page: string, wide: boolean) => ({ page, paneFocus: true, focusedButton: false, textMode: false, wide })

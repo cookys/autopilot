@@ -2337,8 +2337,6 @@ let v74Open = false
 let bandWide = false
 // decide dock: at >= 200 columns the decide page goes to the right dock Pane (width only, never rows); the band keeps one row
 let decideDock = false
-// dock height latch: the rows the dock last drew; decideDockRows holds it against host shrinkage
-let dockHeldRows = 0
 // the host Pane was opened for the wide layout: closed again when the band leaves wide (the narrow frame has no host Pane)
 let wideHostOpen = false
 export let wideDecideOverflow: WideDecideOverflow = { steps: [], list: [] } // rows the wide 待決 page could not fit: P2's pane draws them (steps after the question, the list's tail)
@@ -3279,7 +3277,6 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
     decideDock = v74 && decideDockFor(decideDock, termCols, rows, (e as { viewport?: { rows?: number } }).viewport?.rows)
     bandWide = v5On && !decideDock && wideNext(bandWide, termCols, rows)
-    if (!decideDock) dockHeldRows = 0
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
@@ -3912,8 +3909,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // program holds no other value for the dock's own height. The band box (boxRows path) is a different
   // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
   // is that surface, never producible by the dock path from a 40-row host value.
-  const dockRows = decideDock && boxRows === null ? decideDockRows(e.props.scroll?.bodyRows ?? 24, dockHeldRows) : null
-  if (dockRows !== null) dockHeldRows = dockRows
+  const dockRows = decideDock && boxRows === null ? decideDockRows(e.props.scroll?.bodyRows ?? 24) : null
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },

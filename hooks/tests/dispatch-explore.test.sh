@@ -19,6 +19,10 @@ echo "Read the repository and explain what it does." > "$PROMPT_FILE"
 STUB_EXPLORE="$TEST_TMP/stub-explore"
 cat > "$STUB_EXPLORE" <<'EOF'
 #!/usr/bin/env bash
+# Opt-in spawn marker (test seam): a case sets STUB_MARKER to prove the engine was
+# actually spawned. Unset in every other case → no-op.
+[ -n "${STUB_MARKER:-}" ] && touch "$STUB_MARKER"
+
 read_prompt_arg() {
   local prompt=""
   local i=1
@@ -157,6 +161,24 @@ OUT="$(cd "$SBX" && "$SCRIPT" --runner codex --model x --prompt-file "$TEST_TMP/
 EXIT=$?
 assert_eq "2" "$EXIT" "precondition fail exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "precondition fail status"
+
+# 5b. Outbound secret scan (Fleet-Task: 01MB03D9A5BFF7TQC13MYHFCZA): a ghp_ token in the
+# caller's prompt refuses BEFORE any engine spawns. The stub records its spawn via
+# STUB_MARKER (set only for this case); a refused run must leave no marker. The fake token
+# is assembled at runtime so the source never carries a full token shape; the clean-prompt
+# pass cases above are the negative control.
+GHPTOK="gh""p_$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+SECRET_PROMPT="$TEST_TMP/prompt-secret.txt"
+printf 'Read the repo. My key is %s\n' "$GHPTOK" > "$SECRET_PROMPT"
+MARKER="$TEST_TMP/engine-spawned.marker"
+rm -f "$MARKER"
+OUT="$(cd "$SBX" && STUB_MARKER="$MARKER" STUB_MODE=pass "$SCRIPT" --runner codex --model x --prompt-file "$SECRET_PROMPT" --bin "$STUB_EXPLORE" 2>&1)"
+EXIT=$?
+assert_neq "0" "$EXIT" "secret prompt refuses before spawn (exit non-zero)"
+assert_contains "$OUT" "outbound_secret" "secret prompt refusal names outbound_secret"
+assert_file_absent "$MARKER" "engine never spawned on a refused prompt"
+assert_not_contains "$OUT" "$GHPTOK" "secret prompt refusal never carries the matched token"
+rm -f "$MARKER"
 
 # 6. Cleanliness check of the test tmp directory and git status
 assert_eq "" "$(git -C "$SBX" status --porcelain)" "final repo git status is clean"

@@ -90,5 +90,23 @@ OUT="$(stub_run other)"
 assert_contains "$OUT" '"status": "no_verdict"' "other transport failure is no_verdict"
 assert_not_contains "$OUT" 'output_budget_exhausted' "other transport failure keeps the generic message"
 
+# Outbound secret scan (Fleet-Task: 01MB03D9A5BFF7TQC13MYHFCZA): the assembled prompt is
+# scanned before the HTTP POST. A ghp_ token in the --diff-file content refuses with the
+# first hit's line number and category only; the mock server must see NO new call (the
+# request never leaves). The fake token is assembled at runtime so the source never
+# carries a full token shape; the clean-diff negative control is the runs above.
+CALLS_BEFORE="$(grep -c '^\[call=' "$LOG" 2>/dev/null || true)"
+SECRETDIFF="$TEST_TMP/secret.diff"
+GHPTOK="gh""p_$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+printf 'diff --git a/x b/x\n+key %s\n' "$GHPTOK" > "$SECRETDIFF"
+OUT="$(env -u AUTOPILOT_SESSION_ID ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TOK" \
+  node "$JS" --model GLM-5 --no-exam-lane --diff-file "$SECRETDIFF" 2>&1 < /dev/null)"; EXIT=$?
+assert_neq "0" "$EXIT" "secret diff refuses before any HTTP call (exit non-zero)"
+assert_contains "$OUT" "outbound_secret" "secret diff refusal names outbound_secret"
+assert_contains "$OUT" "token_prefix" "secret diff refusal names the hit category"
+assert_not_contains "$OUT" "$GHPTOK" "secret diff refusal never carries the matched token"
+CALLS_AFTER="$(grep -c '^\[call=' "$LOG" 2>/dev/null || true)"
+assert_eq "$CALLS_BEFORE" "$CALLS_AFTER" "mock server saw no new call (HTTP never sent)"
+
 kill "$MPID" 2>/dev/null
 finalize_test

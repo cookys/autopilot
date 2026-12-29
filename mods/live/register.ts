@@ -82,7 +82,7 @@ import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { PANE_COLS, decideDockNext, wideNext } from './wide/geometry'
+import { PANE_COLS, WIDE_MIN_ROWS, decideDockNext, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -3246,7 +3246,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
     bandWide = v5On && wideNext(bandWide, termCols, rows)
-    decideDock = v74 && decideDockNext(decideDock, termCols)
+    decideDock = v74 && rows < WIDE_MIN_ROWS && decideDockNext(decideDock, termCols)
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }

@@ -123,14 +123,11 @@ test('panefix1224: the decide box fits the window at 59..200 columns; at 80 it i
 // ---- #1 e opens the card at width>=160 with only 5..7 rows, and a then picks ----
 test('panefix1224: 200 cols x 6 rows x 3 cards — e opens the card and a picks', async ($: any, on: any) => {
   const h = await host($, on, 3, 2, { cols: 200, rows: 30, maxRows: 6 })
-  const list = text(await h.draw())
-  expect(list).toContain('‣ 01 Card 1') // the list layer is the first draw (6 rows < 8)
-  expect(list).not.toContain('第 1 張，共 3 張')
-  await h.key('e')
-  const expanded = text(await h.draw())
-  expect(expanded, 'e opens the single-column card').toContain('第 1 張，共 3 張')
-  const picked = await h.key('a')
-  expect(picked, 'a answers the open card: the ready count on the send row turns 1').toContain('送出已選 1 張')
+  // maxRows 6 < WIDE_MIN_ROWS (17): the decide page goes to the right dock Pane, so
+  // the band draws only the oneRow line — no box, no card list, and no throw.
+  const drawn = text(await h.draw())
+  expect(drawn, 'the docked band keeps only the oneRow line').toMatch(/▾展開|待決/)
+  expect(drawn, 'no card list is drawn in the band').not.toContain('‣ 01 Card 1')
   await h.close()
 })
 

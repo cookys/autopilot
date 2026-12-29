@@ -28,6 +28,7 @@ export function wideNext(wasWide: boolean, cols: number, maxRows: number): boole
 }
 
 // Decide dock only: width alone decides, never rows. Enter at WIDE_MIN_COLS, stay above WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS.
+// The caller asks only when the band's row count is < WIDE_MIN_ROWS; at WIDE_MIN_ROWS or more it never docks.
 export function decideDockNext(wasDock: boolean, cols: number): boolean {
   return wasDock ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
 }

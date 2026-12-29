@@ -499,10 +499,14 @@ fi
 if [[ "$ROLE" == "foreman" ]]; then
   _skip=",${AUTOPILOT_FOREMAN_SKIP:-},"
   _foreman_route=""
-  for _rung in 'grok:grok-4.7' 'cursor:grok-4.7-low'; do
-    _rung_runner="${_rung%%:*}"
-    _rung_model="${_rung##*:}"
-    if [[ "$_rung_runner" == grok ]]; then _rung_bin="${GROK_BIN:-grok}"; else _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}"; fi
+  while IFS=$'\t' read -r _rung_runner _rung_model _rung_effort; do
+    case "$_rung_runner" in
+      grok) _rung_bin="${GROK_BIN:-grok}" ;;
+      cursor) _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}" ;;
+      codex) _rung_bin="${CODEX_BIN:-codex}" ;;
+      claude-native) _rung_bin="${CLAUDE_BIN:-claude}" ;;
+      *) continue ;;
+    esac
     [[ "$_skip" == *,${_rung_runner},* ]] && continue
     command -v "$_rung_bin" >/dev/null 2>&1 || continue
     # Quota skip (fleet 01MAHKD57QE2GQD5DT809D976X): a rung whose quota is exhausted
@@ -524,9 +528,9 @@ if [[ "$ROLE" == "foreman" ]]; then
       echo "warning: cursor rung skipped (broker socket active, requires composer model)" >&2
       continue
     fi
-    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"low\"}"
+    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"${_rung_effort}\"}"
     break
-  done
+  done < <(node "$SCRIPT_DIR/lib/routing-table.js" foreman-order)
   if [[ -n "$_foreman_route" ]]; then
     _foreman_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_foreman_route")"
     finish_ok "$_foreman_model" "${_foreman_route%\}},\"source\":\"default\"}"

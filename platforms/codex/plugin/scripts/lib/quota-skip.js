@@ -70,6 +70,17 @@ function newestSeen(rows) {
   return best;
 }
 
+function newestAccounts(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.alias || '';
+    const group = groups.get(key) || [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(newestSeen);
+}
+
 function ownCourier(env) {
   const addr = String((env && env.FLEET_ADDRESS) || '').split('@')[0].trim();
   const parts = addr.split('/').filter(Boolean);
@@ -243,7 +254,15 @@ function capabilityExhausted(runner, nowMs) {
 function exhaustedReason(opts, nowMs) {
   if (DIRECT_QUOTA_RUNNERS.has(opts.runner)) {
     const fleet = readFleetQuota(opts, nowMs);
-    return directQuotaExhausted(opts, fleet, nowMs);
+    if (opts.runner === 'codex') return directQuotaExhausted(opts, fleet, nowMs);
+    const model = String(opts.model || '').trim();
+    if (!model) return null;
+    const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
+    const rows = fleet.ok ? fleetRows(fleet.data).filter((r) => r.harness === 'agy' && r.pool === pool) : [];
+    const accounts = newestAccounts(rows);
+    if (!accounts.length) return directQuotaExhausted(opts, fleet, nowMs);
+    const reasons = accounts.map((row) => directQuotaExhausted(opts, { ok: true, data: [row] }, nowMs));
+    return reasons.every(Boolean) ? reasons[0] : null;
   }
   const engine = runnerToEngine(opts.runner);
   if (!engine) {
@@ -256,8 +275,17 @@ function exhaustedReason(opts, nowMs) {
     return `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄${at ? `，重置/觀察 ${localResetStamp(at) || at}` : ''}）`;
   }
   const fleet = readFleetQuota(opts, nowMs);
+  const rows = fleet.ok && Array.isArray(fleet.data) ? fleet.data.filter((r) => r && (r.harness === engine || r.engine === engine)) : [];
+  if (rows.length) {
+    const accounts = newestAccounts(rows);
+    const reasons = accounts.map((row) => exhaustedReasonForQuota(opts, engine, quotaFromEntry(row), nowMs));
+    return reasons.every(Boolean) ? reasons[0] : null;
+  }
   const q = fleet.ok ? quotaFromEntry(entryFor(fleet.data, engine)) : null;
-  if (!q) return null;
+  return q ? exhaustedReasonForQuota(opts, engine, q, nowMs) : null;
+}
+
+function exhaustedReasonForQuota(opts, engine, q, nowMs) {
   // Whichever window carries a number decides (the larger one); only when BOTH read
   // as null is the quota unreadable. used_7d=null + used_5h=100 is an exhausted 5h
   // window, not a missing reading.

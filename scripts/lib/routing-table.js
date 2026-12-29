@@ -269,6 +269,10 @@ function implementerEngine(name, opts = {}) {
   return out;
 }
 
+function foremanOrder() {
+  return load().foreman_order || [];
+}
+
 function trio() {
   const seats = load().trio;
   if (!Array.isArray(seats)) {
@@ -375,6 +379,10 @@ function main(argv) {
     if (route) process.stdout.write(`${route.endpoint}\n`);
     return 0;
   }
+  if (cmd === 'foreman-order') {
+    for (const row of foremanOrder()) process.stdout.write(`${row.runner}\t${row.model}\t${row.effort}\n`);
+    return 0;
+  }
   if (cmd === 'trio') {
     process.stdout.write(`${JSON.stringify(trio())}\n`);
     return 0;
@@ -394,6 +402,7 @@ module.exports = {
   engineSelectable,
   endpointMaxRunning,
   trio,
+  foremanOrder,
   seatPreference,
   lanes,
   pace,

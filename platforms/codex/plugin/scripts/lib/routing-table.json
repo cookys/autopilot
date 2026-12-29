@@ -1,4 +1,10 @@
 {
+  "foreman_order": [
+    {"runner":"grok","model":"grok-4.7","effort":"low"},
+    {"runner":"cursor","model":"grok-4.7-low","effort":"low"},
+    {"runner":"codex","model":"gpt-6.1-terra","effort":"medium"},
+    {"runner":"claude-native","model":"claude-sonnet-5-6","effort":"medium"}
+  ],
   "roles": {
     "planner": { "model": "sonnet", "mode": "plan", "agent": "autopilot:planner" },
     "reviewer": { "model": "gemini-4-neon-high", "mode": "plan", "agent": "autopilot:reviewer", "runner": "agy", "effort": "high" },

@@ -114,7 +114,7 @@ out=$($S --apply '*' 2>&1); rc=$?; ok "第6項 拒收萬用字元" '[ $rc = 2 ] 
 out=$($S --apply $'bad\nname' 2>&1); rc=$?; ok "換行檔名被拒" '[ $rc = 2 ] && has "newline in filename" && none'
 out=$(env -u SEAT_GIT_NAME -u SEAT_GIT_EMAIL -u FLEET_ADDRESS $S n 2>&1); rc=$?; ok "沒有提交身分會停" '[ $rc = 2 ] && has 沒有提交身分 && none'
 out=$(GITLEAKS_BIN=$T/leak $S --apply n 2>&1); rc=$?; ok "第6項 掃到金鑰就停、退出暫存" '[ $rc = 2 ] && has 疑似金鑰 && none && [ -z "$(git diff --cached --name-only)" ]'
-git rm -q --cached a; echo x >> a; out=$(GITLEAKS_BIN=$T/leak $S --apply a 2>&1); ok "掃描失敗保留已暫存的刪除" '[ "$(git diff --cached --name-status)" = "$(printf 'D\ta')" ]'; git reset -q; git checkout -q -- a
+git rm -q --cached a; echo x >> a; out=$(GITLEAKS_BIN=$T/leak $S --apply a 2>&1); ok "掃描失敗保留已暫存的刪除" '[ "$(git diff --cached --name-status)" = $'D\ta' ]'; git reset -q; git checkout -q -- a
 out=$(GITLEAKS_BIN=$T/broken $S --apply n 2>&1); rc=$?; ok "第6項 掃描壞掉就停" '[ $rc = 2 ] && has 沒跑成 && none'
 out=$(GITLEAKS_BIN=$T/nothere $S --apply n 2>&1); rc=$?; ok "第6項 沒有掃描工具就停" '[ $rc = 2 ] && none'
 printf orig > p1; git add p1; b1=$(git rev-parse ":p1"); printf worktree > p1

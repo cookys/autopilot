@@ -23,6 +23,8 @@ git -C "$TEST_TMP/repo" init -q
 git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
 git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 
+# The classic single-shot path reads the local gateway's free slots before the lease.
+export AUTOPILOT_LOCAL_SLOTS_CMD="printf '{\"free\":9,\"draining\":false}'"
 # The fake fleet. `tasks --assignee` must return a readable (possibly empty)
 # JSON array so the opt-in gate does not fail closed on an unreadable queue;
 # with an empty queue the gate judges the show row, whose refill_ok:true opts

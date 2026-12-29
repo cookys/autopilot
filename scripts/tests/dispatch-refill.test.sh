@@ -2240,6 +2240,7 @@ done
 # nothing dispatched; a readable free count dispatches as before (the control).
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"; rm -f "$HOME/target-calls"
 printf '%s\n' '{"free":0,"draining":false}' > "$TEST_TMP/gw-default.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01CCCCCCCCCCCCCCCCCCCCCCCC 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'single-shot (free 0): exits 0'
 assert_contains "$out" 'refill: slots_full' 'single-shot (free 0): a full gateway names slots_full'

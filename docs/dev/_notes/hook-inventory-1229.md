@@ -2,7 +2,7 @@
 
 資料：本機 14 天 hook-log／proc-row 量測。墓碑是刻意保留給未重載席位的，刪除日起滿 14 天才可刪（hooks/hook-tombstone.test.js）；本單只刪滿期的 close-dangling-guard（12-08）、pm-waive-receipt（12-09）。
 
-| 檔名 | 接線 | 14 天命中 | 中位毫秒 | 建議 | 防什麼事故 |
+| 檔名 | 接線 | 14 天紀錄筆數（含放行，非擋下次數） | 中位毫秒 | 建議 | 防什麼事故 |
 |---|---|---|---|---|---|
 | session-start.js | hooks.json | 6 | 5668 | 留 | 查不到（SessionStart 注入席位 context；v2.7.2 sh→Node） |
 | failure-escalation.js | chain | 488 | 1 | 留 | Bash 連續失敗依次數升級要求（L0 審計→L4 結構化報告），防「同法重試不改路徑」 |

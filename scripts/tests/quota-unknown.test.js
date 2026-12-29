@@ -1,15 +1,20 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { paceFromQuota } = require('../lib/quota-table');
 const { selectEngine, loadPools, loadRoles } = require('../pace-select');
 const now = new Date('2026-12-27T10:00:00Z');
-const env = { HOME: process.env.HOME, AUTOPILOT_LIVE_DIR: process.env.HOME, AUTOPILOT_DISPATCH_RUNS_DIR: process.env.HOME, AUTOPILOT_TEST_CN_GATE_OFF: '1' };
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-unknown-'));
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+const env = { HOME: home, AUTOPILOT_LIVE_DIR: home, AUTOPILOT_DISPATCH_RUNS_DIR: home, AUTOPILOT_TEST_CN_GATE_OFF: '1' };
 const row = (harness, pct, extra = {}) => ({ kind: 'harness', harness, alias: harness, seven_day_pct: pct, last_read_ms: now.getTime(), windows: [{ kind: 'seven_day', used_pct: pct, resets_at_ms: now.getTime() + 86400000 }], ...extra });
 const select = (rows, keys) => {
   const pace = paceFromQuota({ rows, now, env }).pace;
   const roles = { ...loadRoles(), implementer: keys, priority: { implementer: keys }, PACE_CEILING_PCT: 100 };
-  return { pace, result: selectEngine({ pace, pools: loadPools(), roles, role: 'implementer', now, env, checkEndpoint: () => true, cwd: process.env.HOME }) };
+  return { pace, result: selectEngine({ pace, pools: loadPools(), roles, role: 'implementer', now, env, checkEndpoint: () => true, cwd: home }) };
 };
 test('stale codex is eligible as unknown, behind a current reading', () => {
   const stale = row('codex', 80, { stale: true });

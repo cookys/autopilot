@@ -9,11 +9,11 @@
 | pm-intake-a.js（+.sh） | hooks.json | 150 | 46 | 留 | 查不到（PM 席 prompt 過 pm-intake，## hits ≤10 行注入 context） |
 | per-turn-gate.js | chain | 0 | - | 留 | 專案注入 verifier 每輪尾驗證，違規一次擋 stop 叫模型當輪修（BL-0055 phase 2，預設 OFF） |
 | session-poll-warn.js | chain | 0 | - | 留 | 席位把長命輪詢／排程留在 session 記憶（/clear 即失）→ 導向 fleet watch 與 waiting_on |
-| operator-quote-source-guard.js（+.sh） | hooks.json | 5 | 51 | 留 | gpu-lead 11-29：模型捏造操作員原話（「對調好了，等會開機」）被轉述，操作員被傳沒說過的話 |
+| operator-quote-source-guard.js（+.sh） | hooks.json | 5 | 51 | 留 | gpu-lead 11-29：模型捏造操作員原話被轉述，操作員被傳沒說過的話 |
 | commit-secret-scan.js | opt-in | 0 | - | 留 | 防 secret 進 commit（git commit 時硬擋，共用 secret-patterns） |
 | bash-workdir-prefix.js | chain | 0 | - | 留 | AR finding c01：Bash 每次呼叫後 cwd 重置，席位每條都重打 cd；hook 自己前置 |
 | unmerged-ship-advisory.js（+.sh） | hooks.json | 6 | 1883 | 留 | SHIP-AS-IS 分支等批次數小時未合、無人注意到（跑 check-unmerged-ship.js --notify） |
-| claude-home-read-guard.js | chain | 14624 | 23 | 留 | 跨席位讀寫彼此的 ~/.claude 設定與憑證（card 例外；registry 事故 01M7YMZ06ZQRH4QAQF30XCMTNZ） |
+| claude-home-read-guard.js | chain | 14624 | 23 | 留 | 跨席位讀寫彼此的 Claude 設定目錄與憑證（card 例外；registry 事故 01M7YMZ06ZQRH4QAQF30XCMTNZ） |
 | state-checkpoint.js | hooks.json | 8 | 8678 | 留 | v2.7.1 靠 Claude Edit-append context、高負載常整段丟；v2.7.2 自解析 transcript 寫 verbatim |
 | native-msg-record.js | hooks.json | 1391 | 46 | 留 | 查不到（敏感請求——憑證/金鑰/scope/核准——登記出箱供追溯） |
 | context-land-gate.js | chain | 37 | 142 | 留 | 2026-12 前只為一句 handoff 提醒擋 stop 3757 次（ctl 席全機隊最多）；改 prompt-only（01MA7R9VKDB3BBTVEJJW4R13CZ） |
@@ -52,7 +52,7 @@
 | ask-decision.js | hooks.json | 0 | - | 留 | 防「要 owner 決定的問題只活在 chat 被捲走」：AskUserQuestion 寫 decision/2 條目（skill-text 版 eval 0/10） |
 | agent-usage-close.js | hooks.json | 3 | 54 | 留 | 查不到（PostToolUse Agent/Task 補同一 run_id 的 dispatch_usage 結尾行） |
 | native-msg-flush.js | hooks.json | 93 | 97 | 留 | 查不到（mcp__fleet__* 時把 native 訊息出箱 flush 掉） |
-| session-handoff.js | hooks.json | 2 | 57 | 留 | 查不到（SessionEnd 寫 machine handoff state 到 ~/.autopilot，不寫 repo） |
+| session-handoff.js | hooks.json | 2 | 57 | 留 | 查不到（SessionEnd 寫 machine handoff state 到家目錄下的狀態區，不寫 repo） |
 | plan-receipt.js | hooks.json | 2 | 44 | 留 | 查不到（task_accept 後對含 Plan/Phase 行的單找最新證據寫收據） |
 | session-mode-refresh.js | hooks.json | 150 | 80 | 留 | /clear 會發 SessionEnd 但不保證重發 SessionStart → UserPromptSubmit fallback 刷新（01M7YVR04S7M46JNCTRGR68C47） |
 | awaiting-owner.js | hooks.json | 81 | 70 | 留 | 查不到（Claude Code 等人類期間維護 <live>/attention/<sid>.json，僅 pending 時存在） |

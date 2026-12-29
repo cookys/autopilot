@@ -40,7 +40,7 @@ docs/                projects/ (active + archive), plans/, BACKLOG.md, CHANGELOG
 ## PR / contribution
 
 - **Branch naming**: `feat/<scope>`, `fix/<scope>`, `chore/<scope>`, `docs/<scope>`. Multi-phase work: `<type>/v<version>-<short-name>`.
-- **Commit messages**: Conventional Commits style (`type(scope): summary`); one logical change per commit.
+- **Commit messages**: Conventional Commits style (`type(scope): summary`); one logical change per commit; for phased work, each phase is an independent commit (bisect-friendly).
 - **Severity in PR descriptions**: use the unified `🔴 / 🟠 / 🟡 / 🔵` vocabulary for reviewer findings.
 - **Plans go in `docs/plans/`** with date prefix (`YYYY-MM-DD-<name>.md`).
 - **Spike before assert**: any cross-platform claim (env var, CLI subcommand, directory path) must be verified by official-doc URL or by running the real tool before it is written into reference material.

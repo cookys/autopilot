@@ -7,7 +7,7 @@
 - L19-30 How we work｜留｜防主線留前景工作、輪詢燒 context、未驗收停；L28 sleep 括註改短（規則保留）
 - L33-43 Worktree/分支衛生｜留｜防誤提交主幹、孤兒 worktree、live 跑未 pin 分支；安全類憑證禁令在 L42/L75 保留
 - L47 歷史句｜刪｜2026-12-27 瘦身前全文連結刪（檔案仍在封存目錄，可自行查）
-- L51「3 methodology agents」｜刪｜ls agents/*.md 實查為 10 檔（foreman/hands/implementer 等），舊數不存在；改為 34 skills、62 hooks（check-hook-inventory 實跑確認）
+- L51「3 methodology agents」｜留｜hooks/tests/skill-count-metadata.test.sh 逐字檢查；hook 數改為 62（check-hook-inventory 實跑確認）
 - L55 script-guidance 連結｜改短｜正本在 scripts/CLAUDE.md，引導表已指向
 - L57-77 Process rules｜留｜含憑證禁令、CN gate 受限雲端禁令、無 hosted CI 裁定、安全類不可消失
 - L79-90 Don't｜留｜含不推公開庫（L90）、不宣稱未驗證跨平台事實

@@ -928,7 +928,7 @@ function grepScope(name, args, git = false) {
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
       continue;
     }
-    if (/^-\d+$/.test(a)) continue;
+    if (/^-\d+$/.test(a)) { out.context = true; continue; }
     if (a === '-') return null;
     for (let k = 1; k < a.length; k += 1) {
       const ch = a[k];
@@ -1076,6 +1076,16 @@ function phraseBranchesOk(pattern) {
   }
   return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r`]/.test(b) && phraseBeyondKey(b));
 }
+// A phrase match proves nothing about the range searched, so the early return needs the
+// range itself to be source-only: non-recursive over proven source files (unknown kind
+// accepted, as in isSourceFile with mustExist=false), or a recursive walk limited by
+// --include/-g/-t to source and reading source. Unrestricted recursive operands fall
+// through to the grepReadsSource check below.
+function phraseScopeSafe(scope, kind) {
+  if (!scope.files.length) return false;
+  if (!scope.recursive) return scope.files.every((f) => isSourcePath(f) && (kind(f) === 'file' || kind(f) === 'tracked' || kind(f) === null));
+  return scope.scopes.length > 0 && scope.scopes.every(Boolean) && grepReadsSource(scope, kind);
+}
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
@@ -1104,7 +1114,7 @@ function searchIsSafe(name, args, ctx) {
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if ((feed === 'none' || feed === 'clean') && !scope.invert && !scope.context && !scope.nullData && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
-    && scope.patterns.every((p) => phraseBranchesOk(p))) return true;
+    && scope.patterns.every((p) => phraseBranchesOk(p)) && phraseScopeSafe(scope, ctx.kind || unknownKind)) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
 }

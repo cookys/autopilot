@@ -1,6 +1,6 @@
 // console v5 P1: the wide-band switch (hysteresis) and the Tab page cycle.
 import { test, expect } from 'claude-code/testing'
-import { wideNext, BAND_ROWS, BAND_COLS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
+import { wideNext, decideDockNext, BAND_ROWS, BAND_COLS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import { routeKey } from '../pages/keys'
 import { V74_PAGES } from '../v74/contract'
 
@@ -20,6 +20,25 @@ test('P1 wide switch: hysteresis, 197 stays wide, 196 leaves; too few rows alway
 
 test('P1 geometry constants match the design', () => {
   expect([BAND_ROWS, BAND_LIST_COLS, BAND_REPLY_COLS, BAND_COLS]).toEqual([17, 36, 70, 110])
+})
+
+test('decideDockNext: width alone decides; 209 enters regardless of rows (0 / 7 / 16 / 47)', () => {
+  // decideDockNext takes no rows argument: every row count is the same width-only judgment.
+  for (const _rows of [0, 7, 16, 47]) expect(decideDockNext(false, 209)).toBe(true)
+  expect(decideDockNext(false, 200)).toBe(true)
+})
+
+test('decideDockNext: 199 does not enter; hysteresis 197 stays, 196 leaves', () => {
+  expect(decideDockNext(false, 199)).toBe(false)
+  expect(decideDockNext(true, 197)).toBe(true)
+  expect(decideDockNext(true, 196)).toBe(false)
+  expect(decideDockNext(false, 197)).toBe(false)
+})
+
+test('decideDockNext: zero / negative width never enters', () => {
+  expect(decideDockNext(false, 0)).toBe(false)
+  expect(decideDockNext(false, -1)).toBe(false)
+  expect(decideDockNext(true, 0)).toBe(false)
 })
 
 const st = (page: string, wide: boolean) => ({ page, paneFocus: true, focusedButton: false, textMode: false, wide })

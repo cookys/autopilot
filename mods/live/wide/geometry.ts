@@ -3,6 +3,7 @@
 
 export const WIDE_MIN_COLS = 200 // enter W at this width (209x49 is the measured case)
 export const WIDE_MIN_ROWS = 17 // the band's height at 209x49 (the host's floor(rows/2) includes the prompt)
+export const DECIDE_DOCK_MAX_ROWS = 10 // band rows below this go to the decide dock (the box at <10 rows only has the list layer); at 10 rows or more the band box stays
 export const WIDE_HYSTERESIS_COLS = 4 // once in W, leave only at WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS (196) or less: 197 stays W, 196 leaves
 
 export const BAND_ROWS = 17
@@ -25,4 +26,10 @@ export function bandBodyRowsFor(hostRows?: number, promptRows = 5): number {
 export function wideNext(wasWide: boolean, cols: number, maxRows: number): boolean {
   if (!(maxRows >= WIDE_MIN_ROWS)) return false
   return wasWide ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
+}
+
+// Decide dock only: width alone decides, never rows. Enter at WIDE_MIN_COLS, stay above WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS.
+// The caller asks only when the band's row count is < WIDE_MIN_ROWS; at WIDE_MIN_ROWS or more it never docks.
+export function decideDockNext(wasDock: boolean, cols: number): boolean {
+  return wasDock ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
 }

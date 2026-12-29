@@ -24,7 +24,7 @@ const CARRY_TRIGGERS = new Set(['precompact', 'stop', 'seat-close']);
 
 function parseArgs(argv) {
   const o = {};
-  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--seat-lease-id': 'seat_lease_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
+  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--transcript-path': 'transcriptPath', '--seat-lease-id': 'seat_lease_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--no-carry') { o.noCarry = true; continue; }
     const k = map[argv[i]];
@@ -74,7 +74,13 @@ function write(opts) {
   if (!['pm', 'worker'].includes(role)) return { exit: 3, error: '--role must be pm or worker' };
   if (!store.TRIGGERS.has(trigger)) return { exit: 3, error: 'bad --trigger' };
   const timeoutMs = Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 3000);
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id, transcriptPath: opts.transcriptPath });
+
+  // A supplied transcript that yielded no operator line is an error, not an
+  // empty field: refuse loudly instead of writing a handoff with no operator.
+  if (typeof opts.transcriptPath === 'string' && opts.transcriptPath && profile.last_operator_error) {
+    return { exit: 2, error: `last_operator unavailable: ${profile.last_operator_error}` };
+  }
 
   if (trigger === 'precompact' && (opts.noteFile || opts.noteObj)) return { exit: 3, error: 'precompact never writes a new model section (it carries the previous one)' };
   let noteText = null;
@@ -117,7 +123,7 @@ function write(opts) {
         `seat_lease_id: ${opts.seat_lease_id || 'null'}`, `work_cursor: ${profile.work_cursor || ''}`,
         `seq: ${ctx.seq}`, `ts: ${ctx.ts}`, `trigger: ${trigger}`, `prev_file: ${ctx.prev ? ctx.prev.file : ''}`,
         `prev_sha16: ${ctx.prev ? ctx.prev.sha16 : ''}`, `model_note: ${status}`, `carried_from: ${carriedFrom === null ? '' : carriedFrom}`,
-        `hub_truncated: ${profile.hub_truncated}`, '---', '',
+        `hub_truncated: ${profile.hub_truncated}`, `last_operator: ${JSON.stringify(profile.last_operator || '')}`, '---', '',
       ];
       const mech = ['## 機械段'];
       for (const [name, data] of Object.entries(profile.sources)) {

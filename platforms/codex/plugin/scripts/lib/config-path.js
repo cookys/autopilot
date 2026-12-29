@@ -105,7 +105,7 @@ function normMode(raw, where, warnings) {
 function normPerModel(raw, warnings) {
   if (raw === undefined || raw === null) return [];
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    warnings.push('context_budget per_model is not an object of "<model glob>": { t1, t2 }, so it is ignored');
+    warnings.push('context_budget per_model is not an object of "<model glob>": { t1, t2, window, autoCompactWindow }, so it is ignored');
     return [];
   }
   const out = [];
@@ -116,15 +116,19 @@ function normPerModel(raw, warnings) {
     }
     const e = { pattern };
     for (const [k, v] of Object.entries(entry)) {
-      if (k !== 't1' && k !== 't2') {
-        warnings.push(`context_budget per_model "${pattern}" key "${k}" is not t1|t2, so it is ignored`);
+      if (k !== 't1' && k !== 't2' && k !== 'window' && k !== 'autoCompactWindow') {
+        warnings.push(`context_budget per_model "${pattern}" key "${k}" is not t1|t2|window|autoCompactWindow, so it is ignored`);
       } else if (!Number.isInteger(v) || v <= 0) {
         warnings.push(`context_budget per_model "${pattern}" ${k} ${JSON.stringify(v)} is not a positive integer, so it is ignored`);
       } else {
         e[k] = v;
       }
     }
-    if (e.t1 !== undefined || e.t2 !== undefined) out.push(e);
+    if (e.window !== undefined && e.autoCompactWindow !== undefined && e.autoCompactWindow > e.window) {
+      warnings.push(`context_budget per_model "${pattern}" autoCompactWindow ${e.autoCompactWindow} exceeds window ${e.window}, so autoCompactWindow is ignored`);
+      delete e.autoCompactWindow;
+    }
+    if (e.t1 !== undefined || e.t2 !== undefined || e.window !== undefined || e.autoCompactWindow !== undefined) out.push(e);
   }
   return out;
 }
@@ -156,6 +160,19 @@ function applyPerModel(cfg, modelId) {
   if (m.t2 !== undefined && !cfg.envT2) { out.t2 = m.t2; out.explicitT2 = true; }
   out.perModelMatch = m.pattern;
   return out;
+}
+
+// The matching per_model entry's window/autoCompactWindow (same longest-literal glob match as
+// applyPerModel), or null when no entry matches or carries either key. autoCompactWindow above
+// window is dropped defensively (normPerModel already warns and drops it at parse time).
+function perModelWindow(cfg, modelId) {
+  const m = cfg ? matchPerModel(cfg.perModel, modelId) : null;
+  if (!m || (m.window === undefined && m.autoCompactWindow === undefined)) return null;
+  const out = {};
+  if (Number.isInteger(m.window) && m.window > 0) out.window = m.window;
+  if (Number.isInteger(m.autoCompactWindow) && m.autoCompactWindow > 0
+    && !(out.window !== undefined && m.autoCompactWindow > out.window)) out.autoCompactWindow = m.autoCompactWindow;
+  return Object.keys(out).length ? out : null;
 }
 
 // Positive integer token count, else null (junk, 0, negatives, fractions are ignored). The one
@@ -250,4 +267,4 @@ function readContextBudget(opts) {
   return o.model ? applyPerModel(cfg, o.model) : cfg;
 }
 
-module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp, normWindowOverride };
+module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, perModelWindow, globToRegExp, normWindowOverride };

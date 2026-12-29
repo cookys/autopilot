@@ -12,7 +12,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
+const { readContextBudget, applyPerModel, perModelWindow } = require('../scripts/lib/config-path.js');
+const { resolveWindowTokens, inferWindowTokens, tiersForKnownWindow } = require('./context-budget-lib.js');
 const { budgetWarning } = require('../scripts/lib/compaction-handoff.js');
 const HOOK = path.join(__dirname, 'context-budget.js');
 
@@ -113,22 +114,27 @@ function usageLine(tokens) {
   return JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: {
     input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
 }
-function runHook(config, model, extraEnv = {}) {
+function runHook(config, model, extraEnv = {}, tokens = 210_000, settings = null, seedWindow = null) {
   const dir = tmp();
   const cfgFile = path.join(dir, 'config.json');
   fs.writeFileSync(cfgFile, JSON.stringify(config));
+  if (settings) {
+    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify(settings));
+  }
   const tpath = path.join(dir, 't.jsonl');
-  fs.writeFileSync(tpath, `${usageLine(210_000)}\n`);
+  fs.writeFileSync(tpath, `${usageLine(tokens)}\n`);
   const sid = 'pm-session';
   const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0 };
   if (model) seed.knownModel = model;
+  if (seedWindow) seed.knownWindow = seedWindow;
   fs.writeFileSync(path.join(dir, `${sid}.json`), JSON.stringify(seed));
   const env = {
     ...process.env, HOME: dir, AUTOPILOT_CONFIG_FILE: cfgFile, AUTOPILOT_CONTEXT_BUDGET_DIR: dir,
     AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), AUTOPILOT_MANAGED_SETTINGS_FILE: path.join(dir, 'none.json'),
-    CLAUDE_CODE_SESSION_ID: sid,
+    CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: sid,
   };
-  for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2']) delete env[k];
+  for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW']) delete env[k];
   Object.assign(env, extraEnv);
   return { ...spawnSync('node', [HOOK], { input: JSON.stringify({ transcript_path: tpath, session_id: sid }), encoding: 'utf8', env }), dir };
 }
@@ -140,6 +146,62 @@ test('hook: the remembered model picks the tiers (fable T2 200k fires at 210k; o
   assert.doesNotMatch(runHook(cfg, 'claude-opus-4-8[1m]').stderr, /Context budget T/);
   assert.doesNotMatch(runHook(cfg, undefined).stderr, /Context budget T/);
   assert.doesNotMatch(runHook(cfg, 'claude-fable-5', { AUTOPILOT_CONTEXT_BUDGET_T2: '400000' }).stderr, /Context budget T/);
+});
+
+test('per-model window: glimmer* 393216/350000 beats inference at 250k, never 1M/850k', () => {
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+  const c = read(cfg, {}, 'glimmer-1.5');
+  assert.deepStrictEqual(perModelWindow(c, 'glimmer-1.5'), { window: 393_216, autoCompactWindow: 350_000 });
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: perModelWindow(c, 'glimmer-1.5').window }), 393_216);
+  const tiers = tiersForKnownWindow(c, 393_216, 'session', 350_000);
+  assert.strictEqual(tiers.inferredWindow, 393_216);
+  assert.notStrictEqual(tiers.t2, 850_000);
+  assert.strictEqual(tiers.compactionPoint, 350_000);
+});
+
+test('per-model ACW does not override an env CLAUDE_CODE_AUTO_COMPACT_WINDOW (reverse: 250k env beats 350k per-model)', () => {
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+  // Point 350k -> t2 300k: 210k stays quiet. Env 250k -> t2 200k: 210k fires T2.
+  assert.doesNotMatch(runHook(cfg, 'glimmer-1.5', {}, 210_000).stderr, /Context budget T/);
+  assert.match(runHook(cfg, 'glimmer-1.5', { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '250000' }, 210_000).stderr, /Context budget T2/);
+});
+
+test('no per-model config: inference fallback unchanged (250k -> 1M)', () => {
+  assert.strictEqual(inferWindowTokens(250_000), 1_000_000);
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000 }), 1_000_000);
+  assert.strictEqual(perModelWindow(read({ context_budget: {} }, {}, 'x-1'), 'x-1'), null);
+});
+
+test('per-model window 262144 for a 250k observation resolves to 262144, live wins over configured', () => {
+  const c = read({ context_budget: { per_model: { 'small-*': { window: 262_144 } } } }, {}, 'small-1');
+  assert.deepStrictEqual(perModelWindow(c, 'small-1'), { window: 262_144 });
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: 262_144 }), 262_144);
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: 262_144, liveWindow: 1_000_000 }), 1_000_000);
+});
+
+test('illegal per-model window values warn and are ignored', () => {
+  const c = read({ context_budget: { per_model: {
+    'str-*': { window: '393216' },
+    'over-*': { window: 262_144, autoCompactWindow: 300_000 },
+    'ok-*': { window: 393_216, autoCompactWindow: 350_000 },
+  } } }, {}, 'str-1');
+  const w = c.warnings.join('\n');
+  assert.match(w, /"str-\*" window "393216" is not a positive integer/);
+  assert.match(w, /"over-\*" autoCompactWindow 300000 exceeds window 262144/);
+  assert.strictEqual(perModelWindow(c, 'str-1'), null);
+  assert.deepStrictEqual(perModelWindow(c, 'over-1'), { window: 262_144 });
+  assert.deepStrictEqual(perModelWindow(c, 'ok-1'), { window: 393_216, autoCompactWindow: 350_000 });
+});
+
+test('hook: switching knownModel re-derives window/T2 from the new model (acw cache keyed by model)', () => {
+  const cfg = { context_budget: { soft_trigger: 0, hard_trigger: 0, per_model: {
+    'big-*': { window: 393_216, autoCompactWindow: 350_000 },
+    'small-*': { window: 262_144 },
+  } } };
+  // big: point 350k -> t2 300k cap, 250k stays quiet; small: window 262144 -> t2 212144, 250k fires.
+  assert.doesNotMatch(runHook(cfg, 'big-1', {}, 250_000).stderr, /Context budget T/);
+  assert.match(runHook(cfg, 'small-1', {}, 250_000).stderr, /Context budget T[23]/);
+  assert.match(runHook(cfg, 'small-1', {}, 250_000).stderr, /per_model/);
 });
 
 test('hook: model.id of the fresh statusline live file picks the tiers', () => {
@@ -160,4 +222,66 @@ test('hook: model.id of the fresh statusline live file picks the tiers', () => {
   const r = run('claude-fable-5[1m]');
   assert.strictEqual(r.state.knownModel, 'claude-fable-5[1m]');
   assert.doesNotMatch(r.stderr, /Context budget T1/);
+});
+
+// ACW precedence (single rule, both paths): resolve() value wins unless it is
+// absent or a settings 'default'; then a per-model autoCompactWindow wins.
+const PM_ACW_CFG = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+const PM_ACW_ONLY_CFG = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { autoCompactWindow: 250_000 } } } };
+
+test('ACW precedence (a): model-specific resolve value beats per-model autoCompactWindow', () => {
+  // resolve model 200k -> t2 141950, so 210k fires; per-model 350k -> t2 300k would stay quiet.
+  const r = runHook(PM_ACW_CFG, 'glimmer-1.5', {}, 210_000, { modelSettings: { 'glimmer-1.5': { autoCompactWindow: 200_000 } } });
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+test('ACW precedence (d): env resolve value beats per-model autoCompactWindow', () => {
+  // env 250k -> t2 200k cap, so 210k fires; per-model 350k -> t2 300k would stay quiet.
+  const r = runHook(PM_ACW_CFG, 'glimmer-1.5', { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '250000' }, 210_000);
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+test('ACW precedence (c): no resolve value + only-autoCompactWindow per-model entry wins', () => {
+  // Remembered 1M window; per-model ACW 250k (no window in the entry) -> t2 200k cap, 210k fires.
+  // Without the per-model ACW the point would be 1M -> t2 850k, quiet.
+  const r = runHook(PM_ACW_ONLY_CFG, 'glimmer-1.5', {}, 210_000, null, 1_000_000);
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+test('inferred window: ACW-only per-model entry derives T2 from the ACW, not the 200K default', () => {
+  // No live/remembered/override window; 210k observed infers a 1M window. ACW-only
+  // per-model entry 120k -> point 120k, T2 = round((120k - 33k) * 0.85) = 74k.
+  // Without the ACW the 200K-calibrated default keeps T2 at 150k.
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { autoCompactWindow: 120_000 } } } };
+  const r = runHook(cfg, 'glimmer-1.5', {}, 210_000);
+  assert.match(r.stderr, /Context budget T2/);
+  assert.match(r.stderr, /\(threshold 74k\)/, r.stderr);
+  // reverse control: no ACW anywhere keeps the scaleTiers default (150k).
+  const plain = runHook({ context_budget: { soft_trigger: 0 } }, 'glimmer-1.5', {}, 210_000);
+  assert.match(plain.stderr, /\(threshold 150k\)/, plain.stderr);
+});
+
+function runLiveHook(config, modelId, tokens, settings) {
+  const live = fs.mkdtempSync('/dev/shm/ctxbud-pm-live-'); // RAM-backed, as readLive requires
+  made.push(live);
+  fs.chmodSync(live, 0o700);
+  fs.mkdirSync(path.join(live, 'context'), { mode: 0o700 });
+  fs.writeFileSync(path.join(live, 'context', 'pm-session.json'), JSON.stringify({
+    schema_version: 1, session_id: 'pm-session', written_at: new Date().toISOString(),
+    model: { id: modelId },
+    context_window: { context_window_size: 1_000_000, total_input_tokens: tokens },
+  }));
+  return runHook(config, undefined, { AUTOPILOT_LIVE_DIR: live }, tokens, settings);
+}
+
+test('ACW precedence (b): scope default resolve value loses to per-model autoCompactWindow (live path)', () => {
+  // Settings default 200k -> t2 141950 would fire at 210k; per-model 350k -> t2 300k cap stays quiet.
+  const r = runLiveHook(PM_ACW_CFG, 'glimmer-1.5', 210_000, { autoCompactWindow: 200_000 });
+  assert.doesNotMatch(r.stderr, /Context budget T/);
+});
+
+test('ACW precedence (e): live/statusline path uses per-model ACW when resolve has no value', () => {
+  // Per-model ACW 250k -> t2 200k cap, so 210k fires; no ACW -> point 1M -> t2 850k, quiet.
+  const r = runLiveHook(PM_ACW_ONLY_CFG, 'glimmer-1.5', 210_000, null);
+  assert.match(r.stderr, /Context budget T2/);
 });

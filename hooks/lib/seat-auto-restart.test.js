@@ -1108,3 +1108,10 @@ test('moveOldLog puts the claimed record back when an older process recreated th
   assert.deepEqual(fs.readFileSync(old, 'utf8').split('\n').filter(Boolean).sort(), ['first', 'late']);
   assert.deepEqual(fs.readdirSync(stateDir), ['auto-restart.log']);
 });
+
+test('hasRunningBackgroundWork: a running background task defers the clear; a completed one does not', () => {
+  const { hasRunningBackgroundWork } = require('./seat-auto-restart.js');
+  assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'running' }] }, null, {}), 1);
+  assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'completed' }] }, null, {}), 0);
+  assert.equal(hasRunningBackgroundWork({}, null, {}), 0);
+});

@@ -314,7 +314,18 @@
 #       [--campaign-contract <path>]            # sealed ICC boundary, prepended to prompt
 #       [--campaign-contract-sha256 <digest>]    # intake-bound digest for private snapshot
 #       [--campaign-seal <path>]                # intake-validated seal, rechecked at leaf admission
+#       [--base-preflight]                      # run the resolved acceptance
+#                                               #   commands at the base before
+#                                               #   dispatching (base_preflight);
+#                                               #   a red base refuses as an
+#                                               #   environment failure. Under
+#                                               #   --strict-contract the
+#                                               #   preflight is explicitly
+#                                               #   skipped (skipped_strict_contract).
 #       [--strict-contract]                     # required together with --contract-file
+#                                               #   Does not run base preflight
+#                                               #   (strict contract has its own
+#                                               #   acceptance checks).
 #       [--contract-file <path>]                # required together with --strict-contract
 #       [--write-scope <comma-separated paths>] # the worker may create or modify ONLY these
 #                                               #   paths. When absent, the scope is derived
@@ -13063,8 +13074,13 @@ NODE
 # worker starts) and is never recorded as a model failure. Off by default:
 # records base_preflight skipped_by_flag.
 run_base_preflight() {
-  if [ "${BASE_PREFLIGHT:-0}" -ne 1 ] || [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
+  if [ "${BASE_PREFLIGHT:-0}" -ne 1 ]; then
     BASE_PREFLIGHT_JSON="{\"status\":\"skipped_by_flag\",\"base\":\"${BASE_SHA:-}\",\"commands\":[]}"
+    return 0
+  fi
+  if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
+    BASE_PREFLIGHT_JSON="{\"status\":\"skipped_strict_contract\",\"base\":\"${BASE_SHA:-}\",\"commands\":[]}"
+    printf '%s\n' 'base_preflight: skipped under --strict-contract; the strict contract runs its own acceptance checks' >&2
     return 0
   fi
   if [ -z "${TIP_VERIFY_CMDS_JSON:-}" ] || [ "$TIP_VERIFY_CMDS_JSON" = "[]" ]; then

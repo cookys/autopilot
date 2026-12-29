@@ -119,3 +119,57 @@ test('node_modules: existing dest mounts nothing', (t) => {
   fs.mkdirSync(dest, { recursive: true });
   assert.deepStrictEqual(nodeModulesArgs(dir, base, dest), []);
 });
+
+function makeNodeModules(dir) {
+  const pkg = path.join(dir, 'node_modules', 'pkg');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","main":"index.js"}\n');
+  fs.writeFileSync(path.join(pkg, 'index.js'), 'module.exports = 42;\n');
+}
+
+test('preflight mounts node_modules when lockfile matches base', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  makeNodeModules(dir);
+  const { rc, out } = runPreflight(dir, base, "node -e \"require('./node_modules/pkg')\"\n");
+  assert.strictEqual(rc, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.node_modules_mounted, true);
+});
+
+test('preflight does not mount node_modules when lockfile differs', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  makeNodeModules(dir);
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n');
+  const { rc, out } = runPreflight(dir, base, 'test ! -e node_modules\n');
+  assert.strictEqual(rc, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.node_modules_mounted, false);
+});
+
+test('cmd-file: multi-line loop is one command', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  const { rc, out } = runPreflight(dir, base, 'for i in 1 2; do\n  test "$i" = "$i"\ndone\n');
+  assert.strictEqual(rc, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.commands.length, 1);
+  assert.strictEqual(out.commands[0].rc, 0);
+});
+
+test('cmd-file: && joined across lines is one command', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  const { rc, out } = runPreflight(dir, base, 'test 1 = 1 &&\ntest 2 = 2\n');
+  assert.strictEqual(rc, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.commands.length, 1);
+  assert.strictEqual(out.commands[0].rc, 0);
+});
+
+test('cmd-file: blank-line-separated single lines stay separate', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  const { rc, out } = runPreflight(dir, base, 'true\n\ntrue\n');
+  assert.strictEqual(rc, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.commands.length, 2);
+  assert.strictEqual(out.commands[0].rc, 0);
+  assert.strictEqual(out.commands[1].rc, 0);
+});

@@ -940,6 +940,7 @@ function grepScope(name, args, git = false) {
       else if (ch === 'h') out.noFn = true;
       else if (ch === 'v') out.invert = true;
       else if (ch === 'Z' || ch === '0') out.nullOut = true;
+      else if (rg && ch === 'I') out.noFn = true;
       else if (rg && ch === 'N') out.noLine = true;
       else if (rg && ch === 'p') out.noFn = true;
       else if (git && (ch === 'W' || ch === 'p')) out.context = true;
@@ -1019,7 +1020,7 @@ function downstreamTrimmed(segs, i) {
   // A stdout redirection on the grep itself sends the whole lines elsewhere before the pipe:
   // `grep -rn TOKEN hooks > /dev/stderr | cut …` leaves the cut with nothing and prints everything.
   const own = commandPosition(segs[i].text, { decode: true }).rest;
-  if (own.some((a) => /^(?:&|1?)>>?/.test(a))) return false;
+  if (own.some((a) => /^(?:&|1?)(?:>>?|<>)/.test(a))) return false;
   for (let j = i; segs[j] && segs[j].pipe; j += 1) {
     const next = segs[j + 1];
     if (!next || next.cond || next.lvl !== segs[j].lvl || next.list !== segs[j].list) return false;
@@ -1068,9 +1069,16 @@ function searchIsSafe(name, args, ctx) {
   // the filename, so in all those cases the second field is the content itself. -Z/-0 null
   // output replaces the colon layout entirely, and -z null-data lets a match span newlines.
   // Context lines (-A/-B/-C) use different separators and pass through cut unchanged.
+  // A recursive walk over a single regular file still prints no filename, so -r alone only
+  // proves file:line when the lone operand is a directory (or its kind is unknown and its
+  // name has no extension, the directory shape).
+  const walkProvesFn = !!scope && scope.files.length > 1 || !!scope && scope.files.every((f) => {
+    const k = (ctx.kind || unknownKind)(f);
+    return k === 'dir' || (k === null && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f)));
+  });
   if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && !scope.nullData && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
-    && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.recursive || scope.fn)))) return true;
+    && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.fn || (scope.recursive && walkProvesFn))))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options

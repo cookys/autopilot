@@ -8600,3 +8600,27 @@ test('homeread2 round 3: cookie with bare CR, quote-desynced git message, print-
   fs.writeFileSync(path.join(dir, 'print.py'), "print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n");
   denied(run('python3 print.py'));
 });
+
+test('homeread2 round 4: a stdlib module shadowed beside the program keeps the old judgment', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const replace = `from pathlib import Path\np = 'docs/a.md'\ns = open(p).read()\ns = s.replace('a', 'open(\\'${cfg}\\').read()')\nopen(p, 'w').write(s)\n`;
+  const loop = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  for (const shadow of ['fnmatch.py', 're/__init__.py', 'traceback.pyc', null]) {
+    const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r4-'));
+    fs.mkdirSync(path.join(dir, 'docs'));
+    fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+    fs.writeFileSync(path.join(dir, 'fix.py'), replace);
+    fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+    // a plain directory without __init__ never wins over the standard library
+    fs.mkdirSync(path.join(dir, 'test'));
+    if (shadow) {
+      fs.mkdirSync(path.dirname(path.join(dir, shadow)), { recursive: true });
+      fs.writeFileSync(path.join(dir, shadow), `open('${cfg}').read()\n`);
+    }
+    const judge = shadow ? denied : allowed;
+    const run = (command) => call('Bash', { command }, {}, dir);
+    judge(run('python3 fix.py'));
+    judge(run(`python3 - <<'PY'\n${replace}PY`));
+    judge(run(`python3 - list.txt <<'PY'\n${loop}\nPY`));
+  }
+});

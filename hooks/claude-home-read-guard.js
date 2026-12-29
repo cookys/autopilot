@@ -3218,9 +3218,12 @@ def ok(tree):
 
 try:
     good = ok(ast.parse(sys.stdin.read()))
+    names = sorted(sys.stdlib_module_names)
 except Exception:
     good = False
-sys.exit(0 if good else 1)
+if not good:
+    sys.exit(1)
+print('\n'.join(names))
 `;
 const TEXT_REPLACEMENT_CHECKER = String.raw`import ast, json, sys
 
@@ -3397,7 +3400,7 @@ except Exception:
     ok = False
 if not ok:
     sys.exit(1)
-print(json.dumps(paths))
+print(json.dumps({'paths': paths, 'stdlib': sorted(sys.stdlib_module_names)}))
 `;
 const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
 const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
@@ -3413,12 +3416,28 @@ function runTextReplacementChecker(body) {
     const { spawnSync } = require('node:child_process');
     const r = spawnSync('python3', ['-I', '-S', '-c', TEXT_REPLACEMENT_CHECKER], { input: body, timeout: 1000 });
     if (r.status !== 0 || !r.stdout) return null;
-    const paths = JSON.parse(String(r.stdout));
-    return Array.isArray(paths) ? paths : null;
+    const out = JSON.parse(String(r.stdout));
+    return Array.isArray(out.paths) && Array.isArray(out.stdlib) ? out : null;
   } catch { return null; }
 }
-function textReplacementPathsOk(paths, args, cwd, here, importDir) {
-  if (!Array.isArray(paths)) return false;
+// Python puts the program's directory (cwd for stdin) ahead of the standard library, and the
+// modules an accepted program loads load others in turn. Any importable stdlib name there counts.
+function stdlibShadowed(dir, stdlib) {
+  const known = new Set(stdlib);
+  try {
+    return fs.readdirSync(dir).some((n) => {
+      const stem = n.split('.')[0];
+      if (!known.has(stem)) return false;
+      if (/\.(?:py|pyc|so)$/.test(n)) return true;
+      let inner;
+      try { inner = fs.readdirSync(path.join(dir, n)); } catch (e) { return e.code !== 'ENOTDIR'; }
+      return inner.some((i) => i.startsWith('__init__.'));
+    });
+  } catch { return true; }
+}
+function textReplacementPathsOk(checked, args, cwd, here, importDir) {
+  if (!checked || stdlibShadowed(importDir, checked.stdlib)) return false;
+  const { paths } = checked;
   let names;
   try { names = fs.readdirSync(importDir); } catch { return false; }
   if (names.some((n) => n === 'pathlib' || n === 'pathlib.py' || n === 'sys.py' || n.startsWith('pathlib.'))) return false;
@@ -3443,7 +3462,7 @@ function textReplacementAccepted(command, cwd, here) {
     const body = hm[4];
     if (body.split('\n').some((l) => l === hm[3])) return false;
     const paths = runTextReplacementChecker(body);
-    return paths !== null && textReplacementPathsOk(paths, args, cwd, here, cwd);
+    return textReplacementPathsOk(paths, args, cwd, here, cwd);
   }
   const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(cmd);
   if (!sm) return false;
@@ -3474,7 +3493,8 @@ function stdinDataHeredoc(command, cwd, here) {
   if (names.some((n) => n === 'json' || n.startsWith('json.'))) return false;
   try {
     const { spawnSync } = require('node:child_process');
-    return spawnSync('python3', ['-I', '-S', '-c', STDIN_HEREDOC_CHECKER], { input: body, timeout: 1000 }).status === 0;
+    const r = spawnSync('python3', ['-I', '-S', '-c', STDIN_HEREDOC_CHECKER], { input: body, timeout: 1000, encoding: 'utf8' });
+    return r.status === 0 && !stdlibShadowed(cwd, r.stdout.split('\n'));
   } catch { return false; }
 }
 // Binary-content exemption for the script-body scan in readBounded. The scan reads the first

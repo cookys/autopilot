@@ -90,10 +90,15 @@ function ownCourier(env) {
 
 function hasReading(row) {
   if (!row || typeof row !== 'object') return false;
-  if (finiteOrNull(row.seven_day_pct) !== null || finiteOrNull(row.used_7d) !== null
-    || finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null) return true;
+  if (finiteOrNull(row.seven_day_pct) !== null || finiteOrNull(row.used_7d) !== null) return true;
+  // five_hour_na: the 5-hour sources carry no reading; the 7-day sources above
+  // still count. windowIdentity is a hoisted function declaration and does not
+  // depend on hasReading, so calling it here is safe.
+  if (row.five_hour_na !== true
+    && (finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null)) return true;
   return (Array.isArray(row.windows) ? row.windows : [])
-    .some((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+    .some((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null
+      && !(row.five_hour_na === true && windowIdentity(row, w) === 'five'));
 }
 
 // Prefer the newest row that actually carries a reading (top level or
@@ -198,34 +203,39 @@ function directQuotaExhausted(opts, fleet, nowMs) {
     const hit = capabilityExhausted(opts.runner, nowMs);
     return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
   }
-  const used = Math.max(...readings);
-  if (used < 100) {
+  // Per-window judgement (7-day first, so a both-exhausted row still reports
+  // the 7-day window): each window is decided on its own reset, never via a
+  // max / tie-break between the two. A window below 100%, or at >=100% with a
+  // reset already passed, is usable and the other window is still checked.
+  // A >=100% window with an unknown reset, and any non-counting stale window,
+  // is unreadable: an unexpired capability record confirms exhaustion, else
+  // that window is skipped and the other window is still checked.
+  for (const { value, isSeven } of [{ value: used7, isSeven: true }, { value: used5, isSeven: false }]) {
+    if (value === null) continue;
+    const resetMs = resetMsFor(row, value, isSeven);
+    const label = isSeven ? '7 日額度' : '5 小時額度';
     if (row.stale === true) {
-      // Stale below 100% is unreadable (only a stale 100% with a reset still ahead
-      // counts), so it falls back to an unexpired capability record like every
-      // other unreadable case above.
+      // Stale only counts at >=100% with a reset still ahead; other stale
+      // windows are unreadable (capability record decides, as above).
+      if (value >= 100 && resetMs !== null && resetMs > nowMs) {
+        const stamp = localResetStamp(new Date(resetMs).toISOString());
+        return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
+      }
       const hit = capabilityExhausted(opts.runner, nowMs);
-      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+      if (hit) return `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）`;
+      continue;
     }
-    return null; // readable and not exhausted — capability record does not apply
-  }
-  const isSeven = used7 !== null && (used5 === null || used7 >= used5);
-  const resetMs = resetMsFor(row, isSeven ? used7 : used5, isSeven);
-  if (row.stale === true) {
-    // Stale only counts at 100% with a reset still ahead; other stale rows are unreadable.
-    if (resetMs === null || resetMs <= nowMs) {
+    if (value < 100) continue; // readable and not exhausted — no capability lookup
+    if (resetMs === null) {
       const hit = capabilityExhausted(opts.runner, nowMs);
-      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+      if (!hit) continue;
+      return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${value}%（重置時間未知，capability 紀錄確認未過期）`;
     }
-  } else if (resetMs === null) {
-    const hit = capabilityExhausted(opts.runner, nowMs);
-    if (!hit) return null;
-    return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${used}%（重置時間未知，capability 紀錄確認未過期）`;
-  } else if (resetMs <= nowMs) {
-    return null; // window already reset — usable
+    if (resetMs <= nowMs) continue; // window already reset — usable
+    const stamp = localResetStamp(new Date(resetMs).toISOString());
+    return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
   }
-  const stamp = localResetStamp(new Date(resetMs).toISOString());
-  return `${opts.runner} ${isSeven ? '7 日額度' : '5 小時額度'} ${used}%，${stamp} 重置`;
+  return null;
 }
 
 function runnerToEngine(runner) {

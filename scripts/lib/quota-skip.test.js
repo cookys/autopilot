@@ -513,7 +513,7 @@ const CODEX_TOP7_100_7D_NO_READING_5H_100_PAST = fleetFile('fleet-codex-top7-100
 ]);
 // 7d-labelled window 100% with a past reset; 5h-labelled window 100% with a
 // future reset. The 7-day reset (past) decides, not the 5-hour future reset.
-const CODEX_7D_100_PAST_5H_100_FUTURE = fleetFile('fleet-codex-7d-100-past-5h-100-future.json', [
+const CODEX_BOTH_100_7D_PAST_5H_FUTURE = fleetFile('fleet-codex-both-100-7d-past-5h-future.json', [
   winOnlyCodexRow('build', [
     { name: '7d', used_pct: 100, resets_at_ms: pastMs },
     { name: '5h', used_pct: 100, resets_at_ms: futureMs },
@@ -527,10 +527,11 @@ const CODEX_SINGLE_UNKNOWN_100_FUTURE_NA = fleetFile('fleet-codex-single-unknown
   ], { five_hour_na: true }),
 ]);
 
-test('codex 7d 100% without a reset does not borrow the 5h window reset at the same used_pct', () => {
+test('codex 7d 100% without a reset does not borrow the 5h window reset at the same used_pct: unknown-reset 7d is unreadable, 5h future reset blocks', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_NO_RESET_5H_100_FUTURE],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });
-  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 5 小時額度 100%/);
 });
 
 test('codex 7d 100% with a future reset still blocks', () => {
@@ -547,11 +548,11 @@ test('codex top-level seven_day_pct 100 does not borrow the past 5h reset when t
   assert.equal(r.stdout.trim(), '');
 });
 
-test('codex 7d 100% with a past reset is usable even when the 5h window resets in the future', () => {
-  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_PAST_5H_100_FUTURE],
+test('codex 7d 100% with a past reset is usable, but a 5h 100% reset still ahead blocks (per-window)', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_BOTH_100_7D_PAST_5H_FUTURE],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });
-  assert.equal(r.status, 1, r.stdout);
-  assert.equal(r.stdout.trim(), '');
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 5 小時額度 100%/);
 });
 
 test('codex single unlabelled 100% window with five_hour_na is derived as 7-day and blocks', () => {
@@ -572,6 +573,48 @@ test('codex reading only in windows[]: 40% does not skip', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_40],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });
   assert.equal(r.status, 1, r.stdout);
+});
+
+// Per-window judgement: 7d 100% reset ahead, 5h 100% reset already passed.
+const CODEX_7D_100_FUTURE_5H_100_PAST = fleetFile('fleet-codex-7d-100-future-5h-100-past.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: futureMs },
+    { name: '5h', used_pct: 100, resets_at_ms: pastMs },
+  ]),
+]);
+const CODEX_BOTH_100_PAST = fleetFile('fleet-codex-both-100-past.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: pastMs },
+    { name: '5h', used_pct: 100, resets_at_ms: pastMs },
+  ]),
+]);
+// Newer row carries only a 5-hour reading and five_hour_na: not a reading, so
+// the older 7-day 100% row must still be selected.
+const CODEX_OLD_7D_100_NEW_5H_NA = fleetFile('fleet-codex-old-7d-100-new-5h-na.json', [
+  winOnlyCodexRow('build', [{ name: '7d', used_pct: 100, resets_at_ms: futureMs }], { seen_at_ms: Date.now() - 60000 }),
+  winOnlyCodexRow('build', [{ name: '5h', used_pct: 100, resets_at_ms: futureMs }],
+    { five_hour_pct: 100, five_hour_na: true, seen_at_ms: Date.now() }),
+]);
+
+test('codex 7d 100% reset ahead but 5h 100% reset already passed: blocks on the 7-day window', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_FUTURE_5H_100_PAST],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex both windows 100% with both resets already passed: usable', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_BOTH_100_PAST],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('codex newer five_hour_na row with only a 5-hour reading does not mask an older 7-day 100% row', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_OLD_7D_100_NEW_5H_NA],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
 });
 
 test('module contract: runner→engine mapping exports and CLI wiring', () => {

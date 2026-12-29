@@ -51,7 +51,9 @@ function repoAllowlistSlugs(env = process.env) {
   const override = (env && env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE) || process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
   if (override) {
     const listed = readJson(override).repo_allowlist_slugs;
-    return Array.isArray(listed) ? listed.map(String) : [];
+    // Legacy override (families only, no slugs key): fall back to model-pool.
+    // An explicit empty array is kept as-is (caller chose to narrow the list).
+    if (listed !== undefined) return Array.isArray(listed) ? listed.map(String) : [];
   }
   try {
     return modelPool.repoAllowlistSlugs({ env });

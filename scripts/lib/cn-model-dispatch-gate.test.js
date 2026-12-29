@@ -290,3 +290,39 @@ test('(ra-spoof) a folder named fleet with a foreign origin is not repo_allowlis
   assert.equal(got.allowed, false);
   assert.notEqual(got.cls, 'repo_allowlist');
 }));
+
+// Legacy override (only repo_allowlist_families, no repo_allowlist_slugs key) falls back
+// to model-pool for the slug list; an explicit empty array is kept as-is.
+test('(ra-legacy-slugs) legacy override without slugs falls back to model-pool; explicit [] stays empty', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-legacy');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-legacy');
+
+  // The override env var must be on process.env: originAllowlisted() builds its own
+  // env from process.env, so a test-only env object is never seen by repoAllowlistSlugs().
+  const savedOverride = process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+  try {
+    // Case 1: legacy override JSON with only repo_allowlist_families (no slugs key).
+    const legacyFile = path.join(sandbox, 'legacy-families.json');
+    fs.writeFileSync(legacyFile, JSON.stringify({ repo_allowlist_families: ['minimax', 'moonshot'] }));
+    process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = legacyFile;
+
+    // With fallback to model-pool, the slug list includes cookys/fleet, so the check passes.
+    const legacyResult = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env });
+    assert.equal(legacyResult.allowed, true, 'legacy override falls back to model-pool slugs');
+    assert.equal(legacyResult.cls, 'repo_allowlist');
+
+    // Case 2: override with explicit empty repo_allowlist_slugs: [] — no fallback, stays empty.
+    const emptyFile = path.join(sandbox, 'empty-slugs.json');
+    fs.writeFileSync(emptyFile, JSON.stringify({ repo_allowlist_families: ['minimax', 'moonshot'], repo_allowlist_slugs: [] }));
+    process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = emptyFile;
+
+    const emptyResult = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env });
+    assert.equal(emptyResult.allowed, false, 'explicit empty slug list is not overridden by fallback');
+    assert.notEqual(emptyResult.cls, 'repo_allowlist');
+  } finally {
+    if (savedOverride === undefined) delete process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+    else process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = savedOverride;
+  }
+}));

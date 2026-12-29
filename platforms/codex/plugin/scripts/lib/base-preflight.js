@@ -72,7 +72,7 @@ function parseCmdFile(text) {
 // on both sides (working tree and resolvedSha) has identical sha256.
 // Returns true when mounted.
 function maybeMountNodeModules(repo, resolvedSha, wt) {
-  const src = path.join(repo, 'node_modules');
+  const src = path.resolve(repo, 'node_modules');
   const dest = path.join(wt, 'node_modules');
   try { if (fs.lstatSync(dest)) return false; } catch { /* dest absent: ok */ }
   let srcStat;

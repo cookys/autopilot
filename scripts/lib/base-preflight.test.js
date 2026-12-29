@@ -136,6 +136,18 @@ test('preflight mounts node_modules when lockfile matches base', (t) => {
   assert.strictEqual(out.node_modules_mounted, true);
 });
 
+test('preflight mounts node_modules with relative --repo .', (t) => {
+  const { dir, base } = fixtureRepo(t);
+  makeNodeModules(dir);
+  const cmdFile = path.join(dir, 'cmds.txt');
+  fs.writeFileSync(cmdFile, "node -e \"require('./node_modules/pkg')\"\n");
+  const r = spawnSync('node', [SELF, '--repo', '.', '--base', base, '--cmd-file', cmdFile, '--timeout', '30'], { cwd: dir, encoding: 'utf8' });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(r.status, 0, JSON.stringify(out));
+  assert.strictEqual(out.status, 'base_green');
+  assert.strictEqual(out.node_modules_mounted, true);
+});
+
 test('preflight does not mount node_modules when lockfile differs', (t) => {
   const { dir, base } = fixtureRepo(t);
   makeNodeModules(dir);

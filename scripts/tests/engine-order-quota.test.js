@@ -34,7 +34,12 @@ test('full grok and exhausted cursor fall to codex', () => {
   const cap = put('cursor-cap', JSON.stringify({ event_id: 1, runner: 'cursor', observed_at: new Date().toISOString(), capability: { quota: { status: 'exhausted', ttl_seconds: 3600 } } }) + '\n');
   const seat = resolve([row('a', 100)], { ENGINE_CAPABILITY_FILE: cap });
   assert.equal(seat.runner, 'codex'); assert.equal(seat.model, 'gpt-6.1-terra');
+  assert.equal(seat.effort, 'medium'); assert.equal(seat.source, 'default');
+});
+test('blocking grok, cursor and codex falls to claude-native (last rung)', () => {
+  const seat = resolve([], { AUTOPILOT_FOREMAN_SKIP: 'grok,cursor,codex' });
+  assert.equal(seat.runner, 'claude-native'); assert.equal(seat.model, 'claude-sonnet-5-6');
 });
 test('an unread account leaves grok available', () => assert.equal(resolve([row('a', 100), row('b', null)]).runner, 'grok'));
-test('skip first three selects claude', () => assert.equal(resolve([], { AUTOPILOT_FOREMAN_SKIP: 'grok,cursor,codex' }).model, 'claude-sonnet-5-6'));
+test('skip first three selects claude', () => { const seat = resolve([], { AUTOPILOT_FOREMAN_SKIP: 'grok,cursor,codex' }); assert.equal(seat.runner, 'claude-native'); assert.equal(seat.model, 'claude-sonnet-5-6'); });
 test('engine readings choose the available account', () => assert.equal(engineReadings([row('a', 100), row('b', 40)]).get('grok').used_pct, 40));

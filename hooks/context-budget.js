@@ -693,7 +693,12 @@ function liveTotalOf(cw, window) {
       const pmWin = rememberedWindow === null ? perModelWindow(cfg, st.knownModel) : null;
       const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
       const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
-      const knownAcw = () => { const a = acwOf(st, payload); return a > 0 ? a : (pmWindow !== null && Number.isFinite(pmWin.autoCompactWindow) ? pmWin.autoCompactWindow : undefined); };
+      const knownAcw = () => {
+        // A per-model autoCompactWindow is model-specific: it outranks a settings/env
+        // default read by acwOf (which cannot tell a model entry from the default).
+        if (pmWindow !== null && Number.isFinite(pmWin.autoCompactWindow)) return pmWin.autoCompactWindow;
+        const a = acwOf(st, payload); return a > 0 ? a : undefined;
+      };
       if (knownWindow !== null) warnOnce(st, unreachableT2Warning(cfg, knownWindow));
       const effCfg = knownWindow !== null
         ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())

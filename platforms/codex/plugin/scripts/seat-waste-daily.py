@@ -1055,8 +1055,8 @@ def metric2(tasks_payload, tasks_why, seats_payload, seats_why, now_ms):
                     idle += 1
                     if local is None:
                         engine_unreadable += 1
-                elif isinstance(target, dict) and state_of(target) is None:
-                    # children_* 缺失或非整數、又讀不到 state：兩種判定都判不了
+                elif isinstance(target, dict) and state_of(target) not in IDLE_STATES:
+                    # children_* 缺失或非整數、state 讀不到或非 idle：兩種判定都判不了
                     quota_unreadable += 1
         if lane_rows and state_seen == 0 and quota_unreadable == 0 and not quota_decided:
             out['idle_lanes_reason'] = 'seats 列讀不到 state 欄位'

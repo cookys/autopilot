@@ -1,12 +1,32 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const entry = path.join(__dirname, 'dispatch.js');
 const id = '01MAZ2KH0M8PA7RWEECFH80R8E';
+function redFileFor(f, commands) {
+  const key = commands.length ? JSON.stringify(commands) : '';
+  const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+  return path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-red', `${id}-${hash}.json`);
+}
+// Rail that carries tip_verify command tails for verify_failed, so the red
+// count's output field is non-empty and assertable.
+const tailRail = `#!/bin/bash
+echo "$*" >> "$CALLS"
+while [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done
+n=$(wc -l < "$CALLS")
+status=$(sed -n "\${n}p" "$STATUSES")
+if [ "$status" = sleep ]; then sleep 5; fi
+if [ "$status" = verify_failed ]; then
+  printf '{"status":"verify_failed","error":"test reason","tip_verify":{"status":"fail","commit":"abc","source":"brief","commands":[{"cmd":"node --test","rc":1,"duration_s":1,"tail":"FAIL-OUTPUT-%s tail"}]}}\\n' "$n"
+else
+  printf '{"status":"%s","error":"test reason","tip_verify":{"status":"pass"}}\\n' "$status"
+fi
+`;
 function fixture(t, statuses = ['committed']) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -18,7 +38,7 @@ function fixture(t, statuses = ['committed']) {
   const rail = path.join(root, 'rail.sh');
   fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\nn=$(wc -l < "$CALLS")\nstatus=$(sed -n "\${n}p" "$STATUSES")\nif [ "$status" = sleep ]; then sleep 5; fi\nprintf '{"status":"%s","error":"test reason","tip_verify":{"status":"pass"}}\\n' "$status"\n`);
   fs.writeFileSync(path.join(root, 'statuses'), statuses.join('\n') + '\n');
-  const env = { ...process.env, HOME: root, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50' };
+  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, 'state'), DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50' };
   const run = (...args) => spawnSync(process.execPath, [entry, id, brief, 'S', '--repo', root, '--base', 'HEAD', ...args], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
   const calls = () => fs.existsSync(env.CALLS) ? fs.readFileSync(env.CALLS, 'utf8').trim().split('\n') : [];
   return { root, brief, run, calls, env };
@@ -26,7 +46,7 @@ function fixture(t, statuses = ['committed']) {
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
 test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
 test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
-test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run(); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
+test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
 test('question retries', t => { const f = fixture(t, ['question_suspected', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
 test('precondition failure stops', t => { const f = fixture(t, ['precondition_failed']); const r = f.run(); assert.notEqual(r.status, 0); assert.equal(f.calls().length, 1); assert.match(r.stdout + r.stderr, /test reason/); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
@@ -44,3 +64,163 @@ test('--repo works when started from an unrelated directory', t => {
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
 test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });
+test('two reds: third run swaps engine and brief carries both previous outputs', t => {
+  const f = fixture(t, ['verify_failed', 'verify_failed', 'verify_failed']);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, tailRail);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  const r3 = f.run('--engine', 'local:qwen4-a3b');
+  assert.equal(r3.status, 1, r3.stdout + r3.stderr);
+  const calls = f.calls();
+  assert.equal(calls.length, 3);
+  assert.match(calls[0], /--runner local/);
+  assert.match(calls[1], /--runner local/);
+  assert.match(calls[2], /--runner codex/);
+  const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8');
+  assert.match(prompt, /## 前兩次驗收失敗輸出/);
+  assert.match(prompt, /FAIL-OUTPUT-1/);
+  assert.match(prompt, /FAIL-OUTPUT-2/);
+  assert.doesNotMatch(prompt, /FAIL-OUTPUT-3/);
+  assert.match(r3.stdout, /驗收紅已 3 次（含換過引擎），停下回報：.*qwen4-a3b.*qwen4-a3b.*codex:gpt-6\.1-terra/);
+  const reds = JSON.parse(fs.readFileSync(redFileFor(f, ['true']), 'utf8')).reds;
+  assert.equal(reds.length, 3);
+  assert.equal(reds.map(r => r.model).join(','), 'qwen4-a3b,qwen4-a3b,gpt-6.1-terra');
+  const r4 = f.run('--engine', 'local:qwen4-a3b');
+  assert.equal(r4.status, 1);
+  assert.match(r4.stdout, /驗收紅已 3 次（含換過引擎），停下回報/);
+  assert.equal(f.calls().length, 3);
+});
+test('green after reds clears the red count', t => {
+  const f = fixture(t, ['verify_failed', 'committed']);
+  const file = redFileFor(f, ['true']);
+  assert.equal(f.run().status, 1);
+  assert.ok(fs.existsSync(file), 'red count file missing after a red');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).reds.length, 1);
+  const r2 = f.run();
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.ok(!fs.existsSync(file), 'red count file should be deleted on green');
+});
+test('different acceptance commands count separately', t => {
+  const f = fixture(t, ['verify_failed', 'verify_failed', 'committed']);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  fs.writeFileSync(f.brief, '修改 file.txt\n## Acceptance\n```bash\nnode --version\n```\n');
+  const r3 = f.run('--engine', 'local:qwen4-a3b');
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  const calls = f.calls();
+  assert.equal(calls.length, 3);
+  assert.match(calls[2], /--runner local/);
+  assert.doesNotMatch(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /前兩次驗收失敗輸出/);
+  assert.ok(!fs.existsSync(redFileFor(f, ['node --version'])), 'new acceptance set must start at zero');
+  assert.equal(JSON.parse(fs.readFileSync(redFileFor(f, ['true']), 'utf8')).reds.length, 2, 'old acceptance set keeps its reds');
+});
+test('two reds with every candidate used exits 2 without dispatching', t => {
+  const f = fixture(t, ['verify_failed', 'verify_failed']);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  assert.equal(f.run('--engine', 'codex:gpt-6.1-terra').status, 1);
+  const r3 = f.run('--engine', 'local:qwen4-a3b');
+  assert.equal(r3.status, 2);
+  assert.match(r3.stdout + r3.stderr, /沒有可換的引擎/);
+  assert.equal(f.calls().length, 2);
+});
+test('corrupt red count file is treated as empty', t => {
+  const f = fixture(t, ['verify_failed', 'committed']);
+  const file = redFileFor(f, ['true']);
+  assert.equal(f.run().status, 1);
+  fs.writeFileSync(file, '{not json');
+  const r2 = f.run();
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.ok(!fs.existsSync(file), 'corrupt file should be treated as empty, then cleared on green');
+});
+test('--check does not touch the red count file', t => {
+  const f = fixture(t, []);
+  const file = redFileFor(f, ['true']);
+  assert.equal(f.run('--check').status, 0);
+  assert.ok(!fs.existsSync(file), '--check must not create the red count file');
+  const seed = JSON.stringify({ reds: [{ engine: 'seed', runner: 'local', model: 'qwen4-a3b', output: 'x', at: '2026-01-01T00:00:00Z' }] });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, seed);
+  assert.equal(f.run('--check').status, 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), seed, '--check must not rewrite the red count file');
+});
+// Round-2 review negative controls (01MAZ2KH0M8PA7RWEECFH80R8E findings
+// concurrent-red-counts, red-count-write-failure, acceptance-key-collision).
+test('concurrent runs serialize the red count so no red is lost', async t => {
+  const f = fixture(t, ['verify_failed']);
+  const file = redFileFor(f, ['true']);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const seed = { engine: 'seed', runner: 'local', model: 'm', output: 'TAIL-SEED', at: '2026-01-01T00:00:00Z' };
+  fs.writeFileSync(file, JSON.stringify({ reds: [seed] }));
+  const railA = path.join(f.root, 'rail-a.sh');
+  fs.writeFileSync(railA, `#!/bin/bash\nsleep 6\nprintf '{"status":"verify_failed","error":"a","tip_verify":{"status":"fail","commands":[{"cmd":"true","rc":1,"duration_s":1,"tail":"TAIL-A"}]}}\\n'\n`);
+  const railB = path.join(f.root, 'rail-b.sh');
+  fs.writeFileSync(railB, `#!/bin/bash\nprintf '{"status":"verify_failed","error":"b","tip_verify":{"status":"fail","commands":[{"cmd":"true","rc":1,"duration_s":1,"tail":"TAIL-B"}]}}\\n'\n`);
+  const envFor = rail => ({ ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' });
+  const args = [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'];
+  // A loads the single seeded red and stalls in its rail; B loads the same red,
+  // fails, and saves while A is still in flight. A must re-read under a lock
+  // instead of overwriting B's red with its own stale snapshot.
+  const aDone = new Promise(resolve => {
+    const child = spawn(process.execPath, args, { cwd: f.root, env: envFor(railA), stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { out += d; });
+    const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 25000);
+    child.on('close', code => { clearTimeout(guard); resolve({ code, out }); });
+  });
+  await new Promise(r => setTimeout(r, 3000));
+  const b = spawnSync(process.execPath, args, { cwd: f.root, env: envFor(railB), encoding: 'utf8', timeout: 15000 });
+  const a = await aDone;
+  assert.equal(b.status, 1, b.stdout + b.stderr);
+  assert.equal(a.code, 1, a.out);
+  assert.match(a.out, /驗收紅已 3 次/);
+  const reds = JSON.parse(fs.readFileSync(file, 'utf8')).reds;
+  assert.equal(reds.length, 3, JSON.stringify(reds));
+  assert.deepEqual(reds.map(r => r.output), ['TAIL-SEED', 'TAIL-B', 'TAIL-A']);
+});
+test('unwritable red-count directory stops the run before any engine is tried', t => {
+  const f = fixture(t, ['verify_failed']);
+  const dir = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-red');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.chmodSync(dir, 0o500);
+  try {
+    const r = f.run();
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /不可寫/);
+    assert.equal(f.calls().length, 0);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+});
+test('a red that cannot be persisted stops the run instead of warning and carrying on', t => {
+  const f = fixture(t, ['verify_failed']);
+  const file = redFileFor(f, ['true']);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(file); // a directory on the count-file path: every write fails
+  const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /錯誤：驗收紅計數寫不進去/);
+  assert.doesNotMatch(r.stdout, /log_dir/);
+  assert.equal(f.calls().length, 1);
+});
+test('acceptance key does not collide when the same lines split across fences', t => {
+  const f = fixture(t, ['verify_failed', 'verify_failed', 'verify_failed']);
+  fs.writeFileSync(f.brief, '修改 file.txt\n## Acceptance\n```bash\necho a\necho b\n```\n');
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
+  const fileA = redFileFor(f, ['echo a\necho b']);
+  assert.equal(JSON.parse(fs.readFileSync(fileA, 'utf8')).reds.length, 2);
+  // The same two lines in two fences: join('\n') keys collide (round-1 review
+  // acceptance-key-collision); the JSON key must not, and run 3 starts fresh.
+  fs.writeFileSync(f.brief, '修改 file.txt\n## Acceptance\n```bash\necho a\n```\n\n```bash\necho b\n```\n');
+  const fileB = redFileFor(f, ['echo a', 'echo b']);
+  assert.notEqual(fileA, fileB, 'the two acceptance sets must hash differently');
+  const r3 = f.run('--engine', 'local:qwen4-a3b');
+  assert.equal(r3.status, 1, r3.stdout + r3.stderr);
+  const calls = f.calls();
+  assert.equal(calls.length, 3);
+  assert.match(calls[2], /--runner local/, 'run 3 must not inherit runs 1-2 reds and swap engine');
+  assert.doesNotMatch(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /前兩次驗收失敗輸出/);
+  assert.equal(JSON.parse(fs.readFileSync(fileB, 'utf8')).reds.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(fileA, 'utf8')).reds.length, 2);
+});

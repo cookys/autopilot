@@ -42,11 +42,26 @@ function builtinSection(text) {
 
 // Ordered, de-duplicated `runner:model` ids from `{ runner: '…', model: '…' }`
 // entries inside BUILTIN_ROLE_POOLS.
+// Drop whole-line `//` comments before scanning. A commented-out
+// `{ runner: …, model: … }` registration is not a live engine: without
+// this, commenting an engine out in both copies would still parse as
+// present and pass the identical-set and monotonicity checks. Whole-line
+// only (trimmed start), so a `//` inside a string on a code line is never
+// cut. The builtin sections of both model-pool.js copies have no
+// `/* */` blocks and no string literal containing `//`, so this suffices;
+// ENGINE_REMOVED detection in missingEngines reads the raw text, not this.
+function stripFullLineComments(text) {
+  return text
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('//'))
+    .join('\n');
+}
+
 function parseEngines(text) {
   const seen = new Set();
   const ids = [];
   const re = /\{\s*runner:\s*(['"])([^'"]+)\1\s*,\s*model:\s*(['"])([^'"]+)\3/g;
-  for (const m of builtinSection(text).matchAll(re)) {
+  for (const m of builtinSection(stripFullLineComments(text)).matchAll(re)) {
     const id = `${m[2]}:${m[4]}`;
     if (!seen.has(id)) {
       seen.add(id);
@@ -144,4 +159,23 @@ test('C: monotonicity checker flags silent removal, allows noted removal and add
     '] };',
   ].join('\n');
   assert.deepEqual(missingEngines(base, added), []);
+
+  // (4) Commenting a live engine out (whole-line `//`) in the current
+  // version is a removal, not a registration: it must be reported.
+  const commentedOut = [
+    'const BUILTIN_ROLE_POOLS = { cloud: [',
+    "  // { runner: 'opencode', model: 'opencode-go/kimi-k3.2-flash' },",
+    "  { runner: 'codex', model: 'gpt-6.1-terra' },",
+    '] };',
+  ].join('\n');
+  assert.deepEqual(missingEngines(base, commentedOut), ['opencode:opencode-go/kimi-k3.2-flash']);
+  // An engine already commented out in the base is not a baseline
+  // registration, so its absence from the current version is not missing.
+  const baseCommented = [
+    'const BUILTIN_ROLE_POOLS = { cloud: [',
+    "  // { runner: 'opencode', model: 'opencode-go/kimi-k3.2-flash' },",
+    "  { runner: 'codex', model: 'gpt-6.1-terra' },",
+    '] };',
+  ].join('\n');
+  assert.deepEqual(missingEngines(baseCommented, dropped), []);
 });

@@ -49,6 +49,12 @@
 //     Idle >= N days uses why orphan_listed_gitdir_missing_idle_<N>d; newer ones use recent_activity.
 //     reap never deletes these dirs: orphan_worktree_dirs_removed is [] and orphan_worktree_dirs_kept lists every one.
 //   repo-residue-sweep.js close-session --session <sid> [--yes] [--delete-branches] [--repo <dir>] [--integration-ref <ref>] [--json]
+//   repo-residue-sweep.js tmp      --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]
+//     $TMPDIR direct children only, classified through scripts/lib/tmp-residue.js + the registry.
+//     Scan-only by default (never deletes): worktree/branch residue stays with scan|reap above;
+//     tmp only manages $TMPDIR direct children. --apply requires --yes and deletes only the
+//     deletable bucket (scratch/evidence older than --older-than-days, default 3), re-verifying
+//     owner, kind and age per item immediately before removal.
 //
 // CLASSES (from git facts, never from a marker's claim):
 //   worktree: live | busy | missing-dir | dirty | clean-integrated | clean-unintegrated   (busy = a process uses it: cwd, exe or a mapped file inside, or /proc unreadable; never removable)
@@ -336,20 +342,40 @@ const SIZE_BUDGET_MS = 60 * 1000;
 const MIN_INTEGRATED_BRANCH_IDLE_S = 3600;
 const orphanDirs = require('./lib/orphan-worktree-dirs');
 const safeDelete = require('./lib/safe-delete');
+const tmpResidue = require('./lib/tmp-residue');
 const orphanBackup = require('./lib/orphan-backup');
 const AUTO_RESULT_NAME = 'autopilot-residue-auto.json';
 const AUTO_DEADLINE_MS = 600000;
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)\n');
+  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
   process.exit(2);
 }
 
+function parseTmpArgs(argv) {
+  const out = { cmd: 'tmp', repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: 3, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
+  for (let i = 1; i < argv.length; i += 1) {
+    const k = argv[i];
+    const need = () => { if (argv[i + 1] === undefined) usage(`${k} needs a value`); i += 1; return argv[i]; };
+    if (k === '--tmpdir') out.tmpdir = need();
+    else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
+    else if (k === '--sizes') out.sizes = true;
+    else if (k === '--json') out.json = true;
+    else if (k === '--apply') out.apply = true;
+    else if (k === '--yes') out.yes = true;
+    else if (k === '-h' || k === '--help') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
+    else usage(`unknown argument: ${k}`);
+  }
+  if (out.apply && !out.yes) usage('--apply requires --yes');
+  return out;
+}
+
 function parseArgs(argv) {
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [] };
+  if (argv[0] === 'tmp') return parseTmpArgs(argv);
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
   const cmd = argv[0];
-  if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session (got: ${cmd || ''})`);
+  if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session|tmp (got: ${cmd || ''})`);
   out.cmd = cmd;
   for (let i = 1; i < argv.length; i += 1) {
     const k = argv[i];
@@ -369,7 +395,7 @@ function parseArgs(argv) {
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
     else if (k === '--orphan-root') out.orphanRoot = need();
     else if (k === '--orphan-min-age-days') { out.orphanMinAgeDays = Number(need()); if (!Number.isFinite(out.orphanMinAgeDays) || out.orphanMinAgeDays < 0) usage('--orphan-min-age-days must be a non-negative number'); }
-    else if (k === '--json') { /* default */ }
+    else if (k === '--json') out.json = true;
     else if (k === '--host-line') out.hostLine = true;
     else if (k === '--root') out.roots.push(need());
     else if (k === '--deadline-ms') { out.deadlineMs = Number(need()); if (!Number.isFinite(out.deadlineMs) || out.deadlineMs <= 0) usage('--deadline-ms must be a positive number'); }
@@ -3572,7 +3598,97 @@ function runPreserveRoots(o) {
   return failures.length ? 1 : 0;
 }
 
+// ------------------------------------------------------------------ tmp ($TMPDIR direct children)
+// Scan-only by default; deletion is separate and gated on --apply --yes. Classification reuses
+// lib/tmp-residue.js (loadRegistry/classify/AGE_DELETABLE) — no local glob or kind table here.
+function tmpItemType(st) { return st.isSymbolicLink() ? 'symlink' : st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'other'; }
+function tmpMeasureBytes(p, st) {
+  try {
+    if (st.isSymbolicLink() || !st.isDirectory()) return st.size;
+    let total = 0;
+    for (const name of fs.readdirSync(p)) {
+      const child = path.join(p, name);
+      let cst; try { cst = fs.lstatSync(child); } catch { continue; }
+      const n = tmpMeasureBytes(child, cst);
+      if (n === null) return null;
+      total += n;
+    }
+    return total;
+  } catch { return null; }
+}
+function tmpClassifyItem(tmpdir, name, st, now, olderThanDays, entries) {
+  const full = path.join(tmpdir, name);
+  const kind = tmpResidue.classify(name, entries);
+  const rawAge = (now - st.mtimeMs) / 86400000;
+  const item = { name, path: full, kind, ageDays: Math.round(rawAge * 100) / 100, type: tmpItemType(st), reason: '' };
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid !== null && st.uid !== uid) return { bucket: 'human', item: { ...item, reason: 'other_owner' } };
+  if (kind === 'worktree' || kind === 'live' || kind === 'lock') {
+    return { bucket: 'preserve', item: { ...item, reason: kind === 'worktree' ? 'worktree_use_scan_reap' : 'preserve_kind' } };
+  }
+  if (tmpResidue.AGE_DELETABLE.includes(kind)) {
+    if (rawAge >= olderThanDays) return { bucket: 'deletable', item: { ...item, reason: 'age_deletable' } };
+    return { bucket: 'human', item: { ...item, reason: 'recent_activity' } };
+  }
+  return { bucket: 'human', item: { ...item, reason: kind } };
+}
+function runTmp(o) {
+  const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();
+  let names;
+  try {
+    const st = fs.lstatSync(tmpdir);
+    if (!st.isDirectory()) { process.stderr.write(`repo-residue-sweep: tmp: --tmpdir is not a directory: ${tmpdir}\n`); return 2; }
+    names = fs.readdirSync(tmpdir).sort();
+  } catch (e) { process.stderr.write(`repo-residue-sweep: tmp: cannot read --tmpdir ${tmpdir}: ${e.message}\n`); return 2; }
+  let doc;
+  try { doc = tmpResidue.loadRegistry(); } catch (e) { process.stderr.write(`repo-residue-sweep: tmp: registry unreadable: ${e.message}\n`); return 2; }
+  const now = Date.now();
+  const buckets = { deletable: [], preserve: [], human: [] };
+  for (const name of names) {
+    let st; try { st = fs.lstatSync(path.join(tmpdir, name)); } catch { continue; }
+    const { bucket, item } = tmpClassifyItem(tmpdir, name, st, now, o.olderThanDays, doc.entries);
+    if (o.sizes) item.bytes = tmpMeasureBytes(path.join(tmpdir, name), st);
+    buckets[bucket].push(item);
+  }
+  const removed = []; const failures = [];
+  if (o.apply) {
+    const remaining = [];
+    for (const item of buckets.deletable) {
+      let st = null; try { st = fs.lstatSync(item.path); } catch { /* gone: recheck fails */ }
+      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      const stillOk = st !== null && (uid === null || st.uid === uid)
+        && tmpResidue.classify(item.name, doc.entries) === item.kind
+        && tmpResidue.AGE_DELETABLE.includes(item.kind)
+        && (Date.now() - st.mtimeMs) / 86400000 >= o.olderThanDays;
+      if (!stillOk) { buckets.human.push({ ...item, reason: 'recheck_failed' }); continue; }
+      try { fs.rmSync(item.path, { recursive: true, force: false }); removed.push(item); remaining.push(item); }
+      catch (e) { failures.push({ ...item, reason: 'delete_failed', error: e.message }); remaining.push(item); }
+    }
+    buckets.deletable = remaining;
+    buckets.human.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+  const report = {
+    schema: 'autopilot.tmp-residue/1', tmpdir, olderThanDays: o.olderThanDays,
+    counts: { deletable: buckets.deletable.length, preserve: buckets.preserve.length, human: buckets.human.length },
+    deletable: buckets.deletable, preserve: buckets.preserve, human: buckets.human,
+  };
+  if (o.apply) { report.removed = removed; report.failures = failures; }
+  if (o.json) { writeStdout(`${JSON.stringify(report)}\n`); return 0; }
+  for (const key of ['deletable', 'preserve', 'human']) {
+    writeStdout(`${key} (${buckets[key].length}):\n`);
+    for (const item of buckets[key]) writeStdout(`${item.path}  ${item.kind}  ${item.ageDays}  ${item.reason}\n`);
+  }
+  if (o.apply) {
+    writeStdout(`removed (${removed.length}):\n`);
+    for (const item of removed) writeStdout(`${item.path}  ${item.kind}  ${item.ageDays}  ${item.reason}\n`);
+    writeStdout(`failures (${failures.length}):\n`);
+    for (const item of failures) writeStdout(`${item.path}  ${item.kind}  ${item.ageDays}  ${item.reason}\n`);
+  }
+  return 0;
+}
+
 function main() {
+  if (process.argv[2] === 'tmp') { const o = parseArgs(process.argv.slice(2)); return runTmp(o); }
   if (process.argv[2] === '_compact-ledger') { // internal: runs under flock, see compactLedger()
     let n = -1; try { n = compactLedgerLocked(process.argv[3], process.argv[4]); } catch { n = -1; }
     if (n < 0) return 1;

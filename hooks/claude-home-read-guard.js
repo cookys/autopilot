@@ -5272,12 +5272,15 @@ function fdExecHit(ws, payload, cwd, homes) {
     }
     if (!a.startsWith('-') || a === '-') operands.push(a);
   }
-  const searchRoots = operands.length > 1 ? operands.slice(1) : [];
+  // fd takes at most one path after the pattern, so only the last operand
+  // before the exec flag can be the search root; earlier operands are the
+  // pattern filter, which fd never opens as a path. Judging just the last
+  // operand keeps an unrecognized option value from becoming a search root.
+  const searchRoot = operands.length > 1 ? operands[operands.length - 1] : null;
   if (!READ_COMMANDS.has(execCmd)) return null;
-  for (const op of operands) { const hit = isProtected(op); if (hit) return hit; }
-  const roots = searchRoots.length ? searchRoots : [cwd];
-  for (const root of roots) { const hit = isProtected(root); if (hit) return hit; }
-  return null;
+  const root = searchRoot || cwd;
+  const hit = isProtected(root);
+  return hit;
 }
 
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {

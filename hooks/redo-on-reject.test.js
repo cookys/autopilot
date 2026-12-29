@@ -684,3 +684,96 @@ test('the off switch disables the new triggers too', () => {
     } finally { fs.rmSync(offDir, { recursive: true, force: true }); }
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+// --- 01MAPPK3 review fixes (fix-then-ship round) ---
+
+// Item 3: the raw-line dispatch_failed detector runs BEFORE the channel rows' JSON parse, so
+// on the FIRST scan it must apply the same timestamp gate as the channel rows. Red before the
+// fix: a two-hour-old verify_failed line dispatched on the first scan.
+test('first scan: dispatch_failed honours the first-window timestamp gate', () => {
+  const f = fixture();
+  try {
+    const { transcript, count, env, dir } = f;
+    const row = (msAgo) => JSON.stringify({ timestamp: new Date(Date.now() - msAgo).toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'failure' }) + '\n';
+    // Each leg is a TRUE first scan: a fresh state dir per run (the fixture's own dir already
+    // carries an offset after the first run).
+    const firstScanCount = (line, tag) => {
+      fs.writeFileSync(transcript, line);
+      fs.rmSync(f.calls, { force: true });
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), `redo-fs-${tag}-`));
+      try {
+        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env: { ...env, AUTOPILOT_STATE_DIR: d }, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        return count();
+      } finally { fs.rmSync(d, { recursive: true, force: true }); }
+    };
+    // A stale line (outside the default 900 s window) does not trigger on the first scan.
+    assert.equal(firstScanCount(row(7200000), 'stale'), 0, 'a stale verify_failed dispatched on the first scan');
+    // An in-window line still triggers (the gate did not over-block).
+    assert.equal(firstScanCount(row(1000), 'fresh'), 1, 'an in-window verify_failed did not dispatch on the first scan');
+    // A non-JSON line carrying the failure shape never triggers on the first scan.
+    assert.equal(firstScanCount(`garbage {"status": "verify_failed", "fleet_task": "${task}"}\n`, 'junk'), 0, 'a non-JSON line triggered on the first scan');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// Item 1: the triggering text rides to the redo dispatch as a context file (the brief's
+// 觸發內容 section), written under the state dir with mode 0600.
+test('dispatch_failed passes --context-file holding the trigger line', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed: expected green' }) + '\n');
+    run();
+    assert.equal(count(), 1);
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes('--context-file'), 'dispatch_failed carried no --context-file');
+    const ctxFile = args[args.indexOf('--context-file') + 1];
+    assert.ok(path.isAbsolute(ctxFile), `context file path is not absolute: ${ctxFile}`);
+    assert.ok(ctxFile.startsWith(path.join(dir, 'redo-trigger-context')), `context file outside the state dir: ${ctxFile}`);
+    assert.equal(fs.statSync(ctxFile).mode & 0o777, 0o600, 'context file mode is not 0600');
+    const text = fs.readFileSync(ctxFile, 'utf8');
+    assert.ok(text.includes('verify_failed'), `context lacks the status: ${text}`);
+    assert.ok(text.includes('tests failed: expected green'), `context lacks the output: ${text}`);
+    assert.ok(text.includes(task), `context lacks the ticket id: ${text}`);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('review_fix passes --context-file holding the channel body; reopen passes none', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">REVIEW: FIX-THEN-SHIP ${task} 請把測試補回來</channel>` } }) + '\n');
+    run();
+    assert.equal(count(), 1);
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes('--context-file'), 'review_fix carried no --context-file');
+    const text = fs.readFileSync(args[args.indexOf('--context-file') + 1], 'utf8');
+    assert.ok(text.includes('FIX-THEN-SHIP') && text.includes('請把測試補回來'), `context lacks the review body: ${text}`);
+    assert.ok(!text.includes('<channel'), `context is the whole envelope, not the body: ${text}`);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  // A reopen notice keeps the original shape: no context file, no context dir.
+  const g = fixture();
+  try {
+    fs.appendFileSync(g.transcript, noticeRow(task));
+    g.run();
+    assert.equal(g.count(), 1);
+    const args = JSON.parse(fs.readFileSync(g.calls, 'utf8').trim().split('\n')[0]);
+    assert.equal(args.includes('--context-file'), false, 'reopen dispatch gained a --context-file');
+    assert.equal(fs.existsSync(path.join(g.dir, 'redo-trigger-context')), false, 'reopen created a context dir');
+  } finally { fs.rmSync(g.dir, { recursive: true, force: true }); }
+});
+
+test('a failed spawn leaves no context file behind', () => {
+  const f = fixture();
+  try {
+    const { transcript, dir } = f;
+    fs.writeFileSync(f.redo, 'process.exit(1);\n');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'x' }) + '\n');
+    f.run();
+    const ctxDir = path.join(dir, 'redo-trigger-context');
+    const left = fs.existsSync(ctxDir) ? fs.readdirSync(ctxDir) : [];
+    assert.deepEqual(left, [], 'a context file survived a failed spawn');
+    const audit = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(audit[0].reason, 'redo-dispatch-failed');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});

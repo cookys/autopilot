@@ -41,13 +41,14 @@ function options(args) {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--detach') o.detach = true;
-    else if (['--task', '--repo-root', '--base', '--trigger'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) o[key.slice(2)] = args[++i];
+    else if (['--task', '--repo-root', '--base', '--trigger', '--context-file'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) o[key.slice(2)] = args[++i];
     else throw new Error(`invalid argument: ${key}`);
   }
-  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(o.task || '') || !o['repo-root']) throw new Error('usage: --task <26-character ULID> --repo-root <clone> [--base <ref>] [--trigger <reopen|dispatch_failed|review_fix>] [--detach]');
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(o.task || '') || !o['repo-root']) throw new Error('usage: --task <26-character ULID> --repo-root <clone> [--base <ref>] [--trigger <reopen|dispatch_failed|review_fix>] [--context-file <abs-path>] [--detach]');
   if (o.base && (!/^[A-Za-z0-9_]/.test(o.base) || o.base.includes('..'))) throw new Error('invalid base ref');
   o.trigger = o.trigger || 'reopen';
   if (!TRIGGERS.includes(o.trigger)) throw new Error(`invalid trigger: ${o.trigger} (expected one of ${TRIGGERS.join('|')})`);
+  if (o['context-file'] && !path.isAbsolute(o['context-file'])) throw new Error('invalid context file: --context-file must be an absolute path');
   return o;
 }
 function textOf(x) {
@@ -116,11 +117,19 @@ function main() {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const log = path.join(dir, `${o.task}-${start}.log`);
     const fd = fs.openSync(log, 'a', 0o600);
-    const child = spawn(process.execPath, [__filename, ...process.argv.slice(2).filter(a => a !== '--detach')], { detached: true, stdio: ['ignore', fd, fd] });
+    // REDO_DETACHED_CHILD tells the child that its stdout already lands in the parent's log
+    // file: it must not write a second completion record (01MAPPK3 review item 4).
+    const child = spawn(process.execPath, [__filename, ...process.argv.slice(2).filter(a => a !== '--detach')], { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, REDO_DETACHED_CHILD: '1' } });
     child.unref(); fs.closeSync(fd);
     console.log(JSON.stringify({ task: o.task, pid: child.pid, log, started_at_ms: start, trigger: o.trigger }));
     return;
   }
+  // The non-detached run owns the trigger context file: whatever ends it — a return path or a
+  // throw — the file goes with it. The --detach parent never touches it (01MAPPK3 item 1).
+  try { runRedo(o, start); }
+  finally { if (o['context-file']) { try { fs.unlinkSync(o['context-file']); } catch {} } }
+}
+function runRedo(o, start) {
   const redoModels = loadRedoModels();
   const childEnv = { ...process.env };
   if (redoModels) childEnv.AUTOPILOT_LOCAL_MODEL_ALLOW = redoModels.join(',');
@@ -142,6 +151,18 @@ function main() {
   // detached child finishes, so the --detach parent's own (empty) log never counts and the child
   // is what is measured. At the cap, record one cap_exceeded attempt and do not dispatch.
   const redoLogDir = path.join(process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot'), 'state', 'redo-dispatch');
+  // A foreground run leaves the same completion record the detached child's stdout line leaves
+  // in the parent's log: the 3-attempt cap counts logs carrying ended_at_ms, so a foreground
+  // redo counts too (01MAPPK3 review item 4 — before this, foreground calls bypassed the cap).
+  // The detached child does not write one: its stdout already lands in the parent's log file.
+  // task_closed and cap_exceeded are not redo attempts and never write.
+  const writeCompletionLog = (resultDoc) => {
+    if (process.env.REDO_DETACHED_CHILD === '1') return;
+    try {
+      fs.mkdirSync(redoLogDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(redoLogDir, `${o.task}-${start}.log`), JSON.stringify(resultDoc), { mode: 0o600 });
+    } catch (err) { console.error(`redo-dispatch: completion record not written: ${err.message}`); }
+  };
   let completed = 0;
   try {
     for (const f of fs.readdirSync(redoLogDir)) {
@@ -171,7 +192,9 @@ function main() {
   };
   const scanBranch = texts => {
     for (const s of texts) {
-      const m = s.match(/(?:branch|分支)\s*[:：]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
+      // `branch: x`, `分支：x` and the `=`/full-width-＝ forms (the auto-dispatch task comment
+      // writes branch=<name>) all count; a candidate containing `..` never does (01MAPPK3 item 2).
+      const m = s.match(/(?:branch|分支)\s*[:：=＝]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
       const candidate = m?.[1].replace(/\.+$/, '');
       if (candidate && !candidate.includes('..')) return candidate;
     }
@@ -186,9 +209,18 @@ function main() {
       : (scanSubject(subjectTexts) || scanBranch(branchTexts));
   }
   base ||= 'origin/develop';
+  // 觸發內容: the dispatch-failure line or review body the hook captured, handed over as
+  // --context-file. Missing or unreadable: warn on stderr and continue without it. reopen
+  // never carries a context section (01MAPPK3 review item 1).
+  let triggerContext = '';
+  if (o['context-file'] && (o.trigger === 'dispatch_failed' || o.trigger === 'review_fix')) {
+    try { triggerContext = fs.readFileSync(o['context-file'], 'utf8'); }
+    catch (err) { console.error(`redo-dispatch: --context-file unreadable (${o['context-file']}): ${err.message}; continuing without 觸發內容`); }
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-dispatch-'));
   const brief = path.join(dir, 'brief');
-  fs.writeFileSync(brief, `Fleet-Task: ${o.task}\nTrigger: ${o.trigger}\n\n${task.body || task.description || ''}\n\n退回原因與失敗輸出：\n${textOf(reason)}\n${textOf(task.result)}\n\n逐條修正；每條補上撤銷修正就會失敗的測試；不放寬閘門；最後一行 SCOPE: <改動檔>。\n禁止讀取使用者設定目錄、憑證、端點環境檔或轉錄。\n`, { mode: 0o600 });
+  const contextSection = triggerContext ? `\n觸發內容：\n${triggerContext}\n` : '';
+  fs.writeFileSync(brief, `Fleet-Task: ${o.task}\nTrigger: ${o.trigger}\n\n${task.body || task.description || ''}\n\n退回原因與失敗輸出：\n${textOf(reason)}\n${textOf(task.result)}\n${contextSection}\n逐條修正；每條補上撤銷修正就會失敗的測試；不放寬閘門；最後一行 SCOPE: <改動檔>。\n禁止讀取使用者設定目錄、憑證、端點環境檔或轉錄。\n`, { mode: 0o600 });
   const attempts = [];
   // Preflight with the same local-slot probe resolve-dispatch.sh uses (scripts/lib/local-impl-slot.js
   // --probe-only --role implementer, which dispatch-hetero's local-first path consults). Not ready:
@@ -204,7 +236,9 @@ function main() {
         exit_code: typeof probe.status === 'number' ? probe.status : null,
         stderr: (probeErr || String(probe.stderr ?? '')).slice(0, STDERR_LIMIT),
         reason: probeErr ? probeErr.split(':')[0] : probeReason(probe) });
-      console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+      const resultDoc = { task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger };
+      writeCompletionLog(resultDoc);
+      console.log(JSON.stringify(resultDoc));
       return;
     }
   }
@@ -226,7 +260,9 @@ function main() {
       exit_code: typeof run.status === 'number' ? run.status : null,
       stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
       reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
-    console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+    const resultDoc = { task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger };
+    writeCompletionLog(resultDoc);
+    console.log(JSON.stringify(resultDoc));
     // One line back on the ticket once the dispatch is done (committed or not). A comment
     // failure is a stderr warning only: the result JSON above is already out, exit code unchanged.
     if (process.env.REDO_TASK_COMMENT !== '0') {

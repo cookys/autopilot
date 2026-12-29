@@ -67,14 +67,25 @@ function run() {
   const scan = scanTranscriptLines(payload.transcript_path, firstScan ? 0 : readScanOffset(offset), line => {
     // dispatch_failed: a dispatch result line (not a channel envelope) carrying a failure status
     // and a ticket ULID, scanned on the raw line before the channel filter. The fleet_task field
-    // is preferred; else the first ULID on the line. No ticket id, no trigger.
+    // is preferred; else the first ULID on the line. No ticket id, no trigger. This detector runs
+    // BEFORE the channel rows' JSON parse, so on the FIRST scan it applies the same timestamp
+    // gate as those rows (01MAPPK3 review item 3): a line that is not JSON, carries no
+    // parseable timestamp, or predates the cutoff is skipped. Later scans keep the raw shape.
     if (/"status"\s*:\s*"(?:target_precommit_failed|verify_failed)"/.test(line)) {
-      const ft = line.match(/"fleet_task"\s*:\s*"([0-9A-HJKMNP-TV-Z]{26})"/i);
-      const found = ft ? ft[1] : (line.match(/[0-9A-HJKMNP-TV-Z]{26}/i) || [])[0];
-      if (found) {
-        const task = found.toUpperCase();
-        const key = `${task}:dispatch_failed`;
-        if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'dispatch_failed' }); }
+      let fresh = !firstScan;
+      if (firstScan) {
+        let row = null; try { row = JSON.parse(line); } catch { row = null; }
+        fresh = !!row && typeof row.timestamp === 'string' && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) >= cutoff;
+      }
+      if (fresh) {
+        const ft = line.match(/"fleet_task"\s*:\s*"([0-9A-HJKMNP-TV-Z]{26})"/i);
+        const found = ft ? ft[1] : (line.match(/[0-9A-HJKMNP-TV-Z]{26}/i) || [])[0];
+        if (found) {
+          const task = found.toUpperCase();
+          const key = `${task}:dispatch_failed`;
+          // The triggering line's text (bounded) rides to the redo dispatch as the context file.
+          if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'dispatch_failed', text: line.slice(0, 2000) }); }
+        }
       }
     }
     if (!line.includes('channel')) return;
@@ -95,13 +106,14 @@ function run() {
       if (/<channel\b|<\/channel>/.test(envelope[2])) continue;
       const block = envelope;
       // review_fix: a channel message whose text carries a FIX-THEN-SHIP verdict and a ticket
-      // ULID. No source requirement — the verdict may arrive from any reviewer channel.
+      // ULID. No source requirement — the verdict may arrive from any reviewer channel. The
+      // channel body (bounded) rides to the redo dispatch as the context file.
       if (block[2].includes('FIX-THEN-SHIP')) {
         const m = block[2].match(/[0-9A-HJKMNP-TV-Z]{26}/i);
         if (m) {
           const task = m[0].toUpperCase();
           const key = `${task}:review_fix`;
-          if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'review_fix' }); }
+          if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'review_fix', text: block[2].slice(0, 2000) }); }
         }
       }
       if (!/\bsource=["']fleet["']/.test(block[1])) continue;
@@ -177,8 +189,23 @@ function run() {
       if (depState !== 'done') { depHold = depState === null ? `dep-unreadable:${depId}` : `dep-not-done:${depId}:${depState}`; break; }
     }
     if (depHold) { skip(item, depHold); continue; }
-    const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), '--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--trigger', triggerFor(item.marker), '--detach'], { encoding: 'utf8', timeout: 2000 });
-    if (dispatch.status !== 0) { skip(item, 'redo-dispatch-failed'); continue; }
+    // The triggering text rides to the redo dispatch as a context file (redo-dispatch puts it
+    // in the brief's 觸發內容 section). reopen keeps the original shape: no context file.
+    // A failed spawn leaves no residue: the file goes with it; the detached child deletes it
+    // when the dispatch run ends.
+    let contextFile = null;
+    if (item.marker !== 'reopen_notice' && item.text) {
+      const ctxDir = path.join(state, 'redo-trigger-context');
+      try {
+        fs.mkdirSync(ctxDir, { recursive: true, mode: 0o700 });
+        contextFile = path.join(ctxDir, `${item.task}-${item.marker}-${Date.now()}.txt`);
+        fs.writeFileSync(contextFile, item.text, { mode: 0o600 });
+      } catch { contextFile = null; }
+    }
+    const dispatchArgs = ['--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--trigger', triggerFor(item.marker), '--detach'];
+    if (contextFile) dispatchArgs.push('--context-file', contextFile);
+    const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), ...dispatchArgs], { encoding: 'utf8', timeout: 2000 });
+    if (dispatch.status !== 0) { if (contextFile) { try { fs.unlinkSync(contextFile); } catch {} } skip(item, 'redo-dispatch-failed'); continue; }
     skip(item);
     fs.writeFileSync(stamp, `${Date.now()}\n`, { mode: 0o600 });
     let pid = null; try { const out = dispatch.stdout; pid = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).pid ?? null; } catch {}

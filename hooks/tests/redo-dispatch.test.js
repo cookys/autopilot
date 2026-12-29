@@ -14,7 +14,7 @@ function setup() {
   // Fake resolve-dispatch: exit 1 when UNAVAILABLE is set, so redo-dispatch's local-first pre-check fails.
   fs.writeFileSync(resolve, `#!/usr/bin/env node\nprocess.exit(process.env.UNAVAILABLE?1:0);\n`, {mode:0o755});
   fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} if(n===1&&process.env.UNAVAIL_REASON){console.error('engine unavailable: pre-probe');console.log(JSON.stringify({status:'engine_unavailable',reason:process.env.UNAVAIL_REASON,commit:null}));process.exit(1)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':process.env.BOTH_FAIL?'failure':'committed',model:'picked-model',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
-  return {dir, env:{...process.env, FLEET_BIN:fleet, DISPATCH_HETERO:dispatch, AUTOPILOT_LOCAL_SLOT_BIN:resolve, AUTOPILOT_STATE_DIR:dir, TEST_DIR:dir}};
+  return {dir, env:{...process.env, FLEET_BIN:fleet, DISPATCH_HETERO:dispatch, AUTOPILOT_LOCAL_SLOT_BIN:resolve, AUTOPILOT_STATE_DIR:dir, TEST_DIR:dir, AUTOPILOT_CONFIG_FILE:path.join(dir,'no-such-config.json')}};
 }
 function run(env, extra=[]) { return spawnSync(process.execPath,[script,'--task',id,'--repo-root','/tmp/clone',...extra],{env,encoding:'utf8',timeout:5000}); }
 test('brief, base and role-only dispatch', t => {
@@ -99,6 +99,9 @@ test('unsafe branch references cannot override the default or become options', t
   for (const value of ['-', '-x', '--flag', '..', '../evil']) {
     const r=run({...env,BRANCH_TEXT:'branch: '+value}); assert.equal(r.status,0,r.stderr);
     const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse); const call=calls.at(-1); assert.equal(call[call.indexOf('--base')+1],'origin/develop'); fs.rmSync(path.join(dir,'calls'));
+    // Foreground runs now leave completion records (01MAPPK3 item 4): clear them between
+    // iterations so this branch-safety test is not cut short by the 3-attempt cap.
+    fs.rmSync(path.join(dir,'state','redo-dispatch'),{recursive:true,force:true});
     const cli=run(env,['--base',value]); assert.notEqual(cli.status,0);
   }
   const r=run({...env,BRANCH_TEXT:'branch: feature/topic.'}); assert.equal(r.status,0,r.stderr);
@@ -283,4 +286,99 @@ test('REDO_TASK_COMMENT=0 skips the task comment without changing the result', t
   assert.equal(out.attempts[0].status,'committed');
   const fleetCalls=fs.existsSync(path.join(dir,'fleet-calls'))?fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse):[];
   assert.equal(fleetCalls.find(c=>c[0]==='task'&&c[1]==='comment'),undefined,'a comment was made despite REDO_TASK_COMMENT=0');
+});
+
+// --- 01MAPPK3 review fixes (fix-then-ship round) ---
+
+// Item 1: the trigger text arrives as --context-file, lands in the brief's 觸發內容 section,
+// and the run removes the file when it ends. Red before the fix: the flag was not accepted.
+test('--context-file content reaches the brief and the file is removed after the run', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const ctx=path.join(dir,'ctx.txt');
+  fs.writeFileSync(ctx,'verify_failed: tests failed on fix/xyz',{mode:0o600});
+  const r=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ctx]);
+  assert.equal(r.status,0,r.stderr);
+  const brief=fs.readFileSync(path.join(dir,'brief'),'utf8');
+  assert.match(brief,/觸發內容：/);
+  assert.ok(brief.includes('verify_failed: tests failed on fix/xyz'),'the context text is missing from the brief');
+  assert.equal(fs.existsSync(ctx),false,'the context file survived the run');
+});
+
+test('reopen never gains a context section, and the file is still removed', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const ctx=path.join(dir,'ctx.txt');
+  fs.writeFileSync(ctx,'should not appear',{mode:0o600});
+  const r=run({...env,TASK_STATE:'open'},['--context-file',ctx]);
+  assert.equal(r.status,0,r.stderr);
+  const brief=fs.readFileSync(path.join(dir,'brief'),'utf8');
+  assert.ok(!brief.includes('觸發內容'),'the reopen brief gained a context section');
+  assert.ok(!brief.includes('should not appear'),'the reopen brief leaked context text');
+  assert.equal(fs.existsSync(ctx),false,'the context file survived the reopen run');
+});
+
+test('a relative --context-file is rejected; an unreadable one only warns', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const rel=run(env,['--trigger','dispatch_failed','--context-file','ctx.txt']);
+  assert.notEqual(rel.status,0,'a relative --context-file was accepted');
+  assert.match(rel.stderr,/absolute/);
+  const missing=path.join(dir,'no-such-ctx.txt');
+  const r=run({...env,TASK_STATE:'open'},['--trigger','review_fix','--context-file',missing]);
+  assert.equal(r.status,0,r.stderr);
+  assert.match(r.stderr,/context-file/);
+  const brief=fs.readFileSync(path.join(dir,'brief'),'utf8');
+  assert.ok(!brief.includes('觸發內容'),'an unreadable context file added a section');
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed','the run stopped on an unreadable context file');
+});
+
+// Item 2: the continuation base also recognises `branch=<name>` / `分支=<name>` (the
+// auto-dispatch task comment writes branch=<name>), still excluding `..` candidates.
+// Red before the fix: only `branch:` / `分支：` matched, so the base fell back to origin/develop.
+test('branch=<name> and 分支=<name> win the continuation base', t => {
+  for (const [text, expected] of [
+    ['[自動派改] trigger=dispatch_failed branch=fix/xyz base=origin/develop model=picked-model status=committed commit=abc123','fix/xyz'],
+    ['分支＝fix/xyz 續派','fix/xyz'],
+    ['branch=fix/xyz..evil','origin/develop'],
+  ]) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const r=run({...env,BRANCH_TEXT:text,TASK_STATE:'open'},['--trigger','dispatch_failed']);
+    assert.equal(r.status,0,r.stderr);
+    const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse);
+    const base=calls.at(-1)[calls.at(-1).indexOf('--base')+1];
+    assert.equal(base,expected,`BRANCH_TEXT ${JSON.stringify(text)} gave base ${base}`);
+  }
+});
+
+// Item 4: a foreground run leaves a completion record like the detached child's stdout line,
+// so the 3-attempt cap counts foreground attempts too. Red before the fix: the state dir
+// stayed empty and a fourth foreground run dispatched.
+test('foreground runs write completion records and count toward the cap', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const redoDir=path.join(dir,'state','redo-dispatch');
+  for (let i=0;i<2;i++) {
+    const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+    assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+  }
+  const logs=fs.readdirSync(redoDir).filter(f=>f.endsWith('.log'));
+  assert.equal(logs.length,2,'foreground runs left no completion records');
+  for (const f of logs) assert.match(fs.readFileSync(path.join(redoDir,f),'utf8'),/"ended_at_ms"\s*:/,f);
+  const r3=run({...env,TASK_STATE:'open'}); assert.equal(r3.status,0,r3.stderr);
+  assert.equal(JSON.parse(r3.stdout).attempts[0].status,'committed');
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts[0].status,'cap_exceeded','the fourth foreground run dispatched past the cap');
+  const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n');
+  assert.equal(calls.length,3,'dispatch-hetero ran past the cap');
+  assert.equal(fs.readdirSync(redoDir).filter(f=>f.endsWith('.log')).length,3,'cap_exceeded wrote a record');
+});
+
+// Item 4 guard: the detached child's stdout already lands in the parent's log, so it must
+// not write a second completion record (that would double-count the attempt).
+test('the detached child does not write a second completion record', t => {
+  const {dir,env}=setup();
+  const r=run(env,['--detach']); assert.equal(r.status,0,r.stderr); const out=JSON.parse(r.stdout); assert.ok(out.pid>0);
+  const deadline=Date.now()+4000; while(Date.now()<deadline) { if(fs.existsSync(out.log) && fs.readFileSync(out.log,'utf8').includes('ended_at_ms')) break; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20); }
+  assert.match(fs.readFileSync(out.log,'utf8'),/ended_at_ms/);
+  const logs=fs.readdirSync(path.join(dir,'state','redo-dispatch')).filter(f=>f.endsWith('.log'));
+  assert.equal(logs.length,1,'the detached child wrote a record beyond the parent log');
+  fs.rmSync(dir,{recursive:true,force:true});
 });

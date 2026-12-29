@@ -561,11 +561,14 @@ function advisePostCompact(st, sid, liveTokens, cfg, stateDir) {
   const seen = Number.isFinite(st.postCompactSeen) ? st.postCompactSeen : 0;
   if (!(gen > seen)) return;
   if (!Number.isFinite(liveTokens)) return;
-  st.postCompactSeen = gen;
   st.postCompactTokens = liveTokens;
   if (stateDir) {
-    appendPostCompactHistory(stateDir, sid, { ts: new Date().toISOString(), gen, tokens: liveTokens });
+    // Advance the seen marker only after the append succeeds: if the history
+    // file is unwritable while the state file is, leaving seen behind lets the
+    // next call retry this generation instead of losing its history row.
+    if (!appendPostCompactHistory(stateDir, sid, { ts: new Date().toISOString(), gen, tokens: liveTokens })) return;
   }
+  st.postCompactSeen = gen;
   const limit = cfg.postCompactWarn;
   if (!(limit > 0) || !(liveTokens > limit)) return;
   const message = `${liveTokens} tokens remain after compaction. A fresh conversation would start around 43K (the reporter's unverified figure). Update the state file or hand off.`;

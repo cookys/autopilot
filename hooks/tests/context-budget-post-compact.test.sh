@@ -150,6 +150,20 @@ assert_eq "$(history_tokens 1)" "120000" "the first row survives the second meas
 assert_eq "$(history_tokens 2)" "120000" "the second row records the new measurement"
 assert_eq "$(state_field postCompactTokens)" "120000" "the state file keeps the latest postCompactTokens"
 
+# Failed history append leaves the generation un-seen, so the next call retries it.
+reset_case
+post_compact
+sleep 0.05
+mkdir -p "$AUTOPILOT_LIVE_DIR/context-budget/${SID}.history.jsonl"
+write_live 120000
+budget
+assert_exit_code "$CB_EXIT" 0 "unwritable history file fails open"
+assert_eq "$(state_field postCompactSeen)" "undefined" "failed append does not advance postCompactSeen"
+rmdir "$AUTOPILOT_LIVE_DIR/context-budget/${SID}.history.jsonl"
+budget
+assert_eq "$(history_lines)" "1" "the retry after a failed append writes the history row"
+assert_eq "$(history_tokens 1)" "120000" "the retried row records the measured tokens"
+
 # 0 disables.
 reset_case
 export AUTOPILOT_CONTEXT_BUDGET_POST_COMPACT_WARN=0

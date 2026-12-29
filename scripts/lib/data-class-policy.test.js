@@ -138,6 +138,30 @@ test('a private-lane refusal names the rule and the exception scope', () => {
   assert.match(r.stderr, /minimax, moonshot/);
 });
 
+test('an allowlisted repo passes opencode-go endpoint for lane families only (endpoint release)', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  // (a) minimax model with opencode-go endpoint
+  const r1 = checkLane(env, fleet, ['--engine', 'opencode-go/minimax-m4', '--runner', 'opencode', '--endpoint', 'opencode-go']);
+  assert.equal(r1.status, 0, r1.stderr);
+  // (b) moonshot model with opencode-go endpoint
+  const r2 = checkLane(env, fleet, ['--engine', 'opencode-go/kimi-k3', '--runner', 'opencode', '--endpoint', 'opencode-go']);
+  assert.equal(r2.status, 0, r2.stderr);
+  // (d) unregistered-family control: glm model must stay refused despite endpoint release
+  const r3 = checkLane(env, fleet, ['--engine', 'opencode-go/glm-5.3', '--runner', 'opencode', '--endpoint', 'opencode-go']);
+  assert.equal(r3.status, 3, 'endpoint release must not open non-laneFams models');
+  // (e) deepseek model with opencode-go endpoint must stay refused
+  const r4 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode', '--endpoint', 'opencode-go']);
+  assert.equal(r4.status, 3, 'deepseek is not in laneFams');
+});
+
+test('a non-allowlisted private repo stays barred with opencode-go endpoint (c)', () => {
+  const env = sandboxEnv();
+  const hangar = makeRepo(env, 'hangar', 'https://github.com/cookys/hangar.git');
+  const r = checkLane(env, hangar, ['--engine', 'opencode-go/minimax-m4', '--runner', 'opencode', '--endpoint', 'opencode-go']);
+  assert.equal(r.status, 3, 'non-allowlisted repo must stay barred');
+});
+
 test('a github.com fleet origin still infers the internal fleet lane (unchanged by this fix)', () => {
   const env = sandboxEnv();
   const fleet = makeRepo(env, 'fleet', 'https://github.com/cookys/fleet.git');

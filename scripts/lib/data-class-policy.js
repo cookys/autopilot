@@ -407,7 +407,13 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       const epFam = famOf(epName);
       const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
         || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
-        || (repoCodeOk && laneFams.includes(epFam));
+        || (repoCodeOk && laneFams.includes(epFam))
+        // opencode / opencode-go is a gateway label, not a model family: when the
+        // repo-code exception is armed and at least one checked model is in
+        // laneFams, the label itself is released. The per-model loop below is
+        // unchanged, so non-laneFams models still refuse.
+        || (repoCodeOk && /^(opencode|opencode-go)$/i.test(String(endpoint).trim())
+          && names.some((n) => laneFams.includes(famOf(n))));
       if (!epOk) {
         return {
           ok: false,

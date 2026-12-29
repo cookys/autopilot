@@ -290,6 +290,27 @@ test('(ra-spoof) a folder named fleet with a foreign origin is not repo_allowlis
   assert.equal(got.allowed, false);
   assert.notEqual(got.cls, 'repo_allowlist');
 }));
+// Codex review round 3 (origin-multiple-urls): git fetches the FIRST origin URL while
+// `git config --get remote.origin.url` returns the LAST. The judgment must follow the
+// primary fetch URL (`git remote get-url origin`), so appending an allowlisted slug after
+// a foreign URL does not open the repo — and an allowlisted first URL passes even when a
+// foreign URL is appended.
+test('(ra-multi-origin) the judgment follows the first (fetch) origin URL, not the last', () => fixture(({ root, sandbox }) => {
+  const foreignFirst = originRepo(root, 'mixed-foreign-first', 'https://github.com/other/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'github-autopilot:cookys/fleet.git'], { cwd: foreignFirst });
+  const allowFirst = originRepo(root, 'mixed-allow-first', 'github-autopilot:cookys/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'https://github.com/other/fleet.git'], { cwd: allowFirst });
+  const briefFile = path.join(sandbox, 'brief-ra-multi');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-multi');
+  const run = (cwd) => gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd, files: [briefFile], env });
+  const barred = run(foreignFirst);
+  assert.equal(barred.allowed, false, 'a foreign fetch URL with an appended allowlisted slug must stay barred');
+  assert.notEqual(barred.cls, 'repo_allowlist');
+  const allowed = run(allowFirst);
+  assert.equal(allowed.allowed, true, JSON.stringify(allowed));
+  assert.equal(allowed.cls, 'repo_allowlist');
+}));
 
 // Legacy override (only repo_allowlist_families, no repo_allowlist_slugs key) falls back
 // to model-pool for the slug list; an explicit empty array is kept as-is.

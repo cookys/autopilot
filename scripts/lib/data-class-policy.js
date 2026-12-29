@@ -341,8 +341,9 @@ function exceptionAllows(runner, names, dataClass) {
 // lane whose judged repo origin slug is on the CN repo allowlist (cookys/fleet,
 // cookys/autopilot) may take the subscribed CN families (minimax, moonshot) for code-class
 // dispatch. The repo judgment is the dispatch gate's own (originAllowlisted: the repo's
-// remote.origin.url through normalizeOriginSlug); the folder name never counts. The brief's
-// outbound content scans stay on the dispatch-gate side and are untouched.
+// primary fetch URL — git remote get-url origin, the first of several origin URLs, not the
+// last — through normalizeOriginSlug); the folder name never counts. The brief's outbound
+// content scans stay on the dispatch-gate side and are untouched.
 function privateLaneCodeFamilies() {
   try { return modelPool.privateLaneCodeFamilies(); } catch { return []; }
 }

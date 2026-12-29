@@ -144,3 +144,20 @@ test('a github.com fleet origin still infers the internal fleet lane (unchanged 
   const r = checkLane(env, fleet, ['--engine', 'minimax-m4', '--runner', 'local']);
   assert.equal(r.status, 0, r.stderr);
 });
+
+// Codex review round 3 (origin-multiple-urls): git fetches the FIRST origin URL while
+// `git config --get remote.origin.url` returns the LAST. The exception's origin judgment
+// must follow the primary fetch URL, so a foreign first URL with an appended allowlisted
+// slug stays barred, and an allowlisted first URL passes even with a foreign URL appended.
+test('a repo with two origin URLs is judged by the first (fetch) URL, not the last', () => {
+  const env = sandboxEnv();
+  const foreignFirst = makeRepo(env, 'fleet-mixed', 'https://github.com/other/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'github-autopilot:cookys/fleet.git'], { cwd: foreignFirst });
+  const barred = checkLane(env, foreignFirst, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+  assert.equal(barred.status, 3, 'a foreign fetch URL with an appended allowlisted slug must stay barred');
+  assert.match(barred.stderr, /is private/);
+  const allowFirst = makeRepo(env, 'fleet-mixed2', 'github-autopilot:cookys/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'https://github.com/other/fleet.git'], { cwd: allowFirst });
+  const allowed = checkLane(env, allowFirst, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+  assert.equal(allowed.status, 0, allowed.stderr);
+});

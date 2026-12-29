@@ -427,7 +427,11 @@ function originAllowlisted(cwd, opts = {}) {
   for (const k of gitLocalEnvVarNames()) delete env[k];
   const policyEnv = opts.env || process.env;
   for (const root of roots) {
-    const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
+    // Codex review round 3 (origin-multiple-urls): judge the primary FETCH URL. `git config
+    // --get remote.origin.url` returns the LAST of several origin URLs; git fetches the FIRST.
+    // `git remote get-url origin` returns the first URL and exits non-zero when origin is
+    // missing, keeping the fail-closed contract of the old call.
+    const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
     if (r.status !== 0 || r.error || !r.stdout) return false;
     if (!repoAllowlistSlugs(policyEnv).includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
   }

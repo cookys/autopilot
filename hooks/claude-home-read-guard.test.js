@@ -7055,6 +7055,7 @@ test('01MB1KJT66ST7SR1BK6W7555DJ fd exec search root in protected home denies, p
   denied(call('Bash', { command: 'fd --exec cat' }, {}, home));
   denied(call('Bash', { command: 'fd --exec-batch cat' }, {}, home));
   allowed(call('Bash', { command: 'fd -x cat' }, {}, cwd));
+  allowed(call('Bash', { command: 'fd -ex cat' }, {}, home)); // -e takes attached value x, not an exec flag
 });
 
 test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {

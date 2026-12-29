@@ -5217,11 +5217,19 @@ function fdExecHit(ws, payload, cwd, homes) {
     if (!endOptions && (a === '--exec' || a === '--exec-batch')) { flagIdx = i; break; }
     if (!endOptions && (a.startsWith('--exec=') || a.startsWith('--exec-batch='))) { flagIdx = i; attached = a.slice(a.indexOf('=') + 1); break; }
     if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster left to right: a value-taking short option swallows
+      // the rest of the cluster as its attached value (`-ex` = -e x), so an
+      // x/X after it is data, not an exec flag; only a bare x/X char is one.
       const cluster = a.slice(1);
-      const xAt = cluster.search(/[xX]/);
-      if (xAt >= 0) { flagIdx = i; attached = cluster.slice(xAt + 1) || null; break; }
-      const last = cluster[cluster.length - 1];
-      if (FD_VALUE_SHORT.has(last) && cluster.length === 1) i++;
+      for (let n = 0; n < cluster.length; n++) {
+        const ch = cluster[n];
+        if (FD_VALUE_SHORT.has(ch)) {
+          if (n === cluster.length - 1) i++; // value is the next argument
+          break;
+        }
+        if (ch === 'x' || ch === 'X') { flagIdx = i; attached = cluster.slice(n + 1) || null; break; }
+      }
+      if (flagIdx >= 0) break;
     }
   }
   if (flagIdx < 0) return null;

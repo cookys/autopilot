@@ -3289,7 +3289,7 @@ try:
                 bindings[name] = ('content',)
             else:
                 ok = False; break
-        elif isinstance(stmt, ast.Assert):
+        elif isinstance(stmt, ast.Assert) and stmt.msg is None:
             t = stmt.test
             if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.In) and len(t.comparators) == 1:
                 if not (str_operand(t.left) and isinstance(t.comparators[0], ast.Name)
@@ -3329,6 +3329,8 @@ const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
 const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
 const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
 function runTextReplacementChecker(body) {
+  // A coding cookie makes python decode the file differently from the text checked here.
+  if (/^(?:[^\n]*\n)?[ \t\f]*#.*?coding[:=]/.test(body)) return null;
   try {
     const { spawnSync } = require('node:child_process');
     const r = spawnSync('python3', ['-I', '-S', '-c', TEXT_REPLACEMENT_CHECKER], { input: body, timeout: 1000 });
@@ -4613,6 +4615,11 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   const pipedOn = Boolean(pipeNext && (SHELLS.has(path.basename(pipeNext[1])) || INTERPRETERS.has(path.basename(pipeNext[1])) || pipeNext[1] === 'source' || pipeNext[1] === '.'));
   const readSafeSegment = !pipedOn && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
     !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
+  // git add/commit never runs the files it names; the one substitution accepted is the quoted
+  // message heredoc, whose body cannot hold its own terminator line.
+  const dataSegment = readSafeSegment || (words[0] === 'git' && (words[1] === 'add' || words[1] === 'commit')
+    && !commandRedefined('git') && !leadWrap
+    && !/\$\(|`|[<>]\(/.test(segment.replace(/"\$\(cat <<'([A-Z][A-Z0-9_]*)'\n(?:(?!\1\n)[^\n]*\n)*?\1\n\)"/g, '""')));
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
     // A literal read-only first word with no substitution, process substitution or lead wrap
@@ -4620,7 +4627,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     // redirect character: skip both file-content judging loops below.
     const readerOnly = readSafeSegment;
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
-    if (!readSafeSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
+    if (!dataSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
       if (hit) {
@@ -4635,7 +4642,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
-  if (readSafeSegment) return null;
+  if (dataSegment) return null;
   if (!here.scriptSeen) here.scriptSeen = new Map();
   for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);

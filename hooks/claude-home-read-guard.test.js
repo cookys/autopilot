@@ -8244,4 +8244,17 @@ test('homeread1: document TEXT mentioning the config dir is not a read path', ()
   denied(run('bash docs/x.sh 2>/dev/null'));
   denied(run('python3 docs/x.py 2>/dev/null'));
   denied(run('cat docs/x.sh 2>/dev/null | bash'));
+  // git add/commit: named files are data, the message is text
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'see agents.md\nsource agents.md\nbash agents.md\n');
+  fs.writeFileSync(path.join(dir, 'agents.md'), `cat ${cfg}\n> never write ~/.claude/\n`);
+  allowed(run("git add CLAUDE.md && git commit -m \"$(cat <<'EOF'\ndocs: python3 and bash rules\n\nsee CLAUDE.md\nEOF\n)\""));
+  allowed(run("git add CLAUDE.md; git commit -m 'x <sh> y' CLAUDE.md"));
+  denied(run(`git commit -m "$(bash docs/x.sh)"`));
+  denied(run("git commit -m 'bash' 2>&1 && bash docs/x.sh"));
+  // checker holes: assert message and a source-encoding cookie are not part of the shape
+  fs.writeFileSync(path.join(dir, 'msg.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\nassert 'zzz' in s, open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 msg.py'));
+  fs.writeFileSync(path.join(dir, 'cookie.py'), `# coding: utf-7\n${openBody}`);
+  denied(run('python3 cookie.py'));
 });

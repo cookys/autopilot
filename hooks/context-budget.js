@@ -253,21 +253,26 @@ function loadState(file) {
 }
 
 // The seat's autoCompactWindow (env / settings, via scripts/lib/autocompact-window.js), read once per session and kept
-// in the state file: 0 = none set. T2 is a share of this compaction point, or of the model window when none is set.
+// in the state file: value 0 = none set. Returns { value, source, scope } from resolve() so callers can tell an
+// env or per-model value (which wins) from a settings default (which a per-model config may override).
+// T2 is a share of this compaction point, or of the model window when none is set.
 function acwOf(st, payload) {
   const model = st.knownModel || null;
-  if (!Number.isFinite(st.knownAcw) || (st.knownAcwModel || null) !== model) {
-    let v = 0;
+  if (!st.knownAcwResolved || (st.knownAcwModel || null) !== model) {
+    let v = 0, source = null, scope = null;
     try {
       const aw = require('../scripts/lib/autocompact-window.js');
       const cwd = (payload && typeof payload.cwd === 'string' && payload.cwd) || process.cwd();
       const r = aw.resolve({ projectDir: process.env.CLAUDE_PROJECT_DIR || cwd, model: aw.canonicalModel(model) });
-      if (r && Number.isFinite(r.configured) && r.configured > 0) v = r.configured;
+      if (r && Number.isFinite(r.configured) && r.configured > 0) { v = r.configured; source = r.source || null; scope = r.scope || null; }
     } catch { /* unreadable settings: no autoCompactWindow */ }
     st.knownAcw = v;
+    st.knownAcwSource = source;
+    st.knownAcwScope = scope;
+    st.knownAcwResolved = true;
     st.knownAcwModel = model;
   }
-  return st.knownAcw;
+  return { value: st.knownAcw, source: st.knownAcwSource || null, scope: st.knownAcwScope || null };
 }
 
 // A tier's step throttle restarts when context falls back under that tier's threshold
@@ -624,7 +629,7 @@ function liveTotalOf(cw, window) {
       // is at least as fresh, so it is trusted directly).
       if (liveMain.model && typeof liveMain.model.id === 'string') st.knownModel = liveMain.model.id;
       cfg = applyModelTiers(st, cfg);
-      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, acwOf(st, payload));
+      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, acwOf(st, payload).value);
       warnOnce(st, unreachableT2Warning(cfg, liveWindow));
       // v2.36.22: a session's context window never changes, so remember it. The live
       // file is written by the statusline, which stops ticking while the session waits
@@ -694,10 +699,13 @@ function liveTotalOf(cw, window) {
       const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
       const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
       const knownAcw = () => {
-        // A per-model autoCompactWindow is model-specific: it outranks a settings/env
-        // default read by acwOf (which cannot tell a model entry from the default).
-        if (pmWindow !== null && Number.isFinite(pmWin.autoCompactWindow)) return pmWin.autoCompactWindow;
-        const a = acwOf(st, payload); return a > 0 ? a : undefined;
+        // A per-model autoCompactWindow only fills a gap: an env or per-model value from
+        // resolve() (env > modelSettings.<model> > settings default) wins over it. It may
+        // only override a settings 'default' (or no configured value at all).
+        const a = acwOf(st, payload);
+        if (pmWindow !== null && Number.isFinite(pmWin.autoCompactWindow)
+          && (!a || !(a.value > 0) || a.scope === 'default')) return pmWin.autoCompactWindow;
+        return a && a.value > 0 ? a.value : undefined;
       };
       if (knownWindow !== null) warnOnce(st, unreachableT2Warning(cfg, knownWindow));
       const effCfg = knownWindow !== null

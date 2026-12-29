@@ -129,7 +129,7 @@ function runHook(config, model, extraEnv = {}, tokens = 210_000) {
     AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), AUTOPILOT_MANAGED_SETTINGS_FILE: path.join(dir, 'none.json'),
     CLAUDE_CODE_SESSION_ID: sid,
   };
-  for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2']) delete env[k];
+  for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW']) delete env[k];
   Object.assign(env, extraEnv);
   return { ...spawnSync('node', [HOOK], { input: JSON.stringify({ transcript_path: tpath, session_id: sid }), encoding: 'utf8', env }), dir };
 }
@@ -152,6 +152,13 @@ test('per-model window: glimmer* 393216/350000 beats inference at 250k, never 1M
   assert.strictEqual(tiers.inferredWindow, 393_216);
   assert.notStrictEqual(tiers.t2, 850_000);
   assert.strictEqual(tiers.compactionPoint, 350_000);
+});
+
+test('per-model ACW does not override an env CLAUDE_CODE_AUTO_COMPACT_WINDOW (reverse: 250k env beats 350k per-model)', () => {
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+  // Point 350k -> t2 300k: 210k stays quiet. Env 250k -> t2 200k: 210k fires T2.
+  assert.doesNotMatch(runHook(cfg, 'glimmer-1.5', {}, 210_000).stderr, /Context budget T/);
+  assert.match(runHook(cfg, 'glimmer-1.5', { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '250000' }, 210_000).stderr, /Context budget T2/);
 });
 
 test('no per-model config: inference fallback unchanged (250k -> 1M)', () => {

@@ -74,6 +74,8 @@ Commands below are `scripts/<name>` of the autopilot plugin: outside this repo, 
 4. node scripts/stage-advance.js --to <entry from step 2>
 ```
 
+不確定派工／審查／合併／清樹／跑測試／換版用哪支，先跑 `autopilot find '關鍵字'`（九類入口表在 `references/lookup-commands.json`）。
+
 **No human available** (headless `-p`, `/l3`–`/l6`, CEO mode): never stop to ask. Take the recommended option (within DOA), record it
 with `node scripts/decision-ledger.js append --kind decision --json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'`,
 and continue. A "no" changes the approach; "unsure" → first make the smallest trial cut. Still a stop: a DOA boundary or a Goal change.

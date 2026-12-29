@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
-  "inventory_sha256": "0953cb6a65a1a431dde37757a97eaaba2c489c9086e0fbde781131bcba1dd2d1",
+  "inventory_sha256": "4a3619629e87f89ad6bf1d5cdbb8cecbf28b0dfaa8ecdf8b1559046a54885b3c",
   "source_manifest_sha256": "5ba748b8e81e63b7c9278375385cdc9e84c22932ca7b31d8e7c96eb084784caa",
   "source_map_sha256": "ede8e180aed5d4eb85d8e90a3d81afa49b79ae5a5c9c56de288f9a40fe65ea79",
   "hook_classes_sha256": "d5c6e69c50a21b31a0de5bd49ad9616962395b7a91ff788c488d9a33aa41e632",
-  "rule_migration_sha256": "e5aa92b33af4aa2ad94305674864d40cc417aeac7c154e277eb94fc90d624488",
+  "rule_migration_sha256": "467dfb867153b618c6369448b3f57ea2f18dff19d504e1a934d3f58719852ff0",
   "guided_compatibility_sha256": "819a1253cf41a2a208a39739a4bdfcc49d2c89da614910adf15f2a3eaf667212",
   "guided_dispositions_sha256": "0a405e5c2d9cce922c90befb4c1ef4f3282132ec8cbd4eafeb52ff0f3cfad788",
   "category_totals": {
-    "core": 108,
-    "guided": 74,
-    "autonomous": 12,
-    "assurance": 37,
     "topology": 116,
+    "core": 108,
+    "guided": 75,
+    "assurance": 37,
+    "autonomous": 12,
     "obsolete": 0
   },
   "core": {

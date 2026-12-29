@@ -37,6 +37,11 @@ test('Write: shell script staged in /tmp that cats a protected session file is d
   denied(write(path.join(temp, 'stage.sh'), `#!/bin/sh\ncat ${otherSession}\n`));
 });
 
+test('Write: plain-text reader without shebang that opens a protected file is denied', () => {
+  denied(write(path.join(temp, 'reader.txt'),
+    `print(open(${JSON.stringify(otherSession)}).read())\n`));
+});
+
 test('Write: prose mentioning a config-dir path is allowed', () => {
   allowed(write(path.join(temp, 'note.md'),
     `Session files live under ~/.claude/projects/<hash>/ and ${otherSession} is an example.\n`));

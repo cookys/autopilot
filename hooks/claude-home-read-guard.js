@@ -4829,7 +4829,15 @@ function writtenScriptHit(input, payload) {
   else if (/\bpython3?(?:\.\d+)?\b/.test(shebang) || ext === '.py') lang = 'py';
   else if (/\bruby\b/.test(shebang) || ext === '.rb') lang = 'ruby';
   else if (/\bperl\b/.test(shebang) || ext === '.pl') lang = 'perl';
-  if (!lang) return null;
+  if (!lang) {
+    // No shebang or script extension: a reader staged as plain text (e.g. /tmp/reader.txt)
+    // can still be run with an interpreter later. When the content carries an open/list
+    // call, judge it as an interpreter body regardless of filename; mere path mentions
+    // without such a call stay unexamined (01MAZZ81).
+    if (!OPEN_BODY_HINT.test(content)) return null;
+    if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
+    return textWriteDecision(content, payload, { reads: true });
+  }
   if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   if (lang === 'shell') return bashDecision(content, payload, 1, Date.now() + GLOB_EXPAND_TIMEOUT_MS);
   const jsComments = lang === 'js';

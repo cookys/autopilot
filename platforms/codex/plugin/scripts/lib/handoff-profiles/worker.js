@@ -16,7 +16,9 @@ function computeWorkCursor(tasks) {
 /** Guard for non-PM seats: any transcript path must resolve inside the seat's own sessionId directory. */
 function ownSessionOnly(transcriptPath, sessionId) {
   if (!transcriptPath || !sessionId || typeof transcriptPath !== 'string' || typeof sessionId !== 'string') return false;
-  const resolved = path.resolve(transcriptPath);
+  let resolved;
+  try { resolved = fs.realpathSync(transcriptPath); }
+  catch { resolved = path.resolve(transcriptPath); }
   const parts = resolved.split(path.sep).filter(Boolean);
   return parts.includes(sessionId) || path.basename(resolved, path.extname(resolved)) === sessionId;
 }

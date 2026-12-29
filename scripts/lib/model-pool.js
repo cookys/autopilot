@@ -115,6 +115,7 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
       { runner: 'claude-native', model: 'haiku', hint: 'Claude implementer; private lanes allowed' },
       { runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', hint: 'opencode deepseek; code-only from cookys/fleet or cookys/autopilot repo origins; no other private repo' },
       { runner: 'opencode', model: 'opencode-go/kimi-k3', hint: 'opencode kimi; private-repo code only when the published pool lists this runner+id; cookys/fleet and cookys/autopilot origins are code-only allowed' },
+      { runner: 'opencode', model: 'opencode-go/kimi-k3.2-flash', hint: 'opencode kimi k3.2 flash (id confirmed via opencode models 2026-12-29, real dispatch proof 39fdeacf9ea); private-repo code only when the published pool lists this runner+id; cookys/fleet and cookys/autopilot origins are code-only allowed' },
     ],
     local: [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'local qwen4 implementer; stays on the host' },

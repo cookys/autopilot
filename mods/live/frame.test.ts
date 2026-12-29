@@ -4,7 +4,7 @@ import { test, expect } from 'claude-code/testing'
 import { FOCUS_ANCHOR_KEY, Pane, pageHotkeys } from './pane'
 import { EN, ZH_TW } from './locales'
 import { makeT } from './i18n'
-import { actionRows, brokenRow, frameRows, mostSevere } from './pages/frame'
+import { actionRows, brokenRow, frameRows, mostSevere, paneFrameHeight } from './pages/frame'
 import type { Page, PageCtx, Row } from './pages/frame'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { NO_NAV } from './pages/decide'
@@ -27,6 +27,15 @@ const ctxOf = (size: { cols: number; rows: number }, console: PageCtx['console']
 const withBody = (p: Page, body: number, actions: number): Page => ({ ...p, render: () => ({ body: Array.from({ length: body }, (_, i) => line('body ' + i)), actions: Array.from({ length: actions }, (_, i) => line('act ' + i)) }) })
 const text = (r: Row): string => r.map(s => s.text).join('')
 const stale = (): NonNullable<PageCtx['console']> => ({ ...(SNAP as NonNullable<typeof SNAP>), sources: { fleet: { at_ms: NOW - 6 * 60000, state: 'stale' }, quota: { at_ms: null, state: 'no_source' } } })
+
+test('paneFrameHeight: wide terminals reserve 7 rows below the pane (1 band + 6 prompt), so host bodyRows 50 on 209x51 draws 44, not 50 (decide-pane-actual-rows 1229)', () => {
+  expect(paneFrameHeight(50, 'dock', { rows: 51, columns: 209 })).toBe(44)
+  expect(paneFrameHeight(42, 'dock', { rows: 49, columns: 209 })).toBe(42) // 209x49 design: PANE_ROWS 42 = 49 - 7
+  expect(paneFrameHeight(30, 'dock', { rows: 51, columns: 209 })).toBe(30) // a smaller host allocation is never grown
+  expect(paneFrameHeight(40, 'dock', { rows: 40, columns: 160 })).toBe(40) // narrower terminals keep the host allocation whole
+  expect(paneFrameHeight(40, 'dock')).toBe(40) // no viewport: unchanged frameHeight behaviour
+  expect(paneFrameHeight(40, 'dock', { rows: 40 })).toBe(40) // rows without columns cannot prove the wide reservation
+})
 
 test('registry: pages in v7.4 key order 1-9, 我問 on t, 0 pet (quota and forge are not on the strip); shells are empty, the pet page renders its no-pet state when absent (g2 folds A6)', () => {
   expect(PAGES.map(p => p.id + p.key)).toEqual(['now1', 'decide2', 'dispatch3', 'review4', 'spend5', 'hygiene6', 'fleet7', 'todo8', 'help9', 'askt', 'pet0'])

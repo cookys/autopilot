@@ -275,7 +275,20 @@ function acwOf(st, payload) {
   return { value: st.knownAcw, source: st.knownAcwSource || null, scope: st.knownAcwScope || null };
 }
 
-// A tier's step throttle restarts when context falls back under that tier's threshold
+// Single ACW precedence rule, used by BOTH the live/statusline path and the
+// inference path's knownAcw(): a per-model autoCompactWindow wins only when
+// resolve() returned no value or a settings 'default'; env and model-specific
+// resolve() values always win. The per-model entry is consulted regardless of
+// whether it also carries a window. Returns the effective ACW or undefined.
+function effectiveAcw(cfg, model, acwRes) {
+  const pm = perModelWindow(cfg, model);
+  const pmAcw = pm && Number.isFinite(pm.autoCompactWindow) ? pm.autoCompactWindow : undefined;
+  const v = acwRes && Number.isFinite(acwRes.value) ? acwRes.value : 0;
+  if (pmAcw !== undefined && (!(v > 0) || acwRes.scope === 'default')) return pmAcw;
+  return v > 0 ? v : undefined;
+}
+
+
 // (compaction / clear): the next climb past it is a NEW cycle and must remind at once.
 function resetBelowTiers(st, contextTokens, cfg) {
   if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); clearNagTier(st, 't2'); }
@@ -629,7 +642,7 @@ function liveTotalOf(cw, window) {
       // is at least as fresh, so it is trusted directly).
       if (liveMain.model && typeof liveMain.model.id === 'string') st.knownModel = liveMain.model.id;
       cfg = applyModelTiers(st, cfg);
-      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, acwOf(st, payload).value);
+      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, effectiveAcw(cfg, st.knownModel, acwOf(st, payload)));
       warnOnce(st, unreachableT2Warning(cfg, liveWindow));
       // v2.36.22: a session's context window never changes, so remember it. The live
       // file is written by the statusline, which stops ticking while the session waits
@@ -698,15 +711,7 @@ function liveTotalOf(cw, window) {
       const pmWin = rememberedWindow === null ? perModelWindow(cfg, st.knownModel) : null;
       const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
       const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
-      const knownAcw = () => {
-        // A per-model autoCompactWindow only fills a gap: an env or per-model value from
-        // resolve() (env > modelSettings.<model> > settings default) wins over it. It may
-        // only override a settings 'default' (or no configured value at all).
-        const a = acwOf(st, payload);
-        if (pmWindow !== null && Number.isFinite(pmWin.autoCompactWindow)
-          && (!a || !(a.value > 0) || a.scope === 'default')) return pmWin.autoCompactWindow;
-        return a && a.value > 0 ? a.value : undefined;
-      };
+      const knownAcw = () => effectiveAcw(cfg, st.knownModel, acwOf(st, payload));
       if (knownWindow !== null) warnOnce(st, unreachableT2Warning(cfg, knownWindow));
       const effCfg = knownWindow !== null
         ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())

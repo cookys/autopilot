@@ -76,6 +76,12 @@ function write(opts) {
   const timeoutMs = Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 3000);
   const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id, transcriptPath: opts.transcriptPath });
 
+  // A supplied transcript that yielded no operator line is an error, not an
+  // empty field: refuse loudly instead of writing a handoff with no operator.
+  if (typeof opts.transcriptPath === 'string' && opts.transcriptPath && profile.last_operator_error) {
+    return { exit: 2, error: `last_operator unavailable: ${profile.last_operator_error}` };
+  }
+
   if (trigger === 'precompact' && (opts.noteFile || opts.noteObj)) return { exit: 3, error: 'precompact never writes a new model section (it carries the previous one)' };
   let noteText = null;
   if (opts.noteFile) noteText = fs.readFileSync(opts.noteFile, 'utf8').replace(/\s+$/, '');
@@ -117,7 +123,7 @@ function write(opts) {
         `seat_lease_id: ${opts.seat_lease_id || 'null'}`, `work_cursor: ${profile.work_cursor || ''}`,
         `seq: ${ctx.seq}`, `ts: ${ctx.ts}`, `trigger: ${trigger}`, `prev_file: ${ctx.prev ? ctx.prev.file : ''}`,
         `prev_sha16: ${ctx.prev ? ctx.prev.sha16 : ''}`, `model_note: ${status}`, `carried_from: ${carriedFrom === null ? '' : carriedFrom}`,
-        `hub_truncated: ${profile.hub_truncated}`, '---', '',
+        `hub_truncated: ${profile.hub_truncated}`, `last_operator: ${JSON.stringify(profile.last_operator || '')}`, '---', '',
       ];
       const mech = ['## 機械段'];
       for (const [name, data] of Object.entries(profile.sources)) {

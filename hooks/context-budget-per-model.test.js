@@ -114,20 +114,25 @@ function usageLine(tokens) {
   return JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: {
     input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
 }
-function runHook(config, model, extraEnv = {}, tokens = 210_000) {
+function runHook(config, model, extraEnv = {}, tokens = 210_000, settings = null, seedWindow = null) {
   const dir = tmp();
   const cfgFile = path.join(dir, 'config.json');
   fs.writeFileSync(cfgFile, JSON.stringify(config));
+  if (settings) {
+    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify(settings));
+  }
   const tpath = path.join(dir, 't.jsonl');
   fs.writeFileSync(tpath, `${usageLine(tokens)}\n`);
   const sid = 'pm-session';
   const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0 };
   if (model) seed.knownModel = model;
+  if (seedWindow) seed.knownWindow = seedWindow;
   fs.writeFileSync(path.join(dir, `${sid}.json`), JSON.stringify(seed));
   const env = {
     ...process.env, HOME: dir, AUTOPILOT_CONFIG_FILE: cfgFile, AUTOPILOT_CONTEXT_BUDGET_DIR: dir,
     AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), AUTOPILOT_MANAGED_SETTINGS_FILE: path.join(dir, 'none.json'),
-    CLAUDE_CODE_SESSION_ID: sid,
+    CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: sid,
   };
   for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW']) delete env[k];
   Object.assign(env, extraEnv);
@@ -217,4 +222,53 @@ test('hook: model.id of the fresh statusline live file picks the tiers', () => {
   const r = run('claude-fable-5[1m]');
   assert.strictEqual(r.state.knownModel, 'claude-fable-5[1m]');
   assert.doesNotMatch(r.stderr, /Context budget T1/);
+});
+
+// ACW precedence (single rule, both paths): resolve() value wins unless it is
+// absent or a settings 'default'; then a per-model autoCompactWindow wins.
+const PM_ACW_CFG = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+const PM_ACW_ONLY_CFG = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { autoCompactWindow: 250_000 } } } };
+
+test('ACW precedence (a): model-specific resolve value beats per-model autoCompactWindow', () => {
+  // resolve model 200k -> t2 141950, so 210k fires; per-model 350k -> t2 300k would stay quiet.
+  const r = runHook(PM_ACW_CFG, 'glimmer-1.5', {}, 210_000, { modelSettings: { 'glimmer-1.5': { autoCompactWindow: 200_000 } } });
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+test('ACW precedence (d): env resolve value beats per-model autoCompactWindow', () => {
+  // env 250k -> t2 200k cap, so 210k fires; per-model 350k -> t2 300k would stay quiet.
+  const r = runHook(PM_ACW_CFG, 'glimmer-1.5', { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '250000' }, 210_000);
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+test('ACW precedence (c): no resolve value + only-autoCompactWindow per-model entry wins', () => {
+  // Remembered 1M window; per-model ACW 250k (no window in the entry) -> t2 200k cap, 210k fires.
+  // Without the per-model ACW the point would be 1M -> t2 850k, quiet.
+  const r = runHook(PM_ACW_ONLY_CFG, 'glimmer-1.5', {}, 210_000, null, 1_000_000);
+  assert.match(r.stderr, /Context budget T2/);
+});
+
+function runLiveHook(config, modelId, tokens, settings) {
+  const live = fs.mkdtempSync('/dev/shm/ctxbud-pm-live-'); // RAM-backed, as readLive requires
+  made.push(live);
+  fs.chmodSync(live, 0o700);
+  fs.mkdirSync(path.join(live, 'context'), { mode: 0o700 });
+  fs.writeFileSync(path.join(live, 'context', 'pm-session.json'), JSON.stringify({
+    schema_version: 1, session_id: 'pm-session', written_at: new Date().toISOString(),
+    model: { id: modelId },
+    context_window: { context_window_size: 1_000_000, total_input_tokens: tokens },
+  }));
+  return runHook(config, undefined, { AUTOPILOT_LIVE_DIR: live }, tokens, settings);
+}
+
+test('ACW precedence (b): scope default resolve value loses to per-model autoCompactWindow (live path)', () => {
+  // Settings default 200k -> t2 141950 would fire at 210k; per-model 350k -> t2 300k cap stays quiet.
+  const r = runLiveHook(PM_ACW_CFG, 'glimmer-1.5', 210_000, { autoCompactWindow: 200_000 });
+  assert.doesNotMatch(r.stderr, /Context budget T/);
+});
+
+test('ACW precedence (e): live/statusline path uses per-model ACW when resolve has no value', () => {
+  // Per-model ACW 250k -> t2 200k cap, so 210k fires; no ACW -> point 1M -> t2 850k, quiet.
+  const r = runLiveHook(PM_ACW_ONLY_CFG, 'glimmer-1.5', 210_000, null);
+  assert.match(r.stderr, /Context budget T2/);
 });

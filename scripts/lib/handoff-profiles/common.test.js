@@ -119,3 +119,37 @@ test('worker profile tasks read is scoped the same way and still writes on failu
   assert.strictEqual(res2.sources.tasks.status, 'unavailable');
   assert.match(res2.sources.tasks.reason || '', /ENOBUFS|exit/);
 });
+
+test('worker lastOperatorResult: supplied-but-failed transcripts name the cause; unsupplied does not', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op3-'));
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  // no user message
+  fs.writeFileSync(tp, JSON.stringify({ type: 'assistant', message: { content: 'hi' } }) + '\n');
+  assert.deepStrictEqual(worker.lastOperatorResult(tp, 'S1'), { text: '', error: `transcript has no user message: ${tp}` });
+  // unreadable
+  const missing = path.join(dir, 'missing.jsonl');
+  assert.match(worker.lastOperatorResult(missing, 'S1').error || '', /transcript unreadable/);
+  // other-seat
+  const other = path.join(d, 'OTHER', 'transcript.jsonl');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, JSON.stringify({ type: 'user', message: { content: 'secret' } }) + '\n');
+  assert.match(worker.lastOperatorResult(other, 'S1').error || '', /not-own-session/);
+  // not supplied: no marker (callers keep today's empty behaviour)
+  assert.deepStrictEqual(worker.lastOperatorResult(undefined, 'S1'), { text: '', error: null });
+  assert.deepStrictEqual(worker.lastOperatorResult('', 'S1'), { text: '', error: null });
+  // happy path: no error
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: '先做 P2' } }) + '\n');
+  assert.deepStrictEqual(worker.lastOperatorResult(tp, 'S1'), { text: '先做 P2', error: null });
+});
+
+test('worker collect: last_operator_error is set only when a supplied transcript fails', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op4-'));
+  const bin = withFleetStub(d, {});
+  const env = baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/member1' });
+  const bad = worker.collect({ seat: 'member1', timeoutMs: 5000, cwd: d, env, sessionId: 'S1', transcriptPath: path.join(d, 'S1', 'missing.jsonl') });
+  assert.strictEqual(bad.last_operator, '');
+  assert.match(bad.last_operator_error || '', /unreadable/);
+  const none = worker.collect({ seat: 'member1', timeoutMs: 5000, cwd: d, env, sessionId: 'S1' });
+  assert.strictEqual(none.last_operator_error, undefined);
+});

@@ -40,3 +40,23 @@ test('seat-close forwards --transcript-path: a scrub hit in the last operator me
   const ok = sb.run(['--session-id', 'S1', '--transcript-path', tp, '--note-wait-sec', '0']);
   assert.strictEqual(ok.status, 0, ok.stderr);
 });
+
+test('seat-close refuses a supplied but unreadable transcript and writes nothing', () => {
+  const sb = sandbox();
+  const tp = path.join(sb.d, 'S1', 'missing.jsonl'); // session dir exists in the path, file does not
+  const r = sb.run(['--session-id', 'S1', '--transcript-path', tp, '--note-wait-sec', '0']);
+  assert.strictEqual(r.status, 2, r.stderr + r.stdout);
+  assert.match(r.stderr, /last_operator unavailable: transcript unreadable/);
+  const seatDir = path.join(sb.d, 'root', 'lane--claude');
+  assert.deepStrictEqual(fs.existsSync(seatDir) ? fs.readdirSync(seatDir).filter((f) => /\.md$/.test(f)) : [], []);
+});
+
+test('seat-close refuses a supplied transcript with no user message', () => {
+  const sb = sandbox();
+  const sidDir = path.join(sb.d, 'S1'); fs.mkdirSync(sidDir);
+  const tp = path.join(sidDir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'assistant', message: { content: 'hi' } }) + '\n');
+  const r = sb.run(['--session-id', 'S1', '--transcript-path', tp, '--note-wait-sec', '0']);
+  assert.strictEqual(r.status, 2, r.stderr + r.stdout);
+  assert.match(r.stderr, /last_operator unavailable: transcript has no user message/);
+});

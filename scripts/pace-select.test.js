@@ -1065,7 +1065,7 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
 
   // Still blocked, unchanged: over the weekly ceiling the reading loses its slot.
   const over = selectEngine({
-    pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 95, 100)]),
+    pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 100, 100)]),
     role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({}),
     exclude: 'glm-go', // the other free-slot paid sub out: this pins the ceiling guard
@@ -2499,16 +2499,17 @@ test('quota ranking: equal remaining quota prefers the sooner reset', () => {
   assert.equal(result.engine, 'codex');
 });
 
-test('quota ceiling: 85 inclusive, configurable, and reported before ranking', () => {
+test('quota ceiling: 100 inclusive, configurable, and reported before ranking', () => {
   const pace = readFixture('quota-default.json');
   const run = (roles = loadRoles()) => selectEngine({ pace, roles, role: 'reviewer', checkEndpoint: allEndpointsReady });
-  assert.equal(run().candidates.find(c => c.engine === 'grok').reason, 'over_ceiling');
+  assert.equal(run().candidates.find(c => c.engine === 'grok').reason, undefined);
   pace.rows = [pace.rows[0]];
-  pace.rows[0].used_pct = 85;
+  pace.rows[0].used_pct = 100;
   assert.equal(run().engine, null);
   pace.rows[0].expected_pct = null;
   assert.equal(run().candidates.find(c => c.engine === 'grok').reason, 'over_ceiling');
   pace.rows[0].expected_pct = 60;
+  pace.rows[0].used_pct = 85;
   assert.equal(run({ ...loadRoles(), PACE_CEILING_PCT: 90 }).engine, 'grok');
 });
 
@@ -2522,7 +2523,7 @@ test('quota stale: recent codex loses to every fresh row but beats over-ceiling 
   const run = () => selectEngine({ pace, now, role: 'reviewer', checkEndpoint: allEndpointsReady });
   assert.equal(run().engine, 'agy');
   pace.rows = pace.rows.filter(r => r.pool !== 'agy');
-  pace.rows[0].used_pct = 93;
+  pace.rows[0].used_pct = 100;
   assert.equal(run().engine, 'codex');
   assert.equal(run().status, 'stale_recent');
   for (const patch of [{ seen_at: '2026-11-15T23:59:59Z' }, { seen_at: null }, { reset_at: '2026-11-16T00:00:00Z' }, { used_pct: null }, { seen_at: '2026-11-17T00:00:01Z' }]) {
@@ -2565,7 +2566,11 @@ test('quota caller pin: broken qualification data cannot veto a named runner', (
   try {
     const qualified = path.join(dir, 'qualified.json');
     fs.writeFileSync(qualified, '{broken');
-    const r = cli(['--role', 'reviewer', '--dispatch', '--pace', fixturePath('quota-default.json'),
+    const pace = readFixture('quota-default.json');
+    pace.rows[0].used_pct = 100;
+    const pacePath = path.join(dir, 'pace.json');
+    fs.writeFileSync(pacePath, JSON.stringify(pace));
+    const r = cli(['--role', 'reviewer', '--dispatch', '--pace', pacePath,
       '--qualified', qualified, '--named-runner', 'grok', '--named-model', 'grok-4.7']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout, '');
@@ -2586,13 +2591,13 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
   try {
     const pace = readFixture('quota-default.json');
     pace.rows.push(
-      { pool: 'glm', class: 'other', used_pct: 90, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
+      { pool: 'glm', class: 'other', used_pct: 100, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
       { pool: 'minimax', class: 'other', used_pct: 0, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
     );
     const pacePath = path.join(dir, 'pace.json');
     fs.writeFileSync(pacePath, JSON.stringify(pace));
 
-    // Direction 1: cc-shim + glm endpoint while glm >=85% and minimax 0% must still warn about glm.
+    // Direction 1: cc-shim + glm endpoint while glm at 100% and minimax 0% must still warn about glm.
     // (--exclude keeps the free-slot paid subs out of the alternative text: this test pins the warning.)
     for (const extra of [
       ['--named-runner', 'cc-shim', '--named-endpoint', 'glm'],
@@ -2602,10 +2607,10 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
       const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--exclude', 'minimax,glm-go', ...extra]);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stdout, '');
-      assert.match(r.stderr, /pace: glm is at 90% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
+      assert.match(r.stderr, /pace: glm is at 100% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
     }
 
-    // Direction 2: naming minimax while glm >=85% must not warn about glm.
+    // Direction 2: naming minimax while glm at 100% must not warn about glm.
     for (const extra of [
       ['--named-runner', 'cc-shim', '--named-model', 'MiniMax-M3.1-Flash'],
       ['--named-runner', 'cc-shim', '--named-endpoint', 'minimax'],
@@ -2620,9 +2625,11 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
     }
 
     // Single-key runner fallback still works for grok and codex, not multi-key agy.
+    pace.rows.find(r => r.pool === 'grok-cli').used_pct = 100;
+    fs.writeFileSync(pacePath, JSON.stringify(pace));
     const grokDiffModel = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--named-runner', 'grok', '--named-model', 'grok-4.6']);
     assert.equal(grokDiffModel.status, 0, grokDiffModel.stderr);
-    assert.match(grokDiffModel.stderr, /pace: grok is at 93% of its 7-day window/);
+    assert.match(grokDiffModel.stderr, /pace: grok is at 100% of its 7-day window/);
 
     const multiPace = structuredClone(pace);
     multiPace.rows.find(r => r.pool === 'codex A').used_pct = 90;

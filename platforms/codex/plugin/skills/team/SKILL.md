@@ -24,7 +24,7 @@ Differences worth knowing:
 
 | Size | Team | Action |
 |------|------|--------|
-| XS / S | No | Main line does not do it — dispatch to a local engine |
+| XS / S | No | Do directly |
 | M | Only if 2+ independent work blocks are obvious | Use decision tree below |
 | L / XL | Evaluate | Use decision tree below |
 
@@ -34,10 +34,10 @@ Differences worth knowing:
 L/XL-size task
 ├── All phases sequentially dependent? → No team, solo by phase
 ├── 2+ independent parallel work blocks? → Build team
-│   ├── Backend + Frontend changes   → two roles from model-routing
-│   ├── Audit then implement         → audit role + implement role from model-routing
-│   ├── Multiple modules each need changes → one role per module from model-routing
-│   └── Research + implement can overlap   → research role + implement role from model-routing
+│   ├── Backend + Frontend changes   → backend-dev + frontend-dev
+│   ├── Audit then implement         → auditor + implementer
+│   ├── Multiple modules each need changes → per-module agents
+│   └── Research + implement can overlap   → researcher + implementer
 └── Unsure? → Solo Phase 0 design first, then decide
 ```
 
@@ -45,17 +45,29 @@ L/XL-size task
 
 ## Role Templates
 
-Roles and engines follow the engine table in [`references/model-routing.md`](../../references/model-routing.md) — pick the engine/role there, local engines first; do not hardcode a role table here.
+| Role | subagent_type | Use Case |
+|------|--------------|----------|
+| backend-dev | `autopilot:implementer` | Backend/server changes |
+| frontend-dev | `autopilot:implementer` | Frontend/client changes |
+| auditor | `Explore` | Code audit, investigation |
+| researcher | `Explore` | Architecture research, comparison |
+| tester | `general-purpose` | E2E/stress testing |
+
+**Default to a type without the Skill tool** (it starts with no skill listing). A role that changes files and needs no skill is `autopilot:implementer`; `general-purpose` is only for a teammate that must invoke a skill, or needs web or MCP tools. A role whose SKILLS block below names a real skill is such a teammate: use `general-purpose` for it.
 
 ## Team Size Rules
 
-- One worker per ticket: local engines fill the gate's free lanes, Claude subagents at most 8.
-- Stop opening new items when disk is below the host's stop line.
+- **Minimize**: 2 agents sufficient? Do not use 3.
+- **Cap at 3**: Coordination cost exceeds parallelism benefit beyond 3.
 - **Leader = self**: Main agent coordinates. Do not spawn a separate leader.
 
-> Independent read-only fan-out (disjoint inputs, no shared-file write-back) is not a team: bound it by the
-> same Claude-subagent cap of 8 and assert *collected == dispatched* before synthesizing, so a dropped
-> unit fails loudly instead of silently thinning the result.
+> **cap-3 governs COORDINATION, i.e. collaborative teams (agents that message / share state) — NOT
+> independent read-only fan-out.** Spawning N agents that each produce findings/reports over disjoint
+> inputs and never write back to shared files (e.g. `audit` Phase 2 per-segment exploration, parallel
+> review dimensions, multi-source research) is **not a team and is not capped at 3** — there's no
+> inter-agent coordination to pay for. Bound such fan-out by the practical concurrency sweet spot (~8)
+> and assert *collected == dispatched* before synthesizing, so a dropped unit fails loudly instead of
+> silently thinning the result.
 
 ## Dependency Analysis
 
@@ -71,17 +83,24 @@ TeamCreate:
   description: "<one-line description>"
 ```
 
-### Record Work Units
+### Create Tasks
 
-Record the division of labour on the fleet task: one entry per parallelizable work unit, with
-subject, full description (files to modify, completion criteria, verification method), and
-active form.
+One task per parallelizable work unit:
+```
+TaskCreate:
+  subject: "Phase N: <specific work>"
+  description: "Full description including:
+    - Files to modify
+    - Completion criteria
+    - Verification method"
+  activeForm: "Working on Phase N"
+```
 
 ### Spawn Teammates
 
 ```
 Agent tool:
-  subagent_type: "<from model-routing>"
+  subagent_type: "<from role templates>"
   team_name: "<project-name>"
   name: "<role-name>"
   prompt: |

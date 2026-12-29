@@ -160,14 +160,11 @@ const problems = [];
 // a value the frozen resolver does not accept): asserted against the exact new value, not the old output.
 // on_engine_unavailable moved on purpose (PM 01M7AHAM, 2026-11-13: the global default is cloud-fallback,
 // retreating along pace-roles priority.implementer): asserted against the exact new value.
-// implementer_family moved on purpose (2026-12-27: the default implementer engine is now glimmer-1.5,
-// family meta; the frozen pre-D6 resolver still emits the pre-glimmer `unknown`): asserted against
-// the exact new value, not the old output.
-const INTENTIONAL_DEFAULT_MOVE = new Set(['qc_panel', 'qc_panel_seats', 'reviewer_effort', 'on_engine_unavailable', 'implementer_family']);
+const INTENTIONAL_DEFAULT_MOVE = new Set(['qc_panel', 'qc_panel_seats', 'reviewer_effort', 'on_engine_unavailable']);
 for (const [key, oldVal] of Object.entries(oldJson)) {
   if (!(key in newJson)) { problems.push(`missing-in-new:${key}`); continue; }
   if (INTENTIONAL_DEFAULT_MOVE.has(key)) {
-    const want = key === 'reviewer_effort' ? 'default' : key === 'on_engine_unavailable' ? 'cloud-fallback' : key === 'implementer_family' ? 'meta' : key === 'qc_panel'
+    const want = key === 'reviewer_effort' ? 'default' : key === 'on_engine_unavailable' ? 'cloud-fallback' : key === 'qc_panel'
       ? ['gpt-6-astra', 'gpt-6.1-sol', 'GLM-5.3', 'gemini-4-neon-high']
       : [{role:'qc',runner:'codex',model:'gpt-6-astra',effort:'low',endpoint:null,family:'openai'},
          {role:'qc',runner:'codex',model:'gpt-6.1-sol',effort:'medium',endpoint:null,family:'openai'},
@@ -441,7 +438,6 @@ hooks/tests/resolve-review-loop-pins-per-role.test.sh|two-role pin fixture confi
 hooks/tests/resolve-review-loop-standing-pin.test.sh|partial roster fixture, resolves consult/discuss via the default
 hooks/tests/review-loop-runner.test.sh|partial roster fixture, resolves consult/discuss via the default
 hooks/tests/cloud-fallback.test.sh|reviewer-seat config fixtures for the cloud-fallback rung; consult/discuss not involved
-hooks/tests/dispatch-git-env.test.sh|heredoc roster fixture pinned to two fixture seats (reviewer/implementer only); consult/discuss not involved
 hooks/tests/resolve-review-loop-agy-carbon-default.test.sh|reviewer-seat roster fixtures testing the default carbon-high pick and its fallback rung; consult/discuss not involved
 hooks/tests/resolve-review-loop-agy-carbon-policy.test.sh|reviewer-seat config fixtures for the carbon reviewer policy default; consult/discuss not involved
 hooks/tests/hetero-endpoint-fallback.test.sh|in-process roster object literal for an endpoint-fallback review-loop fixture, never resolved from config; consult/discuss not involved'

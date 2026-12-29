@@ -5,6 +5,7 @@ T=$(mktemp -d "${TMPDIR:?}/pm-seat.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/plugin/hooks/_shared"
 cp "$ROOT/hooks/fleet-hook-run.sh" "$T/plugin/hooks/"
+cp "$ROOT/hooks/pm-intake-a.sh" "$T/plugin/hooks/"
 [ ! -f "$ROOT/hooks/_shared/pm-seat.sh" ] || cp "$ROOT/hooks/_shared/pm-seat.sh" "$T/plugin/hooks/_shared/"
 cat >"$T/bin/node" <<'STUB'
 #!/bin/sh
@@ -26,11 +27,18 @@ export FLEET_ADDRESS=org/worker--claude
 : >"$CALLS"
 env -u CLAUDE_PLUGIN_ROOT sh "$T/plugin/hooks/fleet-hook-run.sh" post-tool-chain --pre first pm-intake-c last <"$T/payload" >"$T/out" || [ "$?" = 2 ]
 [ "$(cat "$CALLS")" = "$T/plugin/hooks/post-tool-chain.js --pre first last" ]
+: >"$CALLS"
+env -u CLAUDE_PLUGIN_ROOT sh "$T/plugin/hooks/pm-intake-a.sh" <"$T/payload"
+[ ! -s "$CALLS" ]
 # A missing helper must keep the original Node calls and arguments.
 rm "$T/plugin/hooks/_shared/pm-seat.sh"
 : >"$CALLS"
 env -u CLAUDE_PLUGIN_ROOT sh "$T/plugin/hooks/fleet-hook-run.sh" post-tool-chain --pre first pm-intake-c last <"$T/payload" >"$T/out" || [ "$?" = 2 ]
 [ "$(cat "$CALLS")" = "$T/plugin/hooks/post-tool-chain.js --pre first pm-intake-c last" ]
+: >"$CALLS"
+env -u CLAUDE_PLUGIN_ROOT sh "$T/plugin/hooks/pm-intake-a.sh" <"$T/payload" >"$T/out" || [ "$?" = 2 ]
+[ "$(cat "$CALLS")" = "$T/plugin/hooks/pm-intake-a.js" ]
+cmp "$T/payload" "$INPUT"
 cp "$ROOT/hooks/_shared/pm-seat.sh" "$T/plugin/hooks/_shared/"
 export FLEET_ADDRESS=org/pm--claude
 chain
@@ -39,7 +47,18 @@ unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 chain
 [ "$(cat "$CALLS")" = "$T/plugin/hooks/post-tool-chain.js --pre first pm-intake-c middle last" ]
 export FLEET_ADDRESS=org/worker--claude
+: >"$CALLS"
+CLAUDE_PLUGIN_ROOT="$ROOT" sh "$ROOT/hooks/pm-intake-a.sh" <"$T/payload"
+[ ! -s "$CALLS" ]
+export FLEET_ADDRESS=org/pm--claude
+CLAUDE_PLUGIN_ROOT="$ROOT" sh "$ROOT/hooks/pm-intake-a.sh" <"$T/payload" >"$T/out" || [ "$?" = 2 ]
+[ "$(cat "$CALLS")" = "$ROOT/hooks/pm-intake-a.js" ]
+cmp "$T/payload" "$INPUT"
 unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+: >"$CALLS"
+CLAUDE_PLUGIN_ROOT="$ROOT" sh "$ROOT/hooks/pm-intake-a.sh" <"$T/payload" >"$T/out" || [ "$?" = 2 ]
+[ "$(cat "$CALLS")" = "$ROOT/hooks/pm-intake-a.js" ]
+cmp "$T/payload" "$INPUT"
 # Empty, malformed and fallback addresses must retain the hooks.
 for seat in '' 'org/' '@host'; do
   export FLEET_ADDRESS="$seat"

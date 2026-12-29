@@ -27,7 +27,7 @@ Managed dispatch depth is normalized to at least `1`, so an inherited zero/malfo
 
 ## Occupancy and residue disposition
 
-`max_leaf_worktrees_per_root` is a hard occupancy cap (default `8`), so a
+`max_leaf_worktrees_per_root` is a hard occupancy cap (default `4`), so a
 retained outcome must be inspected and dispositioned immediately rather than
 left until session end. Use `reap-dispatch-worktrees.sh` first, pass its exact
 inventory to `reap-dispatch-branches.sh`, then issue and freshness-check one
@@ -42,7 +42,7 @@ This rail proves resource disposition only and never computes task
 
 ## Foreman dispatch topology
 
-工頭派工走 `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`（這是起工頭用的命令，工頭引擎由 resolver 解析；工頭派的實作手一律走 `implementer_ladder: auto`，見 front-door § Default dispatch topology），不要用 Claude Agent 的 `model:` 繼承 depth-0 的 `[1m]`／Fable。
+工頭派工走 `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`（foreman 用 grok 4.7 low、實作者用本機引擎；hands 走 `implementer_ladder: auto`，見 front-door § Default dispatch topology），不要用 Claude Agent 的 `model:` 繼承 depth-0 的 `[1m]`／Fable。
 
 ## Foreman wake incident note (2026-09-02 PEACE)
 

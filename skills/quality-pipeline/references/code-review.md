@@ -4,7 +4,7 @@
 
 ## Fix-First Classification (C++ Safe)
 
-Classify each finding AUTO-FIX or BLOCK (reachable scenario only) before presenting.
+Classify each finding AUTO-FIX or ASK before presenting.
 
 **C++ safety principle:** Even "mechanical" C++ edits can change compiled output and runtime. Auto-fix stays narrow.
 
@@ -20,11 +20,11 @@ Only these — nothing that changes compiled output:
 | Markdown / documentation fixes | Typos in `docs/`, README, CLAUDE.md | Not compiled |
 | Unused `#include` removal | **Only if compiler confirms** no transitive dependency (project build passes) | Must verify — C++ headers have side effects |
 
-**Hard boundary:** Doubt → one-line note, not AUTO-FIX.
+**Hard boundary:** Doubt → ASK, not AUTO-FIX.
 
-### BLOCK (only a reachable scenario)
+### ASK (present to user with recommendation)
 
-A finding blocks only when it names a walkable scenario that reaches the defect. Everything else is a one-line note and does not block:
+Everything else, including seemingly trivial items:
 
 | Category | Why not auto-fix |
 |----------|-----------------|
@@ -41,12 +41,12 @@ A finding blocks only when it names a walkable scenario that reaches the defect.
 
 ```
 1. Collect all findings from code-reviewer agent
-2. Classify each finding as AUTO-FIX or BLOCK (reachable scenario only)
+2. Classify each finding as AUTO-FIX or ASK
 3. Apply all AUTO-FIX silently
    - If any AUTO-FIX involves #include removal: run the project build command to verify
-   - Revert on build failure → reclassify as a one-line note
-4. Record non-blocking findings as one-line notes and continue
-5. Summary: "Auto-fixed N items (comments/formatting). M blocking findings (reachable scenario)."
+   - Revert on build failure → reclassify as ASK
+4. Present ASK findings one-at-a-time with severity + recommendation
+5. Summary: "Auto-fixed N items (comments/formatting). M items need your decision."
 ```
 
 ### Classification Example

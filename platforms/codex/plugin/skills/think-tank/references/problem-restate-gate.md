@@ -78,7 +78,7 @@ C. Proceed with your original question as-is (ignore the divergence —
    you may get a less useful brief)
 ```
 
-Choose the most reasonable restatement yourself, record it, set the problem statement accordingly and proceed to Step 2.
+Wait for user to choose A, B, or C. Then set the confirmed problem statement accordingly and proceed to Step 2.
 
 ## Recording the Confirmed Statement
 

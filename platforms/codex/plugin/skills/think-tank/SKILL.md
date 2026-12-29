@@ -87,7 +87,7 @@ Read codebase context relevant to the topic (architecture docs, domain skills, r
 
 ### Step 3: Parallel Dispatch
 
-**Model routing**: Read `.claude/model-routing-config.md` if it exists; otherwise use defaults from [references/model-routing.md](references/model-routing.md). Think-tank roles are consulted across three families per the PM engine table ([references/model-routing.md](../../references/model-routing.md)); resolve each role's engine from there, `mode: "plan"`.
+**Model routing**: Read `.claude/model-routing-config.md` if it exists; otherwise use defaults from [references/model-routing.md](references/model-routing.md). Think-tank roles map to `think-tank-role` → default: `model: "sonnet", mode: "plan"`.
 
 Spawn all roles simultaneously (6 or 3), each agent gets:
 - Role prompt (see [references/role-prompts.md](references/role-prompts.md))
@@ -97,7 +97,7 @@ Spawn all roles simultaneously (6 or 3), each agent gets:
 ```
 Agent({
   subagent_type: "<voltagent-type>",
-  model: "<engine from model-routing>",  // think-tank-role, three families per PM engine table
+  model: "sonnet",           // from model-routing config (think-tank-role)
   mode: "plan",              // analysis only — no implementation
   prompt: "<role-prompt> + <domain-context> + <topic>",
   run_in_background: true,

@@ -4,7 +4,13 @@
 
 ## Walk notes
 
-Choose the recommended option and record it, then continue: `node scripts/decision-ledger.js append --kind decision --json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'` (the default ledger the status band counts as ◆; the owner vetoes with `decision-ledger.js veto --id`; ceo-agent `references/depth0-control-loop.md` §6). Stops stay stops: an authority boundary, a Goal change, and the User Override Protocol's cannot-be-overridden list.
+**No human available** (headless `-p`, a just-results level `/l3`–`/l6`, CEO mode): never stop to ask. Wherever this
+skill says ask, confirm, pick or "unsure ⇒ ask", take the recommended option (within DOA when one is set), record it
+as a decision taken on the owner's behalf, and continue: `node scripts/decision-ledger.js append --kind decision
+--json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'`
+(the default ledger the status band counts as ◆; the owner vetoes with `decision-ledger.js veto --id`; ceo-agent
+`references/depth0-control-loop.md` §6). Board-class stops stay stops: scope expansion, a DOA boundary, and the
+User Override Protocol's cannot-be-overridden list.
 
 - New task after the previous one finished (the marker still has its `stage`): step 1 is
   `set --new-task --size <size> [--urgent] [--bug]`, not `set --size` (which keeps the old stage). Size moves only up
@@ -38,7 +44,8 @@ fixes, value tweaks, log messages).
 
 | Gate | Sizes | How | Enforcer |
 |------|-------|-----|----------|
-| First commit | all | The first commit on a new branch carries the trailer `Fleet-Task: <26-char id>`. No ticket ⇒ open one before that commit, or name the branch `explore/<slug>`. One task, one branch, one worktree. Hand worktrees live at `<repo>/.worktrees/<branch>`; subagent and dispatch worktrees live under `.claude/worktrees/` or `.worktrees/`. Both directories are gitignored. The main checkout integrates only | documented-only |
+| First commit | all | The first commit on a new branch carries the trailer `Fleet-Task: <26-char id>`. No ticket ⇒ open one before that commit, or name the branch `explore/<slug>` and archive it within 1 day (`git tag archive/<branch>` before delete when the work is unmerged). One task, one branch, one worktree. Hand worktrees live at `<repo>/.worktrees/<branch>`; subagent and dispatch worktrees live under `.claude/worktrees/` or `.worktrees/`. Both directories are gitignored. The main checkout integrates only | documented-only |
+| TaskCreate tools | all | TaskCreate missing from the tool list (Claude 5-era models are gated off by default since CC 2.1.233) ⇒ warn the user once to set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` via `.claude/settings.json` `env` and continue — advisory, never a blocker (`references/multi-agent-portability.md`, task-persistence row) | documented-only |
 
 ## Background Wait Rule
 
@@ -49,9 +56,11 @@ A turn must NEVER end waiting only on a background-task notification.
 | Expected wait | Do this |
 |---------------|---------|
 | ≤ 2 min | foreground `Bash` with an explicit `timeout`. |
-| > 2 min | `fleet watch` with `timeout_s`; a background completion notification may also be used, but it can be dropped, so always pair it with a `fleet watch` that has a timeout. Write the output path down in the same turn. Non-urgent work (post-merge suites, post-pin checks) uses `scripts/bg-quiet.sh`, which wakes only on failure or timeout. |
+| > 2 min | use the `Monitor` tool with an end condition; or `run_in_background`, but only if the output path is written down in the same turn AND a second background dead-man timer (`sleep <deadline>; echo WAKE`) is started. Work whose result the next step depends on keeps `run_in_background`; non-urgent work (post-merge suites, post-pin checks) uses `scripts/bg-quiet.sh`, which wakes only on failure or timeout. |
 
-A wait ends only on a landed `<run_id>.<stage>.exit` file or a receipt that passes its validator; the mere existence of a draft RECEIPT file is never completion. Foremen under `/l4`–`/l6` keep their stricter no-polling clause: never foreground `sleep`.
+An orchestrator handing off a long unit starts its dead-man timer before ending the turn. A wait ends only on a landed `<run_id>.<stage>.exit` file or a receipt that passes its validator; the mere existence of a draft RECEIPT file is never completion. Foremen under
+`/l4`–`/l6` keep their stricter no-polling clause: the dead-man timer is itself a background task — never
+foreground `sleep`, never `Monitor`.
 
 ## 長時間工作（超過 15 分鐘）
 
@@ -62,21 +71,22 @@ timeout 時喚醒席位;絕不 sleep、不輪詢。完整參數與用法以 flee
 
 ## Staging Gate
 
-Trigger: the session ends with undeployed committed changes. Deploy per project config (default: build + restart).
+Trigger: a unit awaits user review, or the session ends with undeployed committed changes. Deploy per project
+config (default: build + restart).
 
 ## Mission Routing Override
 
 When project governance configures `mission_convergence`, this section overrides every unit-enumeration rule above.
 
-Before any branch, worktree, runner, or model effect:
+Before any TaskCreate, branch, worktree, runner, or model effect:
 
 ```bash
 node <autopilot-source>/scripts/mission-routing-admission.js \
   --repo-root "$(git rev-parse --show-toplevel)" --level <l3|l4|l5|l6>
 ```
 
-- unit record: first post-admission step — in `READY` (the only enforce-mode admission), record one implementation unit per admitted
-  graph node on the fleet task, plus the parent forcing-function tasks, before any other effect.
+- `READY` is the only enforce-mode admission. Create one implementation TaskCreate per admitted
+  graph node, plus the parent forcing-function tasks.
 - `SHADOW` is observation only. Record `admitted`/`would_block` honestly and continue through the
   unit workflow without claiming an enforced receipt or grant.
 - `LEGACY` means project Mission policy is off.

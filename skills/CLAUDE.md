@@ -4,8 +4,8 @@ Loaded when a session reads or edits a file under `skills/`. Root `CLAUDE.md` ke
 
 ## Skill evolution rules
 
-- **童子軍規則 (boy-scout)**: 改到的那一段順手縮短，不要求整支改成卡片格式。
-- **成績單前置 (scorecard-first)**: 只有改變技能要求引擎做的事、而且難以退回的改動，才要先有考試證據。刪錯字、縮短文字、刪沒人用的技能、修矛盾或過期敘述都不用。
-- **機制 vs 指引 (mechanism-vs-guidance)**: 讓既有要求真的會擋住是機制改動，不需考試證據；改變要求內容是指引改動，僅在難以退回時才需證據。機制改動不得同時改要求文字，兩者都要時分開提交。
+- **童子軍規則 (boy-scout)**: any touch of a skill trims it toward contract-card shape — canonical definition + review checklist: [`references/skill-contract-card.md`](../references/skill-contract-card.md). The north-star gate (prose↓ engine↑, incl. the per-skill ratchet) watches per release.
+- **成績單前置 (scorecard-first)**: rewriting or deleting any skill requires prior eval ON/OFF evidence (evals/orchestration harness); an unevidenced rewrite = unevidenced trust.
+- **機制 vs 指引 (mechanism-vs-guidance)**: scorecard-first gates changes to *what a skill asks for*, not changes to *whether something it already asks for actually happens*. Making an already-stated gate genuinely block is a **mechanism** change and needs no eval — `finish-flow` exists precisely because a passive markdown checklist gets skipped, and that question is already answered. Changing what the gate demands is a **guidance** change and does need eval evidence. The test is literal, not a judgement call: list the requirements before and after, and if the list is unchanged it is mechanism. A mechanism change **must not** also edit the requirement text; when both are wanted, ship them as two commits so each meets its own bar.
 
 - Don't hardcode dispatch model/mode in skill files - use `scripts/resolve-dispatch.sh`.

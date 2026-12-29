@@ -91,5 +91,28 @@ test('capture-payload captures the raw socket payload', () => {
   assert.match(fs.readFileSync(path.join(dir, files[0]), 'utf8'), /hello/);
 });
 
+test('suggest-compact reads the payload session_id from a socket payload', () => {
+  // Count file pre-set to 49 so this call is the 50th tool call => the nudge fires and
+  // the advisory row is keyed by the PAYLOAD session_id (env sid differs). That only
+  // works if the payload was actually read from stdin.
+  const live = mkTmp('stdin-socket-live-');
+  const tmp = mkTmp('stdin-socket-sc-');
+  fs.writeFileSync(path.join(tmp, 'claude-tool-count-sock-test'), '49');
+  const { r } = run('suggest-compact.js', { session_id: 'payload-sid' }, {
+    TMPDIR: tmp, AUTOPILOT_LIVE_DIR: path.join(live, 'live'),
+    AUTOPILOT_ADVISORY_BRIDGE_SUGGEST_COMPACT: 'sink',
+  });
+  assert.strictEqual(r.status, 0);
+  assert.match(r.stderr, /50 tool calls/);
+  const f = path.join(live, 'live', 'advisories', 'payload-sid.jsonl');
+  assert.ok(fs.existsSync(f), 'advisory row keyed by the payload session_id missing');
+});
+
+test('suggest-compact keeps the AUTOPILOT_SUGGEST_COMPACT_STDIN override', () => {
+  const { r } = run('suggest-compact.js', { session_id: 'x' },
+    { AUTOPILOT_SUGGEST_COMPACT_STDIN: '/nonexistent/stdin' });
+  assert.strictEqual(r.status, 0);
+});
+
 // reload-watch only discards stdin (no payload-dependent effect), so it has no
 // meaningful socket case here; its fd-0 read is covered by the fail-open suites.

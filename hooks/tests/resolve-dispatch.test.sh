@@ -59,12 +59,10 @@ assert_contains "$OUT" '"agent":"autopilot:planner"'         "legacy planner age
 assert_contains "$OUT" '"source":"default"'                  "legacy planner source=default"
 assert_not_contains "$OUT" '"table"'                         "legacy planner no table field"
 
-# reviewer → gpt-6.1-terra/plan (codex; the review loop's family-conflict fallback
-# takes gemini-4-neon-high/agy first when the author is codex family)
+# reviewer → gemini-4-neon-high/plan (non-Claude; reviewer must not be the Claude family)
 OUT="$(run_dispatch --role reviewer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy reviewer exit code"
-assert_contains "$OUT" '"model":"gpt-6.1-terra"'             "legacy reviewer model=gpt-6.1-terra"
-assert_contains "$OUT" '"runner":"codex"'                    "legacy reviewer runner=codex"
+assert_contains "$OUT" '"model":"gemini-4-neon-high"'        "legacy reviewer model=gemini-4-neon-high"
 assert_contains "$OUT" '"mode":"plan"'                       "legacy reviewer mode=plan"
 assert_contains "$OUT" '"agent":"autopilot:reviewer"'        "legacy reviewer agent"
 assert_not_contains "$OUT" '"table"'                         "legacy reviewer no table field"
@@ -77,16 +75,13 @@ assert_contains "$OUT" '"mode":"plan"'                       "legacy debugger mo
 assert_contains "$OUT" '"agent":"autopilot:debugger"'        "legacy debugger agent"
 assert_not_contains "$OUT" '"table"'                         "legacy debugger no table field"
 
-# implementer → local glimmer-1.5 (runner local / llmgw / bwrap; the M engine of
-# local_first.size_model_order — the single default when the roster cannot size-tier);
-# local-unavailable retreat is gpt-6.1-terra (codex)
+# implementer → local qwen4-a3b (cc-shim / qwen4_35b_local / bwrap)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy implementer exit code"
-assert_contains "$OUT" '"model":"glimmer-1.5"'               "legacy implementer model=glimmer-1.5"
-assert_contains "$OUT" '"runner":"local"'                    "legacy implementer runner=local"
-assert_contains "$OUT" '"endpoint":"llmgw"'                  "legacy implementer endpoint=llmgw"
+assert_contains "$OUT" '"model":"qwen4-a3b"'             "legacy implementer model=qwen4-a3b"
+assert_contains "$OUT" '"runner":"cc-shim"'                  "legacy implementer runner=cc-shim"
+assert_contains "$OUT" '"endpoint":"qwen4_35b_local"'        "legacy implementer endpoint=qwen4_35b_local"
 assert_contains "$OUT" '"sandbox":"bwrap"'                   "legacy implementer sandbox=bwrap"
-assert_contains "$OUT" '"fallback":{"model":"gpt-6.1-terra","runner":"codex","effort":"medium"}' "legacy implementer fallback=gpt-6.1-terra"
 assert_contains "$OUT" '"mode":"default"'                    "legacy implementer mode=default"
 assert_contains "$OUT" '"agent":""'                          "legacy implementer agent empty"
 assert_not_contains "$OUT" '"table"'                         "legacy implementer no table field (byte-stability proxy)"
@@ -162,12 +157,11 @@ assert_contains "$OUT" '"model":"sonnet"'            "tree researcher model=sonn
 assert_contains "$OUT" '"mode":"default"'            "tree researcher mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree researcher table=tree"
 
-# implementer → local glimmer-1.5 (the M engine; size tiering lives in local_first.size_model_order)
+# implementer → local qwen4-a3b
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                                "tree implementer exit code"
-assert_contains "$OUT" '"model":"glimmer-1.5"'   "tree implementer model=glimmer-1.5"
-assert_contains "$OUT" '"runner":"local"'            "tree implementer runner=local"
-assert_contains "$OUT" '"endpoint":"llmgw"'          "tree implementer endpoint=llmgw"
+assert_contains "$OUT" '"model":"qwen4-a3b"'     "tree implementer model=qwen4-a3b"
+assert_contains "$OUT" '"endpoint":"qwen4_35b_local"' "tree implementer endpoint=qwen4_35b_local"
 assert_contains "$OUT" '"mode":"default"'            "tree implementer mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree implementer table=tree"
 assert_contains "$OUT" '"source":"default"'          "tree implementer source=default"
@@ -235,7 +229,7 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "bare-only config: tree fallback exit code"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "bare-only config: tree falls back to glimmer-1.5 default (not haiku)"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "bare-only config: tree falls back to Qwen4 default (not haiku)"
 assert_contains "$OUT" '"source":"default"'       "bare-only config: tree source=default"
 assert_contains "$OUT" '"table":"tree"'           "bare-only config: tree table present"
 
@@ -248,7 +242,7 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "tree-only config: legacy fallback exit code"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "tree-only config: legacy falls back to glimmer-1.5 default"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "tree-only config: legacy falls back to Qwen4 default"
 assert_contains "$OUT" '"source":"default"'       "tree-only config: legacy source=default"
 assert_not_contains "$OUT" '"table"'              "tree-only config: legacy no table field"
 
@@ -273,11 +267,11 @@ assert_contains "$OUT" "invalid --role"          "sanitize: pipe-in-role --tree 
 # Clean valid inputs still work (regression)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean legacy still works"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "sanitize: clean legacy correct model"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "sanitize: clean legacy correct model"
 
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean tree still works"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "sanitize: clean tree correct model"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "sanitize: clean tree correct model"
 
 # ── 11. Malformed override → no crash, falls back to defaults ────────────
 MALFORMED_FILE="$TEST_TMP/malformed-routing.md"
@@ -289,12 +283,12 @@ BEOF
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed legacy: exit code (no crash)"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "malformed legacy: falls back to glimmer-1.5 default"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "malformed legacy: falls back to Qwen4 default"
 
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed tree: exit code (no crash)"
-assert_contains "$OUT" '"model":"glimmer-1.5"'  "malformed tree: falls back to glimmer-1.5 default"
+assert_contains "$OUT" '"model":"qwen4-a3b"'  "malformed tree: falls back to Qwen4 default"
 assert_contains "$OUT" '"table":"tree"'           "malformed tree: table=tree still present"
 
 # ── 12. --help must not leak implementation code ──────────────────────────
@@ -315,7 +309,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject tree: exit code (no crash)"
 assert_not_contains "$OUT" '"injected"'            "inject tree: crafted field NOT in output"
-assert_contains "$OUT" '"model":"glimmer-1.5"'   "inject tree: falls back to tree default"
+assert_contains "$OUT" '"model":"qwen4-a3b"'   "inject tree: falls back to tree default"
 assert_contains "$OUT" '"source":"default"'        "inject tree: source=default (row ignored)"
 assert_contains "$OUT" "warning: ignoring override row" "inject tree: loud stderr warning"
 
@@ -323,7 +317,7 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject legacy: exit code (no crash)"
 assert_not_contains "$OUT" 'bad"value'             "inject legacy: crafted value NOT in output"
-assert_contains "$OUT" '"model":"glimmer-1.5"'   "inject legacy: falls back to glimmer-1.5 default"
+assert_contains "$OUT" '"model":"qwen4-a3b"'   "inject legacy: falls back to Qwen4 default"
 
 # ── 14. Negative-control: no legacy default resolves to opus ─────────────
 for r in implementer fast-worker test-runner researcher hands; do

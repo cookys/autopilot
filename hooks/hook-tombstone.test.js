@@ -40,9 +40,6 @@ const TOMBSTONES = [
   'scheduled-wakeup-guard',
   'run-approval-gate',
   'orchestrator-edit-gate',
-  'seat-test-direct-log',
-  'pm-intake-a',
-  'suggest-compact',
 ];
 const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
   .split('\n').map((l) => l.trim()).filter(Boolean);
@@ -98,13 +95,6 @@ test('old registration on new files: the wrapper drops the removed name and the 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('sh tombstone: pm-intake-a.sh drains stdin, prints nothing, exits 0 under real sh', () => {
-  const r = spawnSync('sh', [path.join(ROOT, 'hooks', 'pm-intake-a.sh')], { input: PAYLOAD, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '');
-  assert.equal(r.stderr, '');
 });
 
 test('negative control: missing tombstone reproduces Cannot find module', () => {

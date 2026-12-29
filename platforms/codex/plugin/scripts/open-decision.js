@@ -14,7 +14,7 @@
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (prints the new id; --json: {ok,id,file,scope_key})
  *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--verify <command-or-description>] [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
- *   open --category identity may pass --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login (validated; no allow-list lookup)
+ *   open --category identity may pass --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; when all three are present and all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
  *   `open` exit codes: 0 = card opened and every --waiting-task hung; 18 = card opened but at least one --waiting-task did not hang (the card id is still printed, --json carries waiting_failed; never re-open, the assignee hangs card:<id> itself); 5 = card opened but no panel can see it (takes precedence over 18). 16 is decision-recall's refusal (no card written), not this one.
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
  *   pre-open gate (scripts/lib/card-overreach.js): always on; AUTOPILOT_CARD_PREGATE=off skips it only for an open with none of --tier/--scope/--hangar-path. Omitted --tier defaults to 2; omitted --scope is inferred from --category; omitted --hangar-path stays empty. When those flags are given: tier 0 or 1, fleet-internal+signals=none, fleet-internal+--token existing, or a concrete hangar-path refuses and prints a fleet dispatch line. public-visibility is accepted as public-release. presence only with --kind step and no --execution-item/--option; --kind step may pass --device --location --screen-text --verification. A provided --cookys-path-tried must be a 26-char Crockford id. Precedent (host+asset+action) comes from loadPrecedentCards (fleet decision list --all / show, or OPEN_DECISION_PRECEDENT_JSON, plus AUTOPILOT_GO_LEDGER precedent rows); a hit prints the old answer id unless --not-answered-before. red-line: must cite an anchor in references/red-line-anchors.txt (unreadable file refuses).
@@ -186,7 +186,7 @@
  *       8 close refused: the card's answer could not be claimed on the fleet courier (unreachable after bounded retries, or an unusable reply); the card stays OPEN |
  *       14 open refused: obvious duplicate live card (nothing written; --not-duplicate-of plus --not-duplicate-reason can document a distinct issue) |
  *       15 open refused: answered card (closed/pending_dispatch/awaiting_operator_action) with matching fingerprint already exists (nothing written; --supersede <id> --supersede-reason <reason> can override) |
- *       7 open refused: --kind is not decide|go|remind|step|look, or --category is missing / not one of the seven, or category=identity has an invalid --scope/--reversible/--signals value (validated; no allow-list lookup; nothing is written) |
+ *       7 open refused: --kind is not decide|go|remind|step|look, or --category is missing / not one of the seven, or category=identity lacks / fully matches the allow-list of --scope --reversible --signals (nothing is written) |
  *       6 open refused: --target is a production target, unlisted, or could not be judged (refuse, never escalate; nothing is written) |
  *       5 open: the card IS written and its id printed, but no live panel will show it (isolated env, no flock, unusable live dir, a watcher without --render); stderr names the reason and what to do.
  *       19 a card file is damaged (src/status/scope-key.js scanScopeFile: unparseable, non-object, decisions not an array, or unreadable; an empty file is no card, not damaged) — the read commands still list every good card and name each damaged file on stderr; `show`/`list`/`dismissed`/`stats` return 19 whenever any damaged file was scanned, `show --json` with only damaged files prints {decisions: [], damaged} and 19, `show --id`/`close`/`done`/`redeliver` return 19 only when the target card was not found and a damaged file exists (nothing is written); `open`/`backfill` instead rename a damaged target file to <name>.damaged-<UTC> inside the write lock and proceed.
@@ -1006,10 +1006,26 @@ const EXTRA_VALUED = ['answer', 'executor', 'asker', 'awaiting-operator', 'reask
 const EXTRA_REPEAT = ['operator-step', 'not-duplicate-of', 'execution-item'];
 const EXTRA_SWITCH = ['all', 'apply', 'irreversible', 'premise-inferred', 'panel-done', 'panel-dismiss', 'dry-run'];
 // M8 (plan 2026-12-02-mechanize-backlog-gates#M8): identity cards must say whether the question is already covered by C-442faf8d
-// (fleet-internal, reversible, no sensitive signal = the PM decides, no card). The allow-list lookup was retired:
-// identity fields are validated, but nothing is read and nothing is refused on allow-list grounds.
+// (fleet-internal, reversible, no sensitive signal = the PM decides, no card). The allow-list lives in the C-442faf8d block of the file
+// PM_CONSTRAINTS_FILE points at (keys allow_scope / allow_reversible / allow_signals); unreadable file or missing keys = fail closed.
 const IDENTITY_SCOPES = ['fleet-internal', 'external'];
 const IDENTITY_SIGNALS = ['none', 'revoke', 'public', 'money', 'own-login', 'new-login'];
+function readIdentityAllowList(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
+  const lines = raw.split('\n');
+  const start = lines.findIndex((l) => l.includes('C-442faf8d'));
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*(?:#{1,6}\s|[-*]\s*\**)?\**C-[0-9a-f]{8}\b/.test(lines[i]) && !lines[i].includes('C-442faf8d')) { end = i; break; }
+    if (/^#{1,6}\s/.test(lines[i])) { end = i; break; }
+  }
+  const block = lines.slice(start, end).join('\n');
+  const pick = (k) => { const m = block.match(new RegExp(`${k}\\s*[:=]\\s*[\`'"]?([A-Za-z0-9,_-]+)`)); return m ? m[1] : null; };
+  const allow = { scope: pick('allow_scope'), reversible: pick('allow_reversible'), signals: pick('allow_signals') };
+  return allow.scope && allow.reversible && allow.signals ? allow : null;
+}
 // -> null (go on and open) | { code, message } (refuse)
 function isForwardingSeat(ex) {
   const askGuard = require('../hooks/lib/ask-guard.js');
@@ -1116,6 +1132,15 @@ function identityFieldsGate(ex) {
     if (!m || !m[2].trim()) return { code: 7, message: 'open-decision: 拒絕開卡：--not-covered-by 格式是 C-442faf8d:<理由>，理由必填；沒有寫入任何東西\n' };
   }
   // --scope/--reversible/--signals stay optional: the identity question and options are enough for a person to decide.
+  if (!IDENTITY_SCOPES.includes(scope) || !['yes', 'no'].includes(reversible) || signals.length === 0) return null;
+  if (nc !== undefined) return null;
+  const file = process.env.PM_CONSTRAINTS_FILE;
+  if (!file) return null;
+  const allow = readIdentityAllowList(file);
+  if (allow === null) return { code: 7, message: `open-decision: 拒絕開卡：PM_CONSTRAINTS_FILE（${file}）讀不到或沒有 C-442faf8d 的 allow_scope/allow_reversible/allow_signals 三個鍵，fail closed；沒有寫入任何東西\n` };
+  if (scope === allow.scope && reversible === allow.reversible && signals.join(',') === allow.signals) {
+    return { code: 7, message: `open-decision: 拒絕開卡：scope=${scope}、reversible=${reversible}、signals=${allow.signals} 全在 C-442faf8d 白名單內，這類案子 PM 自己裁，不必開卡給操作員。若確定不在涵蓋範圍，加 --not-covered-by C-442faf8d:<理由> 強制開卡；沒有寫入任何東西\n` };
+  }
   return null;
 }
 // The only seven kinds of question that go to the operator (operator rule 2026-11-15); everything else the PM decides.

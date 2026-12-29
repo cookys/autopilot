@@ -167,6 +167,10 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
+    "pm-intake-a": {
+      "owner": "autopilot--claude",
+      "review_date": "2027-01-13"
+    },
     "pm-output-cap": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"

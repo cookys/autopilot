@@ -1,7 +1,7 @@
 
 # Plan Bootstrap (Plan Mode -> Project Setup)
 
-> **Trigger**: L/XL project, after the plan file is written
+> **Trigger**: L/XL project after ExitPlanMode, or after user approves a plan
 > **Input**: Plan file (from system-reminder path or `<plans_dir>`)
 > **Paths**: `<plans_dir>`, `<projects_dir>`, `<index>` below are the values of `bash scripts/resolve-project-paths.sh --field plans_dir|projects_dir|index`, without a trailing `/`.
 
@@ -33,7 +33,7 @@ For each draft plan, check overlap against the plan being bootstrapped:
 
 | Source | How to Find |
 |--------|-------------|
-| Plan file written | Plan path from the write that produced `<plans_dir>/<YYYY-MM-DD>-<feature-name>.md` |
+| ExitPlanMode | Plan path appears in system-reminder |
 | Not found | `ls -lt ~/.claude/plans/*.md | head -5` |
 | User-provided plan | Write to `<plans_dir>/<name>.md` first, then continue |
 
@@ -44,7 +44,7 @@ authoring metadata, not an execution graph.
 ## Step 2: Freeze And Admit The Deliverable Graph
 
 Mission-enabled projects require a caller-authored bounded deliverable graph and source manifest.
-Do not generate graph nodes from plan headings. Before project branch, worktree, runner,
+Do not generate graph nodes from plan headings. Before project TaskCreate, branch, worktree, runner,
 or model effects, run:
 
 ```bash
@@ -55,8 +55,6 @@ node <autopilot-source>/scripts/mission-routing-admission.js \
 `READY` admits the frozen graph. `SHADOW` records whether the same graph would block but cannot
 claim enforcement. `LEGACY` preserves the existing off-mode bootstrap path. In every mode, source
 headings remain provenance/coverage; they are never copied directly into implementation tasks.
-
-- unit record: first post-admission step — record one implementation unit per admitted graph node on the fleet task before any branch, worktree, runner, or model effect.
 
 ## Step 3: Run Bootstrap Script
 
@@ -153,7 +151,7 @@ When bootstrapping or re-admitting after partial integration:
 
 ## Manual Bootstrap (When Script Unavailable)
 
-1. unit record: freeze and admit the caller-authored deliverable graph before any branch effect, then record one implementation unit per admitted graph node on the fleet task
+1. Freeze and admit the caller-authored deliverable graph before any TaskCreate or branch effect
 2. Create dir: `mkdir -p <projects_dir>/YYYY-MM-DD-<name>`
 3. Create README.md using template from `project-lifecycle (structure)` with source coverage nested
    under admitted deliverables

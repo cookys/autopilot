@@ -52,6 +52,6 @@ Triggered by "read ...HANDOFF.md 接續" or "接手上個 session" or "resume fr
 4. Operator words after the handoff outrank `intent` and `下一步`. Otherwise execute `下一步` item 1 immediately; do not re-plan unless verification fails.
 5. When the work completes, delete the consumed `HANDOFF.md` (a stale snapshot misleads). If it predates Write Mode step 1's sweep, run that sweep over it **before** deleting.
 
-## Write Mode (automatic)
+## Proactive Offer Rule
 
-When context pressure signals occur (a compaction just happened; or the conversation is long and the user hints at wrapping/切換), write the handoff directly as the formal continuation file for resuming after `/clear` — do not ask first (auto-compact is only a safety net).
+When context pressure signals occur (a compaction just happened; or the conversation is long and the user hints at wrapping/切換), write the handoff as the formal continuation file for resuming after `/clear` (auto-compact is only a safety net). OFFER in one sentence: "需要我寫 handoff 檔案嗎？寫完可 /clear 接續。"

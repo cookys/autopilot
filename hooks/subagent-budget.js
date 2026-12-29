@@ -10,7 +10,7 @@
  * COUNTS come from the session's subagents dir (<dirname(transcript_path)>/<session_id>/subagents, or the dir of
  * transcript_path itself when a subagent is the dispatcher), agent-*.jsonl, on every call (never costs.jsonl, which
  * misses in-flight background agents). The hook only READS transcripts. Persisted state: a parse cache keyed by
- * (path, size, mtimeMs), under the live-state dir.
+ * (path, size, mtimeMs) and the card pointers, both under the live-state dir.
  *
  * PARSE CACHE: an unchanged transcript is not opened. One that GREW is read from the last complete line only: its entry
  * carries `cur` (inode, byte offset, prefix anchor, one 6-byte key hash per turn, the token counts of the last few
@@ -43,7 +43,7 @@
  * in the last 60 min >= root_turns_per_hour_max (2000).
  * RUNAWAY CEILING: runaway_multiple (default 3, 0 = off) no longer denies lane_dispatch_max, lane_turns_max or
  * root_turns_per_hour_max. Those three only add additionalContext in warn mode (a `runaway_block` row is not written for them).
- * Remind mode is opt-in and unchanged: any of those ceilings denies (no owner card is opened). Foundation seats in
+ * Remind mode is opt-in and unchanged: any of those ceilings denies and opens one owner card. Foundation seats in
  * INFRA_SEAT_MEMBERS never take a remind deny: they get additionalContext plus a hook-log warn. The ticket-reopen guard
  * below still denies every seat. Lane totals count a subagent only when its start
  * timestamp (earliest timestamp in the transcript) is inside lane_window_minutes (default 360; 0 counts every
@@ -51,10 +51,7 @@
  * still filters on its own, by turn timestamp (now-3600000 < ts; a later ts counts; a missing ts is not an hour turn).
  *
  * ACK: `Budget-Ack: <reason>` (>= 8 chars) in the first 10 lines passes a would-be deny and appends a decision-ledger row.
- * A deny opens no owner panel card; the reason itself tells the dispatcher to add a Budget-Ack line or ask the PM
- * about the ceiling. Local engines (routing-table.json implementer_engines with `"local": true`, matched by engine
- * name or alias) never count toward lane dispatches, lane/root turns, or the runaway ceiling, for the current
- * dispatch and for already-scanned transcripts; an unrecognised engine counts as before.
+ * The first deny per (session, lane-or-root) opens one owner panel card (pointer file dedup); later denies open none.
  * An allowed dispatch adds the last-hour line (turns, estimated USD, heaviest lane) only when
  * hour turns are at or over root_turns_per_hour_max. Under that cap the line is omitted.
  *
@@ -157,9 +154,8 @@ const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
 const ACK_RE = /^Budget-Ack:[ \t]*(.*)$/;
 const CLAUDE_BUDGET_RE = /^Claude-Budget:[ \t]*(.+)$/;
 const ACK_MIN_REASON = 8;
-// v7: entries carry the brief's Engine: name (`engine`) so local engines can be excluded from the counts.
 // v6: entries carry the resume cursor `cur` (v5 read Lane:/Role: from a pipe-joined header line); older caches cold-parse.
-const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/7';
+const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/6';
 // Turns whose token counts stay in the cursor: one response spans several transcript lines, and a later line can raise
 // the counts of the turn it belongs to.
 const CURSOR_RECENT_TURNS = 8;
@@ -376,42 +372,6 @@ function isEngineBrief(text) {
 
 function isReviewer(text) {
   return expandHeaderLines(text).some((l) => REVIEWER_RE.test(l));
-}
-
-const ENGINE_RE = /^Engine:[ \t]*([^|]+)$/;
-function engineFromBrief(text) {
-  if (typeof text !== 'string') return '';
-  for (const line of expandHeaderLines(text)) {
-    const m = ENGINE_RE.exec(line);
-    if (m) return m[1].trim();
-  }
-  return '';
-}
-
-// Local engines: routing-table.json implementer_engines rows with `"local": true`, matched by row key, `key`, or
-// alias. Names are built once per process; a load failure means "no local engines" (fail-open to counting).
-let _localEngineNames = null;
-function localEngineNames() {
-  if (_localEngineNames) return _localEngineNames;
-  const names = new Set();
-  try {
-    const engines = require('../scripts/lib/routing-table.js').load().implementer_engines;
-    if (engines && typeof engines === 'object') {
-      for (const [key, e] of Object.entries(engines)) {
-        if (!e || e.local !== true) continue;
-        names.add(key);
-        if (typeof e.key === 'string' && e.key) names.add(e.key);
-        if (Array.isArray(e.aliases)) for (const a of e.aliases) if (typeof a === 'string' && a) names.add(a);
-      }
-    }
-  } catch { /* unreadable table => no local engines */ }
-  _localEngineNames = names;
-  return names;
-}
-
-function isLocalEngine(engine) {
-  if (typeof engine !== 'string' || !engine.trim()) return false;
-  return localEngineNames().has(engine.trim());
 }
 
 // Returns { reason } for the first valid ack line within the first 10 lines, { reason: null } for an ack line whose
@@ -762,7 +722,6 @@ function scanTranscriptFrom(fd, prev, file) {
   const n = s.keys.length;
   const out = {
     briefLane: known ? prev.briefLane : laneFromBrief(head),
-    engine: known ? prev.engine : engineFromBrief(head),
     reviewer: known ? prev.reviewer : isReviewer(head),
     ticket,
     n,
@@ -1316,11 +1275,8 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
   let ticketStartsInWindow = 0;
   const reopenFloor = now - TICKET_REOPEN_WINDOW_MS;
   for (const e of Object.values(entries)) {
-    // Local engines never count toward lane dispatches/turns or the root hour total; an entry with no
-    // recognisable engine (including pre-v7 cache rows) counts as before.
-    const local = isLocalEngine(e.engine);
     const inLaneWindow = !windowOn || (typeof e.startMs === 'number' && e.startMs > laneFloor);
-    if (!local && e.lane && inLaneWindow) {
+    if (e.lane && inLaneWindow) {
       const l = lanes.get(e.lane) || { dispatches: 0, turns: 0 };
       if (!e.reviewer && (countNested || !(e.depth >= 2))) l.dispatches += 1;
       l.turns += e.n;
@@ -1332,7 +1288,6 @@ function tally(entries, lane, now, countNested = COUNT_NESTED_DISPATCHES, ticket
       if (briefHash && e.briefHash === briefHash && e.produced === false
         && typeof e.startMs === 'number' && e.startMs > reopenFloor && e.startMs <= now) ticketStartsInWindow += 1;
     }
-    if (local) continue;
     if (!(e.mtimeMs > floor)) continue; // only the hour total may skip old files
     for (let i = 0; i + 1 < e.t.length; i += 2) {
       const ts = e.t[i];
@@ -1399,6 +1354,42 @@ function appendRunawayRow(payload, laneLabel, hits, multiple) {
     if (r.status !== 0) process.stderr.write(`subagent-budget: runaway audit append failed (${String(r.stderr || '').trim().slice(0, 200)})\n`);
   } catch (e) {
     process.stderr.write(`subagent-budget: runaway audit append failed (${e.message})\n`);
+  }
+}
+
+// Opens the owner card once per (session, key). Returns { id, fresh } or null when no card could be made.
+function ensureCard(payload, key, hit, c) {
+  try {
+    const L = require('./live-session-lib.js');
+    const { sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
+    const sid = sanitizeSessionId(payload.session_id);
+    const keyName = key === 'root' ? 'root' : `${slug(key)}-${crypto.createHash('sha1').update(key).digest('hex').slice(0, 8)}`;
+    const ptr = path.join(L.liveBase(), 'subagent-budget', 'cards', `${sid}-${keyName}.json`);
+    fs.mkdirSync(path.dirname(ptr), { recursive: true, mode: 0o700 });
+    return L.withLock(ptr, () => {
+      const prev = L.readJsonFile(ptr);
+      if (prev && typeof prev.decision_id === 'string') return { id: prev.decision_id, fresh: false };
+      if (typeof payload.cwd !== 'string' || !payload.cwd) return null;
+      const { openDecision } = require('../scripts/open-decision.js');
+      const { markerRoot } = require('./ask-decision.js');
+      const where = key === 'root' ? '整個 session' : `lane「${key}」`;
+      const r = openDecision({
+        cwd: payload.cwd,
+        root: markerRoot(payload.session_id),
+        session: sid,
+        question: `子代理預算閘擋下一次派工（${where}）：${hit.text}。要放行、調高上限，還是收掉這條 lane？`,
+        background: `${contextLine(c)} 派工時在 brief 前 10 行加 \`Budget-Ack: <理由>\` 可放行（會記入 decision ledger）；`
+          + '上限在 ~/.autopilot/config.json 的 subagent_budget，或設 AUTOPILOT_SUBAGENT_BUDGET_MODE=remind|warn|off。',
+        source: 'subagent-budget hook',
+        origin: 'subagent_budget',
+      });
+      if (r.status !== 'ok') { process.stderr.write(`subagent-budget: card not opened (${r.message})\n`); return null; }
+      L.atomicWriteJson(ptr, { schema: 'autopilot.subagent-budget-card/1', decision_id: r.id, decision_file: r.file, key });
+      return { id: r.id, fresh: true };
+    });
+  } catch (e) {
+    process.stderr.write(`subagent-budget: card not opened (${e.message})\n`);
+    return null;
   }
 }
 
@@ -1534,8 +1525,7 @@ function run(payload) {
       return `inv:${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
     }
   })();
-  const localDispatch = isLocalEngine(engineFromBrief(brief));
-  const countedDispatch = Boolean(calibLane) && !reviewer && !localDispatch;
+  const countedDispatch = Boolean(calibLane) && !reviewer;
   const corr = countedDispatch ? dispatchCorrelationId(payload) : null;
   if (countedDispatch) recordLaneDispatch(calibLane, dispatchEventId, now, corr);
   const ceiling = laneDispatchCeiling(calibLane, cfg, laneDispatchMaxExplicit, now);
@@ -1582,14 +1572,14 @@ function run(payload) {
   }
 
   const hits = [];
-  if (!localDispatch && lane && !reviewer && c.laneDispatches >= ceiling.limit && fillCeiling(payload) === null) {
+  if (lane && !reviewer && c.laneDispatches >= ceiling.limit && fillCeiling(payload) === null) {
     const src = ceiling.source === 'p90' ? 'p90-calibrated' : ceiling.source === 'config' ? 'config' : 'default';
     hits.push({ id: 'lane_dispatch_max', scope: lane, actual: c.laneDispatches, limit: ceiling.limit, text: `lane '${lane}' already has ${c.laneDispatches} dispatches (lane_dispatch_max ${ceiling.limit}, ${src})` });
   }
-  if (!localDispatch && lane && c.laneTurns >= cfg.lane_turns_max) {
+  if (lane && c.laneTurns >= cfg.lane_turns_max) {
     hits.push({ id: 'lane_turns_max', scope: lane, actual: c.laneTurns, limit: cfg.lane_turns_max, text: `lane '${lane}' already used ${c.laneTurns} subagent turns (lane_turns_max ${cfg.lane_turns_max})` });
   }
-  if (!localDispatch && c.hourTurns >= cfg.root_turns_per_hour_max) {
+  if (c.hourTurns >= cfg.root_turns_per_hour_max) {
     hits.push({ id: 'root_turns_per_hour_max', scope: 'root', actual: c.hourTurns, limit: cfg.root_turns_per_hour_max, text: `this session's subagents used ${c.hourTurns} turns in the last 60 minutes (root_turns_per_hour_max ${cfg.root_turns_per_hour_max})` });
   }
 
@@ -1639,16 +1629,17 @@ function run(payload) {
       return;
     }
     appendRunawayRow(payload, lane || 'root', runaway, cfg.runaway_multiple);
+    // No ensureCard here, on purpose: the operator answers budget cards with "you decide", so this path only blocks and logs.
     logRows(runaway, payload, 'block');
     emit({
       permissionDecision: 'deny',
       permissionDecisionReason: `subagent-budget: runaway ceiling, dispatch denied (warn mode, no owner card opened). ${rtext}; `
         + `runaway_multiple ${cfg.runaway_multiple}. ${summary}. `
         + 'To proceed anyway, re-dispatch with a line "Budget-Ack: <reason, at least 8 characters>" in the first 10 lines of the brief '
-        + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the PM. 要調上限找 PM。 '
+        + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the owner. '
         + 'Tuning: raise the ceilings (lane_dispatch_max, lane_turns_max, root_turns_per_hour_max) or runaway_multiple (0 turns this guard off) in subagent_budget in ~/.autopilot/config.json, '
         + 'or AUTOPILOT_SUBAGENT_BUDGET_RUNAWAY_MULTIPLE; AUTOPILOT_SUBAGENT_BUDGET_MODE=remind|warn|off.'
-        + gateHint('要繼續就加 "Budget-Ack: <理由>" 行（≥8 字）再派；否則停止重派並回報 PM；要調上限找 PM', 'hooks/README.md')
+        + gateHint('要繼續就加 "Budget-Ack: <理由>" 行（≥8 字）再派；否則停止重派並回報操作員', 'hooks/README.md')
         + headerDenialSuffix(brief, input.model, { engineBy: 'other', laneBy: 'self', includeLane: false }),
     });
     return;
@@ -1663,7 +1654,14 @@ function run(payload) {
     warnInfra(payload, hits, `${summary}. ${line}`);
     return;
   }
+  const budgetHit = hits.find((h) => !h.noCard);
+  const card = budgetHit ? ensureCard(payload, budgetHit.scope, budgetHit, c) : null;
   const laneNote = laneMissing ? `${LANE_FORMAT_HELP} ` : '';
+  const cardNote = !budgetHit
+    ? 'No owner panel card is opened for this (format problem only).'
+    : card
+    ? `Owner panel card ${card.id} ${card.fresh ? 'has been opened' : 'is already open'} for this ${budgetHit.scope === 'root' ? 'session' : 'lane'}.`
+    : 'No owner panel card could be opened.';
   const ackNote = ack
     ? 'Your Budget-Ack line was ignored: the reason needs at least 8 characters. '
     : '';
@@ -1674,15 +1672,14 @@ function run(payload) {
       + (statusLine ? `${statusLine} ` : '')
       + `Counts: lane dispatches ${c.laneDispatches}, lane turns ${c.laneTurns}, root turns in last 60 min ${c.hourTurns}. `
       + `${laneNote}${ackNote}To proceed anyway, re-dispatch with a line "Budget-Ack: <reason, at least 8 characters>" in the first 10 lines of the brief `
-      + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the PM. 要調上限找 PM。 '
-      + 'No owner panel card is opened for this. '
-      + 'Tuning: subagent_budget in ~/.autopilot/config.json, or AUTOPILOT_SUBAGENT_BUDGET_MODE=remind|warn|off.'
-      + gateHint('要繼續就加 "Budget-Ack: <理由>" 行（≥8 字）再派；否則停下來回報 PM；要調上限找 PM', 'hooks/README.md')
+      + '(it is logged to the decision ledger); otherwise stop re-dispatching this lane and report to the owner. '
+      + `${cardNote} Tuning: subagent_budget in ~/.autopilot/config.json, or AUTOPILOT_SUBAGENT_BUDGET_MODE=remind|warn|off.`
+      + gateHint('要繼續就加 "Budget-Ack: <理由>" 行（≥8 字）再派；否則停下來回報操作員', 'hooks/README.md')
       + headerDenialSuffix(brief, input.model, { engineBy: 'other', laneBy: 'self', includeLane: laneMissing }),
   });
 }
 
-module.exports = { ticketLedgerSpend, run, collect, withLanes, tally, resolveDir, contentText, firstUserMessage, laneOf, laneFromBrief, laneFromDescription, ackFromBrief, claudeBudgetFromBrief, isReviewer, isEngineBrief, engineFromBrief, isLocalEngine, INFRA_SEAT_MEMBERS, isInfraSeat };
+module.exports = { ticketLedgerSpend, run, collect, withLanes, tally, resolveDir, contentText, firstUserMessage, laneOf, laneFromBrief, laneFromDescription, ackFromBrief, claudeBudgetFromBrief, isReviewer, isEngineBrief, INFRA_SEAT_MEMBERS, isInfraSeat };
 
 if (require.main === module) {
   try {

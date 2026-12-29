@@ -9,7 +9,7 @@
 #   - a hookq run without a usable verdict (signal, cut, exit 1) falls straight to node — the
 #     native `fleet-hook run` stage writes no per-member events and must not run between the two;
 #   - without the marker every path keeps its pre-marker shape and hookq is not called at all.
-# Also here: the --pre Bash member pre-filter (session-poll-warn,
+# Also here: the --pre Bash member pre-filter (seat-test-direct-log, session-poll-warn,
 # fleet-task-now) — pure-sh argv pruning that must agree with (or be stricter than) the node
 # side's PRE_BASH_NEEDS, keeping every member whenever the payload holds a backslash or a quote.
 #
@@ -199,7 +199,7 @@ for mode in crash hang exit1; do
 done
 
 # --- 6. --pre Bash pre-filter: members whose words cannot be in the payload are dropped ---
-PRE_ARGS="post-tool-chain --pre session-poll-warn fleet-task-now cn-cli-outbound-guard"
+PRE_ARGS="post-tool-chain --pre seat-test-direct-log session-poll-warn fleet-task-now cn-cli-outbound-guard"
 pre_case() { # <label> <command-json> <expected argv grep> [extra env]
   local label=$1 cmdjson=$2 want=$3 extra=${4:-}
   PRE_PAYLOAD_WITH "$cmdjson" >"$TEST_TMP/payload-pre"
@@ -214,31 +214,33 @@ pre_case() { # <label> <command-json> <expected argv grep> [extra env]
   fi
 }
 
-pre_case "git status drops all prefilter members (only cn-cli-outbound-guard runs)" \
+pre_case "git status drops all three prefilter members (only cn-cli-outbound-guard runs)" \
   'git status' '"--pre","cn-cli-outbound-guard"'
+pre_case "npm test keeps seat-test-direct-log first" \
+  'npm test' '"--pre","seat-test-direct-log","cn-cli-outbound-guard"'
 pre_case "while/sleep keeps session-poll-warn" \
   'while true; do sleep 1; done' '"session-poll-warn","cn-cli-outbound-guard"'
 pre_case "fleet task show keeps fleet-task-now" \
   'fleet task show X' '"fleet-task-now","cn-cli-outbound-guard"'
 pre_case 'quote-escaped command (n""pm) keeps every member' \
-  'n\"\"pm test' '"session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
+  'n\"\"pm test' '"seat-test-direct-log","session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
 pre_case 'backslash-escaped command (sl\eep) keeps every member' \
-  'sl\\eep' '"session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
+  'sl\\eep' '"seat-test-direct-log","session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
 pre_case "single-quoted command keeps every member" \
-  "n''pm test" '"session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
+  "n''pm test" '"seat-test-direct-log","session-poll-warn","fleet-task-now","cn-cli-outbound-guard"'
 pre_case "AUTOPILOT_PRE_PREFILTER=0 keeps every member" \
-  'git status' '"session-poll-warn","fleet-task-now","cn-cli-outbound-guard"' \
+  'git status' '"seat-test-direct-log","session-poll-warn","fleet-task-now","cn-cli-outbound-guard"' \
   "AUTOPILOT_PRE_PREFILTER=0"
 
 # 6b. every member dropped -> the wrapper exits 0 without node; the rollback switch restores node.
 printf '%s' "$(PRE_PAYLOAD_WITH 'git status')" >"$TEST_TMP/payload-pre"
-EXTRA_ENV= HQ_MODE= HQ_STATUS=1 run_wrap "$FX" 0 post-tool-chain --pre session-poll-warn fleet-task-now <"$TEST_TMP/payload-pre"
+EXTRA_ENV= HQ_MODE= HQ_STATUS=1 run_wrap "$FX" 0 post-tool-chain --pre seat-test-direct-log session-poll-warn fleet-task-now <"$TEST_TMP/payload-pre"
 if [ "$WRAP_STATUS" -eq 0 ] && [ "$(chain_calls)" -eq 0 ] && [ ! -e "$TEST_TMP/hookq.calls" ]; then
   ok "pre-filter: empty member list exits 0 without node"
 else
   no "pre-filter: empty member list exits 0 without node [status=$WRAP_STATUS chain=$(chain_calls) hookq=$([ -e "$TEST_TMP/hookq.calls" ] && echo yes || echo no)]"
 fi
-EXTRA_ENV="AUTOPILOT_PRE_PREFILTER=0" HQ_MODE= HQ_STATUS=1 run_wrap "$FX" 0 post-tool-chain --pre session-poll-warn fleet-task-now <"$TEST_TMP/payload-pre"
+EXTRA_ENV="AUTOPILOT_PRE_PREFILTER=0" HQ_MODE= HQ_STATUS=1 run_wrap "$FX" 0 post-tool-chain --pre seat-test-direct-log session-poll-warn fleet-task-now <"$TEST_TMP/payload-pre"
 if [ "$WRAP_STATUS" -eq 0 ] && [ "$(chain_calls)" -eq 1 ]; then
   ok "pre-filter: AUTOPILOT_PRE_PREFILTER=0 keeps the chain running"
 else

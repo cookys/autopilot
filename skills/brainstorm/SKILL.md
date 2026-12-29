@@ -14,7 +14,7 @@ The discriminator vs neighbours: **do the options exist yet?**
 - **Need to know what others do** → `survey` (external research).
 - **Approach already chosen** → author the plan (`references/plan-template.md`) → `dev-flow`.
 
-Only when the operator explicitly says to discuss first: do NOT invoke any implementation skill or write code until the user approves a design. Otherwise proceed.
+This is a **gate**: do NOT invoke any implementation skill or write code until the user approves a design.
 
 ## Protocol
 
@@ -34,8 +34,8 @@ Once the user leans toward an approach, write a short **design spec**: the chose
 others (1 line each), the key decisions made, and the open questions that remain. Keep it tight — it's the
 thing the plan will be built from, not the plan itself.
 
-### 4. Approval (discussion-first only)
-When discussion-first was requested, present the design spec and ask for explicit approval; nothing downstream runs without it. Otherwise record the chosen approach and proceed. On approval,
+### 4. The approval gate
+Present the design spec and ask for explicit approval. **Nothing downstream runs without it.** On approval,
 hand off:
 - to `references/plan-template.md` to **author the plan** (its Step 0: register the plan in
   the INDEX from `bash scripts/resolve-project-paths.sh --field index`, Version `active`, before any review) (then `dev-flow` to execute), or

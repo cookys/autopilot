@@ -116,10 +116,7 @@ cat > "$RECIMPL_HIGH_JSON" <<'JSON'
 {"engine":"gpt-5.3-codex-spark","runner":"codex","family":"openai","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"ph","date":"2026-06-30","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0.0,"usd_per_mtok_output":0.0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-06-30"}
 JSON
 ENGINE_SCORECARD_DIR="$DENSITY_HIGH_STORE" node "$REPO_ROOT/scripts/engine-scorecard.js" record --file "$RECIMPL_HIGH_JSON" > /dev/null
-# --source-trust high pins the trust INPUT: the shipped implementer is a local
-# engine (family meta, outside the known-cloud set), so the derived trust would
-# read low and mask the low-risk diff path this case exercises.
-DENSITY_HIGH_OUT="$(ENGINE_SCORECARD_DIR="$DENSITY_HIGH_STORE" "$REPO_ROOT/scripts/resolve-review-loop.sh" --scale-by-capability --source-trust high --diff-lines 0 --protected-path 0 --oracle-available 1 --security-surface 0)"
+DENSITY_HIGH_OUT="$(ENGINE_SCORECARD_DIR="$DENSITY_HIGH_STORE" "$REPO_ROOT/scripts/resolve-review-loop.sh" --scale-by-capability --diff-lines 0 --protected-path 0 --oracle-available 1 --security-surface 0)"
 EXIT_DENSITY_HIGH=$?
 assert_eq "$EXIT_DENSITY_HIGH" "0" "resolve-review-loop exits 0 with an untrusted high claim"
 

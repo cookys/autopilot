@@ -23,7 +23,7 @@ function scratch(t, seat) {
   const bin = path.join(home, 'fleet');
   fs.writeFileSync(bin, `#!/bin/sh\necho "$@" >> '${calls}'\necho '{"message_id":"m1"}'\n`, { mode: 0o755 });
   const env = { ...process.env, HOME: home, FLEET_BIN: bin, AUTOPILOT_FLEET_BIN: bin, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', AUTOPILOT_DECISION_RECALL: 'off' };
-  for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'AUTOPILOT_ROOT_RUN_ID']) delete env[k];
+  for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'PM_CONSTRAINTS_FILE', 'AUTOPILOT_ROOT_RUN_ID']) delete env[k];
   if (seat) env.FLEET_ADDRESS = seat;
   const od = (...a) => spawnSync(process.execPath, [OD, ...a, '--cwd', repo], { env, encoding: 'utf8' });
   const decisions = path.join(repo, '.git', 'autopilot');

@@ -21,7 +21,7 @@ build artifacts or named Docker volumes inside hetero worktrees.
 | Key | Values | Meaning |
 |-----|--------|---------|
 | `teardown_hook` | path (empty = none) | Project script invoked as `timeout 120 <hook> <worktree_path>` **before** `git worktree remove --force` on the success path. Must realpath-resolve **inside the consuming repo root**, be a regular executable file. Outside-repo paths are refused (no override bypass). Hook failure/timeout is **fail-open** (remove still attempted). Not run from the INT/TERM abort trap. |
-| `max_leaf_worktrees_per_root` | integer `1..32` | Maximum simultaneously retained schema-2 worktrees for one managed root run. Invalid or missing values fail closed to `8`. Direct one-shot dispatches without inherited lineage are not budgeted. |
+| `max_leaf_worktrees_per_root` | integer `1..32` | Maximum simultaneously retained schema-2 worktrees for one managed root run. Invalid or missing values fail closed to `4`. Direct one-shot dispatches without inherited lineage are not budgeted. |
 
 ## Managed root-run lifecycle
 

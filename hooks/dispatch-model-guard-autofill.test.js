@@ -66,7 +66,7 @@ test('opus without Model-Reason is allowed as sonnet with every other field verb
       model: 'opus',
       subagent_type: 'general-purpose',
       description: 'check the tests',
-      prompt: 'Engine: opus\nRole: probe\nCost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理先派本機引擎，不行才 haiku\nDo work.',
+      prompt: 'Engine: opus\nRole: probe\nCost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent\nDo work.',
       unrelated: { nested: ['kept', 2] },
     };
     const res = runGuard({ tool_name: 'Agent', cwd: state, tool_input: toolInput }, env);

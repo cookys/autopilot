@@ -170,13 +170,12 @@ node scripts/identifier-scan.js .claude/knowledge/<file>.md
 git diff --cached .claude/knowledge/
 ```
 
-**Step 2 — the human disclosure gate (mandatory, blocking):** put approve / edit / cancel on a
-decision card or text list, using the diff above as what it shows, and wait for the answer. **STOP
-on anything but approve.** Writes to a private repo need no ask.
+**Step 2 — the human disclosure gate (mandatory, blocking):** ask via `AskUserQuestion` — approve /
+edit / cancel — using the diff above as what the question shows. **STOP on anything but approve.**
 This is the Layer 2 gate: the scanner in step 1 catches structured shapes so the person reviewing can
 spend their attention on the unstructured class it cannot see at all (bare hostnames, client names,
 pane addresses, endpoint aliases — §5). Match the gating style of `skills/distill/SKILL.md` Step 3,
-which gates per-candidate the same way via a decision card or text list.
+which names `AskUserQuestion` and gates per-candidate the same way.
 
 **Step 3 — only after explicit approval, in a separate tool call:**
 
@@ -190,8 +189,8 @@ work), so unrelated staged files may already be sitting in the index. An unscope
 sweep them in under a `docs(knowledge):` message — and the user would have approved a strict subset of
 what actually landed. A disclosure gate that displays less than it commits is not a gate.
 
-The `git diff` in step 1 is not the gate itself — it only displays. The **blocking decision-card /
-text-list step is the human disclosure gate**: the only point at which a person must act before the bytes become
+The `git diff` in step 1 is not the gate itself — it only displays. The **`AskUserQuestion` blocking
+step is the human disclosure gate**: the only point at which a person must act before the bytes become
 public, and (together with the Layer 1 scanner) the only defense against the identifier classes that
 no scanner can see (§5).
 

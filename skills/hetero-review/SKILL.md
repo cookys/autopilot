@@ -18,7 +18,7 @@ The three knobs `plan_review`, `hetero_review`, and `consult_dispatch` each take
 |---|---|---|
 | Plan file path (e.g. `docs/plans/*.md`) | Plan Loop | [`references/plan-loop.md`](references/plan-loop.md) |
 | Branch, diff, or current phase (e.g. `phase-1`, git diff) | Code Loop | [`references/code-loop.md`](references/code-loop.md) |
-| Ambiguous / neither clear | Decide from Parameters | Judge from the parameters (path, phase, diff); do not ask the user |
+| Ambiguous / neither clear | Clarify Target | Ask user whether input is a plan file or phase/branch code diff |
 
 ## Plan Loop Protocol
 

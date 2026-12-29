@@ -605,10 +605,9 @@ test('parallel: the old registration argv (with log-error and intent-capture) gi
     exit_code: 1,
   });
   const OLD_LIST = ['intent-capture', 'audit-log', 'log-error', 'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact', 'suggest-compact', 'pm-output-cap'];
-  const TOMBSTONED = (s) => s === 'log-error' || s === 'intent-capture' || s === 'suggest-compact';
   const oldEnv = parEnv(); const newEnv = parEnv();
   const withTomb = runNew(OLD_LIST, payload(1), oldEnv.env);
-  const withoutTomb = runNew(OLD_LIST.filter((s) => !TOMBSTONED(s)), payload(1), newEnv.env);
+  const withoutTomb = runNew(OLD_LIST.filter((s) => s !== 'log-error' && s !== 'intent-capture'), payload(1), newEnv.env);
   assert.strictEqual(withTomb.status, withoutTomb.status, `exit: ${withTomb.stderr}`);
   assert.strictEqual(withTomb.stdout.toString(), withoutTomb.stdout.toString(), 'stdout bytes');
   assert.doesNotMatch(withTomb.stderr, /unknown member/);

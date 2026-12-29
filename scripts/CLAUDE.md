@@ -4,6 +4,17 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 
 ## Scripts inventory (prefer over LLM judgment)
 
+- `foreman-output-check.js`: validate JSON.
+
+- `clone-pool.js`: acquire a safely reusable clone or create an overflow clone; see its header and `clone-pool.test.js`.
+- `gate-count-host.sh`: courier daily aggregate gate counts to the PM seat (contract in script header).
+- `seat-cap-observe.js`: counts from the seat-cap observe-only log (`--since <ISO>`, `--file <path>`); counts only. Contract in script header.
+- `lib/exam-key-proxy.js`, `lib/exam-sandbox.js`: host exam key proxy, sandbox bridge and shared sealed-sandbox rules; contracts in the script headers.
+- `offload-intake.js`: build-host dispatch and gate intake adapter; contract in script header.
+- `land-fields-check.js`: first-parent merges vs `[land]` lines; `--apply` backfills.
+- `lib/land-writeback.js`.
+- `fleet-rows.js`: the live panel's slim `fleet tasks --tree --json` reader; contract in script header.
+
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. 
 
 Group index (all names live in the index file): Dispatch rails; Routing & config resolution; Capacity advice; Worktree & branch lifecycle; Mission, campaign & session state; Session efficiency; Engine capability & qualification; Execution profiles; Root-scan guard; Diff scanning & anti-gaming; Verification & review synthesis; Task tree & risk; Single home; Sync, drift & release gates; Setup & install; Skills tooling, evals & measurement; Shared JSON & store primitives; Review family gate; Transcript data class; Line-status observation; PM, seat & operator-card tooling; Test helpers.
@@ -17,10 +28,12 @@ Group index (all names live in the index file): Dispatch rails; Routing & config
 ## When adding a new script
 
 If you replace an LLM-judgment step with a script, **wire it in**:
-1. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
-2. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
+1. The reference doc (`skills/quality-pipeline/references/*.md` or equivalent): what it does and when to call it.
+2. The relevant `SKILL.md`: a row in its "Available Scripts" table or an inline reference.
+3. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
+4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
 
-Only add a reference doc or `SKILL.md` entry when that skill actually calls the script. First confirm someone calls it.
+Without all four the script is dead code. Discovery is not the whole job: a script wired in but switched off is dead code that looks alive.
 
 **Row shape rule**: each row is an index entry (purpose, call condition, canonical pointer). Keep release history and incident detail in `CHANGELOG.md`, references, or script headers; `check-claude-md-inventory.js` enforces line and byte caps.
 

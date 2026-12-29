@@ -45,8 +45,10 @@ When `.claude/task-class-config.md` exists, classify the incoming goal against
 its class table BEFORE sizing or dispatch: `hard-problem` stays at depth-0 (never
 dispatched, never auto-picked); `mechanical-impl`/`standard-impl` route to the
 per-class candidate preference; `direction` enters the hetero brainstorm/survey
-pipeline. **Ambiguous classification → take the smaller class and start** —
-common patterns default from a survey of current practice, ledgered. Absent config = unchanged behavior (no classification duty).
+pipeline. **Ambiguous classification → STOP AND ASK** (AskUserQuestion with the
+candidate classes) until the blueprint scope is clear — guessing costs 2-3
+re-alignment rounds (sol F11). Common patterns default from a survey of current
+practice, ledgered. Absent config = unchanged behavior (no classification duty).
 Canonical table + weights: `project-config-template/task-class-config.md`.
 
 ### Mid-run question discipline (presets active)
@@ -191,7 +193,7 @@ CEO (depth 0, this session)
 | tier | who | may | may not |
 |------|-----|-----|---------|
 | **T0 brain** | depth-0 (Fable/opus session) | brief, adjudicate review findings, run qc, merge | hand-author implementation/prose content itself (except via `--solo` escape) |
-| **T1 hands** | hetero implementer ladder (cheapest qualified rung first, climb on red) or, when no hetero engine is qualified, the engine order from the engine table ([`references/model-routing.md`](../../../references/model-routing.md)), with `sonnet` as the last resort | mechanical implementation/prose cuts | adjudicate its own work, merge, or skip the `Engine:` header |
+| **T1 hands** | hetero implementer ladder (cheapest qualified rung first, climb on red) or, when no hetero engine is qualified, `haiku` → `sonnet` | mechanical implementation/prose cuts | adjudicate its own work, merge, or skip the `Engine:` header |
 | **T2 judge** | cross-family qc reviewer(s) | review, find, block | implement or merge |
 | **review seats** | plan review panel, reviewer ladder, consult ladder resolved via `scripts/resolve-dispatch-topology.js --role <plan_reviewer\|reviewer\|consult>` | auto expands to topology seats; falls back to native claude-native seat if unavailable | silent skip |
 
@@ -199,7 +201,7 @@ Mechanical sources:
 - Review knobs (`plan_review`, `hetero_review`, `consult_dispatch`): `auto` expands via `scripts/resolve-dispatch-topology.js --role <plan_reviewer|reviewer|consult>`, falling back to a `claude-native` seat rather than skipping silently.
 - `implementer_ladder: auto` in `review-loop-config.md` expands the host topology written by `scripts/resolve-dispatch-topology.js` (cached at `~/.autopilot/topology.json`; `--check` detects drift).
 - Rung 0 is the first attempt for every unit class now (`ladder_start_rung_judgment` restores the old rung-1-first behavior for `judgment`-class units only).
-- `scripts/resolve-dispatch.sh` resolves implementer/`hands` models from the engine table ([`references/model-routing.md`](../../../references/model-routing.md), `scripts/lib/routing-table.json`) — never hardcoded here; when no qualified engine has quota left, `sonnet` is the last resort.
+- `scripts/resolve-dispatch.sh` implementer default is `sonnet`; the new role `hands` resolves to `haiku`.
 - `dispatch-model-guard` (hook) reminds the dispatching agent (denies with reason, never a human dialog — v2.36.9) before dispatching `fable`/`opus` when `mode` != `plan` — the agent decides: re-dispatch on a cheaper model, or mark line 1 `Engine: <model> (intentional: <why>)` to proceed. The Engine-header-must-match check and the `Cost:`-line deny were deleted 2026-12-19 (lane h07, PM task 01MA7Q5280E081C83MCY7SBA7E — 158 blocks, mostly false positives); `costLineFor` (`hooks/lib/brief-header-template.js`) remains an advisory text helper, and no model is denied for a missing `Cost:` line.
 - Every foreman's DONE line includes the parallel section of the full suite (`hooks/tests/run.sh --parallel 4`) whenever the deliverable touches a shared contract (resolver fields, schema, template defaults) — a deliverable's own tests never see the fixtures it drifts (v2.36.0: 25 files; `references/evidence-discipline.md` §24–25).
 - `hooks/cost-fuse.js` (PreToolUse, default-on, warn mode) trips when brain-tier spend crosses USD 150/host/day (configurable via `cost_fuse` in `~/.autopilot/config.json`); `scripts/cost-digest.js` is the ledger view for that spend.
@@ -365,7 +367,7 @@ so the supply is real, but the authorization must be mechanical).
 
 ### Dispatching the foreman (the P0-verified mechanism)
 
-Depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (the resolver resolves the foreman's engine), not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool. Do not record an `agentId`, do not create `.claude/worktrees/agent-<id>`, and do not `TaskStop` that id — the hetero command is the dispatch.
+Depth-0 opens the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool. Do not record an `agentId`, do not create `.claude/worktrees/agent-<id>`, and do not `TaskStop` that id — the hetero command is the dispatch.
 
 #### Visibility & control surface — NOT uniform across the three dispatch kinds
 
@@ -418,7 +420,7 @@ Source incident (`QUOTA-DIGEST-2026-09-04.md`): ≈$2,200 API-equivalent in 36 h
 - **Takeover read-list cap.** The next foreman reads the brief for THIS cut only (≤ 300 lines) and
   the ledger split for its lane. "Read the whole file first" chains (full ledger, kernel sources,
   historical rulings) are forbidden in a foreman brief; depth-0 owns the whole picture.
-- **No inherited `[1m]`/Fable.** Open the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (the resolver resolves the foreman's engine), not a Claude `Agent` `model:` field. A 1M-window session
+- **No inherited `[1m]`/Fable.** Open the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not a Claude `Agent` `model:` field. A 1M-window session
   auto-compacts at ≈967K — the multiplier behind the digest — so the operator's
   `~/.claude/settings.json` `model=…[1m]` must not be the foreman's model.
 - **Cost visibility.** `cost-tracker` (default-on) prints a stderr line when a session's cumulative

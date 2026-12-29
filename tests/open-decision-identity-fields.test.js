@@ -2,7 +2,7 @@
 'use strict';
 require('../scripts/lib/test-git-env');
 
-// M8: category=identity may pass --scope/--reversible/--signals; all three are validated, but no allow-list lookup refuses the card.
+// M8: category=identity may pass --scope/--reversible/--signals; when all three are present and all-allow-listed (C-442faf8d) => exit 7; --not-covered-by forces the card.
 const assert = require('assert');
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -34,7 +34,7 @@ function open(sb, extra, env = {}) {
     '--option', 'yes::同意', '--option', 'no::拒絕', '--recommendation', 'yes', '--not-authorized', 'red-line:credentials-keys-scopes',
     '--executor', 'ns/courier/pm', '--operator-step', '打開 https://example.com/login 並點選 Login，完成後確認頁面顯示已登入', '--cwd', sb.repo, '--json', ...extra], {
     cwd: sb.repo, encoding: 'utf8',
-    env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', ...env },
+    env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', PM_CONSTRAINTS_FILE: sb.constraints, ...env },
   });
 }
 const ALLOWED = ['--scope', 'fleet-internal', '--reversible', 'yes', '--signals', 'none'];
@@ -89,10 +89,11 @@ test('missing any of the three fields still opens', () => {
   }
 });
 
-test('all three supplied => opens (no allow-list lookup)', () => {
+test('all three on the allow-list => exit 7 and says C-442faf8d', () => {
   const sb = makeSandbox();
   const r = open(sb, ALLOWED);
-  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+  assert.strictEqual(r.status, 7, r.stderr);
+  assert.ok(r.stderr.includes('C-442faf8d'));
 });
 
 test('one field off the allow-list opens the card (each of the three)', () => {
@@ -116,16 +117,22 @@ test('--not-covered-by forces the card; reason is required', () => {
   assert.ok(wrote(r), r.stderr);
 });
 
-test('all three supplied => opens (no constraints file consulted)', () => {
+test('PM_CONSTRAINTS_FILE unreadable or keys missing => fail closed', () => {
   const sb = makeSandbox();
-  const r = open(sb, ALLOWED);
-  assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+  const r = open(sb, ALLOWED, { PM_CONSTRAINTS_FILE: path.join(sb.root, 'nope.md') });
+  assert.strictEqual(r.status, 7, r.stderr);
+  assert.ok(r.stderr.includes('fail closed'), r.stderr);
+  const sb2 = makeSandbox();
+  fs.writeFileSync(sb2.constraints, '## C-442faf8d\n沒有鍵\n');
+  const r2 = open(sb2, ALLOWED);
+  assert.strictEqual(r2.status, 7, r2.stderr);
+  assert.ok(r2.stderr.includes('fail closed'), r2.stderr);
 });
 
 test('other categories are unchanged (no new fields needed)', () => {
   const sb = makeSandbox();
   const r = spawnSync(process.execPath, [SCRIPT, 'open', '--category', 'authority', '--title', '要登入嗎？', '--question', 'q?', '--option', 'yes::a', '--option', 'no::b', '--recommendation', 'yes', '--not-authorized', 'goal-change:owner', '--executor', 'ns/courier/pm', '--cwd', sb.repo, '--json'], {
-    cwd: sb.repo, encoding: 'utf8', env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '' },
+    cwd: sb.repo, encoding: 'utf8', env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', PM_CONSTRAINTS_FILE: sb.constraints },
   });
   assert.ok(wrote(r), r.stderr);
 });
@@ -143,7 +150,7 @@ function mutated(find, replace) {
 }
 function openWith(script, sb, extra) {
   const r = spawnSync(process.execPath, [script, 'open', '--category', 'identity', '--title', '要登入嗎？', '--question', '要登入嗎 ' + Math.random() + '？', '--option', 'yes::a', '--option', 'no::b', '--recommendation', 'yes', '--not-authorized', 'red-line:credentials-keys-scopes', '--executor', 'ns/courier/pm', '--operator-step', '打開 https://example.com/login 並點選 Login，完成後確認頁面顯示已登入', '--cwd', sb.repo, '--json', ...extra], {
-    cwd: sb.repo, encoding: 'utf8', env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '' },
+    cwd: sb.repo, encoding: 'utf8', env: { ...process.env, HOME: sb.home, AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_CARD_NOTIFY: 'off', CLAUDE_CODE_SESSION_ID: '', AUTOPILOT_SESSION_ID: '', AUTOPILOT_ROOT_RUN_ID: '', PM_CONSTRAINTS_FILE: sb.constraints },
   });
   return r;
 }
@@ -153,6 +160,26 @@ test('negative control: gate disabled => missing fields still open', () => {
   const s = mutated("if (ex.category === 'identity') { const g", "if (false) { const g");
   const r = openWith(s, sb, []);
   assert.ok(wrote(r), `${r.status} ${r.stderr}`);
+});
+test('negative control: allow-list match disabled => all-allowed no longer exit 7', () => {
+  const sb = makeSandbox();
+  const s = mutated('if (scope === allow.scope && reversible', 'if (false && reversible');
+  const r = openWith(s, sb, ALLOWED);
+  assert.ok(wrote(r), `${r.status} ${r.stderr}`); // the broken script opened an allow-listed case
+});
+test('negative control: reversible ignored in match => reversible=no wrongly refused', () => {
+  const sb = makeSandbox();
+  const s = mutated('reversible === allow.reversible &&', 'true &&');
+  const r = openWith(s, sb, ['--scope', 'fleet-internal', '--reversible', 'no', '--signals', 'none']);
+  assert.strictEqual(r.status, 7); // the broken judge refuses a card that must open
+  const good = openWith(SCRIPT, sb, ['--scope', 'fleet-internal', '--reversible', 'no', '--signals', 'none']);
+  assert.ok(wrote(good), `${good.status} ${good.stderr}`);
+});
+test('negative control: --not-covered-by ignored => forced card is refused', () => {
+  const sb = makeSandbox();
+  const s = mutated('if (nc !== undefined) return null;', 'if (false) return null;');
+  const r = openWith(s, sb, [...ALLOWED, '--not-covered-by', 'C-442faf8d:理由']);
+  assert.strictEqual(r.status, 7);
 });
 test('negative control: --not-covered-by format skipped => malformed incomplete card opens', () => {
   const sb = makeSandbox();

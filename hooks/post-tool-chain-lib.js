@@ -44,7 +44,7 @@ const MEMBERS = ['reload-watch', 'audit-log', 'failure-escalation'];
 // Removed hooks whose stems still arrive in the argv of a seat that has not reloaded (log-error and
 // intent-capture, 2026-12-25). post-tool-chain.js accepts them as known (no "unknown member" line)
 // and drops them silently; each member file itself is a tombstone that exits 0 without output.
-const TOMBSTONED_MEMBERS = ['log-error', 'intent-capture', 'seat-test-direct-log', 'suggest-compact'];
+const TOMBSTONED_MEMBERS = ['log-error', 'intent-capture'];
 
 // Thrown by the swapped process.exit so a member that still calls process.exit directly ends only itself.
 class MemberCapCut extends Error {}
@@ -316,7 +316,7 @@ function readStdin() {
 const PARALLEL_MEMBERS = [
   'audit-log',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'pm-output-cap', 'context-budget', 'lease-progress-emit'
+  'suggest-compact', 'pm-output-cap', 'context-budget', 'lease-progress-emit'
 ];
 
 // The two PostToolUse members that had their own registration. AUTOPILOT_HOOK_FOLD=0 (and AUTOPILOT_HOOK_CHAIN=0)
@@ -330,6 +330,7 @@ const PARALLEL_SPEC = {
   'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
+  'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
   'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
   'context-budget': { matcher: '.*', timeoutMs: 60000, args: [] },
   'lease-progress-emit': { matcher: 'Bash', timeoutMs: 10000, args: [] }
@@ -346,6 +347,7 @@ const PRE_SPEC = {
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
   'depth0-delegate-gate': bashPre('Bash', 5000),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
+  'seat-test-direct-log': bashPre('Bash', 5000),
   'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000),
   'fleet-task-now': bashPre('Bash', 5000)
 };
@@ -353,7 +355,7 @@ const PRE_SPEC = {
 const PRE_MEMBERS = [
   'opt-in-multiplexer', 'lease-progress-emit',
   'bash-workdir-prefix', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
-  'claude-home-read-guard', 'session-poll-warn',
+  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn',
   'fleet-task-now'
 ];
 // hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
@@ -362,6 +364,7 @@ const PRE_MEMBERS = [
 // removed so `f"leet" se'nd'` still counts. Every doubt runs the member. A skipped member writes no pass row.
 // AUTOPILOT_PRE_PREFILTER=0 is the rollback switch.
 const PRE_BASH_NEEDS = {
+  'seat-test-direct-log': (c) => c.includes('bats') || c.includes('cargo') || c.includes('npm') || c.includes('yarn'),
   'session-poll-warn': (c) => c.includes('sleep') && (c.includes('while') || c.includes('until')),
   'fleet-task-now': (c) => c.includes('fleet') && c.includes('task') && c.includes('show'),
 };

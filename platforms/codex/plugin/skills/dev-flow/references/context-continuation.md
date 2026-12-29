@@ -7,7 +7,8 @@ When resuming work on an existing feature branch with an active project:
 
 ```
 1. Check for uncommitted changes: `git status -s`
-   If dirty, commit a WIP commit on the branch — do not stash, do not discard. Commit only this work's own files, added one by one with `git add <file>` (never `git add -A` / `git add .`); files not changed by this work stay untouched in the working tree, and write one line on the fleet task naming them.
+   If dirty, ask user: commit, stash, or discard.
+   Default if no response: `git stash push -m "auto-stash"`
 
 2. Refresh session start SHA:
    git rev-parse HEAD > .claude/session-start-sha

@@ -135,10 +135,11 @@ env -u AUTOPILOT_CARD_PREGATE node "$OD" open --category goal --cwd "$R" --execu
 assert_eq "$?" 0 "open without --tier/--scope/--hangar-path still opens"
 assert_contains "$(cat "$TEST_TMP/nogate.out")" "d-" "omitted gate flags still print an id"
 
-# identity 白名單查詢已退役（identityFieldsGate 只驗欄位值，不再因白名單 fail closed）：同樣的命令直接開卡
-AUTOPILOT_CARD_PREGATE= node "$OD" open --category identity --tier 2 --scope external --hangar-path none --reversible no --signals own-login --operator-step-none "test fixture" --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >"$TEST_TMP/wl.out" 2>"$TEST_TMP/wl.err"
-assert_eq "$?" 0 "identity allow-list without keys opens"
-assert_contains "$(cat "$TEST_TMP/wl.out")" "d-" "identity allow-list without keys prints an id"
+# identity whitelist unreadable fails closed
+printf 'C-442faf8d\n' > "$TEST_TMP/constraints.md"
+PM_CONSTRAINTS_FILE="$TEST_TMP/constraints.md" AUTOPILOT_CARD_PREGATE= node "$OD" open --category identity --tier 2 --scope external --hangar-path none --reversible no --signals own-login --operator-step-none "test fixture" --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/wl.err"
+assert_eq "$?" 7 "identity allow-list without keys refuses"
+assert_contains "$(cat "$TEST_TMP/wl.err")" "fail closed" "identity allow-list fail closed"
 
 # self-approve: three waiting tasks, zero new operator cards
 before="$(find "$R/.git/autopilot/decisions" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"

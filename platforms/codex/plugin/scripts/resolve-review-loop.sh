@@ -777,7 +777,6 @@ family_of() {
     *gpt*|*codex*|*o1*|*o3*|*o4*)            echo openai ;;
     *claude*|*opus*|*sonnet*|*haiku*)        echo anthropic ;;
     *qwen*|*qwq*)                            echo alibaba ;;
-    *glimmer*)                               echo meta ;;
     *deepseek*)                              echo deepseek ;;
     *longcat*)                               echo meituan ;;
     *beam*)                                  echo reflection ;;

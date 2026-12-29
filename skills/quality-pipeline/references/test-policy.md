@@ -1,26 +1,27 @@
 
 # Test Failure Investigation (All Sizes, Mandatory)
 
-**Affected tests red = fix it. Never skip, never assume pre-existing. No full-suite green required to continue.**
+**Test failure = stop and investigate. Never skip, never assume pre-existing.**
 
 ## Mandatory Flow
 
 ```
-affected tests fail?
-├── 1. Investigate root cause
+tests fail?
+├── 1. Stop implementation immediately
+├── 2. Investigate root cause
 │   ├── Test bug? → fix the test
 │   ├── Code bug (introduced this session)? → fix the code
-│   └── Compare against the base in a base worktree (never switch the main checkout)
-│       ├── base also fails → record it on the fleet task; do not fix it in this ticket
-│       └── base passes → regression introduced this session, fix it
-├── 2. Re-run the affected tests
-└── 3. Record the summary on the fleet task
+│   └── Pre-existing? → switch to develop and verify
+│       ├── develop also fails → confirmed pre-existing, still fix it
+│       └── develop passes → regression introduced this session, fix it
+├── 3. Re-run tests until all pass (known infra issues like DB connection excepted)
+└── 4. Report summary to user
 ```
 
 ### Step-by-Step with Examples
 
-**Step 1: Fix the affected tests.**
-Do not leave an affected-test failure unfixed; continue with the other work only after fixing or, for a base-red failure, recording it on the fleet task.
+**Step 1: Stop implementation.**
+Do not continue coding. The failing test takes priority over new features.
 
 **Step 2: Investigate root cause.**
 
@@ -61,17 +62,17 @@ scripts/verify-red-green.sh --range <base>..<head> --verify-cmd <script-path>
 ```
 It reuses `git worktree add --detach` isolation (never mutates the live tree); every verdict is read from the real verify-cmd exit code, never self-report. It is the minimal precursor to a `verify_strength` review-density axis (see `project/plans/_archive/2026/07/2026-07-09-verify-strength-precursors.md`).
 
-**Step 3: Re-run the affected tests.**
+**Step 3: Re-run until clean.**
 ```bash
 <your-test-command>  # e.g., npm test, make test, dev.sh test
 # If specific test: docker exec -it $CONTAINER bash -c "cd /build && ctest -R 'FailingTest' --output-on-failure"
 ```
 
-**Step 4: Record on the fleet task.**
+**Step 4: Report.**
 ```
 Summary:
 - 2 failures found
-- ReconnectTest.GameStateRestore: base also red → recorded on fleet task, not fixed here
+- ReconnectTest.GameStateRestore: pre-existing, missing field in serializer → fixed
 - BigTwoRulesTest.StraightFlush: regression from this session, off-by-one → fixed
 ```
 
@@ -107,25 +108,25 @@ Test failure prohibitions: skip pre-existing, skip even 1 failure, commit before
 
 # Pre-existing Error Cleanup (All Sizes, Mandatory)
 
-**After completing main task: if pre-existing compile errors/warnings exist, record them on the fleet task; do not fix them in this ticket.**
+**After completing main task: if pre-existing compile errors/warnings exist, analyze and fix them.**
 
 ## Scope
 
 | Type | Example | Action |
 |------|---------|--------|
-| Compile error (project code) | unused variable, type mismatch | If introduced this session fix directly; if base also has it, record on the fleet task |
+| Compile error (project code) | unused variable, type mismatch | Fix directly |
 | Compile error (auto-generated) | protobuf codegen unused param | Record root cause in codegen config, do not edit generated file |
-| Compile warning | implicit conversion, deprecation | If introduced this session fix directly; if base also has it, record on the fleet task |
-| Lint / type-check error | TS noUnusedLocals, ESLint | If introduced this session fix directly; if base also has it, record on the fleet task |
+| Compile warning | implicit conversion, deprecation | Fix directly (if too many, open backlog) |
+| Lint / type-check error | TS noUnusedLocals, ESLint | Fix directly |
 
 ## Flow
 
 ```
 main task done → run build/type-check
 ├── Has error/warning?
-│   ├── Introduced this session? → fix
-│   └── Pre-existing (base also has it)?
-│       ├── Record on the fleet task; do not fix in this ticket
+│   ├── Introduced this session? → must fix
+│   └── Pre-existing?
+│       ├── Project hand-written code? → analyze + fix
 │       ├── Auto-generated code? → record root cause, don't edit generated file
 │       └── Third-party dependency? → record, don't fix
 └── All clean → pass

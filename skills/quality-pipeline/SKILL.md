@@ -74,7 +74,7 @@ Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-q
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **XS / S** | affected tests pass, then proceed to `qc-gate`; merge only in `finish-flow` after `qc-gate` passes | Shared core, credentials, data migration, root tools: pre-merge review by a different family, merged via `scripts/land-branch.js` only with a `SHIP-AS-IS` receipt at the branch tip. All other diffs: review does not block merging; `finish-flow` merges with `git merge --no-ff`, then background review; a reachable finding opens a fix or a revert |
+| **XS / S** | scan → completeness → review | completeness (if not skip) + review |
 | **M / L / XL** | test → scan → completeness → review | all steps |
 | **urgent (`!`)** | test → review | skip scan/completeness for speed |
 
@@ -107,10 +107,11 @@ Follow references/test-policy.md
 > that was missing (2026-06-26 methodology inventory).
 
 > **Long-running / CI-backed test commands (Claude Code only, capability-gated):** when the
-> test command is a remote CI run or a multi-minute build, wait with `fleet watch` or run it in
-> the background — do not use the `Monitor` tool and do not re-check in the foreground in a
-> loop. This is optional leverage; on agents without `fleet watch`, fall back to a background
-> run and check the recorded output path. See [references/multi-agent-portability.md §7](../../references/multi-agent-portability.md).
+> test command is a remote CI run or a multi-minute build, prefer the **`Monitor`** tool over
+> re-running `gh run watch` in a busy-loop — Monitor runs the watch script in the background
+> and streams each output line back, re-invoking the session on change instead of polling.
+> This is optional leverage; on agents without Monitor, fall back to manual `gh run watch` /
+> re-checking by hand. See [references/multi-agent-portability.md §7](../../references/multi-agent-portability.md).
 
 ### Completeness Gate (if not skip)
 
@@ -139,7 +140,7 @@ Follow references/code-review.md (dispatches per .claude/dispatch-config.md '## 
        → scope check after every repair mutation (full base_sha..HEAD) → re-review
        → completeness + scope check before acceptance / commit
        (severity orthogonal; union-on-verified Critical/Major intact inside must-fix-now)
-  → Suggestion/Minor? → block only if it states a reachable scenario; otherwise one-line note, no disposition needed
+  → Suggestion/Minor? → dispatch via Decision Tree below
   → LGTM? → completeness + scope check before acceptance → pass
 ```
 
@@ -154,10 +155,10 @@ Follow references/test-policy.md "Pre-existing Error Cleanup" section
 
 ## Dispatch Decision Tree (Non-Critical Findings)
 
-After code review, a Suggestion/Minor blocks only if it states a reachable scenario; otherwise record a one-line note and do not require disposition:
+After code review, each Suggestion/Minor finding must be dispatched — never ignored:
 
 ```
-Blocking Suggestion/Minor (reachable scenario stated)
+Finding (Suggestion or Minor severity)
 ├── (a) XS/S-size fix (< 5 min, self-contained) → fix now, treat as Major
 ├── (b) False positive / by-design → close with written rationale
 ├── (c) Independent task needing separate analysis → create task with context
@@ -165,7 +166,7 @@ Blocking Suggestion/Minor (reachable scenario stated)
 ```
 
 **Rules:**
-- Only a blocking Suggestion/Minor must reach exactly one of (a)-(d); "Will look at it later" is not a valid outcome for a blocking one.
+- Every finding must reach exactly one of (a)-(d). "Will look at it later" is not a valid outcome.
 - Backlog entries without a trigger condition are rejected (see [`references/backlog-entry.md`](../../references/backlog-entry.md)).
 - If 3+ findings route to (c) in the same review, consider whether scope was underestimated.
 
@@ -188,7 +189,7 @@ During fix loops, track cumulative risk via `scripts/risk-counter.js` (persisted
 
 ## Failure Handling
 
-Affected-scope pass → proceed; full suite runs in background.
+Any step fails → stop → fix → resume from that step. **Never skip.**
 
 ```
 Step N fails

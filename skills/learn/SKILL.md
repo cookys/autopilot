@@ -57,14 +57,13 @@ Record reusable knowledge so future sessions avoid the same mistakes.
    git diff --cached .claude/knowledge/
    ```
 
-   **Step 2 — the human disclosure gate (mandatory, blocking):** put approve / edit / cancel on a
-   decision card or text list, showing the diff above, and wait for the answer. **STOP on anything
-   but approve.** Writes to a private repo need no ask. This is the Layer 2
+   **Step 2 — the human disclosure gate (mandatory, blocking):** ask via `AskUserQuestion` — approve
+   / edit / cancel — showing the diff above. **STOP on anything but approve.** This is the Layer 2
    gate: the scanner in step 1 catches structured shapes so the person reviewing can spend their
    attention on the unstructured class it cannot see at all (bare hostnames, client names, pane
    addresses, endpoint aliases — routing doc §5). Match the gating style of
-   `skills/distill/SKILL.md` Step 3, which gates per-candidate the same way via a decision card
-   or text list.
+   `skills/distill/SKILL.md` Step 3, which names `AskUserQuestion` and gates per-candidate the same
+   way.
 
    **Step 3 — only after explicit approval, in a separate tool call:**
 
@@ -82,8 +81,8 @@ Record reusable knowledge so future sessions avoid the same mistakes.
    > (2026-05-14) as 從未 commit 進本 repo, found missing by a doc-sync sweep 2026-07-16 and never
    > recovered. It was written; it was indexed; it is gone.
 
-   The `git diff --cached` in step 1 only displays. The **blocking decision-card / text-list step
-   in step 2 is the human disclosure gate**, not ceremony: `scripts/identifier-scan.js` sees structured tokens only
+   The `git diff --cached` in step 1 only displays. The **`AskUserQuestion` blocking step in step 2 is
+   the human disclosure gate**, not ceremony: `scripts/identifier-scan.js` sees structured tokens only
    and is blind to bare hostnames, client names, pane addresses and endpoint aliases (routing doc §5).
 
 1. **Dedup check** — search existing knowledge before writing:

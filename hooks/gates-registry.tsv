@@ -1,20 +1,20 @@
 id	owner_repo	incident	added_at	expires	enabled	hard_exempt	repo	kind	source
 branch-protection	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/branch-protection.js
 claude-home-read-guard	autopilot	01M7YMZ06ZQRH4QAQF30XCMTNZ	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/claude-home-read-guard.js
-cn-cli-outbound-guard	autopilot	資料外送	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/cn-cli-outbound-guard.js
-commit-secret-scan	autopilot	憑證	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/commit-secret-scan.js
-depth0-delegate-gate	autopilot	主線不動手的規則	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
+cn-cli-outbound-guard	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/cn-cli-outbound-guard.js
+commit-secret-scan	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/commit-secret-scan.js
+depth0-delegate-gate	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-live-checkout	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-26	2027-01-09	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-recursive-delete	autopilot	無	2026-12-23	2027-01-16	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-secret-print	autopilot	01M7KW98HVPK9B9Y73DTDFP251	2026-12-23	2027-01-06	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-tmux-server	autopilot	01M9RRCQKPACQR749D8V118C4N	2026-12-23	2027-01-16	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
-dispatch-model-guard	autopilot	花費	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/dispatch-model-guard.js
+dispatch-model-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/dispatch-model-guard.js
 exam-material	autopilot	01MAMPAH2085MP3ZNQFBYG3AG0	2026-12-25	2027-01-08	1	0	autopilot	script	scripts/lib/exam-material.js
 exec-boundary	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/exec-boundary.js
 model-dyno-render-row-gate	llm-playground	01MA8YFP3D6P5D831R8M7ZXS5X	2026-12-20	2027-01-03	1	0	llm-playground	script	scripts/dashboard/render_row_gate.py
-native-msg-record	autopilot	憑證請求	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
-pii-read-guard	autopilot	個資	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/pii-read-guard.js
-subagent-budget	autopilot	花費	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/subagent-budget.js
+native-msg-record	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
+pii-read-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/pii-read-guard.js
+subagent-budget	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/subagent-budget.js
 check-merge-review	fleet	01MAC41PBTWFJYBJ4SAQ2R9Q6Y	2026-12-21	2027-01-04	1	0	fleet	script	deploy/check-merge-review.sh
 reopen-sid-check	hangar	01MAD3WH9H4FGKWFCME0H944AR	2026-12-23	2027-01-06	1	0	hangar	script	bin/lib/sid-gate.sh
 hangar-lint-k47	hangar	01MA7THJKPRYSMWEVCX6CRFEJV	2026-12-24	2027-01-07	1	0	hangar	script	bin/lint.sh

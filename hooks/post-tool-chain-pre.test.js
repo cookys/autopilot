@@ -290,36 +290,41 @@ test('a blocking member keeps exit 2 and drops the session-poll-warn stderr', ()
   assert.strictEqual(on.out.length, 0);
 });
 
-// seat-test-direct-log retired 2026-12-27: its AUTOPILOT_GATE_EXEC_TOOLS_TSV knob is gone with it;
-// only the still-live session-poll-warn knob is exercised here.
-test('session-poll-warn knob still applies inside the chain', () => {
+test('session-poll-warn and seat-test-direct-log knobs still apply inside the chain', () => {
+  const tsv = path.join(sandbox, 'gate-exec-tools.tsv');
+  fs.writeFileSync(tsv, 'tool\tbats\n');
+  const missing = path.join(sandbox, 'no-such-tsv');
   const pollOff = run(bash('while true; do sleep 1; done'), { AUTOPILOT_SESSION_POLL_WARN: '0' });
   assert.strictEqual(pollOff.code, 0);
   assert.doesNotMatch(pollOff.out.toString() + pollOff.err.toString(), /while\/until/);
+  const state = path.join(sandbox, 'st-missing-tsv');
+  run(bash('cargo test'), { AUTOPILOT_STATE_DIR: state, AUTOPILOT_GATE_EXEC_TOOLS_TSV: missing });
+  assert.equal(fs.existsSync(path.join(state, 'seat-test-direct.jsonl')), false);
   const stateOn = path.join(sandbox, 'st-chain-on');
   const stateOff = path.join(sandbox, 'st-chain-off');
   const payload = bash('until false; do sleep 2; done');
-  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn });
-  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_HOOK_CHAIN: '0' });
+  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv });
+  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv, AUTOPILOT_HOOK_CHAIN: '0' });
   assert.strictEqual(on.code, off.code);
   assert.ok(on.out.equals(off.out), `stdout\n${on.out}\n${off.out}`);
   assert.ok(on.err.equals(off.err));
 });
 
-// seat-test-direct-log retired 2026-12-27 (tombstone shell): the audit row is gone, so both
-// paths must exit 0, write no audit row and agree byte for byte on the same payload.
-test('chain and rollback both exit 0, write no audit row and agree on output for a direct cargo test', () => {
+test('chain and rollback each write one identical audit row for a direct cargo test', () => {
+  const tsv = path.join(sandbox, 'gate-exec-tools.tsv');
+  fs.writeFileSync(tsv, 'tool\tbats\n');
   const stateOn = path.join(sandbox, 'st-cargo-direct-on');
   const stateOff = path.join(sandbox, 'st-cargo-direct-off');
   const payload = bash('cargo test');
-  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn });
-  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_HOOK_CHAIN: '0' });
+  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv });
+  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv, AUTOPILOT_HOOK_CHAIN: '0' });
   assert.strictEqual(on.code, 0);
   assert.strictEqual(off.code, 0);
-  assert.deepStrictEqual(auditRows(stateOn), [], 'the chain must not write an audit row');
-  assert.deepStrictEqual(auditRows(stateOff), [], 'the rollback shape must not write an audit row');
-  assert.ok(on.out.equals(off.out), `stdout\n${on.out}\n${off.out}`);
-  assert.ok(on.err.equals(off.err), `stderr\n${on.err}\n${off.err}`);
+  const rowsOn = auditRows(stateOn);
+  const rowsOff = auditRows(stateOff);
+  assert.strictEqual(rowsOn.length, 1);
+  assert.deepStrictEqual(rowsOn, rowsOff);
+  assert.strictEqual(rowsOn[0].matched, 'cargo test');
 });
 
 test('retired foreman guard cannot deny a foreground sleep polling loop', () => {

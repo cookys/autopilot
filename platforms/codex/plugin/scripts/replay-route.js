@@ -945,6 +945,7 @@ function main(argv) {
           // route5b point 8: the repo is the row's own (seat/record derived) — the
           // selector's cwd-based judgment is bypassed with the per-row verdict.
           cnRepoBarred: repoClass.allowed.length === 0,
+          cnLimitChecked: true,
           paidSubs,
           ...(excludeList.length > 0 ? { exclude: excludeList } : {}),
         });

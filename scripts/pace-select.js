@@ -663,6 +663,7 @@ function selectEngine({
   // cloud_cn engine, false clears them — and the cwd-based resolution below never runs.
   // null (the default) keeps the existing cwd judgment for live callers, unchanged.
   cnRepoBarred: cnRepoBarredHint = null,
+  cnLimitChecked = false,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -1019,6 +1020,12 @@ function selectEngine({
     if (!blocked && entry.cloud_cn === true) {
       if (cnRepoBarred === null) cnRepoBarred = gameRepoGate.cloudCnBarred(cwd, resolvedRoles);
       if (cnRepoBarred) blocked = 'game_repo_cn_barred';
+    }
+    if (!cnLimitChecked && role === 'implementer' && !blocked) {
+      const { cnLimitReason, isCodeBrief } = require('./lib/cn-limit');
+      let code = false;
+      for (const f of Array.isArray(files) ? files : []) { try { if (isCodeBrief(fs.readFileSync(f, 'utf8'))) { code = true; break; } } catch {} }
+      if (cnLimitReason({ runner: entry.runner, model: entry.model, endpoint: entry.endpoint }, { cwd: cwd || process.cwd(), code })) blocked = 'cn_code_only';
     }
     if (excludeFamily && excludeFamily.split(',').map(f => f.trim()).includes(gate.family)) blocked = 'same_family';
     if (blocked) {

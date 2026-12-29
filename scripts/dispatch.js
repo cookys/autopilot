@@ -221,11 +221,13 @@ async function dispatch(o, repo, base, text, engines, redFile) {
   const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
   let last, usedBranch = branch;
-  for (let i = 0; i < Math.min(3, engines.length); i++) {
+  let counted = 0;
+  for (let i = 0; i < Math.min(8, engines.length) && counted < 3; i++) {
     usedBranch = branch + (i ? `-r${i + 1}` : '');
     const logFile = path.join(dir, `attempt-${i + 1}.log`);
     last = await attempt(engines[i], o, repo, base, usedBranch, prompt, logFile, `${name}-${i + 1}`);
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
+    if (last.status !== 'engine_unavailable') counted++;
     if (last.status === 'verify_failed') {
       const entry = { engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() };
       let fresh;

@@ -27,14 +27,7 @@ function orderedSeats() {
     return seats;
   });
 }
-function isCodeBrief(text) { return /^任務類型：\s*純程式碼/m.test(String(text || '')); }
-function cnLimitReason(seat, { cwd, code } = {}) {
-  const s = seat || {};
-  if (!/minimax|kimi|moonshot/i.test([s.runner, s.model, s.endpoint].join(' '))) return '';
-  if (!require('./cn-model-dispatch-gate').CN_REPO_ALLOWLIST.includes(require('./game-repo-gate').repoSlugOf(cwd))) return 'MiniMax、Kimi 只限 fleet、autopilot';
-  if (!code) return 'MiniMax、Kimi 只限純程式碼任務（任務書寫「任務類型：純程式碼」）';
-  return '';
-}
+const { isCodeBrief, cnLimitReason } = require('./cn-limit');
 function chooseCloud() {
   const skip = new Set((process.env.AUTOPILOT_IMPLEMENTER_SKIP || '').split(',').map(x => x.trim()));
   const exclusions = exclude.loadExclusions();

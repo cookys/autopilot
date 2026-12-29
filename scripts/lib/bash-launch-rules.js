@@ -912,6 +912,7 @@ function grepScope(name, args, git = false) {
       const eq = a.indexOf('=');
       const long = a.slice(2, eq < 0 ? undefined : eq);
       if (/^(?:extended|basic|perl)-regexp$/.test(long)) regex = true;
+      if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
@@ -1019,7 +1020,7 @@ function phraseBranchesOk(pattern) {
     else if (part === ')') plain = Math.max(0, plain - 1);
     else if (part === '\\(') escaped += 1;
     else if (part === '\\)') escaped = Math.max(0, escaped - 1);
-    if ((part === '|' || part === '\\|') && !plain && !escaped) branches.push('');
+    if (part === '|' || part === '\\|') branches.push('');
     else branches[branches.length - 1] += part;
   }
   return branches.every((b) => !SECRET_GREP_NAME.test(b) || phraseBeyondKey(b));
@@ -1029,13 +1030,14 @@ function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
   // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
-  // Only a grep over named operands whose output carries file:line can be field-cut safely: a recursive
-  // walk, rg/git grep (file:line by default), or -H/-n with a filename prefix; a bare -n on one file
-  // prints `line:content`, so its second field is the content itself. Context lines (-A/-B/-C) use
-  // different separators and pass through cut unchanged, so they never qualify.
+  // Only a grep over named operands whose output carries file:line can be field-cut safely: -n/-H
+  // together with a recursive walk or -H (rg/git grep print file:line by default); a recursive walk
+  // without -n prints `file:content` and a bare -n on one file prints `line:content`, so in both
+  // cases the second field is the content itself. Context lines (-A/-B/-C) use different separators
+  // and pass through cut unchanged, so they never qualify.
   if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
-    && (scope.recursive || name === 'rg' || ctx.git || (scope.line && scope.fn))) return true;
+    && (name === 'rg' || ctx.git || (scope.line && (scope.recursive || scope.fn)))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options

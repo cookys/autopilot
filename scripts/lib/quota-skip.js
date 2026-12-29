@@ -78,7 +78,7 @@ function newestAccounts(rows) {
     group.push(row);
     groups.set(key, group);
   }
-  return [...groups.values()].map(newestSeen);
+  return [...groups.values()].map(newestWithReading);
 }
 
 function ownCourier(env) {
@@ -136,14 +136,19 @@ function isSevenDayWindow(w) {
 // resets_at_ms is the 7-day window (engine-quota.js sevenDayWindow); every
 // other readable window is the 5-hour window.
 function windowsDerived(row) {
-  const wins = (Array.isArray(row.windows) ? row.windows : [])
-    .filter((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+  const allWins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object');
+  const wins = allWins.filter((w) => finiteOrNull(w.used_pct) !== null);
   if (!wins.length) return { used7: null, used5: null };
   const hasLabel = (w) => typeof w.name === 'string' && w.name !== ''
     || typeof w.kind === 'string' && w.kind !== '' || typeof w.window === 'string' && w.window !== '';
+  // Classification uses ALL windows' labels: a 7-day-labelled window without a
+  // reading still marks which window is the 7-day one, so other readable
+  // windows are never promoted to it. Derived values still come only from
+  // windows carrying used_pct.
   const seven = wins.find(isSevenDayWindow) || null;
   let sevenWin = seven;
-  if (!sevenWin && !wins.some(hasLabel)) {
+  if (!sevenWin && !allWins.some(isSevenDayWindow) && !allWins.some(hasLabel)) {
     // No labels at all: the latest-resetting window is the 7-day one.
     let bestMs = -Infinity;
     for (const w of wins) {
@@ -166,8 +171,10 @@ function resetMsFor(row, used, isSevenDay) {
   if (wins.length) {
     const exact = wins.filter((w) => finiteOrNull(w.used_pct) === used);
     if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
-    return isSevenDay ? Math.max(...wins.map((w) => w.resets_at_ms)) : Math.min(...wins.map((w) => w.resets_at_ms));
   }
+  // No window carries this exact reading: never borrow another window's reset
+  // time. Fall back to the top-level reset (possibly null; the caller then
+  // consults the capability record).
   return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
 }
 

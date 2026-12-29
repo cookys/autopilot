@@ -1489,12 +1489,19 @@ function selectEngine({
     // and only behind the owner's confirmed_at. Unconfirmed stays the existing
     // engine:null return, with the refusal recorded in filtered.
     if (role === 'implementer') {
+      if (excluded.has('claude-native')) {
+        filteredList.push({ engine: 'claude-native', reason: 'excluded' });
+        process.stderr.write('pace-select: filtered claude-native (excluded)\n');
+      } else {
       const confirmed = typeof claudeNativeConfirmed === 'boolean'
         ? claudeNativeConfirmed
-        : claudeNativeConfirmedFromConfig(resolvedEnv, selectClock.getTime());
+        : claudeNativeConfirmedFromConfig(resolvedEnv, Date.now());
       if (confirmed) {
+        const fallbackModel = runnerDefaultModel('claude-native', role);
         return {
           engine: 'claude-native',
+          runner: 'claude-native',
+          model: fallbackModel || null,
           reason: 'claude_native_fallback',
           low_keys: [],
           filtered: filteredList,
@@ -1507,6 +1514,7 @@ function selectEngine({
       }
       filteredList.push({ engine: 'claude-native', reason: 'claude_native_unconfirmed' });
       process.stderr.write('pace-select: filtered claude-native (claude_native_unconfirmed)\n');
+      }
     }
     return {
       engine: null,

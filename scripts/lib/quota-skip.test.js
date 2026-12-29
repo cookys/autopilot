@@ -413,6 +413,69 @@ test('codex newer reading-less row does not mask an older windows[] 100% row', (
   assert.equal(r.status, 0, r.stdout);
 });
 
+const CAP_CODEX_EXHAUSTED = write('cap-codex-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'codex', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+
+// agy: same alias, older 100% row then a newer reading-less row.
+const AGY_OLD_100_NEW_EMPTY = fleetFile('fleet-agy-old-100-new-empty.json', [
+  agyRow('gemini', 100, 20, futureMs, { alias: 'a1', seen_at_ms: Date.now() - 60000 }),
+  agyRow('gemini', null, null, futureMs, { alias: 'a1', seen_at_ms: Date.now(), windows: [] }),
+]);
+
+test('agy newer reading-less row for the same alias does not mask an older 100% row', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_OLD_100_NEW_EMPTY]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 7 日額度 100%/);
+});
+
+// (i) 7d-labelled window without a reading + unlabelled 100% window, five_hour_na.
+const CODEX_LABELLED_7D_NO_READING = fleetFile('fleet-codex-labelled-7d-no-reading.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', resets_at_ms: futureMs },
+    { used_pct: 100, resets_at_ms: futureMs },
+  ], { five_hour_na: true }),
+]);
+
+test('codex labelled 7d window without a reading: unlabelled 100% window is not treated as 7-day (five_hour_na)', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_LABELLED_7D_NO_READING],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+// (ii) 5h window at 100% with no resets_at_ms; 7d window 40% with a future reset.
+const CODEX_5H_100_NO_RESET = fleetFile('fleet-codex-5h-100-no-reset.json', [
+  winOnlyCodexRow('build', [
+    { name: '5h', used_pct: 100 },
+    { name: '7d', used_pct: 40, resets_at_ms: futureMs },
+  ]),
+]);
+
+test('codex 5h 100% without a reset does not borrow the 7d window reset (no capability record)', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_5H_100_NO_RESET],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+// (iii) 7d window at 100% with no resets_at_ms; 5h window 40% with a past reset.
+const CODEX_7D_100_NO_RESET = fleetFile('fleet-codex-7d-100-no-reset.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100 },
+    { name: '5h', used_pct: 40, resets_at_ms: pastMs },
+  ]),
+]);
+
+test('codex 7d 100% without a reset does not borrow the past 5h reset (no capability record)', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_NO_RESET],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex 7d 100% without a reset falls back to an unexpired capability record', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_NO_RESET],
+    { FLEET_ADDRESS: 'ns/build/lane--claude', ENGINE_CAPABILITY_FILE: CAP_CODEX_EXHAUSTED });
+  assert.equal(r.status, 0, r.stdout);
+});
 test('codex reading only in windows[]: 40% does not skip', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_40],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });

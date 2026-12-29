@@ -4199,7 +4199,56 @@ test('claude-native fallback: no known candidate + confirmed_at in config -> cla
     });
     assert.equal(r.engine, 'claude-native');
     assert.equal(r.reason, 'claude_native_fallback');
+    assert.equal(r.runner, 'claude-native');
+    assert.ok(r.model === null || (typeof r.model === 'string' && r.model !== ''),
+      JSON.stringify(r));
+    assert.deepEqual(r.candidates[r.candidates.length - 1],
+      { engine: 'claude-native', reason: 'claude_native_fallback' });
     assert.ok(r.candidates.some((c) => c.engine === 'claude-native'), JSON.stringify(r.candidates));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: future confirmed_at stays unconfirmed even when --now is later', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    const futureConfirmed = new Date(Date.now() + 86400000).toISOString();
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: futureConfirmed } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      now: new Date(Date.now() + 2 * 86400000),
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, null);
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'claude_native_unconfirmed'),
+      JSON.stringify(r.filtered));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: excluded claude-native returns engine null with excluded filtered', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: '2020-01-01T00:00:00Z' } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: `${loadRoles().implementer.join(',')},claude-native`,
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, null);
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'excluded'),
+      JSON.stringify(r.filtered));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

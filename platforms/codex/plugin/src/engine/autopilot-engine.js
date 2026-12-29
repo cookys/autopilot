@@ -2326,6 +2326,51 @@ function defaultVerifyCommandRunner({ verifyCmd, cwd, env = process.env }) {
   };
 }
 
+function readSparseExcludeDirs(cwd) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(cwd, '.claude', 'dispatch-config.md'), 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('sparse_exclude_dirs:')) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line.slice('sparse_exclude_dirs:'.length).trim());
+    } catch {
+      parsed = undefined;
+    }
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some((dir) => typeof dir !== 'string' || dir.replace(/\/+$/, '') === '')
+    ) {
+      console.error('autopilot-engine: warning: invalid sparse_exclude_dirs; using full checkout');
+      return null;
+    }
+    return parsed;
+  }
+  return null;
+}
+
+function applySparseExcludeDirs(worktree, dirs) {
+  if (!dirs || dirs.length === 0) return;
+  const patterns = ['/*', ...dirs.map((dir) => `!/${dir.replace(/\/+$/, '')}/`)];
+  const child = require('child_process').spawnSync(
+    'git',
+    ['sparse-checkout', 'set', '--no-cone', ...patterns],
+    { cwd: worktree, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (child.error || child.signal || child.status !== 0) {
+    require('child_process').spawnSync('git', ['sparse-checkout', 'disable'], {
+      cwd: worktree,
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
+}
+
 function defaultGitWorktreeAdd({ commit, cwd }) {
   if (!cwd || typeof cwd !== 'string') {
     return {
@@ -2398,6 +2443,9 @@ function defaultGitWorktreeAdd({ commit, cwd }) {
       observedTreeSha = String(tree.stdout || '').trim();
     }
     detached = !symbolic.error && !symbolic.signal && symbolic.status === 1;
+  }
+  if (child.status === 0 && !child.error && !child.signal) {
+    applySparseExcludeDirs(worktree, readSparseExcludeDirs(cwd));
   }
   return {
     error: child.error || null,
@@ -12739,6 +12787,7 @@ class AutopilotEngine {
 
 module.exports = {
   AutopilotEngine,
+  _defaultGitWorktreeAdd: defaultGitWorktreeAdd,
   _defaultRemediationChecker: defaultRemediationChecker,
   _runRemediationCheckerBoundary: runRemediationCheckerBoundary,
   bindCampaignScopeReceipt,

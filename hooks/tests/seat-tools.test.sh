@@ -103,7 +103,7 @@ tree race; echo 0 > "$T/cnt"; : > "$T/co"; out=$(PATH=$T/bin:$PATH $A race 2>&1)
 ok "刪分支後發現別人 checkout 就放回去" '[ $rc != 0 ] && has branch-checked-out && [ "$(git -C "$T/co-wt" rev-parse HEAD)" = "$(git rev-parse master)" ] && [ -n "$(git ls-remote --heads origin race)" ]'
 
 tree wlf; echo 0 > "$T/cnt"; : > "$T/wlfail"; out=$(PATH=$T/bin:$PATH $A wlf 2>&1); rc=$?; rm -f "$T/wlfail" "$T/wlnow"
-ok "刪後查不了 checkout 就不刪遠端" '[ $rc != 0 ] && has checkout-check-failed && [ -n "$(git ls-remote --heads origin wlf)" ]'
+ok "刪後查不了 checkout 就不刪遠端" '[ $rc != 0 ] && has checkout-check-failed && [ "$(git rev-parse wlf)" = "$(git rev-parse master)" ] && [ -n "$(git ls-remote --heads origin wlf)" ]'
 
 echo ign > .git/info/exclude; echo keep > "$T/wt-two/ign"; out=$($A two); ok "有被忽略的檔就不刪" 'has ignored:1 && [ -f $T/wt-two/ign ]'; rm "$T/wt-two/ign"
 git push -q -f origin unm:refs/heads/two; out=$($A two); ok "遠端和本地不同就不刪" 'has remote-differs && kept two'; git push -q -f origin two

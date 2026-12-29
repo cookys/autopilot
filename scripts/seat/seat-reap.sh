@@ -186,8 +186,8 @@ for it in "${items[@]}"; do
   # 帶舊值刪：檢查之後若有新提交，這裡會拒絕，分支留著
   elif ! G update-ref -d "refs/heads/$b" "$head"; then res=branch-failed
   # 查完到刪之間別人 checkout 了它：把分支放回去
-  # 查不到就停在這裡，遠端分支留著
-  elif ! wl=$(G worktree list --porcelain); then res=checkout-check-failed
+  # 查不到就把分支放回去並停在這裡，遠端分支留著
+  elif ! wl=$(G worktree list --porcelain); then G update-ref "refs/heads/$b" "$head" ""; res=checkout-check-failed
   elif grep -qxF "branch refs/heads/$b" <<<"$wl"; then G update-ref "refs/heads/$b" "$head" ""; res=branch-checked-out
   elif [ -n "$rem" ] && ! G push -q --force-with-lease="refs/heads/$b:$head" "$remote" ":refs/heads/$b"; then res=remote-failed
   elif { [ -n "$p" ] && [ -e "$p" ]; } || G rev-parse -q --verify "refs/heads/$b" >/dev/null; then res=incomplete

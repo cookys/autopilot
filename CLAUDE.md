@@ -81,6 +81,8 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 
 只用 `scripts/sync-version.js` 調版。3.0.0 final 即操作員的「3.0.0.0 major」；開發期用 3.0.0-alpha.N、續自 alpha.7（不退回 alpha.1）。對照表與碰撞程序：[`docs/dev/versioning.md`](docs/dev/versioning.md)。
 
+- 出版觸發：`develop` 比線上版多 50 個提交，或距上次出包過 24 小時，就出一包（併進 `fleet-release`、跑祖先自檢查、出 `~/.local/share/autopilot-release/<sha>/` 包、走 `ap-pin-fleet` canary 先行），不等任何一件未合併的工作；下一包再帶新修正。
+
 ## Process rules
 
 - 閘門、檢查、hook、審查輪、流程規定：先答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節九條；審查新增檢查時要作者附第 1、5、6 條答案。

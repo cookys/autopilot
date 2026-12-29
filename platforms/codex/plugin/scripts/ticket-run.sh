@@ -2506,7 +2506,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       ' "$IMPL_LOG" 2>/dev/null)" || IMPL_JSON=""
     fi
 
-    IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
+    IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; IMPL_ERROR_CATEGORY="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
     if [ -n "$IMPL_JSON" ]; then
       IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
       TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -2516,6 +2516,11 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
       # refill failure record names the real cause instead of the "skipped" step statuses.
       IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # The rail's busy classification (endpoint_busy / overloaded / endpoint_unreachable) for
+      # remote endpoints: reason is empty there, so error_category is the only field that marks a
+      # TRANSIENT engine answer. Carried into the terminal detail so auto-refill's write site can
+      # drop it (no failure row) exactly like lane_busy, instead of parking the ticket.
+      IMPL_ERROR_CATEGORY="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.error_category==="string"&&j.error_category.trim()?j.error_category.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
       # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
       # second-round resolver excludes it so round 2 never re-picks round 1's engine.
       IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -2910,9 +2915,11 @@ else
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     finish "impl_failed" 1 "$(node -e '
-      const [rc,status,tipVerify,commit,worktree,reason] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null,impl_reason:reason||null}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE" "$IMPL_REASON")"
+      const [rc,status,tipVerify,commit,worktree,reason,ec] = process.argv.slice(1);
+      const d={impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null,impl_reason:reason||null};
+      if(ec)d.error_category=ec;
+      process.stdout.write(JSON.stringify({detail:d}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE" "$IMPL_REASON" "$IMPL_ERROR_CATEGORY")"
   fi
 fi
 
@@ -3703,9 +3710,11 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "${IMPL_NOOP_EQUIVALENT:-0}" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '
-      const [rc,status,tipVerify,commit,log,reason] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON")"
+      const [rc,status,tipVerify,commit,log,reason,ec] = process.argv.slice(1);
+      const d={impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"};
+      if(ec)d.error_category=ec;
+      process.stdout.write(JSON.stringify({detail:d}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON" "$IMPL_ERROR_CATEGORY")"
   fi
   # HEAD_SHA is still the previous round's reviewed head (resolve_tip has not run).
   # A successful implementer commit may sit on a suffixed candidate ref; adopt it onto

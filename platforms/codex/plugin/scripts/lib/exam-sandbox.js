@@ -801,6 +801,31 @@ function buildOpencodeConfig(baseConfig, fakeKey) {
   });
 }
 
+const LOCKFILE_CANDIDATES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'];
+
+// nodeModulesArgs: read-only node_modules mount for a worktree cut from <base>.
+// Only when a lockfile present on BOTH sides (git show <base>:<file> and the
+// working tree) has identical sha256, <repo>/node_modules is a directory and
+// <dest> does not yet exist. Returns [] (no mount, current behaviour) otherwise.
+function nodeModulesArgs({ repo, base, dest } = {}) {
+  if (!repo || !base || !dest) return [];
+  try { if (fs.statSync(dest)) return []; } catch { /* dest absent: ok */ }
+  let srcStat;
+  try { srcStat = fs.statSync(path.join(repo, 'node_modules')); } catch { return []; }
+  if (!srcStat.isDirectory()) return [];
+  for (const name of LOCKFILE_CANDIDATES) {
+    let workBytes;
+    try { workBytes = fs.readFileSync(path.join(repo, name)); } catch { continue; }
+    const shown = spawnSync('git', ['-C', repo, 'show', `${base}:${name}`], { maxBuffer: 64 * 1024 * 1024 });
+    if (shown.error || shown.status !== 0 || !shown.stdout) continue;
+    const crypto = require('node:crypto');
+    const hash = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+    if (hash(workBytes) !== hash(shown.stdout)) continue;
+    return ['--ro-bind', path.join(repo, 'node_modules'), dest];
+  }
+  return [];
+}
+
 function runCli(argv) {
   const command = argv[0];
   if (command === 'opencode-model-ok') {
@@ -820,6 +845,9 @@ function runCli(argv) {
     name: '',
     bin: '',
     src: '',
+    repo: '',
+    base: '',
+    dest: '',
   };
   const sources = [];
   for (let i = 1; i < argv.length; i += 1) {
@@ -834,6 +862,9 @@ function runCli(argv) {
     else if (arg === '--name') opts.name = argv[++i];
     else if (arg === '--bin') opts.bin = argv[++i];
     else if (arg === '--include-node-modules') opts.includeNodeModules = true;
+    else if (arg === '--repo') opts.repo = argv[++i];
+    else if (arg === '--base') opts.base = argv[++i];
+    else if (arg === '--dest') opts.dest = argv[++i];
     else {
       process.stderr.write(`exam-sandbox: unknown arg ${arg}\n`);
       process.exit(2);
@@ -854,6 +885,11 @@ function runCli(argv) {
       fs.writeSync(1, args.length ? `${args.join('\0')}\0` : '');
       process.exit(0);
     }
+    if (command === 'node-modules-args') {
+      const args = nodeModulesArgs(opts);
+      fs.writeSync(1, args.length ? `${args.join('\0')}\0` : '');
+      process.exit(0);
+    }
     if (command === 'stage-runtime') {
       const staged = stageRuntimeFile({ src: opts.bin, stageDir: opts.stageDir, name: opts.name });
       process.stdout.write(`${staged}\n`);
@@ -870,9 +906,10 @@ function runCli(argv) {
       process.stdout.write(`${built.dir}\n`);
       process.exit(0);
     }
-    process.stderr.write('usage: exam-sandbox.js mount-ok|base-mount-args|node-runtime-args|stage-runtime|stage-tree|prepare-etc|opencode-model-ok ...\n'
+    process.stderr.write('usage: exam-sandbox.js mount-ok|base-mount-args|node-runtime-args|node-modules-args|stage-runtime|stage-tree|prepare-etc|opencode-model-ok ...\n'
       + '  mount-ok --src <p> [--src <p>…] --current-exam <root> […]\n'
       + '  base-mount-args [--etc-dir <dir>]\n  node-runtime-args --stage-dir <dir> [--include-node-modules]\n'
+      + '  node-modules-args --repo <dir> --base <sha> --dest <abs-path>\n'
       + '  stage-runtime --bin <path> --stage-dir <dir> --name <name>\n'
       + '  stage-tree --src <dir> --stage-dir <dir> --name <name>\n'
       + '  prepare-etc --etc-dir <dir>\n');
@@ -913,6 +950,7 @@ module.exports = {
   assertMountSourceAllowed,
   nodeRuntimeMounts,
   nodeRuntimeArgs,
+  nodeModulesArgs,
   resolveBwrap,
   verifyBwrap,
   makeFakeHome,

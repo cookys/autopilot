@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-29-base-preflight.md@07c03d5e821a4c9a581a47adefe8893e62314714#base-preflight",
+  "plan_base_sha": "07c03d5e821a4c9a581a47adefe8893e62314714",
+  "trio_artifact": "trio-base-preflight.json",
+  "pm_ruling": "01M9ENSBCWPKTM1HY0XP82BSKB",
+  "note": "工頭自動產生（m6-autoplan）；brief_sha256=1036fa162d4e35ec06da5282ccd0c5942e6f5448fb4fdb12ed05cc41287e87c1；PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB；impl=glimmer-1.5（meta）；reviewer=codex/gpt-6.1-terra（openai）",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "base-preflight",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c48cc6ff6cb378334ad61ed8bd30626e9ffb3ccd",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both implementation changes and the relative-repo regression test in the supplied diff; evidence=both copies resolve the node_modules source to an absolute path, and the new test invokes --repo . from the fixture and asserts exit status, base_green, and node_modules_mounted; conclusion=no in-scope failure is evident in the diff; tests were not run",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-k3iaj4",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "d488620c5e77a629c3929e103e0cbe9c161b1e1a4768b4d2140bee7462f7d730",
+      "head_sha": "c48cc6ff6cb378334ad61ed8bd30626e9ffb3ccd",
+      "read_sha": "c48cc6ff6cb378334ad61ed8bd30626e9ffb3ccd",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "f67576a1d4e8be034e056afebc6705f491e232a7",
+      "after": "7b9e016c04dc4ff7b4c70b66429824fd9cea5bb7"
+    },
+    {
+      "path": "scripts/lib/base-preflight.js",
+      "mode": "100644",
+      "before": null,
+      "after": "9f697b96f893a310189d3e18f43a3a202f33a5f4"
+    },
+    {
+      "path": "scripts/lib/exam-sandbox.js",
+      "mode": "100644",
+      "before": "ddb73bb665a92a8ec85c37fd2ef0f869014fe400",
+      "after": "b6a60446dcab22735a03ae39f6773eee77b2a06a"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "6174737617f7ec557854e5234154ac58d80dc2eb",
+      "after": "8643473c7eeffec94e89f989f6290b08190d30f0"
+    }
+  ]
+}

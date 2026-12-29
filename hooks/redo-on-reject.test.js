@@ -651,13 +651,16 @@ test('PM 01MB204Z item 3: env rejects never trigger dispatch_failed; test verify
       assert.equal(f.count(), 0, `env reject ${status} triggered dispatch_failed`);
     } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
   }
-  // verify_failed + 環境原因 token：環境 token 優先，不觸發。
-  const mixed = fixture();
-  try {
-    fs.appendFileSync(mixed.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'verification stopped: precondition_failed (identity)' }) + '\n');
-    mixed.run();
-    assert.equal(mixed.count(), 0, 'verify_failed carrying an env reason triggered dispatch_failed');
-  } finally { fs.rmSync(mixed.dir, { recursive: true, force: true }); }
+  // verify_failed + 環境原因 token：環境 token 優先，不觸發。參數化全部七個 token
+  // （審查 FIX-THEN-SHIP：只測三個 status 會漏掉清單其餘 token 的迴歸）。
+  for (const token of ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable']) {
+    const f = fixture();
+    try {
+      fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: `verification stopped: ${token}` }) + '\n');
+      f.run();
+      assert.equal(f.count(), 0, `verify_failed carrying env token ${token} triggered dispatch_failed`);
+    } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  }
   // 測試失敗：verify_failed 無環境 token 觸發（與既有 verify_failed 測試互補，鎖住分流兩邊）。
   const testFail = fixture();
   try {

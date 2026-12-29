@@ -306,7 +306,8 @@ test('--context-file content reaches the brief and the file is removed after the
 
 test('PM 01MB204Z item 3: dispatch_failed context with an env-reject token is refused, test verify_failed passes', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  for (const token of ['target_precommit_failed','boundary_rejected','precondition_failed']) {
+  // 參數化全部七個 ENV_REJECT_REASONS token（審查 FIX-THEN-SHIP）。
+  for (const token of ['target_precommit_failed','boundary_rejected','precondition_failed','verify_env_error','verify_inconclusive','verify_timeout','engine_unavailable']) {
     const ctx=path.join(dir,`ctx-${token}.txt`);
     fs.writeFileSync(ctx,`{"status":"verify_failed","output":"${token}"}`,{mode:0o600});
     const r=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ctx]);

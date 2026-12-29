@@ -728,6 +728,10 @@ unset TICKET_RUN_IMPL_RECEIPT LANE_IMPL_JSON
 # S3: 以 after-run.sh 為入口的整合測。--from-branch 跳過原始候選的 impl 派工，所以
 # A 是已交付 tip，B、C 是兩輪修復；C 後禁 D。上限只讀 ticket-run 持久預算。
 make_repo fixcap_ar3
+# env -i below runs with an empty HOME: without a repo identity the fake implementer's
+# commit fails and no repair round delivers anything.
+git -C "$WORK" config user.name fixture
+git -C "$WORK" config user.email fixture@example.invalid
 printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'fix\n' > "$MODE_DIR/review"
 printf 'fix\n' > "$MODE_DIR/review_r2"

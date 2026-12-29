@@ -663,7 +663,7 @@ assert_eq "ledger_ok" "$LEDGER_CHECK" "ledger-jsonl-entries"
 # Overloaded Claude pool + mechanical subagent cases
 PACE_OVERLOADED="$TEST_TMP/pace-overloaded.json"
 cat > "$PACE_OVERLOADED" <<'EOF'
-{"schema":"capacity.pace/1","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":90,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":20}]}
+{"schema":"capacity.pace/1","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":100,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":20}]}
 EOF
 PACE_OK="$TEST_TMP/pace-ok.json"
 cat > "$PACE_OK" <<'EOF'
@@ -700,7 +700,7 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "nonoverloaded
 # agy at or above hetero reserve line (50%) -> skipped in favor of minimax
 PACE_AGY_RESERVE="$TEST_TMP/pace-agy-reserve.json"
 cat > "$PACE_AGY_RESERVE" <<'EOF'
-{"schema":"capacity.pace/1","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":90,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":55},{"pool":"minimax","class":"other","used_pct":20}]}
+{"schema":"capacity.pace/1","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":100,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":55},{"pool":"minimax","class":"other","used_pct":20}]}
 EOF
 AUTOPILOT_PACE_FILE="$PACE_AGY_RESERVE" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-agy-reserve-blocks"
@@ -715,7 +715,7 @@ assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-unregistered-ambien
 # stale generated_at (> 24h old) -> treated as stale, does nothing
 PACE_STALE_GEN="$TEST_TMP/pace-stale-gen.json"
 cat > "$PACE_STALE_GEN" <<'EOF'
-{"schema":"capacity.pace/1","generated_at":"2020-01-01T00:00:00Z","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":90,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":20}]}
+{"schema":"capacity.pace/1","generated_at":"2020-01-01T00:00:00Z","burn_more":{"targets_in_order":["agy","minimax"]},"rows":[{"pool":"claude","class":"claude","used_pct":100,"status":"ALERT_ahead"},{"pool":"agy","class":"other","used_pct":20}]}
 EOF
 AUTOPILOT_PACE_FILE="$PACE_STALE_GEN" run_hook dispatch-model-guard.js "$PAYLOAD_MECH"
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-stale-gen-exit"

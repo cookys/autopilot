@@ -343,6 +343,97 @@ assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'mutant: RED — no dispatch call h
 assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$jsonl_before" 'mutant: RED — no new jsonl row is appended'
 
 
+# ---- gateway cap: an unset AUTOPILOT_REFILL_PER_SEAT resolves the seat's cap to the local
+# gateway's FREE slots (01MATKAC9X5G9PBB9PMWDXQ44C removed the hardcoded PER_SEAT_DEFAULT=8) ----
+# The file-wide isolation export above (AUTOPILOT_REFILL_PER_SEAT=8) is unset for this section:
+# the seat's cap then comes from scripts/lib/local-impl-slot.js's AUTOPILOT_LOCAL_SLOTS_CMD seam,
+# the same reader the dispatch-refill --target path uses. --max-per-seat lifts the per-ROUND
+# clamp (MAX_PER_SEAT, 2) so the gateway answer — not the round clamp — bounds the starts.
+#   gw-a: 20 free, 20 queued -> 20 start (beyond the retired default 8; RED on the base, where
+#         the cap is 8 and only 8 of the 20 start).
+#   gw-b: 0 free -> nothing starts; the row reports per_seat_cap 0.
+#   gw-c: unreadable gateway -> nothing starts (fail closed); the row and stderr name
+#         slots_unreadable and the row's per_seat_cap is null.
+#   gw-d: env override — AUTOPILOT_REFILL_PER_SEAT=3 with 20 free -> exactly 3 start.
+unset AUTOPILOT_REFILL_PER_SEAT
+GW_TEST_JSON="$TEST_TMP/gw-test-slots.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_TEST_JSON\""
+queue_tickets() { # <count> <tag> — a queue of <count> startable tickets (26-char ids) per tag
+  node -e 'const a=[]; const n=Number(process.argv[1]); const tag=process.argv[2]; for (let i=0;i<n;i++) a.push({task_id:"01"+tag+String(i).padStart(23,"0"), state:"open", priority:"P"+(i%5), refill_ok:true, title:"gw-"+tag+"-"+i}); process.stdout.write(JSON.stringify(a)+"\n");' "$1" "$2" > "$FAKE_DIR/queue"
+}
+queue_tickets 20 A
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+gw_jsonl_before="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+# gw-a: the gateway's 20 free slots start all 20 queued tickets.
+printf '%s\n' '{"free":20,"draining":false}' > "$GW_TEST_JSON"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwa")"; rc=$?
+assert_eq "$rc" '0' 'gw-a: sweep exits 0'
+assert_contains "$out" '"started":20' 'gw-a: 20 free slots start all 20 — beyond the retired default of 8'
+assert_contains "$out" '"per_seat_cap":20' 'gw-a: the row reports the gateway-derived cap'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 20 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '20' 'gw-a: twenty dispatches (the cap is the gateway, not 8)'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((gw_jsonl_before + 20))" 'gw-a: one jsonl row per start'
+# gw-b: a full gateway (0 free) starts nothing; the row names per_seat_cap.
+queue_tickets 3 B
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+printf '%s\n' '{"free":0,"draining":false}' > "$GW_TEST_JSON"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwb")"; rc=$?
+assert_eq "$rc" '0' 'gw-b: sweep exits 0'
+assert_contains "$out" '"started":0' 'gw-b: a full gateway starts nothing'
+assert_contains "$out" '"startable":3' 'gw-b: the three tickets are startable — the gateway is what held them'
+assert_contains "$out" '"per_seat_cap":0' 'gw-b: the row reports the gateway-derived cap 0'
+assert_contains "$out" '"reason":"per_seat_cap"' 'gw-b: the row names per_seat_cap'
+assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-b: no dispatch'
+# gw-c: an unreadable gateway starts nothing and names itself (fail closed).
+: > "$FAKE_CALLS"
+export AUTOPILOT_LOCAL_SLOTS_CMD="false"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwc")"; rc=$?
+assert_eq "$rc" '0' 'gw-c: sweep exits 0 (an unreadable seat is a report, not a crash)'
+assert_contains "$out" '"started":0' 'gw-c: unreadable gateway starts nothing'
+assert_contains "$out" '"per_seat_cap":null' 'gw-c: the row carries no numeric cap (null)'
+assert_contains "$out" '"reason":"slots_unreadable"' 'gw-c: the row names slots_unreadable'
+assert_contains "$(cat "$TEST_TMP/stderr-gwc" 2>/dev/null)" 'slots_unreadable' 'gw-c: stderr names the unreadable seat'
+assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-c: no dispatch'
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_TEST_JSON\""
+# gw-d: an explicitly set AUTOPILOT_REFILL_PER_SEAT still wins over the gateway answer.
+queue_tickets 3 D
+: > "$FAKE_CALLS"
+: > "$FAKE_DIR/locked"
+gw_jsonl_before_d="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+printf '%s\n' '{"free":20,"draining":false}' > "$GW_TEST_JSON"
+out="$(AUTOPILOT_REFILL_PER_SEAT=3 bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwd")"; rc=$?
+assert_eq "$rc" '0' 'gw-d: sweep exits 0'
+assert_contains "$out" '"started":3' 'gw-d: the env cap (3) wins over the gateway (20 free)'
+assert_contains "$out" '"per_seat_cap":3' 'gw-d: the row reports the env cap, not the gateway'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-d: exactly three dispatches (the env cap, not 20)'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((gw_jsonl_before_d + 3))" 'gw-d: one jsonl row per start'
+# gw-e: 10 already running + 10 free -> cap is capacity_live + free (20), so the queued
+# tickets start. On the double-deduction base the cap was just the 10 free slots and
+# capacity_live (10) ate all of it: started 0. The 10 running are digest locks, not in the queue.
+queue_tickets 3 E
+: > "$FAKE_CALLS"
+node -e 'for (let i=0;i<10;i++) console.log(JSON.stringify({name:"digest:01R"+String(i).padStart(23,"0"), state:"ACTIVE", holder:"refill-sweep-start-test"}));' > "$FAKE_DIR/locked"
+gw_jsonl_before_e="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+printf '%s\n' '{"free":10,"draining":false}' > "$GW_TEST_JSON"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwe")"; rc=$?
+assert_eq "$rc" '0' 'gw-e: sweep exits 0'
+assert_contains "$out" '"running":10' 'gw-e: the ten digest locks count as running'
+assert_contains "$out" '"started":3' 'gw-e: 10 running + 10 free starts the three queued tickets (no double deduction)'
+assert_contains "$out" '"per_seat_cap":20' 'gw-e: the row reports capacity_live + free as the cap'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-e: exactly three dispatches'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((gw_jsonl_before_e + 3))" 'gw-e: one jsonl row per start'
+# Restore the file-wide isolation env: the seat-floor rounds below run with the fixed cap 8
+# (the gateway seam is gone for them), so the section's unsets must not leak past it.
+unset AUTOPILOT_LOCAL_SLOTS_CMD
+export AUTOPILOT_REFILL_PER_SEAT=8
+
 # ---- seat-floor exclusion and controls: fresh state for each independent round ----
 export TWO_SEATS=1
 mkdir -p "$XDG_CONFIG_HOME/fleet"

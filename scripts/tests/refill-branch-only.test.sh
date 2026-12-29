@@ -15,6 +15,8 @@
 . "$(dirname "$0")/../../hooks/tests/lib.sh"
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/state" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR" "$AUTOPILOT_DISPATCH_RUNS_DIR" "$TEST_TMP/repo"
+# The classic single-shot path reads the local gateway's free slots before the lease.
+export AUTOPILOT_LOCAL_SLOTS_CMD="printf '{\"free\":9,\"draining\":false}'"
 export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/ticket" DISPATCH_REFILL_RESOLVE_DISPATCH="$TEST_TMP/resolve"
 git -C "$TEST_TMP/repo" init -q
 git -C "$TEST_TMP/repo" -c user.name=test -c user.email=t@t commit -q --allow-empty -m initial

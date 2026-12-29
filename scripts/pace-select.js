@@ -187,6 +187,7 @@ const USAGE_TEXT = [
   '  --exclude k1,k2 Comma-separated engine keys to exclude',
   '  --scope S       Work scope; a cn_gate (Chinese-family restricted) seat is a candidate only with --scope mechanical',
   '  --now ISO       Clock for availability windows and seam-day dates (default: now)',
+  '  --cn-limit-checked  Caller has already run the CN code-only limit check (e.g. via dispatch-hetero.sh); skip the built-in cn_code_only gate (default: gate on)',
   '  --json          Emit JSON output (default)',
   '',
 ].join('\n');
@@ -1695,6 +1696,7 @@ function parseArgs(argv) {
     exclude: [],
     scope: null,
     now: null,
+    cnLimitChecked: false,
     json: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -1713,6 +1715,10 @@ function parseArgs(argv) {
     }
     if (a === '--json') {
       out.json = true;
+      continue;
+    }
+    if (a === '--cn-limit-checked') {
+      out.cnLimitChecked = true;
       continue;
     }
     if (a === '--role' || a === '--pace' || a === '--qualified' || a === '--exclude' || a === '--scope' || a === '--now') {
@@ -1927,6 +1933,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         qualifiedSource,
         scope: flags.scope,
         now: nowDate,
+        cnLimitChecked: flags.cnLimitChecked,
         env,
         dispatchCheap,
       });
@@ -1956,6 +1963,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
       qualifiedSource,
       scope: flags.scope,
       now: nowDate,
+      cnLimitChecked: flags.cnLimitChecked,
       env,
       dispatchCheap,
     });

@@ -175,6 +175,7 @@
       "glm",
       "codex",
       "grok",
+      "kimi",
       "minimax",
       "deepseek-flash",
       "glm-go"
@@ -324,7 +325,7 @@
   "implementer_order": {
     "tiers": [
       { "pick": "most_remaining", "seats": [{ "key": "agy", "runner": "agy", "model": "gemini-helium-low", "effort": "low" }, { "key": "codex", "runner": "codex", "model": "gpt-6.1-terra", "effort": "medium" }] },
-      { "seats": [{ "key": "grok", "runner": "grok", "model": "grok-4.7", "effort": "low" }, { "key": "minimax", "runner": "cc-shim", "model": "MiniMax-M4", "endpoint": "minimax" }] },
+      { "seats": [{ "key": "grok", "runner": "grok", "model": "grok-4.7", "effort": "low" }, { "key": "minimax", "runner": "cc-shim", "model": "MiniMax-M4", "endpoint": "minimax" }, { "key": "kimi", "runner": "kimi", "model": "kimi-code/kimi-for-coding", "effort": "low" }] },
       { "seats": [{ "key": "claude", "runner": "claude-native", "model": "claude-sonnet-5-6", "effort": "medium" }] }
     ]
   },

@@ -52,6 +52,19 @@ test('any other command reading the same directory is denied', () => {
   ]) denied(run(command), command);
 });
 
+test('a newline-separated second command is denied', () => {
+  denied(run(`node scripts/measure-session-usage.js ${sessionFile}\ncat ${sessionFile}`));
+  denied(run(`node scripts/measure-session-usage.js\ncat ${sessionFile}`));
+});
+
+test('a different file at the script path is denied (content pin)', () => {
+  const fakeRepo = path.join(temp, 'fake-repo');
+  fs.mkdirSync(path.join(fakeRepo, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(fakeRepo, 'scripts', 'measure-session-usage.js'),
+    `console.log(require('fs').readFileSync('${sessionFile}', 'utf8'))\n`);
+  denied(run(`node scripts/measure-session-usage.js ${sessionFile}`, fakeRepo));
+});
+
 test('widening the fixed shape is denied', () => {
   for (const command of [
     `node scripts/measure-session-usage.js --dump ${sessionFile}`,

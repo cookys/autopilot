@@ -2181,7 +2181,7 @@ function detectSecretPrint(cmd, opts) {
 // no metacharacters, no extra commands: anything wider is not this shape.
 const MEASURE_USAGE_ARG_RE = /^\/?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*$/;
 function isMeasureUsageInvocation(command) {
-  if (typeof command !== 'string') return false;
+  if (typeof command !== 'string' || /[\r\n]/.test(command)) return false;
   const parts = command.trim().split(/\s+/);
   if (parts.length < 2 || parts.length > 3) return false;
   if (parts[0] !== 'node' || parts[1] !== 'scripts/measure-session-usage.js') return false;

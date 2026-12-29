@@ -42,6 +42,17 @@ test('Write: prose mentioning a config-dir path is allowed', () => {
     `Session files live under ~/.claude/projects/<hash>/ and ${otherSession} is an example.\n`));
 });
 
+test('Edit: swapping a placeholder inside an existing open() call is denied', () => {
+  const staged = path.join(temp, 'edit-stage.py');
+  fs.writeFileSync(staged, "#!/usr/bin/env python3\nprint(open('PLACEHOLDER').read())\n");
+  const r = handle({
+    hook_event_name: 'PreToolUse', tool_name: 'Edit',
+    tool_input: { file_path: staged, old_string: 'PLACEHOLDER', new_string: otherSession },
+    cwd: REPO,
+  });
+  denied(r);
+});
+
 test('Write: python comment mentioning a config-dir path is allowed', () => {
   allowed(write(path.join(temp, 'ok.py'),
     `# reads ${otherSession} only in docs\nprint('hello')\n`));

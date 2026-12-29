@@ -3968,6 +3968,8 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   }
   return true;
 }
+// sha256 of scripts/measure-session-usage.js; update in the same commit as any change to it.
+const MEASURE_USAGE_SCRIPT_SHA256 = '40b4888a2e90f99a14d7ba591279b2865dbb61125d928212175db39560ffcb04';
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
   // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
@@ -3976,8 +3978,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   if (depth === 0) {
     const rules = require('../scripts/lib/bash-launch-rules.js');
     if (rules.isMeasureUsageInvocation(command)) {
+      // Pin the trusted script by content hash (same pattern as COUNTER_PINS): a different
+      // regular file sitting at the cwd-relative path must not inherit the exception.
       const scriptPath = path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
-      try { if (fs.lstatSync(scriptPath).isFile()) return null; } catch { /* fall through to deny */ }
+      try {
+        if (fs.lstatSync(scriptPath).isFile()
+          && require('node:crypto').createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex') === MEASURE_USAGE_SCRIPT_SHA256) return null;
+      } catch { /* fall through to deny */ }
       return scriptPath;
     }
     if (rules.isMeasureUsageAttempt(command)) return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
@@ -4763,11 +4770,48 @@ function deny(p, extra = '', tag = '', ownDir = false) {
 // (interpreter/shell shebang, or a .py/.js/.mjs/.cjs/.sh/.bash/.rb/.pl destination) is scanned,
 // with the same judgment Bash applies to a script body; prose that merely mentions a config-dir
 // path is not scanned (01MAZZ81 false-block fix stays). Non-script content returns null.
+// Reconstruct the file content an Edit/MultiEdit would leave on disk, so the
+// resulting script is judged whole rather than as a replacement fragment.
+// Returns null when the pre-image cannot be read or an old_string is absent.
+function resultingEditContent(dest, input) {
+  let text;
+  try { text = fs.readFileSync(dest, 'utf8'); } catch { return null; }
+  if (text.length > 1024 * 1024) return null;
+  const edits = Array.isArray(input.edits) ? input.edits
+    : typeof input.old_string === 'string' ? [{ old_string: input.old_string, new_string: input.new_string, replace_all: input.replace_all }] : null;
+  if (!edits || !edits.length) return null;
+  for (const e of edits) {
+    if (typeof e.old_string !== 'string' || typeof e.new_string !== 'string' || !text.includes(e.old_string)) return null;
+    text = e.replace_all ? text.split(e.old_string).join(e.new_string) : text.replace(e.old_string, e.new_string);
+  }
+  return text;
+}
 function writtenScriptHit(input, payload) {
   const dest = input.file_path || input.notebook_path;
+  if (!dest) return null;
   const content = typeof input.content === 'string' ? input.content
-    : typeof input.new_string === 'string' ? input.new_string : null;
-  if (!dest || !content) return null;
+    : resultingEditContent(dest, input);
+  if (!content) {
+    // Edit/MultiEdit whose pre-image cannot be reconstructed: judge the supplied
+    // fragments with the read pass forced, so a fragment that only swaps in a
+    // protected path inside an existing open() call is still caught.
+    if (!Array.isArray(input.edits) && typeof input.new_string !== 'string') return null;
+    const fragments = Array.isArray(input.edits)
+      ? input.edits.map((e) => e.new_string).filter((s) => typeof s === 'string')
+      : [input.new_string];
+    const ext = path.extname(String(dest)).toLowerCase();
+    if (!['.py', '.js', '.mjs', '.cjs', '.sh', '.bash', '.rb', '.pl'].includes(ext)) return null;
+    for (const frag of fragments) {
+      const hit = textWriteDecision(frag, payload, {
+        jsComments: ['.js', '.mjs', '.cjs'].includes(ext),
+        pyComments: ext === '.py', reads: true,
+      }) || textWriteDecision(frag, payload, {
+        jsComments: ['.js', '.mjs', '.cjs'].includes(ext), pyComments: ext === '.py',
+      });
+      if (hit) return hit;
+    }
+    return null;
+  }
   const shebang = /^#!\s*(\S.*)?$/.exec(content.split('\n', 1)[0])?.[1] || '';
   const ext = path.extname(String(dest)).toLowerCase();
   let lang = null;

@@ -66,7 +66,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 `qualification-feed-trust.js` `lib/qualification-confirm.js` `scripts/qualification-prices.js` `lib/qualification-prices.js` `qualification-send-queue.js` `lib/qualification-record-v2.js` `lib/qualification-usage.js` `lib/qualification-effort-label.js` `lib/qualify-stage-credentials.sh`
 **Engine capability & qualification (cont.)** — `lib/cn-clean-sandbox-brief.js` `lib/vision-guard.js` `lib/engine-vision.json` `runner-pin-check.js` `runner-smoke.js` `lib/runner-pins.js` `lib/engine-preflight.js` `lib/codex-models-cache.js`
 
-**Execution profiles** — `build-profile-payload.js` `profile-session.js` `check-profile-isolation.js` `measure-profile-context.js`
+**Execution profiles** — `build-profile-payload.js` `profile-session.js` `check-profile-isolation.js` `measure-profile-context.js` `measure-session-usage.js`
 
 **Root-scan guard** — `lib/root-scan-guard.js` `root-scan-shim.js` `lib/orphan-worktree-dirs.js`
 

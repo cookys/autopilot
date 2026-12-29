@@ -5209,8 +5209,8 @@ function briefBodies(command) {
 function fdExecHit(ws, payload, cwd, homes) {
   const args = ws.slice(1);
   let flagIdx = -1; let attached = null; let endOptions = false;
-  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'g', 'c', 's', 'm', 'j', 'I']);
-  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'glob', 'color', 'threads', 'min-depth', 'absolute-path', 'base-directory', 'full-path', 'changed-within', 'exclude']);
+  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'c', 'm', 'j']);
+  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!endOptions && a === '--') { endOptions = true; continue; }

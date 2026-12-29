@@ -129,3 +129,32 @@ test('sparse-checkout set failure falls back to disable via monkey-patched spawn
   assert.strictEqual(result.status, 0);
   assert.strictEqual(fs.existsSync(result.worktree), true);
 });
+
+test('glob characters in excluded dir are matched literally', (t) => {
+  const { repo } = makeRepo(t);
+  fs.mkdirSync(path.join(repo, 'big[1]'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'big[1]', 'file.txt'), 'big[1]\n');
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-qm', 'add bracket dir']);
+  const head = git(repo, ['rev-parse', 'HEAD']).trim();
+  writeConfig(repo, 'sparse_exclude_dirs: ["big[1]"]\n');
+  const result = addWorktree(t, repo, head);
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big[1]', 'file.txt')), false);
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), true);
+});
+
+test('leading-slash excluded dir warns and leaves full checkout', (t) => {
+  const { repo, head } = makeRepo(t);
+  writeConfig(repo, 'sparse_exclude_dirs: ["/big1"]\n');
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  let result;
+  try {
+    result = addWorktree(t, repo, head);
+  } finally {
+    console.error = originalError;
+  }
+  assert.ok(errors.some((line) => line.includes('warning') && line.includes('sparse_exclude_dirs')), errors.join('\n'));
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), true);
+});

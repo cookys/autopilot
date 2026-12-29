@@ -2343,7 +2343,13 @@ function readSparseExcludeDirs(cwd) {
     }
     if (
       !Array.isArray(parsed) ||
-      parsed.some((dir) => typeof dir !== 'string' || dir.replace(/\/+$/, '') === '')
+      parsed.some(
+        (dir) =>
+          typeof dir !== 'string' ||
+          dir.replace(/\/+$/, '') === '' ||
+          dir.startsWith('/') ||
+          dir.split('/').some((seg) => seg === '' || seg === '.' || seg === '..'),
+      )
     ) {
       console.error('autopilot-engine: warning: invalid sparse_exclude_dirs; using full checkout');
       return null;
@@ -2353,22 +2359,39 @@ function readSparseExcludeDirs(cwd) {
   return null;
 }
 
+function escapeSparsePatternSegment(segment) {
+  return segment.replace(/([\\*?\[\]])/g, '\\$1');
+}
+
 function applySparseExcludeDirs(worktree, dirs) {
-  if (!dirs || dirs.length === 0) return;
-  const patterns = ['/*', ...dirs.map((dir) => `!/${dir.replace(/\/+$/, '')}/`)];
+  if (!dirs || dirs.length === 0) return null;
+  const patterns = [
+    '/*',
+    ...dirs.map(
+      (dir) => `!/${dir.replace(/\/+$/, '').split('/').map(escapeSparsePatternSegment).join('/')}/`,
+    ),
+  ];
   const child = require('child_process').spawnSync(
     'git',
     ['sparse-checkout', 'set', '--no-cone', ...patterns],
     { cwd: worktree, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   if (child.error || child.signal || child.status !== 0) {
-    require('child_process').spawnSync('git', ['sparse-checkout', 'disable'], {
+    const disable = require('child_process').spawnSync('git', ['sparse-checkout', 'disable'], {
       cwd: worktree,
       encoding: 'utf8',
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (disable.error || disable.signal || disable.status !== 0) {
+      return new Error(
+        `sparse-checkout disable failed after sparse-checkout set failed: ${
+          disable.error ? disable.error.message : disable.stderr || disable.status
+        }`,
+      );
+    }
   }
+  return null;
 }
 
 function defaultGitWorktreeAdd({ commit, cwd }) {
@@ -2444,11 +2467,12 @@ function defaultGitWorktreeAdd({ commit, cwd }) {
     }
     detached = !symbolic.error && !symbolic.signal && symbolic.status === 1;
   }
+  let sparseError = null;
   if (child.status === 0 && !child.error && !child.signal) {
-    applySparseExcludeDirs(worktree, readSparseExcludeDirs(cwd));
+    sparseError = applySparseExcludeDirs(worktree, readSparseExcludeDirs(cwd));
   }
   return {
-    error: child.error || null,
+    error: child.error || sparseError,
     status: child.status,
     signal: child.signal || null,
     stdout: child.stdout || '',

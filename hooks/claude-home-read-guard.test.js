@@ -8280,7 +8280,7 @@ test('homeread2: symlinked text-replacement script resolves shadow modules from 
   fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
-  const body = `from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('old', 'new'))\n`;
+  const body = `from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'new'))\n`;
   fs.writeFileSync(path.join(dir, 'sub', 'fix.py'), body);
   fs.symlinkSync(path.join(dir, 'sub', 'fix.py'), path.join(dir, 'fix.py'));
   fs.writeFileSync(path.join(dir, 'sub', 'pathlib.py'), `open('${path.join(home, '.claude', 'settings.json')}').read()\n`);

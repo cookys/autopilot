@@ -3447,20 +3447,6 @@ function textReplacementAccepted(command, cwd, here) {
     && !textReplacementPathsOk(paths, args, cwd, here, path.dirname(resolvedScript))) return false;
   return true;
 }
-function textReplacementShadowHit(command, cwd, here) {
-  if (typeof commandRedefined === 'function' && commandRedefined('python3')) return false;
-  const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(String(command || ''));
-  if (!sm) return false;
-  const resolvedScript = realOrLexical(sm[1], cwd);
-  if (isUnresolvedPath(resolvedScript)) return false;
-  let body;
-  try { body = fs.readFileSync(path.resolve(cwd, sm[1]), 'utf8'); } catch { return false; }
-  if (runTextReplacementChecker(body) === null) return false;
-  const dirs = [...new Set([path.dirname(path.resolve(cwd, sm[1])), path.dirname(resolvedScript)])];
-  return dirs.some((d) => {
-    try { return fs.readdirSync(d).some((n) => n === 'pathlib' || n === 'pathlib.py' || n === 'sys.py' || n.startsWith('pathlib.')); } catch { return false; }
-  });
-}
 function stdinDataHeredoc(command, cwd, here) {
   const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
   if (!m) return false;
@@ -4589,7 +4575,7 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
-function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = null) {
+function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = []) {
   const cwd = here.cwd || process.cwd();
   if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -4694,25 +4680,11 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
     return true;
   });
-const segAt = String(fullCommand || '').indexOf(segment);
-  let pipedOn;
-  let anyLaterExec = false;
-  let allLaterSafe = null;
-  if (Array.isArray(laterStages)) {
-    const next = laterStages[0];
-    pipedOn = Boolean(next && (SHELLS.has(path.basename(next)) || INTERPRETERS.has(path.basename(next)) || next === 'source' || next === '.'));
-    anyLaterExec = laterStages.some((w) => w && (SHELLS.has(path.basename(w)) || INTERPRETERS.has(path.basename(w)) || w === 'source' || w === '.'));
-    allLaterSafe = laterStages.length > 0 && laterStages.every((w) => {
-      const base = path.basename(String(w || ''));
-      return HOOKS_READ_SAFE.has(base) && !commandRedefined(base);
-    });
-  } else {
-    const pipeNext = segAt >= 0 ? /^\s*\|\s*([^\s|;&]+)/.exec(String(fullCommand).slice(segAt + segment.length)) : null;
-    pipedOn = Boolean(pipeNext && (SHELLS.has(path.basename(pipeNext[1])) || INTERPRETERS.has(path.basename(pipeNext[1])) || pipeNext[1] === 'source' || pipeNext[1] === '.'));
-    anyLaterExec = pipedOn;
-  }
-  const readSafeSegment = !pipedOn && (allLaterSafe === null || allLaterSafe) && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
-    !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
+  const runsInput = (w) => { const b = path.basename(String(w || '')); return SHELLS.has(b) || INTERPRETERS.has(b) || b === 'source' || b === '.'; };
+  const anyLaterExec = laterStages.some(runsInput);
+  const laterSafe = laterStages.every((w) => HOOKS_READ_SAFE.has(path.basename(String(w || ''))) && !commandRedefined(path.basename(String(w || ''))));
+  const segmentReader = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
+  const readSafeSegment = segmentReader && laterSafe;
   // git add/commit never runs the files it names; the one substitution accepted is the quoted
   // message heredoc, whose body cannot hold its own terminator line.
   const dataSegment = readSafeSegment || (words[0] === 'git' && (words[1] === 'add' || words[1] === 'commit')
@@ -4723,8 +4695,7 @@ const segAt = String(fullCommand || '').indexOf(segment);
     // A literal read-only first word with no substitution, process substitution or lead wrap
     // names its files as data even when the pattern itself contains an interpreter name or a
     // redirect character: skip both file-content judging loops below.
-    const readerOnly = !pipedOn && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
-      !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
+    const readerOnly = segmentReader && !runsInput(laterStages[0]);
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (!dataSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
@@ -4741,9 +4712,9 @@ const segAt = String(fullCommand || '').indexOf(segment);
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
-if (dataSegment) return null;
+  if (dataSegment) return null;
   if (!here.scriptSeen) here.scriptSeen = new Map();
-for (const p of judged) {
+  for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
@@ -5317,13 +5288,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
     if (misuse) return misuse;
     const replacementAccepted = depth === 0 && textReplacementAccepted(command, cwd, here);
-    if (depth === 0 && !replacementAccepted && textReplacementShadowHit(command, cwd, here)) return realOrLexical(TEXT_REPLACEMENT_SCRIPT_RE.exec(command)[1], cwd);
     if (!replacementAccepted && (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment))) {
       const laterStages = [];
       for (let j = si + 1; j < parts.length && parts[j - 1].sep === '|'; j++) {
-        const w0 = words(parts[j].text)[0];
-        if (!w0) { laterStages.push(''); continue; }
-        laterStages.push(w0);
+        laterStages.push(words(parts[j].text)[0] || '');
       }
       const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins, laterStages);
       if (hit) return hit;

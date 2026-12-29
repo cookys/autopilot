@@ -84,6 +84,7 @@ mkdir "$T/bin"; cat > "$T/bin/git" <<X
 #!/bin/bash
 for a in "\$@"; do if [ "\$a" = ls-remote ]; then c=\$(cat $T/cnt); echo \$((c+1)) > $T/cnt; [ \$c -ge \$(cat $T/from) ] && exit 128; fi; done
 if [ -e $T/late ]; then for a in "\$@"; do if [ "\$a" = update-ref ]; then rm $T/late; $real -C $T/r branch -f one unm; fi; done; fi
+if [ -e $T/co ]; then for a in "\$@"; do if [ "\$a" = update-ref ]; then rm $T/co; $real -C $T/r worktree add -q $T/co-wt race; fi; done; fi
 exec $real "\$@"
 X
 chmod +x "$T/bin/git"
@@ -95,6 +96,10 @@ ok "第3項 刪後讀回失敗要報失敗" '[ $rc != 0 ] && has readback-failed
 # 第 1 項：檢查之後、刪分支之前多了一個提交
 echo 0 > "$T/cnt"; echo 99 > "$T/from"; : > "$T/late"; out=$(PATH=$T/bin:$PATH $A one 2>&1); rc=$?
 ok "第1項 檢查後的新提交不會遺失" '[ $rc != 0 ] && has branch-failed && [ "$(git rev-parse one)" = "$(git rev-parse unm)" ] && [ -n "$(git ls-remote --heads origin one)" ]'
+
+# 檢查之後、刪分支之前別人 checkout 了這個分支
+tree race; echo 0 > "$T/cnt"; : > "$T/co"; out=$(PATH=$T/bin:$PATH $A race 2>&1); rc=$?
+ok "刪分支後發現別人 checkout 就放回去" '[ $rc != 0 ] && has branch-checked-out && [ "$(git -C "$T/co-wt" rev-parse HEAD)" = "$(git rev-parse master)" ] && [ -n "$(git ls-remote --heads origin race)" ]'
 
 echo ign > .git/info/exclude; echo keep > "$T/wt-two/ign"; out=$($A two); ok "有被忽略的檔就不刪" 'has ignored:1 && [ -f $T/wt-two/ign ]'; rm "$T/wt-two/ign"
 git push -q -f origin unm:refs/heads/two; out=$($A two); ok "遠端和本地不同就不刪" 'has remote-differs && kept two'; git push -q -f origin two

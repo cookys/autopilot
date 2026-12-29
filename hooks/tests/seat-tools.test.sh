@@ -9,7 +9,9 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=t GIT_COMMITTER
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 git init -q --bare "$T/o.git"; git init -q -b master "$T/r"; cd "$T/r" || exit 1
 git remote add origin "$T/o.git"; echo a > a; git add a; git commit -qm init; git push -q origin master; git fetch -q
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master  # 明寫預設主幹，不靠 fetch 的行為
 tree() { git worktree add -q -b "$1" "$T/wt-$1" master; git push -q origin "$1"; }   # 已併、乾淨、有遠端
+mkunm() { git worktree add -q -b "$1" "$T/wt-$1"; (cd "$T/wt-$1" && echo z > z && git add z && git commit -qm z); }   # 未合併、不推遠端
 gone() { [ ! -e "$T/wt-$1" ] && ! git rev-parse -q --verify "refs/heads/$1" >/dev/null && [ -z "$(git ls-remote --heads origin "$1")" ]; }
 kept() { [ -d "$T/wt-$1" ] && git rev-parse -q --verify "refs/heads/$1" >/dev/null; }
 # 假的行程目錄：預設只有一個不相干、讀得到的行程
@@ -51,21 +53,42 @@ fake fleet 'echo nothing'; out=$(FLEET_BIN=$T/fleet $R --hold-task X1 one); ok "
 # 第 2 項：行程
 tree has-grep; (cd "$T/wt-has-grep" && exec sleep 60) & sleep 0.3
 out=$(env -u SEAT_PROC_ROOT $A --accept-unseen has-grep); ok "第2項 路徑有 grep 仍看得到行程" 'grep -P "不收:.*\bprocs" <<<"$out" >/dev/null && kept has-grep'
-out=$(SEAT_PROC_ROOT=$T/blind $A one); rc=$?; ok "第2項 讀不到工作目錄就不刪" '[ $rc != 0 ] && has unseen-own:1 && kept one'
+mkunm uone; out=$(SEAT_PROC_ROOT=$T/blind $A uone); rc=$?; ok "第2項 讀不到工作目錄就不刪" '[ $rc != 0 ] && has unseen-own:1 && kept uone'
 cp /proc/$$/stat "$T/blind/7/stat"
 out=$(SEAT_PROC_ROOT=$T/blind $R one); ok "讀不到的自己帳號行程逐一列出" 'has "自己帳號 1 個" && grep -P "^    7\tdemo\t\d\d-\d\d \d\d:\d\d:\d\d$" <<<"$out" >/dev/null'
-tree seen; out=$(SEAT_PROC_ROOT=$T/blind $A --accept-unseen seen); rc=$?
+mkunm seen; out=$(SEAT_PROC_ROOT=$T/blind $A --accept-unseen seen); rc=$?
 ok "--accept-unseen 不放行自己帳號的" '[ $rc != 0 ] && has unseen-own:1 && kept seen'
 out=$(SEAT_PROC_ROOT=$T/blind $A --accept-unseen --accept-own-pid 8 seen); ok "指定別的行程號也不放行" 'has unseen-own:1 && kept seen'
 out=$(SEAT_PROC_ROOT=$T/blind $A --accept-own-pid 9,7 seen); rc=$?
-ok "逐一指定行程號才收，行程記進紀錄" '[ $rc = 0 ] && gone seen && grep -q "own=7 demo" $T/l.tsv'
+ok "逐一指定行程號也放行不了未合併的樹" '[ $rc != 0 ] && has unmerged && kept seen'
 cp -r "$T/blind" "$T/other"; sed -i 's/^Uid:.*/Uid:\t0\t0\t0\t0/' "$T/other/7/status"
-out=$(SEAT_PROC_ROOT=$T/other $R one); ok "別的帳號只算數量，不列成自己的" 'has "自己帳號 0 個" && has 不收:unseen-other'
-tree oth; out=$(SEAT_PROC_ROOT=$T/other $A --accept-unseen oth); rc=$?; ok "--accept-unseen 放行別的帳號" '[ $rc = 0 ] && gone oth'
+mkunm othr; out=$(SEAT_PROC_ROOT=$T/other $R othr); ok "別的帳號行程也擋未合併的樹" 'has unseen-other && kept othr'
+mkunm oth; out=$(SEAT_PROC_ROOT=$T/other $A --accept-unseen oth); rc=$?; ok "--accept-unseen 放行不了未合併的樹" '[ $rc != 0 ] && has unmerged && kept oth'
 mkdir "$T/empty"; out=$(SEAT_PROC_ROOT=$T/empty $A --accept-unseen --accept-own-pid 7 one); ok "沒有行程資料一律不放行" 'has no-proc-data && kept one'
 out=$(SEAT_PROC_ROOT=/proc $R one 2>&1); rc=$?; ok "正式執行設了 SEAT_PROC_ROOT 就停" '[ $rc = 2 ] && has 只准測試'
 printf 'vim\0%s/a\0' "$T/wt-one" > "$T/proc/7/cmdline"; out=$($R one); ok "命令列提到這棵樹算在用" 'has 不收:procs'
 printf 'vim\0%s-other/a\0' "$T/wt-one" > "$T/proc/7/cmdline"; out=$($R one); ok "只是名稱開頭相同不算在用" 'has 可收$'
+
+# unseen 反向對照：已合併且乾淨的樹不擋 unseen，未合併或髒樹仍擋
+tree exc-own; out=$(SEAT_PROC_ROOT=$T/blind $R exc-own); ok "已合併乾淨加 unseen-own 可收" 'grep -P "^wt-exc-own\t.*\t可收$" <<<"$out" >/dev/null'
+out=$(SEAT_PROC_ROOT=$T/blind $A exc-own); rc=$?; ok "已合併乾淨加 unseen-own 套用刪得掉" '[ $rc = 0 ] && gone exc-own'
+tree exc-other; out=$(SEAT_PROC_ROOT=$T/other $R exc-other); ok "已合併乾淨加 unseen-other 可收" 'grep -P "^wt-exc-other\t.*\t可收$" <<<"$out" >/dev/null'
+tree exc-dirty; echo x > "$T/wt-exc-dirty/u"; out=$(SEAT_PROC_ROOT=$T/blind $R exc-dirty); ok "已合併但髒加 unseen 仍不收" 'has dirty && has unseen-own && kept exc-dirty'
+mkunm exc-unm; out=$(SEAT_PROC_ROOT=$T/blind $R exc-unm); ok "未合併乾淨加 unseen 仍不收" 'has unmerged && has unseen-own && kept exc-unm'
+
+# 主幹自動判斷：fixture 是 master+origin/master，不帶 --target 時看 origin/HEAD、退 origin/develop
+out=$($R --target origin/不存在 2>&1); rc=$?; ok "明寫不存在的主幹 rc=2 且含查不到" '[ $rc = 2 ] && has 查不到'
+orig_head=$(git symbolic-ref -q refs/remotes/origin/HEAD || true)
+git branch develop master; git push -q origin develop; git fetch -q
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
+out=$($R); rc=$?; ok "origin/HEAD 指向 develop 時不帶 --target 也列出樹" '[ $rc = 0 ] && has wt-one'
+git symbolic-ref -d refs/remotes/origin/HEAD
+out=$($R); rc=$?; ok "沒有 origin/HEAD 時靠 origin/develop 退路" '[ $rc = 0 ] && has wt-one'
+git update-ref -d refs/remotes/origin/develop
+out=$($R 2>&1); rc=$?; ok "沒有主幹指標 rc=2 且含主幹" '[ $rc = 2 ] && has 主幹'
+out=$($R --target origin/master); rc=$?; ok "明寫 origin/master 仍 rc=0" '[ $rc = 0 ] && has wt-one'
+if [ -n "$orig_head" ]; then git symbolic-ref refs/remotes/origin/HEAD "$orig_head"; else git symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null || :; fi
+git update-ref -d refs/remotes/origin/develop 2>/dev/null || :; git branch -D develop 2>/dev/null || :
 
 # A：別棵樹停在 rebase 或 bisect（分離 HEAD），它的分支不可刪
 busy() { git worktree add -q -b "$1" "$T/busy-$1" master; (cd "$T/busy-$1" && git commit -q --allow-empty -m "$1"); git push -q origin "$1"; }

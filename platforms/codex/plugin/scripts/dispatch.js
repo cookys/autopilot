@@ -2,6 +2,7 @@
 'use strict';
 // Dispatch entry: preflight, ordered engine fallback, and sandbox acceptance checks.
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -30,6 +31,46 @@ function parse(args) {
 function acceptance(text) {
   const section = text.match(/^##\s+Acceptance\s*\r?\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im);
   return section ? [...section[1].matchAll(/```(?:bash|sh|shell)?\s*\n([\s\S]*?)```/gi)].map(m => m[1].trim()).filter(Boolean) : [];
+}
+// Cross-run tally of acceptance reds per ticket + acceptance set
+// (01MAZ2KH0M8PA7RWEECFH80R8E): a red is status verify_failed; two reds force
+// the next run onto another engine; three reds stop the ticket.
+function redStateFile(id, commands, env = process.env) {
+  const state = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
+  const hash = crypto.createHash('sha256').update(commands.join('\n')).digest('hex').slice(0, 16);
+  return path.join(state, 'autopilot', 'dispatch-red', `${id}-${hash}.json`);
+}
+function loadReds(file) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const reds = data && Array.isArray(data.reds) ? data.reds : [];
+    return reds.filter(r => r && typeof r === 'object');
+  } catch { return []; }
+}
+function saveReds(file, reds) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ reds }, null, 1)}\n`);
+}
+// Same engine = same runner; two local engines are one engine unless their
+// model name prefix family (the leading letters) differs.
+function modelFamily(model) {
+  const m = /^[A-Za-z]+/.exec(String(model || ''));
+  return (m ? m[0] : String(model || '')).toLowerCase();
+}
+function familyKey(e) {
+  return e.runner === 'local' ? `local:${modelFamily(e.model)}` : e.runner;
+}
+const redStopLine = reds => `驗收紅已 3 次（含換過引擎），停下回報：${reds.slice(0, 3).map(r => r.engine || '?').join('、')}`;
+// Last 4000 chars of the failed acceptance output: tip_verify command tails
+// (dispatch-hetero.sh result JSON), else the tail of the attempt log.
+function redOutput(result, logFile) {
+  const tv = result && typeof result === 'object' ? result.tip_verify : null;
+  const commands = tv && typeof tv === 'object' && Array.isArray(tv.commands) ? tv.commands : [];
+  const tail = c => c && typeof c.tail === 'string' ? c.tail : '';
+  const failed = commands.filter(c => c && Number(c.rc) !== 0);
+  const pool = (failed.length ? failed : commands).map(tail).filter(Boolean).join('\n').trim();
+  if (pool) return pool.slice(-4000);
+  try { return fs.readFileSync(logFile, 'utf8').slice(-4000); } catch { return ''; }
 }
 function hasFile(text, repo, base) {
   for (const line of text.split(/\r?\n/)) {
@@ -147,9 +188,9 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   worktree = result?.worktree || worktree;
   const reason = result?.error || stderr;
   fleet('end', engine, o, childName, status);
-  return { engine: engine.name, status, reason, worktree, result: result || {}, signal };
+  return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
-async function dispatch(o, repo, base, text, engines) {
+async function dispatch(o, repo, base, text, engines, redFile, reds) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
@@ -163,8 +204,16 @@ async function dispatch(o, repo, base, text, engines) {
   let last, usedBranch = branch;
   for (let i = 0; i < Math.min(3, engines.length); i++) {
     usedBranch = branch + (i ? `-r${i + 1}` : '');
-    last = await attempt(engines[i], o, repo, base, usedBranch, prompt, path.join(dir, `attempt-${i + 1}.log`), `${name}-${i + 1}`);
+    const logFile = path.join(dir, `attempt-${i + 1}.log`);
+    last = await attempt(engines[i], o, repo, base, usedBranch, prompt, logFile, `${name}-${i + 1}`);
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
+    if (last.status === 'verify_failed') {
+      reds.push({ engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() });
+      try { saveReds(redFile, reds); } catch { console.log('警告：驗收紅計數檔寫不進去，這次紅沒記上'); }
+      if (reds.length >= 3) console.log(redStopLine(reds));
+    } else if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
+      try { fs.unlinkSync(redFile); } catch {}
+    }
     if (last.signal || !retry.includes(last.status)) break;
   }
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
@@ -194,6 +243,15 @@ async function main() {
   for (const p of problems) console.log(p);
   if (problems.length) return 2;
   if (o.check) { console.log('開工前檢查通過'); return 0; }
-  return dispatch(o, repo, base, text, engines);
+  const redFile = redStateFile(o.id, commands);
+  const reds = loadReds(redFile);
+  if (reds.length >= 3) { console.log(redStopLine(reds)); return 1; }
+  if (reds.length === 2) {
+    const used = [...new Set(reds.map(familyKey))];
+    engines = engines.filter(e => !used.includes(familyKey(e)));
+    if (!engines.length) { console.log(`沒有可換的引擎：前兩次驗收失敗都用過 ${used.join('、')}，候選裡沒有別家`); return 2; }
+    text += `\n\n## 前兩次驗收失敗輸出\n\n${reds.map((r, i) => `### ${i + 1}. ${r.engine}\n\n${r.output || '（無輸出紀錄）'}`).join('\n\n')}\n`;
+  }
+  return dispatch(o, repo, base, text, engines, redFile, reds);
 }
 main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

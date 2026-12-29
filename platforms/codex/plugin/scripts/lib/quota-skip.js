@@ -70,11 +70,48 @@ function newestSeen(rows) {
   return best;
 }
 
+function newestAccounts(rows, runner) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.alias || '';
+    const group = groups.get(key) || [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) => newestWithReading(group, runner));
+}
+
 function ownCourier(env) {
   const addr = String((env && env.FLEET_ADDRESS) || '').split('@')[0].trim();
   const parts = addr.split('/').filter(Boolean);
   if (parts.length < 2) return null;
   return { courier: parts[1], prefix: parts.slice(0, 2).join('/') };
+}
+
+function hasReading(row, runner) {
+  if (!row || typeof row !== 'object') return false;
+  if (finiteOrNull(row.seven_day_pct) !== null || finiteOrNull(row.used_7d) !== null) return true;
+  const wins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+  if (DIRECT_QUOTA_RUNNERS.has(runner)) {
+    // five_hour_na: the 5-hour sources carry no reading; the 7-day sources above
+    // still count. windowIdentity is a hoisted function declaration and does not
+    // depend on hasReading, so calling it here is safe.
+    if (row.five_hour_na !== true
+      && (finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null)) return true;
+    return wins.some((w) => !(row.five_hour_na === true && windowIdentity(row, w) === 'five'));
+  }
+  // quotaFromEntry (grok/kimi/pi) only reads 7-day sources: top level above and
+  // 'seven' windows; a 5-hour-only window is not a reading for these runners.
+  return wins.some((w) => windowIdentity(row, w) === 'seven');
+}
+
+// Prefer the newest row that actually carries a reading (top level or
+// windows[]); a newer reading-less row must not mask an older 100% row.
+// All reading-less: fall back to the newest row.
+function newestWithReading(rows, runner) {
+  const readable = rows.filter((row) => hasReading(row, runner));
+  return newestSeen(readable.length ? readable : rows);
 }
 
 function selectQuotaRow(opts, data) {
@@ -83,28 +120,106 @@ function selectQuotaRow(opts, data) {
     const model = String(opts.model || '').trim();
     if (!model) return null; // no model: cannot tell which pool applies — unreadable
     const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
-    return newestSeen(rows.filter((r) => r.pool === pool));
+    return newestWithReading(rows.filter((r) => r.pool === pool), opts.runner);
   }
   // codex: only this host's courier. A row names the courier either bare
   // (second FLEET_ADDRESS segment) or as the ns/courier prefix.
   const own = ownCourier(process.env);
   if (!own) return null;
-  return newestSeen(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix));
+  return newestWithReading(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix), opts.runner);
 }
 
-function windowResets(row) {
-  return (Array.isArray(row.windows) ? row.windows : [])
-    .filter((w) => w && typeof w === 'object' && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
+// Mirror of engine-quota.js isSevenDayLabel (not exported there): a window
+// label naming the 7-day window.
+function isSevenDayLabel(v) {
+  if (typeof v !== 'string' || v === '') return false;
+  const s = v.toLowerCase().replace(/[\s_-]+/g, '');
+  return s === '7d' || s === '7day' || s === '7days' || s === 'week' || s === 'weekly' || s.includes('sevenday');
+}
+
+function isFiveHourLabel(v) {
+  if (typeof v !== 'string' || v === '') return false;
+  const s = v.toLowerCase().replace(/[\s_-]+/g, '');
+  return s === '5h' || s === '5hour' || s === '5hours' || s === 'fivehour' || s === 'fivehours'
+    || s === 'hourly' || s === 'short' || s === 'session' || s.includes('fivehour');
+}
+
+function isSevenDayWindow(w) {
+  return isSevenDayLabel(w.name) || isSevenDayLabel(w.kind) || isSevenDayLabel(w.window);
+}
+
+function isFiveHourWindow(w) {
+  return isFiveHourLabel(w.name) || isFiveHourLabel(w.kind) || isFiveHourLabel(w.window);
+}
+
+// Single window-identity rule shared by windowsDerived and resetMsFor: a window
+// labelled 7-day is 'seven', a window labelled 5-hour is 'five'; when any window
+// carries a 7-day label, every other window is 'five', and when any window carries
+// a 5-hour label, every other window is 'seven'. With no label, the latest-resetting
+// window among ALL windows (including reading-less ones) is 'seven' and the rest
+// are 'five'; when every resets_at_ms is missing, the first window is 'seven'
+// (no reset info to distinguish them).
+function windowIdentity(row, w) {
+  if (isSevenDayWindow(w)) return 'seven';
+  if (isFiveHourWindow(w)) return 'five';
+  const allWins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((x) => x && typeof x === 'object');
+  if (allWins.some(isSevenDayWindow)) return 'five';
+  if (allWins.some(isFiveHourWindow)) return 'seven';
+  let best = allWins[0] || null;
+  let bestMs = -Infinity;
+  for (const x of allWins) {
+    const ms = typeof x.resets_at_ms === 'number' && Number.isFinite(x.resets_at_ms) ? x.resets_at_ms : -Infinity;
+    if (ms > bestMs) { bestMs = ms; best = x; }
+  }
+  return w === best ? 'seven' : 'five';
+}
+
+// Derive used_7d / used_5h from windows[] when the top level is missing them.
+// Identity comes only from windowIdentity (labels, else latest reset). Among
+// windows of the same identity that carry a reading, the maximum used_pct wins;
+// no readable window of an identity yields null for that identity.
+function windowsDerived(row) {
+  const allWins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object');
+  if (!allWins.length) return { used7: null, used5: null };
+  const maxFor = (identity) => {
+    const values = allWins
+      .filter((w) => windowIdentity(row, w) === identity)
+      .map((w) => finiteOrNull(w.used_pct))
+      .filter((v) => v !== null);
+    return values.length ? Math.max(...values) : null;
+  };
+  return { used7: maxFor('seven'), used5: maxFor('five') };
 }
 
 function resetMsFor(row, used, isSevenDay) {
-  const wins = windowResets(row);
-  if (wins.length) {
-    const exact = wins.filter((w) => finiteOrNull(w.used_pct) === used);
-    if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
-    return isSevenDay ? Math.max(...wins.map((w) => w.resets_at_ms)) : Math.min(...wins.map((w) => w.resets_at_ms));
+  const want = isSevenDay ? 'seven' : 'five';
+  const sameIdentity = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && windowIdentity(row, w) === want);
+  // Only EXHAUSTED (>=100%) windows of this identity decide the recovery
+  // time, and the LATEST reset among them wins: an already-passed reset on
+  // one exhausted window must not mask a still-future reset on another.
+  // An exhausted window with no readable reset makes the identity unknown
+  // (unknown is never treated as already reset / usable).
+  const exhausted = sameIdentity.filter((w) => {
+    const v = finiteOrNull(w.used_pct);
+    return v !== null && v >= 100;
+  });
+  if (exhausted.length) {
+    const known = exhausted
+      .map((w) => (typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : null))
+      .filter((ms) => ms !== null);
+    return { ms: known.length ? Math.max(...known) : null, unknown: known.length < exhausted.length };
   }
-  return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
+  const exact = sameIdentity
+    .filter((w) => finiteOrNull(w.used_pct) === used
+      && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
+  if (exact.length) return { ms: Math.max(...exact.map((w) => w.resets_at_ms)), unknown: false };
+  // No same-identity window carries this exact reading with a reset: never
+  // borrow another window's reset time. Fall back to the top-level reset
+  // (possibly null; the caller then consults the capability record).
+  return { ms: parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at), unknown: false };
 }
 
 // Shared exhausted judgement for agy/codex, on the selected row. Returns a reason
@@ -118,41 +233,54 @@ function directQuotaExhausted(opts, fleet, nowMs) {
     const hit = capabilityExhausted(opts.runner, nowMs);
     return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
   }
-  const used7 = finiteOrNull(row.seven_day_pct) ?? finiteOrNull(row.used_7d);
-  const used5 = row.five_hour_na === true ? null : (finiteOrNull(row.five_hour_pct) ?? finiteOrNull(row.used_5h));
+  // windows[] only fills a value the top level lacks; it never overrides it.
+  const derived = windowsDerived(row);
+  const used7 = finiteOrNull(row.seven_day_pct) ?? finiteOrNull(row.used_7d) ?? derived.used7;
+  const used5 = row.five_hour_na === true ? null : (finiteOrNull(row.five_hour_pct) ?? finiteOrNull(row.used_5h) ?? derived.used5);
   const readings = [used7, used5].filter((v) => v !== null);
   if (!readings.length) {
     const hit = capabilityExhausted(opts.runner, nowMs);
     return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
   }
-  const used = Math.max(...readings);
-  if (used < 100) {
+  // Per-window judgement (7-day first, so a both-exhausted row still reports
+  // the 7-day window): each window is decided on its own reset, never via a
+  // max / tie-break between the two. A window below 100%, or at >=100% with a
+  // reset already passed, is usable and the other window is still checked.
+  // A >=100% window with an unknown reset, and any non-counting stale window,
+  // is unreadable: an unexpired capability record confirms exhaustion, else
+  // that window is skipped and the other window is still checked.
+  for (const { value, isSeven } of [{ value: used7, isSeven: true }, { value: used5, isSeven: false }]) {
+    if (value === null) continue;
+    const { ms: resetMs, unknown } = resetMsFor(row, value, isSeven);
+    const label = isSeven ? '7 日額度' : '5 小時額度';
     if (row.stale === true) {
-      // Stale below 100% is unreadable (only a stale 100% with a reset still ahead
-      // counts), so it falls back to an unexpired capability record like every
-      // other unreadable case above.
+      // Stale only counts at >=100% with a reset still ahead; other stale
+      // windows are unreadable (capability record decides, as above).
+      if (value >= 100 && resetMs !== null && resetMs > nowMs) {
+        const stamp = localResetStamp(new Date(resetMs).toISOString());
+        return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
+      }
       const hit = capabilityExhausted(opts.runner, nowMs);
-      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+      if (hit) return `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）`;
+      continue;
     }
-    return null; // readable and not exhausted — capability record does not apply
-  }
-  const isSeven = used7 !== null && (used5 === null || used7 >= used5);
-  const resetMs = resetMsFor(row, isSeven ? used7 : used5, isSeven);
-  if (row.stale === true) {
-    // Stale only counts at 100% with a reset still ahead; other stale rows are unreadable.
-    if (resetMs === null || resetMs <= nowMs) {
+    if (value < 100) continue; // readable and not exhausted — no capability lookup
+    if (unknown || resetMs === null) {
+      // Unknown reset (some exhausted window has no reset time): a known
+      // future reset still blocks; otherwise the capability record decides.
+      if (resetMs !== null && resetMs > nowMs) {
+        const stamp = localResetStamp(new Date(resetMs).toISOString());
+        return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
+      }
       const hit = capabilityExhausted(opts.runner, nowMs);
-      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+      if (!hit) continue;
+      return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${value}%（重置時間未知，capability 紀錄確認未過期）`;
     }
-  } else if (resetMs === null) {
-    const hit = capabilityExhausted(opts.runner, nowMs);
-    if (!hit) return null;
-    return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${used}%（重置時間未知，capability 紀錄確認未過期）`;
-  } else if (resetMs <= nowMs) {
-    return null; // window already reset — usable
+    if (resetMs <= nowMs) continue; // window already reset — usable
+    const stamp = localResetStamp(new Date(resetMs).toISOString());
+    return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
   }
-  const stamp = localResetStamp(new Date(resetMs).toISOString());
-  return `${opts.runner} ${isSeven ? '7 日額度' : '5 小時額度'} ${used}%，${stamp} 重置`;
+  return null;
 }
 
 function runnerToEngine(runner) {
@@ -243,7 +371,15 @@ function capabilityExhausted(runner, nowMs) {
 function exhaustedReason(opts, nowMs) {
   if (DIRECT_QUOTA_RUNNERS.has(opts.runner)) {
     const fleet = readFleetQuota(opts, nowMs);
-    return directQuotaExhausted(opts, fleet, nowMs);
+    if (opts.runner === 'codex') return directQuotaExhausted(opts, fleet, nowMs);
+    const model = String(opts.model || '').trim();
+    if (!model) return null;
+    const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
+    const rows = fleet.ok ? fleetRows(fleet.data).filter((r) => r.harness === 'agy' && r.pool === pool) : [];
+    const accounts = newestAccounts(rows, opts.runner);
+    if (!accounts.length) return directQuotaExhausted(opts, fleet, nowMs);
+    const reasons = accounts.map((row) => directQuotaExhausted(opts, { ok: true, data: [row] }, nowMs));
+    return reasons.every(Boolean) ? reasons[0] : null;
   }
   const engine = runnerToEngine(opts.runner);
   if (!engine) {
@@ -256,8 +392,17 @@ function exhaustedReason(opts, nowMs) {
     return `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄${at ? `，重置/觀察 ${localResetStamp(at) || at}` : ''}）`;
   }
   const fleet = readFleetQuota(opts, nowMs);
+  const rows = fleet.ok && Array.isArray(fleet.data) ? fleet.data.filter((r) => r && (r.harness === engine || r.engine === engine)) : [];
+  if (rows.length) {
+    const accounts = newestAccounts(rows, opts.runner);
+    const reasons = accounts.map((row) => exhaustedReasonForQuota(opts, engine, quotaFromEntry(row), nowMs));
+    return reasons.every(Boolean) ? reasons[0] : null;
+  }
   const q = fleet.ok ? quotaFromEntry(entryFor(fleet.data, engine)) : null;
-  if (!q) return null;
+  return q ? exhaustedReasonForQuota(opts, engine, q, nowMs) : null;
+}
+
+function exhaustedReasonForQuota(opts, engine, q, nowMs) {
   // Whichever window carries a number decides (the larger one); only when BOTH read
   // as null is the quota unreadable. used_7d=null + used_5h=100 is an exhausted 5h
   // window, not a missing reading.

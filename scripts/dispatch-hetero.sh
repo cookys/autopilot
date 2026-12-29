@@ -7816,7 +7816,7 @@ process.stdout.write([policy, re, rf, rr, ep].map(clean).join("|"));
   IFS='|' read -r policy engine effort runner target_endpoint <<< "$parsed"
   [ "$policy" = "cloud-fallback" ] || return 1
   # Restricted-operator rungs that fail the current brief/sandbox check are dropped before fallback selection.
-  if [ -n "$engine" ] && ! node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$runner" --model "$engine" ${target_endpoint:+--endpoint "$target_endpoint"} --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1; then
+  if [ -n "$engine" ] && { ! node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$runner" --model "$engine" ${target_endpoint:+--endpoint "$target_endpoint"} --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1 || ! node "$SELF_DIR/lib/cn-limit.js" check --runner "$runner" --model "$engine" --endpoint "${target_endpoint:-}" --cwd "${SOURCE_REPO:-$(pwd)}" --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1; }; then
     engine=""; effort=""; runner=""; target_endpoint=""
   fi
   case "$(printf '%s' "${runner:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -7839,14 +7839,16 @@ const plan = sf.implementerFallbackPlan({
   failedEndpoint: process.argv[4],
 });
 const gate = require(process.argv[6]);
-const eligible = plan.chain.filter((r) => gate.check({ runner: r.runner, model: r.model, endpoint: r.endpoint, cwd: process.cwd(), files: [process.argv[5]], sourceRepo: process.env.SOURCE_REPO || undefined }).allowed);
+const cnLimit = require(process.argv[8]);
+let _briefCode = false; try { _briefCode = cnLimit.isCodeBrief(require('fs').readFileSync(process.argv[5], 'utf8')); } catch {}
+const eligible = plan.chain.filter((r) => gate.check({ runner: r.runner, model: r.model, endpoint: r.endpoint, cwd: process.cwd(), files: [process.argv[5]], sourceRepo: process.env.SOURCE_REPO || undefined }).allowed && !cnLimit.cnLimitReason({ runner: r.runner, model: r.model, endpoint: r.endpoint }, { cwd: process.env.SOURCE_REPO || process.cwd(), code: _briefCode }));
 if (!eligible.length) process.exit(1);
 const ep = require(process.argv[7]);
 const pre = ep.preflight({ candidates: eligible, fallbackOnAllSkipped: true, preferBurnMore: true, localFirst: true });
 const rung = eligible.find((r) => r.runner === pre.chosen.runner && r.model === pre.chosen.model);
 if (!rung) process.exit(1);
 process.stdout.write([rung.model, rung.effort, rung.runner, rung.endpoint || "", JSON.stringify(plan.demoted || []), JSON.stringify(pre)].join("|"));
-' "$SELF_DIR/lib/seat-fallback.js" "$cur_runner" "${MODEL:-}" "${ENDPOINT:-}" "${VISION_PROMPT_FILE:-$PROMPT_FILE}" "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/engine-preflight.js" 2>"$pick_errf")" || { rm -f "$pick_errf"; return 1; }
+' "$SELF_DIR/lib/seat-fallback.js" "$cur_runner" "${MODEL:-}" "${ENDPOINT:-}" "${VISION_PROMPT_FILE:-$PROMPT_FILE}" "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/engine-preflight.js" "$SELF_DIR/lib/cn-limit.js" 2>"$pick_errf")" || { rm -f "$pick_errf"; return 1; }
     rm -f "$pick_errf"
     IFS='|' read -r engine effort runner target_endpoint fb_demoted_json ENGINE_PREFLIGHT_JSON <<< "$pick_parsed"
     ENGINE_PREFLIGHT_LOG_LINE="$(node -e 'const j=JSON.parse(process.argv[1]);const w=j.warnings.find(x=>x.startsWith("capacity_table_"));if(w)process.stdout.write(`engine-preflight: capacity table ${w==="capacity_table_stale"?"stale":w==="capacity_table_unparseable"?"unparseable":"missing"}, using default order`);else process.stdout.write(`engine-preflight: read ${j.table_path} generated_at=${j.generated_at}; ${j.skipped.map(x=>`skipped ${x.runner}:${x.model} (${x.reason})`).join(", ")}${j.skipped.length?"; ":""}chosen ${j.chosen.runner}:${j.chosen.model}`)' "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || true)"
@@ -11388,6 +11390,11 @@ _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNN
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
 if [ "$EXAM" -eq 1 ]; then rm -f -- "$_gate_cwd/brief.md"; rmdir -- "$_gate_cwd"; _gate_cwd="$(pwd)"; _gate_prompt="$_exam_orig_prompt"; fi
+if [ "$EXAM" -ne 1 ]; then
+  _cl_msg="$(node "$SELF_DIR/lib/cn-limit.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" --cwd "${SOURCE_REPO:-${REPO_ROOT:-$(pwd)}}" --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
+    || die_precondition "${_cl_msg:-cn_limit_barred}"
+  unset _cl_msg
+fi
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
 # changes the exit code. A ../ counts only at a word start ( ../x, (../x, "../x), not a/../b.
 _DOTDOT_RE='(^|[][:space:]("'"'"'=,<])\.\./[^][:space:]()"'"'"'<>,;]+'

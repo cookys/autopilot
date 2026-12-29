@@ -18,6 +18,15 @@ const { spawnSync } = require('child_process');
 const { runningCounts } = require('./replay-route.js');
 
 const ROOT = path.join(__dirname, '..');
+
+// kimi is off the shipped implementer list until k3.2-flash sits the exam. The replay mechanics
+// below use it as the concurrent-only sub, so every replay here reads a list that still offers it.
+const ROLES_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'replay-route-roles-')), 'roles.json');
+const shippedRoles = require('./pace-select.js').loadRoles();
+const implementers = [...shippedRoles.implementer];
+implementers.splice(implementers.indexOf('minimax'), 0, 'kimi');
+fs.writeFileSync(ROLES_FILE, JSON.stringify({ ...shippedRoles, implementer: implementers }));
+process.env.AUTOPILOT_PACE_ROLES = ROLES_FILE;
 const NOW = Date.parse('2026-12-20T10:00:00Z');
 
 // A quota snapshot in the real shape. The over-ceiling minimax reading keeps the

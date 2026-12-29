@@ -145,23 +145,25 @@ function engineReadings(rows, completed = null) {
   }
   const readings = new Map();
   for (const [key, keyRows] of byKey.entries()) {
-    const numbered = keyRows.filter((row) => finiteNum(row.seven_day_pct) !== null);
-    const candidates = numbered.length > 0 ? numbered : keyRows;
-    let perAlias = latestByAccount(candidates);
-    if (key === 'codex') perAlias = voidOldCycleCodex(perAlias);
-    let newest = perAlias[0];
-    for (const row of perAlias) if (recencyMs(row) > recencyMs(newest)) newest = row;
-    // The 5-hour window is read separately from the rows that carry one (task
-    // 01MASSMV6GZ231ZP3GB69SF3RZ): the weekly filter above drops a newer row that
-    // holds only a 5-hour reading, and with it the freshest 5-hour number. Same
-    // shape as the weekly path: newest row per account, then the newest overall.
-    const fiveHourRows = keyRows.filter((row) => fiveHourOf(row) !== null);
-    let fiveSource = newest;
-    if (fiveHourRows.length > 0) {
-      const fivePerAlias = latestByAccount(fiveHourRows);
-      fiveSource = fivePerAlias[0];
-      for (const row of fivePerAlias) if (recencyMs(row) > recencyMs(fiveSource)) fiveSource = row;
-    }
+    const choose = (allRows, reading, reset) => {
+      const numberedRows = allRows.filter((row) => reading(row) !== null);
+      const known = latestByAccount(numberedRows);
+      const knownAliases = new Set(known.map((row) => row.alias || ''));
+      let rows = [...known, ...latestByAccount(allRows).filter((row) => !knownAliases.has(row.alias || ''))];
+      if (key === 'codex') rows = voidOldCycleCodex(rows);
+      const available = rows.filter((row) => {
+        const value = reading(row);
+        const until = reset(row);
+        return value === null || value < 100 || (until !== null && until <= Date.now());
+      });
+      const candidates = available.length ? available : rows;
+      const numbered = candidates.filter((row) => reading(row) !== null);
+      const pool = numbered.length ? numbered : candidates;
+      return pool.reduce((best, row) => recencyMs(row) > recencyMs(best) ? row : best);
+    };
+    const newest = choose(keyRows, (row) => finiteNum(row.seven_day_pct), resetMsOf);
+    const fiveSource = choose(keyRows, (row) => fiveHourOf(row)?.used_pct ?? null,
+      (row) => fiveHourOf(row)?.resets_at_ms ?? null);
     readings.set(key, {
       engine: key,
       alias: typeof newest.alias === 'string' ? newest.alias : null,

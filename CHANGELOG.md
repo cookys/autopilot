@@ -1,6 +1,9 @@
 # Changelog
 
+- 實作派工預設順序集中於 routing table，依額度選擇雲端席位。
+
 ## Unreleased
+- 工頭順序改由路由表設定，並在多帳號額度全滿時才跳過引擎；agy 兩池分開判斷。
 - 額度列過期或無讀數時仍可派工並排在現行讀數之後；agy 兩池分開判斷，額度上限改為 100%。
 - 拿掉寫死的 4 路與 8 路補位上限：能起幾件只看本機閘道空槽，讀不到就不起工（`slots_unreadable`）；`AUTOPILOT_REFILL_PER_SEAT` 明確設了照舊。部署端要設 `AUTOPILOT_LOCAL_SLOTS_URL`（或 `_CMD`）（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。
 - M6 合併門接受 26 碼單號為 `Plan:`（PM 裁定 01MAZJYBR1BK0DGWA8433NCS1A，Fleet-Task 01MAZK14PDBQAZV5XAGK0EH1V8）：單已有目標行、範圍行與一條可執行（cmd）型 done_when 時，合併訊息可寫 `Plan: <單號>`，門在合併當下用 `fleet task show --json` 重讀該單——讀失敗／截斷、單不存在或三條件缺任一（缺哪條點名）都擋；既有 `Plan: <repo>:<path>@<sha>#<id>` 不變，兩種可在同一訊息並存。收據 `mech-receipt-<單號>.json` 照舊必填（impl_review 的 mechanism_id 為該單號、files 列全），plan 血緣與範圍覆蓋檢查跳過；`scripts/m6-receipt.sh` 新增 `--task` 模式（與 `--plan`／`--id` 互斥），不需 plan repo，收據不帶 plan_base_sha／trio。測試：`scripts/lib/new-mechanism-gate.test.js` 加 9 題（通過、缺目標／缺範圍／done_when 空或無 cmd 型、讀單失敗、單不存在、沒收據、收據少一個檔、verdict 非 implements、與完整 ref 並存、壞單號仍 plan_malformed）。

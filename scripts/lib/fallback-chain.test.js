@@ -12,7 +12,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const LIB_DIR = __dirname;
-const RT = require(path.join(LIB_DIR, 'routing-table.json'));
+const RT = require('./routing-table').load();
 const { loadFallbackChain } = require('./fallback-chain.js');
 
 // A writable temp root: the verify command runs under `env -u TMPDIR` on hosts where
@@ -113,11 +113,11 @@ test('(d) the env-specified file wins over the sandbox HOME file', () => {
   assert.deepStrictEqual(result.chains.reviewer, RT.pace.fallback.reviewer);
 });
 
-test('(e) builtin implementer chain is the routing-table order and includes the opencode deepseek seat', () => {
+test('(e) builtin implementer chain is the routing-table order and retains the opencode pool', () => {
   const home = mk();
   const result = loadFallbackChain({ home, env: { HOME: home } });
   assert.deepStrictEqual(result.chains.implementer, RT.pace.priority.implementer);
-  assert.ok(result.chains.implementer.includes('deepseek-flash'), 'deepseek-flash is on the builtin implementer chain');
+  assert.ok(!result.chains.implementer.includes('deepseek-flash'), 'deepseek-flash is outside the default implementer chain');
   const pool = RT.pace.pools['deepseek-flash'] || result.pools['deepseek-flash'];
   assert.ok(pool, 'deepseek-flash pool row exists');
   assert.strictEqual(pool.runner, 'opencode');

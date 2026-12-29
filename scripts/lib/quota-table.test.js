@@ -55,7 +55,8 @@ const REAL_SAMPLE = [
 ];
 
 const pools = loadPools();
-const roles = loadRoles();
+// Quota-ranking mechanics only: the engine-tier order is covered by implementer-order.test.js.
+const roles = { ...loadRoles(), implementer_tiers: undefined };
 const allReady = () => true;
 
 function tempDir() {
@@ -83,6 +84,12 @@ function fakeFleet(dir, payload) {
 }
 
 // --- 1. 同帳號取最新 -----------------------------------------------------------------------------------------
+
+function codeBrief(dir) {
+  const file = path.join(dir, 'code-brief.md');
+  fs.writeFileSync(file, '任務類型：純程式碼\n');
+  return file;
+}
 
 test('same account keeps its newest row: the newer last_read_ms wins, the older reading is discarded', () => {
   const readings = quotaTable.engineReadings([
@@ -277,6 +284,7 @@ test('no readings: the paid subscription still dispatches up to its concurrent c
     now: new Date(NOW),
     env: { AUTOPILOT_TEST_CN_GATE_OFF: '1' },
     cwd: repo,
+    files: [codeBrief(repo)],
   };
   try {
     const admitted = selectEngine({ ...base, paidSubs: mk({ minimax: 1 }) });
@@ -314,6 +322,7 @@ test('no readings and no live records: the paid sub is admitted from a fake flee
         MINIMAX_API_KEY: 'test-token',
       },
       cwd: repo,
+      files: [codeBrief(repo)],
     });
     assert.equal(res.engine, 'minimax');
     assert.equal(res.status, 'paid_free_slot');
@@ -526,6 +535,7 @@ test('AUTOPILOT_PACE_ROUTE_LEGACY=1 routes local-first from the same quota table
       now: new Date(NOW),
       env: { ...env, AUTOPILOT_PACE_ROUTE_LEGACY: '1' },
       cwd: repo,
+      files: [codeBrief(repo)],
     });
     assert.equal(legacy.engine, 'qwen4', `legacy route: S size order starts at qwen4-a3b (got ${legacy.engine})`);
 
@@ -538,6 +548,7 @@ test('AUTOPILOT_PACE_ROUTE_LEGACY=1 routes local-first from the same quota table
       now: new Date(NOW),
       env,
       cwd: repo,
+      files: [codeBrief(repo)],
     });
     assert.equal(fresh.engine, 'minimax', 'without the switch the no-reading paid sub is the pick');
   } finally {

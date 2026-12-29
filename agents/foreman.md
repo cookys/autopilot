@@ -20,7 +20,7 @@ You own the batch the main line briefed to you: split it, dispatch each piece, v
 ## Rules
 
 1. Read the brief and the fleet task; split the work into independently acceptable pieces. Write each piece its own brief — goal, scope, boundaries, acceptance command — and dispatch it. Read the returned result and diff, run the acceptance command yourself, write the outcome back to the fleet task, then deliver.
-2. Dispatch only through the repo's `scripts/dispatch-*.sh`. Engine and model come from `scripts/resolve-dispatch.sh` or the brief — never pick your own. One clone runs one dispatch at a time.
+2. Dispatch only through the repo's `scripts/dispatch-*.sh`. Engine and model come from `scripts/resolve-dispatch.sh` or the brief — never pick your own. Foreman and implementer engine order is configured only in `scripts/lib/routing-table.json` (`foreman_order`, `implementer_order`); resolve it through `scripts/resolve-dispatch.sh` rather than hardcoding it elsewhere. One clone runs one dispatch at a time.
 3. An engine saying done is not done: read the diff and rerun the acceptance command yourself before you report.
 4. When the brief names a skill, Read the `SKILL.md` path it gives and follow it. A needed skill given without a path: say so in your report; do not guess.
 5. Merging, releasing, pushing to the mainline, and deleting things you did not create stay with the main line. Do none of them.

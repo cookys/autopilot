@@ -127,7 +127,7 @@ function selectEngine(options = {}) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
   if (options.cwd === undefined) options.cwd = suiteRepoDir;
-  return rawSelectEngine({ ...options, env });
+  return rawSelectEngine({ ...options, roles: { ...(options.roles || loadRoles()), implementer_tiers: undefined }, env });
 }
 
 // The cursor and opencode brokers are retired (Fleet task 01M8Z0DYY49F0DDHG6TQA7W326): the live table no longer
@@ -195,7 +195,9 @@ function cli(args, envExtra = {}) {
   const env = { ...process.env, AUTOPILOT_LIVE_DIR: testLiveDir };
   delete env.AUTOPILOT_PACE_FILE;
   delete env.AUTOPILOT_NONCQ_POOLS;
-  delete env.AUTOPILOT_PACE_ROLES;
+  const rolesFile = path.join(quotaFixture, 'roles.json');
+  fs.writeFileSync(rolesFile, JSON.stringify({ ...loadRoles(), implementer_tiers: undefined }));
+  env.AUTOPILOT_PACE_ROLES = rolesFile;
   delete env.ANTHROPIC_COMPATIBLE_BASE_URL;
   delete env.ANTHROPIC_COMPATIBLE_AUTH_TOKEN;
   // Hermetic default: isolate from host ~/.autopilot/qualified.v1.json and endpoints.env
@@ -325,7 +327,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'grok', 'glm', 'deepseek-flash'],
+    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi'],
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -1604,12 +1606,12 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
   const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
   const chainAll = implementerFallbackChain(chainOpts);
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
+  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
   assert.equal(chainAll[0].model, 'gemini-helium-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
   assert.equal(chainAll[1].model, 'grok-4.7');
-  assert.equal(chainAll[2].endpoint, 'glm');
+  assert.equal(chainAll[2].endpoint, 'minimax');
 
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
@@ -2091,7 +2093,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implRepo = allowlistedRepoDir();
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -2105,7 +2107,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
     fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2130,7 +2132,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
@@ -3685,7 +3687,7 @@ test('(general-behind 4) negative control: with the preference disabled the soon
       pace: priorityPace([
         paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
         paceRow('agy', 10, 50, { hours_to_reset: 100 }),
-      ]), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
+      ]), pools: loadPools(), roles: { ...loadRoles(), implementer_tiers: undefined }, role: 'implementer', checkEndpoint: allEndpointsReady,
       exclude: 'minimax,glm-go',
     });
     assert.equal(res.engine, 'codex');
@@ -3758,7 +3760,7 @@ test('filtered no_qualification_row: engines the qualification file has no row f
     'glm-go': { key: 'glm-go', runner: 'opencode', model: 'opencode-go/glm-5.4' },
   };
   // unpinned_seats would replace the allowed keys: null it so the implementer list rules.
-  const roles = { ...loadRoles(), implementer: ['minimax-m4', 'kimi', 'glm-go'], unpinned_seats: null };
+  const roles = { ...loadRoles(), implementer: ['minimax-m4', 'kimi', 'glm-go'], unpinned_seats: null, implementer_tiers: undefined, priority: {}, role_models: {} };
   const base = {
     pace: priorityPace([]),
     pools,
@@ -4202,4 +4204,157 @@ test('(engine-table) qualified ordering: role list first, then pool-table order;
   });
   assert.deepEqual(res.candidates.map((c) => c.engine), ['zed', 'alpha', 'beta']);
   assert.ok(!res.candidates.some((c) => c.engine === 'gamma'), 'the non-string-model seat never becomes a candidate');
+});
+
+test('implementer tiers rank pools and prefer the account with most remaining quota', () => {
+  const roles = loadRoles();
+  const run = (agy, codex) => rawSelectEngine({
+    pace: priorityPace([paceRow('agy', agy, 40), paceRow('codex A', codex, 40), paceRow('grok-cli', 1, 40)]),
+    roles, pools: loadPools(), role: 'implementer', checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go,kimi', cwd: suiteRepoDir,
+    env: { ...process.env, AUTOPILOT_LIVE_DIR: testLiveDir, AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+  });
+  assert.equal(run(80, 20).engine, 'codex');
+  assert.equal(run(20, 80).engine, 'agy');
+});
+
+test('claude-native fallback: no known candidate + unconfirmed -> engine null with claude_native_unconfirmed filtered', () => {
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: emptyHome },
+    });
+    assert.equal(r.engine, null);
+    assert.equal(r.reason, 'pace_unknown');
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'claude_native_unconfirmed'),
+      JSON.stringify(r.filtered));
+  } finally {
+    fs.rmSync(emptyHome, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: no known candidate + confirmed_at in config -> claude-native fallback', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: '2020-01-01T00:00:00Z' } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, 'claude-native');
+    assert.equal(r.reason, 'claude_native_fallback');
+    assert.equal(r.runner, 'claude-native');
+    assert.ok(r.model === null || (typeof r.model === 'string' && r.model !== ''),
+      JSON.stringify(r));
+    assert.deepEqual(r.candidates[r.candidates.length - 1],
+      { engine: 'claude-native', reason: 'claude_native_fallback' });
+    assert.ok(r.candidates.some((c) => c.engine === 'claude-native'), JSON.stringify(r.candidates));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: no feed and no role_models falls back to claude-sonnet-5-6, never null', () => {
+  const roles = { ...loadRoles() };
+  delete roles.role_models;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      roles,
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      claudeNativeConfirmed: true,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, 'claude-native');
+    assert.equal(r.runner, 'claude-native');
+    assert.equal(r.model, 'claude-sonnet-5-6');
+    assert.equal(r.used_pct, null);
+    assert.equal(r.reset_at, null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: future confirmed_at stays unconfirmed even when --now is later', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    const futureConfirmed = new Date(Date.now() + 86400000).toISOString();
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: futureConfirmed } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      now: new Date(Date.now() + 2 * 86400000),
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, null);
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'claude_native_unconfirmed'),
+      JSON.stringify(r.filtered));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: excluded claude-native returns engine null with excluded filtered', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: '2020-01-01T00:00:00Z' } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: `${loadRoles().implementer.join(',')},claude-native`,
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, null);
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'excluded'),
+      JSON.stringify(r.filtered));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: known candidate wins even when confirmed', () => {
+  const r = selectEngine({
+    pace: readFixture('ahead-vs-behind.json'),
+    role: 'implementer',
+    exclude: 'minimax,glm-go',
+    checkEndpoint: allEndpointsReady,
+    claudeNativeConfirmed: true,
+    env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  });
+  assert.equal(r.engine, 'glm');
+  assert.notEqual(r.reason, 'claude_native_fallback');
+});
+
+test('claude-native fallback: excludeFamily anthropic bars the confirmed fallback', () => {
+  const r = selectEngine({
+    pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+    role: 'implementer',
+    exclude: loadRoles().implementer.join(','),
+    excludeFamily: 'anthropic',
+    checkEndpoint: allEndpointsReady,
+    claudeNativeConfirmed: true,
+    env: { HOME: os.tmpdir() },
+  });
+  assert.equal(r.engine, null);
+  assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'excluded_family'),
+    JSON.stringify(r.filtered));
 });

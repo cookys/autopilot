@@ -297,6 +297,65 @@ if [[ -n "$ENGINE_SELECT" ]]; then
   finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "$_sel_endpoint"
 fi
 
+# Implementer default: project override, local capacity, then configured cloud tiers.
+if [[ "$ROLE" == "implementer" ]]; then
+  config="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
+  role_pattern="$ROLE"
+  [[ "$TREE_MODE" -eq 1 ]] && role_pattern="tree:$ROLE"
+  # A malformed exclusion list stops here with exit 2 (seat_excluded exits by itself).
+  seat_excluded --model implementer-order-check || true
+  row="$(grep -iE "^\|[[:space:]]*(\*\*)?${role_pattern}(\*\*)?[[:space:]]*\|" "$config" 2>/dev/null | head -1 || true)"
+  if [[ -n "$row" ]]; then
+    model="$(echo "$row" | awk -F'|' '{print $3}' | tr -d ' *')"
+    mode="$(echo "$row" | awk -F'|' '{print $4}' | tr -d ' *')"
+    if valid_token "$model" && valid_token "$mode" && ! seat_excluded --model "$model" && node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$model"; then
+      tree_field=""; [[ "$TREE_MODE" -eq 1 ]] && tree_field=',"table":"tree"'
+      finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","source":"project"%s}' "$model" "$mode" "$tree_field")"
+    elif valid_token "$model" && valid_token "$mode" && seat_excluded --model "$model"; then
+      echo "warning: override row for ${role_pattern} names an excluded engine; using defaults" >&2
+    elif ! valid_token "$model" || ! valid_token "$mode"; then
+      echo "warning: ignoring override row for ${role_pattern} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
+    fi
+  fi
+  route=""
+  ROUTING_TABLE_JS_PATH="$SCRIPT_DIR/lib/routing-table.js"
+  # L/XL/S_compile name an engine the published list may not carry (GLM flash, 27B): take the
+  # head of that size's chain while its gateway slot is free, before the published-list probe.
+  if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 && "${SIZE_VALUE:-}" =~ ^(L|XL|S_compile)$ ]]; then
+    read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    switched="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-engine --model "$head_model" --endpoint "$head_endpoint" --size "$SIZE_VALUE")" || switched=""
+    route="$(node -e 'try {const r=JSON.parse(process.argv[1]); const to=r.to||(r.detail==="named_free"?r.from:null); if(to) console.log(JSON.stringify({model:to.model,runner:"local",endpoint:to.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$switched")"
+  fi
+  if [[ -z "$route" && "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
+    args=(--probe-only --role implementer --size "${SIZE_VALUE:-S}")
+    probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" "${args[@]}")" || rc=$?
+    if [[ "${rc:-0}" -eq 2 ]]; then exit 2; fi
+    route="$(node -e 'try {const r=JSON.parse(process.argv[1]); if(r.choose) console.log(JSON.stringify({model:r.model,runner:"local",endpoint:r.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$probe")"
+    if [[ -n "$route" ]]; then
+      local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
+      local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
+      if ! node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} || ! check_data_class "$local_model" "$local_endpoint"; then
+        route=""
+      fi
+    fi
+  fi
+  if [[ -z "$route" ]]; then
+    route="$(node "$SCRIPT_DIR/lib/implementer-order.js" resolve --size "${SIZE_VALUE:-S}")" || { echo 'engine_unavailable: no implementer seat' >&2; exit 1; }
+  fi
+  if [[ "$TREE_MODE" -eq 1 ]]; then
+    route="$(node -e 'const r=JSON.parse(process.argv[1]); r.table="tree"; console.log(JSON.stringify(r))' "$route")"
+  fi
+  model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
+  endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
+  # A local seat is not a role-pool roster entry: print it as the local-first path always has.
+  if [[ "$EMIT_COMMAND" -eq 0 && "$route" == *'"source":"local-first"'* ]]; then
+    check_data_class "$model" "$endpoint" || exit $?
+    printf '%s\n' "$route"
+    exit 0
+  fi
+  finish_ok "$model" "$route" "$endpoint"
+fi
+
 # ── Tree path ────────────────────────────────────────────────────────────────
 
 if [[ "$TREE_MODE" -eq 1 ]]; then
@@ -499,10 +558,14 @@ fi
 if [[ "$ROLE" == "foreman" ]]; then
   _skip=",${AUTOPILOT_FOREMAN_SKIP:-},"
   _foreman_route=""
-  for _rung in 'grok:grok-4.7' 'cursor:grok-4.7-low'; do
-    _rung_runner="${_rung%%:*}"
-    _rung_model="${_rung##*:}"
-    if [[ "$_rung_runner" == grok ]]; then _rung_bin="${GROK_BIN:-grok}"; else _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}"; fi
+  while IFS=$'\t' read -r _rung_runner _rung_model _rung_effort; do
+    case "$_rung_runner" in
+      grok) _rung_bin="${GROK_BIN:-grok}" ;;
+      cursor) _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}" ;;
+      codex) _rung_bin="${CODEX_BIN:-codex}" ;;
+      claude-native) _rung_bin="${CLAUDE_BIN:-claude}" ;;
+      *) continue ;;
+    esac
     [[ "$_skip" == *,${_rung_runner},* ]] && continue
     command -v "$_rung_bin" >/dev/null 2>&1 || continue
     # Quota skip (fleet 01MAHKD57QE2GQD5DT809D976X): a rung whose quota is exhausted
@@ -524,9 +587,9 @@ if [[ "$ROLE" == "foreman" ]]; then
       echo "warning: cursor rung skipped (broker socket active, requires composer model)" >&2
       continue
     fi
-    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"low\"}"
+    _foreman_route="{\"model\":\"${_rung_model}\",\"mode\":\"default\",\"agent\":\"\",\"runner\":\"${_rung_runner}\",\"effort\":\"${_rung_effort}\"}"
     break
-  done
+  done < <(node "$SCRIPT_DIR/lib/routing-table.js" foreman-order)
   if [[ -n "$_foreman_route" ]]; then
     _foreman_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_foreman_route")"
     finish_ok "$_foreman_model" "${_foreman_route%\}},\"source\":\"default\"}"

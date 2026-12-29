@@ -10,7 +10,7 @@ const paceSelect = require('../../scripts/pace-select.js');
 const { checkLane, loadPolicy, loadLanes } = require('../../scripts/lib/data-class-policy.js');
 const { BARRED_FAMILIES, familyOf } = require('../../scripts/lib/cn-model-dispatch-gate.js');
 
-const PREFERENCE = ['grok', 'codex', 'agy'];
+const PREFERENCE = require('../../scripts/lib/implementer-order').readOrder().flatMap(tier => tier.seats.map(seat => seat.key));
 // Runners scripts/dispatch-author.sh can run from a plain command (endpoint seats are not offered here).
 const RAIL_RUNNERS = new Set(['grok', 'codex', 'agy', 'cursor', 'kimi']);
 // capacity itself treats a reading older than 60 minutes as unknown.

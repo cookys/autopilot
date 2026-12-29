@@ -25,12 +25,29 @@ function runResolve(args, extraEnv = {}) {
 }
 
 test('resolve-dispatch.sh matches routing-table.json for every role and tree_role', () => {
-  const table = JSON.parse(fs.readFileSync(ROUTING_JSON, 'utf8'));
+  const table = routingTable.load();
+  const implEnv = { AUTOPILOT_LOCAL_FIRST: '0', AGY_BIN: process.execPath, CODEX_BIN: '/nonexistent-codex' };
   for (const [role, expected] of Object.entries(table.roles)) {
+    if (role === 'implementer') {
+      const actual = runResolve(['--role', role], implEnv);
+      assert.equal(actual.model, table.implementer_order.tiers[0].seats[0].model);
+      assert.equal(actual.source, 'implementer-order');
+      continue;
+    }
     const actual = runResolve(['--role', role]);
+    if (role === 'foreman' && table.foreman_order.some(seat => seat.model === actual.model)) {
+      assert.equal(actual.source, 'default');
+      continue;
+    }
     assert.deepEqual(actual, { ...expected, source: 'default' }, `role=${role}`);
   }
   for (const [role, expected] of Object.entries(table.tree_roles)) {
+    if (role === 'implementer') {
+      const actual = runResolve(['--role', role, '--tree'], implEnv);
+      assert.equal(actual.model, table.implementer_order.tiers[0].seats[0].model);
+      assert.equal(actual.table, 'tree');
+      continue;
+    }
     const actual = runResolve(['--role', role, '--tree']);
     assert.deepEqual(actual, { ...expected, table: 'tree', source: 'default' }, `tree role=${role}`);
   }

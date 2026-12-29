@@ -60,15 +60,15 @@
 
 其他 agent：[`AGENTS.md`](AGENTS.md)；[portability](references/multi-agent-portability.md)。
 
-[原始措辭](docs/dev/_archive/entry-docs/claude-md-detail.md)。session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,references,platforms,mods}/CLAUDE.md`；腳本裡組出的路徑不觸發載入，故漏了會出事的規則也留在本檔。
+session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,references,platforms,mods}/CLAUDE.md`；腳本裡組出的路徑不觸發載入，故漏了會出事的規則也留在本檔。
 
 ## 這個 repo 是什麼
 
-[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills、62 hooks (61 wired, 1 disabled)。
+34 skills、62 hooks (61 wired, 1 disabled)。
 
 ## Scripts（寧可腳本不靠判斷）
 
-**手寫機械步驟前先查 `scripts/`**：分組索引與全名單在 `scripts/CLAUDE.md`，說明在 [`docs/scripts-inventory.md`](docs/scripts-inventory.md)。
+**手寫機械步驟前先查 `scripts/`**（清單位置見上表）。
 
 - 新關卡：真事故、登記 gates-registry、14 天到期。
 - 每個新增或修改的檢查（gate、hook、scan）附反向對照：故意弄壞的案例先紅後綠（[evidence-discipline §58](references/evidence-discipline.md)）。

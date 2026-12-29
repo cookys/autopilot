@@ -1,6 +1,7 @@
 'use strict';
 // Worker profile: the tasks this seat holds, its worktree and branch, uncommitted change count.
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const { resolveSeatAddr, taskHeldBy } = require('../seat-addr.js');
 const { fleet, quota, gitSource, inFlightSource, taskFilterArgs, ID_RE, clipBytes } = require('./common.js');
@@ -20,7 +21,28 @@ function ownSessionOnly(transcriptPath, sessionId) {
   return parts.includes(sessionId) || path.basename(resolved, path.extname(resolved)) === sessionId;
 }
 
-function collect({ seat, timeoutMs, cwd, env, sessionId }) {
+/** Last operator (user) message of this session's own transcript, clipped to 300 chars; '' when unreadable, other-seat, or absent. */
+function lastOperator(transcriptPath, sessionId) {
+  try {
+    if (!ownSessionOnly(transcriptPath, sessionId)) return '';
+    const lines = fs.readFileSync(transcriptPath, 'utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let obj; try { obj = JSON.parse(lines[i]); } catch { continue; }
+      if (!obj || obj.type !== 'user' || !obj.message || typeof obj.message !== 'object') continue;
+      const c = obj.message.content;
+      let text = null;
+      if (typeof c === 'string') text = c.trim() || null;
+      else if (Array.isArray(c) && !c.some((b) => b && b.type === 'tool_result')) {
+        const joined = c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim();
+        text = joined || null;
+      }
+      if (text) return text.slice(0, 300);
+    }
+  } catch { /* missing/unreadable transcript: no operator line */ }
+  return '';
+}
+
+function collect({ seat, timeoutMs, cwd, env, sessionId, transcriptPath }) {
   const o = { timeoutMs, cwd, env, sessionId };
   const sources = {};
   const openIds = [];
@@ -47,7 +69,7 @@ function collect({ seat, timeoutMs, cwd, env, sessionId }) {
   sources.git = gitSource(o);
   sources['在途'] = inFlightSource(o);
   const summary = clipBytes(`worker tasks=${sources.tasks.total === undefined ? 'n/a' : sources.tasks.total} branch=${sources.git.branch || 'n/a'} dirty=${sources.git.dirty_files}`, 160);
-  return { sources, hub_truncated: false, open_ids: openIds, work_cursor: workCursor, summary, last_operator: '' };
+  return { sources, hub_truncated: false, open_ids: openIds, work_cursor: workCursor, summary, last_operator: lastOperator(transcriptPath, sessionId) };
 }
 
-module.exports = { collect, computeWorkCursor, ownSessionOnly };
+module.exports = { collect, computeWorkCursor, ownSessionOnly, lastOperator };

@@ -12,7 +12,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
+const { readContextBudget, applyPerModel, perModelWindow } = require('../scripts/lib/config-path.js');
+const { resolveWindowTokens, inferWindowTokens, tiersForKnownWindow } = require('./context-budget-lib.js');
 const { budgetWarning } = require('../scripts/lib/compaction-handoff.js');
 const HOOK = path.join(__dirname, 'context-budget.js');
 
@@ -113,12 +114,12 @@ function usageLine(tokens) {
   return JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: {
     input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
 }
-function runHook(config, model, extraEnv = {}) {
+function runHook(config, model, extraEnv = {}, tokens = 210_000) {
   const dir = tmp();
   const cfgFile = path.join(dir, 'config.json');
   fs.writeFileSync(cfgFile, JSON.stringify(config));
   const tpath = path.join(dir, 't.jsonl');
-  fs.writeFileSync(tpath, `${usageLine(210_000)}\n`);
+  fs.writeFileSync(tpath, `${usageLine(tokens)}\n`);
   const sid = 'pm-session';
   const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0 };
   if (model) seed.knownModel = model;
@@ -140,6 +141,55 @@ test('hook: the remembered model picks the tiers (fable T2 200k fires at 210k; o
   assert.doesNotMatch(runHook(cfg, 'claude-opus-4-8[1m]').stderr, /Context budget T/);
   assert.doesNotMatch(runHook(cfg, undefined).stderr, /Context budget T/);
   assert.doesNotMatch(runHook(cfg, 'claude-fable-5', { AUTOPILOT_CONTEXT_BUDGET_T2: '400000' }).stderr, /Context budget T/);
+});
+
+test('per-model window: glimmer* 393216/350000 beats inference at 250k, never 1M/850k', () => {
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { window: 393_216, autoCompactWindow: 350_000 } } } };
+  const c = read(cfg, {}, 'glimmer-1.5');
+  assert.deepStrictEqual(perModelWindow(c, 'glimmer-1.5'), { window: 393_216, autoCompactWindow: 350_000 });
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: perModelWindow(c, 'glimmer-1.5').window }), 393_216);
+  const tiers = tiersForKnownWindow(c, 393_216, 'session', 350_000);
+  assert.strictEqual(tiers.inferredWindow, 393_216);
+  assert.notStrictEqual(tiers.t2, 850_000);
+  assert.strictEqual(tiers.compactionPoint, 350_000);
+});
+
+test('no per-model config: inference fallback unchanged (250k -> 1M)', () => {
+  assert.strictEqual(inferWindowTokens(250_000), 1_000_000);
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000 }), 1_000_000);
+  assert.strictEqual(perModelWindow(read({ context_budget: {} }, {}, 'x-1'), 'x-1'), null);
+});
+
+test('per-model window 262144 for a 250k observation resolves to 262144, live wins over configured', () => {
+  const c = read({ context_budget: { per_model: { 'small-*': { window: 262_144 } } } }, {}, 'small-1');
+  assert.deepStrictEqual(perModelWindow(c, 'small-1'), { window: 262_144 });
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: 262_144 }), 262_144);
+  assert.strictEqual(resolveWindowTokens({ observedMax: 250_000, configuredWindow: 262_144, liveWindow: 1_000_000 }), 1_000_000);
+});
+
+test('illegal per-model window values warn and are ignored', () => {
+  const c = read({ context_budget: { per_model: {
+    'str-*': { window: '393216' },
+    'over-*': { window: 262_144, autoCompactWindow: 300_000 },
+    'ok-*': { window: 393_216, autoCompactWindow: 350_000 },
+  } } }, {}, 'str-1');
+  const w = c.warnings.join('\n');
+  assert.match(w, /"str-\*" window "393216" is not a positive integer/);
+  assert.match(w, /"over-\*" autoCompactWindow 300000 exceeds window 262144/);
+  assert.strictEqual(perModelWindow(c, 'str-1'), null);
+  assert.deepStrictEqual(perModelWindow(c, 'over-1'), { window: 262_144 });
+  assert.deepStrictEqual(perModelWindow(c, 'ok-1'), { window: 393_216, autoCompactWindow: 350_000 });
+});
+
+test('hook: switching knownModel re-derives window/T2 from the new model (acw cache keyed by model)', () => {
+  const cfg = { context_budget: { soft_trigger: 0, hard_trigger: 0, per_model: {
+    'big-*': { window: 393_216, autoCompactWindow: 350_000 },
+    'small-*': { window: 262_144 },
+  } } };
+  // big: point 350k -> t2 300k cap, 250k stays quiet; small: window 262144 -> t2 212144, 250k fires.
+  assert.doesNotMatch(runHook(cfg, 'big-1', {}, 250_000).stderr, /Context budget T/);
+  assert.match(runHook(cfg, 'small-1', {}, 250_000).stderr, /Context budget T[23]/);
+  assert.match(runHook(cfg, 'small-1', {}, 250_000).stderr, /per_model/);
 });
 
 test('hook: model.id of the fresh statusline live file picks the tiers', () => {

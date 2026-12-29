@@ -24,7 +24,7 @@ const CARRY_TRIGGERS = new Set(['precompact', 'stop', 'seat-close']);
 
 function parseArgs(argv) {
   const o = {};
-  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--seat-lease-id': 'seat_lease_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
+  const map = { '--seat': 'seat', '--role': 'role', '--trigger': 'trigger', '--session-id': 'session_id', '--transcript-path': 'transcriptPath', '--seat-lease-id': 'seat_lease_id', '--model-note-file': 'noteFile', '--expected-prev-seq': 'expected_prev_seq', '--event-id': 'event_id', '--source-timeout-ms': 'timeoutMs', '--cwd': 'cwd' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--no-carry') { o.noCarry = true; continue; }
     const k = map[argv[i]];
@@ -74,7 +74,7 @@ function write(opts) {
   if (!['pm', 'worker'].includes(role)) return { exit: 3, error: '--role must be pm or worker' };
   if (!store.TRIGGERS.has(trigger)) return { exit: 3, error: 'bad --trigger' };
   const timeoutMs = Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 3000);
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id, transcriptPath: opts.transcriptPath });
 
   if (trigger === 'precompact' && (opts.noteFile || opts.noteObj)) return { exit: 3, error: 'precompact never writes a new model section (it carries the previous one)' };
   let noteText = null;

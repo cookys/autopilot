@@ -80,6 +80,31 @@ test('a failed tasks read names itself in the handoff instead of leaving the lis
   assert.notStrictEqual(sec.status, 'ok');
 });
 
+test('worker last_operator: last own user message, clipped to 300 chars', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op-'));
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, [
+    JSON.stringify({ type: 'user', message: { content: 'first' } }),
+    JSON.stringify({ type: 'assistant', message: { content: 'done' } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }),
+    JSON.stringify({ type: 'user', message: { content: 'x'.repeat(400) } }),
+  ].join('\n'));
+  assert.strictEqual(worker.lastOperator(tp, 'S1').length, 300);
+  assert.match(worker.lastOperator(tp, 'S1'), /^x+$/);
+});
+
+test('worker last_operator: other-seat transcript and missing transcript give empty, no throw', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op2-'));
+  const dir = path.join(d, 'OTHER'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: 'secret' } }) + '\n');
+  assert.strictEqual(worker.lastOperator(tp, 'S1'), '');
+  assert.strictEqual(worker.lastOperator(path.join(d, 'nope.jsonl'), 'S1'), '');
+  assert.strictEqual(worker.lastOperator(undefined, 'S1'), '');
+  assert.strictEqual(worker.lastOperator(tp, undefined), '');
+});
+
 test('worker profile tasks read is scoped the same way and still writes on failure', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-worker-'));
   const rows = [{ task_id: '01MAAEAAAAAAAAAAAAAAAAAA', state: 'running', title: 'open', assignee_addr: 'ns/courier/member1' }];

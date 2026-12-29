@@ -127,6 +127,9 @@ function selectEngine(options = {}) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
   if (options.cwd === undefined) options.cwd = suiteRepoDir;
+  // The cn-limit gate is exercised explicitly (cnLimitChecked:false); the rest of
+  // the suite tests routing itself, so default to the checked state here.
+  if (!Object.prototype.hasOwnProperty.call(options, 'cnLimitChecked')) options.cnLimitChecked = true;
   return rawSelectEngine({ ...options, roles: { ...(options.roles || loadRoles()), implementer_tiers: undefined }, env });
 }
 
@@ -222,7 +225,7 @@ function cli(args, envExtra = {}) {
       delete env[k];
     }
   }
-  return spawnSync(process.execPath, [CLI, ...args], {
+  return spawnSync(process.execPath, [CLI, ...args, '--cn-limit-checked'], {
     encoding: 'utf8',
     env,
     input: '',
@@ -400,7 +403,8 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
   assert.deepEqual(withoutRankedCandidates(res), {
     engine: 'minimax',
     runner: 'cc-shim',
-    model: 'MiniMax-M3.1-Flash',
+    // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
+    model: 'MiniMax-M4',
     endpoint: 'minimax',
     pool: 'minimax',
     slack_pts: null,
@@ -822,7 +826,8 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
   assert.deepEqual(withoutRankedCandidates(out), {
     engine: 'minimax',
     runner: 'cc-shim',
-    model: 'MiniMax-M3.1-Flash',
+    // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
+    model: 'MiniMax-M4',
     endpoint: 'minimax',
     pool: 'minimax',
     slack_pts: null,
@@ -904,7 +909,8 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
   assert.deepEqual(withoutRankedCandidates(res), {
     engine: 'minimax',
     runner: 'cc-shim',
-    model: 'MiniMax-M3.1-Flash',
+    // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
+    model: 'MiniMax-M4',
     endpoint: 'minimax',
     pool: 'minimax',
     slack_pts: null,
@@ -4073,7 +4079,8 @@ test('(route5b 6b) expiry_window five_hour: three picks in the current window st
     const nowMs = Date.parse('2026-12-20T10:00:00Z');
     const manifest = (i, startedAt) => ({
       run_id: `mm-${i}`, role: 'implementer', runner: 'cc-shim', endpoint: 'minimax',
-      model: 'MiniMax-M3.1-Flash', started_at: startedAt, ended_at: startedAt + 60 * 1000, final_status: 'completed', commit: 'abc1234',
+      // Current implementer seat model (implementer_order -> role_models.implementer.minimax).
+      model: 'MiniMax-M4', started_at: startedAt, ended_at: startedAt + 60 * 1000, final_status: 'completed', commit: 'abc1234',
     });
     // Three MiniMax picks inside the current epoch-aligned 5-hour window.
     for (let i = 0; i < 3; i += 1) {
@@ -4357,4 +4364,30 @@ test('claude-native fallback: excludeFamily anthropic bars the confirmed fallbac
   assert.equal(r.engine, null);
   assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'excluded_family'),
     JSON.stringify(r.filtered));
+});
+
+test('(cn-limit) implementer: non-code brief blocks minimax (cn_code_only); code brief admits it; cnLimitChecked:true admits without a brief', () => {
+  const roles = { ...loadRoles(), implementer: ['minimax'] };
+  const pace = { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] };
+  const base = { pace, roles, role: 'implementer', checkEndpoint: allEndpointsReady, cwd: suiteRepoDir };
+  const nonCodeBrief = path.join(testLiveDir, 'brief-noncode.md');
+  fs.writeFileSync(nonCodeBrief, '# 任務\n\n請撰寫使用文件說明。\n');
+  const codeBrief = path.join(testLiveDir, 'brief-code.md');
+  fs.writeFileSync(codeBrief, '任務類型：純程式碼\n\n修復 pace-select 的選路。\n');
+
+  // (a) Gate on (cnLimitChecked:false), non-code brief: minimax is blocked, never picked.
+  const blocked = selectEngine({ ...base, cnLimitChecked: false, files: [nonCodeBrief] });
+  assert.notEqual(blocked.engine, 'minimax');
+  assert.ok(
+    blocked.candidates.some((c) => c.engine === 'minimax' && c.reason === 'cn_code_only')
+      || blocked.filtered.some((f) => f.reason === 'cn_code_only'),
+    `expected cn_code_only for minimax, got candidates=${JSON.stringify(blocked.candidates)} filtered=${JSON.stringify(blocked.filtered)}`);
+
+  // (b) Same gate on, but the brief is pure code: minimax is selectable.
+  const codePick = selectEngine({ ...base, cnLimitChecked: false, files: [codeBrief] });
+  assert.equal(codePick.engine, 'minimax', JSON.stringify(codePick));
+
+  // (c) Harness default (cnLimitChecked:true via the wrapper) admits minimax with no brief at all.
+  const checkedPick = selectEngine({ ...base });
+  assert.equal(checkedPick.engine, 'minimax', JSON.stringify(checkedPick));
 });

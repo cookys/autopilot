@@ -12,7 +12,7 @@ import type { DecideState, LiveSnapshot, PaneLine, PaneTab, Seg, SlotId } from '
 import { GLYPHS } from '../tux/glyphs.ts'
 import { PALETTE } from '../tux/palette.ts'
 import { actionSeg, cardParas, dimProps, drawSeg, forgeBar, moreSeg, wrapPlain } from './ui'
-import { fixedWindow, followsTail, thumbOf } from './scrollmath'
+import { fixedWindow, thumbOf } from './scrollmath'
 import type { ScrollModel } from './scrollmath'
 import type { ForgeSegment } from './ui'
 import { barRule, barStrip, decideBandPlan, pageBarStrip } from './tabs'
@@ -756,7 +756,6 @@ export function cardSplit(el: { Box: El; Text: El; Button?: El }, t: T, o: { top
   const fixed = 1 + o.strip.length // the rule and the strip
   const fits = o.top.length <= o.room - fixed
   const winRows = Math.max(1, fits ? o.room - fixed : o.room - fixed - 1) // an overflowing window gives one more row to the page Buttons
-  if (followsTail(o.model)) o.model.offset = Math.max(0, o.top.length - winRows)
   const win = fixedWindow(o.top.length, winRows, o.model)
   const th = thumbOf(o.top.length, winRows, win.offset)
   const shown = o.top.slice(win.offset, win.offset + win.rows)

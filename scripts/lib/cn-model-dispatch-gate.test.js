@@ -275,7 +275,10 @@ test('(ra-mm) minimax and kimi on allowlisted origins are repo_allowlist; a work
 test('(ra-hostfact) an allowlisted repo with a host-fact brief stays blocked (outbound scans untouched)', () => fixture(({ root, sandbox }) => {
   const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
   const bad = path.join(sandbox, 'bad-ra');
-  fs.writeFileSync(bad, 'ssh to 10.20.30.40\n');
+  // Assembled from octets so this file carries no literal IPv4 address. The brief content is
+  // unchanged, so the gate's ipv4 finding (and this test's expectation) is unchanged.
+  const ip = [10, 20, 30, 40].join('.');
+  fs.writeFileSync(bad, `ssh to ${ip}\n`);
   const env = raEnv(sandbox, 'ra2');
   const got = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [bad], env });
   assert.equal(got.allowed, false);

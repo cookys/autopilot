@@ -104,7 +104,7 @@ An unknown still open once its rungs are spent or skipped is the research result
 
 | Size | Plan |
 |------|------|
-| M | Entry gates 1–5 (§ intent) first. In-session: unit list (one task each), the verify command, acceptance. Write the in-session plan to a file so the rail can review it, then go to `plan-review`: either run the plan review (`check-phase-review-receipt.js --plan-artifact … --dispositions …` exits 0) or, only when `bash scripts/resolve-review-loop.sh --field plan_review` resolves to `off`, record and validate an opt-out receipt (`node scripts/hetero-review-loop.js opt-out --phase <phase> --knob plan_review --ledger <ledger> --repo-root <repo>`, then `node scripts/check-phase-review-receipt.js --ledger <ledger> --phase <phase> --branch <b>`). Skipping the node is not accepted |
+| M | Entry gates 1–5 (§ intent) first. In-session: unit list (one task each), the verify command, acceptance. Write the in-session plan to a file, then advance through `plan-review` — no plan review, no receipt |
 | L, XL | User-provided plan ⇒ use it. Needs design ⇒ design it yourself, then write the plan and continue. Consult only for hard-to-reverse or shared-architecture decisions. Write it to `<plans_dir>/YYYY-MM-DD-<feature-name>.md` (`<plans_dir>` is `bash scripts/resolve-project-paths.sh --field plans_dir`, without a trailing `/`) per [references/plan-template.md](../../../references/plan-template.md) and confirm it is on disk (`ls`) before `--to plan-review` — no code before it. Project setup is mandatory even with a user-provided plan: project directory, branch, project index (bootstrap commands per project config) |
 
 **Consult before design (L, XL; the ladder's U1 at this call site)**: `node scripts/probe-unknown.js classify

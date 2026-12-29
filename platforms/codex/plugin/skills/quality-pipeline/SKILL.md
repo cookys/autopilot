@@ -74,7 +74,7 @@ Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-q
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **XS / S** | affected tests pass, then merge with a valid code-review receipt | A valid receipt is required before merge: `scripts/land-branch.js` refuses a non-`SHIP-AS-IS` review or a review whose `head_sha` is not the branch tip, so merging first and reviewing in the background is not accepted. Only findings on shared core, credentials, data migration, and root tools — or a finding with a reachable failure scenario — block the merge, by a reviewer from a different family than the author; other findings are dispositioned non-blocking in the review |
+| **XS / S** | affected tests pass, then proceed to `qc-gate`; merge only in `finish-flow` after `qc-gate` passes | Shared core, credentials, data migration, root tools: pre-merge review by a different family, merged via `scripts/land-branch.js` only with a `SHIP-AS-IS` receipt at the branch tip. All other diffs: review does not block merging; `finish-flow` merges with `git merge --no-ff`, then background review; a reachable finding opens a fix or a revert |
 | **M / L / XL** | test → scan → completeness → review | all steps |
 | **urgent (`!`)** | test → review | skip scan/completeness for speed |
 

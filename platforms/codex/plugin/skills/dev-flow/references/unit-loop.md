@@ -5,14 +5,11 @@
 
 ### plan-review (the rail writes the stage)
 
-Invoke `autopilot:hetero-review` with the plan file (plan loop) for M, L and XL plans. Gate: a frozen rubric plus `node
-scripts/check-phase-review-receipt.js --plan-artifact <file> --dispositions <file>` exiting 0, or a valid opt-out
-receipt when `bash scripts/resolve-review-loop.sh --field plan_review` resolves to `off`. For M, either path is
-accepted: run the plan review as above, or — only when the knob resolves to `off` — record and validate an opt-out
-receipt: `node scripts/hetero-review-loop.js opt-out --phase <phase> --knob plan_review --ledger <ledger> --repo-root <repo>`
-then `node scripts/check-phase-review-receipt.js --ledger <ledger> --phase <phase> --branch <b>`. Do not skip the
-node: M's walk in `scripts/stage-graph.js` includes `plan-review`, and leaving it without one of the two receipts
-above is not a completed plan-review. Enforcer: `scripts/check-phase-review-receipt.js`
+M: the in-session plan (unit list, verify command, acceptance) is written to a file, then advance through the
+node — no hetero-review, no plan-review receipt. L and XL: invoke `autopilot:hetero-review` with the plan file
+(plan loop). Gate: a frozen rubric plus `node scripts/check-phase-review-receipt.js --plan-artifact <file>
+--dispositions <file>` exiting 0, or a valid opt-out receipt when `bash scripts/resolve-review-loop.sh --field
+plan_review` resolves to `off`. Enforcer: `scripts/check-phase-review-receipt.js`
 ([references/hetero-loops.md#plan-review-gate--frozen-rubrics](hetero-loops.md#plan-review-gate--frozen-rubrics)).
 
 ### implement
@@ -69,13 +66,14 @@ it ⇒ do NOT defer; unsure ⇒ do not defer, proceed. A passing deferral = one 
 
 ### code-review (the rail writes the stage)
 
-After all units, invoke `autopilot:hetero-review` (code loop) on the full diff, `--phase full --phase-base
-<base_ref>`. Strength = the distinct model families `bash scripts/resolve-review-loop.sh --field
-required_review_families` resolves from risk and roster — low risk defaults to one family with a fresh-context
-reviewer; a shortfall goes through `on_engine_unavailable`, never silently lowered. Gate: `node
-scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b> --phase-base "$(cat
-<ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS chain or explicit opt-out). `FIX-THEN-SHIP` ⇒ back to `implement`
-(not on the urgent-low path, where each finding opens a new `S` task instead).
+Two merge paths, decided by category, both merged later in `finish-flow` — this step never merges. Shared core, credentials, data migration, root tools: invoke
+`autopilot:hetero-review` (code loop) on the full diff, `--phase full --phase-base <base_ref>`, by a reviewer from a
+different family than the author. Gate: `node scripts/check-phase-review-receipt.js --ledger <ledger> --phase full
+--branch <b> --phase-base "$(cat <ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS, `head_sha` at the branch tip).
+Merge only via `scripts/land-branch.js`; `FIX-THEN-SHIP` ⇒ back to `implement` (not on the urgent-low path, where
+each finding opens a new `S` task instead). All other diffs: review does not block merging; affected tests pass, then
+proceed to `qc-gate`; after `qc-gate` passes, `finish-flow` merges with `git merge --no-ff` (not via
+`land-branch.js`); review in the background after the merge, and a reachable finding opens a fix or a revert.
 
 ### qc-gate
 
@@ -84,7 +82,7 @@ scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b
 | Size | Gate |
 |------|------|
 | XS, S | Project-config gate (default: lint + test); risk flags (money, auth/security, production protocol) ⇒ `autopilot:quality-pipeline` instead. Before committing, check no feature was added beyond the original goal — if one was, remove it or note it on the fleet task and continue |
-| M, L, XL | `autopilot:quality-pipeline` (per-size flags from project config), at most 3 fix-review rounds; requires a valid code-review receipt (urgent-low excepted) and, for L/XL, the plan-review receipt. A valid receipt is required before merge at every size: `scripts/land-branch.js` refuses a non-`SHIP-AS-IS` review or a review whose `head_sha` is not the branch tip (content-tree-equal only), so merging first and reviewing in the background is not an accepted path. Only findings on shared core, credentials, data migration and root tools — or a finding with a reachable failure scenario — block the merge; other findings are dispositioned non-blocking in the review, they do not license merging without a receipt |
+| M, L, XL | `autopilot:quality-pipeline` (per-size flags from project config), at most 3 fix-review rounds; for L/XL, the plan-review receipt. No merge here: after this gate passes, `finish-flow` merges — four categories via `land-branch.js`, others with `git merge --no-ff`, background review after |
 
 A failure loops back to `implement`. XS/S commit after the gate (bug: message states root cause + what was wrong +
 how it is fixed).

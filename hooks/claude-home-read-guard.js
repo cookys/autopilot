@@ -5201,6 +5201,70 @@ function briefBodies(command) {
   return listed ? bodies : [];
 }
 
+// 01MB1KJT66ST7SR1BK6W7555DJ: fd -x/-X/--exec/--exec-batch runs its command on every
+// match, so a search rooted in a protected home reads pool files even when no literal
+// protected path appears. Deny-only layer: pre-flag operands that resolve into a
+// protected home, or a search root (explicit path operand, else cwd) inside a
+// protected home combined with a read command in the exec string.
+function fdExecHit(ws, payload, cwd, homes) {
+  const args = ws.slice(1);
+  let flagIdx = -1; let attached = null; let endOptions = false;
+  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'g', 'c', 's', 'm', 'j', 'I']);
+  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'glob', 'color', 'threads', 'min-depth', 'absolute-path', 'base-directory', 'full-path', 'changed-within', 'exclude']);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && (a === '--exec' || a === '--exec-batch')) { flagIdx = i; break; }
+    if (!endOptions && (a.startsWith('--exec=') || a.startsWith('--exec-batch='))) { flagIdx = i; attached = a.slice(a.indexOf('=') + 1); break; }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      const cluster = a.slice(1);
+      const xAt = cluster.search(/[xX]/);
+      if (xAt >= 0) { flagIdx = i; attached = cluster.slice(xAt + 1) || null; break; }
+      const last = cluster[cluster.length - 1];
+      if (FD_VALUE_SHORT.has(last) && cluster.length === 1) i++;
+    }
+  }
+  if (flagIdx < 0) return null;
+  const execTokens = [];
+  if (attached) execTokens.push(attached);
+  for (let i = flagIdx + 1; i < args.length; i++) {
+    if (args[i] === ';' || args[i] === '+') break;
+    execTokens.push(args[i]);
+  }
+  const execCmd = execTokens.length ? path.basename(execTokens[0]) : '';
+  const isProtected = (raw) => {
+    const p = expand(raw, cwd);
+    if (ancestorOfHome(p, homes)) return p;
+    for (const h of homes) { const rh = realOrLexical(h); if (p === rh || p.startsWith(rh + path.sep)) return p; }
+    if (targetDecision(p, payload, { resolved: true })) return p;
+    return null;
+  };
+  // Pre-flag operands, skipping values of options that take them.
+  const operands = [];
+  endOptions = false;
+  for (let i = 0; i < flagIdx; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && a.startsWith('--')) {
+      const name = a.slice(2).split('=')[0];
+      if (FD_VALUE_LONG.has(name) && !a.includes('=')) i++;
+      continue;
+    }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      const cluster = a.slice(1);
+      if (cluster.length === 1 && FD_VALUE_SHORT.has(cluster)) i++;
+      continue;
+    }
+    if (!a.startsWith('-') || a === '-') operands.push(a);
+  }
+  const searchRoots = operands.length > 1 ? operands.slice(1) : [];
+  for (const op of operands) { const hit = isProtected(op); if (hit) return hit; }
+  if (!READ_COMMANDS.has(execCmd)) return null;
+  const roots = searchRoots.length ? searchRoots : [cwd];
+  for (const root of roots) { const hit = isProtected(root); if (hit) return hit; }
+  return null;
+}
+
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -5592,6 +5656,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const procLinks = cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null;
     const read = READ_COMMANDS.has(cmd) || Boolean(procLinks); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
+      if (cmd === 'fd') { const fdHit = fdExecHit(ws, { ...payload, cwd }, cwd, homes); if (fdHit) { if (!deniedTrigger.has(fdHit)) deniedTrigger.set(fdHit, ws[1] || ''); return fdHit; } }
       let pathArgs;
       if (cmd === 'find' && plainNameFind) {
         pathArgs = plainNameFindDirs(ws.slice(1));

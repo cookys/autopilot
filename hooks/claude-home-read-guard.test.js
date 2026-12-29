@@ -7050,6 +7050,13 @@ test('01MATMAXSKJW23Q3356C76WXA7 guardvar2 resolved-arg, logOutside and fd check
   denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> ${path.join(dir, 'outside', 'take.out')}`));
 });
 
+test('01MB1KJT66ST7SR1BK6W7555DJ fd exec search root in protected home denies, project cwd allows', () => {
+  denied(call('Bash', { command: 'fd -x cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec-batch cat' }, {}, home));
+  allowed(call('Bash', { command: 'fd -x cat' }, {}, cwd));
+});
+
 test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {
   const dir = fs.mkdtempSync(path.join(temp, 'guardvar4-'));
   const C = path.join(dir, 'cs');

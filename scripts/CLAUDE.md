@@ -14,12 +14,13 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 - `land-fields-check.js`: first-parent merges vs `[land]` lines; `--apply` backfills.
 - `lib/land-writeback.js`.
 - `fleet-rows.js`: the live panel's slim `fleet tasks --tree --json` reader; contract in script header.
+- `seat/seat-ship.sh` `seat/seat-reap.sh`: 機隊身分提交推送、收分支工作樹（測試 seat-tools.test.sh）
 
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. 
 
 Group index (all names live in the index file): Dispatch rails; Routing & config resolution; Capacity advice; Worktree & branch lifecycle; Mission, campaign & session state; Session efficiency; Engine capability & qualification; Execution profiles; Root-scan guard; Diff scanning & anti-gaming; Verification & review synthesis; Task tree & risk; Single home; Sync, drift & release gates; Setup & install; Skills tooling, evals & measurement; Shared JSON & store primitives; Review family gate; Transcript data class; Line-status observation; PM, seat & operator-card tooling; Test helpers.
 
-**A script existing is not evidence it is running.** An age threshold left at `0`, a hook never installed, a scanner keyed on an id the residue did not carry: built, tested, documented, and doing nothing. When a script is supposed to protect something, check that it actually fires. Same family: a module with zero callers, a suite that passes with the gate deleted, a green test writing fixture rows into the real store. Read [`references/evidence-discipline.md`](../references/evidence-discipline.md) before recording anything as verified.
+**A script existing is not evidence it is running.** An age threshold left at `0`, a hook never installed, a scanner keyed on an id the residue did not carry: built, tested, documented, and doing nothing. When a script is supposed to protect something, check that it actually fires. Same family: a module with zero callers, a suite that passes with the gate deleted. Read [`references/evidence-discipline.md`](../references/evidence-discipline.md) before recording anything as verified.
 
 **Negative control**: any new/modified check ships a deliberately broken case shown red before green ([evidence-discipline §58](../references/evidence-discipline.md)).
 
@@ -33,7 +34,7 @@ If you replace an LLM-judgment step with a script, **wire it in**:
 3. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
 4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
 
-Without all four the script is dead code. Discovery is not the whole job: a script wired in but switched off is dead code that looks alive.
+Without all four the script is dead code.
 
 **Row shape rule**: each row is an index entry (purpose, call condition, canonical pointer). Keep release history and incident detail in `CHANGELOG.md`, references, or script headers; `check-claude-md-inventory.js` enforces line and byte caps.
 

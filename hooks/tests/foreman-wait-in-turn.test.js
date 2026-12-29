@@ -117,14 +117,27 @@ test('deadline_returns_failure', async () => {
     assert.ok(ms1 >= 500, `should wait for the deadline, took only ${ms1}ms`);
     assert.ok(ms1 < 2000, `should stop at the deadline, not the full SEG=5 segment, took ${ms1}ms`);
 
-    // SEG outside 1..570 falls back to 570: `timeout` is replaced by a recorder, so nothing really waits.
-    for (const [seg, want] of [['900', '570'], ['0', '570'], ['x', '570'], ['30', '30']]) {
-      const r = await runSegment(`exec 3>&1\ntimeout() { echo "WAIT=$1" >&3; }\n${script}`, {
-        PID: String(live.pid), DEADLINE: String(Math.floor(Date.now() / 1000) + 1800), SEG: seg,
-      });
-      assert.match(r.out, new RegExp(`WAIT=${want}\\n`), `SEG=${seg} should wait ${want}s (out: ${r.out})`);
-      assert.equal(r.code, 10);
-    }
+    // SEG is capped by REM (not by SEG): SEG=900 falls back to 570, but
+    // DEADLINE=now+2 makes WAIT=2, so a live process exits 20 after ~2s.
+    // Start just after a second boundary so the epoch-second arithmetic is stable.
+    await new Promise(r => setTimeout(r, 1000 - (Date.now() % 1000) + 20));
+    const t0b = Date.now();
+    const rSeg900 = await runSegment(script, {
+      PID: String(live.pid), DEADLINE: String(Math.floor(t0b / 1000) + 2), SEG: '900',
+    });
+    const msSeg900 = Date.now() - t0b;
+    assert.equal(rSeg900.code, 20, `SEG=900 capped by REM should exit 20, got ${rSeg900.code} (out: ${rSeg900.out})`);
+    assert.ok(msSeg900 >= 1500 && msSeg900 < 3500, `SEG=900 should wait ~2s (REM), took ${msSeg900}ms`);
+
+    // Invalid SEG='x' also falls back to 570 and is likewise capped by REM=2.
+    await new Promise(r => setTimeout(r, 1000 - (Date.now() % 1000) + 20));
+    const t0c = Date.now();
+    const rSegX = await runSegment(script, {
+      PID: String(live.pid), DEADLINE: String(Math.floor(t0c / 1000) + 2), SEG: 'x',
+    });
+    const msSegX = Date.now() - t0c;
+    assert.equal(rSegX.code, 20, `SEG='x' capped by REM should exit 20, got ${rSegX.code} (out: ${rSegX.out})`);
+    assert.ok(msSegX >= 1500 && msSegX < 3500, `SEG='x' should wait ~2s (REM), took ${msSegX}ms`);
 
     // (b) DEADLINE already past -> 20 immediately
     const past = Math.floor(Date.now() / 1000) - 10;

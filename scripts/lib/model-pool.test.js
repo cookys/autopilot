@@ -1430,3 +1430,51 @@ test('pool-rows lists the role pool in order (cloud then local), empty pool stay
   const noRole = spawnSync(process.execPath, [SHOW_JS, 'pool-rows'], { env: envFor(box), encoding: 'utf8' });
   assert.equal(noRole.status, 2);
 });
+
+// --- Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: repo slug allowlist + private-lane code families ---
+// One source of truth: cn-repo-allowlist-families.json carries repo_allowlist_slugs and
+// private_lane_code_families; the dispatch gate and the lane gate both read them through
+// these readers. A feed section that lacks the keys (an older feed or cache) falls back
+// to the builtin file, so the operator's list never disappears by omission.
+
+test('repoAllowlistSlugs and privateLaneCodeFamilies read the builtin data list', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const env = envFor(box);
+  modelPool.resetMemo();
+  assert.deepEqual(modelPool.repoAllowlistSlugs({ env }), ['cookys/autopilot', 'cookys/fleet']);
+  assert.deepEqual(modelPool.privateLaneCodeFamilies({ env }), ['minimax', 'moonshot']);
+});
+
+test('a feed section without the new keys: the readers fall back to the builtin list', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.cn_repo_allowlist_families = { repo_allowlist_families: ['moonshot', 'minimax', 'deepseek'] };
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  modelPool.resetMemo();
+  const loaded = modelPool.loadModelPool({ env });
+  assert.equal(loaded.source, 'feed');
+  assert.equal(loaded.doc.cn_repo_allowlist_families.repo_allowlist_slugs, undefined);
+  assert.deepEqual(modelPool.repoAllowlistSlugs({ env }), ['cookys/autopilot', 'cookys/fleet']);
+  assert.deepEqual(modelPool.privateLaneCodeFamilies({ env }), ['minimax', 'moonshot']);
+});
+
+test('validate rejects a malformed repo_allowlist_slugs or private_lane_code_families', () => {
+  assert.equal(modelPool.validate(modelPool.builtinDoc()), '');
+  const badSlugs = modelPool.builtinDoc();
+  badSlugs.cn_repo_allowlist_families = { ...badSlugs.cn_repo_allowlist_families, repo_allowlist_slugs: 'cookys/fleet' };
+  assert.equal(modelPool.validate(badSlugs), 'cn_repo_allowlist_slugs');
+  const badFams = modelPool.builtinDoc();
+  badFams.cn_repo_allowlist_families = { ...badFams.cn_repo_allowlist_families, private_lane_code_families: ['minimax', 42] };
+  assert.equal(modelPool.validate(badFams), 'private_lane_code_families');
+});
+
+test('the opencode deepseek hint no longer says "never private repos" (the gate allows allowlisted origins)', () => {
+  const doc = modelPool.builtinDoc();
+  const rows = doc.role_pools.implementer.cloud;
+  const ds = rows.find((r) => r.model === DEEPSEEK);
+  assert.ok(ds, 'the deepseek row exists');
+  assert.doesNotMatch(ds.hint, /never private repos/);
+  assert.match(ds.hint, /cookys\/fleet/);
+});

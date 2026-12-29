@@ -1,0 +1,90 @@
+{
+  "_note": "重放已知問題一：llm-gw 席（fleet-glm--claude，GLM 呼叫經 llm-gw endpoint）單次呼叫超過 20 萬 token 的呼叫占用量占比 39%（390000/1000000 token；門檻 >10%）——seat-waste-daily.py 重放這份快照時指標 1 應觸發。其余兩席給 below-threshold 的逐呼叫資料，讓三席都出表。 時間錨點：now_ms 1798516800000（2026-12-29T04:00:00Z），指標 1 與時鐘無關，錨點只釘 history 日期。",
+  "now_ms": 1798516800000,
+  "usage": {
+    "cookys/example-host/fleet-glm--claude": {
+      "calls": [
+        {
+          "call_id": "glm-c1",
+          "model": "glm-5.3",
+          "input_tokens": 250000,
+          "output_tokens": 140000
+        },
+        {
+          "call_id": "glm-c2",
+          "model": "glm-5.3",
+          "input_tokens": 40000,
+          "output_tokens": 60000
+        },
+        {
+          "call_id": "glm-c3",
+          "model": "glm-5.3",
+          "input_tokens": 40000,
+          "output_tokens": 60000
+        },
+        {
+          "call_id": "glm-c4",
+          "model": "glm-5.3",
+          "input_tokens": 40000,
+          "output_tokens": 60000
+        },
+        {
+          "call_id": "glm-c5",
+          "model": "glm-5.3",
+          "input_tokens": 50000,
+          "output_tokens": 70000
+        },
+        {
+          "call_id": "glm-c6",
+          "model": "glm-5.3",
+          "input_tokens": 50000,
+          "output_tokens": 70000
+        },
+        {
+          "call_id": "glm-c7",
+          "model": "glm-5.3",
+          "input_tokens": 35000,
+          "output_tokens": 35000
+        }
+      ]
+    },
+    "cookys/example-host/fleet--claude": {
+      "calls": [
+        {
+          "call_id": "fc-c1",
+          "model": "claude-fable-5-2",
+          "input_tokens": 30000,
+          "output_tokens": 20000
+        },
+        {
+          "call_id": "fc-c2",
+          "model": "claude-fable-5-2",
+          "input_tokens": 40000,
+          "output_tokens": 10000
+        },
+        {
+          "call_id": "fc-c3",
+          "model": "claude-fable-5-2",
+          "input_tokens": 60000,
+          "output_tokens": 40000
+        }
+      ]
+    },
+    "cookys/example-host/autopilot--claude": {
+      "calls": [
+        {
+          "call_id": "ap-c1",
+          "model": "claude-opus-5-6",
+          "input_tokens": 50000,
+          "output_tokens": 30000
+        },
+        {
+          "call_id": "ap-c2",
+          "model": "claude-opus-5-6",
+          "input_tokens": 70000,
+          "output_tokens": 50000
+        }
+      ]
+    }
+  }
+}

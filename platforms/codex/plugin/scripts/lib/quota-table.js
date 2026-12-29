@@ -417,6 +417,7 @@ function paceFromQuota({ env = process.env, now = new Date(), rows = null } = {}
       schema: 'capacity.pace/1',
       generated_at: isoOrNull(clock),
       rows: expandedRows,
+      unknown: [...readings.keys()].filter((key) => !baseRows.some((row) => row.pool === key)),
       five_hour: fiveHourOnlyMap(readings),
       weekly_full: weeklyFullMap(readings),
       // Engines whose newest reading is untrusted (route5b point 7): the selector marks

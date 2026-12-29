@@ -23,7 +23,7 @@ const NOW = Date.parse('2026-12-20T10:00:00Z');
 // A quota snapshot in the real shape. The over-ceiling minimax reading keeps the
 // minimax paid sub from hijacking the pick in the opencode-go cap tests.
 const QUOTA = [
-  { kind: 'harness', harness: 'minimax', alias: 'm1', seven_day_pct: 99, last_read_ms: NOW - 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 99, resets_at_ms: NOW + 24 * 3600 * 1000, seen_at_ms: NOW - 60 * 1000 }] },
+  { kind: 'harness', harness: 'minimax', alias: 'm1', seven_day_pct: 100, last_read_ms: NOW - 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 100, resets_at_ms: NOW + 24 * 3600 * 1000, seen_at_ms: NOW - 60 * 1000 }] },
 ];
 
 // No readings at all: every paid sub (minimax, kimi, opencode-go) sits on its free slot.
@@ -969,9 +969,9 @@ test('route6: readings dated after a row\'s started_at are invisible at that row
   try {
     const quota = [
       {
-        kind: 'harness', harness: 'minimax', alias: 'm1', seven_day_pct: 99, last_read_ms: t0 + 5 * 60 * 1000,
+        kind: 'harness', harness: 'minimax', alias: 'm1', seven_day_pct: 100, last_read_ms: t0 + 5 * 60 * 1000,
         windows: [
-          { kind: 'seven_day', used_pct: 99, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 + 5 * 60 * 1000 },
+          { kind: 'seven_day', used_pct: 100, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 + 5 * 60 * 1000 },
           { kind: 'five_hour', used_pct: 100, resets_at_ms: t0 + 30 * 60 * 1000, seen_at_ms: t0 + 5 * 60 * 1000 },
         ],
       },

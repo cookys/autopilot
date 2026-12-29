@@ -1,0 +1,85 @@
+{
+  "_note": "重放已知問題二：舊版把 autopilot 可派單報 0（清單檔不見）。這份快照用 fleet tasks --json 的實際列取代清單檔：6 張可派單（state open、無 waiting_on，其中 3 張請求席是 autopilot--claude）＋ fleet seats 顯示 3 條本機空路＋ 30 分鐘內無新派工（唯一執行中單與忙碌席的活動都在 30 分鐘之前）——seat-waste-daily.py 重放時指標 2 應觸發（門檻 可派單≥5 且 空路≥2）。時間錨點：快照自帶 now_ms 1798516800000（2026-12-29T04:00:00Z），所有活動時間都落在該時刻前 30 分鐘～2 小時內，所以裸重放（不加 --now-ms）指標 2 觸發、指標 3 不觸發；測試另以 --now-ms 傳同值（優先級最高）。",
+  "now_ms": 1798516800000,
+  "tasks": [
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000001",
+      "title": "盤點本機引擎空路與可派單",
+      "state": "open",
+      "requester": "cookys/example-host/autopilot--claude",
+      "created_at": "2026-12-29T03:30:00Z",
+      "updated_at": "2026-12-29T03:55:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000002",
+      "title": "補 seat-waste-daily 的量不到分支測試",
+      "state": "open",
+      "requester": "cookys/example-host/autopilot--claude",
+      "created_at": "2026-12-29T03:32:00Z",
+      "updated_at": "2026-12-29T03:50:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000003",
+      "title": "回讀本週已合併單的證據鏈",
+      "state": "open",
+      "requester": "cookys/example-host/autopilot--claude",
+      "created_at": "2026-12-29T03:34:00Z",
+      "updated_at": "2026-12-29T03:45:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000004",
+      "title": "清 autopilot 席的 dispatch worktree 殘留",
+      "state": "open",
+      "created_at": "2026-12-29T03:36:00Z",
+      "updated_at": "2026-12-29T03:40:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000005",
+      "title": "核對 fleet seats 與本機 lane 清單",
+      "state": "open",
+      "created_at": "2026-12-29T03:38:00Z",
+      "updated_at": "2026-12-29T03:35:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000006",
+      "title": "把 wasted-turns 週報釘到周一",
+      "state": "open",
+      "created_at": "2026-12-29T03:39:00Z",
+      "updated_at": "2026-12-29T03:30:00Z"
+    },
+    {
+      "task_id": "01MAX8W9379E3BY42XWMK000007",
+      "title": "重放重試 llm-gw 用量欄位",
+      "state": "running",
+      "assignee": "cookys/example-host/fleet--claude",
+      "created_at": "2026-12-28T20:00:00Z",
+      "updated_at": "2026-12-29T03:20:00Z"
+    }
+  ],
+  "seats": [
+    {
+      "seat": "cookys/example-host/fleet--claude",
+      "state": "idle",
+      "engine": "local",
+      "activity_at": "2026-12-29T01:00:00Z"
+    },
+    {
+      "seat": "cookys/example-host/fleet-glm--claude",
+      "state": "idle",
+      "engine": "local",
+      "activity_at": "2026-12-29T01:05:00Z"
+    },
+    {
+      "seat": "cookys/example-host/autopilot--claude",
+      "state": "idle",
+      "engine": "local",
+      "activity_at": "2026-12-29T01:10:00Z"
+    },
+    {
+      "seat": "cookys/example-host/fleet--glm",
+      "state": "busy",
+      "engine": "local",
+      "activity_at": "2026-12-29T03:10:00Z"
+    }
+  ]
+}

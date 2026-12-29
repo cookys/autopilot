@@ -4,6 +4,7 @@
 - 印秘密守門少五種誤擋：搜尋版控內的程式碼與程式接線資料（php／json）不再誤擋，`grep -v` 只過濾管線輸入、單一取代的 `sed` 視為過濾器時亦然；同一指令先寫再讀、設定類路徑與未追蹤檔案照舊擋（Fleet-Task 01MATMAXSKJW23Q3356C76WXA7，no version bump）。
 - 設定目錄守門：本席本專案的單一 .jsonl 只是腳本的參數時（node／python 後面第一個認得出的腳本檔之後），不再因同段有 2>&1 這類重導向就把紀錄內文當腳本掃；腳本本身照舊判。多認得的 node 旗標只有 --stack-size／--max-old-space-size／--max-semi-space-size=數字；會執行程式碼、載入別檔或認不得的旗標照舊擋。非帳號池佈局下指令文字那一層的擋法沒改（Fleet-Task 01MATMAXSKJW23Q3356C76WXA7，no version bump）。
 - 本機引擎連不到時不再默默改派雲端（Fleet-Task 01MATJ43WB3VY3Y6DWP65MJ5AX）：審查席與諮詢席的退雲、本機型審查的無結論換引擎、未指定引擎派工在本機健康檢查失敗時的改派，一律要 `--allow-cloud-fallback` 或 `AUTOPILOT_ALLOW_CLOUD_FALLBACK=1`。本機滿了的改派與沒設本機端點的主機照舊。
+- 額度列過期或無讀數時仍可派工並排在現行讀數之後；agy 兩池分開判斷，額度上限改為 100%。
 - 拿掉寫死的 4 路與 8 路補位上限：能起幾件只看本機閘道空槽，讀不到就不起工（`slots_unreadable`）；`AUTOPILOT_REFILL_PER_SEAT` 明確設了照舊。部署端要設 `AUTOPILOT_LOCAL_SLOTS_URL`（或 `_CMD`）（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。
 - M6 合併門接受 26 碼單號為 `Plan:`（PM 裁定 01MAZJYBR1BK0DGWA8433NCS1A，Fleet-Task 01MAZK14PDBQAZV5XAGK0EH1V8）：單已有目標行、範圍行與一條可執行（cmd）型 done_when 時，合併訊息可寫 `Plan: <單號>`，門在合併當下用 `fleet task show --json` 重讀該單——讀失敗／截斷、單不存在或三條件缺任一（缺哪條點名）都擋；既有 `Plan: <repo>:<path>@<sha>#<id>` 不變，兩種可在同一訊息並存。收據 `mech-receipt-<單號>.json` 照舊必填（impl_review 的 mechanism_id 為該單號、files 列全），plan 血緣與範圍覆蓋檢查跳過；`scripts/m6-receipt.sh` 新增 `--task` 模式（與 `--plan`／`--id` 互斥），不需 plan repo，收據不帶 plan_base_sha／trio。測試：`scripts/lib/new-mechanism-gate.test.js` 加 9 題（通過、缺目標／缺範圍／done_when 空或無 cmd 型、讀單失敗、單不存在、沒收據、收據少一個檔、verdict 非 implements、與完整 ref 並存、壞單號仍 plan_malformed）。
 - `refill-sweep.sh` 的在跑數只計活行程、近期進度或近期派工鎖，舊 running 單與過期鎖不再佔名額（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。

@@ -1065,7 +1065,7 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
 
   // Still blocked, unchanged: over the weekly ceiling the reading loses its slot.
   const over = selectEngine({
-    pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 95, 100)]),
+    pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 100, 100)]),
     role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({}),
     exclude: 'glm-go', // the other free-slot paid sub out: this pins the ceiling guard
@@ -2499,16 +2499,17 @@ test('quota ranking: equal remaining quota prefers the sooner reset', () => {
   assert.equal(result.engine, 'codex');
 });
 
-test('quota ceiling: 85 inclusive, configurable, and reported before ranking', () => {
+test('quota ceiling: 100 inclusive, configurable, and reported before ranking', () => {
   const pace = readFixture('quota-default.json');
   const run = (roles = loadRoles()) => selectEngine({ pace, roles, role: 'reviewer', checkEndpoint: allEndpointsReady });
-  assert.equal(run().candidates.find(c => c.engine === 'grok').reason, 'over_ceiling');
+  assert.equal(run().candidates.find(c => c.engine === 'grok').reason, undefined);
   pace.rows = [pace.rows[0]];
-  pace.rows[0].used_pct = 85;
+  pace.rows[0].used_pct = 100;
   assert.equal(run().engine, null);
   pace.rows[0].expected_pct = null;
   assert.equal(run().candidates.find(c => c.engine === 'grok').reason, 'over_ceiling');
   pace.rows[0].expected_pct = 60;
+  pace.rows[0].used_pct = 85;
   assert.equal(run({ ...loadRoles(), PACE_CEILING_PCT: 90 }).engine, 'grok');
 });
 
@@ -2522,7 +2523,7 @@ test('quota stale: recent codex loses to every fresh row but beats over-ceiling 
   const run = () => selectEngine({ pace, now, role: 'reviewer', checkEndpoint: allEndpointsReady });
   assert.equal(run().engine, 'agy');
   pace.rows = pace.rows.filter(r => r.pool !== 'agy');
-  pace.rows[0].used_pct = 93;
+  pace.rows[0].used_pct = 100;
   assert.equal(run().engine, 'codex');
   assert.equal(run().status, 'stale_recent');
   for (const patch of [{ seen_at: '2026-11-15T23:59:59Z' }, { seen_at: null }, { reset_at: '2026-11-16T00:00:00Z' }, { used_pct: null }, { seen_at: '2026-11-17T00:00:01Z' }]) {
@@ -2565,7 +2566,11 @@ test('quota caller pin: broken qualification data cannot veto a named runner', (
   try {
     const qualified = path.join(dir, 'qualified.json');
     fs.writeFileSync(qualified, '{broken');
-    const r = cli(['--role', 'reviewer', '--dispatch', '--pace', fixturePath('quota-default.json'),
+    const pace = readFixture('quota-default.json');
+    pace.rows[0].used_pct = 100;
+    const pacePath = path.join(dir, 'pace.json');
+    fs.writeFileSync(pacePath, JSON.stringify(pace));
+    const r = cli(['--role', 'reviewer', '--dispatch', '--pace', pacePath,
       '--qualified', qualified, '--named-runner', 'grok', '--named-model', 'grok-4.7']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout, '');
@@ -2586,13 +2591,13 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
   try {
     const pace = readFixture('quota-default.json');
     pace.rows.push(
-      { pool: 'glm', class: 'other', used_pct: 90, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
+      { pool: 'glm', class: 'other', used_pct: 100, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
       { pool: 'minimax', class: 'other', used_pct: 0, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' },
     );
     const pacePath = path.join(dir, 'pace.json');
     fs.writeFileSync(pacePath, JSON.stringify(pace));
 
-    // Direction 1: cc-shim + glm endpoint while glm >=85% and minimax 0% must still warn about glm.
+    // Direction 1: cc-shim + glm endpoint while glm at 100% and minimax 0% must still warn about glm.
     // (--exclude keeps the free-slot paid subs out of the alternative text: this test pins the warning.)
     for (const extra of [
       ['--named-runner', 'cc-shim', '--named-endpoint', 'glm'],
@@ -2602,10 +2607,10 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
       const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--exclude', 'minimax,glm-go', ...extra]);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stdout, '');
-      assert.match(r.stderr, /pace: glm is at 90% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
+      assert.match(r.stderr, /pace: glm is at 100% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
     }
 
-    // Direction 2: naming minimax while glm >=85% must not warn about glm.
+    // Direction 2: naming minimax while glm at 100% must not warn about glm.
     for (const extra of [
       ['--named-runner', 'cc-shim', '--named-model', 'MiniMax-M3.1-Flash'],
       ['--named-runner', 'cc-shim', '--named-endpoint', 'minimax'],
@@ -2620,12 +2625,14 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
     }
 
     // Single-key runner fallback still works for grok and codex, not multi-key agy.
+    pace.rows.find(r => r.pool === 'grok-cli').used_pct = 100;
+    fs.writeFileSync(pacePath, JSON.stringify(pace));
     const grokDiffModel = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--named-runner', 'grok', '--named-model', 'grok-4.6']);
     assert.equal(grokDiffModel.status, 0, grokDiffModel.stderr);
-    assert.match(grokDiffModel.stderr, /pace: grok is at 93% of its 7-day window/);
+    assert.match(grokDiffModel.stderr, /pace: grok is at 100% of its 7-day window/);
 
     const multiPace = structuredClone(pace);
-    multiPace.rows.find(r => r.pool === 'codex A').used_pct = 90;
+    multiPace.rows.find(r => r.pool === 'codex A').used_pct = 100;
     multiPace.rows.find(r => r.pool === 'agy').used_pct = 90;
     multiPace.rows.push({ pool: 'agyclaude', class: 'other', used_pct: 0, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' });
     const multiPacePath = path.join(dir, 'pace-multi.json');
@@ -2633,7 +2640,7 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
 
     const codexOnly = cli(['--role', 'implementer', '--dispatch', '--pace', multiPacePath, '--named-runner', 'codex']);
     assert.equal(codexOnly.status, 0, codexOnly.stderr);
-    assert.match(codexOnly.stderr, /pace: codex is at 90% of its 7-day window/);
+    assert.match(codexOnly.stderr, /pace: codex is at 100% of its 7-day window/);
 
     const agyOnly = cli(['--role', 'implementer', '--dispatch', '--pace', multiPacePath, '--named-runner', 'agy']);
     assert.equal(agyOnly.status, 0, agyOnly.stderr);
@@ -3013,7 +3020,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
     // Over-ceiling fresh row is still blocked even if status were ALERT_behind.
     const overCeilingPace = priorityPace([
       paceRow('agy', 10, 50, { hours_to_reset: 4 }),
-      paceRow('kimi', 90, 95, { status: 'ALERT_behind', hours_to_reset: 10, seen_at: '2026-11-18T06:00:00Z' }),
+      paceRow('kimi', 100, 95, { status: 'ALERT_behind', hours_to_reset: 10, seen_at: '2026-11-18T06:00:00Z' }),
     ]);
     const overRes = selectEngine({
       pace: overCeilingPace,
@@ -4141,4 +4148,58 @@ test('(route5b 9) engineFamilyOf: runner-level classification — codex astra/so
   // unknown_engine only for runners nothing recognizes.
   assert.equal(engineFamilyOf({ runner: 'mystery', model: 'mystery-1' }, pools), 'unknown_engine');
   assert.equal(engineFamilyOf({ runner: '', model: '' }, pools), 'unknown_engine');
+});
+
+// --- engine-table integration (Fleet-Task 01MB00Q4N1XYQC8Z3HES2QKA5Y) ------------------------
+
+test('(engine-table) pace-select.js reads the engine table instead of keeping hardcoded lists', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'pace-select.js'), 'utf8');
+  assert.ok(src.includes("require('./lib/engine-table.js')"), 'pace-select.js must require lib/engine-table.js');
+  assert.ok(!/const RUNNER_FAMILY = \{/.test(src), 'the hardcoded RUNNER_FAMILY map must be gone (lib/engine-table.js owns it)');
+  assert.ok(!/const REVIEWER_FAMILY_EXCLUDE = \{/.test(src), 'the hardcoded REVIEWER_FAMILY_EXCLUDE map must be gone (lib/engine-table.js owns it)');
+});
+
+test('(engine-table) engineFamilyOf stays exported from pace-select.js and is the engine-table function', () => {
+  const { engineFamilyOf: fromPaceSelect } = require('./pace-select.js');
+  const { engineFamilyOf: fromTable } = require('./lib/engine-table.js');
+  // replay-route.js requires engineFamilyOf through pace-select.js — the re-export
+  // must stay the very same judgment, not a copy.
+  assert.equal(fromPaceSelect, fromTable);
+  const pools = loadPools();
+  assert.equal(fromPaceSelect({ runner: 'agy', model: 'claude-opus-5-5-medium' }, pools), 'agyclaude');
+});
+
+test('(engine-table) qualified ordering: role list first, then pool-table order; non-string models never eligible', () => {
+  const pools = {
+    // Role list is ['zed', 'alpha']: zed and alpha are eligible and keep the role
+    // order; beta is eligible but unlisted and appends after them in pool order.
+    // gamma's model is not a string: the engine table drops it from the ordering
+    // (and it could never be eligible anyway — poolEntryEligibleInQualified needs
+    // a string model), so it never surfaces as a candidate.
+    zed: { key: 'zed', runner: 'grok', model: 'grok-4.7' },
+    beta: { key: 'beta', runner: 'kimi', model: 'kimi-code/k3.2-flash' },
+    alpha: { key: 'alpha', runner: 'grok', model: 'grok-4.7' },
+    gamma: { key: 'gamma', runner: 'grok', model: 42 },
+  };
+  const roles = { ...loadRoles(), implementer: ['zed', 'alpha'], unpinned_seats: null };
+  const res = selectEngine({
+    pace: priorityPace([]),
+    pools,
+    roles,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date('2026-11-13T04:00:00Z'),
+    paidSubs: paidSubsState({}, { engines: new Map() }),
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+    qualified: {
+      schema: QUALIFIED_SCHEMA,
+      rows: [
+        { engine: 'grok-4.7', runner: 'grok', role: 'implementer', result: 'pass' },
+        { engine: 'kimi-code/k3.2-flash', runner: 'kimi', role: 'implementer', result: 'pass' },
+      ],
+    },
+  });
+  assert.deepEqual(res.candidates.map((c) => c.engine), ['zed', 'alpha', 'beta']);
+  assert.ok(!res.candidates.some((c) => c.engine === 'gamma'), 'the non-string-model seat never becomes a candidate');
 });

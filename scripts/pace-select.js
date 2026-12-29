@@ -28,7 +28,7 @@
  *     before every stale_recent row. Older/incomplete rows stay unknown.
  *   - A recent stale row may lack expected_pct: its slack stays unknown, never zero.
  *   - Alias pools sharing an engine key merge by quota score, then slack.
- *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 85) is over_ceiling
+ *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 100) is over_ceiling
  *     and cannot be selected automatically.
  *   - priority.<role> is only a tie-breaker, never a preference before quota.
  *   - A paid subscription without a weekly reading (routing-table.json#pace
@@ -132,6 +132,14 @@ const {
   isSeenAtFresh,
 } = require('./lib/pace-reading.js');
 const { sameEngine, isChineseFamily } = require('./lib/engine-spelling.js');
+const {
+  normRunner,
+  engineFamilyOf,
+  REVIEWER_FAMILY_EXCLUDE,
+  buildEngineTable,
+  engineOrderRank,
+  isEngineAvailable,
+} = require('./lib/engine-table.js');
 const { BEHIND_PACE_KEYS, evaluateBehindSignal } = require('./lib/broker-run-pace.js');
 const { pace: loadRoutingPace } = require('./lib/routing-table.js');
 const { renameModel, runnerDefaultModel } = require('./lib/model-pool.js');
@@ -164,10 +172,6 @@ function behindFilterHit(reading) {
 }
 const QUALIFIED_SCHEMA = 'autopilot.qualified/1';
 const VALID_QUALIFIED_RESULTS = new Set(['pass', 'fail', 'provisional']);
-
-// agy and agyclaude share the "agy" runner but are different model families
-// (google vs anthropic): excluding one never excludes the other.
-const REVIEWER_FAMILY_EXCLUDE = { agy: ['agy'], glm: ['glm'], agyclaude: ['agyclaude'] };
 
 const PACE_SOURCE_LABEL = 'routing-table.json#pace';
 const POOLS_PATH = path.join(__dirname, 'lib', 'noncq-pools.json');
@@ -456,72 +460,6 @@ function normalizeExclude(exclude) {
     return new Set(exclude.split(',').map((s) => s.trim()).filter(Boolean));
   }
   throw usageError('--exclude must be a comma-separated string, array, or Set');
-}
-
-function normRunner(r) {
-  if (typeof r !== 'string') return '';
-  const trimmed = r.trim();
-  return trimmed === 'codex-cli' ? 'codex' : trimmed;
-}
-
-// Runner-level engine classification (route5b point 9, task 01MASSMV6GZ231ZP3GB69SF3RZ).
-// The same runner's models are ONE engine: codex's astra/sol/terra are all codex, every
-// cursor or kimi model is cursor/kimi, agy's non-Claude models are agy. The pool tables
-// are consulted first — one runner can serve several engines (the opencode runner runs
-// both deepseek-flash and glm-go; the model names which) — and a model the tables never
-// heard of falls back to the runner, so unknown counts of a known runner are no longer
-// dropped. unknown_engine is left for runners nothing recognizes. Local seats (the
-// `local` runner, cc-shim over a local endpoint) classify as local; cc-shim over the
-// cloud endpoint is the MiniMax account. Shared by the offline replay and the live
-// routing (lib/quota-table.js engineKeyOfManifest) — one judgment, not two.
-const RUNNER_FAMILY = {
-  codex: 'codex',
-  grok: 'grok',
-  kimi: 'kimi',
-  minimax: 'minimax',
-  cursor: 'cursor',
-  opencode: 'opencode-go',
-  qoder: 'qoder-cn',
-  pi: 'minimax', // the pi runner drives the MiniMax account
-};
-
-function isClaudeModel(model) {
-  return /^claude\b|^claude[-_]/i.test(String(model || ''));
-}
-
-function engineFamilyOf(row, pools = null) {
-  if (!row || typeof row !== 'object') return 'unknown_engine';
-  const runner = normRunner(row.runner);
-  if (!runner) return 'unknown_engine';
-  if (runner === 'local') return 'local';
-  if (runner === 'claude' || runner.startsWith('claude')) return 'claude';
-  const model = typeof row.model === 'string' ? row.model.trim() : '';
-  const endpoint = typeof row.endpoint === 'string' ? row.endpoint.trim() : '';
-  // The shim fronts several seats; a named endpoint decides. `minimax` is the cloud
-  // account, `glm` the local GLM seat (its own key), and every other named endpoint a
-  // local seat (qwen_local, qwen4_35b_local, …). Without an endpoint the model matches
-  // the pool tables below.
-  if (runner === 'cc-shim' && endpoint !== '') {
-    if (endpoint === 'minimax') return 'minimax';
-    if (endpoint === 'glm') return 'glm';
-    return 'local';
-  }
-  // Exact pool match next: it names the engine key when the tables know the model —
-  // one runner can serve several engines (the opencode runner runs both deepseek-flash
-  // and glm-go; the model names which).
-  if (pools && typeof pools === 'object' && !Array.isArray(pools)) {
-    for (const entry of Object.values(pools)) {
-      if (!entry || typeof entry !== 'object') continue;
-      if (normRunner(entry.runner) !== runner) continue;
-      if (typeof entry.model === 'string' && entry.model
-        && (sameEngine(entry.model, model) || entry.model.trim() === model)) {
-        if (typeof entry.key === 'string' && entry.key) return entry.key;
-      }
-    }
-  }
-  if (runner === 'cc-shim') return 'unknown_engine';
-  if (runner === 'agy') return isClaudeModel(model) ? 'agyclaude' : 'agy';
-  return RUNNER_FAMILY[runner] ?? 'unknown_engine';
 }
 
 function qualifiedRoleMatches(rowRole, requestedRole) {
@@ -831,12 +769,14 @@ function selectEngine({
   let allowedKeys;
   if (useQualified) {
     const eligibleKeys = new Set();
-    for (const entry of Object.values(mergedPools)) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      if (typeof entry.key !== 'string' || entry.key.length === 0) continue;
-      if (excluded.has(entry.key)) continue;
-      if (poolEntryEligibleInQualified(entry, role, qualified.rows)) {
-        eligibleKeys.add(entry.key);
+    // The eligible keys come off the engine table (lib/engine-table.js): rows in
+    // pool order, entries without a string model already dropped — they could
+    // never be eligible anyway (poolEntryEligibleInQualified requires one), so
+    // the scan order and the resulting Set order are unchanged.
+    for (const row of buildEngineTable(mergedPools).rows) {
+      if (excluded.has(row.key)) continue;
+      if (poolEntryEligibleInQualified(row.entry, role, qualified.rows)) {
+        eligibleKeys.add(row.key);
       }
     }
     allowedKeys = [];
@@ -854,8 +794,9 @@ function selectEngine({
       }
     }
   } else {
+    // Availability decision lives in the engine table (lib/engine-table.js).
     allowedKeys = resolvedRoles[role].filter(
-      (k) => typeof k === 'string' && k.length > 0 && !excluded.has(k),
+      (k) => isEngineAvailable(k, { roles: resolvedRoles, role, excluded }),
     );
   }
   const cheapSeats = (
@@ -1056,7 +997,7 @@ function selectEngine({
     }
   }
 
-  const ceiling = Number.isFinite(resolvedRoles.PACE_CEILING_PCT) ? resolvedRoles.PACE_CEILING_PCT : 85;
+  const ceiling = Number.isFinite(resolvedRoles.PACE_CEILING_PCT) ? resolvedRoles.PACE_CEILING_PCT : 100;
   const selectClock = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   // route5b point 7: engines whose newest reading is untrusted (pace.untrusted, built
   // by lib/quota-table.js). Their readings never entered the score; a pick admitted
@@ -1125,8 +1066,16 @@ function selectEngine({
     }));
   }
 
+  const quotaUnknown = new Set(Array.isArray(pace.unknown) ? pace.unknown : []);
   // Admit seats without a usable reading whose own non-quota gates already passed.
   for (const [poolName, entry] of readyPools.entries()) {
+    // A stale 100% reading whose reset is still ahead stays full (weekly_full), not unknown.
+    const fullReset = finiteNum(pace.weekly_full?.[entry.key]?.resets_at_ms);
+    const stillFull = pace.weekly_full?.[entry.key] !== undefined && (fullReset === null || fullReset > selectClock.getTime());
+    if (quotaUnknown.has(entry.key) && !stillFull && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
+      bestByKey.set(entry.key, { key: entry.key, entry, low: false,
+        reading: { pool: poolName, slack: null, used_pct: null, expected_pct: null, score: null, status: 'unknown' } });
+    }
     // A successful broker observation admits Cursor without inventing a usage
     // percentage. Rank it behind all measured readings, including recent stale.
     if (entry.key === 'cursor' && cursorState === 'available' && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
@@ -1454,12 +1403,18 @@ function selectEngine({
   const rawTargets = !paceIsStale && Array.isArray(pace.burn_more?.targets_in_order)
     ? pace.burn_more.targets_in_order.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
     : [];
-  const targetRank = key => { const i = rawTargets.indexOf(key); return i < 0 ? Infinity : i; };
+  const targetRank = key => engineOrderRank(key, rawTargets);
 
   const priorityList = Array.isArray(resolvedRoles.priority?.[role]) ? resolvedRoles.priority[role] : [];
-  const priorityRank = key => { const i = priorityList.indexOf(key); return i < 0 ? Infinity : i; };
+  const priorityRank = key => engineOrderRank(key, priorityList);
   const statusRank = readingStatusRank;
   known.sort((a, b) => {
+    // Paid free slots and the cannot-exhaust pick keep their own tier below.
+    const isUnknown = (h) => quotaUnknown.has(h.key) && h.reading.used_pct === null
+      && h.paidFreeSlot === undefined && h.cannotExhaust === undefined;
+    const aUnknown = isUnknown(a);
+    const bUnknown = isUnknown(b);
+    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (legacyRoute) {
       const aL = legacyRank.get(a.key);
       const bL = legacyRank.get(b.key);
@@ -1585,7 +1540,9 @@ function selectEngine({
     // the pick is marked quota:"untrusted": treated as no reading, never as a full
     // tank. A reading-holding engine admitted through the same tier (route6 point 4)
     // keeps its reading and carries no quota marker.
-    ...(chosen.reading.status === 'paid_free_slot'
+    ...(quotaUnknown.has(chosen.key) && chosen.reading.used_pct === null
+      ? { quota: 'unknown' }
+      : chosen.reading.status === 'paid_free_slot'
       ? { quota: paceUntrusted[chosen.key] === true ? 'untrusted' : 'no_reading' }
       : {}),
     low_keys: lowKeys,
@@ -1726,7 +1683,7 @@ function emitSelection(result, flags, pace, pools, roles, nowDate = null) {
       return Boolean(flags.namedEndpoint) || singleKeyRunner;
     }).sort((a, b) => a.used_pct - b.used_pct);
     const row = rows[0];
-    if (row && row.used_pct >= (roles.PACE_CEILING_PCT ?? 85)) {
+    if (row && row.used_pct >= (roles.PACE_CEILING_PCT ?? 100)) {
       const key = entries[row.pool].key;
       const alternative = result.engine
         ? (result.basis === 'proxy_runs'

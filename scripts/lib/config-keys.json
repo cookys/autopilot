@@ -2538,6 +2538,20 @@
       "note": "Path of the fleet binary used by fleet-decision.js, profile-health.js, quota-provider-sync.js and noncq.js send/upload (default: fleet on PATH). Tests point it at a stub."
     },
     {
+      "name": "AUTOPILOT_SEAT_PREFIX",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/seat-waste-daily.py",
+        "platforms/codex/plugin/scripts/seat-waste-daily.py"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seat-address prefix for scripts/seat-waste-daily.py (default: scanned from `fleet seats --json`, or bare seat names). Never hardcode a host name in the repo (leak-guard host category)."
+    },
+    {
       "name": "AUTOPILOT_CHECKPOINT_FLEET",
       "kind": "env",
       "audience": "internal",

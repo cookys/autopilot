@@ -32,16 +32,22 @@ function parseJson(s) {
   if (start < 0 || end < start) throw new Error('missing JSON object');
   return JSON.parse(s.slice(start, end + 1));
 }
+// Why this redo runs: a requester reopened the ticket (reopen, the default), a dispatch ended
+// in target_precommit_failed/verify_failed (dispatch_failed), or a review said FIX-THEN-SHIP
+// (review_fix). The continuation triggers keep the original branch; reopen starts fresh.
+const TRIGGERS = ['reopen', 'dispatch_failed', 'review_fix'];
 function options(args) {
   const o = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--detach') o.detach = true;
-    else if (['--task', '--repo-root', '--base'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) o[key.slice(2)] = args[++i];
+    else if (['--task', '--repo-root', '--base', '--trigger'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) o[key.slice(2)] = args[++i];
     else throw new Error(`invalid argument: ${key}`);
   }
-  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(o.task || '') || !o['repo-root']) throw new Error('usage: --task <26-character ULID> --repo-root <clone> [--base <ref>] [--detach]');
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(o.task || '') || !o['repo-root']) throw new Error('usage: --task <26-character ULID> --repo-root <clone> [--base <ref>] [--trigger <reopen|dispatch_failed|review_fix>] [--detach]');
   if (o.base && (!/^[A-Za-z0-9_]/.test(o.base) || o.base.includes('..'))) throw new Error('invalid base ref');
+  o.trigger = o.trigger || 'reopen';
+  if (!TRIGGERS.includes(o.trigger)) throw new Error(`invalid trigger: ${o.trigger} (expected one of ${TRIGGERS.join('|')})`);
   return o;
 }
 function textOf(x) {
@@ -112,7 +118,7 @@ function main() {
     const fd = fs.openSync(log, 'a', 0o600);
     const child = spawn(process.execPath, [__filename, ...process.argv.slice(2).filter(a => a !== '--detach')], { detached: true, stdio: ['ignore', fd, fd] });
     child.unref(); fs.closeSync(fd);
-    console.log(JSON.stringify({ task: o.task, pid: child.pid, log, started_at_ms: start }));
+    console.log(JSON.stringify({ task: o.task, pid: child.pid, log, started_at_ms: start, trigger: o.trigger }));
     return;
   }
   const redoModels = loadRedoModels();
@@ -128,34 +134,61 @@ function main() {
   if (CLOSED_STATES.includes(state)) {
     console.log(JSON.stringify({ task: o.task, task_state: state,
       attempts: [{ model: null, status: 'task_closed', commit: null, exit_code: null, stderr: '', reason: '單已結束，不重做' }],
-      branch, started_at_ms: start, ended_at_ms: Date.now() }));
+      branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
     return;
   }
   if (!KNOWN_STATES.has(state)) console.error(`redo-dispatch: task state ${state === undefined ? 'missing' : JSON.stringify(state)} is unknown; dispatching anyway`);
+  // 3-attempt cap: count this task's COMPLETED redo logs. A log carries ended_at_ms only once the
+  // detached child finishes, so the --detach parent's own (empty) log never counts and the child
+  // is what is measured. At the cap, record one cap_exceeded attempt and do not dispatch.
+  const redoLogDir = path.join(process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot'), 'state', 'redo-dispatch');
+  let completed = 0;
+  try {
+    for (const f of fs.readdirSync(redoLogDir)) {
+      if (!f.startsWith(`${o.task}-`)) continue;
+      let text; try { text = fs.readFileSync(path.join(redoLogDir, f), 'utf8'); } catch { continue; }
+      if (/"ended_at_ms"\s*:/.test(text)) completed++;
+    }
+  } catch { /* no log dir yet: nothing completed */ }
+  if (completed >= 3) {
+    console.log(JSON.stringify({ task: o.task,
+      attempts: [{ model: null, status: 'cap_exceeded', commit: null, exit_code: null, stderr: '', reason: 'redo cap 3 reached' }],
+      branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+    return;
+  }
   const events = [...(Array.isArray(task.journal) ? task.journal : []), ...(Array.isArray(task.comments) ? task.comments : [])];
   const time = e => Date.parse(e.created_at || e.timestamp || e.at || e.updated_at || '') || 0;
   events.sort ( (a, b) => time(a) - time(b));
   const relevant = events.filter(e => /reopen|failed|ruling|result/i.test([e.type, e.event, e.action, e.result, e.status, e.tag, ...(Array.isArray(e.tags) ? e.tags : []), textOf(e)].join(' ')));
   const reason = relevant.length ? relevant[relevant.length - 1] : task.result;
   const all = [textOf(task.result), ...events.map(textOf)].filter(Boolean);
+  // Base resolution. The continuation triggers (dispatch_failed/review_fix) keep working on the
+  // branch the task was last on, so the branch name wins; reopen keeps the original order (a
+  // Subject sha first). Both scanners are reused; origin/develop is the last resort.
+  const scanSubject = texts => {
+    for (const s of texts) { const m = s.match(/^Subject:\s*[^\s@]+@([0-9a-f]{7,40})\b/im); if (m) return m[1]; }
+    return null;
+  };
+  const scanBranch = texts => {
+    for (const s of texts) {
+      const m = s.match(/(?:branch|分支)\s*[:：]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
+      const candidate = m?.[1].replace(/\.+$/, '');
+      if (candidate && !candidate.includes('..')) return candidate;
+    }
+    return null;
+  };
   let base = o.base;
   if (!base) {
-    for (const s of all.slice().reverse()) {
-      const match = s.match(/^Subject:\s*[^\s@]+@([0-9a-f]{7,40})\b/im);
-      if (match) { base = match[1]; break; }
-    }
-  }
-  if (!base) {
-    for (const s of events.map(textOf).reverse()) {
-      const match = s.match(/(?:branch|分支)\s*[:：]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
-      const candidate = match?.[1].replace(/\.+$/, '');
-      if (candidate && !candidate.includes('..')) { base = candidate; break; }
-    }
+    const subjectTexts = all.slice().reverse();
+    const branchTexts = events.map(textOf).reverse();
+    base = (o.trigger === 'dispatch_failed' || o.trigger === 'review_fix')
+      ? (scanBranch(branchTexts) || scanSubject(subjectTexts))
+      : (scanSubject(subjectTexts) || scanBranch(branchTexts));
   }
   base ||= 'origin/develop';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-dispatch-'));
   const brief = path.join(dir, 'brief');
-  fs.writeFileSync(brief, `Fleet-Task: ${o.task}\n\n${task.body || task.description || ''}\n\n退回原因與失敗輸出：\n${textOf(reason)}\n${textOf(task.result)}\n\n逐條修正；每條補上撤銷修正就會失敗的測試；不放寬閘門；最後一行 SCOPE: <改動檔>。\n禁止讀取使用者設定目錄、憑證、端點環境檔或轉錄。\n`, { mode: 0o600 });
+  fs.writeFileSync(brief, `Fleet-Task: ${o.task}\nTrigger: ${o.trigger}\n\n${task.body || task.description || ''}\n\n退回原因與失敗輸出：\n${textOf(reason)}\n${textOf(task.result)}\n\n逐條修正；每條補上撤銷修正就會失敗的測試；不放寬閘門；最後一行 SCOPE: <改動檔>。\n禁止讀取使用者設定目錄、憑證、端點環境檔或轉錄。\n`, { mode: 0o600 });
   const attempts = [];
   // Preflight with the same local-slot probe resolve-dispatch.sh uses (scripts/lib/local-impl-slot.js
   // --probe-only --role implementer, which dispatch-hetero's local-first path consults). Not ready:
@@ -171,7 +204,7 @@ function main() {
         exit_code: typeof probe.status === 'number' ? probe.status : null,
         stderr: (probeErr || String(probe.stderr ?? '')).slice(0, STDERR_LIMIT),
         reason: probeErr ? probeErr.split(':')[0] : probeReason(probe) });
-      console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
+      console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
       return;
     }
   }
@@ -193,7 +226,17 @@ function main() {
       exit_code: typeof run.status === 'number' ? run.status : null,
       stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
       reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
-    console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
+    console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+    // One line back on the ticket once the dispatch is done (committed or not). A comment
+    // failure is a stderr warning only: the result JSON above is already out, exit code unchanged.
+    if (process.env.REDO_TASK_COMMENT !== '0') {
+      const attempt = attempts.at(-1);
+      const comment = `[自動派改] trigger=${o.trigger} branch=${branch} base=${base} model=${attempt.model ?? 'null'} status=${attempt.status} commit=${attempt.commit ?? 'null'}`;
+      try {
+        const res = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'comment', o.task, comment], { env: childEnv, encoding: 'utf8', timeout: 10000 });
+        if (res.error || res.status !== 0) console.error('redo-dispatch: task comment failed; result unchanged');
+      } catch { console.error('redo-dispatch: task comment failed; result unchanged'); }
+    }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 try { main(); } catch (e) { console.error(`redo-dispatch: ${e.message}`); process.exitCode = 1; }

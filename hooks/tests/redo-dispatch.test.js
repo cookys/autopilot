@@ -194,7 +194,9 @@ test('missing or unknown state dispatches with a warning', () => {
 
 test('first fleet read fails, --offline read succeeds and dispatches with a warning', () => {
   const {dir,env}=setup();
-  const r=run({...env,FLEET_FAIL_FIRST:'1',TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  // REDO_TASK_COMMENT=0 keeps this fallback test about the two task-show attempts only; the
+  // auto-dispatch comment is covered by its own test below.
+  const r=run({...env,FLEET_FAIL_FIRST:'1',TASK_STATE:'open',REDO_TASK_COMMENT:'0'}); assert.equal(r.status,0,r.stderr);
   assert.match(r.stderr,/offline/i);
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
   const fleetCalls=fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse);
@@ -219,4 +221,66 @@ test('bad or empty dispatch.redo_models stops before any dispatch', t => {
     assert.match(r.stderr, /redo_models/);
     assert.ok(!fs.existsSync(path.join(dir,'calls')),'no dispatch on bad allowlist');
   }
+});
+
+// --- 01MAPPK3: --trigger validation, the 3-attempt cap, and the auto-dispatch task comment ---
+
+test('trigger validation: invalid values rejected, the three valid values accepted', t => {
+  for (const bad of ['bogus', 'REOPEN', 'dispatch-failed', 'review-fix']) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const r=run(env,['--trigger',bad]);
+    assert.notEqual(r.status,0,`trigger ${JSON.stringify(bad)} was accepted`);
+    assert.match(r.stderr,/trigger/);
+    assert.ok(!fs.existsSync(path.join(dir,'calls')),`no dispatch for trigger ${JSON.stringify(bad)}`);
+  }
+  for (const good of ['reopen', 'dispatch_failed', 'review_fix']) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const r=run({...env,TASK_STATE:'open'},['--trigger',good]);
+    assert.equal(r.status,0,r.stderr);
+    assert.ok(fs.existsSync(path.join(dir,'calls')),`valid trigger ${good} did not dispatch`);
+  }
+});
+
+test('three completed redo logs reach the cap and never dispatch', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const redoDir=path.join(dir,'state','redo-dispatch');
+  fs.mkdirSync(redoDir,{recursive:true});
+  for (let i=0;i<3;i++) fs.writeFileSync(path.join(redoDir,`${id}-${1700000000000+i}.log`), JSON.stringify({task:id,started_at_ms:1700000000000+i,ended_at_ms:1700000001000+i}));
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1);
+  assert.equal(out.attempts[0].status,'cap_exceeded');
+  assert.equal(out.attempts[0].reason,'redo cap 3 reached');
+  assert.equal(out.attempts[0].model,null);
+  assert.equal(out.attempts[0].commit,null);
+  assert.equal(out.attempts[0].exit_code,null);
+  assert.ok(out.ended_at_ms,'ended_at_ms is written at the cap');
+  assert.equal(out.trigger,'reopen','the result carries the trigger');
+  assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch-hetero must not run at the cap');
+});
+
+test('auto-dispatch leaves one task comment with trigger, branch, base, model, status and commit', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const fleetCalls=fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse);
+  const comment=fleetCalls.find(c=>c[0]==='task'&&c[1]==='comment');
+  assert.ok(comment,'a task comment was recorded');
+  assert.equal(comment[2],id);
+  const text=comment[3];
+  assert.match(text,/^\[自動派改\]/);
+  assert.match(text,/trigger=reopen\b/);
+  assert.match(text,/branch=redo\/01m9qyw4xs-/);
+  assert.match(text,/base=abcdef1234567890\b/);
+  assert.match(text,/model=picked-model\b/);
+  assert.match(text,/status=committed\b/);
+  assert.match(text,/commit=abc123\b/);
+});
+
+test('REDO_TASK_COMMENT=0 skips the task comment without changing the result', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const r=run({...env,REDO_TASK_COMMENT:'0'}); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts[0].status,'committed');
+  const fleetCalls=fs.existsSync(path.join(dir,'fleet-calls'))?fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse):[];
+  assert.equal(fleetCalls.find(c=>c[0]==='task'&&c[1]==='comment'),undefined,'a comment was made despite REDO_TASK_COMMENT=0');
 });

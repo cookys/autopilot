@@ -170,7 +170,7 @@ test('negative control: reverting to marker+id scanning re-triggers ordinary cha
   // match through the pending.push line) with the pre-fix unanchored marker+id body scan.
   // Anchors are the hook's own literal lines; a miss fails loudly.
   const from = "      const envelope = /^<channel\\b([^>]*)>([\\s\\S]*)<\\/channel>$/.exec(text.trim());";
-  const endAnchor = "      if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }";
+  const endAnchor = "      if (!seen.has(redoKey)) { seen.add(redoKey); pending.push({ task, marker: 'reopen_notice' }); }";
   assert.ok(src.includes(from), 'envelope anchor not found in hook source');
   assert.ok(src.includes(endAnchor), 'pending.push anchor not found in hook source');
   const start = src.indexOf(from);
@@ -615,5 +615,72 @@ test('first stop ignores a rejection from two hours ago', () => {
     const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env, encoding: 'utf8' });
     assert.equal(result.status, 0);
     assert.equal(fs.existsSync(f.calls), false);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// --- 01MAPPK3: auto-continue on dispatch failure and review FIX-THEN-SHIP ---
+
+test('a verify_failed dispatch line with a ULID triggers dispatch_failed with --trigger', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    // A dispatch result line (not a channel envelope): failure status + fleet_task ULID.
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed' }) + '\n');
+    run();
+    assert.equal(count(), 1, 'dispatch_failed did not dispatch');
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes(task));
+    assert.ok(args.includes('--trigger'), 'no --trigger passed');
+    assert.equal(args[args.indexOf('--trigger') + 1], 'dispatch_failed');
+    const rows = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].marker, 'dispatch_failed');
+    assert.equal(rows[0].trigger, 'dispatch_failed');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a FIX-THEN-SHIP channel line with a ULID triggers review_fix', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">REVIEW: FIX-THEN-SHIP ${task} 請修正後重送</channel>` } }) + '\n');
+    run();
+    assert.equal(count(), 1, 'review_fix did not dispatch');
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes(task));
+    assert.equal(args[args.indexOf('--trigger') + 1], 'review_fix');
+    const rows = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].marker, 'review_fix');
+    assert.equal(rows[0].trigger, 'review_fix');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// Negative control: the dispatch_failed detector requires a ULID on the same line; a bare
+// verify_failed with no ticket id must not dispatch anything.
+test('a verify_failed line without a ULID does not trigger', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', output: 'tests failed with no ticket id' }) + '\n');
+    run();
+    assert.equal(count(), 0, 'a verify_failed without a ULID dispatched');
+    assert.equal(fs.existsSync(path.join(f.dir, 'redo-on-reject-audit.jsonl')), false, 'audit written without a trigger');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('the off switch disables the new triggers too', () => {
+  const f = fixture();
+  try {
+    const { transcript, count, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task }) + '\n');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">FIX-THEN-SHIP ${task}</channel>` } }) + '\n');
+    const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-off-new-'));
+    try {
+      const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env: { ...f.env, AUTOPILOT_STATE_DIR: offDir, AUTOPILOT_REDO_ON_REJECT: 'off' }, encoding: 'utf8' });
+      assert.equal(r.status, 0);
+      assert.equal(count(), 0, 'the off switch dispatched a new trigger');
+      assert.equal(fs.existsSync(path.join(offDir, 'redo-on-reject-audit.jsonl')), false, 'the off switch wrote an audit row');
+    } finally { fs.rmSync(offDir, { recursive: true, force: true }); }
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });

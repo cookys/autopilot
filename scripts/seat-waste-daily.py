@@ -191,6 +191,53 @@ def one_line(text):
     return re.sub(r'\s+', ' ', str(text or '')).strip()
 
 
+SESSION_ID_RE = re.compile(r'[a-f0-9-]{36}')
+
+
+def encode_project_dir(cwd):
+    """cwd → Claude projects 目錄編碼（非字母數字換成 `-`，與舊 waste-daily.py 同法）。
+
+    只保證「登記的 cwd」對應的目錄；實際 cwd 與登記不同時（seats.tsv 寫的目錄
+    才是行程真實工作目錄，fleet seat config show 會以 seats_table 欄提示不一致）
+    編碼目錄就不含 session 檔，見 find_session_file 的全目錄掃描退路。"""
+    return re.sub(r'[^a-zA-Z0-9]', '-', str(cwd or ''))
+
+
+def find_session_file(config_dir, session_id, cwd=None):
+    """找 `<session_id>.jsonl`：先試 cwd 編碼目錄，找不到就掃 `<config_dir>/projects`
+    下所有專案目錄（實際 cwd 與登記 cwd 不一致時 session 檔在另一編碼目錄，
+    2026-12-29 fleet-glm 整席「目前 session 檔不存在或不可讀」即此因）。
+    找不到／session id 格式不合法／目錄不可讀 → 回 None（呼叫端印「讀不到」，
+    不得回空路徑或 0 當作有資料）。"""
+    if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+        return None
+    projects = os.path.join(str(config_dir or ''), 'projects')
+    if not os.path.isdir(projects):
+        return None
+    if cwd:
+        candidate = os.path.join(projects, encode_project_dir(cwd),
+                                 session_id + '.jsonl')
+        if os.path.isfile(candidate) and os.access(candidate, os.R_OK):
+            return candidate
+    try:
+        hits = sorted(os.path.join(projects, entry, session_id + '.jsonl')
+                      for entry in os.listdir(projects)
+                      if os.path.isdir(os.path.join(projects, entry)))
+    except OSError:
+        return None
+    for hit in hits:
+        if os.path.isfile(hit) and os.access(hit, os.R_OK):
+            return hit
+    return None
+
+
+def session_source_status(config_dir, session_id, cwd=None):
+    """(True, 路徑) 找到可讀 session 檔；(False, '讀不到') 找不到——永不回 0 或
+    空字串冒充成功（舊 waste-daily.py 找不到時整席留空 decision／送 PM 清單）。"""
+    found = find_session_file(config_dir, session_id, cwd)
+    return (True, found) if found else (False, '讀不到')
+
+
 def first_readable(row, keys):
     """回傳 (key, value)：第一個存在且非空的候選欄位；都讀不到回 (None, None)。"""
     if not isinstance(row, dict):
@@ -1219,6 +1266,11 @@ def parse_args(argv):
                         help=f'每次 fleet 呼叫逾時秒數（預設 {DEFAULT_TIMEOUT_SECS}）')
     parser.add_argument('--max-tickets', type=int, default=MAX_TICKETS_PER_DAY,
                         help=f'每日開單上限（預設 {MAX_TICKETS_PER_DAY}）')
+    parser.add_argument('--probe-session', default=None,
+                        help='只探測該席的 session 檔（fleet seat config show 取 '
+                             'session_id／config_dir／登記 cwd，再 find_session_file）'
+                             '並印一行 JSON 後結束：找到印路徑、找不到印「讀不到」'
+                             '（不印 0）；不量指標、不開單')
     args = parser.parse_args(argv)
     if args.timeout < 1:
         parser.error('--timeout 要大於 0')
@@ -1240,8 +1292,37 @@ def default_state_dir():
     return os.path.join(home, 'state', 'seat-waste-daily')
 
 
+def probe_session(seat, timeout_secs):
+    """--probe-session：席位 session 檔探測（診斷用，不量指標、不開單）。
+
+    用 `fleet seat config show <席> --json` 取 live.session_id／live.config_dir
+    與 registered.cwd，再 find_session_file（登記 cwd 編碼目錄外也掃）。回傳
+    (結束碼, 一行 JSON)：找到 0、找不到／config 讀不到 2——狀態一律印
+    'ok' 或 '讀不到'，永不印 0 冒充有資料。"""
+    payload, why = run_fleet(('seat', 'config', 'show', seat, '--json'),
+                             timeout_secs)
+    if payload is None or not isinstance(payload, dict):
+        report = {'席位': seat, 'session_id': None, '狀態': '讀不到',
+                  '路徑': None, '原因': why or 'config 輸出格式不符'}
+        return 2, json.dumps(report, ensure_ascii=False)
+    live = payload.get('live') if isinstance(payload.get('live'), dict) else {}
+    registered = (payload.get('registered')
+                  if isinstance(payload.get('registered'), dict) else {})
+    ok, value = session_source_status(live.get('config_dir'),
+                                      live.get('session_id'),
+                                      registered.get('cwd'))
+    report = {'席位': seat, 'session_id': live.get('session_id'),
+              '狀態': 'ok' if ok else '讀不到',
+              '路徑': value if ok else None}
+    return (0 if ok else 2), json.dumps(report, ensure_ascii=False)
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.probe_session:
+        rc, line = probe_session(args.probe_session, args.timeout)
+        sys.stdout.write(line + '\n')
+        return rc
     dry_run = not args.live
     seat_args = pinned_seat_args(args)
     state_dir = args.state_dir or default_state_dir()

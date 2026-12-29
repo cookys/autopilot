@@ -1894,5 +1894,98 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertTrue(any('遷移' in e for e in doc['errors']), doc['errors'])
 
 
+class SessionLookupTest(unittest.TestCase):
+    """session 檔發現（Fleet-Task: 01MB169H4F7048052TKKSTDSB5）：登記 cwd 與
+    實際 cwd 不一致（fleet-glm 2026-12-29 整席「目前 session 檔不存在或不可讀」）
+    時，session 檔在 seats.tsv 實際 cwd 的編碼目錄，編碼登記 cwd 會 miss。"""
+
+    SID = 'c62f5148-8cb4-4a99-bbf4-093d9b8f98af'
+    REG_CWD = '/srv/example/projects/fleet'
+    ACT_CWD = '/fast/example/fleet-co'
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='seat-waste-session-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('seat_waste_daily', SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.config_dir = os.path.join(self.tmp, 'cfg')
+        self.projects = os.path.join(self.config_dir, 'projects')
+        os.makedirs(self.projects)
+
+    def plant(self, cwd):
+        path = os.path.join(self.projects, self.mod.encode_project_dir(cwd),
+                            self.SID + '.jsonl')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('{}\n')
+        return path
+
+    def test_encoded_registered_cwd_hit(self):
+        planted = self.plant(self.REG_CWD)
+        self.assertEqual(self.mod.find_session_file(self.config_dir, self.SID,
+                                                    self.REG_CWD), planted)
+
+    def test_session_in_actual_cwd_outside_encoded_registered_path(self):
+        # 反向對照：只查登記 cwd 編碼目錄時 miss；全目錄掃描要找到實際 cwd 的檔。
+        planted = self.plant(self.ACT_CWD)
+        self.assertEqual(self.mod.find_session_file(self.config_dir, self.SID,
+                                                    self.REG_CWD), planted)
+        ok, value = self.mod.session_source_status(self.config_dir, self.SID,
+                                                   self.REG_CWD)
+        self.assertTrue(ok)
+        self.assertEqual(value, planted)
+
+    def test_missing_session_reports_unreadable_not_zero(self):
+        self.assertIsNone(self.mod.find_session_file(self.config_dir, self.SID,
+                                                     self.REG_CWD))
+        ok, value = self.mod.session_source_status(self.config_dir, self.SID,
+                                                   self.REG_CWD)
+        self.assertFalse(ok)
+        self.assertEqual(value, '讀不到')
+
+    def test_invalid_session_id_is_unreadable(self):
+        self.plant(self.REG_CWD)
+        self.assertIsNone(self.mod.find_session_file(self.config_dir, 'not-a-uuid',
+                                                     self.REG_CWD))
+
+    def _probe_stub(self, config_doc):
+        stub = os.path.join(self.tmp, 'fleet-probe-stub')
+        src = ('#!/usr/bin/env python3\nimport json, sys\n'
+               f'if sys.argv[1:4] == ["seat", "config", "show"]:\n'
+               f'    sys.stdout.write(json.dumps({config_doc!r}, ensure_ascii=False))\n'
+               '    sys.exit(0)\n'
+               'sys.exit(1)\n')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write(src)
+        os.chmod(stub, 0o755)
+        return stub
+
+    def _run_probe(self, stub, seat='cookys/example-host/fleet-glm--claude'):
+        env = dict(os.environ)
+        env['AUTOPILOT_FLEET_BIN'] = stub
+        proc = subprocess.run([sys.executable, SCRIPT, '--probe-session', seat],
+                              capture_output=True, text=True, env=env, timeout=30)
+        return proc, json.loads(proc.stdout)
+
+    def test_probe_session_finds_file_in_actual_cwd(self):
+        self.plant(self.ACT_CWD)
+        doc = {'registered': {'cwd': self.REG_CWD},
+               'live': {'config_dir': self.config_dir, 'session_id': self.SID}}
+        proc, report = self._run_probe(self._probe_stub(doc))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(report['狀態'], 'ok')
+        self.assertTrue(report['路徑'].endswith(self.SID + '.jsonl'))
+
+    def test_probe_session_missing_prints_unreadable(self):
+        doc = {'registered': {'cwd': self.REG_CWD},
+               'live': {'config_dir': self.config_dir, 'session_id': self.SID}}
+        proc, report = self._run_probe(self._probe_stub(doc))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(report['狀態'], '讀不到')
+        self.assertIsNone(report['路徑'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

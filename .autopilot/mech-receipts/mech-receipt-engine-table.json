@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-29-engine-table.md@5174c9dfdb2432254369d1fae04755413af84e2f#engine-table",
+  "plan_base_sha": "5174c9dfdb2432254369d1fae04755413af84e2f",
+  "trio_artifact": "trio-engine-table.json",
+  "pm_ruling": "01MAX1NVKCQS3N9JK7ET64NEJD",
+  "note": "工頭自動產生（m6-autoplan）；brief_sha256=b30215940037931083ad4497a17f898437764d766101f462da2a912492142b32；PM ruling 01MAX1NVKCQS3N9JK7ET64NEJD；impl=alibaba（alibaba）；reviewer=agy/gemini-4-neon-high（google）",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "engine-table",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "68cd90a53f52f2245487bfefa3c0962f8e4937b4",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/engine-table.js, scripts/pace-select.js, mirrored platforms/codex/plugin/scripts/{lib/engine-table.js,pace-select.js}, scripts/lib/engine-table.test.js, scripts/pace-select.test.js, and docs/{dev/scripts-index.md,scripts-inventory.md}; evidence=RUNNER_FAMILY, REVIEWER_FAMILY_EXCLUDE, normRunner, isClaudeModel, and engineFamilyOf were moved verbatim into lib/engine-table.js with identical git blob hashes (a6cd02124b5 and f81c809d39f) across scripts/ and platforms/codex/plugin/scripts/, buildEngineTable drops non-object, empty-key, and non-string-model entries while preserving first-seen row/order/byKey semantics, engineOrderRank and isEngineAvailable match the replaced inline ranking and role-allowlist filters in pace-select.js, and unit plus integration tests cover every export, non-string model filtering, re-export identity for replay-route.js, and qualified ordering; conclusion=all changed routing, mirror, test, and doc surfaces are consistent and no correctness, security, or completeness MUST-FIX remains",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-OG9PdM",
+      "error": null,
+      "usage": {
+        "total_tokens": 25796,
+        "input_tokens": 18076,
+        "output_tokens": 7720,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cd04d89b72d7748f0d5f9a85824ec6948776e400d9e07a596b42572019c27bbe",
+      "head_sha": "68cd90a53f52f2245487bfefa3c0962f8e4937b4",
+      "read_sha": "68cd90a53f52f2245487bfefa3c0962f8e4937b4",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/engine-table.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a6cd02124b57ece082b20a07ab7b84d3e187f756"
+    },
+    {
+      "path": "scripts/pace-select.js",
+      "mode": "100644",
+      "before": "a24345df4598952c05ab6c804c00bc99f002da53",
+      "after": "f81c809d39f9f71d931a1a104c722f165b204ad2"
+    }
+  ]
+}

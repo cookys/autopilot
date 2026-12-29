@@ -82,7 +82,7 @@ import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { PANE_COLS, decideDockFor, decideDockRows, wideNext } from './wide/geometry'
+import { PANE_COLS, decideDockFor, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -113,7 +113,7 @@ import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { paneFrameHeight, wheelPendingList } from './pages/frame'
+import { dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -3909,7 +3909,10 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // program holds no other value for the dock's own height. The band box (boxRows path) is a different
   // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
   // is that surface, never producible by the dock path from a 40-row host value.
-  const dockRows = decideDock && boxRows === null ? decideDockRows(e.props.scroll?.bodyRows ?? 24) : null
+  // The dock's host allocation is capped by the same wide-terminal reservation as the
+  // general path: at 209x51 the host hands bodyRows 50, which would push the panel
+  // (50 rows) + band + prompt past the viewport and scroll its header off-screen.
+  const dockRows = decideDock && boxRows === null ? dockFrameRows(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport) : null
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },

@@ -4,7 +4,7 @@ import { test, expect } from 'claude-code/testing'
 import { FOCUS_ANCHOR_KEY, Pane, pageHotkeys } from './pane'
 import { EN, ZH_TW } from './locales'
 import { makeT } from './i18n'
-import { actionRows, brokenRow, frameRows, mostSevere, paneFrameHeight } from './pages/frame'
+import { actionRows, brokenRow, dockFrameRows, frameRows, mostSevere, paneFrameHeight } from './pages/frame'
 import type { Page, PageCtx, Row } from './pages/frame'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { NO_NAV } from './pages/decide'
@@ -27,6 +27,14 @@ const ctxOf = (size: { cols: number; rows: number }, console: PageCtx['console']
 const withBody = (p: Page, body: number, actions: number): Page => ({ ...p, render: () => ({ body: Array.from({ length: body }, (_, i) => line('body ' + i)), actions: Array.from({ length: actions }, (_, i) => line('act ' + i)) }) })
 const text = (r: Row): string => r.map(s => s.text).join('')
 const stale = (): NonNullable<PageCtx['console']> => ({ ...(SNAP as NonNullable<typeof SNAP>), sources: { fleet: { at_ms: NOW - 6 * 60000, state: 'stale' }, quota: { at_ms: null, state: 'no_source' } } })
+
+test('dockFrameRows: the decide dock takes the same wide-terminal cap as the general path (209x51 bodyRows 50 -> 44, not the raw 50 that scrolled the header off-screen)', () => {
+  expect(dockFrameRows(50, 'dock', { rows: 51, columns: 209 })).toBe(44)
+  expect(dockFrameRows(42, 'dock', { rows: 49, columns: 209 })).toBe(42)
+  expect(dockFrameRows(30, 'dock', { rows: 51, columns: 209 })).toBe(30) // smaller allocation never grown
+  expect(dockFrameRows(40, 'dock', { rows: 40, columns: 160 })).toBe(40) // narrower terminals keep host allocation
+  expect(dockFrameRows(40, 'dock')).toBe(40) // no viewport: unchanged
+})
 
 test('paneFrameHeight: wide terminals reserve 7 rows below the pane (1 band + 6 prompt), so host bodyRows 50 on 209x51 draws 44, not 50 (decide-pane-actual-rows 1229)', () => {
   expect(paneFrameHeight(50, 'dock', { rows: 51, columns: 209 })).toBe(44)

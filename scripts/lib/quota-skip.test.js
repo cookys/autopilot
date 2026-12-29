@@ -628,3 +628,52 @@ test('module contract: runner→engine mapping exports and CLI wiring', () => {
   });
   assert.equal(r.status, 1);
 });
+
+// hasReading is runner-aware: grok/kimi go through quotaFromEntry, which never
+// reads a 5-hour window, so a newer 5h-only row must not mask an older 7-day
+// 100% row for the same alias.
+const sevenDayOnlyThenFiveHourOnly = (harness) => fleetFile(`fleet-${harness}-old-7d-new-5h.json`, [
+  { harness, engine: harness, alias: 'acct-1', used_7d: 100, reset_at: future, seen_at_ms: Date.now() - 60000 },
+  { harness, engine: harness, alias: 'acct-1', windows: [{ name: '5h', used_pct: 20, resets_at_ms: futureMs }], seen_at_ms: Date.now() },
+]);
+
+test('grok newer 5h-only window row does not mask an older used_7d 100% row', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', sevenDayOnlyThenFiveHourOnly('grok')]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /grok 7 日額度 100%/);
+});
+
+test('kimi newer 5h-only window row does not mask an older used_7d 100% row', () => {
+  const r = check(['--runner', 'kimi', '--fleet-json', sevenDayOnlyThenFiveHourOnly('kimi')]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /kimi 7 日額度 100%/);
+});
+
+// agy (direct runner) still counts a 5-hour window as a reading: a newer
+// 5h-only row is selected, so its 20% reading does not mask the older 100% row.
+const AGY_OLD_7D_100_NEW_5H_20 = fleetFile('fleet-agy-old-7d-100-new-5h-20.json', [
+  agyRow('gemini', 100, 20, futureMs, { seen_at_ms: Date.now() - 60000 }),
+  { kind: 'harness', harness: 'agy', courier: 'build', pool: 'gemini', stale: false,
+    seen_at_ms: Date.now(), windows: [{ name: '5h', used_pct: 20, resets_at_ms: futureMs }] },
+]);
+
+test('agy newer 5h-only window row still counts as a reading', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_OLD_7D_100_NEW_5H_20]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+// Multiple windows sharing an identity: the maximum used_pct decides.
+const AGY_MULTI_FIVE_MAX = fleetFile('fleet-agy-multi-five-max.json', [
+  { kind: 'harness', harness: 'agy', courier: 'build', pool: 'gemini', stale: false, seen_at_ms: Date.now(),
+    windows: [
+      { name: '5h', used_pct: 20, resets_at_ms: futureMs },
+      { name: '5-hour', used_pct: 100, resets_at_ms: futureMs },
+      { name: '7d', used_pct: 10, resets_at_ms: futureMs },
+    ] },
+]);
+
+test('agy takes the maximum among same-identity windows (second 5-hour window at 100% blocks)', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_MULTI_FIVE_MAX]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 5 小時額度 100%/);
+});

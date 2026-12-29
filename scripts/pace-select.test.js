@@ -4290,3 +4290,18 @@ test('claude-native fallback: known candidate wins even when confirmed', () => {
   assert.equal(r.engine, 'glm');
   assert.notEqual(r.reason, 'claude_native_fallback');
 });
+
+test('claude-native fallback: excludeFamily anthropic bars the confirmed fallback', () => {
+  const r = selectEngine({
+    pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+    role: 'implementer',
+    exclude: loadRoles().implementer.join(','),
+    excludeFamily: 'anthropic',
+    checkEndpoint: allEndpointsReady,
+    claudeNativeConfirmed: true,
+    env: { HOME: os.tmpdir() },
+  });
+  assert.equal(r.engine, null);
+  assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'excluded_family'),
+    JSON.stringify(r.filtered));
+});

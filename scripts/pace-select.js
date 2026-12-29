@@ -1489,7 +1489,15 @@ function selectEngine({
     // and only behind the owner's confirmed_at. Unconfirmed stays the existing
     // engine:null return, with the refusal recorded in filtered.
     if (role === 'implementer') {
-      if (excluded.has('claude-native')) {
+      // claude-native's family is 'claude' (engineFamilyOf: runner starts with
+      // 'claude'); 'anthropic' names the same family, and 'claude-native' the
+      // fallback engine itself — any of them in excludeFamily bars the fallback.
+      const excludedFamilies = excludeFamily ? excludeFamily.split(',').map((f) => f.trim()) : [];
+      if (excludedFamilies.includes('claude') || excludedFamilies.includes('anthropic')
+        || excludedFamilies.includes('claude-native')) {
+        filteredList.push({ engine: 'claude-native', reason: 'excluded_family' });
+        process.stderr.write('pace-select: filtered claude-native (excluded_family)\n');
+      } else if (excluded.has('claude-native')) {
         filteredList.push({ engine: 'claude-native', reason: 'excluded' });
         process.stderr.write('pace-select: filtered claude-native (excluded)\n');
       } else {

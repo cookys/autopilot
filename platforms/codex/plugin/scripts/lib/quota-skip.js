@@ -70,7 +70,7 @@ function newestSeen(rows) {
   return best;
 }
 
-function newestAccounts(rows) {
+function newestAccounts(rows, runner) {
   const groups = new Map();
   for (const row of rows) {
     const key = row.alias || '';
@@ -78,7 +78,7 @@ function newestAccounts(rows) {
     group.push(row);
     groups.set(key, group);
   }
-  return [...groups.values()].map(newestWithReading);
+  return [...groups.values()].map((group) => newestWithReading(group, runner));
 }
 
 function ownCourier(env) {
@@ -88,24 +88,29 @@ function ownCourier(env) {
   return { courier: parts[1], prefix: parts.slice(0, 2).join('/') };
 }
 
-function hasReading(row) {
+function hasReading(row, runner) {
   if (!row || typeof row !== 'object') return false;
   if (finiteOrNull(row.seven_day_pct) !== null || finiteOrNull(row.used_7d) !== null) return true;
-  // five_hour_na: the 5-hour sources carry no reading; the 7-day sources above
-  // still count. windowIdentity is a hoisted function declaration and does not
-  // depend on hasReading, so calling it here is safe.
-  if (row.five_hour_na !== true
-    && (finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null)) return true;
-  return (Array.isArray(row.windows) ? row.windows : [])
-    .some((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null
-      && !(row.five_hour_na === true && windowIdentity(row, w) === 'five'));
+  const wins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+  if (DIRECT_QUOTA_RUNNERS.has(runner)) {
+    // five_hour_na: the 5-hour sources carry no reading; the 7-day sources above
+    // still count. windowIdentity is a hoisted function declaration and does not
+    // depend on hasReading, so calling it here is safe.
+    if (row.five_hour_na !== true
+      && (finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null)) return true;
+    return wins.some((w) => !(row.five_hour_na === true && windowIdentity(row, w) === 'five'));
+  }
+  // quotaFromEntry (grok/kimi/pi) only reads 7-day sources: top level above and
+  // 'seven' windows; a 5-hour-only window is not a reading for these runners.
+  return wins.some((w) => windowIdentity(row, w) === 'seven');
 }
 
 // Prefer the newest row that actually carries a reading (top level or
 // windows[]); a newer reading-less row must not mask an older 100% row.
 // All reading-less: fall back to the newest row.
-function newestWithReading(rows) {
-  const readable = rows.filter(hasReading);
+function newestWithReading(rows, runner) {
+  const readable = rows.filter((row) => hasReading(row, runner));
   return newestSeen(readable.length ? readable : rows);
 }
 
@@ -115,13 +120,13 @@ function selectQuotaRow(opts, data) {
     const model = String(opts.model || '').trim();
     if (!model) return null; // no model: cannot tell which pool applies — unreadable
     const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
-    return newestWithReading(rows.filter((r) => r.pool === pool));
+    return newestWithReading(rows.filter((r) => r.pool === pool), opts.runner);
   }
   // codex: only this host's courier. A row names the courier either bare
   // (second FLEET_ADDRESS segment) or as the ns/courier prefix.
   const own = ownCourier(process.env);
   if (!own) return null;
-  return newestWithReading(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix));
+  return newestWithReading(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix), opts.runner);
 }
 
 // Mirror of engine-quota.js isSevenDayLabel (not exported there): a window
@@ -132,21 +137,35 @@ function isSevenDayLabel(v) {
   return s === '7d' || s === '7day' || s === '7days' || s === 'week' || s === 'weekly' || s.includes('sevenday');
 }
 
+function isFiveHourLabel(v) {
+  if (typeof v !== 'string' || v === '') return false;
+  const s = v.toLowerCase().replace(/[\s_-]+/g, '');
+  return s === '5h' || s === '5hour' || s === '5hours' || s === 'fivehour' || s === 'fivehours'
+    || s === 'hourly' || s === 'short' || s === 'session' || s.includes('fivehour');
+}
+
 function isSevenDayWindow(w) {
   return isSevenDayLabel(w.name) || isSevenDayLabel(w.kind) || isSevenDayLabel(w.window);
 }
 
-// Single window-identity rule shared by windowsDerived and resetMsFor:
-// a 7-day-labelled window is 'seven'; when any window carries a 7-day label,
-// every other window is 'five'. With no 7-day label, the latest-resetting
-// window among ALL windows (including reading-less ones) is 'seven' and the
-// rest are 'five'; when every resets_at_ms is missing, the first window is
-// 'seven' (no reset info to distinguish them).
+function isFiveHourWindow(w) {
+  return isFiveHourLabel(w.name) || isFiveHourLabel(w.kind) || isFiveHourLabel(w.window);
+}
+
+// Single window-identity rule shared by windowsDerived and resetMsFor: a window
+// labelled 7-day is 'seven', a window labelled 5-hour is 'five'; when any window
+// carries a 7-day label, every other window is 'five', and when any window carries
+// a 5-hour label, every other window is 'seven'. With no label, the latest-resetting
+// window among ALL windows (including reading-less ones) is 'seven' and the rest
+// are 'five'; when every resets_at_ms is missing, the first window is 'seven'
+// (no reset info to distinguish them).
 function windowIdentity(row, w) {
   if (isSevenDayWindow(w)) return 'seven';
+  if (isFiveHourWindow(w)) return 'five';
   const allWins = (Array.isArray(row.windows) ? row.windows : [])
     .filter((x) => x && typeof x === 'object');
   if (allWins.some(isSevenDayWindow)) return 'five';
+  if (allWins.some(isFiveHourWindow)) return 'seven';
   let best = allWins[0] || null;
   let bestMs = -Infinity;
   for (const x of allWins) {
@@ -157,17 +176,21 @@ function windowIdentity(row, w) {
 }
 
 // Derive used_7d / used_5h from windows[] when the top level is missing them.
-// Identity comes only from windowIdentity (7-day label, else latest reset).
-// The first 'seven' window supplies used7 (null when it carries no reading);
-// the first readable 'five' window supplies used5.
+// Identity comes only from windowIdentity (labels, else latest reset). Among
+// windows of the same identity that carry a reading, the maximum used_pct wins;
+// no readable window of an identity yields null for that identity.
 function windowsDerived(row) {
   const allWins = (Array.isArray(row.windows) ? row.windows : [])
     .filter((w) => w && typeof w === 'object');
   if (!allWins.length) return { used7: null, used5: null };
-  const sevenWin = allWins.find((w) => windowIdentity(row, w) === 'seven') || null;
-  const fiveWin = allWins.find((w) => windowIdentity(row, w) === 'five'
-    && finiteOrNull(w.used_pct) !== null) || null;
-  return { used7: sevenWin ? finiteOrNull(sevenWin.used_pct) : null, used5: fiveWin ? finiteOrNull(fiveWin.used_pct) : null };
+  const maxFor = (identity) => {
+    const values = allWins
+      .filter((w) => windowIdentity(row, w) === identity)
+      .map((w) => finiteOrNull(w.used_pct))
+      .filter((v) => v !== null);
+    return values.length ? Math.max(...values) : null;
+  };
+  return { used7: maxFor('seven'), used5: maxFor('five') };
 }
 
 function resetMsFor(row, used, isSevenDay) {
@@ -331,7 +354,7 @@ function exhaustedReason(opts, nowMs) {
     if (!model) return null;
     const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
     const rows = fleet.ok ? fleetRows(fleet.data).filter((r) => r.harness === 'agy' && r.pool === pool) : [];
-    const accounts = newestAccounts(rows);
+    const accounts = newestAccounts(rows, opts.runner);
     if (!accounts.length) return directQuotaExhausted(opts, fleet, nowMs);
     const reasons = accounts.map((row) => directQuotaExhausted(opts, { ok: true, data: [row] }, nowMs));
     return reasons.every(Boolean) ? reasons[0] : null;
@@ -349,7 +372,7 @@ function exhaustedReason(opts, nowMs) {
   const fleet = readFleetQuota(opts, nowMs);
   const rows = fleet.ok && Array.isArray(fleet.data) ? fleet.data.filter((r) => r && (r.harness === engine || r.engine === engine)) : [];
   if (rows.length) {
-    const accounts = newestAccounts(rows);
+    const accounts = newestAccounts(rows, opts.runner);
     const reasons = accounts.map((row) => exhaustedReasonForQuota(opts, engine, quotaFromEntry(row), nowMs));
     return reasons.every(Boolean) ? reasons[0] : null;
   }

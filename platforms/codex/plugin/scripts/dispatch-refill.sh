@@ -18,11 +18,12 @@
 #                entry passes through this script's admission lease) and reserved (records marked
 #                reserved: 1 from a previous round that has not started), then starts at most
 #                min(max(0, N - active - reserved), S, F) tickets, S = --slots when given, else
-#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP, and
-#                F = the LOCAL GATEWAY's free-slot count (01MATKAC9X5G9PBB9PMWDXQ44C, read once
-#                through scripts/lib/local-impl-slot.js's slotsFromCmd/slotsFromHttp). A round
-#                that would start something and cannot read F refuses as slots_unreadable; F=0
-#                is slots_full. Each start is one detached single-ticket round (a self
+#                $REFILL_TARGET_SLOTS (the round's optional default start cap); with neither
+#                set S is absent and the round is bounded by the water level and F alone
+#                (01MATKAC9X5G9PBB9PMWDXQ44C removed the hardcoded LOCAL_START_CAP). F = the
+#                LOCAL GATEWAY's free-slot count (read once through scripts/lib/local-impl-slot.js's
+#                slotsFromCmd/slotsFromHttp). A round that would start something and cannot read
+#                F refuses as slots_unreadable; F=0 is slots_full. Each start is one detached single-ticket round (a self
 #                re-invocation `--task <id> --foreground`) holding a reservation record until it
 #                starts. One census row {at,seat,target,active,reserved,eligible,cap,started,
 #                reason} per round
@@ -171,13 +172,12 @@
 #     transient: it is NEVER written to refill-sweep-failures.jsonl and never retried.
 #   The lease TTL, the renewal cadence and the liveness-probe seam are script-level constants
 #   (LEASE_TTL_SECS / LEASE_RENEW_SECS); the probe seam is REFILL_CLAIM_PROC_ROOT (tests only).
-#   - LOCAL_START_CAP: the plan's start bounds are 4 LOCAL starts and 8 total. The digest-slot
-#     walk below stays 8 wide (EXTERNAL workers hold slots through the same fleet hub, so their
-#     holds still consume the total); on top of it this script refuses a NEW local start once
-#     LOCAL_START_CAP (4) live local lease records exist in the store (records with a pid whose
-#     process is gone are never counted). The per-seat round budget of 4 in scripts/
-#     refill-sweep.sh is the sweep's own eight-wide bound — it is NOT the machine-wide local
-#     cap, which is this gate.
+#   - No machine-wide LOCAL start cap (01MATKAC9X5G9PBB9PMWDXQ44C removed LOCAL_START_CAP=4 and
+#     its section 4b gate): how many local starts may be in flight is bounded by the LOCAL
+#     GATEWAY's free slots — the same F the --target round reads through
+#     scripts/lib/local-impl-slot.js — not by a hardcoded count. The digest-slot walk below
+#     stays 8 wide (SLOTS_DEFAULT / AUTOPILOT_REFILL_SLOTS / --slots): that width is the
+#     digest:<task-id> fleet-lock census, a separate bound that stays out of scope.
 #
 # BRIEF: `fleet task show <id> --json` title + body into a temp file, header line
 #   `Fleet-Task: <id>` first. The brief, the detached wrapper and the lock-err capture live in
@@ -206,8 +206,11 @@
 #   AUTOPILOT_FLEET_BIN / FLEET_BIN   the fleet binary (default fleet)
 #   AUTOPILOT_DISPATCH_RUNS_DIR  the runs dir for --out (else rail-runs-dir / TMPDIR)
 #   AUTOPILOT_REFILL_SLOTS       the global cap N (default 8); --slots N overrides it
-#   REFILL_TARGET_SLOTS          the --target round's default start cap S (default LOCAL_START_CAP=4;
-#                                --slots S overrides it). NOT AUTOPILOT_-prefixed on purpose:
+#   REFILL_TARGET_SLOTS          the --target round's OPTIONAL default start cap S (only honored
+#                                when explicitly set; --slots S overrides it). With neither set,
+#                                S is absent and the round is bounded by the water level and the
+#                                gateway's free slots alone (LOCAL_START_CAP removed,
+#                                01MATKAC9X5G9PBB9PMWDXQ44C). NOT AUTOPILOT_-prefixed on purpose:
 #                                check-config-docs.js gates every AUTOPILOT_* token and the
 #                                registry (config-keys.json) is outside lane-pipe-cutover u1 scope.
 #   REFILL_CLAIM_PROC_ROOT       the liveness probe seam (tests only): a dir whose <pid> file says
@@ -268,14 +271,6 @@ LEASE_ADMISSION_JSONL="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot
 LEASE_TTL_SECS=6000
 # Renewal cadence: comfortably inside one period, so a long run never lapses between renewals.
 LEASE_RENEW_SECS=2000
-# The LOCAL start cap (the plan's start bounds: 4 local starts, 8 total). The digest-slot walk
-# below stays 8 wide — EXTERNAL workers (another session, a courier handoff) hold slots through
-# the same fleet hub, so their holds still consume the TOTAL — and on top of the walk this
-# script refuses a NEW local start once LOCAL_START_CAP live local lease records exist in the
-# store (a record counts only while its pid is alive; a dead holder's record is abandoned).
-# scripts/refill-sweep.sh's per-seat budget is the sweep's own eight-wide round bound, NOT this
-# machine-wide local cap.
-LOCAL_START_CAP=4
 # Queue PICK defaults (self-opened skip window). The minute count lives in the data file,
 # never as a literal in this script.
 REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
@@ -285,7 +280,8 @@ REFILL_ELIGIBILITY_JS="${DISPATCH_REFILL_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-
 # the finished-row AUTOPILOT_AUTO_REFILL hook, a manual run) goes through ONE `--target N` round.
 # Strict single shot: no resident mode, no watch, no sleep loop, and no `--once` flag exists.
 #   cap        = min(max(0, N - active - reserved), S, F); S is --slots when given, else
-#                $REFILL_TARGET_SLOTS (the round's default start cap), else LOCAL_START_CAP.
+#                $REFILL_TARGET_SLOTS (optional); with neither set S is absent and the round is
+#                bounded by the water-level headroom and F alone (01MATKAC9X5G9PBB9PMWDXQ44C).
 #                REFILL_TARGET_SLOTS is deliberately NOT AUTOPILOT_-prefixed: check-config-docs.js
 #                gates every AUTOPILOT_* token against config-keys.json, which is out of u1 scope.
 #   active     = live admission-lease records for THIS seat (the lease store IS the active count:
@@ -494,37 +490,6 @@ lease_pid_state() { # <pid>
   if kill -0 "$pid" 2>/dev/null; then printf 'alive'; return 0; fi
   # EPERM and ESRCH both make kill -0 fail; a remaining /proc entry is not a confirmed exit.
   if [ -d "/proc/$pid" ]; then printf 'unknown'; else printf 'dead'; fi
-}
-
-# lease_live_local_count [exclude-ticket] — how MANY live local leases this store holds right
-# now: one record per <id>.json whose stage is not done and whose holder pid is confirmed ALIVE.
-# The plan's local start cap counts live local workers only; a record whose pid is gone (dead or
-# unconfirmable) is abandoned capacity the next admission may take over, never a cap hold.
-# Unreadable records are skipped (a corrupt file is not a cap hold — the admission gate itself
-# fails closed on an unreadable record for the ticket it belongs to). The optional argument
-# excludes a ticket's own record: the admission that just wrote it (fresh attempt or takeover)
-# is the start being gated, never a cap hold — including it would refuse the 4th local start
-# (off by one) and block the recovery takeover path the cap must not touch.
-lease_live_local_count() { # [exclude-ticket]
-  local dir="$LEASE_DIR" exclude="${1:-}" pid_root="$REFILL_LEASE_PROC_ROOT" f s pid n=0
-  [ -d "$dir" ] || { printf '0'; return 0; }
-  for f in "$dir"/*.json; do
-    [ -f "$f" ] || continue
-    if [ -n "$exclude" ] && [ "${f##*/}" = "$exclude.json" ]; then continue; fi
-    s="$(node -e '
-      try {
-        const rec = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-        if (rec && rec.stage !== "done" && rec.pid !== undefined && rec.pid !== null) process.stdout.write(String(rec.pid));
-      } catch {}' "$f" 2>/dev/null)" || s=""
-    case "$s" in ''|*[!0-9]*) continue ;; esac
-    pid="$s"
-    if [ -n "$pid_root" ]; then
-      [ "$(head -n 1 "$pid_root/$pid" 2>/dev/null || true)" = "alive" ] && n=$((n + 1))
-    else
-      kill -0 "$pid" 2>/dev/null && n=$((n + 1))
-    fi
-  done
-  printf '%s' "$n"
 }
 
 # lease_try <ticket> — the admission gate. Prints the attempt_id it admits under on stdout.
@@ -1024,19 +989,29 @@ if [ -n "$TASK_PIN" ]; then
 fi
 # A cap of 0 or a non-integer would print `refill: slots full` on every call and silently stop
 # auto-refill — the same silent no-op the lock section below exists to remove. In target mode an
-# UNSET --slots is not an error: S falls back to $REFILL_TARGET_SLOTS (the round's default start
-# cap), else LOCAL_START_CAP (the classic single-shot bound); an explicitly bad --slots still
-# fails here. REFILL_TARGET_SLOTS is deliberately not AUTOPILOT_-prefixed: check-config-docs.js
-# gates every AUTOPILOT_* token against config-keys.json, which is outside u1 scope.
+# UNSET --slots is not an error: S falls back to $REFILL_TARGET_SLOTS (the round's optional
+# default start cap), else it is ABSENT (01MATKAC9X5G9PBB9PMWDXQ44C removed the LOCAL_START_CAP
+# fallback) and the round is bounded by the water level and the gateway's free slots; an
+# explicitly bad --slots or REFILL_TARGET_SLOTS still fails here. REFILL_TARGET_SLOTS is
+# deliberately not AUTOPILOT_-prefixed: check-config-docs.js gates every AUTOPILOT_* token
+# against config-keys.json, which is outside u1 scope.
 if [ -n "$TARGET" ] && [ "$SLOTS_EXPLICIT" -eq 0 ]; then
+  # An UNSET REFILL_TARGET_SLOTS leaves S empty (01MATKAC9X5G9PBB9PMWDXQ44C: no hardcoded
+  # LOCAL_START_CAP fallback) — the round is bounded by the water-level headroom and the
+  # gateway's free slots alone. An explicitly set value must still be a positive integer.
   case "${REFILL_TARGET_SLOTS:-}" in
-    ''|*[!0-9]*) SLOTS="$LOCAL_START_CAP" ;;
-    *)           SLOTS="$REFILL_TARGET_SLOTS" ;;
+    '') SLOTS="" ;;
+    *[!0-9]*|0*) echo "dispatch-refill: REFILL_TARGET_SLOTS must be a positive integer, got: $REFILL_TARGET_SLOTS" >&2; exit 2 ;;
+    *) SLOTS="$REFILL_TARGET_SLOTS" ;;
   esac
 fi
-case "$SLOTS" in
-  ''|*[!0-9]*|0*) echo "dispatch-refill: --slots must be a positive integer, got: $SLOTS" >&2; exit 2 ;;
-esac
+# In target mode S may legitimately be absent (no --slots, unset REFILL_TARGET_SLOTS);
+# everywhere else --slots / AUTOPILOT_REFILL_SLOTS must be a positive integer.
+if [ "$SLOTS_EXPLICIT" -eq 1 ] || [ -z "$TARGET" ]; then
+  case "$SLOTS" in
+    ''|*[!0-9]*|0*) echo "dispatch-refill: --slots must be a positive integer, got: $SLOTS" >&2; exit 2 ;;
+  esac
+fi
 
 # The runs dir the dispatch rail writes to: env override, else the rail's own resolver, else TMPDIR.
 runs_dir() {
@@ -2026,7 +2001,7 @@ if [ -n "$TARGET" ]; then
   target_headroom=$((TARGET - target_active - target_reserved))
   [ "$target_headroom" -lt 0 ] && target_headroom=0
   target_cap=$target_headroom
-  [ "$target_cap" -gt "$SLOTS" ] && target_cap="$SLOTS"
+  [ -n "$SLOTS" ] && [ "$target_cap" -gt "$SLOTS" ] && target_cap="$SLOTS"
   # The local gateway's free slots bound the round too (01MATKAC9X5G9PBB9PMWDXQ44C): a round
   # that would otherwise start something reads /v1/local/slots ONCE through the ONE slots
   # reader and clamps the cap to the answer. An unreadable read refuses the whole round
@@ -2172,15 +2147,25 @@ if [ -n "$TARGET" ]; then
     n=0
     for cid in $target_eligible_ids; do
       if [ "$n" -ge "$target_cap" ]; then
-        # Over the cap: the ticket is eligible but not started. Name why — a
-        # gateway with a smaller free count than the cap, a slot cap, or the
-        # water level. (The cap-0 cases print above and never reach here.)
-        if [ "$target_free" != "" ] && [ "$target_cap" -eq "$target_free" ] && [ "$target_cap" -lt "$SLOTS" ] && [ "$target_cap" -lt "$target_headroom" ]; then
-          echo "refill: skip task=$cid reason=slots_full" >&2
-        elif [ "$target_cap" -lt "$SLOTS" ]; then
-          echo "refill: skip task=$cid reason=at_target" >&2
+        # Over the cap: the ticket is eligible but not started. Name why — the gateway
+        # with a smaller free count than the cap, a slot cap, or the water level. (The
+        # cap-0 cases print above and never reach here.)
+        if [ -n "$SLOTS" ]; then
+          if [ "$target_free" != "" ] && [ "$target_cap" -eq "$target_free" ] && [ "$target_cap" -lt "$SLOTS" ] && [ "$target_cap" -lt "$target_headroom" ]; then
+            echo "refill: skip task=$cid reason=slots_full" >&2
+          elif [ "$target_cap" -lt "$SLOTS" ]; then
+            echo "refill: skip task=$cid reason=at_target" >&2
+          else
+            echo "refill: skip task=$cid reason=cap_exceeded" >&2
+          fi
         else
-          echo "refill: skip task=$cid reason=cap_exceeded" >&2
+          # No S: cap = min(headroom, F); the binding bound is the gateway (slots_full) or
+          # the water level (at_target; a tie between the two reports at_target).
+          if [ "$target_free" != "" ] && [ "$target_cap" -eq "$target_free" ] && [ "$target_cap" -lt "$target_headroom" ]; then
+            echo "refill: skip task=$cid reason=slots_full" >&2
+          else
+            echo "refill: skip task=$cid reason=at_target" >&2
+          fi
         fi
         continue
       fi
@@ -2738,9 +2723,11 @@ lock_release() { # <name> — best effort; a failure here is reported, never fat
 # The cap counts EXTERNAL workers too: a seat whose refill dispatches were started elsewhere
 # (another session, a courier handoff) still holds digest-slot:K locks through the same fleet
 # hub, so this walk sees them as held and this call starts nothing while the cap is full. The
-# walk deliberately stays 8 wide — the plan's TOTAL bound — and the LOCAL bound (4 local
-# starts) is enforced separately by the LOCAL_START_CAP lease census in section 4b: a free
-# slot alone does NOT license a new local start once 4 live local leases are held.
+# walk deliberately stays 8 wide — the digest-slot fleet-lock bound (SLOTS /
+# AUTOPILOT_REFILL_SLOTS / --slots), a separate bound from the local start bound: how many
+# local starts may be in flight is bounded by the LOCAL GATEWAY's free slots (the --target
+# round reads them through scripts/lib/local-impl-slot.js), not by a hardcoded local count
+# (01MATKAC9X5G9PBB9PMWDXQ44C removed the former LOCAL_START_CAP lease-census gate).
 claim_slot=""
 slot_k=0
 while [ "$slot_k" -lt "$SLOTS" ]; do
@@ -2828,6 +2815,20 @@ if [ "$claim_ticket" != "$pick_id" ]; then
   pick_title=""
 fi
 
+# ---- 4a. single-shot gateway admission: a classic --task / queue-pick start reads the local
+# gateway's free slots once, before the lease. The --target round already clamps to them, and a
+# child carrying DISPATCH_REFILL_RESERVE_TOKEN is already inside that round's admission, so
+# neither re-reads. --manual is a human dispatch and --dry-run starts nothing: both skip.
+# Unreadable = slots_unreadable, 0 free = slots_full: exit 0, nothing started (fail closed).
+if [ -z "$TARGET" ] && [ -z "${DISPATCH_REFILL_RESERVE_TOKEN:-}" ] && [ "$MANUAL" -ne 1 ] && [ "$DRY_RUN" -ne 1 ]; then
+  _single_free="$(target_gateway_free)" || _single_free=""
+  case "$_single_free" in
+    ''|*[!0-9]*) echo "refill: slots_unreadable"; exit 0 ;;
+    0) echo "refill: slots_full"; exit 0 ;;
+  esac
+  unset _single_free
+fi
+
 # ---- 4b. the admission lease: the ONE gate every refill entry passes through ----------------------
 # Runs on the FINAL ticket (pick or walked claim), before anything is started. A ticket whose
 # lease has not expired is refused REGARDLESS of the holder pid: one blocked row, exit 0, nothing
@@ -2847,23 +2848,9 @@ case "$lease_rc" in
      exit 1 ;;
 esac
 
-# The LOCAL start cap (the plan's bounds: 4 local starts, 8 total): the digest-slot walk above
-# stays 8 wide — external workers hold slots through the same fleet hub, so their holds still
-# consume the TOTAL — and this gate refuses a NEW local start once LOCAL_START_CAP live local
-# leases are held (a record with a dead/unconfirmable holder is abandoned capacity, never a
-# hold). This ticket's own record was just taken over by lease_try above and is excluded from
-# the count: a takeover of an expired record must never be blocked by the cap (that is the
-# recovery path), and a fresh record is the start itself.
-if [ "$lease_rc" -eq 0 ]; then
-  live_local="$(lease_live_local_count "$pick_id")"
-  case "$live_local" in ''|*[!0-9]*) live_local=0 ;; esac
-  if [ "$live_local" -ge "$LOCAL_START_CAP" ]; then
-    echo "dispatch-refill: local start cap reached ($live_local live local leases of $LOCAL_START_CAP); task=$pick_id refused, nothing started" >&2
-    lease_release "$pick_id" recovery
-    lease_owned=""
-    exit 0
-  fi
-fi
+# (01MATKAC9X5G9PBB9PMWDXQ44C removed the LOCAL_START_CAP lease-census gate here: the number
+# of in-flight local starts is bounded by the local gateway's free slots, which the --target
+# round reads and the classic single-shot path reads at 4a above, before this lease.)
 flock -u "$admission_fd"
 exec {admission_fd}>&-
 

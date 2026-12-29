@@ -2319,7 +2319,9 @@ trigger_refill_after_terminal() {
   [ -n "$_rf_seat" ] || return 0
   _rf_repo="${REPO_ROOT:-}"
   [ -n "$_rf_repo" ] || _rf_repo="$SELF_DIR/.."
-  _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-8}"
+  # Unset env: a non-binding 100000 (the --target round clamps to the gateway's
+  # free slots), matching dispatch-hetero.sh's finished-row hook.
+  _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-100000}"
   case "$_rf_target" in ''|*[!0-9]*) return 0 ;; esac
   setsid bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" --target "$_rf_target" >/dev/null 2>&1 < /dev/null &
   disown 2>/dev/null || true

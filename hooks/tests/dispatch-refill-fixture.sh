@@ -20,6 +20,11 @@ unset GIT_CONFIG_COUNT
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"; mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+# The classic single-shot path reads the local gateway's free slots before the lease; give it
+# a readable, non-full gateway so single-path cases dispatch as before. Cases that exercise
+# the gateway itself re-point this seam.
+printf '%s\n' '{"free":9,"draining":false}' > "$TEST_TMP/gw-default.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
 
 # Three valid ULIDs (26 chars, Crockford base32: 0-9 A-Z minus I, L, O, U).
 ID_A="01VMF69A86789ABCDEFGHJKMNP"

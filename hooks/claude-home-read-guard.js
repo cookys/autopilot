@@ -5210,7 +5210,7 @@ function fdExecHit(ws, payload, cwd, homes) {
   const args = ws.slice(1);
   let flagIdx = -1; let attached = null; let endOptions = false;
   const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'c', 'm', 'j']);
-  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude']);
+  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude', 'max-results', 'max-count', 'min-size', 'size', 'exact-size', 'ignore-file', 'search-path', 'and', 'or', 'format', 'path-separator']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!endOptions && a === '--') { endOptions = true; continue; }
@@ -5259,15 +5259,22 @@ function fdExecHit(ws, payload, cwd, homes) {
       continue;
     }
     if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster: a value-taking short option at the end consumes
+      // the next argument as its value; an attached value stays in-cluster.
       const cluster = a.slice(1);
-      if (cluster.length === 1 && FD_VALUE_SHORT.has(cluster)) i++;
+      for (let n = 0; n < cluster.length; n++) {
+        if (FD_VALUE_SHORT.has(cluster[n])) {
+          if (n === cluster.length - 1) i++;
+          break;
+        }
+      }
       continue;
     }
     if (!a.startsWith('-') || a === '-') operands.push(a);
   }
   const searchRoots = operands.length > 1 ? operands.slice(1) : [];
-  for (const op of operands) { const hit = isProtected(op); if (hit) return hit; }
   if (!READ_COMMANDS.has(execCmd)) return null;
+  for (const op of operands) { const hit = isProtected(op); if (hit) return hit; }
   const roots = searchRoots.length ? searchRoots : [cwd];
   for (const root of roots) { const hit = isProtected(root); if (hit) return hit; }
   return null;

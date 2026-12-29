@@ -7058,6 +7058,8 @@ test('01MB1KJT66ST7SR1BK6W7555DJ fd exec search root in protected home denies, p
   allowed(call('Bash', { command: 'fd -ex cat' }, {}, home)); // -e takes attached value x, not an exec flag
   denied(call('Bash', { command: 'fd -I -x cat' }, {}, home)); // -I is boolean, -x is still an exec flag
   denied(call('Bash', { command: 'fd -g -x cat' }, {}, home)); // -g is boolean too
+  allowed(call('Bash', { command: 'fd --max-results 1 -x echo' }, {}, home)); // option value is not a search path
+  allowed(call('Bash', { command: 'fd -Ie json -x echo' }, {}, home)); // -e attached value is not a search path
 });
 
 test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {

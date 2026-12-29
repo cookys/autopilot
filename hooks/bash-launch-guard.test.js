@@ -720,6 +720,8 @@ const trimmedAllowed = [
   "grep -rn 'Token 紀律' docs memory | head",
   "grep -rn 'key: prod' docs | head",
   "grep -nH 'TOKEN' a.js | cut -d: -f1,2 | head",
+  "git grep -nH 'TOKEN' -- app.yaml | cut -d: -f1,2 | head",
+  "rg 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rnE 'Token 紀律|Secret 章節' docs | head",
   "grep -rnE '(Token 紀律|Secret 章節)' docs | head",
 ];
@@ -744,6 +746,10 @@ const trimmedDenied = [
   "grep -H 'TOKEN' app.yaml | cut -d: -f1,2 | head",
   "grep -rnE 'Token 紀律|.*' docs | head",
   "grep -rnE '(TOKEN|Token 紀律)' docs | head",
+  "grep -rnHh 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "grep -rnE 'TOKEN( 紀律)?' docs | head",
+  "grep -rnv 'Token 紀律' docs | head",
+  "grep -rn -e 'Token 紀律' -e '.*' docs | head",
 ];
 test('secret-print: downstream file:line cut and key-word phrases allow, widening stays denied', () => {
   const rules = require(RULES_FILE);

@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -913,6 +913,8 @@ function grepScope(name, args, git = false) {
       const long = a.slice(2, eq < 0 ? undefined : eq);
       if (/^(?:extended|basic|perl)-regexp$/.test(long)) regex = true;
       if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
+      if (long === 'no-filename') out.noFn = true;
+      if (long === 'invert-match') out.invert = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
@@ -933,6 +935,8 @@ function grepScope(name, args, git = false) {
       if (namesOnly.includes(ch)) out.names = true;
       else if (ch === 'n') out.line = true;
       else if (ch === 'H') out.fn = true;
+      else if (ch === 'h') out.noFn = true;
+      else if (ch === 'v') out.invert = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
@@ -1010,9 +1014,10 @@ function downstreamTrimmed(segs, i) {
 function phraseBeyondKey(pattern) {
   return /[一-鿿]/u.test(pattern) || /\s[\p{L}\p{N}]/u.test(pattern);
 }
-// Every top-level alternation branch must itself carry the phrase marker, key name or not:
-// 'TOKEN|Token 紀律' matches on the bare first branch, and 'Token 紀律|.*' would let .* print
-// arbitrary lines, so a phrase on one branch proves nothing for the others.
+// Every top-level alternation branch must be a literal phrase in its own right, key name or not:
+// 'TOKEN|Token 紀律' matches on the bare first branch, 'Token 紀律|.*' lets .* print arbitrary
+// lines, and 'TOKEN( 紀律)?' matches a bare key, so a phrase on one branch proves nothing for
+// the others. Any regex metacharacter makes a branch non-literal and disqualifies it.
 function phraseBranchesOk(pattern) {
   const branches = [''];
   let plain = 0; let escaped = 0;
@@ -1021,29 +1026,30 @@ function phraseBranchesOk(pattern) {
     else if (part === ')') plain = Math.max(0, plain - 1);
     else if (part === '\\(') escaped += 1;
     else if (part === '\\)') escaped = Math.max(0, escaped - 1);
-    if (part === '|' || part === '\\|') branches.push('');
+    else if (part === '|' || part === '\\|') branches.push('');
     else branches[branches.length - 1] += part;
   }
-  return branches.every((b) => phraseBeyondKey(b));
+  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\]/.test(b) && phraseBeyondKey(b));
 }
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
   // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
-  // Only a grep over named operands whose output carries file:line can be field-cut safely: -n/-H
-  // together with a recursive walk or -H (rg/git grep print file:line by default); a recursive walk
-  // without -n prints `file:content` and a bare -n on one file prints `line:content`, so in both
-  // cases the second field is the content itself. Context lines (-A/-B/-C) use different separators
-  // and pass through cut unchanged, so they never qualify.
-  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && scope.files.length
+  // Only a grep over named operands whose output is PROVEN file:line can be field-cut safely:
+  // -n (line) together with a recursive walk or -H (filename); rg prints file:line by default.
+  // git grep prints neither by default, a recursive walk without -n prints `file:content`, a bare
+  // -n on one file prints `line:content`, and -h/--no-filename drops the filename, so in all
+  // those cases the second field is the content itself. Context lines (-A/-B/-C) use different
+  // separators and pass through cut unchanged, so they never qualify.
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
-    && (name === 'rg' || ctx.git || (scope.line && (scope.recursive || scope.fn)))) return true;
+    && (name === 'rg' || (scope.line && (scope.recursive || scope.fn)))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
-  if ((feed === 'none' || feed === 'clean') && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
-    && scope.patterns.every((p) => !SECRET_GREP_NAME.test(p) || phraseBranchesOk(p))) return true;
+  if ((feed === 'none' || feed === 'clean') && !scope.invert && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
+    && scope.patterns.every((p) => phraseBranchesOk(p))) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
 }

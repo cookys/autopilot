@@ -131,69 +131,50 @@ function isSevenDayWindow(w) {
   return isSevenDayLabel(w.name) || isSevenDayLabel(w.kind) || isSevenDayLabel(w.window);
 }
 
+// Single window-identity rule shared by windowsDerived and resetMsFor:
+// a 7-day-labelled window is 'seven'; when any window carries a 7-day label,
+// every other window is 'five'. With no 7-day label, the latest-resetting
+// window among ALL windows (including reading-less ones) is 'seven' and the
+// rest are 'five'; when every resets_at_ms is missing, the first window is
+// 'seven' (no reset info to distinguish them).
+function windowIdentity(row, w) {
+  if (isSevenDayWindow(w)) return 'seven';
+  const allWins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((x) => x && typeof x === 'object');
+  if (allWins.some(isSevenDayWindow)) return 'five';
+  let best = allWins[0] || null;
+  let bestMs = -Infinity;
+  for (const x of allWins) {
+    const ms = typeof x.resets_at_ms === 'number' && Number.isFinite(x.resets_at_ms) ? x.resets_at_ms : -Infinity;
+    if (ms > bestMs) { bestMs = ms; best = x; }
+  }
+  return w === best ? 'seven' : 'five';
+}
+
 // Derive used_7d / used_5h from windows[] when the top level is missing them.
-// A 7-day-labelled window wins; with no 7-day label, the window with the latest
-// resets_at_ms is the 7-day window (engine-quota.js sevenDayWindow); every
-// other readable window is the 5-hour window.
+// Identity comes only from windowIdentity (7-day label, else latest reset).
+// The first 'seven' window supplies used7 (null when it carries no reading);
+// the first readable 'five' window supplies used5.
 function windowsDerived(row) {
   const allWins = (Array.isArray(row.windows) ? row.windows : [])
     .filter((w) => w && typeof w === 'object');
-  const wins = allWins.filter((w) => finiteOrNull(w.used_pct) !== null);
-  if (!wins.length) return { used7: null, used5: null };
-  const hasLabel = (w) => typeof w.name === 'string' && w.name !== ''
-    || typeof w.kind === 'string' && w.kind !== '' || typeof w.window === 'string' && w.window !== '';
-  // Classification uses ALL windows' labels: a 7-day-labelled window without a
-  // reading still marks which window is the 7-day one, so other readable
-  // windows are never promoted to it. Derived values still come only from
-  // windows carrying used_pct.
-  const seven = wins.find(isSevenDayWindow) || null;
-  let sevenWin = seven;
-  if (!sevenWin && !allWins.some(isSevenDayWindow) && !allWins.some(hasLabel)) {
-    // No labels at all: the latest-resetting window (among ALL windows,
-    // including reading-less ones) is the 7-day one; a reading-less winner
-    // yields used7=null and the remaining readable windows are 5-hour.
-    let bestMs = -Infinity;
-    for (const w of allWins) {
-      const ms = typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : -Infinity;
-      if (ms > bestMs) { bestMs = ms; sevenWin = w; }
-    }
-    if (bestMs === -Infinity) sevenWin = null; // no reset info: cannot tell the windows apart
-  }
-  const five = wins.find((w) => w !== sevenWin && !isSevenDayWindow(w)) || null;
-  return { used7: sevenWin ? finiteOrNull(sevenWin.used_pct) : null, used5: five ? finiteOrNull(five.used_pct) : null };
-}
-
-function windowResets(row) {
-  return (Array.isArray(row.windows) ? row.windows : [])
-    .filter((w) => w && typeof w === 'object' && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
+  if (!allWins.length) return { used7: null, used5: null };
+  const sevenWin = allWins.find((w) => windowIdentity(row, w) === 'seven') || null;
+  const fiveWin = allWins.find((w) => windowIdentity(row, w) === 'five'
+    && finiteOrNull(w.used_pct) !== null) || null;
+  return { used7: sevenWin ? finiteOrNull(sevenWin.used_pct) : null, used5: fiveWin ? finiteOrNull(fiveWin.used_pct) : null };
 }
 
 function resetMsFor(row, used, isSevenDay) {
-  const wins = windowResets(row);
-  // Labelled windows: never borrow a reset across identities. If a window
-  // labelled for the other identity carries this exact used_pct and a reset
-  // while every window labelled for the queried identity with this used_pct
-  // lacks resets_at_ms, fall through to the top-level reset instead.
-  const allWins = (Array.isArray(row.windows) ? row.windows : [])
-    .filter((w) => w && typeof w === 'object');
-  const labelled = allWins.filter((w) => typeof w.name === 'string' && w.name !== ''
-    || typeof w.kind === 'string' && w.kind !== '' || typeof w.window === 'string' && w.window !== '');
-  if (labelled.length) {
-    const hasReset = (w) => typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms);
-    const matches = labelled.filter((w) => finiteOrNull(w.used_pct) === used);
-    const ownIdentity = matches.filter((w) => isSevenDayWindow(w) === isSevenDay);
-    const otherIdentity = matches.filter((w) => isSevenDayWindow(w) !== isSevenDay);
-    if (ownIdentity.length && !ownIdentity.some(hasReset) && otherIdentity.some(hasReset)) {
-      return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
-    }
-  }
-  if (wins.length) {
-    const exact = wins.filter((w) => finiteOrNull(w.used_pct) === used);
-    if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
-  }
-  // No window carries this exact reading: never borrow another window's reset
-  // time. Fall back to the top-level reset (possibly null; the caller then
-  // consults the capability record).
+  const want = isSevenDay ? 'seven' : 'five';
+  const exact = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && windowIdentity(row, w) === want
+      && finiteOrNull(w.used_pct) === used
+      && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
+  if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
+  // No same-identity window carries this exact reading with a reset: never
+  // borrow another window's reset time. Fall back to the top-level reset
+  // (possibly null; the caller then consults the capability record).
   return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
 }
 

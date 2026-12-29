@@ -502,6 +502,31 @@ const CODEX_7D_100_FUTURE_RESET = fleetFile('fleet-codex-7d-100-future-reset.jso
   ]),
 ]);
 
+// 7d-labelled window carries no reading/reset; the 5h window is 100% with a
+// past reset. Top-level seven_day_pct is 100 but there is no top-level reset,
+// so the 5h past reset must not be borrowed to release the 7-day reading.
+const CODEX_TOP7_100_7D_NO_READING_5H_100_PAST = fleetFile('fleet-codex-top7-100-7d-no-reading-5h-100-past.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d' },
+    { name: '5h', used_pct: 100, resets_at_ms: pastMs },
+  ], { seven_day_pct: 100 }),
+]);
+// 7d-labelled window 100% with a past reset; 5h-labelled window 100% with a
+// future reset. The 7-day reset (past) decides, not the 5-hour future reset.
+const CODEX_7D_100_PAST_5H_100_FUTURE = fleetFile('fleet-codex-7d-100-past-5h-100-future.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: pastMs },
+    { name: '5h', used_pct: 100, resets_at_ms: futureMs },
+  ]),
+]);
+// Single unlabelled window: latest (only) reset makes it the 7-day window,
+// so five_hour_na must not discard it.
+const CODEX_SINGLE_UNKNOWN_100_FUTURE_NA = fleetFile('fleet-codex-single-unknown-100-future-na.json', [
+  winOnlyCodexRow('build', [
+    { name: 'unknown', used_pct: 100, resets_at_ms: futureMs },
+  ], { five_hour_na: true }),
+]);
+
 test('codex 7d 100% without a reset does not borrow the 5h window reset at the same used_pct', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_NO_RESET_5H_100_FUTURE],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });
@@ -510,6 +535,27 @@ test('codex 7d 100% without a reset does not borrow the 5h window reset at the s
 
 test('codex 7d 100% with a future reset still blocks', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_FUTURE_RESET],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex top-level seven_day_pct 100 does not borrow the past 5h reset when the 7d window has no reset', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_TOP7_100_7D_NO_READING_5H_100_PAST],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('codex 7d 100% with a past reset is usable even when the 5h window resets in the future', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_PAST_5H_100_FUTURE],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('codex single unlabelled 100% window with five_hour_na is derived as 7-day and blocks', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_SINGLE_UNKNOWN_100_FUTURE_NA],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /codex 7 日額度 100%/);

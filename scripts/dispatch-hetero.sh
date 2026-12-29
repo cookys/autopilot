@@ -3842,21 +3842,22 @@ review_verdict_from_log() {
   [ -n "$log" ] && [ -r "$log" ] || return 0
   sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
     {
-      rest = $0
+      rest = $0; seen = 0
       while (rest != "") {
         vpos = 0; vlen = 0; bpos = 0; blen = 0
         if (match(rest, /VERDICT:[[:space:]]*[A-Z][A-Z-]*/)) { vpos = RSTART; vlen = RLENGTH }
         if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
         if (vpos == 0 && bpos == 0) break
         if (bpos != 0 && (vpos == 0 || bpos < vpos)) {
-          # Bold conclusion: only at line start or after a JSON quote.
-          if (bpos == 1 || substr(rest, bpos - 1, 1) == "\"") {
+          # Bold conclusion: only at the start of the ORIGINAL line or right
+          # after a JSON quote in it (seen tracks chars already consumed).
+          if (seen + bpos == 1 || substr($0, seen + bpos - 1, 1) == "\"") {
             last = substr(rest, bpos, blen); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
           }
-          rest = substr(rest, bpos + blen)
+          seen += bpos + blen - 1; rest = substr(rest, bpos + blen)
         } else {
           last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last)
-          rest = substr(rest, vpos + vlen)
+          seen += vpos + vlen - 1; rest = substr(rest, vpos + vlen)
         }
       }
     }

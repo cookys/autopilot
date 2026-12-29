@@ -1,5 +1,5 @@
-# fast-gate: full-only (14-day gate review: over 10s, real cc-shim dispatches like dispatch-hetero-agent-declined.test.sh; runs in post-merge-suite only)
 #!/usr/bin/env bash
+# fast-gate: full-only (14-day gate review: over 10s, real cc-shim dispatches like dispatch-hetero-agent-declined.test.sh; runs in post-merge-suite only)
 # Review-class no_op with a verdict in the log is reviewed, not agent_declined:
 # **FIX-THEN-SHIP** / **SHIP-AS-IS** / **REJECT** bold conclusions (and the
 # legacy VERDICT: form) reclassify a clean no_op review seat to status=reviewed
@@ -155,6 +155,8 @@ printf '**FIX-THEN-SHIP** See VERDICT: REJECT for the alternative\n' > "$VLOG"
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "REJECT" "(e) bold then VERDICT: on one line takes the later VERDICT:"
 printf 'Conclusion: VERDICT: REJECT\n' > "$VLOG"
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "REJECT" "(e) legacy VERDICT: mid-line still counts"
+printf 'VERDICT: REJECT**SHIP-AS-IS**\n' > "$VLOG"
+assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "REJECT" "(e) bold glued after a VERDICT match is not a new line start"
 printf 'plain prose, no verdict\n' > "$VLOG"
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "" "(e) no verdict prints empty"
 

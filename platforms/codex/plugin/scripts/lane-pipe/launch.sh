@@ -110,7 +110,6 @@ export AUTOPILOT_FLEET_TASK=$task FLEET_GATE_BUDGET_S=900
   dispatch_epoch=$(date +%s)
   printf '{"task":"%s","dispatch_pid":%s,"dispatch_start":%s,"started_epoch":%s}\n' \
     "$task" "$dispatch_pid" "${dispatch_start:-null}" "$dispatch_epoch" > "$log"
-  if [[ ${OWNER_MODE:-0} == 1 ]]; then echo "$(date -u +%FT%TZ) start $task $short" >> "$STATE/runs/lane.log"; fi
   exec 9>&-
   # --no-campaign: the lane only runs hub ordinary tickets, so the dispatch
   # must never demand a sealed campaign projection — on a Mission enforce

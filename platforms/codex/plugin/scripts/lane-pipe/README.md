@@ -19,7 +19,7 @@ cd scripts/lane-pipe
   --repo "$HOME/src/target" --hetero-clone "$HOME/src/target-dispatch" \
   --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
   --endpoint qwen4_35b_local --model qwen4-a3b --quota 4 --apply
-./queue-owner.sh --dry-run
+../dispatch-refill.sh --seat host/seat --target 4 --dry-run
 ```
 
 `queue-owner-sup.sh` is retired with the resident owner (lane-pipe-cutover u1/u3).
@@ -45,9 +45,7 @@ than 30 seconds after boot. `OnBootSec=` still fires after reboot.
 `Persistent=true` is kept on the unit; it only catches missed runs when
 `OnCalendar=` is set. Use Bash, Node 20.10+, flock and
 GNU coreutils. The review pipeline needs the target's Fleet deploy scripts
-for regating. Missing gates block the lane. Ready and blocked results go to
-`queue-{ready,blocked}.txt` in the state directory. The owner does not merge
-or deploy.
+for regating. Missing gates block the lane.
 
 ## Configuration
 
@@ -68,18 +66,19 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
   For autopilot: `REGATE_CMD='bash "$AP/scripts/lane-pipe/regate-affected.sh"'`.
 * LIVE_PIN points to a symlink whose target basename is the deployed SHA.
   LIVE_SHA overrides it. Unknown deployment needs separate evidence.
-* LANE_TARGET is the quota for owner repairs. Set the hub's ticket-run quota
-  accordingly. Only the hub supplies new tickets.
+* LANE_TARGET is the water-level target for `dispatch-refill.sh --target N`
+  refill rounds. Only the hub supplies new tickets.
 * SWEEP_INTERVAL_S is the refill-sweep timer period in seconds. The installer
   writes the default from `common.sh` and later reads the value back from the
   seat config.
 
 For each hub ticket-run event, invoke
-`OWNER_MODE=1 ./launch.sh local TASK SHORT BRIEF [BASE]` or
-`OWNER_MODE=1 ./launch-terra.sh TASK SHORT BRIEF [BASE]` (launch-terra.sh
+`./launch.sh local TASK SHORT BRIEF [BASE]` or
+`./launch-terra.sh TASK SHORT BRIEF [BASE]` (launch-terra.sh
 supplies the `codex` runner; launch.sh always takes the runner as its first
-argument). Use a unique short name per attempt. Without OWNER_MODE the
-launcher handles review synchronously. launch.sh admits one live dispatch per
+argument). Use a unique short name per attempt. launch.sh runs the review
+synchronously: after-run.sh closes the child and hands committed work to
+pipe4.sh, which runs the review/gate/merge path. launch.sh admits one live dispatch per
 ticket: an overlapping launch for the same ticket exits with `lane_busy`
 and exit 75 (nothing dispatched, retryable later) while a dispatcher for
 that ticket is still running. The liveness check

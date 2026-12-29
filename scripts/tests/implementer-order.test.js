@@ -76,3 +76,21 @@ test('switch chain respects size', () => {
 });
 
 }
+
+test('L and S_compile name their own local engine, not whatever the published list carries', () => {
+  const os = require('node:os'); const fs = require('node:fs'); const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'io-local-'));
+  const slots = path.join(dir, 'slots.sh');
+  fs.writeFileSync(slots, `#!/bin/sh\necho '{"endpoints":[{"id":"glm_local","state":"up","free":3},{"id":"qwen_local","state":"up","free":3}]}'\n`, { mode: 0o755 });
+  const root = path.resolve(__dirname, '../..');
+  for (const [size, model] of [['L', 'GLM-5.3-Flash'], ['S_compile', 'qwen-local']]) {
+    const r = spawnSync('bash', [path.join(root, 'scripts/resolve-dispatch.sh'), '--role', 'implementer', '--size', size], { cwd: root, encoding: 'utf8',
+      env: { ...process.env, HOME: dir, AUTOPILOT_HOME: dir, AUTOPILOT_LOCAL_SLOTS_CMD: slots, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null' } });
+    assert.equal(r.status, 0, r.stderr);
+    const seat = JSON.parse(r.stdout.trim().split('\n').at(-1));
+    assert.equal(seat.runner, 'local');
+    assert.equal(seat.model, model);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -318,7 +318,15 @@ if [[ "$ROLE" == "implementer" ]]; then
     fi
   fi
   route=""
-  if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
+  ROUTING_TABLE_JS_PATH="$SCRIPT_DIR/lib/routing-table.js"
+  # L/XL/S_compile name an engine the published list may not carry (GLM flash, 27B): take the
+  # head of that size's chain while its gateway slot is free, before the published-list probe.
+  if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 && "${SIZE_VALUE:-}" =~ ^(L|XL|S_compile)$ ]]; then
+    read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    switched="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-engine --model "$head_model" --endpoint "$head_endpoint" --size "$SIZE_VALUE")" || switched=""
+    route="$(node -e 'try {const r=JSON.parse(process.argv[1]); const to=r.to||(r.detail==="named_free"?r.from:null); if(to) console.log(JSON.stringify({model:to.model,runner:"local",endpoint:to.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$switched")"
+  fi
+  if [[ -z "$route" && "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
     args=(--probe-only --role implementer --size "${SIZE_VALUE:-S}")
     probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" "${args[@]}")" || rc=$?
     if [[ "${rc:-0}" -eq 2 ]]; then exit 2; fi
@@ -326,7 +334,7 @@ if [[ "$ROLE" == "implementer" ]]; then
     if [[ -n "$route" ]]; then
       local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
       local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
-      if ! node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} || ! check_data_class "$local_model" "$local_endpoint"; then
+      if ! node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} || ! check_data_class "$local_model" "$local_endpoint"; then
         route=""
       fi
     fi
@@ -339,6 +347,12 @@ if [[ "$ROLE" == "implementer" ]]; then
   fi
   model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
   endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
+  # A local seat is not a role-pool roster entry: print it as the local-first path always has.
+  if [[ "$EMIT_COMMAND" -eq 0 && "$route" == *'"source":"local-first"'* ]]; then
+    check_data_class "$model" "$endpoint" || exit $?
+    printf '%s\n' "$route"
+    exit 0
+  fi
   finish_ok "$model" "$route" "$endpoint"
 fi
 

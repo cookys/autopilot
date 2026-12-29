@@ -35,6 +35,9 @@ function chooseCloud() {
       const run = (file, args) => spawnSync(process.execPath, [path.join(__dirname, file), ...args], { stdio: 'ignore' }).status;
       if (run('quota-skip.js', ['check', '--runner', seat.runner, '--model', seat.model]) === 0) continue;
       if (run('pool-mech-route.js', ['private-model-ok', '--model', seat.model, ...(seat.endpoint ? ['--endpoint', seat.endpoint] : [])]) !== 0) continue;
+      // A published role pool that does not list the model would make resolve-dispatch exit 3:
+      // pass over the seat instead. The roster gate itself is unchanged.
+      if (run('../model-pool.js', ['consult', '--role', 'implementer', '--model', seat.model, '--runner', seat.runner]) !== 0) continue;
       const { key, ...entry } = seat;
       return { ...entry, mode: 'default', agent: '', source: 'implementer-order' };
   }

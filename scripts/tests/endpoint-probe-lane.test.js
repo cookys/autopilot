@@ -126,7 +126,7 @@ test('built-in no_token name carries x-lane with the seat name', async () => {
   });
 });
 
-test('x-lane sent and still 401 on a no-token endpoint: unreachable', async () => {
+test('x-lane sent and still 401 on a no-token endpoint: auth refused', async () => {
   await withTmp(async (dir) => {
     const srv = await startServer(dir);
     srv.setMode('401');
@@ -139,7 +139,7 @@ test('x-lane sent and still 401 on a no-token endpoint: unreachable', async () =
       const { json } = runProbe(env, 'qwen4_35b_local');
       assert.ok(json, 'no probe JSON');
       assert.equal(json.decision, 'unreachable', JSON.stringify(json));
-      assert.equal(json.class, 'endpoint_unreachable');
+      assert.equal(json.class, 'endpoint_auth_refused');
       assert.equal(json.status, 401);
       assert.equal(srv.hits()[0].headers['x-lane'], 'probe-seat-1');
     } finally {

@@ -93,9 +93,10 @@ t('read-only role and read-only subagent_type unaffected', () => {
   assert.ok(!run({ model: 'sonnet', subagent_type: 'autopilot:probe', prompt: brief('implementer') }).updatedInput);
 });
 t('non-Claude chair or seat gets no route', () => {
-  for (const env of [{ AUTOPILOT_CHAIR_FAMILY: 'local' }, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }]) {
-    assert.ok(!run({ model: 'sonnet', prompt: brief('implementer') }, env).updatedInput);
-  }
+  const prompt = brief('implementer');
+  assert.ok(!run({ model: 'sonnet', prompt }, { AUTOPILOT_CHAIR_FAMILY: 'local' }).updatedInput);
+  // A local seat cannot run a Claude-family model: it is rewritten to the seat's own model, and nothing else.
+  assert.deepStrictEqual(run({ model: 'sonnet', prompt }, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }).updatedInput, { model: 'inherit', prompt });
 });
 t('malformed input fails open', () => {
   for (const bad of [null, 5, [], {}, { prompt: 7 }]) assert.strictEqual(implementerRoute(bad), null);

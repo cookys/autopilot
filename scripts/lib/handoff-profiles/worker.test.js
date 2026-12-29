@@ -37,8 +37,8 @@ test('B: real file inside own dir named after own session is accepted', () => {
   assert.equal(ownSessionOnly(realPath, ownId), true);
 });
 
-test('C: missing path keeps current behaviour (basename match, no throw)', () => {
-  const missing = path.join(ownDir, `${ownId}.jsonl`);
+test('C: missing path keeps current behaviour (directory match, basename differs, no throw)', () => {
+  const missing = path.join(ownDir, 'missing.jsonl');
   assert.equal(fs.existsSync(missing), false);
   assert.doesNotThrow(() => ownSessionOnly(missing, ownId));
   assert.equal(ownSessionOnly(missing, ownId), true);

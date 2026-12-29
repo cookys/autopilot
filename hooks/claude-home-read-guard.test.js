@@ -8164,13 +8164,14 @@ test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-
   allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
   fs.writeFileSync(path.join(dir, 'list.txt'), dataB);
   allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
-  // 放行：其他資料-only 形狀。
-  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
-  allowed(call('Bash', { command: heredoc('print(len(open(sys.argv[1]).read().splitlines()))') }, {}, dir));
-  fs.writeFileSync(path.join(dir, 'list.txt'), '{"a": 1}\n');
-  allowed(call('Bash', { command: heredoc('import json\nprint(json.load(open(sys.argv[1])))') }, {}, dir));
-  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
-  allowed(call('Bash', { command: heredoc('with open(sys.argv[1]) as fh:\n    for l in fh:\n        print(l)') }, {}, dir));
+  // 放行：其他資料-only 形狀（甲乙各一次）。
+  for (const data of [dataA, dataB]) {
+    fs.writeFileSync(path.join(dir, 'list.txt'), data);
+    allowed(call('Bash', { command: heredoc('import sys\nprint(len(open(sys.argv[1]).read().splitlines()))') }, {}, dir));
+    allowed(call('Bash', { command: heredoc('import sys\nwith open(sys.argv[1]) as fh:\n    for l in fh:\n        print(l)') }, {}, dir));
+    fs.writeFileSync(path.join(dir, 'list.txt'), `${JSON.stringify({ title: data })}\n`);
+    allowed(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, dir));
+  }
   // 仍擋（甲）。
   fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
   denied(call('Bash', { command: heredoc('exec(open(sys.argv[1]).read())') }, {}, dir));
@@ -8180,7 +8181,7 @@ test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-
   const jsonDir = fs.mkdtempSync(path.join(temp, 'readdata4-json-'));
   fs.writeFileSync(path.join(jsonDir, 'list.txt'), dataA);
   fs.writeFileSync(path.join(jsonDir, 'json.py'), '# local shadow\n');
-  denied(call('Bash', { command: heredoc('import json\nprint(json.load(open(sys.argv[1])))') }, {}, jsonDir));
+  denied(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, jsonDir));
   denied(call('Bash', { command: heredoc(loopBody, opCfg) }, {}, dir));
   denied(call('Bash', { command: 'cat list.txt | bash' }, {}, dir));
   denied(call('Bash', { command: 'cat list.txt | python3' }, {}, dir));

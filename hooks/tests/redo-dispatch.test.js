@@ -304,6 +304,24 @@ test('--context-file content reaches the brief and the file is removed after the
   assert.equal(fs.existsSync(ctx),false,'the context file survived the run');
 });
 
+test('PM 01MB204Z item 3: dispatch_failed context with an env-reject token is refused, test verify_failed passes', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  for (const token of ['target_precommit_failed','boundary_rejected','precondition_failed']) {
+    const ctx=path.join(dir,`ctx-${token}.txt`);
+    fs.writeFileSync(ctx,`{"status":"verify_failed","output":"${token}"}`,{mode:0o600});
+    const r=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ctx]);
+    assert.notEqual(r.status,0,`env-reject context ${token} dispatched`);
+    assert.match(r.stderr,/環境退件/);
+    assert.equal(fs.existsSync(path.join(dir,'calls')),false,`env-reject context ${token} burned a dispatch`);
+    assert.equal(fs.existsSync(ctx),false,'refused run left the context file behind');
+  }
+  const ctx=path.join(dir,'ctx-test.txt');
+  fs.writeFileSync(ctx,'verify_failed: tests failed on fix/xyz',{mode:0o600});
+  const r=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ctx]);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n')[0]).length>0,true);
+});
+
 test('reopen never gains a context section, and the file is still removed', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const ctx=path.join(dir,'ctx.txt');

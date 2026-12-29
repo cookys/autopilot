@@ -639,6 +639,54 @@ test('a verify_failed dispatch line with a ULID triggers dispatch_failed with --
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
 
+test('PM 01MB204Z item 3: env rejects never trigger dispatch_failed; test verify_failed does', () => {
+  // 環境退件（target_precommit_failed / boundary_rejected / precondition_failed）與
+  // verify_failed 帶環境原因者：不觸發。無環境 token 的 verify_failed（測試失敗）照常觸發。
+  const envStatuses = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed'];
+  for (const status of envStatuses) {
+    const f = fixture();
+    try {
+      fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status, fleet_task: task, output: 'dispatch result' }) + '\n');
+      f.run();
+      assert.equal(f.count(), 0, `env reject ${status} triggered dispatch_failed`);
+    } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  }
+  // verify_failed + 環境原因 token：環境 token 優先，不觸發。
+  const mixed = fixture();
+  try {
+    fs.appendFileSync(mixed.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'verification stopped: precondition_failed (identity)' }) + '\n');
+    mixed.run();
+    assert.equal(mixed.count(), 0, 'verify_failed carrying an env reason triggered dispatch_failed');
+  } finally { fs.rmSync(mixed.dir, { recursive: true, force: true }); }
+  // 測試失敗：verify_failed 無環境 token 觸發（與既有 verify_failed 測試互補，鎖住分流兩邊）。
+  const testFail = fixture();
+  try {
+    fs.appendFileSync(testFail.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed: 2 failing' }) + '\n');
+    testFail.run();
+    assert.equal(testFail.count(), 1, 'test-failure verify_failed did not trigger');
+  } finally { fs.rmSync(testFail.dir, { recursive: true, force: true }); }
+});
+
+test('negative control: dropping the env-reject list re-triggers the three env rejects', () => {
+  // 反向對照：把 ENV_REJECT_REASONS 清空的副本必須派三種環境退件，證明判據真的在擋。
+  const src = fs.readFileSync(hook, 'utf8');
+  const mutated = src.replace(/const ENV_REJECT_REASONS = \[[^\]]*\];/, 'const ENV_REJECT_REASONS = [];');
+  assert.notEqual(mutated, src, 'ENV_REJECT_REASONS list was not found to revert');
+  const copy = path.join(path.dirname(hook), `.redo-on-reject-envneg-${process.pid}.js`);
+  fs.writeFileSync(copy, mutated);
+  try {
+    for (const status of ['target_precommit_failed', 'boundary_rejected', 'precondition_failed']) {
+      const f = fixture();
+      try {
+        fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status, fleet_task: task, output: 'dispatch result' }) + '\n');
+        const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: f.env, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        assert.equal(f.count(), 1, `reverted copy did not dispatch on env reject ${status}: test cannot discriminate`);
+      } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+    }
+  } finally { fs.rmSync(copy, { force: true }); }
+});
+
 test('a FIX-THEN-SHIP channel line with a ULID triggers review_fix', () => {
   const f = fixture();
   try {

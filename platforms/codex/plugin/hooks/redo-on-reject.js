@@ -48,6 +48,15 @@ const REOPEN_HEADER = new RegExp(`^\\s*\\[fleet task (${TASK_ID})\\] reopened by
 // reopen notice marker is 'reopen_notice' but its trigger word is 'reopen'; the two new markers
 // (dispatch_failed, review_fix) are their own trigger values.
 const triggerFor = marker => marker === 'reopen_notice' ? 'reopen' : marker;
+// PM 裁定 01MB204Z1MDRS8SY0G2RV6A6YK item 3: 環境退件不可觸發自動重派 — 身分修復前
+// 重做只會把同一個環境錯誤重做三次。退件原因字串清單寫死在此：任何一行帶上這些
+// token 一律不觸發 dispatch_failed（含 status=verify_failed 但 output 帶環境原因者，
+// 環境 token 優先於 verify_failed）。verify_failed 本身是 dispatch-hetero 的測試／驗證
+// 失敗終態（環境變體另有 verify_env_error/verify_inconclusive），故只剩無環境 token
+// 的 verify_failed 才算測試失敗而觸發。boundary_rejected / precondition_failed
+// status 行同理排除（原本就不匹配，但明列鎖死）。
+const ENV_REJECT_REASONS = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable'];
+const hasEnvReject = text => ENV_REJECT_REASONS.some(r => text.includes(r));
 
 function run() {
   if (switchedOff()) return;
@@ -71,7 +80,10 @@ function run() {
     // BEFORE the channel rows' JSON parse, so on the FIRST scan it applies the same timestamp
     // gate as those rows (01MAPPK3 review item 3): a line that is not JSON, carries no
     // parseable timestamp, or predates the cutoff is skipped. Later scans keep the raw shape.
-    if (/"status"\s*:\s*"(?:target_precommit_failed|verify_failed)"/.test(line)) {
+    // PM 01MB204Z item 3 分流：只剩無環境 token 的 verify_failed（測試失敗）觸發；
+    // target_precommit_failed / boundary_rejected / precondition_failed 等環境退件
+    // （含 verify_failed 行帶環境原因）一律不觸發，見 ENV_REJECT_REASONS。
+    if (/"status"\s*:\s*"(?:verify_failed|target_precommit_failed|boundary_rejected|precondition_failed)"/.test(line) && !hasEnvReject(line)) {
       let fresh = !firstScan;
       if (firstScan) {
         let row = null; try { row = JSON.parse(line); } catch { row = null; }

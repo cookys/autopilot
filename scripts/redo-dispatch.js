@@ -36,6 +36,12 @@ function parseJson(s) {
 // in target_precommit_failed/verify_failed (dispatch_failed), or a review said FIX-THEN-SHIP
 // (review_fix). The continuation triggers keep the original branch; reopen starts fresh.
 const TRIGGERS = ['reopen', 'dispatch_failed', 'review_fix'];
+// PM 裁定 01MB204Z1MDRS8SY0G2RV6A6YK item 3: 環境退件不可觸發自動重派。與
+// hooks/redo-on-reject.js 的 ENV_REJECT_REASONS 同一份寫死清單（觸發出生點已分流，
+// 此處是第二道閘門：context 帶環境原因時即使被呼叫也不派）。verify_failed 無環境
+// token 時是測試失敗，照常重派。
+const ENV_REJECT_REASONS = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable'];
+const hasEnvReject = text => ENV_REJECT_REASONS.some(r => text.includes(r));
 function options(args) {
   const o = {};
   for (let i = 0; i < args.length; i++) {
@@ -230,6 +236,12 @@ function runRedo(o, start) {
   if (o['context-file'] && (o.trigger === 'dispatch_failed' || o.trigger === 'review_fix')) {
     try { triggerContext = fs.readFileSync(o['context-file'], 'utf8'); }
     catch (err) { console.error(`redo-dispatch: --context-file unreadable (${o['context-file']}): ${err.message}; continuing without 觸發內容`); }
+  }
+  // 第二道閘門：dispatch_failed 的 context 帶環境退件 token 時不派（PM 01MB204Z item 3）。
+  if (o.trigger === 'dispatch_failed' && hasEnvReject(triggerContext)) {
+    console.error(`redo-dispatch: 環境退件不可觸發自動重派（context 帶環境原因 token）；不派`);
+    process.exitCode = 1;
+    return;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-dispatch-'));
   const brief = path.join(dir, 'brief');

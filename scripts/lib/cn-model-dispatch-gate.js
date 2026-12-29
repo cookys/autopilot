@@ -24,7 +24,10 @@ const publishedLocal = require('./published-local');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
-const CN_REPO_ALLOWLIST = Object.freeze(['cookys/autopilot', 'cookys/fleet']); // d-68d55b35 (operator, 2026-12-09)
+// d-68d55b35 (operator, 2026-12-09): the repo slug allowlist lives in one place —
+// cn-repo-allowlist-families.json (read through model-pool). The CN_REPO_ALLOWLIST export
+// stays for lane-launch.sh; it is a getter on module.exports so requiring this module
+// never reads the pool at load time.
 const BARRED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder']);
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
@@ -39,6 +42,21 @@ function repoAllowlistFamilies(env = process.env) {
     return modelPool.repoAllowlistFamilies({ env });
   } catch {
     const listed = readJson(ALLOWLIST_FAMILIES_PATH).repo_allowlist_families;
+    return Array.isArray(listed) ? listed.map(String) : [];
+  }
+}
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the same data file carries the slug allowlist;
+// the lane gate (data-class-policy.js) reads it through here too — one source of truth.
+function repoAllowlistSlugs(env = process.env) {
+  const override = (env && env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE) || process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+  if (override) {
+    const listed = readJson(override).repo_allowlist_slugs;
+    return Array.isArray(listed) ? listed.map(String) : [];
+  }
+  try {
+    return modelPool.repoAllowlistSlugs({ env });
+  } catch {
+    const listed = readJson(ALLOWLIST_FAMILIES_PATH).repo_allowlist_slugs;
     return Array.isArray(listed) ? listed.map(String) : [];
   }
 }
@@ -408,7 +426,7 @@ function originAllowlisted(cwd, opts) {
   for (const root of roots) {
     const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
     if (r.status !== 0 || r.error || !r.stdout) return false;
-    if (!CN_REPO_ALLOWLIST.includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
+    if (!repoAllowlistSlugs(env).includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
   }
   return true;
 }
@@ -581,5 +599,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line} | ${passHint(r.barred[0].cls)}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost, publishedLocal };
+module.exports = { get CN_REPO_ALLOWLIST() { return Object.freeze(repoAllowlistSlugs()); }, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, repoAllowlistSlugs, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost, publishedLocal };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

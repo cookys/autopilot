@@ -29,7 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const { familyOfEngine } = require('./stage-write');
-const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
+const { BARRED_FAMILIES, localEndpoints, originAllowlisted, repoAllowlistSlugs } = require('./cn-model-dispatch-gate');
 const routingTable = require('./routing-table');
 const modelPool = require('./model-pool');
 const publishedLocal = require('./published-local');
@@ -337,7 +337,28 @@ function exceptionAllows(runner, names, dataClass) {
   return names.some((n) => modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' }));
 }
 
-function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, policy, lanesMap) {
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the private-lane code-only exception. A private
+// lane whose judged repo origin slug is on the CN repo allowlist (cookys/fleet,
+// cookys/autopilot) may take the subscribed CN families (minimax, moonshot) for code-class
+// dispatch. The repo judgment is the dispatch gate's own (originAllowlisted: the repo's
+// remote.origin.url through normalizeOriginSlug); the folder name never counts. The brief's
+// outbound content scans stay on the dispatch-gate side and are untouched.
+function privateLaneCodeFamilies() {
+  try { return modelPool.privateLaneCodeFamilies(); } catch { return []; }
+}
+
+// 做法 5: a private-lane refusal names the rule and the exception's scope, so an operator
+// hitting the block knows what would have passed. The note degrades to nothing if the
+// data file is unreadable (fail closed: the refusal itself still stands).
+function privateLaneScopeNote() {
+  let slugs = [];
+  let fams = [];
+  try { slugs = repoAllowlistSlugs(); } catch { /* no scope note */ }
+  try { fams = privateLaneCodeFamilies(); } catch { /* no scope note */ }
+  return `exception scope: repo origin ${slugs.length ? slugs.join(', ') : '(none listed)'} only, families ${fams.length ? fams.join(', ') : '(none)'}, code-only`;
+}
+
+function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, repoCodeException }, policy, lanesMap) {
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
@@ -372,18 +393,26 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     const localEp = isLocalEndpointName(endpoint, names);
     const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names });
     const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
+    // Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the repo-origin code-only exception (see
+    // privateLaneCodeFamilies above). repoCodeException is armed by check-lane only when the
+    // repo's own lane judgment is what is being enforced and the origin is allowlisted; a
+    // --lane-only call (no repo) leaves it unset and the exception inert. transcript and
+    // hard-closed classes returned earlier.
+    const repoCodeOk = repoCodeException === true && info.data_class === 'private';
+    const laneFams = repoCodeOk ? privateLaneCodeFamilies() : [];
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
       const epName = endpointModelName(endpoint);
       const epFam = famOf(epName);
       const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
-        || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()));
+        || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
+        || (repoCodeOk && laneFams.includes(epFam));
       if (!epOk) {
         return {
           ok: false,
           data_class: 'private',
           family: epFam,
-          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (cloud Chinese or unknown)`,
+          reason: `data-class-lane: private lane "${lane || '(missing)'}" refused endpoint ${endpoint} family=${epFam} (cloud Chinese or unknown; ${privateLaneScopeNote()})`,
         };
       }
     }
@@ -391,6 +420,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       const fam = famOf(n);
       if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
       if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
+      if (repoCodeOk && laneFams.includes(fam)) continue;
       // A published local endpoint (shared judgment) makes an unknown-family
       // model name local self-hosted hardware, but only for a local runner —
       // a cloud runner (codex, grok) on a local endpoint name stays refused.
@@ -402,7 +432,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
         ok: false,
         data_class: 'private',
         family: fam,
-        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (cloud Chinese or unknown)`,
+        reason: `data-class-lane: private lane "${lane || '(missing)'}" refused ${n} family=${fam} (cloud Chinese or unknown; ${privateLaneScopeNote()})`,
       };
     }
     return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
@@ -768,7 +798,14 @@ function main(argv) {
         }
       }
     }
-    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
+    // Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the private-lane code-only exception is armed
+    // only when the private verdict being enforced is the repo's own lane judgment
+    // (repoBlocked: the repo's lane became the effective lane) AND the repo's origin slug is
+    // on the CN repo allowlist. A brief that declares a private lane over an internal repo is
+    // a different signal the exception does not override. Without --repo-dir (a --lane-only
+    // call) it never fires.
+    const repoCodeException = Boolean(repoDir) && repoBlocked && originAllowlisted(repoDir);
+    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner, repoCodeException }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;

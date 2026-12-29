@@ -1,0 +1,146 @@
+'use strict';
+// data-class-policy.test.js — the private-lane fleet/autopilot code-only exception
+// (Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656). A private lane whose judged repo origin slug
+// is on the CN repo allowlist (cookys/fleet, cookys/autopilot) may take the subscribed
+// CN families (minimax, moonshot) for code-class dispatch. Every other private repo,
+// every other family, and a folder name impersonating fleet stay barred. The brief's
+// outbound content scans live on the dispatch-gate side (cn-model-dispatch-gate.test.js).
+//
+// The lane judgment is by repo origin (remote.origin.url through normalizeOriginSlug),
+// never by folder name: the allowlisted fixtures below use github-autopilot:cookys/fleet.git
+// — a slug the lane pins do not recognize, so laneFromRepo gives '' (private) and the
+// exception is the only thing that can pass it. Before the fix these cases are red.
+require('./test-git-env');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+const POLICY_JS = path.join(__dirname, 'data-class-policy.js');
+const TMP_DIRS = [];
+process.on('exit', () => { for (const d of TMP_DIRS) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
+
+// Sandbox HOME/AUTOPILOT_HOME; the fleet feed is disabled so the model pool reads the
+// builtin doc (cn-repo-allowlist-families.json). The lane registry and the policy are
+// repo files; the git env is scrubbed by test-git-env.
+function sandboxEnv() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dcp-home-'));
+  TMP_DIRS.push(home);
+  fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    AUTOPILOT_HOME: path.join(home, '.autopilot'),
+    AUTOPILOT_FLEET_BIN: 'false',
+    AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce',
+  };
+}
+
+function makeRepo(env, name, origin) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dcp-repo-'));
+  TMP_DIRS.push(root);
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  if (origin) execFileSync('git', ['config', 'remote.origin.url', origin], { cwd: dir });
+  return dir;
+}
+
+function checkLane(env, repoDir, args) {
+  return spawnSync(process.execPath, [POLICY_JS, 'check-lane', '--repo-dir', repoDir, ...args], { env, encoding: 'utf8' });
+}
+
+test('a fleet-origin repo passes the subscribed CN families on the private lane (the ticket red case)', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  // The ticket's four dispatch shapes.
+  const r1 = checkLane(env, fleet, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+  assert.equal(r1.status, 0, r1.stderr);
+  const r2 = checkLane(env, fleet, ['--engine', 'minimax-m4', '--runner', 'cc-shim', '--endpoint', 'minimax']);
+  assert.equal(r2.status, 0, r2.stderr);
+  const r3 = checkLane(env, fleet, ['--engine', 'opencode-go/minimax-m4', '--runner', 'opencode']);
+  assert.equal(r3.status, 0, r3.stderr);
+  const r4 = checkLane(env, fleet, ['--engine', 'kimi-code/kimi-k3', '--runner', 'kimi']);
+  assert.equal(r4.status, 0, r4.stderr);
+});
+
+test('an autopilot-origin repo passes the same families (pinned origin and an unpinned one)', () => {
+  const env = sandboxEnv();
+  // github-autopilot:cookys/autopilot.git is a lane pin, so this one rides the internal
+  // autopilot lane and passes with or without the exception (a regression pin).
+  const pinned = makeRepo(env, 'autopilot', 'github-autopilot:cookys/autopilot.git');
+  const r0 = checkLane(env, pinned, ['--engine', 'opencode-go/kimi-k3', '--runner', 'opencode']);
+  assert.equal(r0.status, 0, r0.stderr);
+  // An autopilot checkout whose origin the lane pins do not recognize lands on the
+  // private lane: only the exception can pass it (red before the fix).
+  const unpinned = makeRepo(env, 'autopilot2', 'git@github.example:cookys/autopilot.git');
+  const r1 = checkLane(env, unpinned, ['--engine', 'opencode-go/kimi-k3', '--runner', 'opencode']);
+  assert.equal(r1.status, 0, r1.stderr);
+  const r2 = checkLane(env, unpinned, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+  assert.equal(r2.status, 0, r2.stderr);
+});
+
+test('a linked worktree of a fleet repo passes (the worktree shares the repo origin)', () => {
+  const env = sandboxEnv();
+  const repo = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repo });
+  const wt = path.join(path.dirname(repo), 'fleet-wt');
+  execFileSync('git', ['worktree', 'add', '-q', wt, '-b', 'wt-cn-gate'], { cwd: repo });
+  const r = checkLane(env, wt, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('hangar, pm and game repos stay barred', () => {
+  const env = sandboxEnv();
+  const cases = [
+    ['hangar', 'https://github.com/cookys/hangar.git'],
+    ['pm', 'https://github.com/cookys/pm.git'],
+    ['game-x', 'https://github.com/twgameproject/game-x.git'],
+  ];
+  for (const [name, origin] of cases) {
+    const dir = makeRepo(env, name, origin);
+    const r = checkLane(env, dir, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
+    assert.equal(r.status, 3, `${name} must stay barred`);
+    assert.match(r.stderr, /is private/);
+  }
+});
+
+test('a folder named fleet with a foreign or missing origin is barred (the name is not the judgment)', () => {
+  const env = sandboxEnv();
+  const spoof = makeRepo(env, 'fleet', 'https://github.com/other/fleet.git');
+  const r1 = checkLane(env, spoof, ['--engine', 'minimax-m4', '--runner', 'local']);
+  assert.equal(r1.status, 3, 'a folder named fleet with a foreign origin is barred');
+  const noOrigin = makeRepo(env, 'fleet', null);
+  const r2 = checkLane(env, noOrigin, ['--engine', 'minimax-m4', '--runner', 'local']);
+  assert.equal(r2.status, 3, 'a repo with no origin is barred');
+});
+
+test('an allowlisted repo does not open other families (zhipu and deepseek stay barred)', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const r1 = checkLane(env, fleet, ['--engine', 'glm-5.3', '--runner', 'zhipu']);
+  assert.equal(r1.status, 3, 'zhipu is not in the exception');
+  // deepseek is not in the lane exception; the chain/gate path is separate.
+  const r2 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode']);
+  assert.equal(r2.status, 3, 'deepseek is not in the lane exception');
+});
+
+test('a private-lane refusal names the rule and the exception scope', () => {
+  const env = sandboxEnv();
+  const dir = makeRepo(env, 'hangar', 'https://github.com/cookys/hangar.git');
+  const r = checkLane(env, dir, ['--engine', 'glm-5.3', '--runner', 'zhipu']);
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /cloud Chinese or unknown/);
+  assert.match(r.stderr, /exception scope/);
+  assert.match(r.stderr, /cookys\/fleet/);
+  assert.match(r.stderr, /minimax, moonshot/);
+});
+
+test('a github.com fleet origin still infers the internal fleet lane (unchanged by this fix)', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'https://github.com/cookys/fleet.git');
+  const r = checkLane(env, fleet, ['--engine', 'minimax-m4', '--runner', 'local']);
+  assert.equal(r.status, 0, r.stderr);
+});

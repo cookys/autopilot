@@ -232,3 +232,61 @@ test('(l) a caller-supplied endpoint that the inventory cannot resolve cannot bo
     assert.notEqual(vendor.cls, 'model_pool_private_code');
   } finally { fs.rmSync(pool, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); }
 }));
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the repo-allowlist branch covers the subscribed
+// CN families (minimax, moonshot) on fleet/autopilot origins; the brief scans still bite
+// and a folder name never counts as the judgment. The gate reads the slug list from the
+// same data file as the lane gate (cn-repo-allowlist-families.json via model-pool).
+function originRepo(root, name, url) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  if (url) execFileSync('git', ['config', 'remote.origin.url', url], { cwd: dir });
+  return dir;
+}
+function raEnv(sandbox, name) {
+  const env = { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || '/dev/shm', AUTOPILOT_HOME: path.join(sandbox, `auto-${name}`), AUTOPILOT_FLEET_BIN: 'false' };
+  fs.mkdirSync(env.AUTOPILOT_HOME, { recursive: true });
+  return env;
+}
+test('(ra-mm) minimax and kimi on allowlisted origins are repo_allowlist; a worktree counts', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const auto = originRepo(root, 'autopilot', 'https://github.com/cookys/autopilot.git');
+  const briefFile = path.join(sandbox, 'brief-ra');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra');
+  const run = (cwd, overrides) => gate.check({ runner: '', model: '', endpoint: '', cwd, files: [briefFile], env, ...overrides });
+  const mm = run(fleet, { runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax' });
+  assert.equal(mm.allowed, true, JSON.stringify(mm));
+  assert.equal(mm.cls, 'repo_allowlist');
+  const kimi = run(auto, { runner: 'kimi', model: 'kimi-code/kimi-k3', endpoint: 'kimi' });
+  assert.equal(kimi.allowed, true, JSON.stringify(kimi));
+  assert.equal(kimi.cls, 'repo_allowlist');
+  const omm = run(fleet, { runner: 'opencode', model: 'opencode-go/minimax-m4' });
+  assert.equal(omm.allowed, true, JSON.stringify(omm));
+  assert.equal(omm.cls, 'repo_allowlist');
+  // A linked worktree of the fleet repo shares the repo origin.
+  execFileSync('git', ['-C', fleet, 'commit', '-q', '--allow-empty', '-m', 'base']);
+  const wt = path.join(root, 'fleet-wt');
+  execFileSync('git', ['-C', fleet, 'worktree', 'add', '-q', wt, '-b', 'wt-ra']);
+  const wtm = run(wt, { runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax' });
+  assert.equal(wtm.allowed, true, JSON.stringify(wtm));
+  assert.equal(wtm.cls, 'repo_allowlist');
+}));
+test('(ra-hostfact) an allowlisted repo with a host-fact brief stays blocked (outbound scans untouched)', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const bad = path.join(sandbox, 'bad-ra');
+  fs.writeFileSync(bad, 'ssh to 10.20.30.40\n');
+  const env = raEnv(sandbox, 'ra2');
+  const got = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [bad], env });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'restricted_operator_brief_scan');
+}));
+test('(ra-spoof) a folder named fleet with a foreign origin is not repo_allowlist', () => fixture(({ root, sandbox }) => {
+  const spoof = originRepo(root, 'fleet', 'https://github.com/other/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra3');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra3');
+  const got = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: spoof, files: [briefFile], env });
+  assert.equal(got.allowed, false);
+  assert.notEqual(got.cls, 'repo_allowlist');
+}));

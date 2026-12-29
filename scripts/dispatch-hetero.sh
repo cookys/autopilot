@@ -3905,6 +3905,21 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   [ "${AUTOPILOT_TASK_FAIL_WRITE:-1}" = "0" ] && return 0
   local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
   [ -n "$task" ] || return 0
+  # reviewed (reclassified review-class no_op with a verdict): write a [review]
+  # line, not a fail line — same as the no_op+verdict path below, verdict now
+  # carried in REVIEW_VERDICT instead of re-read from the log.
+  if [ "$1" = "reviewed" ] && [ -n "${REVIEW_VERDICT:-}" ]; then
+    local _rjs="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+    if [ -f "$_rjs" ]; then
+      local _rengine _revent _rrc
+      _rengine="$(current_runner_name)/${MODEL:-}"
+      _revent="${DISPATCH_RUN_ID:-unknown}"
+      _rrc=0
+      timeout 10 node "$_rjs" review --task "$task" --engine "$_rengine" --event "$_revent" --verdict "$REVIEW_VERDICT" >/dev/null 2>/dev/null || _rrc=$?
+      [ "$_rrc" -ne 0 ] && _task_fail_note "dispatch-hetero: review line not written (rc $_rrc)"
+    fi
+    return 0
+  fi
   # Review-class + no_op + verdict: write a [review] line, not a fail line.
   if [ "$1" = "no_op" ] && dispatch_is_review_class; then
     local _rv

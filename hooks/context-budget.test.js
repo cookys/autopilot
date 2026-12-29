@@ -427,6 +427,21 @@ test('tiersForKnownWindow: T2 = min(autoCompactWindow, window) x t2_ratio; confi
   assert.strictEqual(tiersForKnownWindow({ ...cfg, t2Ratio: null }, 1_000_000, null, 0).t2, 177_000, 'no ratio (foreman-guard): absolute t2');
 });
 
+test('tiersForKnownWindow: t2_pct_by_seat overrides t2_ratio for that seat; unset seats keep t2_ratio', () => {
+  const cfg = { t1: 100_000, t2: 150_000, explicitT1: false, explicitT2: false, explicitT3: false, t3: 0, envT2: false, t2Ratio: 0.85, gap: 17_000, t2PctBySeat: { pm: 23 } };
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', null).t2, 230_000, 'pm: 23% of 1M, cap not reached (point == window)');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'PM', null).t2, 230_000, 'seat lookup is case-insensitive');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'pm', 200_000).t2, 46_000, 'pm cap branch uses effectiveRatio: round(200k x 0.23) < cap 150k');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'lead', 200_000).t2, 141_950, 'unset seat: round(167k x 0.85)');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, 'other', null).t2, 850_000, 'unset seat keeps t2_ratio');
+  assert.strictEqual(tiersForKnownWindow(cfg, 1_000_000, '', null).t2, 850_000, 'empty seat keeps t2_ratio');
+  const { t2PctBySeat: _omit, ...noPct } = cfg;
+  assert.strictEqual(tiersForKnownWindow(noPct, 1_000_000, 'pm', null).t2, 850_000, 'missing t2PctBySeat keeps t2_ratio');
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, t2PctBySeat: { pm: 0 } }, 1_000_000, 'pm', null).t2, 850_000, 'pct 0 is invalid, falls back');
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, t2PctBySeat: { pm: 101 } }, 1_000_000, 'pm', null).t2, 850_000, 'pct > 100 is invalid, falls back');
+  assert.strictEqual(tiersForKnownWindow({ ...cfg, envT2: true, explicitT2: true }, 1_000_000, 'pm', null).t2, 150_000, 'env T2 wins over per-seat');
+});
+
 test('tiersForKnownWindow: formula T2 cap binds at 200k (150000), autoCompactWindow 320k caps at 270000, and does not bind at 1M (850000)', () => {
   const cfg = { t1: 100_000, t2: 177_000, explicitT2: true, envT2: false, t2Ratio: 0.85 };
   assert.strictEqual(tiersForKnownWindow(cfg, 200_000, null, 0).t2, 150_000);

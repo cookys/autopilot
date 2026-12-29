@@ -72,14 +72,14 @@ assert_contains "$json" '"consult_effort": "high"' "template consult_effort reso
 assert_contains "$json" '"consult_runner": "claude-native"' "template consult_runner resolves to the native-fallback tuple under consult_dispatch: auto"
 assert_contains "$json" '"consult_resolved_from": "native-fallback"' "template consult_resolved_from names native-fallback with no topology file"
 assert_contains "$json" '"discuss_engine": ""' "template discuss_engine defaults empty"
-assert_contains "$json" '"allow_same_runner_dual_seat": "off"' "dual-seat switch defaults OFF"
-assert_contains "$json" '"same_runner_dual_seat": false' "no dual-seat on the shipped template"
+assert_contains "$json" '"allow_same_runner_dual_seat": "on"' "dual-seat switch on the shipped template (local cc-shim implementer shares the verification_author rail)"
+assert_contains "$json" '"same_runner_dual_seat": true' "shipped template declares the cc-shim dual seat"
 assert_contains "$json" '"override_admitted_seats": []' "shipped template admits nothing by override"
 
-# The shipped template must stay VALID. It is same-family (openai reviewer +
-# openai implementer) and its `auto` implementer runner resolves to the
-# reviewer's `codex` — a blanket same-runner/same-family gate would reject it,
-# which is exactly why the dual-seat rule is scoped to override-admitted runners.
+# The shipped template must stay VALID. Its implementer (glimmer-1.5, local
+# llmgw) and its reviewer (gpt-6.1-terra) sit on different rails; the cc-shim
+# implementer shares the verification_author's rail, which the flipped
+# allow_same_runner_dual_seat declares deliberately.
 REVIEW_LOOP_CONFIG_OVERRIDE="$TEMPLATE" bash "$SCRIPT" >/dev/null 2>&1
 assert_eq "0" "$?" "shipped template still resolves (dual-seat scope must not reject it)"
 

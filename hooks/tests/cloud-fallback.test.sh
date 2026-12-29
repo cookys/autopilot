@@ -210,7 +210,10 @@ unset TEST_TMP_BLACKLIST
 
 # --- 2. resolver: rung validation -------------------------------------------------------------
 res() { REVIEW_LOOP_CONFIG_OVERRIDE="$2" bash "$1/scripts/resolve-review-loop.sh" "${@:3}" 2>&1 < /dev/null; }
-printf -- '- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gpt-5.6-sol/high@codex\n' > "$TEST_TMP/cfg-ok.md"
+# The rung must sit outside the default reviewer seat's family. The shipped
+# reviewer default is gpt-6.1-terra (openai, codex), so the fixture rung uses a
+# google-family engine on agy; an openai rung would now trip on_family_conflict.
+printf -- '- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gemini-4-neon-high/high@agy\n' > "$TEST_TMP/cfg-ok.md"
 printf -- '- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: m/high@cc-shim\n' > "$TEST_TMP/cfg-shim.md"
 printf -- '- on_engine_unavailable: cloud-fallback\n' > "$TEST_TMP/cfg-norung.md"
 resolver_all() {
@@ -220,7 +223,7 @@ resolver_all() {
   RES_NORUNG="$(res "$root" "$TEST_TMP/cfg-norung.md" --field cloud_fallback_rung >/dev/null; echo "rc=$?")"
 }
 resolver_all "$REPO_ROOT"
-assert_contains "$RES_OK" '"runner": "codex"' "valid cloud rung is emitted"
+assert_contains "$RES_OK" '"runner": "agy"' "valid cloud rung is emitted"
 assert_contains "$RES_SHIM" "rc=3" "cc-shim rung exits 3"
 # PM 01M7AHAM: an unset rung is no longer an error; the retreat walks pace-roles priority.implementer.
 assert_contains "$RES_NORUNG" "rc=0" "cloud-fallback without a rung resolves (the picker supplies the rung)"
@@ -518,7 +521,10 @@ const out = engine.implementTask({
   roster: {
     implementer_engine: 'GLM-5.3', implementer_effort: 'high', implementer_runner: 'cc-shim',
     implementer_endpoint: 'gpu1', on_engine_unavailable: 'cloud-fallback',
-    cloud_fallback_rung: { engine: 'gpt-5.3-codex-spark', effort: 'high', runner: 'codex' },
+    // The rung must sit outside the default reviewer seat's family (now openai:
+    // gpt-6.1-terra@codex), or the resolver's on_family_conflict gate exits 3
+    // before the retreat is ever reached. The walk ignores this rung anyway.
+    cloud_fallback_rung: { engine: 'gemini-4-neon-high', effort: 'high', runner: 'agy' },
   },
 });
 const git = (...a) => { try { return execFileSync('git', ['-C', sbx, ...a], { encoding: 'utf8' }).trim(); } catch { return 'GITFAIL'; } };

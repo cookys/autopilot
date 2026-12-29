@@ -24,8 +24,8 @@ for (const stem of Object.keys(PRE_SPEC)) {
   const body = stem === 'opt-in-multiplexer'
     ? 'exports.hasEnabled = () => false;\n'
     : `require('fs').appendFileSync(process.env.COUNT_FILE, ${JSON.stringify(stem)} + '\\n');\n` +
-      (stem === 'seat-test-direct-log'
-        ? `if (/cargo/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
+      (stem === 'session-poll-warn'
+        ? `if (/sleep/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
         : '');
   fs.writeFileSync(path.join(stubDir, `${stem}.js`), body);
 }
@@ -53,13 +53,12 @@ test('plain Bash command: no filtered member starts, the unfiltered ones still d
 
 test('negative control: trigger words start exactly the matching member and the block still lands', () => {
   const cargo = run('Bash', { command: 'cargo test --lib' });
-  assert.ok(cargo.ran.includes('seat-test-direct-log'));
-  assert.strictEqual(cargo.code, 2);
-  assert.match(cargo.err, /blocked-by-stub/);
-  assert.ok(!cargo.ran.includes('session-poll-warn'));
+  for (const s of FILTERED) assert.ok(!cargo.ran.includes(s), `${s} must not start for cargo test`);
   const poll = run('Bash', { command: 'while true; do sleep 1; done' });
   assert.ok(poll.ran.includes('session-poll-warn'));
-  assert.ok(!poll.ran.includes('seat-test-direct-log'));
+  assert.strictEqual(poll.code, 2);
+  assert.match(poll.err, /blocked-by-stub/);
+  assert.ok(!poll.ran.includes('fleet-task-now'));
   const quoted = run('Bash', { command: `while true; do f"sl"ee'p' 1; done` });
   assert.ok(quoted.ran.includes('session-poll-warn'), 'quote-split words still trigger');
 });

@@ -31,8 +31,8 @@ const STAGES_BY_SIZE = Object.freeze({
 // A Cost line is present when a head line starts with "Cost:" and a token.
 const COST_LINE_RE = /^Cost:\s*\S/;
 
-const FABLE_OPUS_COST_LINE = 'Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent';
-const SONNET_COST_LINE = 'Cost: 中價模型；機械性讀檔與搜尋可再派 haiku';
+const FABLE_OPUS_COST_LINE = 'Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理先派本機引擎，不行才 haiku';
+const SONNET_COST_LINE = 'Cost: 中價模型；機械性讀檔與搜尋先派本機引擎，不行才 haiku';
 
 const { BRIEF_HEAD_WINDOW, headLines, findHeadMatch } = require('./brief-head.js');
 

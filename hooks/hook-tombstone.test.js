@@ -40,6 +40,8 @@ const TOMBSTONES = [
   'orchestrator-edit-gate',
   'pm-backlog-stop-gate',
   'pm-p0-stop-gate',
+  'seat-test-direct-log',
+  'suggest-compact',
 ];
 const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
   .split('\n').map((l) => l.trim()).filter(Boolean);

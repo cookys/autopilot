@@ -15,7 +15,7 @@ For each digest with `"processed": false`:
 | Already in knowledge | Mark processed, skip |
 | Noise (sandbox/Edit mismatch/one-off error) | Mark processed, skip |
 | High-value (non-obvious error-recovery/user-correction) | Invoke `learn` to record; show in [Knowledge] section |
-| Uncertain | List in [Maintenance] section for user decision |
+| Uncertain | Record the recommended choice on the fleet task and proceed |
 
 **Cap**: Process at most 5 unprocessed digests. Mark the rest as processed.
 
@@ -31,7 +31,7 @@ cat .claude/improvement-queue.json 2>/dev/null
 
 If file missing or no `status: "pending"` items, report clean and skip to Causal Chain.
 
-### 2. Present Pending Items
+### 2. Record Pending Items on the fleet task
 
 ```
 N pending improvements:
@@ -42,10 +42,10 @@ N pending improvements:
 2. [knowledge-stale] debug-patterns.md not verified in 45 days
    -> Review content, update last-verified date
 
-approve <N> / reject <N> / skip all
+execute the recommended items; record the decision on the fleet task
 ```
 
-### 3. Execute Approved Items
+### 3. Execute Items
 
 | Type | Action |
 |------|--------|

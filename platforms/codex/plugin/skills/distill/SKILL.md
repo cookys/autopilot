@@ -94,11 +94,10 @@ Methodology reference (external — lives in YOUR pack, never in autopilot): ski
 
 Demotion drafting (quality-floor P4): the task-tree `tree.js escalations` sweep is dormant (docs/dev/adr/0002-task-tree-and-qc-panel-dormant.md); from retro's escalation aggregate, for each recurring escalation draft a CANDIDATE stub — a `references/probe-playbook.md` entry (4 mandatory fields per its schema) if the escalation was resolved by a novel probe, or a `references/acceptance-patterns.md` addition if it was an acceptance gap. Candidates are DRAFTS: they go through this skill's existing human-gated review before merging; never auto-append to the catalogs.
 
-## Step 3 — Review (human gate — the privacy backbone) — batch multi-select
-The gate stays, but the *friction* is collapsed: present the whole candidate list **once** and let the
-user pick which to accept in a single `AskUserQuestion` (`multiSelect: true`) instead of one
-yes/no per candidate. Approval is still **explicit and per-candidate** — nothing is written that the
-user did not tick.
+## Step 3 — Review (disclosure gate — the privacy backbone) — batch decision card / text list
+The gate stays: present the whole candidate list **once** as a decision card or text list and let
+the user pick which to accept. Wait for the answer; approval is still **explicit and per-candidate** —
+nothing is written that the user did not pick. Writes to a private repo need no ask.
 
 **Step 3 的機械前置**:對每份 draft `SKILL.md` 跑
 [`scripts/identifier-scan.js`](../../scripts/identifier-scan.js)(僅偵測結構化 token:email / IPv4 /
@@ -121,7 +120,7 @@ test fixtures `hooks/tests/fixtures/identifier-scan/` 為準,不以本段文字�
 (不設 deny-list:一份已知主機名清單會靜默放行它沒被告知過的每個名字,然後掛上 "lint-clean" 標籤 ——
 那個標籤證明的是「查過一份清單」,不是「這段文字乾淨」。ADR-0001 判此為 attestation,且比沒有 lint 更
 毒,因為它製造出結束人審的信心。理由記在 knowledge-routing.md §5。)
-- **Clean candidates** → offered together in the multi-select. Ticking = approval.
+- **Clean candidates** → offered together in one decision card / text list. Picking = approval.
 - **Lint-flagged candidates** → do NOT put them in the batch silently. Surface each flagged token to
   the user individually first; only after they clear/parameterize it does that candidate join the
   selectable set. A flagged identifier must never ride into the pack on a batch tick.
@@ -181,7 +180,7 @@ ${CLAUDE_PLUGIN_ROOT}/scripts/distill-consolidate.sh compare <slug>   # JSON: id
      same procedure, STOP** and hand to the user — do not merge unrelated content (the normalizer can,
      rarely, over-collapse two distinct procedures; this is the backstop).
   3. **Lint the merged draft** (`scripts/identifier-scan.js` + the human category check, Step 3) — a merge can surface an identifier
-     neither half flagged alone. Then **human-gate** it (`AskUserQuestion`: approve / edit / reject).
+     neither half flagged alone. Then gate it on a decision card or text list (approve / edit / reject) and wait for the answer.
   4. On approve → overwrite the working-tree `skills/<slug>/SKILL.md` with the canonical, `git add`,
      `git commit -m "consolidate: <slug>"`. On reject → leave yours; STOP/handoff that slug.
 
@@ -201,7 +200,7 @@ skills ride the project's own git; guard first-run by setting upstream first.
 
 ### The full automated loop (what `/distill` does on a routine re-run)
 1. `distill-scan.js --real-only --new-only` → only candidates new since the last cursor.
-2. Propose (Step 2) → lint each (Step 3) → **one batch multi-select** of the clean ones.
+2. Propose (Step 2) → lint each (Step 3) → **one batch decision card / text list** of the clean ones.
 3. Selected → normalize slug + write + `git commit` into the pack (Step 4, commit-on-approve).
 4. **One** "push back to the shared pack?" yes/no → `compare` each slug → consolidate any `divergent` one
    (human-gated) → `pull --rebase` then `push` (this step).
@@ -227,8 +226,8 @@ obvious `.claude/` + `!.claude/skills/` is silently broken). Drive it with the s
 
 1. **Detect state**: `scripts/distill-sync-setup.sh status` (JSON: pack exists? has remote? + a
    next-step hint on stderr).
-2. **If the pack has no remote** (durability risk — a single on-disk copy), ask the user with
-   `AskUserQuestion` *before* proceeding:
+2. **If the pack has no remote** (durability risk — a single on-disk copy), put the choice on a
+   decision card or text list and wait for the answer *before* proceeding:
    - **Q "This machine's role?"** → *Set up the pack's backup remote here* (machine #1) /
      *Enrol this machine from an existing remote* (already have a pack elsewhere) / *Skip — local only*.
    - If they pick a remote path, ask for the git URL, then run `distill-sync-setup.sh init-remote <url>`

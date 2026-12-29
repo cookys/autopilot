@@ -2,7 +2,7 @@
 //
 // WHY split: wrapper (context-budget.js) owns process IO (stdin, state file,
 // stderr, exit codes); this lib is the testable core — matching the
-// suggest-compact-lib / transcript-reader-lib convention.
+// transcript-reader-lib convention.
 //
 // Signal: the last assistant `message.usage` row in the depth-0 transcript.
 // context ≈ input + cache_read + cache_creation (RAW total, not cost-weighted:

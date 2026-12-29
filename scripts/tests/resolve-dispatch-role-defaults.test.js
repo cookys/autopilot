@@ -292,3 +292,34 @@ test('rejected-local-fallback', async t => {
   assert.match(opted.stderr, /family=google/);
   assert.match(opted.stderr, /only Claude allowed/);
 });
+
+test('fast-worker and test-runner: healthy local first, table value when local is unavailable', async (t) => {
+  let status = 200;
+  const server = require('node:http').createServer((req, res) => {
+    res.writeHead(status).end(JSON.stringify({ data: [{ id: 'glm-fixture' }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const exec = require('node:util').promisify(require('node:child_process').execFile);
+  const env = { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', AUTOPILOT_LOCAL_FIRST: '1',
+    MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    AUTOPILOT_CLAUDE_LOAD_THRESHOLD: '100', AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D: '100',
+    AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9', AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL: 'glm-fixture',
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + server.address().port };
+  async function role(name, extra = {}) {
+    const { stdout } = await exec('bash', [RESOLVE, '--role', name], { env: { ...env, ...extra }, cwd: ROOT });
+    return JSON.parse(stdout.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{')));
+  }
+  for (const name of ['fast-worker', 'test-runner']) {
+    const got = await role(name);
+    assert.equal(got.runner, 'local', `${name} healthy local`);
+    assert.equal(got.model, 'glm-fixture', name);
+    assert.equal(got.source, 'local-first', name);
+  }
+  status = 503; // local unavailable: with cloud fallback allowed, the table value stands
+  assert.equal((await role('fast-worker', { AUTOPILOT_ALLOW_CLOUD_FALLBACK: '1' })).model, 'sonnet');
+  assert.equal((await role('test-runner', { AUTOPILOT_ALLOW_CLOUD_FALLBACK: '1' })).model, 'haiku');
+  await assert.rejects(role('fast-worker')); // fail-closed without the fallback flag, as hands
+});

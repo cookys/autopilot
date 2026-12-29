@@ -29,12 +29,10 @@ Group index (all names live in the index file): Dispatch rails; Routing & config
 ## When adding a new script
 
 If you replace an LLM-judgment step with a script, **wire it in**:
-1. The reference doc (`skills/quality-pipeline/references/*.md` or equivalent): what it does and when to call it.
-2. The relevant `SKILL.md`: a row in its "Available Scripts" table or an inline reference.
-3. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
-4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
+1. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
+2. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
 
-Without all four the script is dead code.
+Only add a reference doc or `SKILL.md` entry when that skill actually calls the script. First confirm someone calls it.
 
 **Row shape rule**: each row is an index entry (purpose, call condition, canonical pointer). Keep release history and incident detail in `CHANGELOG.md`, references, or script headers; `check-claude-md-inventory.js` enforces line and byte caps.
 

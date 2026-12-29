@@ -18,9 +18,7 @@
 | Decision Type | Examples | Why Escalate |
 |---------------|----------|-------------|
 | Goal change | "WS compression -> delta encoding instead" | Pivot beyond original authorization |
-| Scope expansion | "Need to refactor X first" | Resources exceed estimate |
-| Irreversible ops | Delete files/branches, merge to main | Cannot undo |
-| Resources 2x+ | Work estimate doubles original | Exceeds implied budget |
+| Tier-2 irreversible ops | Delete without a usable backup, rewrite shared-branch history, drop a data table | Cannot undo; merging into `develop` is tier 0/1 and needs no approval |
 
 ### Board Escalation Format
 

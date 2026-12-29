@@ -1,6 +1,6 @@
 // mods/core/advisories.ts — the advisory bridge reader (stage-graph plan A1, P7a; Claude Code only).
 //
-// Four hooks (cost-tracker, version-drift-check, context-budget T1, suggest-compact) no longer inject their owner-facing
+// Three hooks (cost-tracker, version-drift-check, context-budget T1) no longer inject their owner-facing
 // advice into the model's context. Each appends a row to <live_base>/advisories/<sanitised sid>.jsonl:
 //   {id, kind, severity, text, at}      (hooks/_shared/advisory-sink.js writes it; the text is the hook's own, unchanged)
 // This module reads that file for the CURRENT session and returns the rows not seen yet; core/register.ts shows each as a toast.

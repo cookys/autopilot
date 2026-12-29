@@ -2326,6 +2326,86 @@ function defaultVerifyCommandRunner({ verifyCmd, cwd, env = process.env }) {
   };
 }
 
+function readSparseExcludeDirs(cwd) {
+  let root = cwd;
+  try {
+    const top = require('child_process').spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (top.status === 0 && top.stdout && top.stdout.trim()) root = top.stdout.trim();
+  } catch {
+    /* fall back to cwd */
+  }
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, '.claude', 'dispatch-config.md'), 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('sparse_exclude_dirs:')) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line.slice('sparse_exclude_dirs:'.length).trim());
+    } catch {
+      parsed = undefined;
+    }
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some(
+        (dir) =>
+          typeof dir !== 'string' ||
+          dir.replace(/\/+$/, '') === '' ||
+          /[\x00-\x1f\x7f]/.test(dir) ||
+          dir.startsWith('/') ||
+          dir.split('/').some((seg) => seg === '' || seg === '.' || seg === '..'),
+      )
+    ) {
+      console.error('autopilot-engine: warning: invalid sparse_exclude_dirs; using full checkout');
+      return null;
+    }
+    return parsed;
+  }
+  return null;
+}
+
+function escapeSparsePatternSegment(segment) {
+  return segment.replace(/([\\*?\[\]])/g, '\\$1');
+}
+
+function applySparseExcludeDirs(worktree, dirs) {
+  if (!dirs || dirs.length === 0) return null;
+  const patterns = [
+    '/*',
+    ...dirs.map(
+      (dir) => `!/${dir.replace(/\/+$/, '').split('/').map(escapeSparsePatternSegment).join('/')}/`,
+    ),
+  ];
+  const child = require('child_process').spawnSync(
+    'git',
+    ['sparse-checkout', 'set', '--no-cone', ...patterns],
+    { cwd: worktree, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (child.error || child.signal || child.status !== 0) {
+    const disable = require('child_process').spawnSync('git', ['sparse-checkout', 'disable'], {
+      cwd: worktree,
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (disable.error || disable.signal || disable.status !== 0) {
+      return new Error(
+        `sparse-checkout disable failed after sparse-checkout set failed: ${
+          disable.error ? disable.error.message : disable.stderr || disable.status
+        }`,
+      );
+    }
+  }
+  return null;
+}
+
 function defaultGitWorktreeAdd({ commit, cwd }) {
   if (!cwd || typeof cwd !== 'string') {
     return {
@@ -2399,8 +2479,12 @@ function defaultGitWorktreeAdd({ commit, cwd }) {
     }
     detached = !symbolic.error && !symbolic.signal && symbolic.status === 1;
   }
+  let sparseError = null;
+  if (child.status === 0 && !child.error && !child.signal) {
+    sparseError = applySparseExcludeDirs(worktree, readSparseExcludeDirs(cwd));
+  }
   return {
-    error: child.error || null,
+    error: child.error || sparseError,
     status: child.status,
     signal: child.signal || null,
     stdout: child.stdout || '',
@@ -12739,6 +12823,7 @@ class AutopilotEngine {
 
 module.exports = {
   AutopilotEngine,
+  _defaultGitWorktreeAdd: defaultGitWorktreeAdd,
   _defaultRemediationChecker: defaultRemediationChecker,
   _runRemediationCheckerBoundary: runRemediationCheckerBoundary,
   bindCampaignScopeReceipt,

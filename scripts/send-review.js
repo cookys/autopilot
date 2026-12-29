@@ -53,10 +53,12 @@ function firstLine(s) {
   return l || '（無訊息）';
 }
 
-// git -C <repo> ... 的成功/失敗包裝（失敗回傳 stderr 第一行）。
+// git -C <repo> ... 的成功/失敗包裝（失敗回傳 stderr 第一行）。maxBuffer 給到 1GB：
+// diff 動輒超過 Node 預設 1MB，被 ENOBUFS 殺掉會把有效審查誤報成 exit 2。
+const GIT_MAX_BUFFER = 1024 * 1024 * 1024;
 function git(repo, ...cmd) {
   try {
-    return { ok: true, stdout: execFileSync('git', ['-C', repo, ...cmd], { encoding: 'utf8' }) };
+    return { ok: true, stdout: execFileSync('git', ['-C', repo, ...cmd], { encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER }) };
   } catch (e) {
     return { ok: false, stderr: e.stderr ? String(e.stderr) : String(e.message) };
   }
@@ -125,7 +127,8 @@ if (!diffRes.ok) fail(`diff 算不出來（base ${opt.base}）— ${firstLine(di
 const diff = diffRes.stdout;
 if (!diff.trim()) fail(`差異為空: ${opt.base}...${headSha}（排除 platforms 後沒有改動）`);
 
-let outDir = opt.out || fs.mkdtempSync(path.join(os.tmpdir(), 'send-review-'));
+// --out 先解成絕對路徑：child 的 cwd 是 --repo，相對路徑會指到不同檔案。
+let outDir = path.resolve(opt.out || fs.mkdtempSync(path.join(os.tmpdir(), 'send-review-')));
 try {
   fs.mkdirSync(outDir, { recursive: true });
 } catch (e) {
@@ -142,36 +145,65 @@ fs.writeFileSync(specFile, specParts.join('\n') + '\n');
 // ---- 每家 reviewer 平行派發 ---------------------------------------------------
 const dispatchBin = process.env.SEND_REVIEW_DISPATCH || path.join(__dirname, 'dispatch-review.sh');
 
+// 檔名碰撞檢查：codex:org/model 與 codex:org_model 都換成 codex-org_model.*，
+// 平行寫同檔會互踩。派發前擋下（exit 2，不起任何審查）。
+{
+  const seen = new Map();
+  for (const { runner, model } of reviewers) {
+    const base = `${runner}-${model.replace(/\//g, '_')}`;
+    if (seen.has(base)) {
+      fail(`--reviewer 檔名碰撞: '${seen.get(base)}' 與 '${runner}:${model}' 都寫 ${base}.json/.log`);
+    }
+    seen.set(base, `${runner}:${model}`);
+  }
+}
+
 function runReviewer({ runner, model }) {
   const fileBase = `${runner}-${model.replace(/\//g, '_')}`;
   const jsonPath = path.join(outDir, `${fileBase}.json`);
   const logPath = path.join(outDir, `${fileBase}.log`);
+  // 先清掉可能殘留的舊結果：spawn 失敗或寫檔延遲時，錯誤路徑不能讀到上一輪的檔。
+  for (const p of [jsonPath, logPath]) {
+    try { fs.unlinkSync(p); } catch { /* 不存在就好 */ }
+  }
   return new Promise((resolve) => {
-    const child = spawn(dispatchBin, [
-      '--runner', runner,
-      '--model', model,
-      '--diff-file', diffFile,
-      '--spec-file', specFile,
-      '--head-sha', headSha,
-      '--fleet-task', opt.task,
-      '--timeout', REVIEW_TIMEOUT,
-    ], { cwd: opt.repo, stdio: ['ignore', 'pipe', 'pipe'] });
+    let child;
+    try {
+      child = spawn(dispatchBin, [
+        '--runner', runner,
+        '--model', model,
+        '--diff-file', diffFile,
+        '--spec-file', specFile,
+        '--head-sha', headSha,
+        '--fleet-task', opt.task,
+        '--timeout', REVIEW_TIMEOUT,
+      ], { cwd: opt.repo, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      resolve({ runner, model, rc: null, spawnError: e.message, parsed: null, jsonPath, logPath });
+      return;
+    }
     const outStream = fs.createWriteStream(jsonPath);
     const errStream = fs.createWriteStream(logPath);
     child.stdout.pipe(outStream);
     child.stderr.pipe(errStream);
-    let settled = false;
-    const done = (rc) => {
-      if (settled) return;
-      settled = true;
-      let raw = '';
-      try { raw = fs.readFileSync(jsonPath, 'utf8'); } catch { raw = ''; }
+    // 讀檔時機：destination 兩條 'close'（寫完）與 child 'close'/'error'（結束）都到
+    // 之後才 resolve。事件順序不保證（大輸出時 stream close 可能早於 child close），
+    // 所以各自記狀態、湊齊才讀。錯誤路徑一律不讀檔：殘留舊檔不算數。
+    const state = { streamsDone: 0, childDone: false, childRc: null, spawnError: null };
+    const tryResolve = () => {
+      if (state.streamsDone < 2 || !state.childDone) return;
       let parsed = null;
-      try { parsed = JSON.parse(raw); } catch { parsed = null; }
-      resolve({ runner, model, rc, parsed, jsonPath, logPath });
+      if (!state.spawnError) {
+        let raw = '';
+        try { raw = fs.readFileSync(jsonPath, 'utf8'); } catch { raw = ''; }
+        try { parsed = JSON.parse(raw); } catch { parsed = null; }
+      }
+      resolve({ runner, model, rc: state.childRc, spawnError: state.spawnError, parsed, jsonPath, logPath });
     };
-    child.on('close', (code) => done(code));
-    child.on('error', () => done(null));
+    outStream.on('close', () => { state.streamsDone++; tryResolve(); });
+    errStream.on('close', () => { state.streamsDone++; tryResolve(); });
+    child.on('close', (code) => { state.childRc = code; state.childDone = true; tryResolve(); });
+    child.on('error', (e) => { state.spawnError = e.message; state.childRc = null; state.childDone = true; tryResolve(); });
   });
 }
 
@@ -187,6 +219,9 @@ Promise.all(reviewers.map((r) => runReviewer(r))).then((results) => {
       } else if (r.parsed.error) {
         lines.push(`error: ${r.parsed.error}`);
       }
+    } else if (r.spawnError) {
+      lines.push(`${r.runner}:${r.model} exit_spawn -`);
+      lines.push(`error: dispatch 起不來（${r.spawnError}）`);
     } else {
       lines.push(`${r.runner}:${r.model} exit_${r.rc ?? 'spawn'} -`);
       lines.push(`error: 輸出不是 JSON（rc=${r.rc}，log: ${r.logPath}）`);

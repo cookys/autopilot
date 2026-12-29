@@ -13,8 +13,10 @@ const SCRIPT = path.join(__dirname, 'send-review.js');
 const TASK = '01MAYTB7W5ZSGPVS2T8K2JFXVD'; // 26 碼 Crockford base32
 const TRAILER = 'Under every finding put three separate lines: `class: <label>`, `class_sites: ["path:line"]`, `failure_scenario: <one sentence>`';
 
-// 假的 dispatch-review：記下被呼叫（invoked-<runner> + 參數）、量時戳（start/end-<runner>）、
-// 依環境變數吐 reviewed/no_verdict JSON 或垃圾。
+// 假的 dispatch-review：記下被呼叫（invoked-<runner> + 參數，cwd 不在 repo 時另記
+// invoked-<runner>@cwd）、量時戳（start/end-<runner>）、依環境變數吐 reviewed/no_verdict
+// JSON 或垃圾。FAKE_HUGE_OUTPUT=1 時分塊吐 3MB 到 stderr 再吐 JSON 到 stdout
+// （測 wrapper 等寫串流收尾才讀檔，不讀半截）。
 const FAKE_DISPATCH = `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -24,13 +26,14 @@ const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : ''
 const runner = get('--runner') || 'anon';
 const dir = process.env.FAKE_DISPATCH_DIR;
 fs.mkdirSync(dir, { recursive: true });
-fs.writeFileSync(path.join(dir, 'invoked-' + runner), JSON.stringify({ runner, args }));
+const cwdTag = process.cwd() !== process.env.FAKE_REPO_CWD ? '@cwd' : '';
+fs.writeFileSync(path.join(dir, 'invoked-' + runner + cwdTag), JSON.stringify({ runner, args, cwd: process.cwd() }));
 let status = process.env.FAKE_STATUS || 'reviewed';
 let verdict = status === 'reviewed' ? (process.env.FAKE_VERDICT || 'SHIP-AS-IS') : null;
 if (runner === (process.env.FAKE_OVERRIDE_RUNNER || '')) { status = 'no_verdict'; verdict = null; }
 fs.writeFileSync(path.join(dir, 'start-' + runner), String(Date.now()));
 const sleep = Number(process.env.FAKE_SLEEP_MS || 0);
-setTimeout(() => {
+const emit = () => {
   fs.writeFileSync(path.join(dir, 'end-' + runner), String(Date.now()));
   const findings = status === 'reviewed' && verdict !== 'SHIP-AS-IS' ? 'src/a.js:1 ' + 'finding '.repeat(400) : '';
   if (process.env.FAKE_GARBAGE) {
@@ -42,7 +45,21 @@ setTimeout(() => {
     no_finding_proof: null, raw_log: '', error: status === 'reviewed' ? null : 'fake: no verdict', usage: null,
   }) + '\\n');
   process.exit(status === 'reviewed' ? 0 : 1);
-}, sleep);
+};
+if (process.env.FAKE_HUGE_OUTPUT) {
+  // 分塊吐 3MB 到 stderr（log 檔）再吐 JSON 到 stdout：模擬大輸出的 reviewer，
+  // 測 wrapper 等寫串流收尾才讀檔。一次性 write + 立即 exit 會讓 pipe 截斷。
+  const CHUNK = 65536;
+  let left = 3 * 1024 * 1024;
+  const t = setInterval(() => {
+    const n = Math.min(CHUNK, left);
+    process.stderr.write('x'.repeat(n));
+    left -= n;
+    if (left <= 0) { clearInterval(t); setTimeout(emit, sleep); }
+  }, 1);
+} else {
+  setTimeout(emit, sleep);
+}
 `;
 
 function fixture(t, fakeEnv = {}) {
@@ -83,12 +100,13 @@ function fixture(t, fakeEnv = {}) {
     SEND_REVIEW_DISPATCH: fake,
     FAKE_DISPATCH_DIR: fakeDir,
     FAKE_SLEEP_MS: '0',
+    FAKE_REPO_CWD: repo,
     ...fakeEnv,
   };
-  const run = (args = []) => spawnSync(process.execPath, [SCRIPT,
+  const run = (args = [], opts = {}) => spawnSync(process.execPath, [SCRIPT,
     '--repo', repo, '--head', head, '--task', TASK, '--spec', spec,
     '--base', base, '--out', out, ...args],
-  { encoding: 'utf8', env, timeout: 30000 });
+  { encoding: 'utf8', env, timeout: 30000, cwd: opts.cwd || undefined });
   const invoked = () => fs.existsSync(fakeDir)
     ? fs.readdirSync(fakeDir).filter((f) => f.startsWith('invoked-')) : [];
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -182,4 +200,91 @@ test('diff excludes platforms/', t => {
   assert.ok(diff.includes('+const x = 2;'));
   assert.ok(!diff.includes('platforms'), 'platforms 要排除');
   assert.ok(!diff.includes('const p = 2'));
+});
+
+// ---- round-1 findings 負對照（先紅後綠）--------------------------------------
+
+test('3MB stderr flood: wrapper waits for the piped file stream, JSON intact, exit 0', t => {
+  // 負對照：reviewer 吐 > pipe buffer 的輸出（3MB 走 stderr → .log）。child close
+  // 不等 destination 檔案寫完；wrapper 若提前讀檔會讀到半截 JSON → 誤報 exit 3。
+  // （事件順序在部分環境下 stream close 早於 child close，這個測法是迴歸保險而非
+  // 必然紅；順序反轉時由 send-review.js 的三事件齊合邏輯保證。）
+  const f = fixture(t, { FAKE_HUGE_OUTPUT: '1' });
+  const r = f.run(['--reviewer', 'codex:fake-model']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const raw = fs.readFileSync(path.join(f.out, 'codex-fake-model.json'), 'utf8');
+  const parsed = JSON.parse(raw); // 半截會拋 → 紅
+  assert.equal(parsed.status, 'reviewed');
+  const log = fs.readFileSync(path.join(f.out, 'codex-fake-model.log'), 'utf8');
+  assert.ok(log.length >= 3 * 1024 * 1024 - 1024, `log 要收齊 3MB（實際 ${log.length}）`);
+});
+
+test('relative --out from a foreign cwd: diff/spec still reach the reviewer (absolute paths)', t => {
+  // 負對照：--out 給相對路徑、cwd 不在 repo。send-review 若把相對 diffFile/specFile
+  // 傳給 reviewer（cwd=repo），reviewer 會在 repo 下找不到檔。
+  const f = fixture(t);
+  const relOut = 'rel-out';
+  const r = spawnSync(process.execPath, [SCRIPT,
+    '--repo', f.repo, '--head', f.head, '--task', TASK, '--spec', f.spec,
+    '--base', f.base, '--out', relOut, '--reviewer', 'codex:fake-model'],
+  { encoding: 'utf8', env: f.env, timeout: 30000, cwd: f.root });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const inv = JSON.parse(fs.readFileSync(path.join(f.fakeDir, 'invoked-codex'), 'utf8'));
+  const diffFile = inv.args[inv.args.indexOf('--diff-file') + 1];
+  const specFile = inv.args[inv.args.indexOf('--spec-file') + 1];
+  assert.ok(path.isAbsolute(diffFile) && path.isAbsolute(specFile), `diff/spec 必須是絕對路徑: ${diffFile} ${specFile}`);
+  const realOut = path.join(f.root, relOut);
+  assert.ok(fs.existsSync(path.join(realOut, 'codex-fake-model.json')), '輸出檔要落在 caller cwd 解出的目錄');
+  assert.ok(!fs.existsSync(path.join(f.repo, relOut)), '不能在 repo 下多建一份');
+});
+
+test('spawn error with stale SHIP-AS-IS file in --out: exit 3, stale file not consumed', t => {
+  // 負對照：--out 重用目錄裡放一份舊的 SHIP-AS-IS JSON；dispatch 執行檔不可執行
+  // （spawn error）。錯誤路徑若去讀既有檔，會誤報 exit 0。
+  const f = fixture(t);
+  fs.mkdirSync(f.out, { recursive: true });
+  fs.writeFileSync(path.join(f.out, 'codex-stale.json'),
+    JSON.stringify({ status: 'reviewed', verdict: 'SHIP-AS-IS', findings: '' }));
+  const r = spawnSync(process.execPath, [SCRIPT,
+    '--repo', f.repo, '--head', f.head, '--task', TASK, '--spec', f.spec,
+    '--base', f.base, '--out', f.out, '--reviewer', 'codex:stale'],
+  { encoding: 'utf8', env: { ...f.env, SEND_REVIEW_DISPATCH: path.join(f.root, 'nonexistent-dispatch') }, timeout: 30000 });
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.ok(lines.includes('codex:stale exit_spawn -'), r.stdout);
+  assert.ok(lines.some(l => l.startsWith('error:')), r.stdout);
+});
+
+test('colliding reviewer output names: exit 2, no reviewer started', t => {
+  // 負對照：codex:org/model 與 codex:org_model 的檔名都換成 codex-org_model.json，
+  // 平行寫同檔互踩。前置檢查要擋下，不起任何審查。
+  const f = fixture(t);
+  const r = f.run(['--reviewer', 'codex:org/model', '--reviewer', 'codex:org_model']);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /檔名|碰撞|collision|同名/i);
+  assert.deepEqual(f.invoked(), []);
+});
+
+test('diff larger than the default 1MB exec buffer: still dispatches', t => {
+  // 負對照：產生 >1MB 的真實 diff（預設 execFileSync maxBuffer=1MB 會 kill git →
+  // 誤 exit 2）。diff 走 src/ 大量行，排除 platforms/ 後仍 >1MB。
+  const f = fixture(t);
+  const git = (...a) => {
+    const r = spawnSync('git', ['-C', f.repo, ...a], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  // 在 head 之上再加一個 commit，動 src/big.js ~1.6MB（每行 ~79 bytes × 20000 行）
+  fs.writeFileSync(path.join(f.repo, 'src', 'big.js'), ('x'.repeat(78) + '\n').repeat(20000));
+  git('add', '.');
+  git('commit', '-q', '-m', 'big');
+  const bigHead = git('rev-parse', 'HEAD');
+  const r = spawnSync(process.execPath, [SCRIPT,
+    '--repo', f.repo, '--head', bigHead, '--task', TASK, '--spec', f.spec,
+    '--base', f.base, '--out', f.out, '--reviewer', 'codex:fake-model'],
+  { encoding: 'utf8', env: f.env, timeout: 60000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const diff = fs.readFileSync(path.join(f.out, 'diff.txt'), 'utf8');
+  assert.ok(diff.length > 1024 * 1024, `diff 應 >1MB（實際 ${diff.length}）`);
+  assert.ok(diff.includes('src/big.js'), '大 diff 檔名要在');
 });

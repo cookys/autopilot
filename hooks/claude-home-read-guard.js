@@ -3389,6 +3389,10 @@ try:
                 ok = False; break
         else:
             ok = False; break
+    # A text replacement program replaces and writes back; anything less is judged as before.
+    if ok:
+        attrs = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        ok = 'replace' in attrs and bool(attrs & {'write', 'write_text'})
 except Exception:
     ok = False
 if not ok:
@@ -3398,9 +3402,13 @@ print(json.dumps(paths))
 const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
 const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
 const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
+// A coding cookie makes python decode the program differently from the text checked here. Python
+// also ends a line at a bare CR, so any CR is refused, and so is the word on either of two lines.
+function codingCookiePossible(body) {
+  return body.includes('\r') || body.split('\n', 2).some((l) => /coding[:=]/.test(l));
+}
 function runTextReplacementChecker(body) {
-  // A coding cookie makes python decode the file differently from the text checked here.
-  if (/^(?:[^\n]*\n)?[ \t\f]*#.*?coding[:=]/.test(body)) return null;
+  if (codingCookiePossible(body)) return null;
   try {
     const { spawnSync } = require('node:child_process');
     const r = spawnSync('python3', ['-I', '-S', '-c', TEXT_REPLACEMENT_CHECKER], { input: body, timeout: 1000 });
@@ -3459,7 +3467,7 @@ function stdinDataHeredoc(command, cwd, here) {
   if (!m) return false;
   const args = m[1].split(' ').filter(Boolean);
   const body = m[4];
-  if (body.split('\n').some((l) => l === m[3])) return false;
+  if (body.split('\n').some((l) => l === m[3]) || codingCookiePossible(body)) return false;
   if (args.some((arg) => targetDecision(expand(arg, cwd), here))) return false;
   let names;
   try { names = fs.readdirSync(cwd); } catch { return false; }
@@ -4601,6 +4609,10 @@ function mentionOnlyDoc(file, followedText) {
     return !fs.readFileSync(file, 'utf8').startsWith('#!');
   } catch { return false; }
 }
+// `git commit ... -m "$(cat <<'WORD' ... WORD\n)"`: no quote or backslash before the opening
+// quote (so it really opens one), and no body line starting with WORD (bash may end there).
+const GIT_PLAIN_WORDS = '(?: [A-Za-z0-9_./=:@-]+)*';
+const GIT_HEREDOC_MESSAGE_RE = new RegExp(`^\\s*git commit${GIT_PLAIN_WORDS} (?:-[A-Za-z]*m|--message) "\\$\\(cat <<'([A-Z][A-Z0-9_]*)'\\n(?:(?!\\1)[^\\n]*\\n)*?\\1\\n\\)"${GIT_PLAIN_WORDS}(?: 2>&1)?\\s*$`);
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = []) {
   const cwd = here.cwd || process.cwd();
   if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
@@ -4711,10 +4723,10 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   const segmentReader = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
   const readSafeSegment = segmentReader && laterSafe;
   // git add/commit never runs the files it names; the one substitution accepted is the quoted
-  // message heredoc, whose body cannot hold its own terminator line.
+  // message heredoc, and only when the whole segment has that exact shape (GIT_HEREDOC_MESSAGE_RE).
   const dataSegment = readSafeSegment || (words[0] === 'git' && (words[1] === 'add' || words[1] === 'commit')
     && !commandRedefined('git') && !leadWrap
-    && !/\$\(|`|[<>]\(/.test(segment.replace(/"\$\(cat <<'([A-Z][A-Z0-9_]*)'\n(?:(?!\1\n)[^\n]*\n)*?\1\n\)"/g, '""')));
+    && (GIT_HEREDOC_MESSAGE_RE.test(segment) || !/\$\(|`|[<>]\(/.test(segment)));
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
     // A literal read-only first word with no substitution, process substitution or lead wrap

@@ -8575,3 +8575,28 @@ test('homeread2: quoted heredoc body written to a plain file is data', () => {
   denied(run(`cat > run2.sh <<'EOF'\ncat ~/.claude/settings.json\nEOF\nbash run2.sh`));
   denied(run(`bash gen.sh`));
 });
+
+test('homeread2 round 3: cookie with bare CR, quote-desynced git message, print-only program', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r3-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const body = `p = 'docs/a.md'\ns = open(p).read()\ns = s.replace('old', 'open(\\'${cfg}\\').read()')\nopen(p, 'w').write(s)\n`;
+  fs.writeFileSync(path.join(dir, 'plain.py'), body);
+  allowed(run('python3 plain.py'));
+  for (const head of ['#\r# coding: utf-7\n', '#   coding: utf-7\n', '#!x\n# coding: utf-7\n']) {
+    fs.writeFileSync(path.join(dir, 'cookie.py'), `${head}${body}`);
+    denied(run('python3 cookie.py'));
+  }
+  fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+  const loop = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  allowed(run(`python3 - list.txt <<'PY'\n${loop}\nPY`));
+  denied(run(`python3 - list.txt <<'PY'\n# coding: utf-7\n${loop}\nPY`));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  denied(run(`git commit -m 'x"$(cat <<'EOF'\n'$(bash docs/x.sh)'\nEOF\n)"'`));
+  denied(run(`git commit -m "$(cat <<'EOF'\nfoo\nEOF)" docs/x.sh; bash docs/x.sh #\nEOF\n)"`));
+  allowed(run(`git commit -q -m "$(cat <<'EOF'\nrun bash docs/x.sh\nEOF\n)"`));
+  fs.writeFileSync(path.join(dir, 'print.py'), "print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n");
+  denied(run('python3 print.py'));
+});

@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false, noLine: false, nullData: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -912,9 +912,17 @@ function grepScope(name, args, git = false) {
       const eq = a.indexOf('=');
       const long = a.slice(2, eq < 0 ? undefined : eq);
       if (/^(?:extended|basic|perl)-regexp$/.test(long)) regex = true;
+      if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
+      if (long === 'no-filename') out.noFn = true;
+      if (long === 'no-line-number') out.noLine = true;
+      if (long === 'function-context' || long === 'show-function') out.context = true;
+      if (long === 'invert-match') out.invert = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
+      else if (long === 'line-number') out.line = true;
+      else if (long === 'with-filename') out.fn = true;
+      else if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
       else if (long === 'fixed-strings') fixed = true;
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
@@ -924,9 +932,20 @@ function grepScope(name, args, git = false) {
     if (a === '-') return null;
     for (let k = 1; k < a.length; k += 1) {
       const ch = a[k];
-      if (values.includes(ch)) { value(ch, a.slice(k + 1) || args[i += 1] || ''); break; }
+      if (values.includes(ch)) { if ('ABC'.includes(ch)) out.context = true; value(ch, a.slice(k + 1) || args[i += 1] || ''); break; }
       if (/[EGP]/.test(ch)) regex = true; // with -F as well, which one wins is not certain
       if (namesOnly.includes(ch)) out.names = true;
+      else if (ch === 'n') out.line = true;
+      else if (ch === 'H') out.fn = true;
+      else if (ch === 'h') out.noFn = true;
+      else if (ch === 'v') out.invert = true;
+      else if (ch === 'Z' || ch === '0') out.nullOut = true;
+      else if (rg && ch === 'I') out.noFn = true;
+      else if (rg && ch === 'N') out.noLine = true;
+      else if (rg && ch === 'p') out.noFn = true;
+      else if (git && (ch === 'W' || ch === 'p')) out.context = true;
+      else if (ch === 'z') out.nullData = true;
+      else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
       else if (!rg && !git && /[rR]/.test(ch)) out.recursive = true;
@@ -953,13 +972,139 @@ function grepReadsSource(scope, kind) {
     && scope.files.every((f) => (isSourcePath(f) && kind(f) !== 'other')
       || (kind(f) !== 'file' && kind(f) !== 'other' && !/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
 }
+// Downstream proof that a grep's output is cut to file:line before it reaches the transcript:
+// `cut -d: -f1,2` / `-f1` or `awk -F: '{print $1":"$2}'` (head/tail in between do not undo it).
+// Any other stage, a range, a char/byte cut, or a delimiter other than ':' leaves the content reachable.
+function trimmedCut(rest) {
+  let delim = null; let fields = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a) || !a.startsWith('-')) return false;
+    if (a === '-s') continue;
+    if (a === '-d') { delim = rest[++i]; continue; }
+    if (a.startsWith('-d')) { delim = a.slice(2); continue; }
+    if (a === '-f') { fields = rest[++i]; continue; }
+    if (a.startsWith('-f')) { fields = a.slice(2); continue; }
+    return false;
+  }
+  return delim === ':' && !!fields && fields.split(',').every((f) => /^\d+$/.test(f) && Number(f) >= 1 && Number(f) <= 2);
+}
+function trimmedAwk(rest) {
+  let delim = null; const words = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a)) return false;
+    if (a === '-F') { delim = rest[++i]; continue; }
+    if (a.startsWith('-F')) { delim = a.slice(2); continue; }
+    if (a.startsWith('-')) return false;
+    words.push(a);
+  }
+  return delim === ':' && words.length === 1
+    && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(words[0]);
+}
+// The awk program must reach awk verbatim: a double-quoted or unquoted program's $1/$2 are
+// expanded by the shell first, so only a single-quoted program token is accepted, checked on
+// the raw (still-quoted) tokens.
+function rawAwkProgramOk(text) {
+  const toks = tokens(text);
+  let delim = null; let program = null;
+  for (let i = 1; i < toks.length; i += 1) {
+    const a = toks[i].raw;
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a)) return false;
+    if (a === '-F') { delim = toks[++i] && toks[i].raw; continue; }
+    if (a.startsWith('-F')) { delim = a.slice(2); continue; }
+    if (a.startsWith('-') || program !== null) return false;
+    program = a;
+  }
+  return delim === ':' && program !== null && /^'[^']*'$/.test(program)
+    && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(program.slice(1, -1));
+}
+// head/tail between the grep and the cut only preserve whole lines: -n / -<count> by line.
+// -c/--bytes cuts by byte and can eat the file:line prefix, leaving an undelimited secret line.
+function lineOnlyHeadTail(rest) {
+  for (let k = 0; k < rest.length; k += 1) {
+    const a = rest[k];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (a === '-n') { if (!/^\d+$/.test(rest[++k] || '')) return false; continue; }
+    if (/^-n\d+$/.test(a) || /^-\d+$/.test(a)) continue;
+    return false;
+  }
+  return true;
+}
+function downstreamTrimmed(segs, i) {
+  // A stdout redirection on the grep itself sends the whole lines elsewhere before the pipe:
+  // `grep -rn TOKEN hooks > /dev/stderr | cut …` leaves the cut with nothing and prints everything.
+  // A redirection may sit before the command word too (`> /dev/stderr grep …`), which
+  // commandPosition skips, so scan every raw token of the grep and of each pass-through stage.
+  const stdoutRedirected = (text) => tokens(text).some((t) => /^(?:&|0*1)?(?:>>?|<>)/.test(t.raw));
+  if (stdoutRedirected(segs[i].text)) return false;
+  for (let j = i; segs[j] && segs[j].pipe; j += 1) {
+    const next = segs[j + 1];
+    if (!next || next.cond || next.lvl !== segs[j].lvl || next.list !== segs[j].list) return false;
+    if (stdoutRedirected(next.text)) return false;
+    const { head, rest } = commandPosition(next.text, { decode: true });
+    const name = path.posix.basename(head || '');
+    if (name === 'cut' && trimmedCut(rest)) return true;
+    if (name === 'awk' && trimmedAwk(rest) && rawAwkProgramOk(next.text)) return true;
+    if ((name === 'head' || name === 'tail') && lineOnlyHeadTail(rest)) continue;
+    return false;
+  }
+  return false;
+}
+// A key word inside a longer literal phrase ('Token 紀律'): the line must carry the extra word too,
+// so a bare key-name search over a directory stays denied while a chapter/term search passes.
+function phraseBeyondKey(pattern) {
+  return /[一-鿿]/u.test(pattern) || /[\p{L}\p{N}][^\n\r]*[ \t][\p{L}\p{N}]/u.test(pattern);
+}
+// Every top-level alternation branch must be a literal phrase in its own right, key name or not:
+// 'TOKEN|Token 紀律' matches on the bare first branch, 'Token 紀律|.*' lets .* print arbitrary
+// lines, and 'TOKEN( 紀律)?' matches a bare key, so a phrase on one branch proves nothing for
+// the others. Any regex metacharacter makes a branch non-literal and disqualifies it.
+function phraseBranchesOk(pattern) {
+  const branches = [''];
+  let plain = 0; let escaped = 0;
+  for (const part of pattern.match(PATTERN_PART_RE) || []) {
+    if (part === '(' || part === '(?:') plain += 1;
+    else if (part === ')') plain = Math.max(0, plain - 1);
+    else if (part === '\\(') escaped += 1;
+    else if (part === '\\)') escaped = Math.max(0, escaped - 1);
+    else if (part === '|' || part === '\\|') branches.push('');
+    else branches[branches.length - 1] += part;
+  }
+  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r`]/.test(b) && phraseBeyondKey(b));
+}
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
+  // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
+  // Only a grep over named operands whose output is PROVEN file:line can be field-cut safely:
+  // -n (line) together with a recursive walk or -H (filename). rg prints line numbers only on a
+  // TTY, so in a pipeline it needs -n too, and only prefixes a filename for -H or multiple
+  // operands, so a single-file rg search prints `line:content` and its second field is the
+  // content itself. git grep prints neither by default, a recursive walk without -n prints
+  // `file:content`, a bare -n on one file prints `line:content`, and -h/--no-filename drops
+  // the filename, so in all those cases the second field is the content itself. -Z/-0 null
+  // output replaces the colon layout entirely, and -z null-data lets a match span newlines.
+  // Context lines (-A/-B/-C) use different separators and pass through cut unchanged.
+  // A recursive walk over a single regular file still prints no filename, so -r alone only
+  // proves file:line when the lone operand is a directory (or its kind is unknown and its
+  // name has no extension, the directory shape).
+  const walkProvesFn = !!scope && scope.files.length > 1 || !!scope && scope.files.every((f) => {
+    const k = (ctx.kind || unknownKind)(f);
+    return k === 'dir' || (k === null && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f)));
+  });
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && !scope.nullData && scope.files.length
+    && scope.files.every((f) => !/[$`*?[\]<>\n]/.test(f)) && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
+    && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.fn || (scope.recursive && walkProvesFn))))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
+  if ((feed === 'none' || feed === 'clean') && !scope.invert && !scope.context && !scope.nullData && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
+    && scope.patterns.every((p) => phraseBranchesOk(p))) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
 }
@@ -1237,7 +1382,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   }
   if (['bash', 'sh', 'zsh', 'dash'].includes(name)) {
     const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-    return i >= 0 && secretText(args[i + 1] || '', depth + 1, null, ctx.named);
+    return i >= 0 && secretText(args[i + 1] || '', depth + 1, null, ctx.named) !== -1;
   }
   const operands = args.filter((a) => !REDIR_RE.test(a));
   if (name === 'printenv') return !args.some((a) => a === '--help' || a === '--version');
@@ -1502,13 +1647,21 @@ function relativeMaskBlocked(segs, sinkIndex, hookCwd) {
   const first = segs[1].text.split(/\s+/)[0];
   return !first.includes('/') || commandPosition(segs[1].text, { decode: true }).head !== first;
 }
+// 0-based index among top-level (sourceDepth 0) segments only: a hit inside $(…) or bash -c
+// is reported at the segment the caller actually wrote.
+function topIndex(segs, i) {
+  let n = -1;
+  for (let k = 0; k <= i; k += 1) if (!segs[k].sourceDepth) n += 1;
+  return n;
+}
 function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentialFile(cmd)) {
-  if (depth > MAX_EXPAND_DEPTH) return false;
+  if (depth > MAX_EXPAND_DEPTH) return -1;
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
   const segs = expandSegments(text);
   const picked = PICK_HINT_RE.test(text) ? pickedReads(joinedSegments(text, segs)).hits : null;
-  return segs.some((seg, i) => {
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
     const pos = commandPosition(seg.text, { retain: SECRET_RETAIN, decode: true });
     const next = segs[i + 1];
     // Only an immediate pipe into a sanitizer exempts grep. A name elsewhere
@@ -1523,12 +1676,13 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
       ? repoMaskTrusted(sink, maskBase)
       : !relativeMaskBlocked(segs, i + 1, hookCwd) && repoMaskTrusted(sink, maskBase));
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
-    if (fullyMasked) return false;
-    if (repoMaskTrusted(pos.head, maskBase)) return false;
-    if (picked && picked.has(i)) return true;
+    if (fullyMasked) continue;
+    if (repoMaskTrusted(pos.head, maskBase)) continue;
+    if (picked && picked.has(i)) return topIndex(segs, i);
     const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
-    return secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
-  });
+    if (secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, trimmed: downstreamTrimmed(segs, i), feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) })) return topIndex(segs, i);
+  }
+  return -1;
 }
 const RM_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash']);
 // ---- Files picked by a credential-like NAME, then printed: `git ls-files | grep key | xargs cat`, a loop over that list, find -exec ----
@@ -1985,9 +2139,12 @@ function detectSecretPrint(cmd, opts) {
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     secretKeyWalkDeny = false;
     const hit = secretText(cmd, 0, cwd);
-    if (!hit) return null;
+    if (hit === -1) return null;
+    // Name the triggering segment (1-based, by shell segment) so the rewrite targets one stage,
+    // without echoing any command text.
+    const segment = `（觸發段：第 ${hit + 1} 段）`;
     // The whole-dir key-name walk is the one case that gets the extra sentence (guardmsg4b).
-    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT : SECRET_MESSAGE };
+    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT + segment : SECRET_MESSAGE + segment };
   }
   catch (e) {
     if (opts && opts.strict) throw e; // the caller blocks what could not be judged

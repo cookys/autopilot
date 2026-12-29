@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const config = require('./lib/dispatch-config');
+const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
@@ -265,7 +266,7 @@ async function main() {
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
-  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);

@@ -27,11 +27,19 @@ function orderedSeats() {
     return seats;
   });
 }
+function isCodeBrief(text) { return /^任務類型：\s*純程式碼/m.test(String(text || '')); }
+function cnLimitReason(seat, { cwd, code } = {}) {
+  const s = seat || {};
+  if (!/minimax|kimi|moonshot/i.test([s.runner, s.model, s.endpoint].join(' '))) return '';
+  if (!require('./cn-model-dispatch-gate').CN_REPO_ALLOWLIST.includes(require('./game-repo-gate').repoSlugOf(cwd))) return 'MiniMax、Kimi 只限 fleet、autopilot';
+  if (!code) return 'MiniMax、Kimi 只限純程式碼任務（任務書寫「任務類型：純程式碼」）';
+  return '';
+}
 function chooseCloud() {
   const skip = new Set((process.env.AUTOPILOT_IMPLEMENTER_SKIP || '').split(',').map(x => x.trim()));
   const exclusions = exclude.loadExclusions();
   for (const seat of orderedSeats()) {
-      if (skip.has(seat.key) || !availableBinary(seat) || exclusions.some(x => exclude.matches(x.toLowerCase(), seat))) continue;
+      if (skip.has(seat.key) || !availableBinary(seat) || exclusions.some(x => exclude.matches(x.toLowerCase(), seat)) || cnLimitReason(seat, { cwd: process.cwd(), code: process.env.AUTOPILOT_TASK_KIND === 'code' })) continue;
       const run = (file, args) => spawnSync(process.execPath, [path.join(__dirname, file), ...args], { stdio: 'ignore' }).status;
       if (run('quota-skip.js', ['check', '--runner', seat.runner, '--model', seat.model]) === 0) continue;
       if (run('pool-mech-route.js', ['private-model-ok', '--model', seat.model, ...(seat.endpoint ? ['--endpoint', seat.endpoint] : [])]) !== 0) continue;
@@ -47,4 +55,4 @@ if (require.main === module) {
   if (process.argv[2] !== 'resolve') process.exitCode = 2;
   else { const seat = chooseCloud(); if (seat) console.log(JSON.stringify(seat)); else process.exitCode = 1; }
 }
-module.exports = { readOrder, orderedSeats, chooseCloud };
+module.exports = { readOrder, orderedSeats, chooseCloud, isCodeBrief, cnLimitReason };

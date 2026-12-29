@@ -10,7 +10,7 @@
 # Never touches the real ~/.claude.
 set -uo pipefail
 
-APPLY=0; SETTINGS=".claude/settings.local.json"; SKILLS_DIR="skills"
+APPLY=0; SETTINGS=".claude/settings.local.json"; SKILLS_DIR="skills"; RESOLVED_SETTINGS=""
 FILES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,9 +48,10 @@ if [[ "$APPLY" == "1" ]]; then
     echo "skill-prune: refusing --apply: $SETTINGS resolves to $resolved, under \$HOME/.claude" >&2
     exit 1
   fi
+  RESOLVED_SETTINGS="$resolved"
 fi
 
-APPLY="$APPLY" SETTINGS="$SETTINGS" SKILLS_DIR="$SKILLS_DIR" FILES_NL="$(printf '%s\n' "${FILES[@]}")" \
+APPLY="$APPLY" RESOLVED_SETTINGS="$RESOLVED_SETTINGS" SETTINGS="$SETTINGS" SKILLS_DIR="$SKILLS_DIR" FILES_NL="$(printf '%s\n' "${FILES[@]}")" \
 node -e '
 const fs = require("fs"), path = require("path");
 const files = process.env.FILES_NL.split("\n").filter(Boolean);
@@ -93,22 +94,35 @@ for (const n of never) console.log(`  ${n}`);
 console.log(`candidates=${never.length}`);
 if (process.env.APPLY !== "1") process.exit(0);
 const settings = process.env.SETTINGS;
+// Write through symlinks: resolve to the real target so the temp+rename
+// lands in the target directory and replaces the target, preserving the
+// symlink itself. The home-claude guard already checked this resolved
+// path (bash passes it via RESOLVED_SETTINGS); fall back to fs.realpathSync
+// for a directly-invoked apply.
+let target = process.env.RESOLVED_SETTINGS || "";
+if (!target) {
+  try { target = fs.realpathSync(settings); } catch (_) { target = settings; }
+}
 let data = {};
-if (fs.existsSync(settings)) {
-  try { data = JSON.parse(fs.readFileSync(settings, "utf8")); }
-  catch (e) { console.error(`skill-prune: invalid JSON in ${settings}: ${e.message}`); process.exit(1); }
+let existingMode = null;
+if (fs.existsSync(target)) {
+  try { data = JSON.parse(fs.readFileSync(target, "utf8")); }
+  catch (e) { console.error(`skill-prune: invalid JSON in ${target}: ${e.message}`); process.exit(1); }
+  existingMode = fs.statSync(target).mode & 0o7777;
 }
 const existing = Array.isArray(data.disabledSkills) ? data.disabledSkills : [];
 data.disabledSkills = [...new Set([...existing, ...never.map((n) => "autopilot:" + n)])].sort();
-const dir = path.dirname(settings) || ".";
+const dir = path.dirname(target) || ".";
 fs.mkdirSync(dir, { recursive: true });
 // Atomic replace: write a temp file in the same directory and rename it over
 // the target, so an existing hard link to the target (e.g. a protected file)
 // keeps its inode and content unchanged.
-const tmp = path.join(dir, `.${path.basename(settings)}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
+const tmp = path.join(dir, `.${path.basename(target)}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
 try {
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmp, settings);
+  // Preserve the existing file permissions (new files keep default mode).
+  if (existingMode !== null) fs.chmodSync(tmp, existingMode);
+  fs.renameSync(tmp, target);
 } catch (e) {
   try { fs.unlinkSync(tmp); } catch (_) {}
   throw e;

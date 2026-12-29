@@ -108,4 +108,23 @@ check "hard-link sentinel content unchanged" "$(cat "$TMP/hardlink/sentinel.json
 check "hard-link sentinel inode unchanged" "$(stat -c %i "$TMP/hardlink/sentinel.json")" "$sentinel_inode"
 check "hard-link target inode differs from sentinel" "$([[ "$(stat -c %i "$TMP/hardlink/settings.local.json")" != "$sentinel_inode" ]] && echo yes || echo no)" "yes"
 
+# Preserve permissions: existing 0600 settings keeps mode after --apply.
+mkdir -p "$TMP/mode"; printf '{"model":"mode"}\n' > "$TMP/mode/settings.local.json"; chmod 600 "$TMP/mode/settings.local.json"
+out="$("$PRUNE" --apply --skills-dir "$TMP/skills" --settings "$TMP/mode/settings.local.json" "$TMP/t.jsonl" 2>&1)"; rc=$?
+check "0600 apply exit 0" "$rc" "0"
+check "0600 mode preserved" "$(stat -c %a "$TMP/mode/settings.local.json")" "600"
+check "0600 content updated" "$(grep -c 'autopilot:unused-a' "$TMP/mode/settings.local.json")" "1"
+
+# Symlink handling: write through to resolved target, preserving the symlink.
+mkdir -p "$TMP/shared" "$TMP/linkhome"
+printf '{"model":"shared"}\n' > "$TMP/shared/real-settings.json"; chmod 640 "$TMP/shared/real-settings.json"
+ln -s "$TMP/shared/real-settings.json" "$TMP/linkhome/settings.local.json"
+target_before="$(readlink "$TMP/linkhome/settings.local.json")"
+out="$(HOME="$TMP/linkhome" "$PRUNE" --apply --skills-dir "$TMP/skills" --settings "$TMP/linkhome/settings.local.json" "$TMP/t.jsonl" 2>&1)"; rc=$?
+check "symlink apply exit 0" "$rc" "0"
+check "symlink still exists" "$([[ -L "$TMP/linkhome/settings.local.json" ]] && echo yes || echo no)" "yes"
+check "symlink target unchanged" "$(readlink "$TMP/linkhome/settings.local.json")" "$target_before"
+check "symlink target receives disabled skills" "$(grep -c 'autopilot:unused-a' "$TMP/shared/real-settings.json")" "1"
+check "symlink target mode preserved" "$(stat -c %a "$TMP/shared/real-settings.json")" "640"
+
 exit "$fail"

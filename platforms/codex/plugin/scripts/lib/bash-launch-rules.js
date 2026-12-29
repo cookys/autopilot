@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false, noLine: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -914,6 +914,7 @@ function grepScope(name, args, git = false) {
       if (/^(?:extended|basic|perl)-regexp$/.test(long)) regex = true;
       if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       if (long === 'no-filename') out.noFn = true;
+      if (long === 'no-line-number') out.noLine = true;
       if (long === 'invert-match') out.invert = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
@@ -938,6 +939,7 @@ function grepScope(name, args, git = false) {
       else if (ch === 'h') out.noFn = true;
       else if (ch === 'v') out.invert = true;
       else if (ch === 'Z' || ch === '0') out.nullOut = true;
+      else if (rg && ch === 'N') out.noLine = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
@@ -1045,7 +1047,7 @@ function searchIsSafe(name, args, ctx) {
   // and -h/--no-filename drops the filename, so in all those cases the second field is the content
   // itself. -Z/-0 null output replaces the colon layout entirely. Context lines (-A/-B/-C) use
   // different separators and pass through cut unchanged, so they never qualify.
-  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.nullOut && scope.files.length
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
     && (name === 'rg' ? (scope.fn || scope.files.length > 1) : (scope.line && (scope.recursive || scope.fn)))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())

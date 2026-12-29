@@ -750,6 +750,7 @@ const trimmedDenied = [
   "grep -rnZ 'TOKEN' hooks | cut -d: -f1,2 | head",
   "rg 'TOKEN' app.yaml | cut -d: -f1,2 | head",
   "rg -0 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "rg -H -N 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rnE 'TOKEN( 紀律)?' docs | head",
   "grep -rnv 'Token 紀律' docs | head",
   "grep -rn -e 'Token 紀律' -e '.*' docs | head",

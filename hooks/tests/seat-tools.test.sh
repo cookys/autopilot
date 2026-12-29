@@ -9,6 +9,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=t GIT_COMMITTER
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 git init -q --bare "$T/o.git"; git init -q -b master "$T/r"; cd "$T/r" || exit 1
 git remote add origin "$T/o.git"; echo a > a; git add a; git commit -qm init; git push -q origin master; git fetch -q
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master  # 明寫預設主幹，不靠 fetch 的行為
 tree() { git worktree add -q -b "$1" "$T/wt-$1" master; git push -q origin "$1"; }   # 已併、乾淨、有遠端
 mkunm() { git worktree add -q -b "$1" "$T/wt-$1"; (cd "$T/wt-$1" && echo z > z && git add z && git commit -qm z); }   # 未合併、不推遠端
 gone() { [ ! -e "$T/wt-$1" ] && ! git rev-parse -q --verify "refs/heads/$1" >/dev/null && [ -z "$(git ls-remote --heads origin "$1")" ]; }

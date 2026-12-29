@@ -48,32 +48,36 @@ test('foreman selects available rungs and falls through when removed or skipped'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-'));
   const grok = path.join(dir, 'grok');
   const cursor = path.join(dir, 'cursor-agent');
+  const claude = path.join(dir, 'claude');
   const cfg = path.join(dir, 'cfg.json');
   fs.writeFileSync(cfg, '{}\n');
-  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, CLAUDE_BIN: claude, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
     AUTOPILOT_FOREMAN_SKIP: '', AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_LOCAL_FIRST: '0' };
   const expect = (runner, model, skip = '') => {
     const got = run(['--role', 'foreman'], { ...env, AUTOPILOT_FOREMAN_SKIP: skip });
     assert.equal(got.runner, runner);
     assert.equal(got.model, model);
-    // The grok default contract (effort low, source default) holds on both grok rungs.
-    if (runner !== 'codex') {
-      assert.equal(got.effort, 'low');
-      assert.equal(got.source, 'default');
-    }
+    // Ladder picks carry source default; grok rungs are effort low, the
+    // claude-native and codex (last) rungs are effort medium.
+    assert.equal(got.effort, (runner === 'grok' || runner === 'cursor') ? 'low' : 'medium');
+    assert.equal(got.source, 'default');
   };
   try {
     fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
     fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(claude, '#!/bin/sh\n', { mode: 0o755 });
     expect('grok', 'grok-4.7');
     expect('cursor', 'grok-4.7-low', 'grok');
-    // Combined skip runs while both binaries still exist: ignoring the skip list
+    // Combined skip runs while all binaries still exist: ignoring the skip list
     // must produce a grok (or cursor) rung here, so this case fails without skip handling.
-    expect('codex', 'gpt-6.1-terra', 'grok,cursor');
+    expect('claude-native', 'claude-sonnet-5-6', 'grok,cursor');
     fs.unlinkSync(grok);
     expect('cursor', 'grok-4.7-low');
-    expect('codex', 'gpt-6.1-terra', 'cursor');
+    expect('claude-native', 'claude-sonnet-5-6', 'cursor');
     fs.unlinkSync(cursor);
+    expect('claude-native', 'claude-sonnet-5-6');
+    // Without the claude-native binary either, the last rung (role default) takes over.
+    fs.unlinkSync(claude);
     expect('codex', 'gpt-6.1-terra');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -86,23 +90,28 @@ test('foreman: cursor rung is skipped while the broker socket exists', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-broker-'));
   const grok = path.join(dir, 'grok');
   const cursor = path.join(dir, 'cursor-agent');
+  const claude = path.join(dir, 'claude');
   const sock = path.join(dir, 'broker.sock');
   fs.writeFileSync(grok, '#!/bin/sh\n', { mode: 0o755 });
   fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o755 });
-  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+  fs.writeFileSync(claude, '#!/bin/sh\n', { mode: 0o755 });
+  const env = { GROK_BIN: grok, CURSOR_AGENT_BIN: cursor, CLAUDE_BIN: claude, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
     AUTOPILOT_FOREMAN_SKIP: 'grok', AUTOPILOT_LOCAL_FIRST: '0' };
   try {
     // No socket: the cursor rung is eligible (the baseline the fix must not break).
     const noSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: path.join(dir, 'absent.sock') });
     assert.equal(noSock.runner, 'cursor');
     assert.equal(noSock.model, 'grok-4.7-low');
-    // Socket present: the cursor rung must be skipped — the table default takes over.
+    // Socket present: the cursor rung must be skipped — the next rung
+    // (claude-native, before the last-rung codex fallback) takes over.
     // Negative control: remove the broker-socket check in resolve-dispatch.sh and this
     // case gets runner=cursor again (red).
     fs.writeFileSync(sock, '');
     const withSock = run(['--role', 'foreman'], { ...env, AUTOPILOT_CURSOR_BROKER_SOCK: sock });
-    assert.equal(withSock.runner, 'codex');
-    assert.equal(withSock.model, 'gpt-6.1-terra');
+    assert.equal(withSock.runner, 'claude-native');
+    assert.equal(withSock.model, 'claude-sonnet-5-6');
+    assert.equal(withSock.effort, 'medium');
+    assert.equal(withSock.source, 'default');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

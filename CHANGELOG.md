@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- M6 合併門接受 26 碼單號為 `Plan:`（PM 裁定 01MAZJYBR1BK0DGWA8433NCS1A，Fleet-Task 01MAZK14PDBQAZV5XAGK0EH1V8）：單已有目標行、範圍行與一條可執行（cmd）型 done_when 時，合併訊息可寫 `Plan: <單號>`，門在合併當下用 `fleet task show --json` 重讀該單——讀失敗／截斷、單不存在或三條件缺任一（缺哪條點名）都擋；既有 `Plan: <repo>:<path>@<sha>#<id>` 不變，兩種可在同一訊息並存。收據 `mech-receipt-<單號>.json` 照舊必填（impl_review 的 mechanism_id 為該單號、files 列全），plan 血緣與範圍覆蓋檢查跳過；`scripts/m6-receipt.sh` 新增 `--task` 模式（與 `--plan`／`--id` 互斥），不需 plan repo，收據不帶 plan_base_sha／trio。測試：`scripts/lib/new-mechanism-gate.test.js` 加 9 題（通過、缺目標／缺範圍／done_when 空或無 cmd 型、讀單失敗、單不存在、沒收據、收據少一個檔、verdict 非 implements、與完整 ref 並存、壞單號仍 plan_malformed）。
 - `refill-sweep.sh` 的在跑數只計活行程、近期進度或近期派工鎖，舊 running 單與過期鎖不再佔名額（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。
 - 密封沙箱派工收到唯讀審查用途直接拒絕（Fleet-Task 01MAVWRZDVHDMV6R850J3N5C6K）：密封沙箱的 git 目錄只打包 HEAD、沒有審查底版，被派去審查的引擎看不到差異卻照樣回「可併」；`dispatch-hetero.sh` 在 `set_runner_flags` 之後、建工作樹與啟動引擎之前，偵測到密封（`SANDBOX=bwrap` 且 `SANDBOX_ROOT=exam` 或 opencode）收到審查用途（`dispatch_is_review_class` 為真，或 `PACE_ROLE`／`AUTOPILOT_DISPATCH_ROLE` 轉小寫後符合 `review*`／`readback`）就以 precondition 拒絕，訊息寫明改用 `scripts/dispatch-review.sh`（差異用文字帶入）。考試隔離不動：密封掛載、git 打包與 exam 流程照舊，實作派工與明寫 `--sandbox-root exam` 的派工不受影響。codex 鏡像以 cp 逐位元同步。測試：`hooks/tests/dispatch-hetero-local-sealed-default.test.sh` 新增兩題拒絕（任務書 `Role: reviewer` 與環境變數兩個入口；先紅後綠）與對照題（一般實作任務書、明寫 `--sandbox-root exam` 照跑，輸出無該拒絕訊息）。
 - 待辦分流寫回：關 27 條、標嚴重度 54 條；其中 BL-0596（本席自報的 benchmark-hook-latency 紅燈）在乾淨樹整套 17/17 綠、不再重現，關閉（Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0）。

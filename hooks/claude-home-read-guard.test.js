@@ -8170,6 +8170,10 @@ test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo
   denied(run(ran(brief('Fix `docs/x.sh`.'))));
   denied(run(ran(brief(mention, 'b.sh'))));
   denied(run(ran(`${brief('note')}\necho \`bash docs/x.sh\``)));
+  // The written brief must not become a script.
+  for (const tail of ['bash b.md', '. ./b.md', 'sh < b.md', 'cat b.md | bash', 'BASH_ENV=b.md\nbash d.sh', 'F=b.md\nbash $F']) {
+    denied(run(`${brief(mention)}\n${tail}`));
+  }
   denied(run(`${brief(mention)}\ncat ${conf}`));
   denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
 });

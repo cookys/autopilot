@@ -4699,10 +4699,21 @@ function briefBodies(command) {
     const from = m.index + m[0].length;
     const close = new RegExp(`^${m[1]}$`, 'm').exec(src.slice(from));
     if (!close) break;
-    bodies.push([from, from + close.index]);
+    bodies.push([from, from + close.index, m[1]]);
     open.lastIndex = from + close.index;
   }
-  return bodies;
+  // 寫出的任務書若可能被當腳本跑（bash b.md、. b.md、< b.md、管線、BASH_ENV），就不放行：
+  // 內文以外的每一段只認簡單賦值、cat > 開頭行、收尾字、bash <x>.sh 參數、cat <檔>。
+  let rest = '';
+  let at = 0;
+  for (const [a, b] of bodies) { rest += src.slice(at, a); at = b; }
+  rest += src.slice(at);
+  const tok = '(?:\\$[A-Za-z_]\\w*(?:/[\\w./-]+)?|[\\w./-]+)';
+  const plain = new RegExp(`^(?:[A-Z]{1,3}=[\\w./-]+|cat > ${tok} <<'[A-Za-z_]+'|cat ${tok}`
+    + `|bash (?:\\$[A-Za-z_]\\w*/|[\\w./-]*/)?[\\w.-]+\\.sh(?: ${tok})*(?: > ${tok}(?: 2>&1)?)?)$`);
+  const words = new Set(bodies.map((b) => b[2]));
+  const listed = rest.split(/\n|; /).every((s) => s === '' || words.has(s) || plain.test(s));
+  return listed ? bodies : [];
 }
 
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {

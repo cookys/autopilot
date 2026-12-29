@@ -489,15 +489,11 @@ function checkFixOf(value, root, env) {
 // Line start allows #, - and blank (markdown headings and bullets: "## 目標", "- 範圍：…").
 const GOAL_LINE_RE = /^[ \t#-]*(目標|Goal)/;
 const SCOPE_LINE_RE = /^[ \t#-]*(範圍|Scope)/;
-const CMD_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_+-]*$/;
-const CMD_PLACEHOLDER_RE = /<[A-Za-z_][A-Za-z0-9_-]*>/;
-// cmd-type (executable) by the same executable-looking rule as the ## Acceptance fenced lines
-// (dispatch-hetero.sh header): first token starts with ./ ../ or /, or is a plain ASCII word.
+// cmd-type = the machine-checkable `cmd <command> =~ <needle>` done_when shape (land-fields.js, the
+// one refill-optin and the landing readback use). A free-text item that merely starts with a word is not one.
+const DONE_WHEN_CMD_RE = /^cmd\s+(\S.*?)\s+=~\s*(\S.*?)\s*$/;
 function isCmdLine(t) {
-  const s = String(t || '').trim();
-  if (!s || s.startsWith('#') || CMD_PLACEHOLDER_RE.test(s)) return false;
-  const tok = s.split(/\s+/)[0];
-  return tok.startsWith('./') || tok.startsWith('../') || tok.startsWith('/') || CMD_TOKEN_RE.test(tok);
+  return DONE_WHEN_CMD_RE.test(String(t || '').trim());
 }
 // Item texts of the real show shape (done_when is the counts object {total,checked}; the texts live in
 // done_when_items as {text} objects or strings) and of the older shapes (done_when as an array or {items}).

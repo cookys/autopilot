@@ -1458,7 +1458,7 @@ function taskShowJson(over = {}) {
     task_id: TASK_PLAN_ID, state: 'running', title: 'M6 接受單號為 Plan',
     body: '## 目標\n讓 M6 合併門接受 26 碼單號為 Plan\n\n## 範圍\n只改 scripts/lib/new-mechanism-gate.js\n',
     done_when: { total: 2, checked: 0 },
-    done_when_items: [{ text: 'node --test scripts/lib/new-mechanism-gate.test.js' }, { text: '反向對照先紅後綠' }],
+    done_when_items: [{ text: 'cmd node --test scripts/lib/new-mechanism-gate.test.js =~ fail 0' }, { text: '反向對照先紅後綠' }],
     comments: [],
     ...over,
   };
@@ -1519,6 +1519,9 @@ test('plan task (2) negative: a gate that skipped the task checks would pass the
   assert.match(one(taskShowJson({ body: '## 目標\nG\n' })), /範圍\/Scope/);
   assert.match(one(taskShowJson({ done_when: { total: 0, checked: 0 }, done_when_items: [] })), /done_when/);
   assert.match(one(taskShowJson({ done_when_items: [{ text: '人工確認測試全綠' }] })), /done_when/);
+  // prose that merely starts with a word, or a bare command without =~, is not cmd-type
+  assert.match(one(taskShowJson({ done_when_items: [{ text: 'CI green on develop' }] })), /done_when/);
+  assert.match(one(taskShowJson({ done_when_items: [{ text: 'node --test scripts/lib/new-mechanism-gate.test.js' }] })), /done_when/);
 });
 
 test('plan task (3) negative: a failed or truncated task read is 狀態未知, never a pass and never "does not exist"', () => {

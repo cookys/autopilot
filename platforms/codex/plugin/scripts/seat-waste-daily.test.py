@@ -131,6 +131,12 @@ if argv[:1] == ['tasks']:
     if rc:
         sys.exit(int(rc))
     emit(read_file_env('STUB_TASKS_FILE') or '[]')
+    if os.environ.get('STUB_VANISH_AFTER_TASKS') == '1':
+        # 取數最後一步 tasks 後自刪：dispatch spawn 時路徑已不存在 → OSError
+        try:
+            os.unlink(os.path.abspath(sys.argv[0]))
+        except OSError:
+            pass
     sys.exit(0)
 
 if argv[:1] == ['seats']:
@@ -175,6 +181,10 @@ if argv[:1] == ['dispatch']:
     title, _, body = body_arg.partition('\n\n')
     if os.environ.get('STUB_DISPATCH_DEDUP') == '1':
         emit('{"deduped": true, "task_id": "01MAX8W9379E3BY42XWMK000099"}\n')
+        sys.exit(0)
+    if os.environ.get('STUB_DISPATCH_DEDUP') == 'spaced':
+        # JSON 帶多空白：文字子字串偵測會漏，須走 json.loads
+        emit('{"deduped":  true,  "task_id": "01MAX8W9379E3BY42XWMK000099"}\n')
         sys.exit(0)
     log = os.environ.get('STUB_FLEET_LOG')
     count = 0
@@ -871,6 +881,24 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertGreaterEqual(len(deduped), 1)
         self.assertNotIn('建立結果不明', proc.stdout)
 
+    def test_dispatch_deduped_spaced_json_skips_without_opening(self):
+        # json-dedup-detection：deduped JSON 帶多空白時仍須以 json.loads 偵測
+        # → skipped_dedup reason 'dedup-dispatch'、opened 不增
+        tasks, seats, usage = self.four_finding_snapshot()
+        env = dict(self.live_stub_env(tasks, seats, usage),
+                   STUB_DISPATCH_DEDUP='spaced')
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.creates(), [])
+        doc = self.history()
+        self.assertEqual(doc['opened'], [])
+        deduped = [s for s in doc['skipped_dedup']
+                   if s['reason'] == 'dedup-dispatch']
+        self.assertGreaterEqual(len(deduped), 1)
+        self.assertFalse(any('建立結果不明' in e for e in doc['errors']), doc['errors'])
+
     def test_quota_seats_children_counts_idle_lanes(self):
         # quota 形狀：children_* 皆 0 計空路、>0 不計；缺欄位回落舊 state 判定
         def quota_fixture(rows):
@@ -911,6 +939,32 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         doc2 = self.history(os.path.join(self.tmp, 'state-quota2'))
         self.assertEqual(doc2['metrics']['m2']['idle_lanes'], 1)
+
+    def test_quota_unreadable_row_counts_and_writes_reason(self):
+        # quota-unreadable：一列 children 皆 0 計空路；另一列 children 缺失且
+        # 無 state → 兩種判定都判不了：idle_lanes=1、lanes_engine_unreadable=1、
+        # 且 idle_lanes_reason 非空（不只 state_seen==0 時才寫）
+        fix = os.path.join(self.tmp, 'fix-quota-unreadable')
+        os.makedirs(fix, exist_ok=True)
+        tasks = [{'status': 'open', 'activity_at': '2026-12-29T03:40:00Z'}
+                 for _ in range(5)] + [
+                     {'status': 'running', 'activity_at': '2026-12-29T03:20:00Z'}]
+        write_json(os.path.join(fix, 'quota.json'), {
+            'seats': [
+                {'member': SEAT_A, 'courier': PREFIX,
+                 'children_active': 0, 'children_running': 0},
+                {'member': SEAT_GLM, 'courier': PREFIX},
+            ],
+            'tasks': tasks})
+        proc = self.run_script('--dry-run', '--fixture-dir', fix,
+                               '--now-ms', str(NOW_MS),
+                               '--state-dir', os.path.join(self.tmp, 'state-quota-unreadable'),
+                               '--seat-prefix', PREFIX)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        m2 = self.history(os.path.join(self.tmp, 'state-quota-unreadable'))['metrics']['m2']
+        self.assertEqual(m2['idle_lanes'], 1)
+        self.assertEqual(m2['lanes_engine_unreadable'], 1)
+        self.assertTrue(m2['idle_lanes_reason'], m2)
 
     def test_metric1_live_reads_session_jsonl_with_dedup(self):
         # live 指標 1 逐則讀 session jsonl：重複 message id 只算一次、
@@ -1942,6 +1996,27 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
         self.assertEqual(len(self.creates()), 3)   # 舊版：4（失敗不計上限）
         self.assertIn('每日上限 3', proc3.stdout)
+
+    def test_spawn_error_create_is_ambiguous_and_stops(self):
+        # spawn-ambiguity：AUTOPILOT_FLEET_BIN 指向的路徑在 dispatch 時已不存在
+        # （stub 取數最後一步 tasks 後自刪）→ OSError 亦為結果不明：
+        # history errors 含「建立結果不明」、後續 finding 被跳過、只留一筆 unresolved
+        tasks, seats, usage = self.four_finding_snapshot()
+        env = dict(self.live_stub_env(tasks, seats, usage),
+                   STUB_VANISH_AFTER_TASKS='1')
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(os.path.exists(self.stub))  # dispatch spawn 前路徑已不存在
+        doc = self.history()
+        self.assertGreaterEqual(len(doc['findings']), 2)
+        self.assertEqual(doc['opened'], [])
+        self.assertEqual(self.creates(), [])
+        self.assertTrue(any('建立結果不明' in e for e in doc['errors']), doc['errors'])
+        self.assertEqual(len(self.unresolved()), 1)
+        self.assertTrue(any(s['reason'].startswith('建立結果不明')
+                            for s in doc['skipped_dedup']), doc['skipped_dedup'])
 
     def test_ambiguous_create_persists_until_readback_reconciles(self):
         # 跨次持久化：run 1 建立逾時（結果不明）→ 未對帳帳目寫進 history 的

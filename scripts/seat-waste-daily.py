@@ -1055,22 +1055,22 @@ def metric2(tasks_payload, tasks_why, seats_payload, seats_why, now_ms):
                     idle += 1
                     if local is None:
                         engine_unreadable += 1
-                elif (isinstance(target, dict)
-                      and ('children_active' in target
-                           or 'children_running' in target)
-                      and state_of(target) is None):
-                    # children_* 有給但非整數、又判不了 state：都判不了
+                elif isinstance(target, dict) and state_of(target) is None:
+                    # children_* 缺失或非整數、又讀不到 state：兩種判定都判不了
                     quota_unreadable += 1
         if lane_rows and state_seen == 0 and quota_unreadable == 0 and not quota_decided:
             out['idle_lanes_reason'] = 'seats 列讀不到 state 欄位'
         elif lane_rows and quota_unreadable and state_seen == 0 and not quota_decided:
-            # quota 欄位非整數且 state 都判不了：量不到，寫原因，不報 0
+            # children_* 與 state 都判不了：量不到，寫原因，不報 0
             out['idle_lanes_reason'] = (
-                f'{quota_unreadable} 列 children_* 非整數且 state 讀不到，判不了空路')
+                f'{quota_unreadable} 列 children_* 與 state 都讀不到，判不了空路')
             out['lanes_engine_unreadable'] = engine_unreadable + quota_unreadable
         else:
             out['idle_lanes'] = idle
             out['lanes_engine_unreadable'] = engine_unreadable + quota_unreadable
+            if quota_unreadable:
+                out['idle_lanes_reason'] = (
+                    f'{quota_unreadable} 列 children_* 與 state 都讀不到，判不了空路')
 
     # 30 分鐘內有沒有新派工：執行中單或忙碌席的可讀活動時間。
     # 活動時間先用 now_ms 濾掉未來時間戳再選最新 eligible，未來欄位不得遮蔽過去證據。
@@ -1397,8 +1397,9 @@ def create_ticket(title, seat, body, timeout_secs, metric, dedupe_seat=None):
     """`fleet dispatch <seat> --size S --parent none --dedupe-key
     seat-waste:<metric>:<dedupe_seat or fleet> <title>\\n\\n<body>`，正文是
     位置參數、不走 stdin；回 (task_id, 原因, ambiguous, deduped)。
-    ambiguous=True＝結果不明：逾時（回應遺失，單可能已建）或回應成功但輸出裡沒有
-    可辨識單號——後續建立須停止，直到 readback 對帳；rc≠0 與本機 spawn 失敗
+    ambiguous=True＝結果不明：逾時（回應遺失，單可能已建）、本機 spawn 失敗
+    （OSError：fleet 程式無法啟動，結果不明）或回應成功但輸出裡沒有
+    可辨識單號——後續建立須停止，直到 readback 對帳；rc≠0
     是明確未建（ambiguous=False）。deduped=True＝dedupe-key 命中既有非終止任務：
     正文變成該任務的 comment、不另開（回 (既有單號 or None, None, False, True)）。
     dedupe_seat 預設：指標 1／4 用 finding 席（seat），指標 2／3 機隊級用 'fleet'。"""
@@ -1413,13 +1414,26 @@ def create_ticket(title, seat, body, timeout_secs, metric, dedupe_seat=None):
     except subprocess.TimeoutExpired as exc:
         return (None, one_line(exc), True, False)   # 逾時：單可能已建 → 結果不明
     except OSError as exc:
-        return (None, f'{fleet_bin()}: {one_line(exc)}', False, False)  # 明確未建
+        return (None, f'{fleet_bin()}: {one_line(exc)}', True, False)  # spawn 失敗：結果不明
     if proc.returncode != 0:
         return (None, f'fleet dispatch 結束碼 {proc.returncode}：{one_line(proc.stderr)[:160]}',
                 False, False)
     out = proc.stdout or ''
-    deduped = ('"deduped": true' in out or '"deduped":true' in out
-               or 'deduped: true' in out or 'deduped:true' in out)
+    # 先試 JSON：取 deduped 布林與 task_id（容忍多空白）；解析失敗才退回文字搜尋。
+    try:
+        parsed = json.loads(out)
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        json_task_id = parsed.get('task_id')
+        if not isinstance(json_task_id, str) or not re.fullmatch(r'[0-9A-Z]{26}', json_task_id):
+            json_task_id = None
+        if parsed.get('deduped') is True:
+            return (json_task_id, None, False, True)
+        if json_task_id is not None:
+            return (json_task_id, None, False, False)
+        return (None, f'開單輸出裡沒有單號：{one_line(out)[:120]}', True, False)
+    deduped = 'deduped' in out
     match = re.search(r'\b[0-9A-Z]{26}\b', out)
     if deduped:
         return (match.group(0) if match else None, None, False, True)

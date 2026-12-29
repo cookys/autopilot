@@ -3,6 +3,7 @@
 
 export const WIDE_MIN_COLS = 200 // enter W at this width (209x49 is the measured case)
 export const WIDE_MIN_ROWS = 17 // the band's height at 209x49 (the host's floor(rows/2) includes the prompt)
+export const DECIDE_DOCK_MAX_ROWS = 10 // band rows below this go to the decide dock (the box at <10 rows only has the list layer); at 10 rows or more the band box stays
 export const WIDE_HYSTERESIS_COLS = 4 // once in W, leave only at WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS (196) or less: 197 stays W, 196 leaves
 
 export const BAND_ROWS = 17

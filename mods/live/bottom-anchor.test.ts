@@ -196,15 +196,16 @@ test('shell: the menu row is second to last and the quick row is last (r5: opera
   assert.equal(opt, 1, 'a short main sits on the first body row, under the top frame')
 })
 
-test('shell overflow: default opens at bottom, scrolling up survives redraw', () => {
+test('shell overflow: default opens at top, scrolling down survives redraw', () => {
   const model = S.newScroll()
   const top = Array.from({ length: 30 }, (_, i) => el.Text({ children: ['fixture history ' + i] }))
   const draw = () => B.cardSplit(el, t, { top, strip: [el.Text({ children: ['fixture options'] })], room: 12, cells: 60, model, onPage() {} })
   draw()
   assert.ok(model.max > 0)
-  assert.equal(model.offset, model.max)
-  S.applyScroll(model, { by: -3, contentRows: 30 })
+  assert.equal(model.offset, 0)
+  S.applyScroll(model, { by: 3, contentRows: 30 })
   const offset = model.offset
+  assert.ok(offset > 0)
   draw()
   assert.equal(model.offset, offset)
 })
@@ -222,12 +223,13 @@ test('card scroll keys: a long card keeps the option strip whole and j/k page th
   const hotkeys = () => nodes().filter(n => n.props?.hotkey !== undefined).map(n => n.props.hotkey).sort()
   draw()
   assert.ok(model.max > 0, 'the 40-row card overflows the frame and scrolls')
-  assert.equal(model.offset, model.max, 'a fresh window opens at the bottom')
+  assert.equal(model.offset, 0, 'a fresh window opens at the top')
   const all = out.rows.map(r => textOf(r)).join('\n')
+  assert.ok(all.includes('card row 0'), 'the first row of the question is on screen')
   assert.ok(all.includes('option one') && all.includes('option two') && all.includes('option three'), 'every option row stays in the fixed strip')
-  assert.deepEqual(hotkeys(), ['k'], 'at the bottom only k (up) is a hotkey')
-  // step up a page: the window leaves the bottom, so a downward key appears
-  page(-1); draw()
+  assert.deepEqual(hotkeys(), ['j'], 'at the top only j (down) is a hotkey')
+  // step down a page: the window leaves the top, so an upward key appears
+  page(1); draw()
   assert.ok(model.offset > 0 && model.offset < model.max, 'the window is in the middle')
   assert.deepEqual(hotkeys(), ['j', 'k'], 'in the middle both j (down) and k (up) are hotkeys')
   // pressing j moves the window down: the above count grows
@@ -244,6 +246,47 @@ test('card scroll keys: a long card keeps the option strip whole and j/k page th
   up.props.onPress()
   draw()
   assert.equal(model.offset, Math.max(0, atBottom - Math.max(1, model.room)), 'pressing k moves the window back up')
+})
+
+test('card split opens at the top: first draw after keyed starts at row 0', () => {
+  const model = S.newScroll()
+  const top = Array.from({ length: 40 }, (_, i) => el.Text({ children: ['card row ' + i] }))
+  const strip = [el.Text({ children: ['1: option one'] })]
+  S.keyed(model, 'card-a')
+  const out = B.cardSplit(el, t, { top, strip, room: 20, cells: 209, model, onPage() {} })
+  assert.equal(model.offset, 0)
+  assert.equal(out.from, 0)
+  assert.ok(out.rows.map(r => textOf(r)).join('\n').includes('card row 0'), 'the first row of the question is on screen')
+})
+
+test('card split resets to the top when the card changes', () => {
+  const model = S.newScroll()
+  const top = Array.from({ length: 40 }, (_, i) => el.Text({ children: ['card row ' + i] }))
+  const strip = [el.Text({ children: ['1: option one'] })]
+  const draw = () => B.cardSplit(el, t, { top, strip, room: 20, cells: 209, model, onPage() {} })
+  S.keyed(model, 'card-a')
+  draw()
+  model.offset = model.max // scrolled to the bottom of card-a
+  assert.ok(model.offset > 0)
+  S.keyed(model, 'card-b')
+  const out = draw()
+  assert.equal(model.offset, 0)
+  assert.equal(out.from, 0)
+})
+
+test('card split keeps the scroll position on a redraw of the same card', () => {
+  const model = S.newScroll()
+  const top = Array.from({ length: 40 }, (_, i) => el.Text({ children: ['card row ' + i] }))
+  const strip = [el.Text({ children: ['1: option one'] })]
+  const draw = () => B.cardSplit(el, t, { top, strip, room: 20, cells: 209, model, onPage() {} })
+  S.keyed(model, 'card-a')
+  draw()
+  S.applyScroll(model, { by: 3, contentRows: 40 })
+  const offset = model.offset
+  assert.ok(offset > 0)
+  S.keyed(model, 'card-a') // same key: no reset
+  draw()
+  assert.equal(model.offset, offset)
 })
 
 const R14_SIZES = [[80, 24, 'inline'], [120, 30, 'dock'], [160, 40, 'dock']] as const

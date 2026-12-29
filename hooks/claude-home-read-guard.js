@@ -4694,7 +4694,8 @@ const isDocMention = (text) => /^[\w./-]+\.(?:md|txt)$/.test(text) && !text.incl
 function briefBodies(command) {
   const src = String(command || '');
   const bodies = [];
-  const open = /^cat > (?:\$[A-Za-z_]\w*\/|[\w./-]*\/)?[\w.-]+\.(?:md|txt) <<'([A-Za-z_]+)'\n/gm;
+  const briefOpener = "cat > (?:\\$[A-Za-z_]\\w*\\/|[\\w./-]*\\/)?[\\w.-]+\\.(?:md|txt) <<'([A-Za-z_]+)'";
+  const open = new RegExp(`^${briefOpener}\n`, 'gm');
   for (let m; (m = open.exec(src));) {
     const from = m.index + m[0].length;
     const close = new RegExp(`^${m[1]}$`, 'm').exec(src.slice(from));
@@ -4703,16 +4704,19 @@ function briefBodies(command) {
     open.lastIndex = from + close.index;
   }
   // 寫出的任務書若可能被當腳本跑（bash b.md、. b.md、< b.md、管線、BASH_ENV），就不放行：
-  // 內文以外的每一段只認簡單賦值、cat > 開頭行、收尾字、bash <x>.sh 參數、cat <檔>。
+  // 內文以外只認整行的任務書開頭行（別的 heredoc、接在 `; ` 後的開頭都不認，否則可藏住假開頭），
+  // 以及簡單賦值、收尾字、bash <x>.sh 參數、cat <檔>。
   let rest = '';
   let at = 0;
   for (const [a, b] of bodies) { rest += src.slice(at, a); at = b; }
   rest += src.slice(at);
   const tok = '(?:\\$[A-Za-z_]\\w*(?:/[\\w./-]+)?|[\\w./-]+)';
-  const plain = new RegExp(`^(?:[A-Z]{1,3}=[\\w./-]+|cat > ${tok} <<'[A-Za-z_]+'|cat ${tok}`
+  const plain = new RegExp(`^(?:[A-Z]{1,3}=[\\w./-]+|cat ${tok}`
     + `|bash (?:\\$[A-Za-z_]\\w*/|[\\w./-]*/)?[\\w.-]+\\.sh(?: ${tok})*(?: > ${tok}(?: 2>&1)?)?)$`);
   const words = new Set(bodies.map((b) => b[2]));
-  const listed = rest.split(/\n|; /).every((s) => s === '' || words.has(s) || plain.test(s));
+  const opener = new RegExp(`^${briefOpener}$`);
+  const listed = rest.split('\n').every((line) => opener.test(line)
+    || line.split('; ').every((s) => s === '' || words.has(s) || plain.test(s)));
   return listed ? bodies : [];
 }
 

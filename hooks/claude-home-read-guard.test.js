@@ -8174,6 +8174,10 @@ test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo
   for (const tail of ['bash b.md', '. ./b.md', 'sh < b.md', 'cat b.md | bash', 'BASH_ENV=b.md\nbash d.sh', 'F=b.md\nbash $F']) {
     denied(run(`${brief(mention)}\n${tail}`));
   }
+  // An opener hidden inside another heredoc is not a brief.
+  for (const outer of ["cat > b.sh <<'OUT'", "D=x; cat > b.md <<'OUT'", "cat > b.md <<OUT"]) {
+    denied(run(`${outer}\ncat > c.md <<'E'\nOUT\n\`docs/ops.md\`\nE`));
+  }
   denied(run(`${brief(mention)}\ncat ${conf}`));
   denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
 });

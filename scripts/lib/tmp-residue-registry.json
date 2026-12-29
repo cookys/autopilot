@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+    "pattern": "seat-reap.*",
+    "kind": "scratch",
+    "owner": "scripts/seat/seat-reap.sh",
+    "retention_days": 1,
+    "reason": "Per-run work files of the worktree reaper; removed by its EXIT trap."
+  },
+  {
    "pattern": "autopilot-tpc-diff-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

@@ -14,6 +14,7 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 - `land-fields-check.js`: first-parent merges vs `[land]` lines; `--apply` backfills.
 - `lib/land-writeback.js`.
 - `fleet-rows.js`: the live panel's slim `fleet tasks --tree --json` reader; contract in script header.
+- `seat/seat-ship.sh` `seat/seat-reap.sh`: 機隊身分提交推送、收分支工作樹（測試 seat-tools.test.sh）
 
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. 
 

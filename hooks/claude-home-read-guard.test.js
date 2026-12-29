@@ -8342,3 +8342,33 @@ test('guardm2 退件: rebound print calls and printed string constants are judge
   fs.writeFileSync(path.join(work, 'b.tsv'), 'save\t~/.claude/settings.json\n');
   denied(call('Bash', { command: `python3 - b.tsv <<'PY'\nfor f in ('b.tsv',):\n    s = open(f).read()\n    s = s.strip(f := 'x')\n    t = open(f).read()\n    print(t)\nPY` }, {}, work));
 });
+
+test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo document; real reads stay denied', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chrg-brief-'));
+  const conf = `${operator}/.claude/settings.json`;
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'docs/ops.md'), `echo x > ${conf}\n`);
+  fs.writeFileSync(path.join(root, 'docs/x.sh'), `#!/bin/sh\ncat ${conf}\n`);
+  const run = (command) => call('Bash', { command }, {}, root);
+  const brief = (body, target = 'b.md', quote = "'") => `cat > ${target} <<${quote}E${quote}\n${body}\nE`;
+  const mention = 'Fix `docs/ops.md`.';
+  allowed(run(brief(mention)));
+  allowed(run(`D=/tmp/x\n${brief(mention, '$D/b.md')}\nbash $D/d.sh $D/b.md > $D/b.sum 2>&1; cat $D/b.sum`));
+  // With a script run after the write, the body is judged (a write-only command already drops it).
+  const ran = (heredoc) => `${heredoc}\nbash d.sh b.md`;
+  denied(run(ran(brief(mention, 'b.md', ''))));
+  denied(run(ran(brief('Run `bash docs/x.sh`.'))));
+  denied(run(ran(brief('Fix `docs/x.sh`.'))));
+  denied(run(ran(brief(mention, 'b.sh'))));
+  denied(run(ran(`${brief('note')}\necho \`bash docs/x.sh\``)));
+  // The written brief must not become a script.
+  for (const tail of ['bash b.md', '. ./b.md', 'sh < b.md', 'cat b.md | bash', 'BASH_ENV=b.md\nbash d.sh', 'F=b.md\nbash $F']) {
+    denied(run(`${brief(mention)}\n${tail}`));
+  }
+  // An opener hidden inside another heredoc is not a brief.
+  for (const outer of ["cat > b.sh <<'OUT'", "D=x; cat > b.md <<'OUT'", "cat > b.md <<OUT"]) {
+    denied(run(`${outer}\ncat > c.md <<'E'\nOUT\n\`docs/ops.md\`\nE`));
+  }
+  denied(run(`${brief(mention)}\ncat ${conf}`));
+  denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
+});

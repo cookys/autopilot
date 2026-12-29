@@ -71,7 +71,9 @@ Two merge paths, decided by category, both merged later in `finish-flow` — thi
 different family than the author. Gate: `node scripts/check-phase-review-receipt.js --ledger <ledger> --phase full
 --branch <b> --phase-base "$(cat <ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS, `head_sha` at the branch tip).
 Merge only via `scripts/land-branch.js`; `FIX-THEN-SHIP` ⇒ back to `implement` (not on the urgent-low path, where
-each finding opens a new `S` task instead). All other diffs: review does not block merging; affected tests pass, then
+each finding opens a new `S` task instead). If `qc-gate` or any later step commits after this review, the
+receipt names a stale tip: re-run the review against the final branch tip before `finish-flow` merges —
+`land-branch.js` refuses a receipt whose `head_sha` is not the tip. All other diffs: review does not block merging; affected tests pass, then
 proceed to `qc-gate`; after `qc-gate` passes, `finish-flow` merges with `git merge --no-ff` (not via
 `land-branch.js`); review in the background after the merge, and a reachable finding opens a fix or a revert.
 

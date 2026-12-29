@@ -26,7 +26,7 @@ import type { PoolEta } from './spend'
 import type { V74Ctx } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
 import { applyScroll, type ScrollModel } from '../scrollmath'
-import { WIDE_MIN_COLS } from '../wide/geometry'
+import { WIDE_MIN_COLS, decideDockRows } from '../wide/geometry'
 
 export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: string; wheeled?: boolean; panelRows?: number }
 
@@ -64,6 +64,14 @@ export function paneFrameHeight(available: number, placement: 'dock' | 'inline' 
     return Math.max(0, Math.min(frameHeight(available, placement), viewport.rows - PANE_RESERVED_ROWS))
   }
   return frameHeight(available, placement)
+}
+
+// Decide dock rows: the host allocation, capped by the same wide-terminal reservation as
+// paneFrameHeight. The dock path previously took decideDockRows (raw bodyRows) and
+// short-circuited the cap in register.ts, so at 209x51 the panel still drew 50 rows and
+// the host cut its header off-screen (found in the d6ee5530891 re-review).
+export function dockFrameRows(bodyRows: number, placement: 'dock' | 'inline' = 'dock', viewport?: { rows?: number; columns?: number }): number {
+  return Math.min(decideDockRows(bodyRows), paneFrameHeight(bodyRows, placement, viewport))
 }
 
 export { actionRows }

@@ -14,13 +14,13 @@ test('cloud selection respects quota and skip order', () => {
   try {
     const file = path.join(home, 'quota.json');
     const env = { ...process.env, HOME: home, AUTOPILOT_HOME: home, AUTOPILOT_FLEET_QUOTA_JSON_FILE: file,
-      AUTOPILOT_LOCAL_FIRST: '0', FLEET_ADDRESS: 'test/host', AGY_BIN: process.execPath, CODEX_BIN: process.execPath,
+      AUTOPILOT_LOCAL_FIRST: '0', FLEET_ADDRESS: 'test/host', AUTOPILOT_FLEET_BIN: '/nonexistent', AGY_BIN: process.execPath, CODEX_BIN: process.execPath,
       GROK_BIN: process.execPath, KIMI_BIN: process.execPath, CLAUDE_BIN: process.execPath };
     const run = (a, c, skip = '') => {
       const now = Date.now(), reset = now + 86400000;
       fs.writeFileSync(file, JSON.stringify(['agy', 'codex'].map((harness, i) => ({ kind: 'harness', harness, pool: harness === 'agy' ? 'gemini' : '', courier: 'host', seven_day_pct: i ? c : a, last_read_ms: now, seen_at_ms: now, windows: [{ kind: 'seven_day', used_pct: i ? c : a, resets_at_ms: reset }] }))));
       const p = spawnSync(process.execPath, [path.join(root, 'scripts/lib/implementer-order.js'), 'resolve', '--size', 'S'], { env: { ...env, AUTOPILOT_IMPLEMENTER_SKIP: skip }, encoding: 'utf8' });
-      assert.equal(p.status, 0, p.stderr); return JSON.parse(p.stdout);
+      assert.equal(p.status, 0, `${a}/${c}/${skip}: ${p.stderr}`); return JSON.parse(p.stdout);
     };
     assert.equal(run(80, 20).runner, 'codex');
     assert.equal(run(20, 80).runner, 'agy');
@@ -86,7 +86,7 @@ test('L and S_compile name their own local engine, not whatever the published li
   const root = path.resolve(__dirname, '../..');
   for (const [size, model] of [['L', 'GLM-5.3-Flash'], ['S_compile', 'qwen-local']]) {
     const r = spawnSync('bash', [path.join(root, 'scripts/resolve-dispatch.sh'), '--role', 'implementer', '--size', size], { cwd: root, encoding: 'utf8',
-      env: { ...process.env, HOME: dir, AUTOPILOT_HOME: dir, AUTOPILOT_LOCAL_SLOTS_CMD: slots, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null' } });
+      env: { ...process.env, HOME: dir, AUTOPILOT_HOME: dir, AUTOPILOT_FLEET_BIN: '/nonexistent', AUTOPILOT_LOCAL_SLOTS_CMD: slots, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null' } });
     assert.equal(r.status, 0, r.stderr);
     const seat = JSON.parse(r.stdout.trim().split('\n').at(-1));
     assert.equal(seat.runner, 'local');

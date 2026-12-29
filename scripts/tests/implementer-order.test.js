@@ -34,3 +34,45 @@ test('local chains begin with the configured endpoint for each size', () => {
     assert.equal(switchChainForSize(size, table)[0], endpoint);
   }
 });
+
+{
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const routing = require('../lib/routing-table');
+const { switchChainForSize } = require('../lib/local-impl-slot');
+const root = path.resolve(__dirname, '../..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'resolve-quota-skip-test-'));
+test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const put = (name, data) => { const file = path.join(tmp, name); fs.writeFileSync(file, data); return file; };
+const bin = put('bin', '#!/bin/sh\nexit 0\n');
+fs.chmodSync(bin, 0o755);
+const config = put('config', '{}');
+const routingConfig = put('routing', '');
+function resolve(agy, codex, extra = {}) {
+  const now = Date.now();
+  const rows = [['agy', agy], ['codex', codex]].map(([harness, used_pct]) => ({ kind: 'harness', harness, alias: harness, pool: harness === 'agy' ? 'gemini' : undefined, courier: 'test', seven_day_pct: used_pct, last_read_ms: now, windows: [{ kind: 'seven_day', used_pct, resets_at_ms: now + 86400000 }] }));
+  const quota = put('quota', JSON.stringify(rows));
+  const env = { ...process.env, HOME: tmp, AUTOPILOT_HOME: tmp, ENGINE_CAPABILITY_DIR: tmp, ENGINE_CAPABILITY_FILE: path.join(tmp, 'capability'), AUTOPILOT_CONFIG_FILE: config, MODEL_ROUTING_CONFIG_OVERRIDE: routingConfig, AUTOPILOT_FLEET_QUOTA_JSON_FILE: quota, AUTOPILOT_FLEET_BIN: path.join(tmp, 'missing'), AUTOPILOT_LOCAL_FIRST: '0', FLEET_ADDRESS: 'test/test', AUTOPILOT_POOL_MECH_ROUTE: '0', AGY_BIN: bin, CODEX_BIN: bin, GROK_BIN: bin, KIMI_BIN: bin, CLAUDE_BIN: bin, ...extra };
+  const result = spawnSync('bash', [path.join(root, 'scripts/resolve-dispatch.sh'), '--role', 'implementer'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim().split('\n').at(-1));
+}
+test('most remaining seat is first', () => {
+  assert.equal(resolve(80, 20).runner, 'codex');
+  assert.equal(resolve(20, 80).runner, 'agy');
+  assert.equal(resolve(100, 100).runner, 'grok');
+});
+test('skipping cloud seats reaches claude', () => {
+  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agy,codex,grok,minimax,kimi' }).model, 'claude-sonnet-5-6');
+});
+test('switch chain respects size', () => {
+  const table = routing.load();
+  for (const [size, expected] of Object.entries({ S: 'qwen4_35b_local', M: 'llmgw', L: 'glm_local', S_compile: 'qwen_local' })) assert.equal(switchChainForSize(size, table)[0], expected);
+});
+
+}

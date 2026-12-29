@@ -127,7 +127,7 @@ function selectEngine(options = {}) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
   if (options.cwd === undefined) options.cwd = suiteRepoDir;
-  return rawSelectEngine({ ...options, env });
+  return rawSelectEngine({ ...options, roles: { ...(options.roles || loadRoles()), implementer_tiers: undefined }, env });
 }
 
 // The cursor and opencode brokers are retired (Fleet task 01M8Z0DYY49F0DDHG6TQA7W326): the live table no longer
@@ -195,7 +195,9 @@ function cli(args, envExtra = {}) {
   const env = { ...process.env, AUTOPILOT_LIVE_DIR: testLiveDir };
   delete env.AUTOPILOT_PACE_FILE;
   delete env.AUTOPILOT_NONCQ_POOLS;
-  delete env.AUTOPILOT_PACE_ROLES;
+  const rolesFile = path.join(quotaFixture, 'roles.json');
+  fs.writeFileSync(rolesFile, JSON.stringify({ ...loadRoles(), implementer_tiers: undefined }));
+  env.AUTOPILOT_PACE_ROLES = rolesFile;
   delete env.ANTHROPIC_COMPATIBLE_BASE_URL;
   delete env.ANTHROPIC_COMPATIBLE_AUTH_TOKEN;
   // Hermetic default: isolate from host ~/.autopilot/qualified.v1.json and endpoints.env
@@ -3685,7 +3687,7 @@ test('(general-behind 4) negative control: with the preference disabled the soon
       pace: priorityPace([
         paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
         paceRow('agy', 10, 50, { hours_to_reset: 100 }),
-      ]), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
+      ]), pools: loadPools(), roles: { ...loadRoles(), implementer_tiers: undefined }, role: 'implementer', checkEndpoint: allEndpointsReady,
       exclude: 'minimax,glm-go',
     });
     assert.equal(res.engine, 'codex');
@@ -4148,4 +4150,17 @@ test('(route5b 9) engineFamilyOf: runner-level classification — codex astra/so
   // unknown_engine only for runners nothing recognizes.
   assert.equal(engineFamilyOf({ runner: 'mystery', model: 'mystery-1' }, pools), 'unknown_engine');
   assert.equal(engineFamilyOf({ runner: '', model: '' }, pools), 'unknown_engine');
+});
+
+
+test('implementer tiers rank pools and prefer the account with most remaining quota', () => {
+  const roles = loadRoles();
+  const run = (agy, codex) => rawSelectEngine({
+    pace: priorityPace([paceRow('agy', agy, 40), paceRow('codex A', codex, 40), paceRow('grok-cli', 1, 40)]),
+    roles, pools: loadPools(), role: 'implementer', checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go,kimi', cwd: suiteRepoDir,
+    env: { ...process.env, AUTOPILOT_LIVE_DIR: testLiveDir, AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+  });
+  assert.equal(run(80, 20).engine, 'codex');
+  assert.equal(run(20, 80).engine, 'agy');
 });

@@ -319,6 +319,13 @@ if [[ "$ROLE" == "implementer" ]]; then
     probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" "${args[@]}")" || rc=$?
     if [[ "${rc:-0}" -eq 2 ]]; then exit 2; fi
     route="$(node -e 'try {const r=JSON.parse(process.argv[1]); if(r.choose) console.log(JSON.stringify({model:r.model,runner:"local",endpoint:r.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$probe")"
+    if [[ -n "$route" ]]; then
+      local_model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
+      local_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
+      if ! node "$POOL_ROUTE_JS" private-model-ok --model "$local_model" ${local_endpoint:+--endpoint "$local_endpoint"} || ! check_data_class "$local_model" "$local_endpoint"; then
+        route=""
+      fi
+    fi
   fi
   if [[ -z "$route" ]]; then
     route="$(node "$SCRIPT_DIR/lib/implementer-order.js" resolve --size "${SIZE_VALUE:-S}")" || { echo 'engine_unavailable: no implementer seat' >&2; exit 1; }

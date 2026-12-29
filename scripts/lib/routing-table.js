@@ -45,6 +45,7 @@ function load() {
     throw err;
   }
   const seats = (parsed.implementer_order?.tiers || []).flatMap(t => t.seats || []).filter(s => s.key !== 'claude');
+  if (parsed.pace && parsed.implementer_order?.tiers) parsed.pace.implementer_tiers = parsed.implementer_order.tiers;
   if (parsed.pace && seats.length) {
     parsed.pace.priority ||= {};
     parsed.pace.priority.implementer = seats.map(s => s.key);

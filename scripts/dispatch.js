@@ -115,7 +115,7 @@ function engineNames(o, repo) {
   let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`);
   if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(o.size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
-  names.push(...require('./lib/implementer-order').readOrder().flatMap(t => t.seats.map(s => `${s.runner}:${s.model}`)));
+  names.push(...require('./lib/implementer-order').orderedSeats().map(s => `${s.runner}:${s.model}`));
   // --engine picks who goes first; the table still backs it up when it is down.
   return o.engine ? [o.engine, ...names] : names;
 }

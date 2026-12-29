@@ -945,12 +945,8 @@ async function decide(opts = {}) {
         poolMiss = picked.result.detail || '';
       }
     }
-    const endpoints = Array.isArray(opts.endpoints) && opts.endpoints.length ? opts.endpoints : switchChainForSize(opts.size, require('./routing-table').load());
-    let fallback;
-    for (const endpoint of endpoints) {
-      fallback = await chooseEndpoint(env, [endpoint], { qwen_local: info }, cfg);
-      if (fallback.choose) break;
-    }
+    const endpoints = Array.isArray(opts.endpoints) && opts.endpoints.length ? opts.endpoints : DEFAULT_HEALTH_ENDPOINTS;
+    const fallback = await chooseEndpoint(env, endpoints, { qwen_local: info }, cfg);
     // Leaving local: keep every published candidate's failure next to this flow's own.
     if (!fallback.choose && poolMiss) return { ...fallback, detail: `${poolMiss};${fallback.detail}` };
     return fallback;
@@ -994,7 +990,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   const allEndpoints = Array.isArray(config?.endpoints) && config.endpoints.length ? config.endpoints : DEFAULT_HEALTH_ENDPOINTS;
   const roleEndpoints = role !== undefined && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
   const configCandidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
-  const pool = role === 'implementer' ? switchChainForSize(size, require('./routing-table').load()) : (configCandidates.length ? configCandidates : allEndpoints);
+  const pool = configCandidates.length ? configCandidates : allEndpoints;
   // Published local engines (fleet.model-pool/1 local_engines[].dispatch). Full/-
   // unreachable is the gateway's live answer plus the local concurrency count;
   // the published state/free columns are carry-through values and never gate here.
@@ -1039,7 +1035,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   if (publishedOnly && !publishedOrder.length) return { result: null, poolDoc, publishedOrder };
   const table = require('./routing-table').load();
   const roleRow = role !== undefined && table?.roles && typeof table.roles[role] === 'object' ? table.roles[role] : null;
-  const preferred = role === 'implementer' ? pool[0] : (roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null);
+  const preferred = roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null;
   // The published list leads while it has rows (dispatchCandidates already returns it
   // rank-ascending, smaller rank first); in-code endpoints it does not name — the
   // preferred seat included — follow in in-code order.
@@ -1087,8 +1083,8 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   let preferredGuard = null;
   if (preferred) {
     preferredInfo = endpointInfo(env, preferred);
-    const configuredModel = role !== 'implementer' && roleRow?.model ? roleRow.model : preferredInfo.model;
-    if (role !== 'implementer' && roleRow?.model) preferredInfo.model = roleRow.model;
+    const configuredModel = typeof roleRow.model === 'string' && roleRow.model ? roleRow.model : preferredInfo.model;
+    if (typeof roleRow.model === 'string' && roleRow.model) preferredInfo.model = roleRow.model;
     // The qualified id passes through unguarded (the routing table's own model); any
     // OTHER served id is a substitution — probeLocalHealth kept the first id the gateway
     // serves — and the roster must judge it like a fallback seat's id, otherwise the
@@ -1105,13 +1101,9 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
     result = await chooseEndpoint(env, [preferred], { [preferred]: preferredInfo }, undefined, preferredGuard);
     if (!result.choose && fullPool.length) {
       const preferredDetail = result.detail || '';
-      let poolResult = null;
-      for (const endpoint of fullPool.filter((ep) => ep !== preferred)) {
-        poolResult = await chooseEndpoint(env, [endpoint], publishedKnown, undefined, fallbackGuard);
-        if (poolResult.choose) break;
-      }
-      if (poolResult?.choose) result = { ...poolResult, preferred_detail: preferredDetail || undefined };
-      else result = { ...result, detail: `${preferredDetail || 'endpoint_not_ready'};fallback:${poolResult?.detail || 'no_choice'}` };
+      const poolResult = await chooseEndpoint(env, fullPool.filter((ep) => ep !== preferred), publishedKnown, undefined, fallbackGuard);
+      if (poolResult.choose) result = { ...poolResult, preferred_detail: preferredDetail || undefined };
+      else result = { ...result, detail: `${preferredDetail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
     }
   } else {
     // Published list leads: probe each manifest row singly in rank order,

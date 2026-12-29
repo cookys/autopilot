@@ -1479,8 +1479,8 @@ function selectEngine({
       const bL = legacyRank.get(b.key);
       if (aL !== bL) return aL - bL;
     }
-    if (role === 'implementer' && !legacyRoute) {
-      const tiers = require('./lib/implementer-order').readOrder();
+    if (role === 'implementer' && !legacyRoute && Array.isArray(resolvedRoles.implementer_tiers) && resolvedRoles.implementer_tiers.length) {
+      const tiers = resolvedRoles.implementer_tiers;
       const locate = key => {
         for (let i = 0; i < tiers.length; i++) {
           const j = (tiers[i].seats || []).findIndex(s => s.key === key);

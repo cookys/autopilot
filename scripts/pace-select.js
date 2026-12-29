@@ -1497,11 +1497,15 @@ function selectEngine({
         ? claudeNativeConfirmed
         : claudeNativeConfirmedFromConfig(resolvedEnv, Date.now());
       if (confirmed) {
-        const fallbackModel = runnerDefaultModel('claude-native', role);
+        const fallbackModel = runnerDefaultModel('claude-native', role)
+          || resolvedRoles.role_models?.[role]?.['claude-native']
+          || 'claude-sonnet-5-6';
         return {
           engine: 'claude-native',
           runner: 'claude-native',
-          model: fallbackModel || null,
+          model: fallbackModel,
+          used_pct: null,
+          reset_at: null,
           reason: 'claude_native_fallback',
           low_keys: [],
           filtered: filteredList,

@@ -149,9 +149,11 @@ function windowsDerived(row) {
   const seven = wins.find(isSevenDayWindow) || null;
   let sevenWin = seven;
   if (!sevenWin && !allWins.some(isSevenDayWindow) && !allWins.some(hasLabel)) {
-    // No labels at all: the latest-resetting window is the 7-day one.
+    // No labels at all: the latest-resetting window (among ALL windows,
+    // including reading-less ones) is the 7-day one; a reading-less winner
+    // yields used7=null and the remaining readable windows are 5-hour.
     let bestMs = -Infinity;
-    for (const w of wins) {
+    for (const w of allWins) {
       const ms = typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : -Infinity;
       if (ms > bestMs) { bestMs = ms; sevenWin = w; }
     }
@@ -168,6 +170,23 @@ function windowResets(row) {
 
 function resetMsFor(row, used, isSevenDay) {
   const wins = windowResets(row);
+  // Labelled windows: never borrow a reset across identities. If a window
+  // labelled for the other identity carries this exact used_pct and a reset
+  // while every window labelled for the queried identity with this used_pct
+  // lacks resets_at_ms, fall through to the top-level reset instead.
+  const allWins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object');
+  const labelled = allWins.filter((w) => typeof w.name === 'string' && w.name !== ''
+    || typeof w.kind === 'string' && w.kind !== '' || typeof w.window === 'string' && w.window !== '');
+  if (labelled.length) {
+    const hasReset = (w) => typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms);
+    const matches = labelled.filter((w) => finiteOrNull(w.used_pct) === used);
+    const ownIdentity = matches.filter((w) => isSevenDayWindow(w) === isSevenDay);
+    const otherIdentity = matches.filter((w) => isSevenDayWindow(w) !== isSevenDay);
+    if (ownIdentity.length && !ownIdentity.some(hasReset) && otherIdentity.some(hasReset)) {
+      return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
+    }
+  }
   if (wins.length) {
     const exact = wins.filter((w) => finiteOrNull(w.used_pct) === used);
     if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));

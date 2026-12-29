@@ -4210,6 +4210,30 @@ test('claude-native fallback: no known candidate + confirmed_at in config -> cla
   }
 });
 
+test('claude-native fallback: no feed and no role_models falls back to claude-sonnet-5-6, never null', () => {
+  const roles = { ...loadRoles() };
+  delete roles.role_models;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      roles,
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      claudeNativeConfirmed: true,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, 'claude-native');
+    assert.equal(r.runner, 'claude-native');
+    assert.equal(r.model, 'claude-sonnet-5-6');
+    assert.equal(r.used_pct, null);
+    assert.equal(r.reset_at, null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('claude-native fallback: future confirmed_at stays unconfirmed even when --now is later', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
   try {

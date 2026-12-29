@@ -476,6 +476,52 @@ test('codex 7d 100% without a reset falls back to an unexpired capability record
     { FLEET_ADDRESS: 'ns/build/lane--claude', ENGINE_CAPABILITY_FILE: CAP_CODEX_EXHAUSTED });
   assert.equal(r.status, 0, r.stdout);
 });
+// (iv) Unlabelled windows: reading-less window resets latest, 100% window
+// resets earlier; top-level seven_day_pct is 40. The 100% window is 5-hour,
+// not the (reading-less) latest-resetting 7-day window.
+const CODEX_UNLABELLED_LATEST_NO_READING = fleetFile('fleet-codex-unlabelled-latest-no-reading.json', [
+  winOnlyCodexRow('build', [
+    { resets_at_ms: futureMs + 86400000 },
+    { used_pct: 100, resets_at_ms: futureMs },
+  ], { seven_day_pct: 40 }),
+]);
+
+// (v) 7d labelled 100% without resets_at_ms; 5h labelled 100% with a future
+// reset. Same used_pct, opposite identities: the 7d window must not borrow
+// the 5h reset (no top-level reset, no capability record).
+const CODEX_7D_100_NO_RESET_5H_100_FUTURE = fleetFile('fleet-codex-7d-100-no-reset-5h-100-future.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100 },
+    { name: '5h', used_pct: 100, resets_at_ms: futureMs },
+  ]),
+]);
+const CODEX_7D_100_FUTURE_RESET = fleetFile('fleet-codex-7d-100-future-reset.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: futureMs },
+    { name: '5h', used_pct: 100, resets_at_ms: futureMs },
+  ]),
+]);
+
+test('codex 7d 100% without a reset does not borrow the 5h window reset at the same used_pct', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_NO_RESET_5H_100_FUTURE],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex 7d 100% with a future reset still blocks', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_7D_100_FUTURE_RESET],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex unlabelled windows: reading-less latest-resetting window is 7-day, 100% earlier window blocks as 5-hour', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_UNLABELLED_LATEST_NO_READING],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 5 小時額度 100%/);
+});
+
 test('codex reading only in windows[]: 40% does not skip', () => {
   const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_40],
     { FLEET_ADDRESS: 'ns/build/lane--claude' });

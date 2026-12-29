@@ -915,6 +915,7 @@ function grepScope(name, args, git = false) {
       if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       if (long === 'no-filename') out.noFn = true;
       if (long === 'no-line-number') out.noLine = true;
+      if (long === 'function-context' || long === 'show-function') out.context = true;
       if (long === 'invert-match') out.invert = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
@@ -940,6 +941,8 @@ function grepScope(name, args, git = false) {
       else if (ch === 'v') out.invert = true;
       else if (ch === 'Z' || ch === '0') out.nullOut = true;
       else if (rg && ch === 'N') out.noLine = true;
+      else if (rg && ch === 'p') out.noFn = true;
+      else if (git && (ch === 'W' || ch === 'p')) out.context = true;
       else if (ch === 'z') out.nullData = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
@@ -1032,7 +1035,7 @@ function downstreamTrimmed(segs, i) {
 // A key word inside a longer literal phrase ('Token 紀律'): the line must carry the extra word too,
 // so a bare key-name search over a directory stays denied while a chapter/term search passes.
 function phraseBeyondKey(pattern) {
-  return /[一-鿿]/u.test(pattern) || /\s[\p{L}\p{N}]/u.test(pattern);
+  return /[一-鿿]/u.test(pattern) || /[ \t][\p{L}\p{N}]/u.test(pattern);
 }
 // Every top-level alternation branch must be a literal phrase in its own right, key name or not:
 // 'TOKEN|Token 紀律' matches on the bare first branch, 'Token 紀律|.*' lets .* print arbitrary
@@ -1049,7 +1052,7 @@ function phraseBranchesOk(pattern) {
     else if (part === '|' || part === '\\|') branches.push('');
     else branches[branches.length - 1] += part;
   }
-  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\]/.test(b) && phraseBeyondKey(b));
+  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r]/.test(b) && phraseBeyondKey(b));
 }
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
@@ -1071,7 +1074,7 @@ function searchIsSafe(name, args, ctx) {
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
-  if ((feed === 'none' || feed === 'clean') && !scope.invert && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
+  if ((feed === 'none' || feed === 'clean') && !scope.invert && !scope.context && !scope.nullData && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
     && scope.patterns.every((p) => phraseBranchesOk(p))) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);

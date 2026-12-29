@@ -13044,6 +13044,17 @@
       "summary": "Set to 1 to allow the kimi backend for the foreman dispatch (foreman is grok 4.7 low by rule; kimi is selectable only under the fleet/autopilot gate exception)."
     },
     {
+      "name": "AUTOPILOT_IMPLEMENTER_SKIP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": ["scripts/lib/implementer-order.js"],
+      "doc": null,
+      "relates": [],
+      "note": "Comma-separated implementer seat keys skipped by the caller after startup failure."
+    },
+    {
       "name": "AUTOPILOT_FOREMAN_SKIP",
       "kind": "env",
       "audience": "internal",

@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const routing = require('./routing-table');
+const quota = require('./quota-table');
+const exclude = require('./engine-exclude');
+
+function readOrder() { return routing.load().implementer_order?.tiers || []; }
+function availableBinary(seat) {
+  const vars = { agy: 'AGY_BIN', codex: 'CODEX_BIN', grok: 'GROK_BIN', kimi: 'KIMI_BIN', claude: 'CLAUDE_BIN' };
+  if (!vars[seat.key]) return true;
+  const bin = process.env[vars[seat.key]] || seat.key;
+  return spawnSync('which', [bin], { stdio: 'ignore' }).status === 0;
+}
+function chooseCloud() {
+  const skip = new Set((process.env.AUTOPILOT_IMPLEMENTER_SKIP || '').split(',').map(x => x.trim()));
+  let rows = null;
+  if (process.env.AUTOPILOT_FLEET_QUOTA_JSON_FILE) {
+    try { rows = JSON.parse(fs.readFileSync(process.env.AUTOPILOT_FLEET_QUOTA_JSON_FILE, 'utf8')); } catch { rows = []; }
+  }
+  const pace = quota.paceFromQuota({ rows }).pace.rows;
+  const used = key => pace.find(r => r.pool === key)?.used_pct ?? Infinity;
+  const exclusions = exclude.loadExclusions();
+  for (const tier of readOrder()) {
+    const seats = [...(tier.seats || [])];
+    if (tier.pick === 'most_remaining') seats.sort((a, b) => used(a.key) - used(b.key));
+    for (const seat of seats) {
+      if (skip.has(seat.key) || !availableBinary(seat) || exclusions.some(x => exclude.matches(x.toLowerCase(), seat))) continue;
+      const run = (file, args) => spawnSync(process.execPath, [path.join(__dirname, file), ...args], { stdio: 'ignore' }).status;
+      if (run('quota-skip.js', ['check', '--runner', seat.runner, '--model', seat.model]) === 0) continue;
+      if (run('pool-mech-route.js', ['private-model-ok', '--model', seat.model, ...(seat.endpoint ? ['--endpoint', seat.endpoint] : [])]) !== 0) continue;
+      const { key, ...entry } = seat;
+      return { ...entry, mode: 'default', agent: '', source: 'implementer-order' };
+    }
+  }
+  return null;
+}
+if (require.main === module) {
+  if (process.argv[2] !== 'resolve') process.exitCode = 2;
+  else { const seat = chooseCloud(); if (seat) console.log(JSON.stringify(seat)); else process.exitCode = 1; }
+}
+module.exports = { readOrder, chooseCloud };

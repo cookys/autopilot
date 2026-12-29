@@ -297,6 +297,40 @@ if [[ -n "$ENGINE_SELECT" ]]; then
   finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "$_sel_endpoint"
 fi
 
+# Implementer default: project override, local capacity, then configured cloud tiers.
+if [[ "$ROLE" == "implementer" ]]; then
+  config="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
+  role_pattern="$ROLE"
+  [[ "$TREE_MODE" -eq 1 ]] && role_pattern="tree:$ROLE"
+  row="$(grep -iE "^\|[[:space:]]*(\*\*)?${role_pattern}(\*\*)?[[:space:]]*\|" "$config" 2>/dev/null | head -1 || true)"
+  if [[ -n "$row" ]]; then
+    model="$(echo "$row" | awk -F'|' '{print $3}' | tr -d ' *')"
+    mode="$(echo "$row" | awk -F'|' '{print $4}' | tr -d ' *')"
+    if valid_token "$model" && valid_token "$mode" && ! seat_excluded --model "$model" && node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$model"; then
+      tree_field=""; [[ "$TREE_MODE" -eq 1 ]] && tree_field=',"table":"tree"'
+      finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","source":"project"%s}' "$model" "$mode" "$tree_field")"
+    elif ! valid_token "$model" || ! valid_token "$mode"; then
+      echo "warning: ignoring override row for ${role_pattern} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
+    fi
+  fi
+  route=""
+  if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
+    args=(--probe-only --role implementer --size "${SIZE_VALUE:-S}")
+    probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" "${args[@]}")" || rc=$?
+    if [[ "${rc:-0}" -eq 2 ]]; then exit 2; fi
+    route="$(node -e 'try {const r=JSON.parse(process.argv[1]); if(r.choose) console.log(JSON.stringify({model:r.model,runner:"local",endpoint:r.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$probe")"
+  fi
+  if [[ -z "$route" ]]; then
+    route="$(node "$SCRIPT_DIR/lib/implementer-order.js" resolve --size "${SIZE_VALUE:-S}")" || { echo 'engine_unavailable: no implementer seat' >&2; exit 1; }
+  fi
+  if [[ "$TREE_MODE" -eq 1 ]]; then
+    route="$(node -e 'const r=JSON.parse(process.argv[1]); r.table="tree"; console.log(JSON.stringify(r))' "$route")"
+  fi
+  model="$(node -p 'JSON.parse(process.argv[1]).model' "$route")"
+  endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$route")"
+  finish_ok "$model" "$route" "$endpoint"
+fi
+
 # ── Tree path ────────────────────────────────────────────────────────────────
 
 if [[ "$TREE_MODE" -eq 1 ]]; then

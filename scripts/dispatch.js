@@ -98,11 +98,11 @@ function hasFile(text, repo, base) {
   return false;
 }
 function resolveEngine(name) {
-  if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } return { name, runner, model }; }
+  if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const row = routing.implementerEngine(name);
   if (row) return { name, runner: row.local ? 'local' : row.runner, model: row.model, endpoint: row.endpoint, local: row.local };
   for (const [endpoint, row] of Object.entries(endpoints)) {
-    if ([...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
+    if ([endpoint, ...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
   }
   if (name.startsWith('gpt-')) return { name, runner: 'codex', model: name };
   throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
@@ -112,9 +112,10 @@ function engineNames(o, repo) {
   const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
   const ctx = { seat, repo: repoName, poolDoc };
   const get = key => config.effectiveItem(key, ctx)?.value;
-  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`) || get('engine_by_size.M') || [];
+  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`);
+  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(o.size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
-  if (names.length < 3) names.push('codex:gpt-6.1-terra');
+  names.push(...require('./lib/implementer-order').readOrder().flatMap(t => t.seats.map(s => `${s.runner}:${s.model}`)));
   // --engine picks who goes first; the table still backs it up when it is down.
   return o.engine ? [o.engine, ...names] : names;
 }
@@ -168,7 +169,9 @@ function fingerprint(wt) {
 }
 async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
-  if (engine.local) args.push('--sandbox', 'bwrap', '--endpoint', engine.endpoint);
+  if (engine.local) args.push('--sandbox', 'bwrap');
+  if (engine.endpoint) args.push('--endpoint', engine.endpoint);
+  if (engine.effort) args.push('--effort', engine.effort);
   args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   const fd = fs.openSync(log, 'w');

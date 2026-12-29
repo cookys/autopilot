@@ -1473,12 +1473,33 @@ function selectEngine({
       && h.paidFreeSlot === undefined && h.cannotExhaust === undefined;
     const aUnknown = isUnknown(a);
     const bUnknown = isUnknown(b);
-    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
+    if (legacyRoute && aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (legacyRoute) {
       const aL = legacyRank.get(a.key);
       const bL = legacyRank.get(b.key);
       if (aL !== bL) return aL - bL;
     }
+    if (role === 'implementer' && !legacyRoute) {
+      const tiers = require('./lib/implementer-order').readOrder();
+      const locate = key => {
+        for (let i = 0; i < tiers.length; i++) {
+          const j = (tiers[i].seats || []).findIndex(s => s.key === key);
+          if (j >= 0) return [i, j];
+        }
+        return [Infinity, Infinity];
+      };
+      const [ai, aj] = locate(a.key), [bi, bj] = locate(b.key);
+      if (ai !== bi) return ai - bi;
+      if (Number.isFinite(ai)) {
+        if (tiers[ai].pick === 'most_remaining') {
+          const au = finiteNum(a.reading.used_pct) ?? Infinity;
+          const bu = finiteNum(b.reading.used_pct) ?? Infinity;
+          if (au !== bu) return au - bu;
+        }
+        if (aj !== bj) return aj - bj;
+      }
+    }
+    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (rawTargets.length > 0) {
       const aT = targetRank(a.key);
       const bT = targetRank(b.key);

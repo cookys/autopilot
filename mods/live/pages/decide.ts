@@ -187,6 +187,9 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   const heldNow = d !== null && d.id !== null && nav.hold?.[d.id] !== undefined
   const sentNow = d !== null && d.id !== null && nav.sent[d.id] !== undefined && nav.fixing?.[d.id] === undefined
   if (key.kind === 'disarm') return same({ armed: false, snap: undefined, stale: false })
+  // 007e98187: under the wide draw an armed preview ignores m (note) — it stays armed and the note stays closed
+  // (the 9b167efc7a4 rule: the wide m must not clear the preview or open textMode). The narrow draw keeps the old path below.
+  if (nav.armed === true && key.kind === 'note' && ctx.wide === true) return same({})
   // B120: s/y no longer open a preview. A leftover armed flag is cleared by the next key, then that key does its own work. submit itself sends.
   if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })

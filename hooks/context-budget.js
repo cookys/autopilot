@@ -712,10 +712,19 @@ function liveTotalOf(cw, window) {
       const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
       const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
       const knownAcw = () => effectiveAcw(cfg, st.knownModel, acwOf(st, payload));
+      // Inferred window + a known compaction point: tiers follow the ACW (as on the
+      // known-window path, tiersForKnownWindow clamps acw to the window); only with
+      // no ACW anywhere does the 200K-calibrated scaleTiers default apply.
+      const inferredTiers = () => {
+        const acw = knownAcw();
+        return Number.isFinite(acw)
+          ? tiersForKnownWindow(cfg, inferWindowTokens(st.observedMax), fleetSeat, acw)
+          : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+      };
       if (knownWindow !== null) warnOnce(st, unreachableT2Warning(cfg, knownWindow));
       const effCfg = knownWindow !== null
         ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())
-        : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+        : inferredTiers();
 
       // Cheap path below T1: parse only every Nth call. Once T1 territory has
       // been seen, parse every call (a burst can overshoot fast).
@@ -730,7 +739,7 @@ function liveTotalOf(cw, window) {
           st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, tokens);
           const liveCfg = knownWindow !== null
             ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())
-            : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+            : inferredTiers();
           resetBelowTiers(st, tokens, liveCfg);
           noteSoft(st, tokens, cfg);
           const inferredDecisionCfg = withHard(

@@ -248,6 +248,19 @@ test('ACW precedence (c): no resolve value + only-autoCompactWindow per-model en
   assert.match(r.stderr, /Context budget T2/);
 });
 
+test('inferred window: ACW-only per-model entry derives T2 from the ACW, not the 200K default', () => {
+  // No live/remembered/override window; 210k observed infers a 1M window. ACW-only
+  // per-model entry 120k -> point 120k, T2 = round((120k - 33k) * 0.85) = 74k.
+  // Without the ACW the 200K-calibrated default keeps T2 at 150k.
+  const cfg = { context_budget: { soft_trigger: 0, per_model: { 'glimmer*': { autoCompactWindow: 120_000 } } } };
+  const r = runHook(cfg, 'glimmer-1.5', {}, 210_000);
+  assert.match(r.stderr, /Context budget T2/);
+  assert.match(r.stderr, /\(threshold 74k\)/, r.stderr);
+  // reverse control: no ACW anywhere keeps the scaleTiers default (150k).
+  const plain = runHook({ context_budget: { soft_trigger: 0 } }, 'glimmer-1.5', {}, 210_000);
+  assert.match(plain.stderr, /\(threshold 150k\)/, plain.stderr);
+});
+
 function runLiveHook(config, modelId, tokens, settings) {
   const live = fs.mkdtempSync('/dev/shm/ctxbud-pm-live-'); // RAM-backed, as readLive requires
   made.push(live);

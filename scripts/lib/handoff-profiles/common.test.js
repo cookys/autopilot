@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const common = require('./common.js');
 const worker = require('./worker.js');
+const pm = require('./pm.js');
 
 // Point FLEET_BIN at a shell stub (the profile runners resolve the binary from env.FLEET_BIN, see fleet-task.js bin()).
 // AUTOPILOT_FLEET_BIN is set alongside, the way the compaction-handoff tests do, though this module reads FLEET_BIN.
@@ -143,6 +144,21 @@ test('worker lastOperatorResult: supplied-but-failed transcripts name the cause;
   assert.deepStrictEqual(worker.lastOperatorResult(tp, 'S1'), { text: '先做 P2', error: null });
 });
 
+test('pm collect: supplied unreadable transcriptPath sets last_operator_error; valid/no path do not', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-pm-op-'));
+  const bin = withFleetStub(d, {});
+  const env = baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/pm--claude' });
+  const args = { seat: 'pm--claude', timeoutMs: 5000, cwd: d, env, sessionId: 'S1' };
+  const bad = pm.collect({ ...args, transcriptPath: path.join(d, 'S1', 'missing.jsonl') });
+  assert.match(bad.last_operator_error || '', /transcript unreadable/);
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir, { recursive: true });
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: '先做 P2' } }) + '\n');
+  const good = pm.collect({ ...args, transcriptPath: tp });
+  assert.strictEqual(good.last_operator_error, undefined);
+  const none = pm.collect(args);
+  assert.strictEqual(none.last_operator_error, undefined);
+});
 test('worker collect: last_operator_error is set only when a supplied transcript fails', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op4-'));
   const bin = withFleetStub(d, {});

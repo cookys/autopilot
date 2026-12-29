@@ -2327,9 +2327,20 @@ function defaultVerifyCommandRunner({ verifyCmd, cwd, env = process.env }) {
 }
 
 function readSparseExcludeDirs(cwd) {
+  let root = cwd;
+  try {
+    const top = require('child_process').spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (top.status === 0 && top.stdout && top.stdout.trim()) root = top.stdout.trim();
+  } catch {
+    /* fall back to cwd */
+  }
   let text;
   try {
-    text = fs.readFileSync(path.join(cwd, '.claude', 'dispatch-config.md'), 'utf8');
+    text = fs.readFileSync(path.join(root, '.claude', 'dispatch-config.md'), 'utf8');
   } catch {
     return null;
   }

@@ -190,3 +190,17 @@ test('newline in excluded dir warns and leaves full checkout', (t) => {
   assert.ok(errors.some((line) => line.includes('warning') && line.includes('sparse_exclude_dirs')), errors.join('\n'));
   assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), true);
 });
+
+test('config is resolved from repo root when cwd is a subdirectory', (t) => {
+  const { repo, head } = makeRepo(t);
+  writeConfig(repo, 'sparse_exclude_dirs: ["big1"]\n');
+  const sub = path.join(repo, 'keep');
+  const result = _defaultGitWorktreeAdd({ commit: head, cwd: sub });
+  assert.strictEqual(result.error, null, JSON.stringify(result));
+  t.after(() => {
+    childProcess.spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', result.worktree], { encoding: 'utf8' });
+    if (result.parent) fs.rmSync(result.parent, { recursive: true, force: true });
+  });
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), false);
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'keep', 'file.txt')), true);
+});

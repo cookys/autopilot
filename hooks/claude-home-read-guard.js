@@ -4688,6 +4688,23 @@ function envPrefixedPinnedCounter(command, scriptPath, pins) {
   return false;
 }
 
+// 01MAKQK7M6B8X0KF897WM3HM6Q（PM 01MB03AV71）：引號界定的 heredoc 寫 .md/.txt 任務書時，內文的反引號不會展開。
+// 只認固定形狀：整行 `cat > <path>.md|.txt <<'WORD'`，反引號裡只有一個 .md/.txt 路徑；其他一律照舊判。
+const isDocMention = (text) => /^[\w./-]+\.(?:md|txt)$/.test(text) && !text.includes('..') && !text.includes('.claude');
+function briefBodies(command) {
+  const src = String(command || '');
+  const bodies = [];
+  const open = /^cat > (?:\$[A-Za-z_]\w*\/|[\w./-]*\/)?[\w.-]+\.(?:md|txt) <<'([A-Za-z_]+)'\n/gm;
+  for (let m; (m = open.exec(src));) {
+    const from = m.index + m[0].length;
+    const close = new RegExp(`^${m[1]}$`, 'm').exec(src.slice(from));
+    if (!close) break;
+    bodies.push([from, from + close.index]);
+    open.lastIndex = from + close.index;
+  }
+  return bodies;
+}
+
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -4712,7 +4729,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // is composed), never through the forced-composed pass below (grok review fn-consumer-skips-pattern,
   // 01MA2PNGPK87CS0JBGD2CXVKJ3).
   const fnCallSubs = new Map();
-  const subs = commandSubstitutions(command);
+  const briefs = briefBodies(command);
+  const subs = commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
+    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b)));
   if (fnDefs.size) for (const sub of subs) {
     const name = sub.text.trim();
     if (fnDefs.has(name)) fnCallSubs.set(sub, name);
@@ -4757,7 +4776,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (hit) return hit;
     }
     for (const body of heredocBodies(command)) {
+      const brief = briefs.some(([a, b]) => String(command).slice(a, b).trim() === body.trim());
       for (const sub of commandSubstitutions(body)) {
+        if (brief && body[sub.start] === '`' && isDocMention(sub.text)) continue;
         const hit = bashDecision(sub.text, payload, depth + 1, deadline);
         if (hit) return hit;
       }

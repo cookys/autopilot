@@ -8151,3 +8151,25 @@ test('01MATMAXSKJW23Q3356C76WXA7 guardpin2: RUNNER_PINS is exported with namePre
   const stripped = json.replace(/[0-9a-f]{64}/g, '').replace(/lib\/gate-host\.sh/g, '');
   assert.ok(!/gate-run-[0-9]/.test(stripped), `host-bearing runner name leaked into RUNNER_PINS: ${json}`);
 });
+
+test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo document; real reads stay denied', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chrg-brief-'));
+  const conf = `${operator}/.claude/settings.json`;
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'docs/ops.md'), `echo x > ${conf}\n`);
+  fs.writeFileSync(path.join(root, 'docs/x.sh'), `#!/bin/sh\ncat ${conf}\n`);
+  const run = (command) => call('Bash', { command }, {}, root);
+  const brief = (body, target = 'b.md', quote = "'") => `cat > ${target} <<${quote}E${quote}\n${body}\nE`;
+  const mention = 'Fix `docs/ops.md`.';
+  allowed(run(brief(mention)));
+  allowed(run(`D=/tmp/x\n${brief(mention, '$D/b.md')}\nbash $D/d.sh $D/b.md > $D/b.sum 2>&1; cat $D/b.sum`));
+  // With a script run after the write, the body is judged (a write-only command already drops it).
+  const ran = (heredoc) => `${heredoc}\nbash d.sh b.md`;
+  denied(run(ran(brief(mention, 'b.md', ''))));
+  denied(run(ran(brief('Run `bash docs/x.sh`.'))));
+  denied(run(ran(brief('Fix `docs/x.sh`.'))));
+  denied(run(ran(brief(mention, 'b.sh'))));
+  denied(run(ran(`${brief('note')}\necho \`bash docs/x.sh\``)));
+  denied(run(`${brief(mention)}\ncat ${conf}`));
+  denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
+});

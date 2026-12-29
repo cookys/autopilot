@@ -1,0 +1,31 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-seat-waste-dispatch-m3-confirm.md@1ab212c152ce0077f9ba9717b02bbfd033a724c3#seat-waste-dispatch-m3-confirm",
+  "plan_base_sha": "1ab212c152ce0077f9ba9717b02bbfd033a724c3",
+  "trio_artifact": "trio-seat-waste-dispatch-m3-confirm.json",
+  "impl_review": {
+    "reviewer": "autopilot--claude 工頭",
+    "verdict": "implements",
+    "mechanism_id": "seat-waste-dispatch-m3-confirm",
+    "source_verdict": "任務 01MB1PDA9QJTNV27NSQN7D48KM 交件留言：tip 3763ac988f4，create_ticket 改 fleet dispatch，指標3 live 雙讀覆核",
+    "review_verbatim": {
+      "note": "任務 01MB1PDA9QJTNV27NSQN7D48KM 交件留言：tip 3763ac988f4，create_ticket 改 fleet dispatch，指標3 live 雙讀覆核",
+      "fleet_task": "01MB1PDA9QJTNV27NSQN7D48KM"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/seat-waste-daily.py",
+      "mode": "100644",
+      "before": "87f3ff27dae83b3d9d05a8e71f80391194ce21a5",
+      "after": "1b25967f74fd28f90af1dce8760322a7a96d2722",
+      "status": "M"
+    },
+    {
+      "path": "scripts/seat-waste-daily.test.py",
+      "mode": "100644",
+      "before": "540e5d6093e758062625064d3865df3bc30a171a",
+      "after": "4583cb30faa6ba31627d5c8b978154ca8f93db4a",
+      "status": "M"
+    }
+  ]
+}

@@ -1004,6 +1004,24 @@ function trimmedAwk(rest) {
   return delim === ':' && words.length === 1
     && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(words[0]);
 }
+// The awk program must reach awk verbatim: a double-quoted or unquoted program's $1/$2 are
+// expanded by the shell first, so only a single-quoted program token is accepted, checked on
+// the raw (still-quoted) tokens.
+function rawAwkProgramOk(text) {
+  const toks = tokens(text);
+  let delim = null; let program = null;
+  for (let i = 1; i < toks.length; i += 1) {
+    const a = toks[i].raw;
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a)) return false;
+    if (a === '-F') { delim = toks[++i] && toks[i].raw; continue; }
+    if (a.startsWith('-F')) { delim = a.slice(2); continue; }
+    if (a.startsWith('-') || program !== null) return false;
+    program = a;
+  }
+  return delim === ':' && program !== null && /^'[^']*'$/.test(program)
+    && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(program.slice(1, -1));
+}
 // head/tail between the grep and the cut only preserve whole lines: -n / -<count> by line.
 // -c/--bytes cuts by byte and can eat the file:line prefix, leaving an undelimited secret line.
 function lineOnlyHeadTail(rest) {
@@ -1027,7 +1045,7 @@ function downstreamTrimmed(segs, i) {
     const { head, rest } = commandPosition(next.text, { decode: true });
     const name = path.posix.basename(head || '');
     if (name === 'cut' && trimmedCut(rest)) return true;
-    if (name === 'awk' && trimmedAwk(rest)) return true;
+    if (name === 'awk' && trimmedAwk(rest) && rawAwkProgramOk(next.text)) return true;
     if ((name === 'head' || name === 'tail') && lineOnlyHeadTail(rest)) continue;
     return false;
   }
@@ -1053,7 +1071,7 @@ function phraseBranchesOk(pattern) {
     else if (part === '|' || part === '\\|') branches.push('');
     else branches[branches.length - 1] += part;
   }
-  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r]/.test(b) && phraseBeyondKey(b));
+  return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r`]/.test(b) && phraseBeyondKey(b));
 }
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {

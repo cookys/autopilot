@@ -1,0 +1,24 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-foreman-order-1230.md@5cdaae9b4b474826f70efff945798f158dc1f5fb#foreman-order-1230",
+  "plan_base_sha": "5cdaae9b4b474826f70efff945798f158dc1f5fb",
+  "trio_artifact": "trio-foreman-order-1230.json",
+  "impl_review": {
+    "reviewer": "codex terra",
+    "verdict": "implements",
+    "mechanism_id": "foreman-order-1230",
+    "source_verdict": "任務 01MASSMV6GZ231ZP3GB69SF3RZ 留言：codex terra 末輪增量 SHIP-AS-IS（head 5bd0f9279）；工頭交件 tip d3a04a2958a",
+    "review_verbatim": {
+      "note": "任務 01MASSMV6GZ231ZP3GB69SF3RZ 留言：codex terra 末輪增量 SHIP-AS-IS（head 5bd0f9279）；工頭交件 tip d3a04a2958a",
+      "fleet_task": "01MASSMV6GZ231ZP3GB69SF3RZ"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "e814ebfc2a6f364a4d1fbad32be849f72aa22b32",
+      "after": "3afe8209b251a3207db46e2d755dd60dbd7cc6eb",
+      "status": "M"
+    }
+  ]
+}

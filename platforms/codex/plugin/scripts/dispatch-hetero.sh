@@ -3828,32 +3828,36 @@ dispatch_record_write_mode_mismatch() {
 }
 
 # review_verdict_from_log — print the last verdict token from $LOG, or nothing.
-# Matches a `VERDICT: <TOKEN>` or a bold known conclusion
-# **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start of a line
-# (JSON-escaped \\n sequences count as line breaks) or right after a JSON
-# string quote (raw logs carry the agent text inside a JSON envelope, e.g.
-# `"result":"**FIX-THEN-SHIP** ...`). A bold token mentioned inside prose
+# Matches a `VERDICT: <TOKEN>` anywhere on a line (legacy behavior), or a bold
+# known conclusion **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start
+# of a line (JSON-escaped \\n sequences count as line breaks) or right after a
+# JSON string quote (raw logs carry the agent text inside a JSON envelope,
+# e.g. `"result":"**FIX-THEN-SHIP** ...`). A bold token mentioned inside prose
 # (e.g. "I cannot determine whether **SHIP-AS-IS** applies") is NOT a verdict.
-# The last occurrence in the log wins. Prints only the token. No log content.
+# Both forms are scanned in one pass over the original text, earliest match
+# first, so neither form consumes the other; the last valid occurrence wins.
+# Prints only the token. No log content.
 review_verdict_from_log() {
   local log="${LOG:-}"
   [ -n "$log" ] && [ -r "$log" ] || return 0
   sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
-    function note(tok) { last = tok }
     {
-      # VERDICT: form, at line start or right after a JSON quote.
-      while (match($0, /VERDICT:[[:space:]]*[A-Z][A-Z-]*/)) {
-        if (RSTART == 1 || substr($0, RSTART - 1, 1) == "\"") {
-          note(substr($0, RSTART, RLENGTH)); sub(/^VERDICT:[[:space:]]*/, "", last)
+      rest = $0
+      while (rest != "") {
+        vpos = 0; vlen = 0; bpos = 0; blen = 0
+        if (match(rest, /VERDICT:[[:space:]]*[A-Z][A-Z-]*/)) { vpos = RSTART; vlen = RLENGTH }
+        if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
+        if (vpos == 0 && bpos == 0) break
+        if (bpos != 0 && (vpos == 0 || bpos < vpos)) {
+          # Bold conclusion: only at line start or after a JSON quote.
+          if (bpos == 1 || substr(rest, bpos - 1, 1) == "\"") {
+            last = substr(rest, bpos, blen); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
+          }
+          rest = substr(rest, bpos + blen)
+        } else {
+          last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last)
+          rest = substr(rest, vpos + vlen)
         }
-        $0 = substr($0, RSTART + RLENGTH)
-      }
-      # Bold known conclusions, at line start or right after a JSON quote.
-      while (match($0, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) {
-        if (RSTART == 1 || substr($0, RSTART - 1, 1) == "\"") {
-          note(substr($0, RSTART, RLENGTH)); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
-        }
-        $0 = substr($0, RSTART + RLENGTH)
       }
     }
     END { if (last != "") print last }

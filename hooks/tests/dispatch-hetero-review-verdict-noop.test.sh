@@ -151,6 +151,10 @@ printf '{"type":"result","result":"**FIX-THEN-SHIP** Gap: unguarded path"}\n' > 
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "FIX-THEN-SHIP" "(e) bold verdict after JSON quote counts"
 printf '{"type":"result","result":"I cannot determine whether **SHIP-AS-IS** applies"}\n' > "$VLOG"
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "" "(e) JSON prose mention after a word is not a verdict"
+printf '**FIX-THEN-SHIP** See VERDICT: REJECT for the alternative\n' > "$VLOG"
+assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "REJECT" "(e) bold then VERDICT: on one line takes the later VERDICT:"
+printf 'Conclusion: VERDICT: REJECT\n' > "$VLOG"
+assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "REJECT" "(e) legacy VERDICT: mid-line still counts"
 printf 'plain prose, no verdict\n' > "$VLOG"
 assert_eq "$(LOG="$VLOG" review_verdict_from_log)" "" "(e) no verdict prints empty"
 

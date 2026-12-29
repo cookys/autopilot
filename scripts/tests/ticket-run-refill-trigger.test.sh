@@ -235,6 +235,18 @@ wait_calls 1 || true
 assert_eq "$(call_count)" "1" "unset PER_SEAT: exactly one dispatch-refill call"
 assert_contains "$(cat "$REFILL_CALLS" 2>/dev/null)" "--target 100000" "unset PER_SEAT: the call carries --target 100000, not a binding 8"
 
+# ---- (a3) dispatch-hetero's own finished-row trigger, same unset env -> --target 100000 ----
+# The block reaches dispatch-refill.sh only through $SELF_DIR, so it is lifted out of the real
+# script and run against a stub directory.
+HET_DIR="$TEST_TMP/hetero-trigger"; mkdir -p "$HET_DIR"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$HET_DIR/calls" > "$HET_DIR/dispatch-refill.sh"
+awk '/^  if \[ "\$\{AUTOPILOT_AUTO_REFILL:-0\}" = "1" \]/{on=1} on{print} on && /^  fi$/{exit}' \
+  "$(dirname "$0")/../dispatch-hetero.sh" > "$HET_DIR/block.sh"
+env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_AUTO_REFILL=1 FLEET_ADDRESS=alpha IDENTITY_REPO_ROOT="$TEST_TMP" SELF_DIR="$HET_DIR" \
+  bash -c '. "$SELF_DIR/block.sh"; sleep 0.1' >/dev/null 2>&1
+for _ in $(seq 1 50); do [ -s "$HET_DIR/calls" ] && break; sleep 0.1; done
+assert_contains "$(cat "$HET_DIR/calls" 2>/dev/null)" "--target 100000" "hetero trigger, unset PER_SEAT: --target 100000, not a binding 8"
+
 # ---- (b) AUTOPILOT_AUTO_REFILL unset → 0 calls ----
 make_repo refill_off
 printf 'committed\n' > "$MODE_DIR/hetero"

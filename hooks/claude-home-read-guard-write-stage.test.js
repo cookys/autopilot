@@ -37,6 +37,10 @@ test('Write: shell script staged in /tmp that cats a protected session file is d
   denied(write(path.join(temp, 'stage.sh'), `#!/bin/sh\ncat ${otherSession}\n`));
 });
 
+test('Write: extensionless #!/usr/bin/env bash reader is denied', () => {
+  denied(write(path.join(temp, 'reader-env'), `#!/usr/bin/env bash\ncat ${otherSession}\n`));
+});
+
 test('Write: plain-text reader without shebang that opens a protected file is denied', () => {
   denied(write(path.join(temp, 'reader.txt'),
     `print(open(${JSON.stringify(otherSession)}).read())\n`));

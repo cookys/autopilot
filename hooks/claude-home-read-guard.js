@@ -4822,13 +4822,24 @@ function writtenScriptHit(input, payload) {
     return null;
   }
   const shebang = /^#!\s*(\S.*)?$/.exec(content.split('\n', 1)[0])?.[1] || '';
+  // Interpreter after an optional `env` launcher (#!/usr/bin/env [-S] [-flag val] bash).
+  const sbWords = shebang.split(/\s+/).filter(Boolean);
+  if (sbWords.length && path.basename(sbWords[0]) === 'env') {
+    sbWords.shift();
+    while (sbWords.length && sbWords[0].startsWith('-')) {
+      sbWords.shift();
+      if (/^-[S]+$/.test(sbWords[0] || '')) continue;
+      if (/^-(?:u|C|S|i)$/.test(sbWords[0] || '') && sbWords[1]) sbWords.shift();
+    }
+  }
+  const sbInterp = sbWords.length ? path.basename(sbWords[0]) : '';
   const ext = path.extname(String(dest)).toLowerCase();
   let lang = null;
-  if (/^(?:\/|[A-Za-z]:)?\S*(?:env\s+-\S+\s+)*(?:ba|z)?sh\b/.test(shebang) || ['.sh', '.bash'].includes(ext)) lang = 'shell';
-  else if (/\bnode\b/.test(shebang) || ['.js', '.mjs', '.cjs'].includes(ext)) lang = 'js';
-  else if (/\bpython3?(?:\.\d+)?\b/.test(shebang) || ext === '.py') lang = 'py';
-  else if (/\bruby\b/.test(shebang) || ext === '.rb') lang = 'ruby';
-  else if (/\bperl\b/.test(shebang) || ext === '.pl') lang = 'perl';
+  if (/^(?:ba|z)?sh$|^dash$/.test(sbInterp) || ['.sh', '.bash'].includes(ext)) lang = 'shell';
+  else if (sbInterp === 'node' || ['.js', '.mjs', '.cjs'].includes(ext)) lang = 'js';
+  else if (/^python3?(?:\.\d+)?$/.test(sbInterp) || ext === '.py') lang = 'py';
+  else if (sbInterp === 'ruby' || ext === '.rb') lang = 'ruby';
+  else if (sbInterp === 'perl' || ext === '.pl') lang = 'perl';
   if (!lang) {
     // No shebang or script extension: a reader staged as plain text (e.g. /tmp/reader.txt)
     // can still be run with an interpreter later. When the content carries an open/list

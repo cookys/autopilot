@@ -680,6 +680,16 @@
    "path": "scripts/lib/exam-sandbox.test.js",
    "category": "private_ip",
    "reason": "合成測試樣本：假內網位址用來驗證沙箱 etc 掃描遇到內網位址會停下報錯，非真實主機"
+  },
+  {
+   "path": "scripts/lib/cn-model-dispatch-gate.test.js",
+   "category": "private_ip",
+   "reason": "CN gate test: a host-fact brief containing a private-range address is the subject under test (must stay blocked)"
+  },
+  {
+   "path": "scripts/lib/data-class-policy.test.js",
+   "category": "email",
+   "reason": "CN gate test: an unrecognized git@ origin URL is the subject under test (private lane, exception-only pass)"
   }
  ]
 }

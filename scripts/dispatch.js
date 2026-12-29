@@ -37,7 +37,10 @@ function acceptance(text) {
 // the next run onto another engine; three reds stop the ticket.
 function redStateFile(id, commands, env = process.env) {
   const state = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
-  const hash = crypto.createHash('sha256').update(commands.join('\n')).digest('hex').slice(0, 16);
+  // JSON of the array, not join('\n'): ["a\nb"] and ["a","b"] must not share a
+  // red count (round-1 review acceptance-key-collision). Empty set: empty string.
+  const key = commands.length ? JSON.stringify(commands) : '';
+  const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
   return path.join(state, 'autopilot', 'dispatch-red', `${id}-${hash}.json`);
 }
 function loadReds(file) {
@@ -49,7 +52,19 @@ function loadReds(file) {
 }
 function saveReds(file, reds) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify({ reds }, null, 1)}\n`);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify({ reds }, null, 1)}\n`);
+    fs.renameSync(tmp, file);
+  } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; }
+}
+// Every reader and writer of a tally holds one lock file, so concurrent runs
+// cannot lose a red (round-1 review concurrent-red-counts). Holders keep it
+// for milliseconds; dispatch-config reclaims a stale lock after 30s.
+function withRedLock(file, fn) {
+  const held = config.withLockPath(`${file}.lock`, fn, { timeoutMs: 10000 });
+  if (!held.acquired) throw Error(`計數鎖取不到 ${file}.lock`);
+  return held.result;
 }
 // Same engine = same runner; two local engines are one engine unless their
 // model name prefix family (the leading letters) differs.
@@ -190,7 +205,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
-async function dispatch(o, repo, base, text, engines, redFile, reds) {
+async function dispatch(o, repo, base, text, engines, redFile) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
@@ -208,11 +223,21 @@ async function dispatch(o, repo, base, text, engines, redFile, reds) {
     last = await attempt(engines[i], o, repo, base, usedBranch, prompt, logFile, `${name}-${i + 1}`);
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
     if (last.status === 'verify_failed') {
-      reds.push({ engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() });
-      try { saveReds(redFile, reds); } catch { console.log('警告：驗收紅計數檔寫不進去，這次紅沒記上'); }
-      if (reds.length >= 3) console.log(redStopLine(reds));
+      const entry = { engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() };
+      let fresh;
+      try {
+        // Re-read under the lock and append: a concurrent run's red is never
+        // overwritten by this run's stale snapshot.
+        fresh = withRedLock(redFile, () => { const cur = loadReds(redFile); cur.push(entry); saveReds(redFile, cur); return cur; });
+      } catch (e) {
+        // Fail closed (round-1 review red-count-write-failure): an unrecorded
+        // red would let every later run start from zero and never switch or stop.
+        console.log(`錯誤：驗收紅計數寫不進去 — ${e.message} — 紅沒記上，計數不可信，停下（log：${dir}）`);
+        return 1;
+      }
+      if (fresh.length >= 3) console.log(redStopLine(fresh));
     } else if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
-      try { fs.unlinkSync(redFile); } catch {}
+      try { withRedLock(redFile, () => { try { fs.unlinkSync(redFile); } catch {} }); } catch {}
     }
     if (last.signal || !retry.includes(last.status)) break;
   }
@@ -244,7 +269,14 @@ async function main() {
   if (problems.length) return 2;
   if (o.check) { console.log('開工前檢查通過'); return 0; }
   const redFile = redStateFile(o.id, commands);
-  const reds = loadReds(redFile);
+  // Fail closed before dispatching (round-1 review red-count-write-failure): a
+  // tally that cannot be persisted would let every run start from zero.
+  const redDir = path.dirname(redFile);
+  try { fs.mkdirSync(redDir, { recursive: true }); fs.accessSync(redDir, fs.constants.W_OK); }
+  catch (e) { console.log(`錯誤：驗收紅計數目錄不可寫 — ${redDir}（${e.message}）— 不派工`); return 2; }
+  let reds;
+  try { reds = withRedLock(redFile, () => loadReds(redFile)); }
+  catch (e) { console.log(`錯誤：讀不到驗收紅計數 — ${e.message} — 不派工`); return 2; }
   if (reds.length >= 3) { console.log(redStopLine(reds)); return 1; }
   if (reds.length === 2) {
     const used = [...new Set(reds.map(familyKey))];
@@ -252,6 +284,6 @@ async function main() {
     if (!engines.length) { console.log(`沒有可換的引擎：前兩次驗收失敗都用過 ${used.join('、')}，候選裡沒有別家`); return 2; }
     text += `\n\n## 前兩次驗收失敗輸出\n\n${reds.map((r, i) => `### ${i + 1}. ${r.engine}\n\n${r.output || '（無輸出紀錄）'}`).join('\n\n')}\n`;
   }
-  return dispatch(o, repo, base, text, engines, redFile, reds);
+  return dispatch(o, repo, base, text, engines, redFile);
 }
 main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

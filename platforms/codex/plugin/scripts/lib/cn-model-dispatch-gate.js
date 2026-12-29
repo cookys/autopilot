@@ -419,16 +419,17 @@ function chainSeatSelectable(family, cwd, opts = {}) {
   if (fam === 'deepseek') return false;
   return true;
 }
-function originAllowlisted(cwd, opts) {
+function originAllowlisted(cwd, opts = {}) {
   const cwdRoot = repoRootOf(cwd);
   const roots = cwdRoot ? [cwdRoot] : declaredSourceRepos(opts);
   if (!roots.length) return false;
   const env = { ...process.env };
   for (const k of gitLocalEnvVarNames()) delete env[k];
+  const policyEnv = opts.env || process.env;
   for (const root of roots) {
     const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
     if (r.status !== 0 || r.error || !r.stdout) return false;
-    if (!repoAllowlistSlugs(env).includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
+    if (!repoAllowlistSlugs(policyEnv).includes(normalizeOriginSlug(String(r.stdout).trim()))) return false;
   }
   return true;
 }

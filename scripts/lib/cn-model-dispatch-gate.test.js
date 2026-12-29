@@ -326,3 +326,40 @@ test('(ra-legacy-slugs) legacy override without slugs falls back to model-pool; 
     else process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = savedOverride;
   }
 }));
+
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656 (slug-policy-env): originAllowlisted() resolves
+// slugs through the caller's policy environment (opts.env), not the git-subprocess env.
+// These tests pass the override via opts.env only — process.env is never touched.
+test('(ra-env-slugs) env-only override with empty slugs blocks allowlisted repo via opts.env', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-env-slugs');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-env-slugs');
+
+  // Override file: families include minimax, but slugs is explicitly empty.
+  const overrideFile = path.join(sandbox, 'env-empty-slugs.json');
+  fs.writeFileSync(overrideFile, JSON.stringify({ repo_allowlist_families: ['minimax'], repo_allowlist_slugs: [] }));
+
+  // Pass the override via opts.env only; process.env is NOT modified.
+  const envWithOverride = { ...env, AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: overrideFile };
+  const result = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env: envWithOverride });
+  assert.equal(result.allowed, false, 'env-only override with empty slugs blocks the repo');
+  assert.notEqual(result.cls, 'repo_allowlist', 'must not reach the repo_allowlist branch');
+}));
+
+test('(ra-env-legacy) env-only override with families only falls back to model-pool slugs via opts.env', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-env-legacy');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-env-legacy');
+
+  // Override file: families only, no slugs key — should fall back to model-pool.
+  const overrideFile = path.join(sandbox, 'env-legacy-families.json');
+  fs.writeFileSync(overrideFile, JSON.stringify({ repo_allowlist_families: ['minimax'] }));
+
+  // Pass the override via opts.env only; process.env is NOT modified.
+  const envWithOverride = { ...env, AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: overrideFile };
+  const result = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env: envWithOverride });
+  assert.equal(result.allowed, true, 'env-only legacy override falls back to model-pool slugs');
+  assert.equal(result.cls, 'repo_allowlist');
+}));

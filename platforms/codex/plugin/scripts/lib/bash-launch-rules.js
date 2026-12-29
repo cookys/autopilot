@@ -1013,6 +1013,10 @@ function lineOnlyHeadTail(rest) {
   return true;
 }
 function downstreamTrimmed(segs, i) {
+  // A stdout redirection on the grep itself sends the whole lines elsewhere before the pipe:
+  // `grep -rn TOKEN hooks > /dev/stderr | cut …` leaves the cut with nothing and prints everything.
+  const own = commandPosition(segs[i].text, { decode: true }).rest;
+  if (own.some((a) => /^(?:&|1?)>>?/.test(a))) return false;
   for (let j = i; segs[j] && segs[j].pipe; j += 1) {
     const next = segs[j + 1];
     if (!next || next.cond || next.lvl !== segs[j].lvl || next.list !== segs[j].list) return false;

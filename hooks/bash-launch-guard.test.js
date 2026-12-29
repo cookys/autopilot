@@ -754,6 +754,8 @@ const trimmedDenied = [
   "rg -H 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rnz 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rn 'TOKEN' hooks | tail -c100 | cut -d: -f1,2 | head",
+  "grep -rn 'TOKEN' hooks > /dev/stderr | cut -d: -f1,2 | head",
+  "grep -rn 'TOKEN' hooks 1> out.txt | cut -d: -f1,2 | head",
   "grep -rnE 'TOKEN( 紀律)?' docs | head",
   "grep -rnv 'Token 紀律' docs | head",
   "grep -rn -e 'Token 紀律' -e '.*' docs | head",

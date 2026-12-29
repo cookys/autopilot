@@ -36,10 +36,13 @@
  *      .ts .tsx .py .c .h .cc .cpp .cxx .hpp .rs .java .kt .swift .cs .go) a bare
  *      `ident.local` OUTSIDE strings and comments is property access (`doc.local === 1`),
  *      not a host — string/comment context comes from a small per-language lexical mask
- *      (every undetermined case keeps blocking). In the JS/TS family the mask also
- *      recognizes regex literals: a quote inside /"/ does not open a string, and a line
- *      whose lexical state touches a regex literal keeps the `.local` exemption off for
- *      the whole line (prefer over-blocking; no parser). Config/doc files (.json .yaml
+ *      (every undetermined case keeps blocking). In the JS/TS family the division-vs-regex
+ *      guess is gone: a line carrying any `/` that belongs to neither a `//` comment,
+ *      `/*` nor a star-slash close (a division or a regex boundary, never guessed — the
+ *      whole line is read as characters) keeps the `.local` exemption off for the whole
+ *      line, and such a line that also carries a backtick or `/*` (a multi-line
+ *      construct may swallow what follows) keeps it off for every later line of the
+ *      file — or of a diff's file section (prefer over-blocking; no parser). Config/doc files (.json .yaml
  *      .toml .md ...), unknown kinds, and — in a git diff — a hunk whose `+++ b/path`
  *      header names no code file (or no header at all; the leading +, - or space of a
  *      content line is not code) keep blocking. `.lan`, `.internal` and the host-name
@@ -207,16 +210,20 @@ function isDocRangeV4(host) {
 function escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 // The .local exemption needs to know per line whether a match is BARE code (property
-// access) or string/comment/regex material. The scanner has no parser, so this is a
+// access) or string/comment material. The scanner has no parser, so this is a
 // conservative heuristic: the exemption applies only when (a) the file kind is a known
-// code language by extension and (b) the match sits outside a string literal, comment and
-// regex literal per that language's simple lexical rules, and the line's state never
-// touched a regex literal. Everything undetermined — config/doc files, unknown extensions,
-// diff hunks without a determined code file — keeps blocking.
+// code language by extension and (b) the match sits outside a string literal or comment
+// per that language's simple lexical rules. In the JS/TS family a line carrying a bare
+// `/` (not part of `//`, `/*` or a star-slash close — a division or a regex boundary,
+// never guessed) keeps the exemption off for the whole line, and one that also carries
+// a backtick or `/*` keeps it off for every later line of the file/section. Everything
+// undetermined — config/doc files, unknown extensions, diff hunks without a determined
+// code file — keeps blocking.
 const HF_LANGS = {
-  // regex: the family's literals include regexes (the mask must not let a quote in /"/
-  // open a string, and a line whose state touches one keeps the .local exemption off).
-  js: { quotes: ['"', "'", '`'], line: ['//'], block: true, regex: true },
+  // The JS/TS family's regex literals are not recognized lexically: a line carrying a
+  // bare `/` (a division or a regex boundary) keeps the .local exemption off for the
+  // whole line (hfLineSlashed in makeHfContext), so the mask never guesses.
+  js: { quotes: ['"', "'", '`'], line: ['//'], block: true },
   py: { quotes: ['"', "'"], line: ['#'], block: false },
   c: { quotes: ['"'], line: ['//'], block: true },
   go: { quotes: ['"', '`'], line: ['//'], block: true },
@@ -233,43 +240,33 @@ function hfLangForName(name) {
   return HF_CODE_EXTS[path.extname(name).toLowerCase()] || null;
 }
 
-/** Kinds that may sit directly before a regex literal (an expression start whose last
- * token is a word). A full parser is out of scope — everything the heuristic cannot prove
- * to be division lands on the over-blocking side. */
-const HF_REGEX_PRECEDING_WORDS = new Set([
-  'return', 'typeof', 'void', 'delete', 'throw', 'case', 'in', 'of', 'new',
-  'do', 'else', 'yield', 'await', 'default',
-]);
-
-/** True when the `/` at `i` sits at an expression start (regex literal, not division):
- * no significant previous character (line start), or the previous significant character
- * is not an identifier character, digit or closer bracket (those precede division), or it
- * ends one of the keywords that may open an expression. */
-function hfIsRegexStart(content, i) {
-  let k = i - 1;
-  while (k >= 0 && (content[k] === ' ' || content[k] === '\t')) k -= 1;
-  if (k < 0) return true;
-  const ch = content[k];
-  if (/[A-Za-z0-9_$)\]]/.test(ch)) {
-    if (!/[A-Za-z_$]/.test(ch)) return false;   // a digit or a closer: division
-    let w = k;
-    while (w >= 0 && /[A-Za-z0-9_$]/.test(content[w])) w -= 1;
-    return HF_REGEX_PRECEDING_WORDS.has(content.slice(w + 1, k + 1));
+/** True when `line` carries a `/` that belongs to neither a `//` line comment, `/*`
+ * nor a star-slash close — i.e. a division or a regex-literal boundary. The JS/TS family
+ * no longer
+ * guesses which (the previous expression-start heuristic read `/` after `)` or `]` as
+ * division and let the quote in /"/ open a phantom string that un-hid the hostname):
+ * any such line keeps the `.local` exemption off for the whole line. The check is on
+ * the whole line's characters — no string awareness (prefer over-blocking). */
+function hfLineSlashed(line) {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] !== '/') continue;
+    const pre = line[i - 1], post = line[i + 1];
+    if (pre === '/' || post === '/' || pre === '*' || post === '*') continue;
+    return true;
   }
-  return true;   // operator, punctuation or any other: expression start (over-block)
+  return false;
 }
 
-/** Per-line lexical context for ONE line: `{mask, regex}`. `mask[k]` is true at every
- * position of `content` inside a string literal, a comment, or a regex literal, per the
- * language family. `regex` is true when this line's lexical state touches a regex
- * literal (the family recognizes them) — the caller then keeps the `.local` exemption
- * off for the WHOLE line (prefer over-blocking; no parser). `state` carries an open
- * block comment / multi-line string across lines (a regex literal never spans lines);
- * every uncertainty stays on the blocking side (protected = the match still counts). */
+/** Per-line lexical context for ONE line: `{mask}`. `mask[k]` is true at every
+ * position of `content` inside a string literal or a comment, per the language family.
+ * Regex literals are NOT recognized lexically: in the JS/TS family a line carrying a
+ * bare `/` keeps the `.local` exemption off for the whole line instead (makeHfContext's
+ * hfLineSlashed rule — no division-vs-regex guess). `state` carries an open block
+ * comment / multi-line string across lines; every uncertainty stays on the blocking
+ * side (protected = the match still counts). */
 function hfProtectedMask(content, lang, state) {
   const n = content.length;
   const mask = new Array(n).fill(false);
-  let regex = false;
   const paint = (a, b) => { for (let k = a; k < b; k++) mask[k] = true; };
   // Where does the string opened by the quote sequence `q` at/before `from` close on this
   // line? Returns the index just past the closing quote, or -1 when it is still open.
@@ -320,42 +317,26 @@ function hfProtectedMask(content, lang, state) {
       else { paint(i, end + 2); i = end + 2; }
       continue;
     }
-    if (lang.regex && content[i] === '/' && hfIsRegexStart(content, i)) {
-      // A regex literal: its body is literal content, NOT string material — a quote in
-      // /"/ must not open a string for the lines that follow. The scan skips to the
-      // closing / (escapes and [..] classes respected; an unclosed literal ends the line,
-      // regexes never span lines) and flags the line so the caller keeps the .local
-      // exemption off for it (a hostname in a regex body is over-blocked, not exempted).
-      let j = i + 1;
-      let inClass = false;
-      while (j < n) {
-        const c = content[j];
-        if (c === '\\' && j + 1 < n) { j += 2; continue; }
-        if (inClass) { if (c === ']') inClass = false; }
-        else if (c === '[') { inClass = true; }
-        else if (c === '/') { break; }
-        j += 1;
-      }
-      regex = true;
-      if (j < n) { paint(i, j + 1); i = j + 1; }
-      else { paint(i, n); i = n; }
-      continue;
-    }
     i += 1;
   }
-  return { mask, regex };
+  return { mask };
 }
 
 /** Per-line host-fact context for ONE input (the text being scanned): which language
  * family governs the .local exemption on each line. Plain input: the file's own extension
  * decides once (sourceName). A git/unified diff: the `+++ b/path` header decides per file
  * section — the section is undetermined (blocking) until a `+++` follows a `---` — and the
- * leading +, - or space of a content line is stripped before the lexical mask. */
+ * leading +, - or space of a content line is stripped before the lexical mask. In the
+ * JS/TS family a content line carrying a bare `/` (not part of `//`, `/*` or a
+ * star-slash close) keeps
+ * the .local exemption off for the whole line (localOff), and one that also carries a
+ * backtick or `/*` (a multi-line construct may swallow what follows) keeps it off for
+ * every later line of the section (state.killed; prefer over-blocking, no parser). */
 function makeHfContext(lines, sourceName) {
   const first = lines.find((l) => l.trim() !== '') || '';
   const isDiff = first.startsWith('diff --git ') || first.startsWith('--- ') || first.startsWith('+++ ');
   const plainLang = isDiff ? null : hfLangForName(sourceName);
-  const state = { block: false, q: null };
+  const state = { block: false, q: null, killed: false };
   let sectionLang = null;
   let pending = false;
   return {
@@ -365,7 +346,7 @@ function makeHfContext(lines, sourceName) {
       if (!isDiff) {
         codeLang = plainLang;
       } else if (line.startsWith('diff --git ')) {
-        sectionLang = null; state.block = false; state.q = null;
+        sectionLang = null; state.block = false; state.q = null; state.killed = false;
       } else if (line.startsWith('--- ')) {
         pending = true;   // old-file header: undetermined until the +++ names the new file
       } else if (line.startsWith('+++ ')) {
@@ -373,27 +354,44 @@ function makeHfContext(lines, sourceName) {
         let p = line.slice(4).trim();
         if (p.startsWith('b/') || p.startsWith('a/')) p = p.slice(2);
         sectionLang = p === '/dev/null' ? null : hfLangForName(p);
-        state.block = false; state.q = null;
+        state.block = false; state.q = null; state.killed = false;
       } else if (!pending && sectionLang && line.length > 0 && /^[+ -]/.test(line)) {
         content = line.slice(1);
         codeLang = sectionLang;
       }
       // Headers, hunk markers, \ No newline..., unknown sections: never code content.
       if (codeLang) {
+        const wasClosed = !(state.q || state.block);
         const r = hfProtectedMask(content, HF_LANGS[codeLang], state);
-        return { content, codeLang, mask: r.mask, regex: r.regex };
+        let localOff = false;
+        if (codeLang === 'js') {
+          const slashed = hfLineSlashed(content);
+          if (slashed) {
+            localOff = true;
+            if (content.includes('`') || content.includes('/*')) state.killed = true;
+            // A slashed line that STARTED fresh: its quotes may sit inside a regex body
+            // (a phantom string) or a division may have opened none at all — whatever
+            // state the line opened is suspect and is discarded, so a later line's real
+            // string is still masked. A line that started inside an open string/comment
+            // keeps its carried state (that open construct is real).
+            if (wasClosed) { state.q = null; state.block = false; }
+          } else if (state.killed) {
+            localOff = true;
+          }
+        }
+        return { content, codeLang, mask: r.mask, localOff };
       }
-      return { content, codeLang: null, mask: null, regex: false };
+      return { content, codeLang: null, mask: null, localOff: false };
     },
   };
 }
 
 /** Kinds 1-3 on one line: ordered, deduplicated candidate tokens.
  * ctx (from makeHfContext) carries the line's code context: only the `.local` suffix is
- * exempt, and only when the line is bare code (outside strings, comments and regex
- * literals) of a known code file — and the line's state never touched a regex literal
- * (that keeps the exemption off for the whole line: over-block, not parse). `.lan`/
- * `.internal`, the other kinds and the host-name list are unaffected. */
+ * exempt, and only when the line is bare code (outside strings and comments) of a known
+ * code file — and, in the JS/TS family, the line is not bare-`/`-slashed and no earlier
+ * slashed line carried a backtick or `/*` (ctx.localOff — over-block, no division guess).
+ * `.lan`/`.internal`, the other kinds and the host-name list are unaffected. */
 function hostFactCandidates(line, ctx) {
   const out = [];
   const push = (s) => { if (s && !out.includes(s)) out.push(s); };
@@ -432,12 +430,13 @@ function hostFactCandidates(line, ctx) {
   }
   for (const m of (ctx ? ctx.content : line).matchAll(RE_HOST_SUFFIX)) {
     // Only `.local` is context-exempt: a bare-code match in a known code file is property
-    // access. Strings, comments and regex literals (mask true) and every non-code context
-    // keep blocking; a line whose state touched a regex literal (ctx.regex) keeps the
-    // exemption off too — the mask cannot prove what a regex body hides, so over-block.
+    // access. Strings and comments (mask true) and every non-code context keep blocking;
+    // in the JS/TS family a line with a bare `/` — a division or a regex boundary, the
+    // mask cannot prove which — or a line after such a line that carried a backtick or
+    // `/*` (ctx.localOff) keeps the exemption off too: over-block, never guess.
     if (ctx && ctx.codeLang) {
       const suffix = m[0].slice(m[0].lastIndexOf('.') + 1);
-      if (/^local$/i.test(suffix) && !ctx.regex && !ctx.mask[m.index]) continue;
+      if (/^local$/i.test(suffix) && !ctx.localOff && !ctx.mask[m.index]) continue;
     }
     push(m[0]);
   }

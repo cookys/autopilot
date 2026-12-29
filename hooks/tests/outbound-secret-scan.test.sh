@@ -353,11 +353,10 @@ assert_contains "$HF_OUT" ":4: host_fact" "hostfact local-ctx js: a .local in a 
 assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx js: bare doc.local === is property access, not a host"
 assert_not_contains "$HF_OUT" ":2:" "hostfact local-ctx js: bare table.local, is property access, not a host"
 assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js: matched text never printed"
-# JS regex literals: the mask must not let a quote inside /"/ open a phantom string that
-# un-hides the next line's string hostname, and a line whose lexical state touches a regex
-# literal keeps the .local exemption off (a hostname in a regex body is over-blocked, not
-# exempted — the heuristic is not a parser). Fictional hostnames only; red on the mask
-# without regex-literal support.
+# A slashed line (a bare `/` — division or regex boundary, never guessed) keeps the .local
+# exemption off for the whole line, and the quotes of a slashed line that started fresh are
+# discarded (a quote in /"/ is a phantom, not a string) so the next line's real string
+# hostname still hits. Fictional hostnames only.
 HF_RE_JS="$TEST_TMP/hf-ctx-regex.js"
 { printf 'const re = /"/;\n'
   printf 'const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_RE_JS"
@@ -382,6 +381,49 @@ HF_RE3_JS="$TEST_TMP/hf-ctx-regex3.js"
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE3_JS" 2>&1)"
 assert_eq "1" "$?" "hostfact local-ctx js regex: /x\\.local/ does not loosen the string hit below it"
 assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx js regex: the string line still hits"
+# Round 3: the division-vs-regex guess is gone. Any `/` that belongs to neither `//`, `/*`
+# nor a star-slash close (a division or a regex boundary, never guessed) keeps the .local
+# exemption off for the whole line; a slashed line that also carries a backtick or `/*`
+# (a multi-line construct may swallow what follows) keeps it off for every later line of
+# the file. Fictional hostnames only; red on the old expression-start heuristic, which read
+# a `/` after `)` or `]` as division and let the quote in /"/ open a phantom string that
+# un-hid the hostname.
+HF_SLASH_JS="$TEST_TMP/hf-ctx-slash.js"
+{ printf 'if (x) /"/; const host = "%s";\n' "$HF_PRINTER7"
+  printf 'if (ready) /%s/.test(url);\n' "$HF_NODE7"
+  printf 'a[0]/"/; const h = "%s";\n' "$HF_PRINTER7"; } > "$HF_SLASH_JS"
+node "$SCAN" "$HF_SLASH_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact slash js: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_SLASH_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact slash js: a slashed line's .local is blocked, no division guess"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact slash js: the )-preceded slash line is a hit"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact slash js: a hostname in a regex body is a hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact slash js: the ]-preceded slash line is a hit"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact slash js: matched text never printed"
+# 對照題: a line with no `/` at all keeps the exemption (property access is not a host),
+# and a lone slashed line without a backtick or `/*` kills nothing below it.
+HF_SLASH_OK_JS="$TEST_TMP/hf-ctx-slashok.js"
+{ printf 'if (doc.local === 1) return;\n'
+  printf 'const t = table.local,\n'
+  printf 'const p = p.local_only\n'
+  printf 'const re = /x/;\n'
+  printf 'const doc2 = %s;\n' "$HF_NODE7"; } > "$HF_SLASH_OK_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_SLASH_OK_JS" 2>&1)"
+assert_eq "0" "$?" "hostfact slash ok js: no-slash lines and a lone slashed line keep the exemption"
+# A slashed line that also carries a backtick or `/*` turns the .local exemption off for
+# every later line of the file (red on the old rules: the bare .local below was property
+# access).
+HF_REST_JS="$TEST_TMP/hf-ctx-restoff.js"
+{ printf 'const t = `${h} /x/`;\n'
+  printf 'const doc = %s;\n' "$HF_NODE7"
+  printf '/* c */ const re = /y/;\n'
+  printf 'const doc2 = %s;\n' "$HF_PRINTER7"
+  printf 'if (doc.local === 1) return;\n'; } > "$HF_REST_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_REST_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact restoff js: a slashed backtick line turns the exemption off below"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact restoff js: the bare .local below the rest-off line is a hit"
+assert_contains "$HF_OUT" ":4: host_fact" "hostfact restoff js: the later bare .local is a hit too"
+assert_not_contains "$HF_OUT" "$HF_NODE7" "hostfact restoff js: matched text never printed"
 HF_CODE_PY="$TEST_TMP/hf-ctx-attr.py"
 { printf 'p.local = None\n'
   printf 'host = "%s"\n' "$HF_PRINTER7"

@@ -97,6 +97,8 @@ case "${MUTATE:-none}" in
   track) git -C "$MAIN_SBX" branch -f other origin/develop ;;
   deltrack) git -C "$MAIN_SBX" branch -D tracked ;;
   corecfg) git -C "$MAIN_SBX" config core.something fixture ;;
+  archive) git -C "$MAIN_SBX" update-ref refs/archive/dispatch/sibling-run-1 "$(git -C "$MAIN_SBX" rev-parse HEAD)" ;;
+  identitycfg) git -C "$MAIN_SBX" config user.name sibling; git -C "$MAIN_SBX" config autopilot.testidentitygate 1 ;;
   worktree) git -C "$MAIN_SBX" worktree add -q -b other-wt-branch "$OTHER_WT" HEAD ;;
   switch) git -C "$MAIN_SBX" checkout -q side-branch ;;
 esac
@@ -173,6 +175,20 @@ OUT="$(run hetero/day-look/k corecfg)"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "(7) an unrelated config key is still a mutation"
 assert_contains "$OUT" 'component cfg changed' "(7) …and the delta names cfg"
 git -C "$SBX" config --unset core.something
+
+OUT="$(run hetero/day-look/arch archive)"
+assert_contains "$OUT" '"status": "committed"' "sibling dispatch archive ref is bookkeeping, not a main-checkout mutation"
+assert_not_contains "$OUT" 'main_checkout_mutated' "archive …no boundary_code"
+assert_eq "0" "$(git -C "$SBX" rev-parse --verify --quiet refs/archive/dispatch/sibling-run-1 >/dev/null; echo $?)" "archive fixture: the sibling archive ref really exists"
+git -C "$SBX" update-ref -d refs/archive/dispatch/sibling-run-1
+
+OUT="$(run hetero/day-look/ident identitycfg)"
+assert_contains "$OUT" '"status": "committed"' "sibling identity config is bookkeeping, not a main-checkout mutation"
+assert_not_contains "$OUT" 'main_checkout_mutated' "identitycfg …no boundary_code"
+assert_eq "sibling" "$(git -C "$SBX" config --get user.name)" "identitycfg fixture: user.name really changed"
+assert_eq "1" "$(git -C "$SBX" config --get autopilot.testidentitygate)" "identitycfg fixture: autopilot.testidentitygate really changed"
+git -C "$SBX" config --unset user.name
+git -C "$SBX" config --unset autopilot.testidentitygate
 
 OUT="$(run hetero/day-look/w worktree)"
 assert_contains "$OUT" '"status": "committed"' "(2) another worktree added during the round is not a mutation"

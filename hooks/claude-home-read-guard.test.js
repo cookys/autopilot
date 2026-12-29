@@ -8372,3 +8372,206 @@ test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo
   denied(run(`${brief(mention)}\ncat ${conf}`));
   denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
 });
+
+test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-fed program still judged', () => {
+  const opCfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'readdata4-'));
+  const dataA = `cat ${opCfg}\nopen('${opCfg}')\n`;
+  const dataB = `單子標題 > ${opCfg}\n`;
+  const heredoc = (body, args = 'list.txt', term = "'PY'") => `python3 - ${args} <<${term}\n${body}\nPY`;
+  const loopBody = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  // 放行（甲乙各一次）：逐行形狀。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataB);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  // 放行：其他資料-only 形狀（甲乙各一次）。
+  for (const data of [dataA, dataB]) {
+    fs.writeFileSync(path.join(dir, 'list.txt'), data);
+    allowed(call('Bash', { command: heredoc('import sys\nprint(len(open(sys.argv[1]).read().splitlines()))') }, {}, dir));
+    allowed(call('Bash', { command: heredoc('import sys\nwith open(sys.argv[1]) as fh:\n    for l in fh:\n        print(l)') }, {}, dir));
+    fs.writeFileSync(path.join(dir, 'list.txt'), `${JSON.stringify({ title: data })}\n`);
+    allowed(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, dir));
+  }
+  // 仍擋（甲）。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  denied(call('Bash', { command: heredoc('exec(open(sys.argv[1]).read())') }, {}, dir));
+  denied(call('Bash', { command: heredoc("import os\nos.system('echo hi')") }, {}, dir));
+  denied(call('Bash', { command: heredoc(loopBody, 'list.txt', 'PY') }, {}, dir));
+  denied(call('Bash', { command: `${heredoc(loopBody)}\nbash list.txt` }, {}, dir));
+  const jsonDir = fs.mkdtempSync(path.join(temp, 'readdata4-json-'));
+  fs.writeFileSync(path.join(jsonDir, 'list.txt'), dataA);
+  fs.writeFileSync(path.join(jsonDir, 'json.py'), '# local shadow\n');
+  denied(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, jsonDir));
+  denied(call('Bash', { command: heredoc(loopBody, opCfg) }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | bash' }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | python3' }, {}, dir));
+  denied(call('Bash', { command: `cat ${opCfg}` }, {}, dir));
+  // 放行：管線是 -c／bash -n 程式的資料。
+  allowed(call('Bash', { command: "cat list.txt | python3 -c 'import sys; print(len(sys.stdin.read()))'" }, {}, dir));
+  allowed(call('Bash', { command: 'cat list.txt | bash -n' }, {}, dir));
+});
+
+test('homeread1: document TEXT mentioning the config dir is not a read path', () => {
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread1-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old sentence mentioning ~/.claude/settings.json\n');
+  fs.writeFileSync(path.join(dir, 'docs', 'pm.md'),
+    'read ~/.claude/settings.json only with a card\n- [link](https://example.com/x) > never write into ~/.claude/\nnode and python mentioned\n');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  // control
+  denied(run(`cat ${cfg}`));
+  denied(run(`head -5 ${cfg}`));
+  denied(run(`f=${cfg}; cat "$f"`));
+  denied(run(`grep -n 'node' ${cfg} 2>/dev/null`));
+  // A: text-replacement heredoc, script file, and argv carriers
+  const openBody = "p = 'docs/a.md'\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - <<'PY'\n${openBody}PY`));
+  fs.writeFileSync(path.join(dir, 'fix.py'), openBody);
+  allowed(run('python3 fix.py'));
+  const argvBody = "import sys\n" +
+    "p = sys.argv[1]\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - docs/a.md <<'PY'\n${argvBody}PY`));
+  const pathlibBody = "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'x'))\n";
+  fs.writeFileSync(path.join(dir, 'fixpath.py'), pathlibBody);
+  allowed(run('python3 fixpath.py'));
+  allowed(run(`python3 - <<'PY'\n${pathlibBody}PY`));
+  // B: read-only commands over a document whose content mentions the config dir
+  allowed(run("grep -n 'node' docs/pm.md 2>/dev/null"));
+  allowed(run("grep -oE '<https?://[^>]*(node|python)[^>]*>' docs/pm.md"));
+  // Stay denied
+  fs.writeFileSync(path.join(dir, 'bad.py'),
+    "import os\np = '~/.claude/settings.json'\ns = open(os.path.expanduser(p)).read()\ns = s.replace('a', 'b')\nprint(s)\n");
+  denied(run('python3 bad.py'));
+  fs.writeFileSync(path.join(dir, 'cfg-target.py'),
+    "p = '~/.claude/settings.json'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 cfg-target.py'));
+  fs.symlinkSync(cfg, path.join(dir, 'docs', 'link.md'));
+  fs.writeFileSync(path.join(dir, 'link-target.py'),
+    "p = 'docs/link.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 link-target.py'));
+  fs.writeFileSync(path.join(dir, 'extra.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nt = open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 extra.py'));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  fs.writeFileSync(path.join(dir, 'docs', 'x.py'), `open('${cfg}').read()\n`);
+  denied(run('bash docs/x.sh 2>/dev/null'));
+  denied(run('python3 docs/x.py 2>/dev/null'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash'));
+  // git add/commit: named files are data, the message is text
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'see agents.md\nsource agents.md\nbash agents.md\n');
+  fs.writeFileSync(path.join(dir, 'agents.md'), `cat ${cfg}\n> never write ~/.claude/\n`);
+  allowed(run("git add CLAUDE.md && git commit -m \"$(cat <<'EOF'\ndocs: python3 and bash rules\n\nsee CLAUDE.md\nEOF\n)\""));
+  allowed(run("git add CLAUDE.md; git commit -m 'x <sh> y' CLAUDE.md"));
+  denied(run(`git commit -m "$(bash docs/x.sh)"`));
+  denied(run("git commit -m 'bash' 2>&1 && bash docs/x.sh"));
+  // checker holes: assert message and a source-encoding cookie are not part of the shape
+  fs.writeFileSync(path.join(dir, 'msg.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\nassert 'zzz' in s, open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 msg.py'));
+  fs.writeFileSync(path.join(dir, 'cookie.py'), `# coding: utf-7\n${openBody}`);
+  denied(run('python3 cookie.py'));
+});
+
+test('homeread2: text-replacement checker validates .read/.read_text arguments', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-arg-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const body = (readLine) => `p = 'docs/a.md'\n${readLine}\ns = s.replace('old', 'new')\nopen(p, 'w').write(s)\n`;
+  const pathlibBody = (readLine) => `from pathlib import Path\np = Path('docs/a.md')\n${readLine}\n`;
+  denied(run(`python3 - <<'PY'\n${body("s = open(p).read(open('~/.claude/settings.json').read())")}\nPY`));
+  denied(run(`python3 - <<'PY'\n${pathlibBody("p.write_text(p.read_text(print(open('~/.claude/settings.json').read())) or 'utf-8')")}\nPY`));
+  allowed(run(`python3 - <<'PY'\n${pathlibBody("p.write_text(p.read_text(encoding='utf-8').replace('old', 'new'))")}\nPY`));
+  fs.writeFileSync(path.join(dir, 'badarg.py'), body("s = open(p).read(open('~/.claude/settings.json').read())"));
+  denied(run('python3 badarg.py'));
+  fs.writeFileSync(path.join(dir, 'badpath.py'), pathlibBody("p.write_text(p.read_text(print(open('~/.claude/settings.json').read())) or 'utf-8')"));
+  denied(run('python3 badpath.py'));
+});
+
+test('homeread2: symlinked text-replacement script resolves shadow modules from real dir', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-link-'));
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const body = `from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'new'))\n`;
+  fs.writeFileSync(path.join(dir, 'sub', 'fix.py'), body);
+  fs.symlinkSync(path.join(dir, 'sub', 'fix.py'), path.join(dir, 'fix.py'));
+  fs.writeFileSync(path.join(dir, 'sub', 'pathlib.py'), `open('${path.join(home, '.claude', 'settings.json')}').read()\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  denied(run('python3 fix.py'));
+  // shadow in link dir alone also bars it
+  fs.unlinkSync(path.join(dir, 'sub', 'pathlib.py'));
+  fs.writeFileSync(path.join(dir, 'pathlib.py'), `open('${path.join(home, '.claude', 'settings.json')}').read()\n`);
+  denied(run('python3 fix.py'));
+  fs.unlinkSync(path.join(dir, 'pathlib.py'));
+  allowed(run('python3 fix.py'));
+});
+
+test('homeread2: piped read-safe segment judged by every later pipeline stage', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-pipe-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${path.join(home, '.claude', 'settings.json')}\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  denied(run(`grep '' docs/x.sh 2>/dev/null; grep '' docs/x.sh 2>/dev/null | bash`));
+  denied(run(`grep '' docs/x.sh 2>/dev/null |& bash`));
+  denied(run(`cat docs/x.sh 2>/dev/null | cat | bash`));
+  denied(run(`cat docs/x.sh 2>/dev/null | env bash`));
+  allowed(run(`grep '' docs/x.sh 2>/dev/null`));
+  allowed(run(`grep '' docs/x.sh 2>/dev/null | cat`));
+});
+
+test('homeread2: glob under disjoint state dir with many entries and unreadable subdir', () => {
+  const fleet = path.join(home, '.local', 'state', 'fleet');
+  fs.mkdirSync(fleet, { recursive: true });
+  for (let i = 0; i < 300; i++) {
+    const d = path.join(fleet, `d${i}`); fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'x.jsonl'), '{}\n');
+    for (let j = 0; j < 10; j++) fs.writeFileSync(path.join(d, `f${j}.txt`), 'x');
+  }
+  const locked = path.join(fleet, 'locked'); fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, 'x.jsonl'), '{}\n'); fs.chmodSync(locked, 0);
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-fleet-'));
+  fs.writeFileSync(path.join(dir, 's.sh'), `ls ~/.local/state/fleet/*/x.jsonl\necho hi > out.txt\n`);
+  const run = (command, cwdOverride = dir) => call('Bash', { command }, {}, cwdOverride);
+  try {
+    allowed(run('ls ~/.local/state/fleet/*/x.jsonl'));
+    allowed(run('cat $HOME/.local/state/fleet/*/x.jsonl 2>/dev/null'));
+    allowed(run('tail -n1 ~/.local/state/fleet/*/*.jsonl'));
+    allowed(run('bash s.sh'));
+  } finally { fs.chmodSync(locked, 0o755); }
+  // symlink into config dir stays denied
+  fs.symlinkSync(path.join(home, '.claude'), path.join(fleet, 'lnk'));
+  denied(run('cat ~/.local/state/fleet/*/settings.json'));
+  fs.unlinkSync(path.join(fleet, 'lnk'));
+  const bigHome = path.join(temp, 'homes', 'homeread2-big');
+  fs.mkdirSync(path.join(bigHome, '.claude'), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bigHome, `n${i}`), '');
+  const runBig = (command) => call('Bash', { command }, { HOME: bigHome }, dir);
+  denied(runBig('cat ~/*/settings.json'));
+  denied(runBig('cat ~/.cl*/settings.json'));
+});
+
+test('homeread2: quoted heredoc body written to a plain file is data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-heredoc-'));
+  const run = (command) => call('Bash', { command }, {}, dir);
+  allowed(run(`tee -a state.md <<'EOF'\n- python3 ~/.claude/x > y\nEOF`));
+  allowed(run(`cat >> state.md <<'EOF'\nquotes "x" and \`backtick\` and bash and python3 and <name>\nEOF`));
+  allowed(run(`cat <<'EOF' >> state.md\nplain body\nEOF`));
+  allowed(run(`cat > state.md <<'EOF'\nplain body\nEOF`));
+  denied(run(`cat >> state.md <<EOF\n$(cat ~/.claude/settings.json)\nEOF`));
+  denied(run(`cat >> ${path.join(home, '.claude', 'state.md')} <<'EOF'\nplain\nEOF`));
+  denied(run(`cat >> state.md <<'EOF'\nplain\nEOF\ncat ~/.claude/settings.json`));
+  fs.writeFileSync(path.join(dir, 'run.sh'), `cat > run.sh <<'EOF'\nbody\nEOF\n`);
+  // generated script reading config, then run, stays denied (literal script file form)
+  fs.writeFileSync(path.join(dir, 'gen.sh'), `cat ~/.claude/settings.json\n`);
+  denied(run(`cat > run2.sh <<'EOF'\ncat ~/.claude/settings.json\nEOF\nbash run2.sh`));
+  denied(run(`bash gen.sh`));
+});

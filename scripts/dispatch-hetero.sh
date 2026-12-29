@@ -3828,7 +3828,7 @@ dispatch_record_write_mode_mismatch() {
 }
 
 # review_verdict_from_log — print the last verdict token from $LOG, or nothing.
-# Matches a `VERDICT: <TOKEN>` anywhere on a line (legacy behavior), or a bold
+# Matches a `VERDICT: <known conclusion>` anywhere on a line, or a bold
 # known conclusion **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start
 # of a line (JSON-escaped \\n sequences count as line breaks) or right after a
 # JSON string quote (raw logs carry the agent text inside a JSON envelope,
@@ -3845,18 +3845,19 @@ review_verdict_from_log() {
       rest = $0; seen = 0
       while (rest != "") {
         vpos = 0; vlen = 0; bpos = 0; blen = 0
-        if (match(rest, /VERDICT:[[:space:]]*[A-Z][A-Z-]*/)) { vpos = RSTART; vlen = RLENGTH }
+        if (match(rest, /VERDICT:[[:space:]]*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)([^A-Z]|$)/)) { vpos = RSTART; vlen = RLENGTH }
         if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
         if (vpos == 0 && bpos == 0) break
         if (bpos != 0 && (vpos == 0 || bpos < vpos)) {
           # Bold conclusion: only at the start of the ORIGINAL line or right
-          # after a JSON quote in it (seen tracks chars already consumed).
-          if (seen + bpos == 1 || substr($0, seen + bpos - 1, 1) == "\"") {
+          # after an unescaped JSON quote in it (seen tracks chars already
+          # consumed); an escaped quote \" inside prose is not a boundary.
+          if (seen + bpos == 1 || (substr($0, seen + bpos - 1, 1) == "\"" && (seen + bpos < 2 || substr($0, seen + bpos - 2, 1) != "\\"))) {
             last = substr(rest, bpos, blen); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
           }
           seen += bpos + blen - 1; rest = substr(rest, bpos + blen)
         } else {
-          last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last)
+          last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last); sub(/[^A-Z-].*$/, "", last)
           seen += vpos + vlen - 1; rest = substr(rest, vpos + vlen)
         }
       }

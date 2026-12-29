@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -915,6 +915,7 @@ function grepScope(name, args, git = false) {
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
+      else if (long === 'line-number' || long === 'with-filename') out.line = true;
       else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
       else if (long === 'fixed-strings') fixed = true;
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
@@ -927,6 +928,7 @@ function grepScope(name, args, git = false) {
       if (values.includes(ch)) { value(ch, a.slice(k + 1) || args[i += 1] || ''); break; }
       if (/[EGP]/.test(ch)) regex = true; // with -F as well, which one wins is not certain
       if (namesOnly.includes(ch)) out.names = true;
+      else if (ch === 'n' || ch === 'H') out.line = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
       else if (!rg && !git && /[rR]/.test(ch)) out.recursive = true;
@@ -953,13 +955,71 @@ function grepReadsSource(scope, kind) {
     && scope.files.every((f) => (isSourcePath(f) && kind(f) !== 'other')
       || (kind(f) !== 'file' && kind(f) !== 'other' && !/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
 }
+// Downstream proof that a grep's output is cut to file:line before it reaches the transcript:
+// `cut -d: -f1,2` / `-f1` or `awk -F: '{print $1":"$2}'` (head/tail in between do not undo it).
+// Any other stage, a range, a char/byte cut, or a delimiter other than ':' leaves the content reachable.
+function trimmedCut(rest) {
+  let delim = null; let fields = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a) || !a.startsWith('-')) return false;
+    if (a === '-s') continue;
+    if (a === '-d') { delim = rest[++i]; continue; }
+    if (a.startsWith('-d')) { delim = a.slice(2); continue; }
+    if (a === '-f') { fields = rest[++i]; continue; }
+    if (a.startsWith('-f')) { fields = a.slice(2); continue; }
+    return false;
+  }
+  return delim === ':' && !!fields && fields.split(',').every((f) => /^\d+$/.test(f) && Number(f) >= 1 && Number(f) <= 2);
+}
+function trimmedAwk(rest) {
+  let delim = null; const words = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (REDIR_RE.test(a)) return false;
+    if (a === '-F') { delim = rest[++i]; continue; }
+    if (a.startsWith('-F')) { delim = a.slice(2); continue; }
+    if (a.startsWith('-')) return false;
+    words.push(a);
+  }
+  return delim === ':' && words.length === 1
+    && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(words[0]);
+}
+function downstreamTrimmed(segs, i) {
+  for (let j = i; segs[j] && segs[j].pipe; j += 1) {
+    const next = segs[j + 1];
+    if (!next || next.cond || next.lvl !== segs[j].lvl || next.list !== segs[j].list) return false;
+    const { head, rest } = commandPosition(next.text, { decode: true });
+    const name = path.posix.basename(head || '');
+    if (name === 'cut' && trimmedCut(rest)) return true;
+    if (name === 'awk' && trimmedAwk(rest)) return true;
+    if ((name === 'head' || name === 'tail') && rest.every((a) => a.startsWith('-') || a === '2>&1' || a === '2>/dev/null')) continue;
+    return false;
+  }
+  return false;
+}
+// A key word inside a longer literal phrase ('Token 紀律'): the line must carry the extra word too,
+// so a bare key-name search over a directory stays denied while a chapter/term search passes.
+function phraseBeyondKey(pattern) {
+  return /[一-鿿]/u.test(pattern) || /\s[\p{L}\p{N}]/u.test(pattern);
+}
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
+  // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
+  // Only a grep over named operands whose output carries file:line (rg/git grep print them by default;
+  // grep needs -n/-H or a recursive walk, which implies filenames) can be field-cut safely.
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && scope.files.length
+    && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
+    && (name === 'rg' || ctx.git || scope.line || scope.recursive)) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
+  if ((feed === 'none' || feed === 'clean') && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
+    && scope.patterns.every((p) => !SECRET_GREP_NAME.test(p) || phraseBeyondKey(p))) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
 }
@@ -1237,7 +1297,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   }
   if (['bash', 'sh', 'zsh', 'dash'].includes(name)) {
     const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-    return i >= 0 && secretText(args[i + 1] || '', depth + 1, null, ctx.named);
+    return i >= 0 && secretText(args[i + 1] || '', depth + 1, null, ctx.named) !== -1;
   }
   const operands = args.filter((a) => !REDIR_RE.test(a));
   if (name === 'printenv') return !args.some((a) => a === '--help' || a === '--version');
@@ -1502,13 +1562,21 @@ function relativeMaskBlocked(segs, sinkIndex, hookCwd) {
   const first = segs[1].text.split(/\s+/)[0];
   return !first.includes('/') || commandPosition(segs[1].text, { decode: true }).head !== first;
 }
+// 0-based index among top-level (sourceDepth 0) segments only: a hit inside $(…) or bash -c
+// is reported at the segment the caller actually wrote.
+function topIndex(segs, i) {
+  let n = -1;
+  for (let k = 0; k <= i; k += 1) if (!segs[k].sourceDepth) n += 1;
+  return n;
+}
 function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentialFile(cmd)) {
-  if (depth > MAX_EXPAND_DEPTH) return false;
+  if (depth > MAX_EXPAND_DEPTH) return -1;
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
   const segs = expandSegments(text);
   const picked = PICK_HINT_RE.test(text) ? pickedReads(joinedSegments(text, segs)).hits : null;
-  return segs.some((seg, i) => {
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
     const pos = commandPosition(seg.text, { retain: SECRET_RETAIN, decode: true });
     const next = segs[i + 1];
     // Only an immediate pipe into a sanitizer exempts grep. A name elsewhere
@@ -1523,12 +1591,13 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
       ? repoMaskTrusted(sink, maskBase)
       : !relativeMaskBlocked(segs, i + 1, hookCwd) && repoMaskTrusted(sink, maskBase));
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
-    if (fullyMasked) return false;
-    if (repoMaskTrusted(pos.head, maskBase)) return false;
-    if (picked && picked.has(i)) return true;
+    if (fullyMasked) continue;
+    if (repoMaskTrusted(pos.head, maskBase)) continue;
+    if (picked && picked.has(i)) return topIndex(segs, i);
     const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
-    return secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
-  });
+    if (secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, trimmed: downstreamTrimmed(segs, i), feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) })) return topIndex(segs, i);
+  }
+  return -1;
 }
 const RM_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash']);
 // ---- Files picked by a credential-like NAME, then printed: `git ls-files | grep key | xargs cat`, a loop over that list, find -exec ----
@@ -1985,9 +2054,12 @@ function detectSecretPrint(cmd, opts) {
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     secretKeyWalkDeny = false;
     const hit = secretText(cmd, 0, cwd);
-    if (!hit) return null;
+    if (hit === -1) return null;
+    // Name the triggering segment (1-based, by shell segment) so the rewrite targets one stage,
+    // without echoing any command text.
+    const segment = `（觸發段：第 ${hit + 1} 段）`;
     // The whole-dir key-name walk is the one case that gets the extra sentence (guardmsg4b).
-    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT : SECRET_MESSAGE };
+    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT + segment : SECRET_MESSAGE + segment };
   }
   catch (e) {
     if (opts && opts.strict) throw e; // the caller blocks what could not be judged

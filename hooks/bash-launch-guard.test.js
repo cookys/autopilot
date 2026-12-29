@@ -534,7 +534,9 @@ test('守門修正: mask coverage, relative mask paths, and awk/sed clusters', (
 const secretDenial = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。 (secret-print)';
 // block-mode denial additionally carries the fix+doc tail (hooks/lib/gate-hint.js,
 // Fleet-Task 01M803Z0SF3MQG07WYWH3TH25T); the warn-mode advisory does not.
-const secretDenialBlocked = secretDenial + '修正：改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀 參閱：docs/guide/safe-inspect.md';
+const secretDenialBlocked = secretDenial.replace(' (secret-print)', '（觸發段：第 1 段） (secret-print)') + '修正：改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀 參閱：docs/guide/safe-inspect.md';
+const secretDenialSeg = (n) => secretDenialBlocked.replace('（觸發段：第 1 段）', `（觸發段：第 ${n} 段）`);
+const secretDenialWarn = secretDenial.replace(' (secret-print)', '（觸發段：第 1 段） (secret-print)');
 const secretDenied = [
   'docker inspect web', 'docker container inspect web',
   "docker inspect --format '{{.Config.Env}}' web",
@@ -574,7 +576,7 @@ for (const cmd of secretDenied) {
     const r = run(cmd);
     assert.strictEqual(r.status, 0, 'same exit status as existing guard denials');
     assert.strictEqual(r.deny, true);
-    assert.strictEqual(r.reason, secretDenialBlocked, 'one line, without echoing command contents');
+    assert.strictEqual(r.reason, cmd.startsWith('true && cat .env') ? secretDenialSeg(2) : secretDenialBlocked, 'one line, without echoing command contents');
   });
 }
 for (const cmd of [
@@ -616,14 +618,14 @@ for (const cmd of [
     const r = run(cmd);
     assert.strictEqual(r.status, 0);
     assert.strictEqual(r.deny, true);
-    assert.strictEqual(r.reason, secretDenialBlocked);
+    assert.strictEqual(r.reason, cmd.startsWith('echo mask-secrets') ? secretDenialSeg(2) : secretDenialBlocked);
   });
 }
 // guardmsg4b: a recursive key-name search over the whole current dir gets one extra sentence
 // pointing at a content-free way to search. The verdict is unchanged; the sentence appears in
 // this case only — every other secret-print denial keeps the plain message above.
 const keyWalkHint = '搜原始碼用 git grep，或加 --include 指定副檔名。';
-const keyWalkDenialBlocked = secretDenial.replace(' (secret-print)', `${keyWalkHint} (secret-print)`) + secretDenialBlocked.slice(secretDenial.length);
+const keyWalkDenialBlocked = secretDenial.replace(' (secret-print)', `${keyWalkHint}（觸發段：第 1 段） (secret-print)`) + secretDenialBlocked.slice(secretDenialBlocked.indexOf('修正：'));
 test('secret-print: a recursive key-name walk of the whole current dir adds the git-grep hint', () => {
   for (const cmd of ['rg TOKEN', 'grep -rn TOKEN .', 'grep -Rn TOKEN .']) {
     const r = run(cmd);
@@ -707,6 +709,39 @@ const searchDenied = [ // unknown or value-bearing input: only the default keeps
   'git show HEAD:app.yaml | grep TOKEN', 'git diff -- app.yaml | grep TOKEN', 'git log -p app.yaml | grep TOKEN', 'git diff --no-index /dev/null conf | grep TOKEN',
   'git log -p -- .env | grep TOKEN', 'git -c diff.external=x diff | grep TOKEN', 'git cat-file -p abc123 | grep TOKEN', 'GIT_EXTERNAL_DIFF=x git diff | grep TOKEN',
 ];
+// 01MB0758: downstream field-cut (file:line only) and key-word phrases pass; dropping the cut or
+// widening it to a range / char cut stays denied.
+const trimmedAllowed = [
+  "grep -rnIiE '(PASSWORD|SECRET|TOKEN|KEY)' hooks scripts | awk -F: '{print $1\":\"$2}' | head -30",
+  "grep -rnIiE 'PASSWORD|SECRET|TOKEN|KEY' hooks/_shared hooks/_shared/secret-patterns.js | cut -d: -f1,2 | head -40",
+  "grep -rn 'TOKEN' hooks | cut -d: -f1 | head",
+  "grep -rn 'TOKEN' hooks | cut -d : -f 1,2",
+  "grep -rn 'TOKEN' hooks | awk -F: '{print $1, $2}'",
+  "grep -rn 'Token 紀律' docs memory | head",
+  "grep -rn 'key: prod' docs | head",
+];
+const trimmedDenied = [
+  "grep -rnIiE '(PASSWORD|SECRET|TOKEN|KEY)' hooks scripts | head -30",
+  "grep -rnIiE 'PASSWORD|SECRET|TOKEN|KEY' hooks/_shared hooks/_shared/secret-patterns.js | cut -d: -f1-3 | head -40",
+  "grep -rnIiE 'PASSWORD|SECRET|TOKEN|KEY' hooks/_shared hooks/_shared/secret-patterns.js | head -40",
+  "grep -rn 'TOKEN' hooks | cut -d: -f3 | head",
+  "grep -rn 'TOKEN' hooks | cut -c1-90 | head",
+  "grep -rn 'TOKEN' hooks | awk -F: '{print $0}' | head",
+  "grep -rn 'TOKEN' hooks | awk '{print $1\":\"$2}' | head",
+  "grep -rn 'TOKEN' hooks | cut -f1,2 | head",
+  "grep -rn 'TOKEN' hooks",
+  "grep -rn 'TOKEN' hooks | tee out.txt | cut -d: -f1,2",
+];
+test('secret-print: downstream file:line cut and key-word phrases allow, widening stays denied', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of trimmedAllowed) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+  for (const cmd of trimmedDenied) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+});
+test('secret-print: denial names the triggering segment', () => {
+  const rules = require(RULES_FILE);
+  const hit = rules.detectSecretPrint("echo ok; grep -rn 'TOKEN' hooks | head", { strict: true, cwd: __dirname });
+  assert.strictEqual(hit.why.endsWith('（觸發段：第 2 段）'), true);
+});
 const credentialDenied = [ // credential files, whatever the search
   'grep -n TOKEN .env', 'grep -n TOKEN a.js .env b.js', 'grep a.js -e TOKEN .env', 'grep -e TOKEN -f .env a.js', 'grep -n -eTOKEN .env', 'grep -n TOKEN secrets.py',
   'cat secrets.py', 'cat secrets.prod.yaml', 'cat credentials.prod.json', 'cat credential.py', 'cat credentials.md', 'cat credentials.json', 'cat my-secret', 'cat app-secret.yaml', 'cat app-secret.js.bak',
@@ -799,7 +834,7 @@ test('secret-print: a credential file named elsewhere in the call keeps the sear
   assert.strictEqual(secretHit(rules, 'cp app.yaml /tmp/a.js; cd /tmp; grep -n TOKEN a.js'), true, 'a settings file copied to a source name');
   // Negative control: without this check the first sample passes (the copy check is off too, it also looks at the name).
   const src = fs.readFileSync(RULES_FILE, 'utf8');
-  const changed = src.replace('(ctx.named && ctx.named())', 'false').replace('(ctx.rewritten && ctx.rewritten())', 'false');
+  const changed = src.replaceAll('(ctx.named && ctx.named())', 'false').replaceAll('(ctx.rewritten && ctx.rewritten())', 'false');
   assert.ok(!changed.includes('ctx.named()') && !changed.includes('ctx.rewritten()'), 'mutation anchor not found');
   const Module = require('module');
   const m = new Module(RULES_FILE, module);
@@ -912,7 +947,7 @@ test('secret-print: a literal-remote ls-remote is a name list; the rest of the l
     const r = run(cmd);
     assert.strictEqual(r.status, 0, cmd);
     assert.strictEqual(r.deny, true, cmd);
-    assert.strictEqual(r.reason, secretDenialBlocked, cmd);
+    assert.match(r.reason, /（觸發段：第 \d+ 段） \(secret-print\)/, cmd);
   }
 });
 test('secret-print negative control: the ls-remote exception taken out turns the allow samples red', () => {
@@ -987,7 +1022,7 @@ for (const cmd of [
     const r = run(cmd);
     assert.strictEqual(r.status, 0);
     assert.strictEqual(r.deny, true);
-    assert.strictEqual(r.reason, secretDenialBlocked);
+    assert.strictEqual(r.reason, cmd.startsWith('true') ? secretDenialSeg(2) : secretDenialBlocked);
   });
 }
 for (const cmd of [
@@ -1062,7 +1097,7 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
   test(`secret-print systemd modes and depths: ${cmd}`, () => {
     const warning = run(cmd, { env: { AUTOPILOT_BASH_GUARD_SECRET_MODE: 'warn' } });
     assert.strictEqual(warning.deny, false);
-    assert.strictEqual(warning.ctx, secretDenial);
+    assert.strictEqual(warning.ctx, secretDenialWarn);
     const off = run(cmd, { env: { AUTOPILOT_BASH_GUARD_SECRET_MODE: 'off' } });
     assert.strictEqual(off.deny, false);
     assert.strictEqual(off.ctx, '');
@@ -1075,7 +1110,7 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
       AUTOPILOT_CONFIG_FILE: cfgFile, AUTOPILOT_BASH_GUARD_SECRET_MODE: 'block',
     } }).deny, true);
     fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { secret_print: 'warn' } }));
-    assert.strictEqual(run(cmd, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).ctx, secretDenial);
+    assert.strictEqual(run(cmd, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).ctx, secretDenialWarn);
   });
 }
 
@@ -1965,7 +2000,7 @@ test('picked by name: a pattern that backtracks without end is never run, and is
 test('picked by name negative control: a rules copy without the check lets the picked reads through', () => {
   const lib = path.join(__dirname, '..', 'scripts', 'lib');
   const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
-  const mutated = src.replace('if (picked && picked.has(i)) return true;', '');
+  const mutated = src.replace('if (picked && picked.has(i)) return topIndex(segs, i);', '');
   assert.notStrictEqual(mutated, src, 'mutation anchor not found');
   const copy = path.join(lib, 'bash-launch-rules.picked-negcopy.js');
   fs.writeFileSync(copy, mutated);

@@ -107,11 +107,11 @@ function cleanEnv(sb, configFile, extraEnv) {
   };
 }
 
-test('(a) t2_pct_by_seat does not set T2: 360k on a 1M window fires for neither seat', () => {
+test('(a) t2_pct_by_seat sets T2 for that seat: 360k on a 1M window fires for pm (35%) but not for an unlisted seat', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({
-      context_budget: { t1: 100000, t2: 450000, step: 0, t2_pct_by_seat: { pm: 35 } },
+      context_budget: { t1: 100000, t2: 450000, step: 0, soft_trigger: 900000, hard_trigger: 900000, t2_pct_by_seat: { pm: 35 } },
     }));
     const sid = 'seat-pct-sid';
     fs.mkdirSync(path.join(sb.live, 'context'), { recursive: true });
@@ -129,6 +129,7 @@ test('(a) t2_pct_by_seat does not set T2: 360k on a 1M window fires for neither 
       env: cleanEnv(sb, configFile, { AUTOPILOT_FLEET_ADDRESS: 'cookys/openclaw/pm--claude' }),
     });
     assert.strictEqual(pmRes.status, 0, pmRes.stderr);
+    assert.match(pmRes.stderr, /threshold 350k/, 'pm T2 = 35% of the 1M compaction point');
 
     const otherRes = spawnSync(process.execPath, [BUDGET_HOOK], {
       input: JSON.stringify({ transcript_path: transcript, session_id: `${sid}-other` }),
@@ -136,6 +137,7 @@ test('(a) t2_pct_by_seat does not set T2: 360k on a 1M window fires for neither 
       env: cleanEnv(sb, configFile, { AUTOPILOT_FLEET_ADDRESS: 'cookys/openclaw/worker--claude' }),
     });
     assert.strictEqual(otherRes.status, 0, otherRes.stderr);
+    assert.doesNotMatch(otherRes.stderr, /threshold/, 'unlisted seat keeps t2_ratio (850k), so 360k does not fire');
   });
 });
 
@@ -144,10 +146,10 @@ function promptLines(stderr) {
   return String(stderr).split('\n').filter((l) => /已觸發/.test(l) || /不會擋你/.test(l));
 }
 
-test('(b) & (c) t2_hard_block=true: the Stop PROMPTS once per session per tier and never blocks', () => {
+test('(b) & (c) the Stop gate PROMPTS once per session per tier and never blocks (no hard-block setting exists)', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t2_hard_block: true } }));
+    fs.writeFileSync(configFile, JSON.stringify({ context_budget: {} }));
     const sid = 'hard-block-sid';
     const stateDir = path.join(sb.work, 'state');
     fs.mkdirSync(stateDir, { recursive: true });
@@ -190,10 +192,10 @@ test('(b) & (c) t2_hard_block=true: the Stop PROMPTS once per session per tier a
   });
 });
 
-test('(d) t2_hard_block=false is the same prompt-once behavior (no max-2-blocks ladder)', () => {
+test('(d) with no per-seat setting either, the same prompt-once behavior applies (no block ladder)', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t2_hard_block: false } }));
+    fs.writeFileSync(configFile, JSON.stringify({ context_budget: {} }));
     const sid = 'soft-block-sid';
     const stateDir = path.join(sb.work, 'state');
     fs.mkdirSync(stateDir, { recursive: true });

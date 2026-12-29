@@ -117,11 +117,14 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   // model window. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
   const point = Number.isFinite(window) && window > 0
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
-  // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite t2Ratio
+  const perSeatPct = (typeof seat === 'string' && seat !== '' && cfg.t2PctBySeat && typeof cfg.t2PctBySeat === 'object')
+    ? cfg.t2PctBySeat[String(seat).toLowerCase()] : undefined;
+  const effectiveRatio = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100 ? perSeatPct / 100 : cfg.t2Ratio;
+  // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite effectiveRatio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
-  const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(cfg.t2Ratio);
+  const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(effectiveRatio);
   let t2 = formulaT2
-    ? Math.round(point * cfg.t2Ratio)
+    ? Math.round(point * effectiveRatio)
     : (cfg.explicitT2 ? cfg.t2 : Math.round(cfg.t2 * ratio));
   if (formulaT2) {
     const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
@@ -132,7 +135,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // A 1M model whose auto-compact point is 200k would otherwise land at the 200k absolute (150k),
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
-      t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
+      t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * effectiveRatio) : cap;
     } else if (cap > 0 && point > BASE_WINDOW && point < window) {
       // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
       // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
@@ -152,7 +155,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     // A model window above 200k, when the cap binds, uses round((point - 33k) * t2Ratio) (1M + autoCompactWindow 200k: T2 141950), still under T3.
     t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0
       ? Math.max(Math.round(window * T3_WINDOW_RATIO),
-        (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(cfg.t2Ratio)) ? Math.round(point * T3_POINT_RATIO) : 0)
+        (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(effectiveRatio)) ? Math.round(point * T3_POINT_RATIO) : 0)
       : 0),
     inferredWindow: window,
     compactionPoint: formulaT2 ? point : null,

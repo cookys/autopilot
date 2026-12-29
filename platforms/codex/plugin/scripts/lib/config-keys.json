@@ -484,22 +484,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "Seats that get the PM-style hard land gate (e.g. {\"pm\": 35}); the percentage no longer sets T2, which follows t2_ratio x compaction point."
-    },
-    {
-      "name": "context_budget.t2_hard_block",
-      "kind": "config_key",
-      "audience": "user",
-      "type": "boolean",
-      "default": false,
-      "readers": [
-        "scripts/lib/config-path.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "context_budget.t2"
-      ],
-      "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
+      "summary": "Per-seat T2 percentage of the effective compaction point (e.g. {\"pm\": 23}); takes precedence over t2_ratio for that seat, with the same cap as t2_ratio. Seats not listed use t2_ratio."
     },
     {
       "name": "context_budget.soft_trigger",
@@ -544,7 +529,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "context_budget.t2_hard_block"
+        "context_budget.auto_restart"
       ],
       "summary": "When true, context-land-gate asks the courier for a fresh seat restart once a valid handoff note has landed (10 min cooldown; never when the gate gave up)."
     },

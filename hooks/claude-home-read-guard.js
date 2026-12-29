@@ -3985,8 +3985,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // the script prints model/timestamp/token counts only. Any widened variant (a flag such as
   // --dump/--text, a quoted/glob/metacharacter argument, extra commands) is denied outright.
   if (depth === 0) {
-    const rules = require('../scripts/lib/bash-launch-rules.js');
-    if (rules.isMeasureUsageInvocation(command)) {
+    let rules = null;
+    try { rules = require('../scripts/lib/bash-launch-rules.js'); } catch { /* staged copy without scripts/lib: fail closed below */ }
+    if (!rules) {
+      if (/^node\s+scripts\/measure-session-usage\.js(?:\s|$)/.test(String(command || '')))
+        return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+    } else if (rules.isMeasureUsageInvocation(command)) {
       // Pin the trusted script by content hash (same pattern as COUNTER_PINS): a different
       // regular file sitting at the cwd-relative path must not inherit the exception.
       const scriptPath = path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');

@@ -10,7 +10,7 @@ Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "
 | discuss | `scripts/dispatch-discuss.js` | Discussion voice when the discuss seat is on; refuses before any transport when off. |
 | explore | `scripts/dispatch-explore.sh` | Hetero engine reads the real repo and answers from what it read. |
 | plan-review | `scripts/dispatch-plan-review.js` | Durable multi-seat review of one frozen plan. |
-| review | `scripts/dispatch-review.sh` | Read-only verdict on a diff passed as text. |
+| review | `scripts/dispatch-review.sh` | Read-only review of a diff; packet-only seats also receive the changed files’ full text when available. |
 | batch | `scripts/dispatch-batch.sh` | Git and artifact rails for a width fan-out (plan, verify, merge-back, reap). |
 
 Before dispatching a parallel batch, run `scripts/check-batch-overlap.js` on the briefs; exit 1 means re-split. `platforms/**` is exempt (every ticket regenerates those mirrors). An `--allow` clears a pair only when every path in the intersection is exempt. Contract: the script header.
@@ -94,8 +94,8 @@ usage/slack, never an invented zero. Existing qualification checks still apply.
 Test seams: `AUTOPILOT_CURSOR_BROKER_SOCK`, `AUTOPILOT_CURSOR_WORK_ROOT`, and
 `AUTOPILOT_CURSOR_GROUP_WRAPPER` (executable taking `lanegit -c <command>`). The default is
 `sg`; tests replace it with a no-op wrapper and use a Node stub socket. Retained
-`--cursor-bin` / `--cursor-fast` flags have repository consumers, but the implementer
-refuses them clearly because the broker exposes neither option. Review/author CLI behavior
+`--cursor-bin` flag has repository consumers, but the broker-backed implementer
+refuses it because the broker does not expose that option. Review/author CLI behavior
 is unchanged. Rollback: revert this change and regenerate the Codex package; the legacy
 local implementer then requires its own CLI login again.
 
@@ -176,6 +176,30 @@ scripts/dispatch-hetero.sh --no-campaign --branch feat/x --prompt-file brief.md
 scripts/dispatch-author.sh --prompt-file brief.md
 scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
 ```
+
+### Reviewer seat booked before the implementer launches (Fleet task 01MASSMWFWAHW21FTJZ7X6772T)
+
+`dispatch-hetero.sh` books the review seat BEFORE the implementer worker starts (implementer role
+only; reviewer dispatches, verifiers and the foreman rail never book). The booking calls
+`pace-select.js --dispatch --role reviewer` with the author's family excluded — the family comes
+from `lib/cn-model-dispatch-gate.js` `familyOf` (the same judgment the CN gate and
+`--exclude-family` compare), plus the implementer choice's own `reviewer_exclude` keys — and with
+the same `--prompt-file` cloud gate, reading only the quota table, never calling a model. The
+record rides the manifest and result JSON as `reviewer_booked`
+(`{engine, runner, model, endpoint, family, implementer_family, booked_at, reason}`; `engine`
+null + `reason` + one stderr line when nothing was bookable — selection failure, 10 s timeout
+(`AUTOPILOT_REVIEWER_BOOK_TIMEOUT`), or no admissible seat never blocks the dispatch and never
+changes its exit code). Every manifest rewrite preserves the field.
+
+`dispatch-review.sh` consumes the booking when no runner/model was named: the matched dispatch
+record (the same `seat-fallback.js infer-family` lookup that infers the author family) carries a
+booked seat, the review uses it first, and the result records `reviewer_booking:
+{used: true, run_id}`. A seat that is same-family, quota-spent, auth-missing, CN-barred or
+otherwise unusable falls back to the default selection with `{used: false, reason}` and the booked
+key excluded; a caller-named runner/model behaves exactly as before and records
+`{used: false, reason: "explicit"}`. `scripts/reviewer-booking-readback.js` reads the run
+manifests and prints `讀回1 件數=<n> 開工前訂好=<n> 不同家=<n> 提交=<head12>` (`--json` lists each
+record's run_id and fail reasons; `--since <ISO>` scopes to post-launch records).
 
 A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
 
@@ -867,7 +891,7 @@ Durable acknowledgement and destructive reap currently support SHA-1 object-form
 
 Exit 2 is a usage/environment failure. Bundles default under the git common dir; a relative `--bundle-dir` resolves against the repo root, never caller CWD. The tool never touches remote refs and never treats a name match alone as deletion authority.
 
-Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. `--gc` retries only exact registered own-user worktrees and holds the normal lifetime-flock proof through removal, so a live or unsafe/unsupported lock preserves the worktree and its retry entry.
+Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. Orphan cleanup is handled by the residue sweep.
 
 ## Offload to the build host
 
@@ -1407,3 +1431,5 @@ For reviewer isolation, the engine supports a `--spec-file <file>` flag to pass 
 ## No skill yet — deliberately
 
 Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`project/backlog/BACKLOG.md`](../project/backlog/BACKLOG.md).
+
+**Review evidence:** `--head-sha` pins a detached worktree; an unreadable commit or failed pin returns `no_verdict` before starting a reviewer. Packet-only seats receive changed-file content from that commit, or from new blob IDs in an indexed diff when no head SHA is supplied. Unreadable content or a total above `AUTOPILOT_REVIEW_FULLTEXT_CAP` (default 600000 bytes) returns `no_verdict`; binary files are identified without their contents and deleted files are omitted. Diffs without index lines retain their previous behavior when no SHA is supplied.

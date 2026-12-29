@@ -83,6 +83,12 @@
 #   refused/unclassified stays re-dispatchable (the depth0-E engine swap is that path's own);
 #   an unresolvable kind fails closed, with the kind named in the printed reason when the
 #   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
+#   (2b) auto-refill delivers BRANCHES ONLY (01MATKAC9X5G9PBB9PMWDXQ44C): every automatic
+#   ticket-run call carries --branch-only, so the run ends terminal branch_delivered after
+#   impl — no review, no tests, no merge, no push, no close. A ticket whose last recorded
+#   run (the --out under the runs dir) ended branch_delivered is held from a fresh dispatch
+#   (reason `branch_delivered`); its next step is a land-branch continuation, not a re-dispatch.
+#   --manual dispatches the full pipeline as before and passes no --branch-only.
 #   (3) the same runs-dir records (manifests and dispatch-ticket job files) are scanned for
 #   a SAME-ticket run whose status is not terminal and whose pid is still alive (kill -0;
 #   EPERM counts alive). A hit skips/refuses with `already_running_run=<run_id>`. A dead
@@ -981,6 +987,13 @@ if [ "$MANUAL" -eq 1 ]; then
   if [ -z "$TASK_PIN" ]; then echo "dispatch-refill: --manual requires --task <id>" >&2; exit 2; fi
   if [ -n "$TARGET" ]; then echo "dispatch-refill: --manual cannot be combined with --target" >&2; exit 2; fi
 fi
+# 自動補位只交分支（01MATKAC9X5G9PBB9PMWDXQ44C）：自動入口（沒帶 --manual）呼叫 ticket-run
+# 的每一處都帶 --branch-only — impl 成功即交分支，不審、不併、不推。--manual 是人手派單，
+# 照舊走完整管線（審查→測試→合併→推送），不帶。
+BRANCH_ONLY_FLAG=""
+if [ "$MANUAL" -eq 0 ]; then
+  BRANCH_ONLY_FLAG="--branch-only"
+fi
 # A target-routed start stamps its seat onto the admission record so the water-level census counts
 # the run in flight: the round's detached spawn (AUTOPILOT_REFILL_CHILD=1) and a pinned admission
 # (`--target N --task <id>`, refill-sweep's per-ticket rounds). A manual --task pin (the courier
@@ -1413,6 +1426,60 @@ noop_equivalent_holds() { # <id>
   ' "$1" "$REPO_ROOT" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
 }
 
+# branch_delivered_holds <id> — "already someone is doing it", part 2b (01MATKAC9X5G9PBB9PMWDXQ44C):
+# the ticket's LATEST auto-refill run ended terminal branch_delivered (ticket-run --branch-only):
+# the branch is delivered, unreviewed and unmerged. A fresh dispatch would re-implement from
+# scratch on a rotated branch while the delivered work sits unlanded — hold instead; the next
+# step for a delivered branch is a land-branch continuation (ticket-run --from-branch), never a
+# fresh impl dispatch. Records are gathered from EVERY runs dir (refill-<id>.json under each,
+# the same source part 2/3 read); only the NEWEST record decides — by the record's own time
+# field (the newest ISO instant among its steps' started_at/ended_at), the file mtime only when
+# a record carries no time field — so a stale branch_delivered left in an old dir cannot hold a
+# ticket whose newest record is merged, and a fresh branch_delivered holds even over an older
+# merged record. The in-flight branch check cannot witness this branch: it deliberately drops
+# the rail's own feat/auto-<id8>[-rN] refs, which is the name the delivery rode.
+# Prints one "terminal=branch_delivered ..." line on stdout.
+#   rc 0 — the newest recorded terminal for the ticket is branch_delivered: hold.
+#   rc 1 — no record, or the newest recorded terminal is not branch_delivered: nothing to hold.
+branch_delivered_holds() { # <id>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [id, dirList] = process.argv.slice(1);
+    // Time field of the record: the newest ISO instant among its steps started_at/ended_at
+    // (ticket-run writes UTC ISO-8601 seconds per step). A record with no parseable time field
+    // falls back to the file mtime. Both paths yield epoch milliseconds, so one ordering.
+    const recordTs = (j, p) => {
+      let ts = 0;
+      if (j && Array.isArray(j.steps)) {
+        for (const s of j.steps) {
+          if (!s) continue;
+          for (const k of ["ended_at", "started_at"]) {
+            const v = typeof s[k] === "string" ? s[k] : "";
+            if (!v) continue;
+            const t = Date.parse(v);
+            if (!Number.isNaN(t) && t > ts) ts = t;
+          }
+        }
+      }
+      if (ts > 0) return ts;
+      try { return fs.statSync(p).mtimeMs; } catch { return 0; }
+    };
+    let best = null;
+    for (const dir of dirList.split(":")) {
+      if (!dir) continue;
+      const p = path.join(dir, "refill-" + id + ".json");
+      let j; try { j = JSON.parse(fs.readFileSync(p, "utf8")); } catch { continue; }
+      if (!j || typeof j !== "object") continue;
+      const ts = recordTs(j, p);
+      let mt = 0; try { mt = fs.statSync(p).mtimeMs; } catch {}
+      if (!best || ts > best.ts || (ts === best.ts && mt > best.mt)) best = { ts, mt, j };
+    }
+    if (!best || String(best.j.terminal || "") !== "branch_delivered") process.exit(1);
+    process.stdout.write("terminal=branch_delivered branch=" + String(best.j.branch || "?") + " commit=" + String(best.j.commit || "?"));
+    process.exit(0);
+  ' "$1" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
+}
+
 # live_running_run <id> — "already someone is doing it", part 3 (01MAB4TSQE24N4SFS0WMAHDZZD):
 # a same-ticket run whose EXISTING per-run record (the manifests and dispatch-ticket job
 # files under the runs dir — the same source part 2 reads) is not terminal AND whose pid
@@ -1516,6 +1583,10 @@ candidate_is_startable() { # <id>
   fi
   if np="$(noop_equivalent_holds "$1")"; then
     echo "refill: skip task=$1 reason=no_op_already_equivalent $np" >&2
+    return 1
+  fi
+  if bd="$(branch_delivered_holds "$1")"; then
+    echo "refill: skip task=$1 reason=branch_delivered $bd" >&2
     return 1
   fi
   # The merged-check tail names its verdict too (01MATKAC9X5G9PBB9PMWDXQ44C): a merged
@@ -2291,6 +2362,9 @@ if [ -n "$TASK_PIN" ]; then
   if np="$(noop_equivalent_holds "$pick_id")"; then
     pinned_refusal "last dispatch result was no_op ($np); re-dispatch stopped"
   fi
+  if bd="$(branch_delivered_holds "$pick_id")"; then
+    pinned_refusal "last auto-refill run ended branch_delivered ($bd); the branch is unreviewed and unmerged — land it via ticket-run --from-branch, not a fresh impl dispatch"
+  fi
   if ! candidate_is_startable "$pick_id"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
@@ -2823,7 +2897,9 @@ run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot attempt=$lease_attempt"
-  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
+  _br_note=""
+  [ -n "$BRANCH_ONLY_FLAG" ] && _br_note="  # --branch-only：不審、不併、不推"
+  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json${BRANCH_ONLY_FLAG:+ $BRANCH_ONLY_FLAG}$_br_note"
   # Nothing is dispatched: the EXIT trap releases both claims this dry run took and the lease
   # record this dry run took is ended (stage=done — a dry run must never hold a ticket's lease).
   lease_release "$pick_id" done
@@ -2960,6 +3036,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
     setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
+    ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
     --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
   fg_worker_pid=$!
@@ -2979,6 +3056,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
         setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
+        ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
         --impl-runner "$impl_runner" --impl-model "$impl_model" \
         ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
       fg_worker_pid=$!
@@ -2994,7 +3072,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   if [ "$fg_rc" -ne 0 ]; then
     FG_STATE_DIR="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
     mkdir -p "$FG_STATE_DIR" && node -e '
-      const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} const busyVal=v=>typeof v==="string"&&(v.trim()==="lane_busy"||v.trim().startsWith("lane_busy:"));const isBusy=x=>{if(!x||typeof x!=="object")return false;if(Array.isArray(x))return x.some(isBusy);return Object.entries(x).some(([k,v])=>["status","reason","impl_reason","impl_status","terminal"].includes(k)?busyVal(v):isBusy(v))};if(Number(rc)===75)process.exit(0);try{if(isBusy(JSON.parse(fs.readFileSync(out,"utf8"))))process.exit(0)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+      const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} const BUSY=new Set(["endpoint_busy","overloaded","endpoint_unreachable"]);const busyVal=v=>typeof v==="string"&&(v.trim()==="lane_busy"||v.trim().startsWith("lane_busy:")||BUSY.has(v.trim()));const isBusy=x=>{if(!x||typeof x!=="object")return false;if(Array.isArray(x))return x.some(isBusy);return Object.entries(x).some(([k,v])=>["status","reason","impl_reason","impl_status","terminal","error_category"].includes(k)?busyVal(v):isBusy(v))};if(Number(rc)===75)process.exit(0);try{if(isBusy(JSON.parse(fs.readFileSync(out,"utf8"))))process.exit(0)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
       "$out_file" "$pick_id" "$SEAT" "$fg_rc" "$FG_STATE_DIR/refill-sweep-failures.jsonl" || echo "refill: cannot record failure" >&2
   fi
   # Best effort; never changes the exit.
@@ -3108,7 +3186,8 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q AUTOPILOT_SESSION_MODE_DIR=%q' "$rotation_fd" "$bg_mode_dir"
   printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
-    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
+    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model" \
+    ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"}
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
   [ -n "$REFILL_PIN_BASE" ] && printf ' %q' --base "$REFILL_PIN_BASE"
   [ -n "$REFILL_PIN_SHA" ] && printf ' %q' --approved-sha "$REFILL_PIN_SHA"
@@ -3116,7 +3195,7 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   printf 'if [ "$rc" -ne 0 ]; then\n'
   printf '  mkdir -p %q && node -e %q %q %q %q "$rc" %q || echo "refill: cannot record failure" >&2\n' \
     "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}" \
-    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} const busyVal=v=>typeof v==="string"&&(v.trim()==="lane_busy"||v.trim().startsWith("lane_busy:"));const isBusy=x=>{if(!x||typeof x!=="object")return false;if(Array.isArray(x))return x.some(isBusy);return Object.entries(x).some(([k,v])=>["status","reason","impl_reason","impl_status","terminal"].includes(k)?busyVal(v):isBusy(v))};if(Number(rc)===75)process.exit(0);try{if(isBusy(JSON.parse(fs.readFileSync(out,"utf8"))))process.exit(0)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
+    'const fs=require("fs"); const [out,task,seat,rc,file]=process.argv.slice(1); let reason=""; try { const j=JSON.parse(fs.readFileSync(out,"utf8")); const find=x=>{if(!x||typeof x!=="object")return ""; if(Array.isArray(x)){for(const v of [...x].reverse()){const found=find(v);if(found)return found;}return ""} if(typeof x.impl_reason==="string"&&x.impl_reason.trim())return x.impl_reason; if(x.detail&&typeof x.detail==="object"){const found=find(x.detail);if(found)return found;} if(typeof x.reason==="string"&&x.reason.trim())return x.reason; for(const [k,v] of Object.entries(x)){if(k==="status"||k==="reason"||k==="impl_reason")continue; const found=find(v);if(found)return found;} return typeof x.status==="string"&&x.status.trim()&&!/^(ok|passed|done|clean|success|skipped)$/i.test(x.status.trim())?x.status:""};reason=find(j)}catch{} const BUSY=new Set(["endpoint_busy","overloaded","endpoint_unreachable"]);const busyVal=v=>typeof v==="string"&&(v.trim()==="lane_busy"||v.trim().startsWith("lane_busy:")||BUSY.has(v.trim()));const isBusy=x=>{if(!x||typeof x!=="object")return false;if(Array.isArray(x))return x.some(isBusy);return Object.entries(x).some(([k,v])=>["status","reason","impl_reason","impl_status","terminal","error_category"].includes(k)?busyVal(v):isBusy(v))};if(Number(rc)===75)process.exit(0);try{if(isBusy(JSON.parse(fs.readFileSync(out,"utf8"))))process.exit(0)}catch{} fs.appendFileSync(file,JSON.stringify({at:Math.floor(Date.now()/1000),task,seat,rc:Number(rc),reason:reason||"rc_"+rc})+"\n");' \
     "$out_file" "$pick_id" "$SEAT" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl"
   printf 'fi\nexit "$rc"\n'
 } > "$wrapper_file"

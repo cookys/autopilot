@@ -126,3 +126,32 @@ test('source read failures are user-visible warnings', () => {
     assert.ok(dr.warnings(g.notes).some((n) => /fleet decision list skipped/.test(n)));
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+// Keyword fallback (embedding down): a long records paragraph that restates the question and then adds rationale used to dilute
+// the overlap coefficient below THRESHOLD, so a reworded re-ask passed the guard (live miss on card d-3f8dd50f). Synthetic text.
+const LONG_REC = '- 操作員已答（d-3f8dd50f）：「搬遷後權限表要把 PM 地址換成哪個？」選 A，換成 cookys/aimax395/pm--claude；理由是舊地址已退役，新地址由新的 PM 席持有，授權表、fleet 路由、備份排程清單都照這個改，不另開卡，之後各 lane 以此為準。';
+const withRecords = (q) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-long-'));
+  fs.writeFileSync(path.join(dir, 'r.md'), `${LONG_REC}\n`);
+  try { return dr.recall(q, { env: { ...env0, AUTOPILOT_RECALL_RECORDS_DIR: dir }, fleetCards: () => [] }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('keyword fallback: reworded multi-line re-ask hits a long records paragraph', () => {
+  const r = withRecords('背景：機器搬遷完成。\n問題：授權表裡 PM 的位址，要改成新的還是維持舊的？\n選項 A 換新 B 維持舊\n建議 A。');
+  assert.equal(r.hits.length, 1);
+  assert.equal(r.hits[0].source, 'records');
+});
+
+test('keyword fallback: a different question against the same long paragraph still passes', () => {
+  const r = withRecords('背景：kimi 週額度即將重置。\n問題：要不要續約 kimi 週額度？\n選項 A 續約 B 不續。建議 A。');
+  assert.equal(r.hits.length, 0);
+});
+
+test('keyword fallback: shared background wording with a different question still passes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-ctx-'));
+  fs.writeFileSync(path.join(dir, 'r.md'), '生產環境 資料庫 備份 保留；保留期限改為九十天，過期備份由排程清除，並且每週一由維運席檢查清除結果、把異常回報給 PM，歸檔舊的備份清單到冷儲存，操作員已答 A，之後各 lane 照辦不再詢問，也不必另外開卡確認，理由已寫進 ledger，後續變更才需要重新詢問操作員。\n');
+  try {
+    const r = dr.recall('生產環境 資料庫 備份 加密金鑰要不要每季輪替？選項 A 輪替 B 不輪替，建議 A，請決定。', { env: { ...env0, AUTOPILOT_RECALL_RECORDS_DIR: dir }, fleetCards: () => [] });
+    assert.equal(r.hits.length, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

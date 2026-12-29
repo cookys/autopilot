@@ -25,14 +25,6 @@ git -C "$SCRATCH" config user.email test@example.com
 git -C "$SCRATCH" config user.name "Test User"
 git -C "$SCRATCH" commit -q --allow-empty -m initial
 
-# 1. Old flags are refused and point at the replacement.
-for flag in --gc --reap-unmarked --yes; do
-    set +e; out="$(cd "$SCRATCH" && bash "$HETERO" "$flag" 2>&1)"; rc=$?; set -e
-    assert_neq "$rc" 0 "$flag is refused"
-    assert_contains "$out" "$flag was removed at 3.0.0" "$flag: message names the removal"
-    assert_contains "$out" "repo-residue-sweep.js reap --auto --dry-run" "$flag: message points at the replacement"
-done
-
 # 2. Removed config keys: resolver rejects (exit 2, names the key and the replacement).
 for key in stale_reaper_age_days reaper_scope; do
     cfg="$TEST_TMP/cfg-$key.md"

@@ -307,6 +307,16 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_FULLTEXT_CAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "600000",
+      "readers": [
+        "scripts/lib/review-fulltext.js"
+      ]
+    },
+    {
       "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
       "kind": "env",
       "audience": "internal",
@@ -9350,7 +9360,6 @@
       "default": null,
       "readers": [
         "skills/finish-flow/SKILL.md",
-        "scripts/install-hooks.sh",
         "scripts/resolve-qc-gate.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -11851,54 +11860,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_STOP_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_BACKLOG_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_CARD_PREGATE",
       "kind": "env",
       "audience": "internal",
@@ -13982,6 +13943,36 @@
       "doc": null,
       "relates": [],
       "note": "Repo slug for engine_by_repo lookup; single source in dispatch-config resolveRepo(): AUTOPILOT_REPO, else git origin last segment, else directory basename."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_TIMEOUT"
+      ],
+      "note": "Test seam: replaces the pace-select binary the pre-launch reviewer-seat booking runs (Fleet task 01MASSMWFWAHW21FTJZ7X6772T). Must accept the booking argv and print pace-select --dispatch output; a failing or empty run books no seat and never blocks the dispatch."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_TIMEOUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_BIN"
+      ],
+      "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
     }
   ]
 }

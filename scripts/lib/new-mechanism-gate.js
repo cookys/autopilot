@@ -7,13 +7,18 @@
  * change cannot widen its own exemption). New mechanism = in a managed non-test file: (a) a new file, (b) a net-new
  * blocking branch, (c) a net-new automatic action call, (d) any change to the config file itself (even one deleted line).
  * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
- * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
+ * or `Fix-of:` (C5: the target task/commit must exist — a missing target blocks; the gate opens no follow-up
+ * ticket and only reports `urgent` for (b)/(c)/(d)).
+ * One merge may hang several ids: more `Plan:` lines, or comma-separated full refs on one line. Each id is checked
+ * on its own (own receipt mech-receipt-<id>.json in the ledger, own lineage, own approval) and the changed files must
+ * be covered by the union of the ids' scopes. A block names the id; an empty or malformed ref blocks; a repeated ref
+ * counts once; an explicit --receipt serves one id only.
  * impl_review.basis "pm_adjudicated" counts as "implements" only when generation is an integer >= the
  * hetero-loops generation cap (repair-recheck GENERATION_CAP; the receipt's generation_cap must equal it),
  * pm_msg is a 26-char ULID and follows_task is a 26-char ULID. Shortfalls are
  * pm_adjudication_generation_not_at_cap, pm_adjudication_no_ruling, pm_adjudication_no_follows.
  * Any other basis still needs verdict "implements".
- * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
+ * A same-message `PM-Cap-Ruling:` of a 26-char ULID is echoed in the result and the audit row.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
  * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals gateCfg.repo, that repo
  * is the gated repo root (--repo-root), whatever the configured path says. Any other prefix uses the
@@ -235,6 +240,25 @@ function trailer(msg, key) {
   const m = new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'mi').exec(msg || '');
   return m ? m[1] : null;
 }
+// Every `Plan:` line of a message, in order. `raws` are the comma-separated refs of the lines that
+// carry a value (same line shape as trailer()); `empty` is true when some `Plan:` line has nothing after the colon.
+// An empty line beside a real ref is never dropped: the caller blocks on it.
+function planTrailers(msg) {
+  const re = new RegExp('^Plan:[ \\t]*(.+?)[ \\t]*$', 'gmi');
+  const raws = []; let empty = false; let m;
+  // A line that is one ref already (a path may contain a comma), or has no comma at all, stays one raw
+  // value, byte for byte as trailer() returns it; anything else with a comma is a list of full refs.
+  while ((m = re.exec(msg || ''))) raws.push(...(PLAN_RE.test(m[1]) || !m[1].includes(',') ? [m[1]] : m[1].split(',').map((s) => s.trim())));
+  if (/^Plan:$/mi.test(msg || '')) empty = true;
+  return { raws, empty };
+}
+// A Block raised while checking one of several plan ids names that id. A single id is untouched.
+function withPlanTag(multi, id, fn) {
+  try { return fn(); } catch (e) {
+    if (multi && e instanceof Block) e.detail = `${id}: ${e.detail}`;
+    throw e;
+  }
+}
 // Cross-repo plan reference: `Plan-Ref: <repo>/<path>@<sha>` (repo name, repo-relative path, 7-40 hex sha).
 const PLAN_REF_RE = /^[A-Za-z0-9._-]+\/[^@\s#]+@[0-9a-f]{7,40}$/;
 // Known plan repos; Plan-Ref only passes for these repos and a path under docs/plans/ or project/plans/ (no `..`).
@@ -449,22 +473,6 @@ function checkFixOf(value, root, env) {
   } else throw new Block('fix_of_unknown', 'Fix-of must be a 26-char task id or a commit sha');
 }
 
-// C5: open the follow-up review ticket (24 h; urgent when (b)/(c)/(d)). Idempotent per Fix-of + tip via the audit log.
-function openReviewTicket({ env, urgent, files, key }) {
-  try {
-    const af = stopLib.auditPath(env);
-    if (fs.existsSync(af) && fs.readFileSync(af, 'utf8').split('\n').some((l) => l.includes('"fix_review_ticket"') && l.includes(`"key":"${key}"`))) return 'exists';
-    const title = `[補審] 緊急修正未先過計畫，24 小時內補審 ${files.slice(0, 3).join(' ')}`;
-    const o = fleetRun(env, ['task', 'open', title, '--kind', 'review']);
-    const id = (/\b[0-9A-HJKMNP-TV-Z]{26}\b/.exec(o.out) || [])[0];
-    if (!o.ok || !id) throw new Error(`task open failed: ${o.err.trim().slice(0, 150)}`);
-    fleetRun(env, ['task', 'evidence', id, '--due', '24h']);
-    if (urgent) fleetRun(env, ['task', 'priority', id, 'P0', '--reason', 'urgent: Fix-of adds a blocking branch, auto action or gate config change']);
-    stopLib.appendRow(stopLib.auditPath(env), { at: new Date().toISOString(), gate: GATE, verdict: 'pass', reason: 'fix_review_ticket', kind: 'fix_review_ticket', key, task: id, urgent });
-    return id;
-  } catch (e) { stopLib.notifyPatrol(env, GATE, `review_ticket_failed: ${e.message}`); return null; }
-}
-
 function evaluate(opts, env) {
   const { root, base, tip } = opts;
   const gateCfg = loadConfig(root, base);
@@ -505,8 +513,12 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const subjects = isCommit(root, tip) && isAncestor(root, base, tip) ? gitOk(root, ['log', '--format=%s', `${base}..${tip}`]).split('\n').filter(Boolean) : [msg.split('\n')[0]];
   if (subjects.length && subjects.every((s) => /^Revert\b/.test(s))) return { ...result, result: 'pass', reason: 'revert' };
   const fixOf = trailer(msg, 'Fix-of');
-  const planRaw = trailer(msg, 'Plan');
+  const { raws: planRaws, empty: planEmpty } = planTrailers(msg);
+  const planRaw = planRaws.length ? planRaws[0] : null;
   const planRef = trailer(msg, 'Plan-Ref');
+  // A blank `Plan:` line is malformed whichever way the message would otherwise pass, so it is judged here,
+  // before the Plan-Ref / Fix-of early returns (those only apply to a message with no Plan: line that carries a value).
+  if (planEmpty) throw new Block('plan_malformed', 'Plan must be <repo>:<path>@<sha>#<id>, got (empty Plan: line)');
   if (planRef && !planRaw && planRefOk(planRef)) return { ...result, result: 'pass', reason: 'plan_ref_external', plan_ref: planRef };
   if (fixOf && !planRaw) {
     const planned = plannedFixOf(fixOf, opts.receipt ? path.dirname(opts.receipt) : opts.ledger, { root, gateCfg, planRepo: opts.planRepo });
@@ -516,10 +528,9 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
     const ruling = trailer(msg, 'PM-Cap-Ruling');
     const base = { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent };
     if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
-      return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
+      return { ...base, pm_cap_ruling: ruling };
     }
-    const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${git(root, ['rev-parse', `${tip}^{tree}`]).stdout.trim()}` });
-    return { ...base, review_ticket: ticket };
+    return base;
   }
   if (!planRaw) {
     const reloc = relocationVerdict({ root, base, tip, gateCfg, det });
@@ -536,21 +547,35 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
     }
   }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
-  if (/^plan-first$/i.test(planRaw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
-  const m = PLAN_RE.exec(planRaw);
-  if (!m) throw new Block('plan_malformed', `Plan must be <repo>:<path>@<sha>#<id>, got ${planRaw}`);
-  const plan = { repo: m[1], path: m[2], sha: m[3], id: m[4] };
-  const receiptFile = opts.receipt || path.join(opts.ledger, `mech-receipt-${plan.id}.json`);
-  const receipt = readReceipt(receiptFile);
-  const planRepo = resolvePlanRepo(plan.repo, gateCfg, root, opts.planRepo);
-  const scopeB = checkLineage({ plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
-  if (!scopeB.some((i) => i.id === plan.id)) throw new Block('plan_id_unknown', `mechanism id ${plan.id} is not in the plan scope block`);
-  for (const f of files) {
-    const ok = scopeB.some((i) => i.id === plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
-    if (!ok) throw new Block('scope_not_covered', `${f.path} is not covered by scope ${plan.id}/${gateCfg.repo}`);
+  // One merge may hang several plan ids: several `Plan:` lines, or comma-separated refs on one line.
+  // Every ref is a full <repo>:<path>@<sha>#<id>; an empty or malformed one blocks, a repeated one counts once.
+  const entries = [];
+  for (const raw of planRaws) {
+    if (/^plan-first$/i.test(raw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
+    const m = PLAN_RE.exec(raw);
+    if (!m) throw new Block('plan_malformed', `Plan must be <repo>:<path>@<sha>#<id>, got ${raw}`);
+    if (!entries.some((e) => e.raw === raw)) entries.push({ raw, plan: { repo: m[1], path: m[2], sha: m[3], id: m[4] } });
   }
-  checkReceipt({ receipt, planRaw, plan, gateCfg, files });
-  return { ...result, result: 'pass', reason: 'plan_receipt_ok', plan: planRaw };
+  const multi = entries.length > 1;
+  // --receipt names one receipt file, so it can only serve one id; several ids read mech-receipt-<id>.json from the ledger.
+  if (multi && opts.receipt) throw new Block('receipt_ambiguous', `--receipt names one receipt file; a merge with ${entries.length} plan ids reads mech-receipt-<id>.json from --ledger`);
+  // Each id is validated on its own (plan exists, receipt readable, lineage, id in scope); any failure blocks and names the id.
+  const loaded = entries.map((e) => withPlanTag(multi, e.plan.id, () => {
+    const receiptFile = (!multi && opts.receipt) || path.join(opts.ledger, `mech-receipt-${e.plan.id}.json`);
+    const receipt = readReceipt(receiptFile);
+    const planRepo = resolvePlanRepo(e.plan.repo, gateCfg, root, opts.planRepo);
+    const scopeB = checkLineage({ plan: e.plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
+    if (!scopeB.some((i) => i.id === e.plan.id)) throw new Block('plan_id_unknown', `mechanism id ${e.plan.id} is not in the plan scope block`);
+    return { ...e, receipt, scopeB };
+  }));
+  const covers = (f, { plan, scopeB }) => scopeB.some((i) => i.id === plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
+  const uncovered = files.filter((f) => !loaded.some((l) => covers(f, l)));
+  if (uncovered.length) {
+    if (!multi) throw new Block('scope_not_covered', `${uncovered[0].path} is not covered by scope ${entries[0].plan.id}/${gateCfg.repo}`);
+    throw new Block('scope_not_covered', `${uncovered.map((f) => f.path).join(', ')} not covered by any of scope ${entries.map((e) => e.plan.id).join(', ')}/${gateCfg.repo}`);
+  }
+  for (const l of loaded) withPlanTag(multi, l.plan.id, () => checkReceipt({ receipt: l.receipt, planRaw: l.raw, plan: l.plan, gateCfg, files }));
+  return { ...result, result: 'pass', reason: 'plan_receipt_ok', plan: entries[0].raw, ...(multi ? { plans: entries.map((e) => e.raw) } : {}) };
 }
 
 const isCommit = (root, rev) => git(root, ['cat-file', '-t', rev]).stdout.trim() === 'commit';
@@ -580,7 +605,7 @@ function run(flags, env = process.env) {
     root, base: flags.base, tip: flags.tip || 'HEAD',
     receipt: flags.receipt, ledger: flags.ledger || path.join(root, '.autopilot', 'mech-receipts'),
     planRepo: configuredPlanRepo(flags, env),
-    message: '', noTicket: flags['no-ticket'] === true,
+    message: '',
   };
   let res;
   try {

@@ -82,7 +82,8 @@ RESULT_KEYS="$(node -e 'const v=JSON.parse(process.argv[1]); console.log(Object.
 # claude_home_deny_hits：commit 489214c616 / 3aad898199（2026-12-09）刻意加進 reviewed result JSON
 # 並登記進 schemas/review-result.schema.json；期望 keys 跟隨產品行為。
 # served_model：01MAHB15Z5J0B876MW1Z67MVT2 固定欄位（有回應模型名就帶字串，沒有帶 null）。
-assert_eq "claude_home_deny_hits,diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,served_model,status,usage,verdict" "$RESULT_KEYS" \
+# reviewer_booking：01MASSMWFWAHW21FTJZ7X6772T 固定欄位（指名 runner/model 記 used:false reason:explicit）。
+assert_eq "claude_home_deny_hits,diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,reviewer_booking,runner,served_model,status,usage,verdict" "$RESULT_KEYS" \
   "omitted --max-tokens preserves result JSON shape"
 
 # 3. codex path: verdict parsed → reviewed, exit 0

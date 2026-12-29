@@ -102,7 +102,6 @@ for (const seat of ['pm--claude', 'autopilot--claude']) {
     fs.writeFileSync(path.join(home, 'inbox-cli'), recorder('inbox-cli', "echo '[]'"), { mode: 0o755 });
     const env = { HOME: home, PATH: home + ':/usr/bin:/bin', TMPDIR: home, XDG_RUNTIME_DIR: home,
       // Keep process scheduling under load from consuming the two read budgets before either fake starts.
-      AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS: '900', AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '3000',
       AUTOPILOT_PM_INBOX_ADAPTER: 'fleet', AUTOPILOT_PM_INBOX_MEMBER: seat,
       AUTOPILOT_FLEET_ADDRESS: 'cookys/h/' + seat, FLEET_SEAT: seat, FLEET_BIN: fleet, SPAWN_LOG: log };
     // Warm rows must finish inside the shortest TTL of the cache they exercise, or a correct cache reads twice.

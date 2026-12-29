@@ -214,10 +214,10 @@ assert_eq "$ASK_POLICY" "" "an override that omits the field follows the global 
 printf 'busy' > "$MODE_FILE"
 review_run "$CFG_FB" "busy" "on"
 assert_eq "$(jget "$RUN_OUT" runner)" "agy" "503 retreat lands on the agy runner (configured codex rung is never used)"
-assert_eq "$(jget "$RUN_OUT" model)" "gemini-helium-high" "503 retreat lands on gemini-helium-high"
-assert_eq "$(jget "$RUN_OUT" served_by)" "gemini-helium-high/high@agy" "503 served_by is the picker rung"
+assert_eq "$(jget "$RUN_OUT" model)" "gemini-4-neon-high" "503 retreat lands on gemini-4-neon-high"
+assert_eq "$(jget "$RUN_OUT" served_by)" "gemini-4-neon-high/high@agy" "503 served_by is the picker rung"
 assert_eq "$(jget "$RUN_OUT" probe.decision)" "busy" "503 probe decision is busy"
-assert_contains "$(cat "$RUN_BWRAP")" "--model gemini-helium-high" "agy was launched with the picker model"
+assert_contains "$(cat "$RUN_BWRAP")" "--model gemini-4-neon-high" "agy was launched with the picker model"
 [ ! -s "$RUN_ARGV" ] || fail "503 retreat must never invoke the codex stub"
 assert_not_contains "$RUN_HITS" "POST /v1/messages" "503 retreat sends nothing to the local endpoint"
 BUSY_ROWS="$(row_count "$RUN_CAP")"
@@ -225,7 +225,7 @@ assert_eq "$BUSY_ROWS" "1" "503 writes one cloud-fallbacks.jsonl row"
 BUSY_ROW="$(head -n 1 "$RUN_CAP/cloud-fallbacks.jsonl")"
 assert_eq "$(jget "$BUSY_ROW" error_class)" "endpoint_busy" "row error_class is endpoint_busy"
 assert_eq "$(jget "$BUSY_ROW" from_endpoint)" "qwen_local" "row from_endpoint is qwen_local"
-assert_eq "$(jget "$BUSY_ROW" to_rung)" "gemini-helium-high/high@agy" "row to_rung is the picker rung"
+assert_eq "$(jget "$BUSY_ROW" to_rung)" "gemini-4-neon-high/high@agy" "row to_rung is the picker rung"
 assert_eq "$(jget "$BUSY_ROW" outcome)" "$(jget "$RUN_OUT" status)" "row outcome is the dispatch status"
 assert_eq "$(jget "$BUSY_ROW" probe.decision)" "busy" "row probe.decision is busy"
 
@@ -342,7 +342,7 @@ cc_review() { # $1 config  $2 tag  $3 preprobe  $4 model
 printf 'busy' > "$MODE_FILE"
 cc_review "$CFG_FB" "cc-busy" "on" "GLM-5.3"
 assert_eq "$(jget "$CC_OUT" runner)" "agy" "non-roster cc-shim 503 retreats to agy"
-assert_eq "$(jget "$CC_OUT" model)" "gemini-helium-high" "non-roster cc-shim 503 lands on the picker model"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-neon-high" "non-roster cc-shim 503 lands on the picker model"
 assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "non-roster cc-shim 503 probe is busy"
 assert_eq "$(row_count "$TEST_TMP/cap-cc-busy")" "1" "non-roster cc-shim 503 writes one cloud-fallbacks row"
 assert_not_contains "$CC_HITS" "POST" "non-roster cc-shim 503 sends nothing to the local endpoint"
@@ -367,7 +367,7 @@ write_reviewer_cfg "$CFG_GLOBAL_ASK" "- reviewer_on_engine_unavailable: cloud-fa
 - on_engine_unavailable: ask"
 cc_review "$CFG_GLOBAL_ASK" "cc-ask" "on" "GLM-5.3"
 assert_eq "$(jget "$CC_OUT" runner)" "agy" "reviewer cloud-fallback retreats a non-roster cc-shim call when global is ask"
-assert_eq "$(jget "$CC_OUT" model)" "gemini-helium-high" "reviewer cloud-fallback with a codex rung walks the picker"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-neon-high" "reviewer cloud-fallback with a codex rung walks the picker"
 assert_eq "$(jget "$CC_OUT" probe.decision)" "busy" "reviewer cloud-fallback probes a non-roster cc-shim call when global is ask"
 assert_eq "$(row_count "$TEST_TMP/cap-cc-ask")" "1" "reviewer cloud-fallback writes one row when global is ask"
 assert_not_contains "$CC_HITS" "POST" "reviewer cloud-fallback sends nothing to the local endpoint when global is ask"
@@ -408,8 +408,8 @@ write_reviewer_cfg "$CFG_NORUNG" "- on_engine_unavailable: cloud-fallback
 - cloud_fallback_rung: cursor-composer/high@cursor"
 cc_review "$CFG_NORUNG" "cc-norung" "on" "GLM-5.3"
 assert_eq "$(jget "$CC_OUT" runner)" "agy" "no reviewer rung keeps the picker walk"
-assert_eq "$(jget "$CC_OUT" model)" "gemini-helium-high" "no reviewer rung keeps the picker model"
-assert_eq "$(jget "$CC_OUT" served_by)" "gemini-helium-high/high@agy" "no reviewer rung served_by stays the picker rung"
+assert_eq "$(jget "$CC_OUT" model)" "gemini-4-neon-high" "no reviewer rung keeps the picker model"
+assert_eq "$(jget "$CC_OUT" served_by)" "gemini-4-neon-high/high@agy" "no reviewer rung served_by stays the picker rung"
 [ ! -s "$TEST_TMP/cursor-argv" ] || fail "no reviewer rung must not pin cloud_fallback_rung"
 [ ! -s "$TEST_TMP/grok-argv" ] || fail "no reviewer rung must not start grok"
 
@@ -464,6 +464,115 @@ EOF
   fi
 }
 bl_0592_same_endpoint_refusal
+
+# BL-0591 (Fleet-Task 01MASS4CFZD3CNT6RBKD59ZJQR): the walk SKIPS a fallback rung that names
+# the endpoint which just failed the probe and takes the NEXT eligible rung, instead of the
+# endpoint-inequality clause refusing the whole retreat. With no other eligible rung the
+# dispatch still ends no_verdict and the failed endpoint is never called again. The rungs
+# below go through the custom reviewer_fallback_preference walk (the codex reviewer rung only
+# satisfies the resolver and is never custom); the roster seat sits on primary_a so the config
+# resolves.
+#
+# Negative control (BL-0591 mutation evidence): the skip is what makes case (a) pass. To
+# reproduce red/green, make `family_guard_endpoint_avoided` in scripts/dispatch-review.sh always
+# `return 1` (the skip removed) and run this suite — case (a) must fail (the call-site
+# inequality clause then refuses the retreat outright: served_by qwen_local, no
+# cloud-fallbacks row, the second endpoint never called), while case (b) and BL-0592 stay
+# green. Recorded 2026-12-27 (Fleet-Task 01MASS4CFZD3CNT6RBKD59ZJQR): skip intact 124 pass /
+# 8 fail (the 8 pre-existing gemini-helium-high vs gemini-4-neon-high reds); skip removed
+# 120 pass / 12 fail — those 8 plus 4 case-(a) assertions.
+BL0591_BIND="$TEST_TMP/bin-bl0591"
+mkdir -p "$BL0591_BIND"
+cat > "$BL0591_BIND/claude" <<EOF
+#!/usr/bin/env bash
+printf 'model=%s :: %s\n' "\$ANTHROPIC_BASE_URL" "\$*" >> "$TEST_TMP/bl0591-claude-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$BL0591_BIND/agy" <<'EOF'
+#!/usr/bin/env bash
+printf 'agy-stub-ran\n' >&2
+exit 2
+EOF
+cat > "$BL0591_BIND/grok" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/bl0591-grok-argv"
+printf 'not a review\n'
+exit 0
+EOF
+cat > "$BL0591_BIND/bwrap" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_TMP/bl0591-bwrap"
+exec ${REAL_BWRAP} "\$@"
+EOF
+chmod +x "$BL0591_BIND/claude" "$BL0591_BIND/agy" "$BL0591_BIND/grok" "$BL0591_BIND/bwrap"
+make_agy_stub_versioned "$BL0591_BIND/agy"
+bl_0591_cfg() { # $1 path  $2 reviewer_fallback_preference value
+  write_reviewer_cfg "$1" "- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: grok-4.7/high@codex
+- reviewer_fallback_preference: $2"
+  sed -i 's/^- reviewer_endpoint: qwen_local$/- reviewer_endpoint: primary_a/' "$1"
+  cat >> "$1" <<'EOF'
+- override: implementer | until 2099-01-01 | cross-family so the glm rungs stay runnable
+- implementer_engine: grok-4.7
+- implementer_runner: grok
+- implementer_effort: low
+- implementer_ladder:
+EOF
+}
+bl_0591_review() { # $1 config  $2 tag  $3 model
+  mkdir -p "$TEST_TMP/cap-$2"
+  rm -f "$TEST_TMP/bl0591-claude-argv" "$TEST_TMP/bl0591-grok-argv" "$TEST_TMP/bl0591-bwrap"
+  : > "$HITS_FILE"
+  set +e
+  REVIEW_LOOP_CONFIG_OVERRIDE="$1" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-$2" \
+    AUTOPILOT_ENDPOINT_PREPROBE=on PATH="$BL0591_BIND:$PATH" \
+    "$REVIEW" --runner cc-shim --model "$3" --effort high \
+      --endpoint qwen_local --diff-file "$DIFF" --context-window off --timeout 30s --bin "$BL0591_BIND/claude" \
+      >"$TEST_TMP/out-$2" 2>"$TEST_TMP/err-$2" < /dev/null
+  BL_RC=$?
+  set -uo pipefail
+  BL_OUT="$(json_line "$(cat "$TEST_TMP/out-$2")")"
+  BL_HITS="$(cat "$HITS_FILE")"
+}
+export AUTOPILOT_ENDPOINT_PRIMARY_A_URL="https://192.0.2.30/anthropic"
+export AUTOPILOT_ENDPOINT_PRIMARY_A_TOKEN="fake-primary-token-not-real"
+# The second endpoint is the registered `glm` operator (same values the BL-0450 block re-exports
+# below), so the supplier preflight accepts the dispatch; the cn gate is off for this suite.
+export AUTOPILOT_ENDPOINT_GLM_URL="https://192.0.2.10/anthropic"
+export AUTOPILOT_ENDPOINT_GLM_TOKEN="fake-glm-token-not-real"
+
+# (a) first eligible rung names the failed endpoint, a second eligible rung exists.
+CFG_BL0591_NEXT="$TEST_TMP/reviewer-bl0591-next.md"
+bl_0591_cfg "$CFG_BL0591_NEXT" "glm-5.3/high@cc-shim#qwen_local, glm-5.3/high@cc-shim#glm"
+assert_eq "$(resolve_rc "$CFG_BL0591_NEXT")" "0" "BL-0591 two-preference config resolves"
+printf 'busy' > "$MODE_FILE"
+bl_0591_review "$CFG_BL0591_NEXT" "bl0591-next" "GLM-5.3"
+assert_eq "$(jget "$BL_OUT" probe.decision)" "busy" "BL-0591 next-eligible probe is busy"
+assert_eq "$(jget "$BL_OUT" runner)" "cc-shim" "BL-0591 next-eligible retreat stays on the cc-shim runner"
+assert_eq "$(jget "$BL_OUT" model)" "glm-5.3" "BL-0591 next-eligible retreat uses the second rung model"
+assert_eq "$(jget "$BL_OUT" served_by)" "glm-5.3/high@cc-shim#glm" "BL-0591 skips the failed endpoint and lands on the next eligible rung"
+assert_eq "$(row_count "$TEST_TMP/cap-bl0591-next")" "1" "BL-0591 next-eligible retreat writes one cloud-fallbacks row"
+assert_contains "$(cat "$TEST_TMP/bl0591-claude-argv")" "192.0.2.10" "BL-0591 next-eligible retreat calls the second endpoint"
+assert_not_contains "$(cat "$TEST_TMP/bl0591-claude-argv")" "$SRV_PORT" "BL-0591 next-eligible retreat never calls the endpoint that just failed"
+assert_not_contains "$BL_HITS" "POST" "BL-0591 next-eligible retreat sends nothing to the failed endpoint"
+
+# (b) every eligible rung names the failed endpoint: still no_verdict, endpoint never called.
+CFG_BL0591_ONLY="$TEST_TMP/reviewer-bl0591-only.md"
+bl_0591_cfg "$CFG_BL0591_ONLY" "glm-5.3/high@cc-shim#qwen_local"
+assert_eq "$(resolve_rc "$CFG_BL0591_ONLY")" "0" "BL-0591 same-endpoint-only config resolves"
+bl_0591_review "$CFG_BL0591_ONLY" "bl0591-only" "GLM-5.3"
+assert_eq "$(jget "$BL_OUT" probe.decision)" "busy" "BL-0591 same-endpoint-only probe is busy"
+assert_eq "$(jget "$BL_OUT" status)" "no_verdict" "BL-0591 same-endpoint-only fallback still ends no_verdict"
+assert_eq "$(jget "$BL_OUT" runner)" "cc-shim" "BL-0591 same-endpoint-only leaves the manual call on cc-shim"
+assert_eq "$(jget "$BL_OUT" served_by)" "qwen_local" "BL-0591 same-endpoint-only keeps serving from the called endpoint"
+assert_eq "$(row_count "$TEST_TMP/cap-bl0591-only")" "0" "BL-0591 same-endpoint-only writes no cloud-fallbacks row"
+if [ ! -s "$TEST_TMP/bl0591-claude-argv" ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "BL-0591 same-endpoint-only fallback must not start the failed endpoint's claude"
+fi
+assert_not_contains "$BL_HITS" "POST" "BL-0591 same-endpoint-only never calls the failed endpoint again"
 
 # BL-0450: an endpoint-backed cloud reviewer rung (GLM) is allowed when it is not the
 # local endpoint that is down. The written rung carries the endpoint dispatch-review

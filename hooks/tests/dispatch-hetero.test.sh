@@ -6,8 +6,8 @@
 # 1. --help exits 0 and mentions the worktree rail
 HELP_OUT="$("$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --help 2>&1)"; HELP_EXIT=$?
 assert_eq "0" "$HELP_EXIT" "--help exit code"
-assert_contains "$HELP_OUT" "worktree" "--help mentions worktree"
-assert_contains "$HELP_OUT" "--fleet-task" "--help documents --fleet-task"
+assert_contains "$HELP_OUT" "node scripts/dispatch.js" "--help names the dispatch entry point"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--fleet-task" "header documents --fleet-task"
 
 # 1b. --fleet-task is a real flag (26-char ULID). A bad value fails in the parser.
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task NOT-A-ULID --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
@@ -70,8 +70,8 @@ pf_drop_wt() {
   git -C "$SBX" branch -D "$2" >/dev/null 2>&1 || true
 }
 
-assert_contains "$HELP_OUT" "--allow-merged" "--help documents --allow-merged"
-assert_contains "$HELP_OUT" "--allow-umbrella" "--help documents --allow-umbrella"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--allow-merged" "header documents --allow-merged"
+assert_contains "$(head -n 500 "$REAL_SCRIPT")" "--allow-umbrella" "header documents --allow-umbrella"
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "task with child dispatches without flag"
@@ -762,26 +762,6 @@ assert_eq "0" "$EXIT" "wrapper commit with no Fleet-Task id exits 0"
 assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' feat/codex-no-fleet-task)" "wrapper commit with no id has no Fleet-Task trailer"
 assert_eq "1" "$(git -C "$SBX" show feat/codex-no-commit:codex_uncommitted.txt | grep -c '^isolated$')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
-
-# 5f3. --fill-file: no explicit task anywhere -> the oldest listed, unclaimed task becomes the Fleet-Task; a second
-# dispatch takes the next one (negative control: no --fill-file leaves the trailer empty, see 5f2 above).
-FILL_F1="01M8YECCBY1D3TY3K26JRCZN6H"
-FILL_F2="01M8Y8GKCFXJHMBFXR7V7QAZR3"
-printf 'wake\n[fill] seat=autopilot--claude startable=2 pool_reading=ok five_hour_pct=10\nfill: %s one\nfill: %s two\n' "$FILL_F1" "$FILL_F2" > "$TEST_TMP/fill-brief.txt"
-for pair in "feat/codex-fill-a:$FILL_F1" "feat/codex-fill-b:$FILL_F2"; do
-  FILL_BR="${pair%%:*}"; FILL_WANT="${pair##*:}"
-  OUT="$( (
-    cd "$SBX"
-    env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID="wrapper-fill-$FILL_WANT" \
-      CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
-      CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-fill.log" CODEX_THREAD_ID=controller-thread \
-      PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fill-file "$TEST_TMP/fill-brief.txt" \
-      --codex-bin "$STUB_CODEX_NOTES" \
-      --branch "$FILL_BR" --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
-  ) 2>&1 )"; EXIT=$?
-  assert_eq "0" "$EXIT" "fill-file dispatch $FILL_BR exit code"
-  assert_eq "$FILL_WANT" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueonly)' "$FILL_BR")" "fill-file dispatch $FILL_BR takes the next listed task"
-done
 
 # 5g. wrapper-commit identity fallback covers author-only environments too.
 # `git commit` needs both author and committer identity; an author env alone is

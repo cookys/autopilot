@@ -1033,6 +1033,11 @@
     "file": "scripts/lib/safe-delete.js",
     "match": "path.resolve(os.tmpdir())",
     "reason": "removeOwnScratch only compares a caller-supplied directory's parent with the system temp root before deleting it; it allocates no temp path itself."
-   }
+   },
+  {
+   "file": "scripts/send-review.js",
+   "match": "send-review-",
+   "reason": "The review output directory is the result: its path is printed for the caller to read verdict JSON and logs, so it is kept on purpose."
+  }
   ]
 }

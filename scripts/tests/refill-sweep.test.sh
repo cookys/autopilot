@@ -702,9 +702,10 @@ fi
 rm -f "$MUT_ELIG"
 # Restore the default open queue the later gateway cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
-# Gateway capacity is independent of running state.
+# Gateway capacity is independent of running state. The running rows carry a fresh
+# last_progress_at: since the in-flight rework a state label alone is not a live run.
 board_live 8
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running",refill_ok:true}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const p=new Date().toISOString(); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running",refill_ok:true,last_progress_at:p}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"running":8' 'running state consumes capacity'
@@ -716,7 +717,7 @@ assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks the fill'
 assert_file_absent "$FAKE_DIR/refill-called" 'full running state seat never dispatches'
 # One remaining gateway slot limits this round even with a higher override.
 board_live 7
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const p=new Date().toISOString(); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true,last_progress_at:p}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining seat capacity'
 board_live 0
@@ -737,13 +738,13 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"reason":"no_seat_map"' 'missing seat map is reported'
 assert_contains "$out" '"startable":3' 'missing map still counts candidates'
 assert_file_absent "$FAKE_DIR/refill-called" 'missing seat map never dispatches'
-# Stale running labels do not consume live capacity; unreadable board fails open.
+# Running labels with recent progress consume live capacity; unreadable board fails open.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const p=new Date().toISOString(); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true,last_progress_at:p}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 board_live 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
-assert_contains "$out" '"running":15' 'live case: stale running labels retained'
+assert_contains "$out" '"running":15' 'live case: recent-progress running labels retained'
 assert_contains "$out" '"live_source":"gateway"' 'live case: gateway source'
 board_live 8
 make_locks 0

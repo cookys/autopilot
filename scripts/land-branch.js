@@ -42,9 +42,9 @@
 //   Review-Generation: <n>
 //   Fleet-Task: <id>
 //   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-// The QC-Verdict value starts with PASS because the pre-push qc-gate
-// (scripts/lib/qc-evidence.sh:qc_has_evidence) accepts only `QC-Verdict: PASS…` as
-// review evidence; a SHIP-AS-IS value there is refused as "no review evidence".
+// The QC-Verdict value starts with PASS because
+// scripts/lib/qc-evidence.sh:qc_has_evidence accepts only `QC-Verdict: PASS…` as
+// review evidence.
 // The review verdict itself is SHIP-AS-IS (checked above); the trailer records the
 // gate's verdict on the landing.
 //
@@ -472,7 +472,7 @@ function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration, run
   const splitAt = norm.indexOf('\n');
   const first = (splitAt === -1 ? norm : norm.slice(0, splitAt)).replace(/[ \t]+$/g, '');
   const rest = (splitAt === -1 ? '' : norm.slice(splitAt + 1)).replace(/^\s+/, '').replace(/\s+$/, '');
-  // The value the pre-push qc-gate accepts (scripts/lib/qc-evidence.sh:qc_has_evidence
+  // The value qc-evidence accepts (scripts/lib/qc-evidence.sh:qc_has_evidence
   // greps `QC-Verdict: PASS`): PASS first, then the reviewer seat, then the date. The
   // verdict the review gave is SHIP-AS-IS; the trailer records the gate's own verdict.
   const reviewer = [runner && String(runner).trim(), model && String(model).trim()].filter(Boolean).join(' ');

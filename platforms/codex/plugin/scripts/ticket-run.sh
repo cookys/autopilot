@@ -11,6 +11,7 @@
 #       [--base origin/develop]
 #       [--out <state.json>] [--no-push] [--allow-merged] [--dry-run]
 #       [--from-branch <br>]   (intake entry: skip impl, start at review)
+#       [--branch-only]        (auto-refill entry: stop after impl, terminal branch_delivered)
 #       [--live <name>=<sha>]   (repeatable; readback after merge via pins-json)
 #       [--known-red <file>]    (baseline-red suite paths, one per line; the tests
 #                                step deducts them, only non-listed reds are terminal)
@@ -43,6 +44,13 @@
 #              delivered by a local implementer (dispatch-hetero status committed);
 #              the run starts at review. --brief is still required (the brief names
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
+#              --branch-only (auto-refill entry, 01MATKAC9X5G9PBB9PMWDXQ44C): after an
+#              impl step that succeeded WITH a commit on the branch, the run ends there —
+#              no review, no tests, no merge, no push, no delivery receipt, no close.
+#              The terminal state is "branch_delivered" carrying the branch and the
+#              commit sha, exit 0, and one [auto-refill] comment names the delivered
+#              branch on the task. An impl step that did not succeed behaves exactly
+#              as without the flag (terminal impl_failed). Refused with --from-branch.
 #              depth0-E (1): status=no_op is NOT a failure — the implementer judged the
 #              work already done or refused it. The rail's own no_op_kind (already_
 #              equivalent | refused | unclassified) goes on the task as one line, then the
@@ -244,8 +252,8 @@
 #            "live": [{"name","sha","status","reason"}, ...]   (only with --live),
 #            "known_red": [...]   (only with --known-red: red paths the list absorbed),
 #            "rounds": <1|2>   (review rounds; at most one retry),
-#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"}
-# EXIT: 0 = merged or dry_run; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
+#            "terminal": "merged"|"live_not_met"|"impl_failed"|"needs_fix"|"escalated"|"red"|"push_failed"|"merge_failed"|"hot_path"|"hot_judge_failed"|"dry_run"|"branch_delivered"}
+# EXIT: 0 = merged or dry_run or branch_delivered; 1 = impl_failed / needs_fix / red / push_failed / merge_failed;
 #       3 = escalated or hot_judge_failed; 4 = live_not_met; 5 = hot_path; 2 = usage.
 
 set -uo pipefail
@@ -349,6 +357,7 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
        [--review-runner <runner>] [--review-model <id>] [--review-endpoint <name>] [--base <ref>] [--approved-sha <sha>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
+       [--branch-only]
        [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
        [--ticket-lock-holder-pid <pid>] [--ticket-lock-task <26-char ULID>]
 
@@ -374,6 +383,11 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
   --from-branch    intake entry: the branch was already delivered (a local implementer's
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
+  --branch-only    auto-refill entry: after an impl step that succeeded with a commit on
+                   the branch, end the run there — no review, no tests, no merge, no push,
+                   no delivery receipt, no close. Terminal "branch_delivered" (branch +
+                   commit sha in --out), exit 0, one [auto-refill] comment on the task.
+                   Refused with --from-branch (a from-branch run has no impl to stop after).
   --ticket-lock-holder-pid / --ticket-lock-task
                    same-round ticket-lock identity, passed by the lane closeout adapter
                    (after-run.sh) that runs INSIDE the dispatch process holding the ticket
@@ -418,6 +432,9 @@ IMPL_NOOP_EQUIVALENT=0
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+# --branch-only (auto-refill entry): stop after a successful impl step, terminal
+# branch_delivered. Never combined with --from-branch (refused below).
+BRANCH_ONLY=0
 # Same-round ticket-lock identity (lane.log 2026-12-20 self-lock): the lane
 # closeout adapter (after-run.sh) runs INSIDE the dispatch process that HOLDS
 # the ticket lock, so a lane_busy from a re-dispatch probe is this round's own
@@ -469,6 +486,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --dry-run)       DRY_RUN=1; shift ;;
+    --branch-only)   BRANCH_ONLY=1; shift ;;
     *) usage ;;
   esac
 done
@@ -485,6 +503,12 @@ if [ "$FROM_BRANCH" -eq 1 ]; then
     echo "ticket-run: --from-branch skips the impl step; --impl-runner/--impl-model are not accepted with it" >&2
     exit 2
   fi
+fi
+# --branch-only stops the run AFTER a successful impl step; a --from-branch run has no impl
+# step at all (it starts at review), so the combination is a usage error, not a no-op.
+if [ "$BRANCH_ONLY" -eq 1 ] && [ "$FROM_BRANCH" -eq 1 ]; then
+  echo "ticket-run: --branch-only cannot be combined with --from-branch (a from-branch run skips the impl step --branch-only would stop after)" >&2
+  exit 2
 fi
 # --review-endpoint is the endpoint of an EXPLICITLY named reviewer seat: alone there is
 # nothing to attach it to (a table-resolved seat carries its own), so refuse like other
@@ -647,7 +671,9 @@ completion_close_attempt() {
   [ -n "${AUTOPILOT_TICKET_ATTEMPT_ID:-}" ] || return 0
   local state="terminal"
   case "$TERMINAL_NOW" in
-    running|merged|dry_run) state="terminal" ;;
+    # branch_delivered counts as terminal, not failed: the run ended on purpose with the
+    # branch delivered (auto-refill --branch-only); recovery must not re-open its attempt.
+    running|merged|dry_run|branch_delivered) state="terminal" ;;
     *) state="failed" ;;
   esac
   node "$COMPLETION_QUEUE_JS" attempt-close \
@@ -1428,6 +1454,24 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
     if (!res.ok) process.stderr.write(`ticket-run: [intake] comment failed (${res.error || res.status})\n`);
   ' "$SEAT_WRITE_JS" "$1" "$FLEET_TASK" "$line" >/dev/null || \
     echo "ticket-run: [intake] comment call failed for step=$1" >&2
+  return 0
+}
+
+# The --branch-only terminal's ONE task comment: the branch is delivered, unreviewed and
+# unmerged — the record a human (or the land-branch continuation) reads to know the run
+# stopped after impl on purpose. Same best-effort rule as the [intake] comments: a failed
+# write is one stderr line and never changes the terminal. AUTOPILOT_TICKET_RUN_NO_COMMENT=1
+# suppresses it, exactly as it suppresses intake_comment.
+branch_delivered_comment() { # <branch> <sha7>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_delivered",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_delivered comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併" >/dev/null || \
+    echo "ticket-run: branch_delivered comment call failed" >&2
   return 0
 }
 
@@ -2353,6 +2397,15 @@ fi
 # ---- dry-run: print the commands to stderr, execute nothing ----
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
+  # --branch-only dry-run: the run would stop after impl — say so instead of printing the
+  # review/tests/merge/push command lines that would never run (不審、不併、不推).
+  if [ "$BRANCH_ONLY" -eq 1 ]; then
+    {
+      echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
+      echo "[dry-run] branch-only: impl 成功即終結 — 不審、不併、不推（terminal branch_delivered，exit 0）"
+    } >&2
+    dry_finish
+  fi
   # The seat the review would ride: the flag when given, else the resolve-dispatch table's
   # reviewer seat (the real run resolves it the same way — the dry-run line must show what
   # the launch would actually carry, not an empty --runner). An explicit --review-endpoint
@@ -2506,7 +2559,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       ' "$IMPL_LOG" 2>/dev/null)" || IMPL_JSON=""
     fi
 
-    IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
+    IMPL_STATUS="" ; TIP_VERIFY="" ; COMMIT="" ; WORKTREE="" ; IMPL_REASON="" ; IMPL_ERROR_CATEGORY="" ; NOOP_KIND="" ; CAND_REF="" ; TIMED_OUT=""
     if [ -n "$IMPL_JSON" ]; then
       IMPL_STATUS="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.status??""))}catch{process.stdout.write("")}' "$IMPL_JSON")"
       TIP_VERIFY="$(node -e 'try{const j=JSON.parse(process.argv[1]);const t=j.tip_verify;process.stdout.write(typeof t==="object"&&t?String(t.status??""):"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -2516,6 +2569,11 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       # refusal JSON, status "refused"): carried into the terminal detail as impl_reason so the
       # refill failure record names the real cause instead of the "skipped" step statuses.
       IMPL_REASON="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.reason==="string"&&j.reason.trim()?j.reason.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
+      # The rail's busy classification (endpoint_busy / overloaded / endpoint_unreachable) for
+      # remote endpoints: reason is empty there, so error_category is the only field that marks a
+      # TRANSIENT engine answer. Carried into the terminal detail so auto-refill's write site can
+      # drop it (no failure row) exactly like lane_busy, instead of parking the ticket.
+      IMPL_ERROR_CATEGORY="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.error_category==="string"&&j.error_category.trim()?j.error_category.trim():"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
       # The seat this dispatch actually ran on (the rail may re-exec onto another rung): the
       # second-round resolver excludes it so round 2 never re-picks round 1's engine.
       IMPL_ACTUAL_RUNNER="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.runner==="string"?j.runner:"")}catch{process.stdout.write("")}' "$IMPL_JSON")"
@@ -2910,10 +2968,32 @@ else
     record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     finish "impl_failed" 1 "$(node -e '
-      const [rc,status,tipVerify,commit,worktree,reason] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null,impl_reason:reason||null}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE" "$IMPL_REASON")"
+      const [rc,status,tipVerify,commit,worktree,reason,ec] = process.argv.slice(1);
+      const d={impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,worktree:worktree||null,impl_reason:reason||null};
+      if(ec)d.error_category=ec;
+      process.stdout.write(JSON.stringify({detail:d}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$WORKTREE" "$IMPL_REASON" "$IMPL_ERROR_CATEGORY")"
   fi
+fi
+
+# ---- --branch-only terminal: impl 成功（分支上有提交）即交分支結束 ----
+# 自動補位的約定（01MATKAC9X5G9PBB9PMWDXQ44C）：refill 自動入口只交分支 — 不審、不併、
+# 不推，不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
+# exit 0；單上留一則 [auto-refill] 註記。impl 沒成功（或成功但分支上沒有提交——no_op
+# already_equivalent 沒有新 commit）時不走這裡：終結與不加旗標時完全相同。
+if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
+  TERMINAL_NOW="branch_delivered"
+  record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}"
+  write_state "branch_delivered" "$(node -e '
+    const [b, s] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s } }));
+  ' "$BRANCH" "$COMMIT")"
+  cat "$STATE_TMP"
+  trigger_refill_after_terminal || true
+  exit 0
 fi
 
 # ---- step 2: review the branch tip ----
@@ -3703,9 +3783,11 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "${IMPL_NOOP_EQUIVALENT:-0}" -ne 1 ]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish "$(node -e '
-      const [rc,status,tipVerify,commit,log,reason] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"}}));
-    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON")"
+      const [rc,status,tipVerify,commit,log,reason,ec] = process.argv.slice(1);
+      const d={impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"};
+      if(ec)d.error_category=ec;
+      process.stdout.write(JSON.stringify({detail:d}));
+    ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON" "$IMPL_ERROR_CATEGORY")"
   fi
   # HEAD_SHA is still the previous round's reviewed head (resolve_tip has not run).
   # A successful implementer commit may sit on a suffixed candidate ref; adopt it onto

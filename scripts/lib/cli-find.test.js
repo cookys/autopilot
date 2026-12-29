@@ -20,9 +20,9 @@ function capture(argv, opts = {}) {
   return { rc, out, err };
 }
 
-test('shipped table format is valid and covers the three categories', () => {
+test('shipped table format is valid and covers the nine categories', () => {
   const doc = loadLookup(path.join(REPO, 'references', 'lookup-commands.json'));
-  assert.deepEqual(doc.categories, ['用量', '等待', '找單']);
+  assert.deepEqual(doc.categories, ['用量', '等待', '找單', '派工', '審查', '合併', '清工作樹', '跑測試', '換版']);
   for (const c of doc.categories) assert.ok(doc.entries.some((e) => e.category === c), c);
   for (const e of doc.entries) {
     assert.ok(e.want && e.command && e.sees && Array.isArray(e.keywords) && e.keywords.length > 0);
@@ -33,7 +33,13 @@ test('no args prints the whole table, one screen', () => {
   const { rc, out } = capture([]);
   assert.equal(rc, 0);
   assert.ok(out.includes('fleet usage'));
-  assert.ok(out.split('\n').filter(Boolean).length <= 30);
+  // The table grows by data-only rows (nine categories as of 01MAQ031YN7KN6CV80WHQQY7DN);
+  // the cap tracks the shipped table's real size — one header line per category plus
+  // one line per entry — plus 5, so a row can be added without editing this test.
+  const doc = loadLookup(path.join(REPO, 'references', 'lookup-commands.json'));
+  const rows = doc.categories.length + doc.entries.length;
+  assert.ok(out.split('\n').filter(Boolean).length <= rows + 5,
+    `whole-table output exceeded the shipped table size (${rows}) plus 5`);
 });
 
 test('blank keyword (empty or whitespace-only) exits 1 with a reason on stderr', () => {
@@ -56,6 +62,24 @@ test('Chinese and English queries find rows, case-insensitively', () => {
   assert.ok(capture(['QUOTA']).out.includes('fleet seats --quota'));
   assert.ok(capture(['watch']).out.includes('fleet watch --pid'));
   assert.ok(capture(['找單', '留言']).out.includes('fleet task show'));
+});
+
+test('the six added categories are searchable by Chinese category name and English keyword', () => {
+  // 01MAQ031YN7KN6CV80WHQQY7DN: 派工／審查／合併／清工作樹／跑測試／換版 each need at
+  // least one reachable row. Negative control: deleting a category's rows from the
+  // table turns the matching assertion below red (capture prints 沒有登記, rc 1).
+  assert.ok(capture(['派工']).out.includes('scripts/dispatch.js'));
+  assert.ok(capture(['dispatch', 'resolve']).out.includes('resolve-dispatch'));
+  assert.ok(capture(['審查']).out.includes('dispatch-review'));
+  assert.ok(capture(['review', 'author']).out.includes('dispatch-author'));
+  assert.ok(capture(['合併']).out.includes('land-branch'));
+  assert.ok(capture(['merge', 'prune']).out.includes('prune-merged-branch'));
+  assert.ok(capture(['清工作樹']).out.includes('repo-residue-sweep'));
+  assert.ok(capture(['worktree']).out.includes('reap-dispatch-worktrees'));
+  assert.ok(capture(['跑測試']).out.includes('affected-suites'));
+  assert.ok(capture(['test', 'suite']).out.includes('post-merge-suite'));
+  assert.ok(capture(['換版']).out.includes('preflight-release'));
+  assert.ok(capture(['pin', 'canary']).out.includes('ap-pin-fleet'));
 });
 
 test('unknown query exits 1 with 沒有登記 and a closest category', () => {

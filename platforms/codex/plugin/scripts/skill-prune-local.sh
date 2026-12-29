@@ -100,7 +100,18 @@ if (fs.existsSync(settings)) {
 }
 const existing = Array.isArray(data.disabledSkills) ? data.disabledSkills : [];
 data.disabledSkills = [...new Set([...existing, ...never.map((n) => "autopilot:" + n)])].sort();
-fs.mkdirSync(path.dirname(settings) || ".", { recursive: true });
-fs.writeFileSync(settings, JSON.stringify(data, null, 2) + "\n");
+const dir = path.dirname(settings) || ".";
+fs.mkdirSync(dir, { recursive: true });
+// Atomic replace: write a temp file in the same directory and rename it over
+// the target, so an existing hard link to the target (e.g. a protected file)
+// keeps its inode and content unchanged.
+const tmp = path.join(dir, `.${path.basename(settings)}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
+try {
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  fs.renameSync(tmp, settings);
+} catch (e) {
+  try { fs.unlinkSync(tmp); } catch (_) {}
+  throw e;
+}
 console.log(`applied: ${settings} disabledSkills=${data.disabledSkills.length}`);
 '

@@ -94,4 +94,18 @@ check "autopilot: namespace dry-run exit 0" "$rc" "0"
 check "autopilot:dev-flow counts as invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow: 1$')" "1"
 check "autopilot:dev-flow excluded from never invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow$')" "0"
 
+# Atomic write: --apply on a hard-linked target must replace the target's
+# inode, leaving the other link (sentinel) byte-identical.
+mkdir -p "$TMP/hardlink"
+printf '{"model":"sentinel"}\n' > "$TMP/hardlink/sentinel.json"
+ln "$TMP/hardlink/sentinel.json" "$TMP/hardlink/settings.local.json"
+sentinel_before="$(cat "$TMP/hardlink/sentinel.json")"
+sentinel_inode="$(stat -c %i "$TMP/hardlink/sentinel.json")"
+out="$("$PRUNE" --apply --skills-dir "$TMP/skills" --settings "$TMP/hardlink/settings.local.json" "$TMP/t.jsonl" 2>&1)"; rc=$?
+check "hard-link apply exit 0" "$rc" "0"
+check "hard-link apply updates target" "$(grep -c 'autopilot:unused-a' "$TMP/hardlink/settings.local.json")" "1"
+check "hard-link sentinel content unchanged" "$(cat "$TMP/hardlink/sentinel.json")" "$sentinel_before"
+check "hard-link sentinel inode unchanged" "$(stat -c %i "$TMP/hardlink/sentinel.json")" "$sentinel_inode"
+check "hard-link target inode differs from sentinel" "$([[ "$(stat -c %i "$TMP/hardlink/settings.local.json")" != "$sentinel_inode" ]] && echo yes || echo no)" "yes"
+
 exit "$fail"

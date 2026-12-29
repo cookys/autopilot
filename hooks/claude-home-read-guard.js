@@ -3409,6 +3409,8 @@ print(json.dumps({'paths': paths, 'stdlib': sorted(sys.stdlib_module_names)}))
 const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
 const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
 const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
+// An inherited search path or home lets python load startup code this guard never looked at.
+function pythonStartupOverridden() { return Boolean(process.env.PYTHONPATH || process.env.PYTHONHOME); }
 // A coding cookie makes python decode the program differently from the text checked here. Python
 // also ends a line at a bare CR, so any CR is refused, and so is the word on either of two lines.
 function codingCookiePossible(body) {
@@ -3458,7 +3460,7 @@ function textReplacementPathsOk(checked, args, cwd, here, importDir) {
   return true;
 }
 function textReplacementAccepted(command, cwd, here) {
-  if (typeof commandRedefined === 'function' && commandRedefined('python3')) return false;
+  if ((typeof commandRedefined === 'function' && commandRedefined('python3')) || pythonStartupOverridden()) return false;
   const cmd = String(command || '');
   const hm = TEXT_REPLACEMENT_HEREDOC_RE.exec(cmd);
   if (hm) {
@@ -3487,7 +3489,7 @@ function textReplacementAccepted(command, cwd, here) {
 }
 function stdinDataHeredoc(command, cwd, here) {
   const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
-  if (!m || commandRedefined('python3')) return false;
+  if (!m || commandRedefined('python3') || pythonStartupOverridden()) return false;
   const args = m[1].split(' ').filter(Boolean);
   const body = m[4];
   if (body.split('\n').some((l) => l === m[3]) || codingCookiePossible(body)) return false;

@@ -8652,3 +8652,18 @@ test('homeread2 round 5: argv stays read-only, git heredoc needs the real cat, n
   denied(run('cat docs/x.sh 2>/dev/null | bash 2>/dev/null'));
   denied(run('cat docs/x.sh 2>/dev/null | tee copy | sh -x'));
 });
+
+test('homeread2 round 6: an inherited PYTHONPATH keeps the old judgment', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r6-'));
+  fs.writeFileSync(path.join(dir, 'list.txt'), `open('${cfg}')\n`);
+  const command = `python3 - list.txt <<'PY'\nimport sys\nfor l in open(sys.argv[1]):\n    print(l)\nPY`;
+  const before = process.env.PYTHONPATH;
+  try {
+    delete process.env.PYTHONPATH;
+    allowed(call('Bash', { command }, {}, dir));
+    denied(call('Bash', { command }, { PYTHONPATH: dir }, dir));
+  } finally {
+    if (before !== undefined) process.env.PYTHONPATH = before;
+  }
+});

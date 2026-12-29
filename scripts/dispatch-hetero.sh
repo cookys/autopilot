@@ -3840,13 +3840,43 @@ dispatch_record_write_mode_mismatch() {
   return 0
 }
 
-# review_verdict_from_log — print the last VERDICT token from $LOG, or nothing.
-# Matches: VERDICT:[[:space:]]*([A-Z][A-Z-]*)  (uppercase token only).
-# Prints only the token (e.g. SHIP-AS-IS, FIX-THEN-SHIP, REJECT). No log content.
+# review_verdict_from_log — print the last verdict token from $LOG, or nothing.
+# Matches a `VERDICT: <known conclusion>` anywhere on a line, or a bold
+# known conclusion **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start
+# of a line (JSON-escaped \\n sequences count as line breaks) or right after a
+# JSON string quote (raw logs carry the agent text inside a JSON envelope,
+# e.g. `"result":"**FIX-THEN-SHIP** ...`). A bold token mentioned inside prose
+# (e.g. "I cannot determine whether **SHIP-AS-IS** applies") is NOT a verdict.
+# Both forms are scanned in one pass over the original text, earliest match
+# first, so neither form consumes the other; the last valid occurrence wins.
+# Prints only the token. No log content.
 review_verdict_from_log() {
   local log="${LOG:-}"
   [ -n "$log" ] && [ -r "$log" ] || return 0
-  grep -oE 'VERDICT:[[:space:]]*[A-Z][A-Z-]*' "$log" | tail -n 1 | sed -E 's/^VERDICT:[[:space:]]*//' || true
+  sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
+    {
+      rest = $0; seen = 0
+      while (rest != "") {
+        vpos = 0; vlen = 0; bpos = 0; blen = 0
+        if (match(rest, /VERDICT:[[:space:]]*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)([^A-Z-]|$)/)) { vpos = RSTART; vlen = RLENGTH }
+        if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
+        if (vpos == 0 && bpos == 0) break
+        if (bpos != 0 && (vpos == 0 || bpos < vpos)) {
+          # Bold conclusion: only at the start of the ORIGINAL line or right
+          # after an unescaped JSON quote in it (seen tracks chars already
+          # consumed); an escaped quote \" inside prose is not a boundary.
+          if (seen + bpos == 1 || (substr($0, seen + bpos - 1, 1) == "\"" && (seen + bpos < 2 || substr($0, seen + bpos - 2, 1) != "\\"))) {
+            last = substr(rest, bpos, blen); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
+          }
+          seen += bpos + blen - 1; rest = substr(rest, bpos + blen)
+        } else {
+          last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last); sub(/[^A-Z-].*$/, "", last)
+          seen += vpos + vlen - 1; rest = substr(rest, vpos + vlen)
+        }
+      }
+    }
+    END { if (last != "") print last }
+  ' 2>/dev/null || true
 }
 
 # task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.
@@ -3858,7 +3888,7 @@ review_verdict_from_log() {
 task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
-    committed|attached|consumed) printf '%s' skip; return 0 ;;
+    committed|attached|consumed|reviewed) printf '%s' skip; return 0 ;;
     # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
     # and the check was cut short by a slow environment, so it never strikes the ticket).
     verify_timeout) printf '%s' uncounted; return 0 ;;
@@ -3913,6 +3943,21 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   [ "${AUTOPILOT_TASK_FAIL_WRITE:-1}" = "0" ] && return 0
   local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
   [ -n "$task" ] || return 0
+  # reviewed (reclassified review-class no_op with a verdict): write a [review]
+  # line, not a fail line — same as the no_op+verdict path below, verdict now
+  # carried in REVIEW_VERDICT instead of re-read from the log.
+  if [ "$1" = "reviewed" ] && [ -n "${REVIEW_VERDICT:-}" ]; then
+    local _rjs="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+    if [ -f "$_rjs" ]; then
+      local _rengine _revent _rrc
+      _rengine="$(current_runner_name)/${MODEL:-}"
+      _revent="${DISPATCH_RUN_ID:-unknown}"
+      _rrc=0
+      timeout 10 node "$_rjs" review --task "$task" --engine "$_rengine" --event "$_revent" --verdict "$REVIEW_VERDICT" >/dev/null 2>/dev/null || _rrc=$?
+      [ "$_rrc" -ne 0 ] && _task_fail_note "dispatch-hetero: review line not written (rc $_rrc)"
+    fi
+    return 0
+  fi
   # Review-class + no_op + verdict: write a [review] line, not a fail line.
   if [ "$1" = "no_op" ] && dispatch_is_review_class; then
     local _rv
@@ -4379,6 +4424,12 @@ NODE
     fi
     no_op_kind_suffix=", \"no_op_kind\": \"${_nok_kind:-unclassified}\""
   fi
+  # verdict rides ONLY on status=reviewed with a token set by classify_outcome's
+  # review no_op reclassification; no other status carries it.
+  local verdict_suffix=""
+  if [ "$1" = "reviewed" ] && [ -n "${REVIEW_VERDICT:-}" ]; then
+    verdict_suffix=", \"verdict\": \"$(_flat_json_escape "$REVIEW_VERDICT")\""
+  fi
   local timeout_fields=""
   local emit_timeout_secs=""
   local timed_out_json="false" timeout_enforced_json="false"
@@ -4549,7 +4600,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -22866,6 +22917,7 @@ classify_outcome() {
   OUTCOME_STATUS=""; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=1
   AGENT_LAST_MESSAGE=""
   OUTCOME_NO_OP_KIND=""
+  REVIEW_VERDICT=""
   OUTCOME_DISPATCHER_CALLED=1
   # +1 per rework re-run: the rework engine call happens above this reset (the pre-commit
   # site), so it is counted here, not lost to the reset.
@@ -23330,6 +23382,22 @@ classify_outcome() {
     # Ordinary (non-sealed) no_op: the worker's evidence notes carry its NO_OP: marker
     # (emit() reads the notes file directly; a mid-line mention never counts).
     OUTCOME_NO_OP_KIND="$(_no_op_kind "${AUTOPILOT_EVIDENCE_NOTES:-}" "${AGENT_LAST_MESSAGE:-}" 2>/dev/null || printf 'unclassified')"
+  fi
+  # Review-class no_op with a verdict in the log is a completed read-only
+  # review, not a declined dispatch: reclassify to reviewed. Non-review seats
+  # never reclassify, and a review seat with no verdict in the log stays no_op.
+  if [ "${OUTCOME_STATUS:-}" = "no_op" ] && dispatch_is_review_class; then
+    local _review_verdict
+    _review_verdict="$(review_verdict_from_log)"
+    if [ -n "$_review_verdict" ]; then
+      OUTCOME_STATUS="reviewed"
+      OUTCOME_EXIT=0
+      OUTCOME_ERR=""
+      REVIEW_VERDICT="$_review_verdict"
+      CLASSIFIED_ERROR=""
+      AGENT_LAST_MESSAGE=""
+      OUTCOME_NO_OP_KIND=""
+    fi
   fi
   # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
   # question_suspected, engine_unavailable, network_failed and committed. A commit already

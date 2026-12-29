@@ -3410,6 +3410,8 @@ const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
 const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
 const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
 // An inherited search path or home lets python load startup code this guard never looked at.
+// 已知餘量（PM 裁 01MB071TJ2，單 01MAZZ81ZXT6DHN021XACXSBDZ）：PYTHONUSERBASE、PYTHONPLATLIBDIR
+// 與使用者站台的 .pth 不查。底版本來就放行同樣的 python 啟動，這裡沒有多開口。
 function pythonStartupOverridden() { return Boolean(process.env.PYTHONPATH || process.env.PYTHONHOME); }
 // A coding cookie makes python decode the program differently from the text checked here. Python
 // also ends a line at a bare CR, so any CR is refused, and so is the word on either of two lines.

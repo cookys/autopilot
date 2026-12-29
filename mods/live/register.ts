@@ -478,6 +478,7 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
           anchorSentId = wasTwoCol ? cursorCardId : null
         }
         clearCardLayer()
+        void saveNav($) // the cleared textBuf must reach the store, or a reload restores the draft onto the neighbour card
         decideLocal = { ...decideLocal, opt: NO_NAV.opt, detailOffset: 0 }
       }
       cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
@@ -526,7 +527,16 @@ const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, noFleetSummar
 async function readFleetSummary($: EngineInterface): Promise<FleetSummary> {
   const home = await $.env.get('HOME').catch(() => undefined)
   if (typeof home !== 'string' || home.trim() === '') return noFleetSummary()
-  return (await readFleetSummaryFile({ read: p => readText($, p) }, home.trim())) ?? noFleetSummary()
+  const fromFile = await readFleetSummaryFile({ read: p => readText($, p) }, home.trim())
+  if (fromFile !== null) return fromFile
+  // The file is written by an external publish script; when that run did not land (script missing, process refused,
+  // or the caller intercepts $.process.run) the atom kickFleetSeen wrote just before it still holds the same summary.
+  // File first, so a published file always wins over a stale atom.
+  const fromAtom = await read($, FLEET).catch(() => null)
+  if (fromAtom !== null && typeof fromAtom === 'object' && (fromAtom as { v?: unknown }).v === FLEET_SUMMARY_V
+    && (fromAtom as { fetchedMs?: unknown }).fetchedMs !== null && typeof (fromAtom as { fetchedMs?: unknown }).fetchedMs === 'number'
+    && Array.isArray((fromAtom as { lanes?: unknown }).lanes)) return fromAtom as FleetSummary
+  return noFleetSummary()
 }
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
 // The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
@@ -2990,6 +3000,16 @@ export async function startLive($: EngineInterface): Promise<void> {
   if (proc.timer === undefined) proc.timer = $.clock.every(TICK_MS, () => liveTick($))
   factsPrunedAt = -Infinity
   await refresh($)
+  // A restored textBuf belongs to cursorCardId. refresh has now loaded both sources (feed + durable store),
+  // so a card in neither is really gone: drop the draft instead of drawing it on the neighbour at the
+  // clamped cursor. A store-only card is in the merged list and keeps its draft.
+  if (cursorCardId !== null && decideFeed.cards() !== null && decideLocal.textBuf !== '') {
+    const merged = mergedDecide(await $.clock.now().catch(() => 0))
+    if (merged !== null && !merged.some(c => c.id === cursorCardId)) {
+      decideLocal = { ...decideLocal, textMode: false, textBuf: '' }
+      void saveNav($)
+    }
+  }
 }
 
 // every hook of the live mod except `session.start`

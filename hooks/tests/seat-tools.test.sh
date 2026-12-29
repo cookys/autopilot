@@ -1,6 +1,7 @@
 #!/bin/bash
 # 用暫存 repo 測 seat-reap.sh 與 seat-ship.sh。用法: bash hooks/tests/seat-tools.test.sh
 set -u
+. "$(dirname "$0")/lib.sh"
 H=$(cd "$(dirname "$0")/../../scripts/seat" && pwd); T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "${T:?}"' EXIT
 fail=0; n=0; ok() { n=$((n+1)); if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 has() { grep -q -- "$1" <<<"$out"; }

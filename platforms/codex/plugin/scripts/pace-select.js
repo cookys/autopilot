@@ -132,6 +132,14 @@ const {
   isSeenAtFresh,
 } = require('./lib/pace-reading.js');
 const { sameEngine, isChineseFamily } = require('./lib/engine-spelling.js');
+const {
+  normRunner,
+  engineFamilyOf,
+  REVIEWER_FAMILY_EXCLUDE,
+  buildEngineTable,
+  engineOrderRank,
+  isEngineAvailable,
+} = require('./lib/engine-table.js');
 const { BEHIND_PACE_KEYS, evaluateBehindSignal } = require('./lib/broker-run-pace.js');
 const { pace: loadRoutingPace } = require('./lib/routing-table.js');
 const { renameModel, runnerDefaultModel } = require('./lib/model-pool.js');
@@ -164,10 +172,6 @@ function behindFilterHit(reading) {
 }
 const QUALIFIED_SCHEMA = 'autopilot.qualified/1';
 const VALID_QUALIFIED_RESULTS = new Set(['pass', 'fail', 'provisional']);
-
-// agy and agyclaude share the "agy" runner but are different model families
-// (google vs anthropic): excluding one never excludes the other.
-const REVIEWER_FAMILY_EXCLUDE = { agy: ['agy'], glm: ['glm'], agyclaude: ['agyclaude'] };
 
 const PACE_SOURCE_LABEL = 'routing-table.json#pace';
 const POOLS_PATH = path.join(__dirname, 'lib', 'noncq-pools.json');
@@ -456,72 +460,6 @@ function normalizeExclude(exclude) {
     return new Set(exclude.split(',').map((s) => s.trim()).filter(Boolean));
   }
   throw usageError('--exclude must be a comma-separated string, array, or Set');
-}
-
-function normRunner(r) {
-  if (typeof r !== 'string') return '';
-  const trimmed = r.trim();
-  return trimmed === 'codex-cli' ? 'codex' : trimmed;
-}
-
-// Runner-level engine classification (route5b point 9, task 01MASSMV6GZ231ZP3GB69SF3RZ).
-// The same runner's models are ONE engine: codex's astra/sol/terra are all codex, every
-// cursor or kimi model is cursor/kimi, agy's non-Claude models are agy. The pool tables
-// are consulted first — one runner can serve several engines (the opencode runner runs
-// both deepseek-flash and glm-go; the model names which) — and a model the tables never
-// heard of falls back to the runner, so unknown counts of a known runner are no longer
-// dropped. unknown_engine is left for runners nothing recognizes. Local seats (the
-// `local` runner, cc-shim over a local endpoint) classify as local; cc-shim over the
-// cloud endpoint is the MiniMax account. Shared by the offline replay and the live
-// routing (lib/quota-table.js engineKeyOfManifest) — one judgment, not two.
-const RUNNER_FAMILY = {
-  codex: 'codex',
-  grok: 'grok',
-  kimi: 'kimi',
-  minimax: 'minimax',
-  cursor: 'cursor',
-  opencode: 'opencode-go',
-  qoder: 'qoder-cn',
-  pi: 'minimax', // the pi runner drives the MiniMax account
-};
-
-function isClaudeModel(model) {
-  return /^claude\b|^claude[-_]/i.test(String(model || ''));
-}
-
-function engineFamilyOf(row, pools = null) {
-  if (!row || typeof row !== 'object') return 'unknown_engine';
-  const runner = normRunner(row.runner);
-  if (!runner) return 'unknown_engine';
-  if (runner === 'local') return 'local';
-  if (runner === 'claude' || runner.startsWith('claude')) return 'claude';
-  const model = typeof row.model === 'string' ? row.model.trim() : '';
-  const endpoint = typeof row.endpoint === 'string' ? row.endpoint.trim() : '';
-  // The shim fronts several seats; a named endpoint decides. `minimax` is the cloud
-  // account, `glm` the local GLM seat (its own key), and every other named endpoint a
-  // local seat (qwen_local, qwen4_35b_local, …). Without an endpoint the model matches
-  // the pool tables below.
-  if (runner === 'cc-shim' && endpoint !== '') {
-    if (endpoint === 'minimax') return 'minimax';
-    if (endpoint === 'glm') return 'glm';
-    return 'local';
-  }
-  // Exact pool match next: it names the engine key when the tables know the model —
-  // one runner can serve several engines (the opencode runner runs both deepseek-flash
-  // and glm-go; the model names which).
-  if (pools && typeof pools === 'object' && !Array.isArray(pools)) {
-    for (const entry of Object.values(pools)) {
-      if (!entry || typeof entry !== 'object') continue;
-      if (normRunner(entry.runner) !== runner) continue;
-      if (typeof entry.model === 'string' && entry.model
-        && (sameEngine(entry.model, model) || entry.model.trim() === model)) {
-        if (typeof entry.key === 'string' && entry.key) return entry.key;
-      }
-    }
-  }
-  if (runner === 'cc-shim') return 'unknown_engine';
-  if (runner === 'agy') return isClaudeModel(model) ? 'agyclaude' : 'agy';
-  return RUNNER_FAMILY[runner] ?? 'unknown_engine';
 }
 
 function qualifiedRoleMatches(rowRole, requestedRole) {
@@ -831,12 +769,14 @@ function selectEngine({
   let allowedKeys;
   if (useQualified) {
     const eligibleKeys = new Set();
-    for (const entry of Object.values(mergedPools)) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      if (typeof entry.key !== 'string' || entry.key.length === 0) continue;
-      if (excluded.has(entry.key)) continue;
-      if (poolEntryEligibleInQualified(entry, role, qualified.rows)) {
-        eligibleKeys.add(entry.key);
+    // The eligible keys come off the engine table (lib/engine-table.js): rows in
+    // pool order, entries without a string model already dropped — they could
+    // never be eligible anyway (poolEntryEligibleInQualified requires one), so
+    // the scan order and the resulting Set order are unchanged.
+    for (const row of buildEngineTable(mergedPools).rows) {
+      if (excluded.has(row.key)) continue;
+      if (poolEntryEligibleInQualified(row.entry, role, qualified.rows)) {
+        eligibleKeys.add(row.key);
       }
     }
     allowedKeys = [];
@@ -854,8 +794,9 @@ function selectEngine({
       }
     }
   } else {
+    // Availability decision lives in the engine table (lib/engine-table.js).
     allowedKeys = resolvedRoles[role].filter(
-      (k) => typeof k === 'string' && k.length > 0 && !excluded.has(k),
+      (k) => isEngineAvailable(k, { roles: resolvedRoles, role, excluded }),
     );
   }
   const cheapSeats = (
@@ -1462,10 +1403,10 @@ function selectEngine({
   const rawTargets = !paceIsStale && Array.isArray(pace.burn_more?.targets_in_order)
     ? pace.burn_more.targets_in_order.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim())
     : [];
-  const targetRank = key => { const i = rawTargets.indexOf(key); return i < 0 ? Infinity : i; };
+  const targetRank = key => engineOrderRank(key, rawTargets);
 
   const priorityList = Array.isArray(resolvedRoles.priority?.[role]) ? resolvedRoles.priority[role] : [];
-  const priorityRank = key => { const i = priorityList.indexOf(key); return i < 0 ? Infinity : i; };
+  const priorityRank = key => engineOrderRank(key, priorityList);
   const statusRank = readingStatusRank;
   known.sort((a, b) => {
     // Paid free slots and the cannot-exhaust pick keep their own tier below.

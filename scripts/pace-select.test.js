@@ -4149,3 +4149,57 @@ test('(route5b 9) engineFamilyOf: runner-level classification — codex astra/so
   assert.equal(engineFamilyOf({ runner: 'mystery', model: 'mystery-1' }, pools), 'unknown_engine');
   assert.equal(engineFamilyOf({ runner: '', model: '' }, pools), 'unknown_engine');
 });
+
+// --- engine-table integration (Fleet-Task 01MB00Q4N1XYQC8Z3HES2QKA5Y) ------------------------
+
+test('(engine-table) pace-select.js reads the engine table instead of keeping hardcoded lists', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'pace-select.js'), 'utf8');
+  assert.ok(src.includes("require('./lib/engine-table.js')"), 'pace-select.js must require lib/engine-table.js');
+  assert.ok(!/const RUNNER_FAMILY = \{/.test(src), 'the hardcoded RUNNER_FAMILY map must be gone (lib/engine-table.js owns it)');
+  assert.ok(!/const REVIEWER_FAMILY_EXCLUDE = \{/.test(src), 'the hardcoded REVIEWER_FAMILY_EXCLUDE map must be gone (lib/engine-table.js owns it)');
+});
+
+test('(engine-table) engineFamilyOf stays exported from pace-select.js and is the engine-table function', () => {
+  const { engineFamilyOf: fromPaceSelect } = require('./pace-select.js');
+  const { engineFamilyOf: fromTable } = require('./lib/engine-table.js');
+  // replay-route.js requires engineFamilyOf through pace-select.js — the re-export
+  // must stay the very same judgment, not a copy.
+  assert.equal(fromPaceSelect, fromTable);
+  const pools = loadPools();
+  assert.equal(fromPaceSelect({ runner: 'agy', model: 'claude-opus-5-5-medium' }, pools), 'agyclaude');
+});
+
+test('(engine-table) qualified ordering: role list first, then pool-table order; non-string models never eligible', () => {
+  const pools = {
+    // Role list is ['zed', 'alpha']: zed and alpha are eligible and keep the role
+    // order; beta is eligible but unlisted and appends after them in pool order.
+    // gamma's model is not a string: the engine table drops it from the ordering
+    // (and it could never be eligible anyway — poolEntryEligibleInQualified needs
+    // a string model), so it never surfaces as a candidate.
+    zed: { key: 'zed', runner: 'grok', model: 'grok-4.7' },
+    beta: { key: 'beta', runner: 'kimi', model: 'kimi-code/k3.2-flash' },
+    alpha: { key: 'alpha', runner: 'grok', model: 'grok-4.7' },
+    gamma: { key: 'gamma', runner: 'grok', model: 42 },
+  };
+  const roles = { ...loadRoles(), implementer: ['zed', 'alpha'], unpinned_seats: null };
+  const res = selectEngine({
+    pace: priorityPace([]),
+    pools,
+    roles,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date('2026-11-13T04:00:00Z'),
+    paidSubs: paidSubsState({}, { engines: new Map() }),
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+    qualified: {
+      schema: QUALIFIED_SCHEMA,
+      rows: [
+        { engine: 'grok-4.7', runner: 'grok', role: 'implementer', result: 'pass' },
+        { engine: 'kimi-code/k3.2-flash', runner: 'kimi', role: 'implementer', result: 'pass' },
+      ],
+    },
+  });
+  assert.deepEqual(res.candidates.map((c) => c.engine), ['zed', 'alpha', 'beta']);
+  assert.ok(!res.candidates.some((c) => c.engine === 'gamma'), 'the non-string-model seat never becomes a candidate');
+});

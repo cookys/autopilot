@@ -375,3 +375,9 @@ test('unquoted heredoc: plain body lines are data, arithmetic does not execute',
   allowed(run(`cat <<EOF\nkimi -p "host ${IP}"\nEOF`));
   allowed(run(`cat <<EOF\n$((1 + 2))\nEOF`));
 });
+test('unquoted heredoc: a quoted ) inside $(...) does not end the substitution early', () => {
+  blocked(run(`cat <<EOF\n$(printf ')'; kimi -p 'host ${IP}')\nEOF`));
+});
+test('unquoted heredoc: an escaped \\$(...) is literal data', () => {
+  allowed(run(`cat <<EOF\n\\$(kimi -p "host ${IP}")\nEOF`));
+});

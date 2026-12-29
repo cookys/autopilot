@@ -156,12 +156,20 @@ function expansionFragments(text) {
   const frags = [];
   let i = 0;
   while (i < text.length) {
+    if (text[i] === '\\') { i += 2; continue; } // escaped: literal, not a substitution
     if (text[i] === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
-      let depth = 0, j = i + 1;
+      let depth = 0, j = i + 1, quote = null;
       for (; j < text.length; j++) {
-        if (text[j] === '\\') { j++; continue; }
-        if (text[j] === '(') depth++;
-        else if (text[j] === ')') { depth--; if (depth === 0) break; }
+        const c = text[j];
+        if (quote) {
+          if (c === '\\' && quote === '"') { j++; continue; }
+          if (c === quote) quote = null;
+          continue;
+        }
+        if (c === '\\') { j++; continue; }
+        if (c === "'" || c === '"') { quote = c; continue; }
+        if (c === '(') depth++;
+        else if (c === ')') { depth--; if (depth === 0) break; }
       }
       if (depth === 0) { frags.push(text.slice(i + 2, j)); i = j + 1; continue; }
       i += 2; continue;

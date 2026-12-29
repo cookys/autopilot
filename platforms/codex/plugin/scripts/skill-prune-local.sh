@@ -55,7 +55,17 @@ node -e '
 const fs = require("fs"), path = require("path");
 const files = process.env.FILES_NL.split("\n").filter(Boolean);
 const counts = new Map();
-const norm = (s) => String(s).split(":").pop();
+const norm = (s) => {
+  const v = String(s);
+  if (!v.includes(":")) return v || null;
+  // Only autopilot-prefixed names count for autopilot skills; any other
+  // namespace (e.g. other:dev-flow) is a different skill, not an invocation.
+  if (v.startsWith("autopilot:")) {
+    const bare = v.slice("autopilot:".length);
+    if (bare && !bare.includes(":")) return bare;
+  }
+  return null;
+};
 for (const f of files) {
   for (const line of fs.readFileSync(f, "utf8").split("\n")) {
     if (!line.trim()) continue;
@@ -67,7 +77,7 @@ for (const f of files) {
     for (const b of Array.isArray(blocks) ? blocks : []) {
       if (b && b.type === "tool_use" && b.name === "Skill" && b.input?.skill) {
         const k = norm(b.input.skill);
-        counts.set(k, (counts.get(k) || 0) + 1);
+        if (k) counts.set(k, (counts.get(k) || 0) + 1);
       }
     }
   }

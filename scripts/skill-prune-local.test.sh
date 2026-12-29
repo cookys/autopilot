@@ -76,4 +76,22 @@ mkdir -p "$TMP/badguard"; printf '{"model":"orig"}\n' > "$TMP/badguard/settings.
 check "apply bad JSON rejected" "$([[ $? -ne 0 ]] && echo yes || echo no)" "yes"
 check "bad JSON apply leaves settings unchanged" "$(grep -c '"model"' "$TMP/badguard/settings.local.json")" "1"
 check "bad JSON apply adds no disabledSkills" "$(grep -c disabledSkills "$TMP/badguard/settings.local.json" || true)" "0"
+# Namespace gate: only unqualified or autopilot: invocations count for
+# autopilot skills; other:dev-flow must NOT suppress pruning dev-flow.
+mkdir -p "$TMP/ns-skills/dev-flow"; printf '# dev-flow\n' > "$TMP/ns-skills/dev-flow/SKILL.md"
+printf '%s\n' \
+  '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"other:dev-flow"}}]}}' \
+  > "$TMP/other.jsonl"
+printf '%s\n' \
+  '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"autopilot:dev-flow"}}]}}' \
+  > "$TMP/autopilot.jsonl"
+out="$("$PRUNE" --skills-dir "$TMP/ns-skills" "$TMP/other.jsonl" 2>&1)"; rc=$?
+check "other: namespace dry-run exit 0" "$rc" "0"
+check "other:dev-flow still never invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow$')" "1"
+check "other:dev-flow not counted as invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow: 1$')" "0"
+out="$("$PRUNE" --skills-dir "$TMP/ns-skills" "$TMP/autopilot.jsonl" 2>&1)"; rc=$?
+check "autopilot: namespace dry-run exit 0" "$rc" "0"
+check "autopilot:dev-flow counts as invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow: 1$')" "1"
+check "autopilot:dev-flow excluded from never invoked" "$(printf '%s\n' "$out" | grep -c '^  dev-flow$')" "0"
+
 exit "$fail"

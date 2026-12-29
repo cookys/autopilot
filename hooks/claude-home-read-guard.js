@@ -3017,7 +3017,7 @@ function maskGrepPatterns(text) {
   return out;
 }
 // outerText：text 是整段 shell 命令，要跑的內文都看得到。只有這種、而且拿掉外面的重導後沒有寫入字樣，才放寬萬用字元的上限。
-function textWriteDecision(text, payload, { home = null, jsComments = false, pyComments = false, reads = false, outerText = false } = {}) {
+function textWriteDecision(text, payload, { home = null, jsComments = false, pyComments = false, reads = false, outerText = false, dataPaths = null } = {}) {
   if (typeof text !== 'string') return null;
   let body = jsComments ? maskJsComments(text) : pyComments ? maskPyComments(text) : text;
   if (outerText && !reads) body = maskGrepPatterns(body);
@@ -3040,7 +3040,7 @@ function textWriteDecision(text, payload, { home = null, jsComments = false, pyC
       continue;
     }
     const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });
-    if (t) return t;
+    if (t && !dataPaths?.has(t)) return t;
   }
   return null;
 }
@@ -4601,9 +4601,12 @@ function ownTranscriptData(segment, here) {
     if (!OWN_DATA_PATH_WORD.test(word)) return out;
     if (red) redirected.add(expand(word, cwd)); else ws.push(word);
   }
-  const cmd = ws[0];
+  // 開頭的 nice（可帶 -n 數字）只改排程優先序，後面照同一套判。
+  let head = 0;
+  if (ws[0] === 'nice' && !commandRedefined('nice')) head = ws[1] === '-n' && /^\d+$/.test(ws[2] || '') ? 3 : 1;
+  const cmd = ws[head];
   if (!/^(?:node|python3?)$/.test(cmd || '') || commandRedefined(cmd)) return out;
-  let at = 1;
+  let at = head + 1;
   while (at < ws.length && (NO_VALUE_OPTION[cmd].test(ws[at]) || OWN_DATA_EXTRA_OPTION[cmd]?.test(ws[at]))) at += 1;
   const script = ws[at];
   if (!script || script.startsWith('-') || !/\.(?:js|cjs|mjs|py)$/.test(script) || !cachedStat(expand(script, cwd))?.isFile()) return out;
@@ -4628,6 +4631,12 @@ const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/]
 const DOC_MENTION_SCRIPT_SHA256 = new Set([
   'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
 ]);
+// 本席對話檔當資料交給腳本時，整段唯一的寫入字樣若只是重導向（2>&1、> 別的檔），那個檔沒有被寫：
+// 重導向的目標本來就不在 ownData 裡。回傳可略過寫入判定的檔；其他路徑照舊判。
+function redirectOnlyData(segment, ownData) {
+  const program = ownData.size ? withoutShellRedirects(segment) : null;
+  return program !== null && !WRITE_HINT.test(program) ? ownData : null;
+}
 function mentionOnlyDoc(file, followedText) {
   if (!followedText || !file.endsWith('.md')) return false;
   if (!DOC_MENTION_SCRIPT_SHA256.has(require('node:crypto').createHash('sha256').update(followedText).digest('hex'))) return false;
@@ -4772,7 +4781,8 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     // names its files as data even when the pattern itself contains an interpreter name or a
     // redirect character: skip both file-content judging loops below.
     const readerOnly = segmentReader && !runsInput(laterStages[0]);
-    const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
+    const dataPaths = redirectOnlyData(segment, ownData);
+    const hit = textWriteDecision(segment, here, { outerText: readerOnly, dataPaths }); if (hit) return hit;
     if (!dataSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
@@ -5425,7 +5435,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const readBody = cmd === 'ssh' || inline.includes('\n') || OPEN_BODY_HINT.test(inline);
       // 01MAKP7V4X40WFAHKSXPHECZT1：ssh 內文的讀取判定只看字面（sshInlineReadHit），不碰本機
       // 檔案系統；寫入字樣的判定（第一個 textWriteDecision(inline, here)）不變。
-      const hit = textWriteDecision(inline, here)
+      const dataPaths = cmd === 'ssh' ? null : redirectOnlyData(segment, ownTranscriptData(segment, here));
+      const hit = textWriteDecision(inline, here, { dataPaths })
         || (readBody ? (cmd === 'ssh' ? sshInlineReadHit(inline) : textWriteDecision(inline, here, { reads: true })) : null);
       if (hit) return hit;
     }

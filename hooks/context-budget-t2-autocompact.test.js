@@ -94,6 +94,8 @@ function cleanEnv(sb, configFile, extraEnv) {
   }
   delete env.AUTOPILOT_SESSION_ID;
   delete env.CLAUDE_CODE_SESSION_ID;
+  delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW; // host env would set the compaction point (e.g. 200k) and change the expected T2
+  delete env.CLAUDE_CONFIG_DIR; // host config dir would leak the real user's settings default (e.g. 350k) into the sandbox
   delete env.FLEET_ADDRESS;
   delete env.AUTOPILOT_FLEET_ADDRESS;
   return {

@@ -220,6 +220,15 @@ const cache = {
         model: "glimmer-1.5",
         dispatch: { endpoint: "llmgw", rank: 1, roles: ["implementer"] },
       },
+      // qwen4-a3b is ALSO served by the tracked registry (qwen4_35b_local), so
+      // this pool row makes it a TWO-endpoint model: the no-endpoint inference
+      // must leave it untouched (the exactly-one-endpoint rule).
+      {
+        id: "qwen4-pool",
+        model: "qwen4-a3b",
+        // Non in-code endpoint: a loopback base_url keeps the row listed.
+        dispatch: { endpoint: "pool_qwen_ep", base_url: "http://127.0.0.1:8081/v1", rank: 1, roles: ["implementer"] },
+      },
     ],
   },
 };
@@ -1481,6 +1490,128 @@ if [ "$(rail_arg_x "$STATE_XG" --runner)" = "local" ] \
   pass "xg: runner local travels unchanged with --endpoint llmgw --model glimmer-1.5"
 else
   fail "xg: rail flags (runner=$(rail_arg_x "$STATE_XG" --runner) endpoint=$(rail_arg_x "$STATE_XG" --endpoint) model=$(rail_arg_x "$STATE_XG" --model))"
+fi
+
+# (xi-infer) no endpoint carried: a local model served by exactly ONE local
+# endpoint gets that endpoint inferred; anything else travels untouched.
+# (1) runner cc-shim + glimmer-1.5 -> --endpoint llmgw, runner preserved, note.
+STATE_XI1="$(new_state xi-infer1)"
+PAYLOAD_XI1="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer1", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "infer endpoint\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI1" "$PAYLOAD_XI1"
+run_intake "$REPO_KNOWN" "$STATE_XI1" "$STATE_XI1/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI1" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XI1" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI1" --model)" = "glimmer-1.5" ]; then
+  pass "xi-infer1: no endpoint + cc-shim + local model -> --endpoint llmgw"
+else
+  fail "xi-infer1: inference (rc=$RC endpoint=$(rail_arg_x "$STATE_XI1" --endpoint) runner=$(rail_arg_x "$STATE_XI1" --runner))"
+fi
+if grep -q "offload-intake: note: no endpoint carried; model glimmer-1.5 is served by local endpoint llmgw; using it" "$STATE_XI1/intake-stderr.log"; then
+  pass "xi-infer1: inference note on stderr"
+else
+  fail "xi-infer1: inference note on stderr"
+fi
+
+# (2) runner null + glimmer-1.5 -> --runner cc-shim --endpoint llmgw
+STATE_XI2="$(new_state xi-infer2)"
+PAYLOAD_XI2="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer2", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "infer endpoint runner null\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI2" "$PAYLOAD_XI2"
+run_intake "$REPO_KNOWN" "$STATE_XI2" "$STATE_XI2/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI2" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI2" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XI2" --model)" = "glimmer-1.5" ]; then
+  pass "xi-infer2: no endpoint + runner null + local model -> --runner cc-shim --endpoint llmgw"
+else
+  fail "xi-infer2: inference (rc=$RC runner=$(rail_arg_x "$STATE_XI2" --runner) endpoint=$(rail_arg_x "$STATE_XI2" --endpoint))"
+fi
+
+# (3) cloud model glm-5.4, no local endpoint serves it -> argv unchanged (no --endpoint)
+STATE_XI3="$(new_state xi-infer3)"
+PAYLOAD_XI3="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer3", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glm-5.4",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "no inference for cloud model\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI3" "$PAYLOAD_XI3"
+run_intake "$REPO_KNOWN" "$STATE_XI3" "$STATE_XI3/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI3" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI3" --model)" = "glm-5.4" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI3/rail-args.txt"; then
+  pass "xi-infer3: cloud model with no local endpoint -> no --endpoint inferred"
+else
+  fail "xi-infer3: cloud model unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI3" --endpoint))"
+fi
+
+# (4) runner codex + local model name -> unchanged (no --endpoint)
+STATE_XI4="$(new_state xi-infer4)"
+PAYLOAD_XI4="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer4", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "codex", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "no inference for codex\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI4" "$PAYLOAD_XI4"
+run_intake "$REPO_KNOWN" "$STATE_XI4" "$STATE_XI4/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI4" --runner)" = "codex" ] \
+   && [ "$(rail_arg_x "$STATE_XI4" --model)" = "glimmer-1.5" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI4/rail-args.txt"; then
+  pass "xi-infer4: runner codex + local model name -> no --endpoint inferred"
+else
+  fail "xi-infer4: codex unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI4" --endpoint))"
+fi
+
+# (5) model served by TWO local endpoints (pool_qwen_ep + qwen4_35b_local) -> unchanged
+STATE_XI5="$(new_state xi-infer5)"
+PAYLOAD_XI5="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer5", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "qwen4-a3b",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "ambiguous model\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI5" "$PAYLOAD_XI5"
+run_intake "$REPO_KNOWN" "$STATE_XI5" "$STATE_XI5/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI5" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI5" --model)" = "qwen4-a3b" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI5/rail-args.txt"; then
+  pass "xi-infer5: model served by two local endpoints -> no --endpoint inferred"
+else
+  fail "xi-infer5: two-endpoint model unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI5" --endpoint))"
 fi
 
 # (xh) an endpoint field present but MALFORMED (newline, whitespace only, array,

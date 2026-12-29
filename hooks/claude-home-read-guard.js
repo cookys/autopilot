@@ -5209,7 +5209,7 @@ function briefBodies(command) {
 function fdExecHit(ws, payload, cwd, homes) {
   const args = ws.slice(1);
   let flagIdx = -1; let attached = null; let endOptions = false;
-  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'c', 'm', 'j']);
+  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'E', 'c', 'm', 'j', 'S']);
   const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude', 'max-results', 'max-count', 'min-size', 'size', 'exact-size', 'ignore-file', 'search-path', 'and', 'or', 'format', 'path-separator']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -5247,15 +5247,19 @@ function fdExecHit(ws, payload, cwd, homes) {
     if (targetDecision(p, payload, { resolved: true })) return p;
     return null;
   };
-  // Pre-flag operands, skipping values of options that take them.
+  // Pre-flag operands, skipping values of options that take them. An
+  // explicit --search-path (attached or separate) names the search root.
   const operands = [];
+  let searchPath = null;
   endOptions = false;
   for (let i = 0; i < flagIdx; i++) {
     const a = args[i];
     if (!endOptions && a === '--') { endOptions = true; continue; }
     if (!endOptions && a.startsWith('--')) {
-      const name = a.slice(2).split('=')[0];
-      if (FD_VALUE_LONG.has(name) && !a.includes('=')) i++;
+      const eq = a.indexOf('=');
+      const name = a.slice(2, eq < 0 ? undefined : eq);
+      if (name === 'search-path') { searchPath = eq >= 0 ? a.slice(eq + 1) : args[++i]; continue; }
+      if (FD_VALUE_LONG.has(name) && eq < 0) i++;
       continue;
     }
     if (!endOptions && /^-[^-]/.test(a)) {
@@ -5276,7 +5280,7 @@ function fdExecHit(ws, payload, cwd, homes) {
   // before the exec flag can be the search root; earlier operands are the
   // pattern filter, which fd never opens as a path. Judging just the last
   // operand keeps an unrecognized option value from becoming a search root.
-  const searchRoot = operands.length > 1 ? operands[operands.length - 1] : null;
+  const searchRoot = searchPath || (operands.length > 1 ? operands[operands.length - 1] : null);
   if (!READ_COMMANDS.has(execCmd)) return null;
   const root = searchRoot || cwd;
   const hit = isProtected(root);

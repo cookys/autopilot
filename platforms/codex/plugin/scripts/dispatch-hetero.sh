@@ -3828,17 +3828,20 @@ dispatch_record_write_mode_mismatch() {
 }
 
 # review_verdict_from_log — print the last verdict token from $LOG, or nothing.
-# Matches: VERDICT:[[:space:]]*([A-Z][A-Z-]*) (uppercase token only), or a bold
-# known conclusion **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT**. The last
-# occurrence in the log wins when both forms are mixed. Prints only the token
-# (e.g. SHIP-AS-IS, FIX-THEN-SHIP, REJECT). No log content.
+# Matches: a `VERDICT: <TOKEN>` line, or a bold known conclusion
+# **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start of a line
+# (JSON-escaped \\n sequences count as line breaks, since raw logs carry the
+# agent text inside one JSON line). A bold token mentioned inside prose
+# (e.g. "I cannot determine whether **SHIP-AS-IS** applies") is NOT a verdict.
+# The last occurrence in the log wins. Prints only the token. No log content.
 review_verdict_from_log() {
   local log="${LOG:-}"
   [ -n "$log" ] && [ -r "$log" ] || return 0
-  local _m
-  _m="$(grep -oE 'VERDICT:[[:space:]]*[A-Z][A-Z-]*|\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*' "$log" 2>/dev/null | tail -n 1 || true)"
-  [ -n "$_m" ] || return 0
-  printf '%s' "$_m" | sed -E -e 's/^VERDICT:[[:space:]]*//' -e 's/^\*\*//' -e 's/\*\*$//'
+  sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
+    /^VERDICT:[[:space:]]*[A-Z][A-Z-]*[[:space:]]*$/ { v=$0; sub(/^VERDICT:[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); last=v; next }
+    /^\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/ { last=$0; sub(/^\*\*/, "", last); sub(/\*\*.*$/, "", last); next }
+    END { if (last != "") print last }
+  ' 2>/dev/null || true
 }
 
 # task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.

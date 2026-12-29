@@ -1,5 +1,5 @@
 #!/bin/bash
-# seat-reap.sh — 併後收分支和工作樹。預設空跑，加 --apply 才刪。
+# seat-reap.sh — 併後收分支和工作樹。預設空跑，加 --apply 才刪。分支符合 SEAT_REAP_PROTECT（空白分隔的 glob）照 protected 處理。
 # 用法: seat-reap.sh [--repo DIR] [--target origin/master] [--remote origin] [--hold-task ID]... [分支名或樹路徑 ...]
 #       套用再加: --apply --log FILE.tsv（必填），要刪的名稱一個個列出；
 #       --hold-task（查有沒有「不刪不改」）或明寫 --no-hold-check。
@@ -131,7 +131,13 @@ for it in "${items[@]}"; do
   if [ -n "$p" ]; then head=$(git -C "${p%%$'\n'*}" rev-parse -q --verify HEAD); else head=$(G rev-parse -q --verify "refs/heads/$b"); fi
   [ -n "$head" ] || { echo "$it: 查不到本地分支${rem:+，遠端還在 ${rem:0:12}}"; rc=1; continue; }
   why=(); dirty=-; pr=-; name=$b; : > "$tmp/own"
-  case "$b" in master|main|develop|seat/*|"("*) why+=("protected");; esac
+  prot=0
+  case "$b" in master|main|develop|seat/*|"("*) prot=1;; esac
+  if [ $prot = 0 ] && [ -n "${SEAT_REAP_PROTECT-}" ]; then
+    read -ra _pats <<< "$SEAT_REAP_PROTECT"
+    for _pat in "${_pats[@]}"; do [[ $b == $_pat ]] && { prot=1; break; }; done
+  fi
+  [ $prot = 0 ] || why+=("protected")
   [ "${b#(}" != "$b" ] || [ "$(awk -F'\t' -v b="$b" '$2==b' "$tmp/wt" | wc -l)" -le 1 ] || why+=("branch-in-many-trees")
   if ! busy > "$tmp/busy"; then why+=("busy-check-failed"); elif grep -qxF -- "$b" "$tmp/busy"; then why+=("branch-busy"); fi
   G merge-base --is-ancestor "$head" "$target" 2>/dev/null && merged=yes || { merged=NO; why+=("unmerged"); }

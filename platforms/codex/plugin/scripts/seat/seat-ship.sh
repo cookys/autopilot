@@ -8,11 +8,15 @@ die() { echo "$*" >&2; exit 2; }
 val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#--}" = "$2" ] || die "$1 缺值"; }
 repo=.; msg=; task=; remote=origin; apply=0; files=()
 SCAN=${GITLEAKS_BIN:-gitleaks}
-name=${SEAT_GIT_NAME:-seat--claude}; email=${SEAT_GIT_EMAIL:-seat--claude@localhost}
+name=; email=
 while [ $# -gt 0 ]; do case $1 in
   --repo) val "$@"; repo=$2; shift 2;; -m) val "$@"; msg=$2; shift 2;; --task) val "$@"; task=$2; shift 2;;
   --remote) val "$@"; remote=$2; shift 2;; --name) val "$@"; name=$2; shift 2;; --email) val "$@"; email=$2; shift 2;;
   --apply) apply=1; shift;; -h|--help) sed -n 2,5p "$0"; exit 0;; -*) die "不認得 $1";; *) files+=("$1"); shift;; esac; done
+[ -n "$name" ] || name=${SEAT_GIT_NAME-}
+[ -n "$name" ] || { name=${FLEET_ADDRESS-}; name=${name##*/}; name=${name%%@*}; }
+[ -n "$name" ] || die "沒有提交身分"
+[ -n "$email" ] || email=${SEAT_GIT_EMAIL-${name}@localhost}
 [ -n "$msg" ] && [ -n "$task" ] && [ ${#files[@]} -gt 0 ] || die "要 --task、-m 和至少一個檔案"
 repo=$(cd "$repo" && pwd -P) || exit 2
 G() { git -C "$repo" "$@"; }
@@ -22,7 +26,7 @@ staged() { GL diff --cached --name-only --no-renames "$@"; }   # 改名要拆成
 br=$(G symbolic-ref --short HEAD) || die "不在分支上，停"
 case $br in master|main|develop) die "拒絕在 $br 上提交推送";; esac
 for f in "${files[@]}"; do
-  case $f in *[\*\?\[]*) die "不收萬用字元：$f";; /*) die "用相對於 --repo 的路徑：$f";; esac
+  case $f in *$'\n'*) die "newline in filename: $f";; *[\*\?\[]*) die "不收萬用字元：$f";; /*) die "用相對於 --repo 的路徑：$f";; esac
   if [ -L "$repo/$f" ] || [ -f "$repo/$f" ]; then GL add -n -- "$f" >/dev/null || die "加不進去：$f"
   elif [ -e "$repo/$f" ]; then die "不收目錄：$f"
   else GL ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && [ "$(GL ls-files -- "$f")" = "$f" ] || die "沒有這個檔：$f"; fi

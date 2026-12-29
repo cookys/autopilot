@@ -29,6 +29,7 @@ ok "沒併的擋下" 'grep -P "^wt-unm\t.*unmerged" <<<"$out" >/dev/null'
 git config status.showUntrackedFiles no; out=$($A dirty); ok "設定藏起未追蹤檔也擋得到" 'has dirty && kept dirty'; git config --unset status.showUntrackedFiles
 out=$($R master); ok "master 受保護" 'has protected'
 git worktree lock "$T/wt-two"; out=$($R two); ok "鎖住的樹空跑就說不收" 'has 不收:locked'; git worktree unlock "$T/wt-two"
+tree guard-1; out=$(SEAT_REAP_PROTECT='guard-*' $R guard-1); ok "SEAT_REAP_PROTECT 命中的分支被保留" 'has protected && kept guard-1'
 
 out=$($A 2>&1); rc=$?; ok "第5項 套用不給名稱就停" '[ $rc = 2 ] && has 不可掃全部 && kept one && kept two'
 out=$($R --no-hold-check --apply one 2>&1); rc=$?; ok "套用沒給紀錄就停" '[ $rc = 2 ] && kept one'
@@ -105,10 +106,13 @@ ok "先記再刪，有還原指令" 'grep -P "wt-two\t" $T/l.tsv | tail -2 | cut
 
 git checkout -q -b feat/t; echo n > n; echo m > m; mkdir d; echo q > d/q
 S="$H/seat-ship.sh --repo $T/r --task TASK1 -m hello"; none() { [ -z "$(git log --oneline master..HEAD)" ]; }
+export SEAT_GIT_NAME=seat--claude   # 明確身分，不靠腳本預設
 fake clean 'exit 0'; fake leak 'exit 42'; fake broken 'exit 1'; export GITLEAKS_BIN=$T/clean
 out=$($S n); ok "提交工具空跑不提交" 'has 空跑 && none'
 out=$($S --apply d 2>&1); rc=$?; ok "第6項 拒收目錄" '[ $rc = 2 ] && has 不收目錄 && none'
 out=$($S --apply '*' 2>&1); rc=$?; ok "第6項 拒收萬用字元" '[ $rc = 2 ] && has 萬用字元 && none'
+out=$($S --apply $'bad\nname' 2>&1); rc=$?; ok "換行檔名被拒" '[ $rc = 2 ] && has "newline in filename" && none'
+out=$(env -u SEAT_GIT_NAME -u SEAT_GIT_EMAIL -u FLEET_ADDRESS $S n 2>&1); rc=$?; ok "沒有提交身分會停" '[ $rc = 2 ] && has 沒有提交身分 && none'
 out=$(GITLEAKS_BIN=$T/leak $S --apply n 2>&1); rc=$?; ok "第6項 掃到金鑰就停、退出暫存" '[ $rc = 2 ] && has 疑似金鑰 && none && [ -z "$(git diff --cached --name-only)" ]'
 out=$(GITLEAKS_BIN=$T/broken $S --apply n 2>&1); rc=$?; ok "第6項 掃描壞掉就停" '[ $rc = 2 ] && has 沒跑成 && none'
 out=$(GITLEAKS_BIN=$T/nothere $S --apply n 2>&1); rc=$?; ok "第6項 沒有掃描工具就停" '[ $rc = 2 ] && none'
@@ -124,8 +128,14 @@ printf '#!/bin/bash\necho "${GIT_LITERAL_PATHSPECS-unset}" >> %s\n' "$T/hookenv"
 out=$(timeout 5 $H/seat-ship.sh --task 2>&1); rc=$?; ok "提交工具缺值會停" '[ $rc = 2 ] && has 缺值'
 out=$($S --apply n 2>&1); rc=$?
 ok "提交、推送、讀回相符" '[ $rc = 0 ] && has 讀回相符 && [ "$(git rev-parse HEAD)" = "$(git ls-remote --heads origin feat/t | cut -f1)" ]'
-ok "身分、結尾、只含列出的檔" '[ "$(git log -1 --format=%an)" = seat--claude ] && git log -1 --format=%B | grep -q "^Fleet-Task: TASK1" && [ "$(git log -1 --name-only --format=)" = n ]'
+ok "身分、結尾、只含列出的檔" '[ "$(git log -1 --format=%an)" = "$SEAT_GIT_NAME" ] && [ "$(git log -1 --format=%ae)" = seat--claude@localhost ] && git log -1 --format=%B | grep -q "^Fleet-Task: TASK1" && [ "$(git log -1 --name-only --format=)" = n ]'
 ok "提交和推送的 hook 看不到 GIT_LITERAL_PATHSPECS" '[ "$(sort -u $T/hookenv)" = unset ]'
 echo z > 中文.txt; out=$($S --apply 中文.txt 2>&1); rc=$?; ok "中文檔名可以提交" '[ $rc = 0 ] && has 讀回相符'
+echo v > fleetid
+out=$(env -u SEAT_GIT_NAME -u SEAT_GIT_EMAIL FLEET_ADDRESS="https://fleet.example/seat-qa@host" $S --apply fleetid 2>&1); rc=$?
+ok "身分由 FLEET_ADDRESS 推出" '[ $rc = 0 ] && [ "$(git log -1 --format=%an)" = seat-qa ] && [ "$(git log -1 --format=%ae)" = seat-qa@localhost ]'
+echo w > cliid
+out=$(SEAT_GIT_NAME=envname FLEET_ADDRESS="https://fleet.example/seat-qa@host" $S --name CLI --email cli@x --apply cliid 2>&1); rc=$?
+ok "--name/--email 優先於環境變數和 FLEET_ADDRESS" '[ $rc = 0 ] && [ "$(git log -1 --format=%an)" = CLI ] && [ "$(git log -1 --format=%ae)" = cli@x ]'
 git checkout -q master; out=$($S --apply m 2>&1); ok "拒絕在 master 上提交" 'has 拒絕'
 echo "共 $n 項"; exit $fail

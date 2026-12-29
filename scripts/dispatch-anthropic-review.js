@@ -870,7 +870,7 @@ async function main() {
   if (outboundScan && typeof outboundScan.scanText === 'function') {
     const hits = outboundScan.scanText(prompt);
     if (hits.length > 0) {
-      failPrecondition(`outbound_secret: line ${hits[0].line}: ${hits[0].category}`);
+      failPrecondition(`outbound_secret：line ${hits[0].line}: ${hits[0].category}`);
     }
   } else {
     process.stderr.write('outbound-secret-scan unavailable (lib/outbound-secret-scan.js not loadable next to this copy); prompt sent unscanned\n');

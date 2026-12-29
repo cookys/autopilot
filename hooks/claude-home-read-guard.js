@@ -1232,6 +1232,9 @@ function procStatusCommand(command) {
 // 只認命令名的放寬都要先問它：名字被蓋掉，就不知道實際跑什麼，照沒有放寬時判。'*' 是有載入檔讀不到。
 let redefinedNames = new Set();
 function noteRedefinitions(command) {
+  // Pre-filter (hook-cpu): every rule below needs one of these shapes; a plain
+  // command cannot redefine a name, so skip the three regex passes entirely.
+  if (!/\(\)|\bfunction\b|\balias\b|BASH_ALIASES|\bhash\s+-\w*p\b/.test(String(command || ''))) return;
   const src = command.replace(/\\\n/g, '').replace(/['"\\]/g, '');
   for (const m of src.matchAll(/(?:^|[^\w.$-])([A-Za-z_][\w-]*)\s*\(\s*\)/g)) redefinedNames.add(m[1]);
   for (const m of src.matchAll(/\bfunction\s+([\w-]+)/g)) redefinedNames.add(m[1]);
@@ -1544,6 +1547,8 @@ function stdoutComposed(command) {
 // Quotes, escapes and comments follow the same rules as splitCommandsWithSeps; an unterminated group has
 // no closer and yields no span.
 function composedGroupSpans(src) {
+  // Pre-filter (hook-cpu): groups only open on `{` or `(`.
+  if (!/[{(]/.test(String(src || ''))) return [];
   const groups = [];
   const stack = [];
   let quote = ''; let escaped = false;
@@ -5304,23 +5309,28 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // reads the call's output. Collected BEFORE the substitution pass: a `$(fn)` body is judged as its own
   // text and carries no definition, so the depth-0 latch (fnDefsAtDepth0) must already be set when the
   // pass recurses into it.
-  const fnDefs = shellFunctionDefs(command);
+  // Pre-filter (hook-cpu): definitions only exist as `name()` or `function name`.
+  const fnDefs = /\(\)|\bfunction\s+[A-Za-z_]/.test(String(command || '')) ? shellFunctionDefs(command) : new Map();
   if (depth === 0) fnDefsAtDepth0 = fnDefs;
   // Which substitutions are FUNCTION CALLS (`$(fn)`, a bare defined name): the body is re-judged from the
   // definition with the capture's own composition (an assignment capture stays uncomposed, a `cat $(fn)`
   // is composed), never through the forced-composed pass below (grok review fn-consumer-skips-pattern,
   // 01MA2PNGPK87CS0JBGD2CXVKJ3).
   const fnCallSubs = new Map();
+  // Pre-filter (hook-cpu): no substitution opener, no substitutions to collect.
   const briefs = briefBodies(command);
-  const subs = commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
-    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b)));
+  const subs = /`|\$\(|<\(|>\(/.test(String(command || '')) ? commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
+    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b))) : [];
   if (fnDefs.size) for (const sub of subs) {
     const name = sub.text.trim();
     if (fnDefs.has(name)) fnCallSubs.set(sub, name);
   }
   if (depth < 4) {
+    // Pre-filter (hook-cpu): substitutions need `$(`, a backtick or `<(`/`>(`; without
+    // one the whole pass is a no-op. `subs` is still computed above only when needed.
+    const hasSub = /`|\$\(|<\(|>\(/.test(String(command || ''));
     // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
-    for (const sub of subs) {
+    for (const sub of hasSub ? subs : []) {
       if (fnCallSubs.has(sub)) {
         // A fn-call substitution: judge the BODY, composed exactly when the capture site consumes it.
         // `cat $(fn)` consumes (composed); an assignment capture `cwds="$(fn)"` stores and does not
@@ -5357,7 +5367,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const hit = bashDecision(sub.text, payload, depth + 1, deadline, true);
       if (hit) return hit;
     }
-    for (const body of heredocBodies(command)) {
+    for (const body of /<</.test(String(command || '')) ? heredocBodies(command) : []) {
       const brief = briefs.some(([a, b]) => String(command).slice(a, b).trim() === body.trim());
       for (const sub of commandSubstitutions(body)) {
         if (brief && body[sub.start] === '`' && isDocMention(sub.text)) continue;

@@ -285,6 +285,31 @@ test('worker profile degrades when fleet is missing and still writes', () => {
   assert.match(t, /### git \(status: ok, observed_at: /);
 });
 
+test('worker --transcript-path reaches last_operator through handoff-write.write() (non-empty)', () => {
+  const sb = sandbox();
+  const sidDir = path.join(sb.d, 'S1'); fs.mkdirSync(sidDir);
+  const tp = path.join(sidDir, 'transcript.jsonl');
+  fs.writeFileSync(tp, [
+    JSON.stringify({ type: 'user', message: { content: '先做 P1' } }),
+    JSON.stringify({ type: 'assistant', message: { content: 'ok' } }),
+    JSON.stringify({ type: 'user', message: { content: '最後一則指示：先做 P2' } }),
+  ].join('\n') + '\n');
+  // Intercept the profile collect inside write() (same module cache) to observe last_operator,
+  // which is scrub-gated but not rendered into the file for workers.
+  const worker = require('./lib/handoff-profiles/worker.js');
+  const orig = worker.collect;
+  const seen = [];
+  worker.collect = (...a) => { const r = orig(...a); seen.push(r.last_operator); return r; };
+  try {
+    const r = require('./handoff-write.js').write({
+      seat: 'lane--claude', role: 'worker', trigger: 'manual', session_id: 'S1',
+      transcriptPath: tp, cwd: path.join(sb.d, 'repo'), env: sb.env, timeoutMs: 3000,
+    });
+    assert.strictEqual(r.exit, 0, r.error);
+    assert.deepStrictEqual(seen, ['最後一則指示：先做 P2']);
+  } finally { worker.collect = orig; }
+});
+
 test('worker profile reads the real fleet tasks shape (task_id/state), open ones only', () => {
   const sb = sandbox();
   const stub = path.join(sb.d, 'fleet-tasks');

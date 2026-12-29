@@ -136,6 +136,18 @@ test('W1: mounted dock and inline bodyRows reach the last host body row', async 
   }
 })
 
+test('W1: mounted wide dock caps framed rows at viewport rows - 7 (209x51 bodyRows 50 draws 44)', async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  for (const [columns, rows, available, want] of [[209, 51, 50, 44], [160, 40, 40, 40]] as const) {
+    const pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props: { title: 'Autopilot', isFocused: true, bodyColumns: Math.floor(columns / 2), placement: 'dock', scroll: { offset: 0, bodyRows: available }, view: { agentId: undefined } }, viewport: { columns, rows, isFullscreen: true } })
+    const boxes = await pane.findAll({ type: 'Box' })
+    const framed = boxes.filter((b: any) => /^f\d+$/.test(b.props?.key ?? ''))
+    expect(framed.length).toBe(want)
+    expect(framed[want - 1].props.key).toBe('f' + (want - 1))
+    await pane.unmount()
+  }
+})
+
 test('R12 legend: action help follows the link role instead of promising purple', () => {
   expect(makeT('en')('legend.action')).not.toContain('purple')
   expect(makeT('zh-TW')('legend.action')).not.toContain('紫色')

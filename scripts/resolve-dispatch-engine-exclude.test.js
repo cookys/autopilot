@@ -37,6 +37,7 @@ function writeFixture(name, body) {
 const KIMI_ROW_CONFIG = writeFixture('override-kimi.md',
   '| Role | Model | Mode |\n|------|-------|------|\n| implementer | kimi-code/kimi-for-coding | default |\n');
 const NO_ROW_CONFIG = writeFixture('override-empty.md', '| Role | Model | Mode |\n|------|-------|------|\n');
+const EMPTY_QUOTA = writeFixture('quota-empty.json', '[]\n');
 const EMPTY_CFG = writeFixture('cfg-empty.json', '{}\n');
 const KIMI_CFG = writeFixture('cfg-kimi.json',
   JSON.stringify({ dispatch: { engine_exclude: ['kimi'] } }) + '\n');
@@ -113,17 +114,18 @@ test('exclusion list set: resolve result contains no kimi; the override row fall
   assert.equal(got.rc, 0);
   assert.doesNotMatch(got.stdout, /kimi/i);
   const seat = lastJson(got.stdout);
-  assert.equal(seat.source, 'default');
-  assert.equal(seat.model, 'qwen4-a3b');
+  assert.equal(seat.source, 'implementer-order');
   assert.match(got.stderr, /excluded engine/i);
 });
 
-test('exclusion list set: excluded default seat exits 3 with a reason (legacy and tree)', () => {
+test('exclusion list set: an excluded seat is passed over for the next in order (legacy and tree)', () => {
+  const cfg = writeFixture('cfg-agy.json',
+    JSON.stringify({ dispatch: { engine_exclude: ['agy', 'codex'] } }) + '\n');
   for (const args of [['--role', 'implementer'], ['--role', 'implementer', '--tree']]) {
-    const got = run(args, { AUTOPILOT_CONFIG_FILE: QWEN_CFG });
-    assert.equal(got.rc, 3, args.join(' '));
-    assert.match(got.stderr, /engine_excluded/, args.join(' '));
-    assert.doesNotMatch(got.stdout, /kimi|Qwen4/i, args.join(' '));
+    const got = run(args, { AUTOPILOT_CONFIG_FILE: cfg, AGY_BIN: process.execPath,
+      CODEX_BIN: process.execPath, GROK_BIN: process.execPath, AUTOPILOT_FLEET_QUOTA_JSON_FILE: EMPTY_QUOTA });
+    assert.equal(got.rc, 0, got.stderr);
+    assert.equal(lastJson(got.stdout).runner, 'grok', args.join(' '));
   }
 });
 

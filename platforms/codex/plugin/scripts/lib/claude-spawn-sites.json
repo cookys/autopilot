@@ -521,6 +521,16 @@
       "file": "scripts/verify-tasks.js",
       "status": "out_of_scope",
       "reason": "claude -p starts only for cc-shim workers, which point at a local engine endpoint (Qwen4/27b) resolved by resolve-endpoint.sh; no Claude model or account is used."
+    },
+    {
+      "file": "scripts/lib/implementer-order.js",
+      "status": "out_of_scope",
+      "reason": "never starts claude: spawnSync runs only `which` to test whether the claude binary exists; seat selection is data-only, the rail that actually starts a seat goes through the account layer"
+    },
+    {
+      "file": "scripts/resolve-dispatch.sh",
+      "status": "out_of_scope",
+      "reason": "never starts claude itself: the CLAUDE_BIN hit only assigns a binary name and runs `command -v` to skip a missing rung; the quota-skip check and the actual dispatch go through quota-skip.js / the dispatch rails"
     }
   ],
   "reviewed_non_spawns": [

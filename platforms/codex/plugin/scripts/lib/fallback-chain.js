@@ -146,7 +146,7 @@ function readJsonFile(file) {
 function builtinChains() {
   let pace = {};
   try {
-    pace = JSON.parse(fs.readFileSync(RT_PATH, 'utf8')).pace || {};
+    pace = require('./routing-table').load().pace || {};
   } catch (_err) {
     pace = {};
   }

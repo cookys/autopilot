@@ -1,6 +1,6 @@
 #!/bin/bash
 # seat-reap.sh — 併後收分支和工作樹。預設空跑，加 --apply 才刪。分支符合 SEAT_REAP_PROTECT（空白分隔的 glob）照 protected 處理。
-# 用法: seat-reap.sh [--repo DIR] [--target origin/master] [--remote origin] [--hold-task ID]... [分支名或樹路徑 ...]
+# 用法: seat-reap.sh [--repo DIR] [--target REF] [--remote origin] [--hold-task ID]... [分支名或樹路徑 ...]
 #       套用再加: --apply --log FILE.tsv（必填），要刪的名稱一個個列出；
 #       --hold-task（查有沒有「不刪不改」）或明寫 --no-hold-check。
 #       讀不到的行程：--accept-unseen 只放行別的帳號的；自己帳號的看過後用 --accept-own-pid 行程號[,行程號] 逐一指定。
@@ -9,10 +9,10 @@ set -u
 export LC_ALL=C
 die() { echo "$*" >&2; exit 2; }
 val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#--}" = "$2" ] || die "$1 缺值"; }
-repo=.; target=origin/master; remote=origin; log=; apply=0; nohold=0; unseen_ok=0; ownok=,; holds=(); items=()
+repo=.; target=origin/master; remote=origin; log=; apply=0; nohold=0; unseen_ok=0; ownok=,; target_set=0; holds=(); items=()
 FLEET=${FLEET_BIN:-fleet}
 while [ $# -gt 0 ]; do case $1 in
-  --repo) val "$@"; repo=$2; shift 2;; --target) val "$@"; target=$2; shift 2;; --remote) val "$@"; remote=$2; shift 2;;
+  --repo) val "$@"; repo=$2; shift 2;; --target) val "$@"; target=$2; target_set=1; shift 2;; --remote) val "$@"; remote=$2; shift 2;;
   --hold-task) val "$@"; holds+=("$2"); shift 2;; --log) val "$@"; log=$2; shift 2;;
   --apply) apply=1; shift;; --no-hold-check) nohold=1; shift;; --accept-unseen) unseen_ok=1; shift;;
   --accept-own-pid) val "$@"; [[ $2 =~ ^[0-9]+(,[0-9]+)*$ ]] || die "--accept-own-pid 只收行程號"; ownok=$ownok$2,; shift 2;;
@@ -24,6 +24,14 @@ if [ $apply = 1 ]; then
 fi
 repo=$(git -C "$repo" rev-parse --show-toplevel) || die "不是 git repo"
 G() { git -C "$repo" "$@"; }
+# 不帶 --target 時自動判斷主幹：origin/HEAD 優先，再退 origin/develop
+if [ $target_set = 0 ]; then
+  _main=$(G symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || :)
+  if [ -n "$_main" ] && G rev-parse -q --verify "$_main^{commit}" >/dev/null 2>&1; then target=$_main
+  elif G rev-parse -q --verify "origin/develop^{commit}" >/dev/null 2>&1; then target=origin/develop
+  else die "查不到主幹：origin/HEAD 與 origin/develop 都沒有（可明寫 --target）"; fi
+  unset _main
+fi
 # 假的行程目錄只准測試用：要和 repo、它的本機遠端放在同一個暫存目錄
 if [ -n "${SEAT_PROC_ROOT+x}" ]; then
   tdir=$(dirname "$SEAT_PROC_ROOT"); rurl=$(G remote get-url "$remote" 2>/dev/null)
@@ -155,9 +163,12 @@ for it in "${items[@]}"; do
       tail -n +2 "$tmp/pr" > "$tmp/own"
       [ "$pr" = 0 ] || why+=("procs")
       [ "$nd" = 0 ] || why+=("no-proc-data")
-      [ "$un" = 0 ] || [ $unseen_ok = 1 ] || why+=("unseen-other")
-      left=$(awk -F'\t' -v ok="$ownok" 'index(ok, "," $1 ",") == 0' "$tmp/own" | wc -l)
-      [ "$left" = 0 ] || why+=("unseen-own:$left")
+      # 已合併且乾淨的樹：讀不到的行程不擋（procs／no-proc-data／proc-check-failed 仍擋）
+      if ! { [ "$merged" = yes ] && [ "$dirty" = 0 ]; }; then
+        [ "$un" = 0 ] || [ $unseen_ok = 1 ] || why+=("unseen-other")
+        left=$(awk -F'\t' -v ok="$ownok" 'index(ok, "," $1 ",") == 0' "$tmp/own" | wc -l)
+        [ "$left" = 0 ] || why+=("unseen-own:$left")
+      fi
     else pr='?'; un='?'; who='?'; why+=("proc-check-failed"); fi
   elif [ -n "$p" ]; then why+=("tree-missing"); else un=0; who=-; fi
   hn=未查

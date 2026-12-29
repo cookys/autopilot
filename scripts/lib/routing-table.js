@@ -44,6 +44,15 @@ function load() {
     err.code = 3;
     throw err;
   }
+  const seats = (parsed.implementer_order?.tiers || []).flatMap(t => t.seats || []).filter(s => s.key !== 'claude');
+  if (parsed.pace && parsed.implementer_order?.tiers) parsed.pace.implementer_tiers = parsed.implementer_order.tiers;
+  if (parsed.pace && seats.length) {
+    parsed.pace.priority ||= {};
+    parsed.pace.priority.implementer = seats.map(s => s.key);
+    parsed.pace.role_models ||= {};
+    parsed.pace.role_models.implementer ||= {};
+    for (const seat of seats) parsed.pace.role_models.implementer[seat.key] = seat.model;
+  }
   _cachedPath = target;
   _cachedData = deepFreeze(parsed);
   return _cachedData;
@@ -269,6 +278,10 @@ function implementerEngine(name, opts = {}) {
   return out;
 }
 
+function foremanOrder() {
+  return load().foreman_order || [];
+}
+
 function trio() {
   const seats = load().trio;
   if (!Array.isArray(seats)) {
@@ -375,6 +388,10 @@ function main(argv) {
     if (route) process.stdout.write(`${route.endpoint}\n`);
     return 0;
   }
+  if (cmd === 'foreman-order') {
+    for (const row of foremanOrder()) process.stdout.write(`${row.runner}\t${row.model}\t${row.effort}\n`);
+    return 0;
+  }
   if (cmd === 'trio') {
     process.stdout.write(`${JSON.stringify(trio())}\n`);
     return 0;
@@ -394,6 +411,7 @@ module.exports = {
   engineSelectable,
   endpointMaxRunning,
   trio,
+  foremanOrder,
   seatPreference,
   lanes,
   pace,

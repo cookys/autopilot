@@ -260,3 +260,38 @@ test('P5: fleet stub that sleeps past the timeout -> exit 0, stdout unchanged', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('lastShaOf reads only the tail: final assistant sha wins over a >1 MiB-older one', () => {
+  withStub(0, ({ dir, argvLog, stub }) => {
+    const sid = 'sess-tail-1';
+    const mainTp = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(mainTp, '');
+    const subDir = path.join(dir, sid, 'subagents');
+    fs.mkdirSync(subDir, { recursive: true });
+    const headSha = 'b'.repeat(40);
+    const lines = [
+      JSON.stringify({ type: 'user', message: { content: `Engine: claude/sonnet\nRole: implementer\nFleet-Task: ${TASK_ID}\nDo work.` } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `early ${headSha}` }] } }),
+    ];
+    // Push the early assistant line more than 1 MiB behind the final one.
+    while (Buffer.byteLength(lines.join('\n')) < 1024 * 1024 + 1024) {
+      lines.push(JSON.stringify({ type: 'user', message: { content: 'filler filler filler filler' } }));
+    }
+    lines.push(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `done ${SHA}` }] } }));
+    fs.writeFileSync(path.join(subDir, 'agent-agent-tail.jsonl'), lines.join('\n') + '\n');
+    const r = spawnSync('node', [HOOK_PATH], {
+      input: JSON.stringify({
+        hook_event_name: 'SubagentStop',
+        session_id: sid,
+        agent_id: 'agent-tail',
+        transcript_path: mainTp,
+      }),
+      encoding: 'utf8',
+      env: hookEnv(stub),
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const sent = fs.readFileSync(argvLog, 'utf8');
+    assert.match(sent, new RegExp(`sha=${SHA.slice(0, 16)}(\\s|$)`), 'final sha, not the >1 MiB-older one');
+    assert.doesNotMatch(sent, new RegExp(`sha=${headSha.slice(0, 16)}(\\s|$)`));
+  });
+});

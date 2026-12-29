@@ -1,6 +1,6 @@
 // console v5 P1: the wide-band switch (hysteresis) and the Tab page cycle.
 import { test, expect } from 'claude-code/testing'
-import { wideNext, decideDockNext, BAND_ROWS, BAND_COLS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
+import { wideNext, decideDockNext, decideDockFor, decideDockRows, BAND_ROWS, BAND_COLS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import { routeKey } from '../pages/keys'
 import { V74_PAGES } from '../v74/contract'
 
@@ -39,6 +39,33 @@ test('decideDockNext: zero / negative width never enters', () => {
   expect(decideDockNext(false, 0)).toBe(false)
   expect(decideDockNext(false, -1)).toBe(false)
   expect(decideDockNext(true, 0)).toBe(false)
+})
+
+test('decideDockFor: rows 10..16 dock at width >= 200 on a tall terminal, not below 200, never at >= 17', () => {
+  for (const rows of [10, 12, 16]) {
+    expect(decideDockFor(false, 200, rows, 40)).toBe(true)
+    expect(decideDockFor(false, 209, rows, 49)).toBe(true)
+    expect(decideDockFor(false, 199, rows, 49)).toBe(false)
+  }
+  expect(decideDockFor(false, 209, 17, 49)).toBe(false)
+  expect(decideDockFor(false, 209, 20, 49)).toBe(false)
+  // 10..16 need viewportRows >= 40; below 10 any terminal docks
+  expect(decideDockFor(false, 209, 12, 39)).toBe(false)
+  expect(decideDockFor(false, 209, 9, 20)).toBe(true)
+  expect(decideDockFor(false, 209, 0, 20)).toBe(true)
+  // hysteresis carried through decideDockNext
+  expect(decideDockFor(true, 197, 12, 49)).toBe(true)
+  expect(decideDockFor(true, 196, 12, 49)).toBe(false)
+})
+
+test('decideDockRows: available host allocation wins, held never locks the height', () => {
+  expect(decideDockRows(44, 51)).toBe(44)
+  expect(decideDockRows(35, 41)).toBe(35)
+  expect(decideDockRows(41, 35)).toBe(41)
+  expect(decideDockRows(35, 41, 12, 99)).toBe(35)
+  expect(decideDockRows(20, 0)).toBe(20)
+  expect(decideDockRows(20)).toBe(20)
+  expect(decideDockRows(-5, 51)).toBe(0)
 })
 
 const st = (page: string, wide: boolean) => ({ page, paneFocus: true, focusedButton: false, textMode: false, wide })

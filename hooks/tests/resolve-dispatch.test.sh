@@ -10,6 +10,10 @@ SCRIPT="$REPO_ROOT/scripts/resolve-dispatch.sh"
 # The legacy table assertions must not depend on a live local endpoint on this host:
 # local-first routing (hands) has its own tests in resolve-dispatch-role-defaults.test.js.
 export AUTOPILOT_LOCAL_FIRST=0
+export AGY_BIN="$(command -v node)"
+export CODEX_BIN="$TEST_TMP/no-codex"
+printf '[]' > "$TEST_TMP/quota.json"
+export AUTOPILOT_FLEET_QUOTA_JSON_FILE="$TEST_TMP/quota.json"
 
 # Wrapper: run script with MODEL_ROUTING_CONFIG_OVERRIDE pointing at a temp
 # config file (or /dev/null/nonexistent to suppress project override).
@@ -78,10 +82,10 @@ assert_not_contains "$OUT" '"table"'                         "legacy debugger no
 # implementer → local qwen4-a3b (cc-shim / qwen4_35b_local / bwrap)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy implementer exit code"
-assert_contains "$OUT" '"model":"qwen4-a3b"'             "legacy implementer model=qwen4-a3b"
-assert_contains "$OUT" '"runner":"cc-shim"'                  "legacy implementer runner=cc-shim"
-assert_contains "$OUT" '"endpoint":"qwen4_35b_local"'        "legacy implementer endpoint=qwen4_35b_local"
-assert_contains "$OUT" '"sandbox":"bwrap"'                   "legacy implementer sandbox=bwrap"
+assert_contains "$OUT" '"model":"gemini-helium-low"'             "legacy implementer model=gemini-helium-low"
+assert_contains "$OUT" '"runner":"agy"'                  "legacy implementer runner=agy"
+assert_contains "$OUT" '"effort":"low"'        "legacy implementer effort=low"
+assert_contains "$OUT" '"source":"implementer-order"'                   "legacy implementer source=implementer-order"
 assert_contains "$OUT" '"mode":"default"'                    "legacy implementer mode=default"
 assert_contains "$OUT" '"agent":""'                          "legacy implementer agent empty"
 assert_not_contains "$OUT" '"table"'                         "legacy implementer no table field (byte-stability proxy)"
@@ -160,11 +164,11 @@ assert_contains "$OUT" '"table":"tree"'              "tree researcher table=tree
 # implementer → local qwen4-a3b
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                                "tree implementer exit code"
-assert_contains "$OUT" '"model":"qwen4-a3b"'     "tree implementer model=qwen4-a3b"
-assert_contains "$OUT" '"endpoint":"qwen4_35b_local"' "tree implementer endpoint=qwen4_35b_local"
+assert_contains "$OUT" '"model":"gemini-helium-low"'     "tree implementer model=gemini-helium-low"
+assert_contains "$OUT" '"effort":"low"' "tree implementer effort=low"
 assert_contains "$OUT" '"mode":"default"'            "tree implementer mode=default"
 assert_contains "$OUT" '"table":"tree"'              "tree implementer table=tree"
-assert_contains "$OUT" '"source":"default"'          "tree implementer source=default"
+assert_contains "$OUT" '"source":"implementer-order"'          "tree implementer source=implementer-order"
 
 # judge → haiku/plan
 OUT="$(run_dispatch --role judge --tree)"; EXIT=$?
@@ -229,8 +233,8 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "bare-only config: tree fallback exit code"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "bare-only config: tree falls back to Qwen4 default (not haiku)"
-assert_contains "$OUT" '"source":"default"'       "bare-only config: tree source=default"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "bare-only config: tree falls back to Gemini default (not haiku)"
+assert_contains "$OUT" '"source":"implementer-order"'       "bare-only config: tree source=implementer-order"
 assert_contains "$OUT" '"table":"tree"'           "bare-only config: tree table present"
 
 # (d) config with ONLY tree:implementer does NOT match legacy lookups (falls back to qwen4-a3b)
@@ -242,8 +246,8 @@ cat > "$OVERRIDE_FILE" <<'CFGEOF'
 CFGEOF
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "tree-only config: legacy fallback exit code"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "tree-only config: legacy falls back to Qwen4 default"
-assert_contains "$OUT" '"source":"default"'       "tree-only config: legacy source=default"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "tree-only config: legacy falls back to Gemini default"
+assert_contains "$OUT" '"source":"implementer-order"'       "tree-only config: legacy source=implementer-order"
 assert_not_contains "$OUT" '"table"'              "tree-only config: legacy no table field"
 
 unset OVERRIDE_FILE
@@ -267,11 +271,11 @@ assert_contains "$OUT" "invalid --role"          "sanitize: pipe-in-role --tree 
 # Clean valid inputs still work (regression)
 OUT="$(run_dispatch --role implementer)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean legacy still works"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "sanitize: clean legacy correct model"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "sanitize: clean legacy correct model"
 
 OUT="$(run_dispatch --role implementer --tree)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "sanitize: clean tree still works"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "sanitize: clean tree correct model"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "sanitize: clean tree correct model"
 
 # ── 11. Malformed override → no crash, falls back to defaults ────────────
 MALFORMED_FILE="$TEST_TMP/malformed-routing.md"
@@ -283,12 +287,12 @@ BEOF
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed legacy: exit code (no crash)"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "malformed legacy: falls back to Qwen4 default"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "malformed legacy: falls back to Gemini default"
 
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$MALFORMED_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                            "malformed tree: exit code (no crash)"
-assert_contains "$OUT" '"model":"qwen4-a3b"'  "malformed tree: falls back to Qwen4 default"
+assert_contains "$OUT" '"model":"gemini-helium-low"'  "malformed tree: falls back to Gemini default"
 assert_contains "$OUT" '"table":"tree"'           "malformed tree: table=tree still present"
 
 # ── 12. --help must not leak implementation code ──────────────────────────
@@ -309,15 +313,15 @@ OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject tree: exit code (no crash)"
 assert_not_contains "$OUT" '"injected"'            "inject tree: crafted field NOT in output"
-assert_contains "$OUT" '"model":"qwen4-a3b"'   "inject tree: falls back to tree default"
-assert_contains "$OUT" '"source":"default"'        "inject tree: source=default (row ignored)"
+assert_contains "$OUT" '"model":"gemini-helium-low"'   "inject tree: falls back to tree default"
+assert_contains "$OUT" '"source":"implementer-order"'        "inject tree: source=implementer-order (row ignored)"
 assert_contains "$OUT" "warning: ignoring override row" "inject tree: loud stderr warning"
 
 OUT="$(MODEL_ROUTING_CONFIG_OVERRIDE="$INJECT_FILE" \
   bash "$SCRIPT" --role implementer 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                             "inject legacy: exit code (no crash)"
 assert_not_contains "$OUT" 'bad"value'             "inject legacy: crafted value NOT in output"
-assert_contains "$OUT" '"model":"qwen4-a3b"'   "inject legacy: falls back to Qwen4 default"
+assert_contains "$OUT" '"model":"gemini-helium-low"'   "inject legacy: falls back to Gemini default"
 
 # ── 14. Negative-control: no legacy default resolves to opus ─────────────
 for r in implementer fast-worker test-runner researcher hands; do
@@ -353,7 +357,7 @@ CFGEOF
 OUT="$(run_dispatch --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                                    "reject a/b/c: exit code (no crash)"
 assert_not_contains "$OUT" '"model":"a/b/c"'              "reject a/b/c: value NOT honored"
-assert_contains "$OUT" '"source":"default"'               "reject a/b/c: falls back to default (row ignored)"
+assert_contains "$OUT" '"source":"implementer-order"'               "reject a/b/c: falls back to implementer-order (row ignored)"
 assert_contains "$OUT" "warning: ignoring override row"   "reject a/b/c: loud stderr warning"
 
 # (c) reject: /x (leading slash, empty first segment)
@@ -366,7 +370,7 @@ CFGEOF
 OUT="$(run_dispatch --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                                    "reject /x: exit code (no crash)"
 assert_not_contains "$OUT" '"model":"/x"'                 "reject /x: value NOT honored"
-assert_contains "$OUT" '"source":"default"'               "reject /x: falls back to default (row ignored)"
+assert_contains "$OUT" '"source":"implementer-order"'               "reject /x: falls back to implementer-order (row ignored)"
 
 # (d) reject: x/ (trailing slash, empty second segment)
 OVERRIDE_FILE="$OVERRIDE_DIR/namespaced-trailing-slash.md"
@@ -378,7 +382,7 @@ CFGEOF
 OUT="$(run_dispatch --role implementer --tree 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT"                                    "reject x/: exit code (no crash)"
 assert_not_contains "$OUT" '"model":"x/"'                 "reject x/: value NOT honored"
-assert_contains "$OUT" '"source":"default"'               "reject x/: falls back to default (row ignored)"
+assert_contains "$OUT" '"source":"implementer-order"'               "reject x/: falls back to implementer-order (row ignored)"
 
 unset OVERRIDE_FILE
 

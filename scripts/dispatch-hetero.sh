@@ -314,7 +314,18 @@
 #       [--campaign-contract <path>]            # sealed ICC boundary, prepended to prompt
 #       [--campaign-contract-sha256 <digest>]    # intake-bound digest for private snapshot
 #       [--campaign-seal <path>]                # intake-validated seal, rechecked at leaf admission
+#       [--base-preflight]                      # run the resolved acceptance
+#                                               #   commands at the base before
+#                                               #   dispatching (base_preflight);
+#                                               #   a red base refuses as an
+#                                               #   environment failure. Under
+#                                               #   --strict-contract the
+#                                               #   preflight is explicitly
+#                                               #   skipped (skipped_strict_contract).
 #       [--strict-contract]                     # required together with --contract-file
+#                                               #   Does not run base preflight
+#                                               #   (strict contract has its own
+#                                               #   acceptance checks).
 #       [--contract-file <path>]                # required together with --strict-contract
 #       [--write-scope <comma-separated paths>] # the worker may create or modify ONLY these
 #                                               #   paths. When absent, the scope is derived
@@ -1201,6 +1212,7 @@ CAMPAIGN_CONTRACT_FILE=""
 CAMPAIGN_CONTRACT_SHA256=""
 CAMPAIGN_SEAL_FILE=""
 NO_CAMPAIGN=0
+AUTO_NO_CAMPAIGN=0
 # Set only when enforce admits --no-campaign. Empty otherwise, so the manifest
 # and the branch ledger stay byte-identical for every other dispatch.
 MISSION_ENFORCEMENT_MODE_SEEN=""
@@ -1697,6 +1709,8 @@ STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
 NO_VERIFY_REASON=""
+BASE_PREFLIGHT=0
+BASE_PREFLIGHT_JSON=""
 RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
 VERIFY_TIMEOUT_DEFAULT=1800
 VERIFY_TIMEOUT="$VERIFY_TIMEOUT_DEFAULT"
@@ -3826,13 +3840,43 @@ dispatch_record_write_mode_mismatch() {
   return 0
 }
 
-# review_verdict_from_log — print the last VERDICT token from $LOG, or nothing.
-# Matches: VERDICT:[[:space:]]*([A-Z][A-Z-]*)  (uppercase token only).
-# Prints only the token (e.g. SHIP-AS-IS, FIX-THEN-SHIP, REJECT). No log content.
+# review_verdict_from_log — print the last verdict token from $LOG, or nothing.
+# Matches a `VERDICT: <known conclusion>` anywhere on a line, or a bold
+# known conclusion **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start
+# of a line (JSON-escaped \\n sequences count as line breaks) or right after a
+# JSON string quote (raw logs carry the agent text inside a JSON envelope,
+# e.g. `"result":"**FIX-THEN-SHIP** ...`). A bold token mentioned inside prose
+# (e.g. "I cannot determine whether **SHIP-AS-IS** applies") is NOT a verdict.
+# Both forms are scanned in one pass over the original text, earliest match
+# first, so neither form consumes the other; the last valid occurrence wins.
+# Prints only the token. No log content.
 review_verdict_from_log() {
   local log="${LOG:-}"
   [ -n "$log" ] && [ -r "$log" ] || return 0
-  grep -oE 'VERDICT:[[:space:]]*[A-Z][A-Z-]*' "$log" | tail -n 1 | sed -E 's/^VERDICT:[[:space:]]*//' || true
+  sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
+    {
+      rest = $0; seen = 0
+      while (rest != "") {
+        vpos = 0; vlen = 0; bpos = 0; blen = 0
+        if (match(rest, /VERDICT:[[:space:]]*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)([^A-Z-]|$)/)) { vpos = RSTART; vlen = RLENGTH }
+        if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
+        if (vpos == 0 && bpos == 0) break
+        if (bpos != 0 && (vpos == 0 || bpos < vpos)) {
+          # Bold conclusion: only at the start of the ORIGINAL line or right
+          # after an unescaped JSON quote in it (seen tracks chars already
+          # consumed); an escaped quote \" inside prose is not a boundary.
+          if (seen + bpos == 1 || (substr($0, seen + bpos - 1, 1) == "\"" && (seen + bpos < 2 || substr($0, seen + bpos - 2, 1) != "\\"))) {
+            last = substr(rest, bpos, blen); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
+          }
+          seen += bpos + blen - 1; rest = substr(rest, bpos + blen)
+        } else {
+          last = substr(rest, vpos, vlen); sub(/^VERDICT:[[:space:]]*/, "", last); sub(/[^A-Z-].*$/, "", last)
+          seen += vpos + vlen - 1; rest = substr(rest, vpos + vlen)
+        }
+      }
+    }
+    END { if (last != "") print last }
+  ' 2>/dev/null || true
 }
 
 # task_fail_line_mode STATUS [ERROR] — one table for the 實作 fail line.
@@ -3844,7 +3888,7 @@ review_verdict_from_log() {
 task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
-    committed|attached|consumed) printf '%s' skip; return 0 ;;
+    committed|attached|consumed|reviewed) printf '%s' skip; return 0 ;;
     # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
     # and the check was cut short by a slow environment, so it never strikes the ticket).
     verify_timeout) printf '%s' uncounted; return 0 ;;
@@ -3899,6 +3943,21 @@ record_task_fail_line() { # $1 kind (status/reason as already emitted)  $2 detai
   [ "${AUTOPILOT_TASK_FAIL_WRITE:-1}" = "0" ] && return 0
   local task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
   [ -n "$task" ] || return 0
+  # reviewed (reclassified review-class no_op with a verdict): write a [review]
+  # line, not a fail line — same as the no_op+verdict path below, verdict now
+  # carried in REVIEW_VERDICT instead of re-read from the log.
+  if [ "$1" = "reviewed" ] && [ -n "${REVIEW_VERDICT:-}" ]; then
+    local _rjs="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
+    if [ -f "$_rjs" ]; then
+      local _rengine _revent _rrc
+      _rengine="$(current_runner_name)/${MODEL:-}"
+      _revent="${DISPATCH_RUN_ID:-unknown}"
+      _rrc=0
+      timeout 10 node "$_rjs" review --task "$task" --engine "$_rengine" --event "$_revent" --verdict "$REVIEW_VERDICT" >/dev/null 2>/dev/null || _rrc=$?
+      [ "$_rrc" -ne 0 ] && _task_fail_note "dispatch-hetero: review line not written (rc $_rrc)"
+    fi
+    return 0
+  fi
   # Review-class + no_op + verdict: write a [review] line, not a fail line.
   if [ "$1" = "no_op" ] && dispatch_is_review_class; then
     local _rv
@@ -4365,6 +4424,12 @@ NODE
     fi
     no_op_kind_suffix=", \"no_op_kind\": \"${_nok_kind:-unclassified}\""
   fi
+  # verdict rides ONLY on status=reviewed with a token set by classify_outcome's
+  # review no_op reclassification; no other status carries it.
+  local verdict_suffix=""
+  if [ "$1" = "reviewed" ] && [ -n "${REVIEW_VERDICT:-}" ]; then
+    verdict_suffix=", \"verdict\": \"$(_flat_json_escape "$REVIEW_VERDICT")\""
+  fi
   local timeout_fields=""
   local emit_timeout_secs=""
   local timed_out_json="false" timeout_enforced_json="false"
@@ -4460,6 +4525,7 @@ NODE
   local evidence_pack_json="null"
   [ -n "${EVIDENCE_PACK_WRITTEN:-}" ] && evidence_pack_json="\"$(_flat_json_escape "$EVIDENCE_PACK_WRITTEN")\""
   tip_verify_fields="$tip_verify_fields$broker_fields, \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_JSON:-null}, \"target_precommit\": $(target_precommit_json), \"evidence_pack\": ${evidence_pack_json}, \"claude_home_deny_hits\": ${CLAUDE_HOME_DENY_HITS:-0}, \"size\": $(declare -F dispatch_size_json >/dev/null 2>&1 && dispatch_size_json "${PROMPT_FILE:-}" "${DISPATCH_BRIEF_HEADER_JSON:-}" "${DISPATCH_SIZE_VALUE:-}" || printf null)"
+  [ -n "${BASE_PREFLIGHT_JSON:-}" ] && tip_verify_fields="$tip_verify_fields, \"base_preflight\": $BASE_PREFLIGHT_JSON"
   local per_request_tokens_fields=""
   if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
     local _prt_emit="${PER_REQUEST_TOKENS_JSON:-null}"
@@ -4534,7 +4600,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -5478,9 +5544,11 @@ try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
       --label "${RC_ALARM_LABEL:-}" --prompt-file "${PROMPT_FILE:-}" --kind precondition_failed \
       --reason "$_drp_reason" --rerun "$_drp_rerun" >/dev/null 2>&1; then _DR_RECORDED=1; fi
   fi
-  printf '{ "status": "precondition_failed", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s }\n' \
+  local _bp_suffix=""
+  [ -n "${BASE_PREFLIGHT_JSON:-}" ] && _bp_suffix=", \"base_preflight\": $BASE_PREFLIGHT_JSON"
+  printf '{ "status": "precondition_failed", "fleet_task": %s, "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "commit": null, "files_changed": 0, "insertions": 0, "deletions": 0, "worktree": null, "agent_log": null, "error": "%s", "dispatcher_called": false, "model_calls": 0, "mutation_attempts": 0, "gate_attempts": 0, "resources_created": 0, "zero_diff_receipt_digest": null, "skill_mode_effective": "%s", "skills_injected": %s, "run_id": %s, "duplex": %s, "retention_lease": null, "usage": null, "num_turns": null%s%s }\n' \
     "$_dp_ft" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" "$(_flat_json_escape "$1")" \
-    "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)"
+    "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$run_id_json" "$duplex_json" "$(fell_back_json_suffix)" "$_bp_suffix"
   record_task_fail_line "precondition_failed" "" "$1"
   exit 2
 }
@@ -6765,6 +6833,19 @@ sandbox_setup() {
     done
   fi
   SANDBOX_ARGV+=(--bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
+  # Read-only node_modules from the main repo, only when a lockfile at BASE
+  # hashes identically to the working tree (exam-sandbox.js node-modules-args).
+  # Appended AFTER the worktree bind so the ro-bind lands on top of it.
+  local _nm_args=()
+  if [ -n "${BASE:-}" ]; then
+    local _nm_repo="${REPO_ROOT:-}"
+    [ -n "$_nm_repo" ] || _nm_repo="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | xargs -r dirname 2>/dev/null || true)"
+    [ -n "$_nm_repo" ] || _nm_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$_nm_repo" ]; then
+      mapfile -d '' -t _nm_args < <(node "$SELF_DIR/lib/exam-sandbox.js" node-modules-args --repo "$_nm_repo" --base "$BASE" --dest "$WT/node_modules" 2>/dev/null)
+      [ "${#_nm_args[@]}" -gt 0 ] && SANDBOX_ARGV+=("${_nm_args[@]}")
+    fi
+  fi
   # Sandbox outbox (plan 2026-12-19 P1): bind ONLY the outbox leaf writable, at its own path,
   # after the base argv is assembled (a later --bind on the same path would win; nothing masks
   # the runs-dir leaf, so no overlay ordering concern). AUTOPILOT_OUTBOX rides the --setenv
@@ -7735,7 +7816,7 @@ process.stdout.write([policy, re, rf, rr, ep].map(clean).join("|"));
   IFS='|' read -r policy engine effort runner target_endpoint <<< "$parsed"
   [ "$policy" = "cloud-fallback" ] || return 1
   # Restricted-operator rungs that fail the current brief/sandbox check are dropped before fallback selection.
-  if [ -n "$engine" ] && ! node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$runner" --model "$engine" ${target_endpoint:+--endpoint "$target_endpoint"} --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1; then
+  if [ -n "$engine" ] && { ! node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$runner" --model "$engine" ${target_endpoint:+--endpoint "$target_endpoint"} --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1 || ! node "$SELF_DIR/lib/cn-limit.js" check --runner "$runner" --model "$engine" --endpoint "${target_endpoint:-}" --cwd "${SOURCE_REPO:-$(pwd)}" --prompt-file "${VISION_PROMPT_FILE:-$PROMPT_FILE}" >/dev/null 2>&1; }; then
     engine=""; effort=""; runner=""; target_endpoint=""
   fi
   case "$(printf '%s' "${runner:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -7758,14 +7839,16 @@ const plan = sf.implementerFallbackPlan({
   failedEndpoint: process.argv[4],
 });
 const gate = require(process.argv[6]);
-const eligible = plan.chain.filter((r) => gate.check({ runner: r.runner, model: r.model, endpoint: r.endpoint, cwd: process.cwd(), files: [process.argv[5]], sourceRepo: process.env.SOURCE_REPO || undefined }).allowed);
+const cnLimit = require(process.argv[8]);
+let _briefCode = false; try { _briefCode = cnLimit.isCodeBrief(require('fs').readFileSync(process.argv[5], 'utf8')); } catch {}
+const eligible = plan.chain.filter((r) => gate.check({ runner: r.runner, model: r.model, endpoint: r.endpoint, cwd: process.cwd(), files: [process.argv[5]], sourceRepo: process.env.SOURCE_REPO || undefined }).allowed && !cnLimit.cnLimitReason({ runner: r.runner, model: r.model, endpoint: r.endpoint }, { cwd: process.env.SOURCE_REPO || process.cwd(), code: _briefCode }));
 if (!eligible.length) process.exit(1);
 const ep = require(process.argv[7]);
 const pre = ep.preflight({ candidates: eligible, fallbackOnAllSkipped: true, preferBurnMore: true, localFirst: true });
 const rung = eligible.find((r) => r.runner === pre.chosen.runner && r.model === pre.chosen.model);
 if (!rung) process.exit(1);
 process.stdout.write([rung.model, rung.effort, rung.runner, rung.endpoint || "", JSON.stringify(plan.demoted || []), JSON.stringify(pre)].join("|"));
-' "$SELF_DIR/lib/seat-fallback.js" "$cur_runner" "${MODEL:-}" "${ENDPOINT:-}" "${VISION_PROMPT_FILE:-$PROMPT_FILE}" "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/engine-preflight.js" 2>"$pick_errf")" || { rm -f "$pick_errf"; return 1; }
+' "$SELF_DIR/lib/seat-fallback.js" "$cur_runner" "${MODEL:-}" "${ENDPOINT:-}" "${VISION_PROMPT_FILE:-$PROMPT_FILE}" "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/engine-preflight.js" "$SELF_DIR/lib/cn-limit.js" 2>"$pick_errf")" || { rm -f "$pick_errf"; return 1; }
     rm -f "$pick_errf"
     IFS='|' read -r engine effort runner target_endpoint fb_demoted_json ENGINE_PREFLIGHT_JSON <<< "$pick_parsed"
     ENGINE_PREFLIGHT_LOG_LINE="$(node -e 'const j=JSON.parse(process.argv[1]);const w=j.warnings.find(x=>x.startsWith("capacity_table_"));if(w)process.stdout.write(`engine-preflight: capacity table ${w==="capacity_table_stale"?"stale":w==="capacity_table_unparseable"?"unparseable":"missing"}, using default order`);else process.stdout.write(`engine-preflight: read ${j.table_path} generated_at=${j.generated_at}; ${j.skipped.map(x=>`skipped ${x.runner}:${x.model} (${x.reason})`).join(", ")}${j.skipped.length?"; ":""}chosen ${j.chosen.runner}:${j.chosen.model}`)' "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || true)"
@@ -8547,6 +8630,9 @@ write_manifest() {
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
+  if [ -n "${BASE_PREFLIGHT_JSON:-}" ]; then
+    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.base_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$BASE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+  fi
   if [ -n "${MODEL_SUBSTITUTED_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.model_substituted=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MODEL_SUBSTITUTED_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
@@ -8724,6 +8810,8 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --base-preflight) BASE_PREFLIGHT=1; shift ;;
+    --no-base-preflight) BASE_PREFLIGHT=0; shift ;;
     --no-verify-reason)
       [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--no-verify-reason requires a non-empty reason text"
       NO_VERIFY_REASON="$2"; shift 2 ;;
@@ -10488,13 +10576,13 @@ _dc_check_lane() {
   if [ "$_dc_judged_real" = "$_dc_wt_real" ]; then
     _dc_wt_real=""
   fi
-  _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" "${_DC_REPO_ARGS[@]}" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+  _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" "${_DC_REPO_ARGS[@]}" --engine "$_dc_engine" --runner "$_dc_runner" --data-class code ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
   if [ "$_dc_rc" -ne 0 ]; then
     printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
     return "$_dc_rc"
   fi
   if [ -n "$_dc_wt_real" ]; then
-    _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" --repo-dir "$_dc_wt_real" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+    _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" --repo-dir "$_dc_wt_real" --engine "$_dc_engine" --runner "$_dc_runner" --data-class code ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
     if [ "$_dc_rc" -ne 0 ]; then
       printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
       return "$_dc_rc"
@@ -11321,6 +11409,11 @@ _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNN
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
 if [ "$EXAM" -eq 1 ]; then rm -f -- "$_gate_cwd/brief.md"; rmdir -- "$_gate_cwd"; _gate_cwd="$(pwd)"; _gate_prompt="$_exam_orig_prompt"; fi
+if [ "$EXAM" -ne 1 ]; then
+  _cl_msg="$(node "$SELF_DIR/lib/cn-limit.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" --cwd "${SOURCE_REPO:-${REPO_ROOT:-$(pwd)}}" --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
+    || die_precondition "${_cl_msg:-cn_limit_barred}"
+  unset _cl_msg
+fi
 # Warn-only: a brief that names a ../ path points outside the worktree. Never blocks, never
 # changes the exit code. A ../ counts only at a word start ( ../x, (../x, "../x), not a/../b.
 _DOTDOT_RE='(^|[][:space:]("'"'"'=,<])\.\./[^][:space:]()"'"'"'<>,;]+'
@@ -11385,6 +11478,16 @@ fi
 if [ "$NO_CAMPAIGN" -eq 1 ] && { [ -n "$CAMPAIGN_CONTRACT_FILE" ] \
     || [ -n "$CAMPAIGN_CONTRACT_SHA256" ] || [ -n "$CAMPAIGN_SEAL_FILE" ]; }; then
   die_precondition "--no-campaign cannot be combined with --campaign-contract, --campaign-contract-sha256, or --campaign-seal"
+fi
+# Ordinary backlog work (no campaign flag at all) auto-carries --no-campaign so
+# Mission enforce mode does not die with precondition_failed. Any --campaign-*
+# flag suppresses the auto-fill; an explicit --no-campaign is untouched. The
+# active l5/l6 session-marker gate (check_session_mode_gate) still refuses
+# --no-campaign on its own — this does not widen that.
+if [ "$NO_CAMPAIGN" -ne 1 ] && [ -z "$CAMPAIGN_CONTRACT_FILE" ] \
+    && [ -z "$CAMPAIGN_CONTRACT_SHA256" ] && [ -z "$CAMPAIGN_SEAL_FILE" ]; then
+  NO_CAMPAIGN=1
+  AUTO_NO_CAMPAIGN=1
 fi
 [ -z "$CAMPAIGN_CONTRACT_FILE" ] || [ -r "$CAMPAIGN_CONTRACT_FILE" ] \
   || die_precondition "campaign contract file not readable: $CAMPAIGN_CONTRACT_FILE"
@@ -13050,6 +13153,55 @@ NODE
     return 0
   fi
   tip_verify_refuse # empty-grace-refuse
+}
+
+# run_base_preflight — with --base-preflight, run the resolved acceptance
+# commands at BASE_SHA before any worktree/worker exists. Reuses the
+# tip_verify command resolution (TIP_VERIFY_CMDS_JSON). A red base is an
+# environment failure: die_precondition (dispatcher_called stays false, no
+# worker starts) and is never recorded as a model failure. Off by default:
+# records base_preflight skipped_by_flag.
+run_base_preflight() {
+  if [ "${BASE_PREFLIGHT:-0}" -ne 1 ]; then
+    BASE_PREFLIGHT_JSON="{\"status\":\"skipped_by_flag\",\"base\":\"${BASE_SHA:-}\",\"commands\":[]}"
+    return 0
+  fi
+  if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
+    BASE_PREFLIGHT_JSON="{\"status\":\"skipped_strict_contract\",\"base\":\"${BASE_SHA:-}\",\"commands\":[]}"
+    printf '%s\n' 'base_preflight: skipped under --strict-contract; the strict contract runs its own acceptance checks' >&2
+    return 0
+  fi
+  if [ -z "${TIP_VERIFY_CMDS_JSON:-}" ] || [ "$TIP_VERIFY_CMDS_JSON" = "[]" ]; then
+    BASE_PREFLIGHT_JSON="{\"status\":\"no_source\",\"base\":\"${BASE_SHA:-}\",\"commands\":[]}"
+    die_precondition "base_preflight_no_source: --base-preflight needs an acceptance command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md"
+  fi
+  local repo_root="" cmd_file="" out="" rc=0
+  repo_root="${REPO_ROOT:-}"
+  [ -n "$repo_root" ] || repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$repo_root" ] || die_precondition "base_preflight_error: cannot determine repo root for base preflight"
+  cmd_file="$(mktemp -t 'dispatch-hetero-base-preflight-cmds-XX''XX''XX')" \
+    || die_precondition "base_preflight_error: cannot allocate cmd-file for base preflight"
+  node -e 'const fs=require("fs");const cmds=JSON.parse(process.argv[2]);if(!Array.isArray(cmds)||!cmds.length)process.exit(1);fs.writeFileSync(process.argv[3],cmds.join("\n")+"\n")' "$TIP_VERIFY_CMDS_JSON" "$cmd_file" \
+    || { rm -f "$cmd_file"; die_precondition "base_preflight_error: cannot encode acceptance commands for base preflight"; }
+  out="$(node "$SELF_DIR/lib/base-preflight.js" --repo "$repo_root" --base "$BASE_SHA" --cmd-file "$cmd_file" --timeout "${BASE_PREFLIGHT_TIMEOUT:-300}" 2>/dev/null)"; rc=$?
+  rm -f "$cmd_file"
+  if ! printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);if(!j||typeof j!=="object"||Array.isArray(j))process.exit(1)}catch{process.exit(1)}})' 2>/dev/null; then
+    BASE_PREFLIGHT_JSON="{\"status\":\"preflight_error\",\"base\":\"${BASE_SHA:-}\",\"commands\":[],\"error\":\"base-preflight.js produced no JSON (rc=$rc)\"}"
+    die_precondition "base_preflight_error: base-preflight.js produced no JSON (rc=$rc)"
+  fi
+  BASE_PREFLIGHT_JSON="$out"
+  case "$rc" in
+    0) return 0 ;;
+    1)
+      local red_detail=""
+      red_detail="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);const red=(j.commands||[]).filter(c=>c.rc!==0).map(c=>`${c.cmd} (rc=${c.rc}${c.note?`, ${c.note}`:""})`).join("; ");process.stdout.write(red)}catch{}})' 2>/dev/null)"
+      die_precondition "base_preflight_red: 基準提交 $BASE_SHA 驗收紅，環境壞不派工 — $red_detail" ;;
+    2)
+      local err_detail=""
+      err_detail="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).error||""))}catch{}})' 2>/dev/null)"
+      die_precondition "base_preflight_error: ${err_detail:-base preflight failed}" ;;
+    *) die_precondition "base_preflight_error: base-preflight.js exited $rc" ;;
+  esac
 }
 
 # Full-workspace verify commands are heavy: several dispatches finishing together made each other
@@ -16009,6 +16161,7 @@ if [ -z "$REUSE_WORKTREE" ] \
   REUSE_BRANCH_TIP_RESOLVED=1
 fi
 resolve_tip_verify_commands
+run_base_preflight
 ctl_require_gate_host_before_worker
 # Claim the durable implementation tuple before branch/worktree/manifest
 # creation. This parent-owned lease is required whenever detach was requested,
@@ -22790,6 +22943,7 @@ classify_outcome() {
   OUTCOME_STATUS=""; OUTCOME_COMMIT=""; OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"; OUTCOME_ERR=""; OUTCOME_EXIT=1
   AGENT_LAST_MESSAGE=""
   OUTCOME_NO_OP_KIND=""
+  REVIEW_VERDICT=""
   OUTCOME_DISPATCHER_CALLED=1
   # +1 per rework re-run: the rework engine call happens above this reset (the pre-commit
   # site), so it is counted here, not lost to the reset.
@@ -23254,6 +23408,22 @@ classify_outcome() {
     # Ordinary (non-sealed) no_op: the worker's evidence notes carry its NO_OP: marker
     # (emit() reads the notes file directly; a mid-line mention never counts).
     OUTCOME_NO_OP_KIND="$(_no_op_kind "${AUTOPILOT_EVIDENCE_NOTES:-}" "${AGENT_LAST_MESSAGE:-}" 2>/dev/null || printf 'unclassified')"
+  fi
+  # Review-class no_op with a verdict in the log is a completed read-only
+  # review, not a declined dispatch: reclassify to reviewed. Non-review seats
+  # never reclassify, and a review seat with no verdict in the log stays no_op.
+  if [ "${OUTCOME_STATUS:-}" = "no_op" ] && dispatch_is_review_class; then
+    local _review_verdict
+    _review_verdict="$(review_verdict_from_log)"
+    if [ -n "$_review_verdict" ]; then
+      OUTCOME_STATUS="reviewed"
+      OUTCOME_EXIT=0
+      OUTCOME_ERR=""
+      REVIEW_VERDICT="$_review_verdict"
+      CLASSIFIED_ERROR=""
+      AGENT_LAST_MESSAGE=""
+      OUTCOME_NO_OP_KIND=""
+    fi
   fi
   # agy --print-timeout: the helper named the cut-off on its own stderr. This wins over
   # question_suspected, engine_unavailable, network_failed and committed. A commit already
@@ -23863,7 +24033,7 @@ dispatch_detached_run() {
   # written into it afterwards.
   ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
-  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG REVIEWER_BOOKED_JSON WORKER_STARTED_AT \
+  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT BASE_PREFLIGHT BASE_PREFLIGHT_JSON TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG REVIEWER_BOOKED_JSON WORKER_STARTED_AT \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER WATCHDOG_BROKER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -24048,7 +24218,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

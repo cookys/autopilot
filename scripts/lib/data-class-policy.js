@@ -400,6 +400,16 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
     // --lane-only call (no repo) leaves it unset and the exception inert. transcript and
     // hard-closed classes returned earlier.
     const repoCodeOk = repoCodeException === true && info.data_class === 'private';
+    // Operator a-58b42e36: opencode(-go) executor may run GLM on any private repo
+    // (code-only, infra never) and DeepSeek on allowlisted fleet/autopilot repos.
+    const isOpenCodeRunner = /^(opencode|opencode-go)$/i.test(String(runner || '').trim());
+    const isCodeClass = dataClass === 'code';
+    const glmOpencodeOk = info.data_class === 'private' && isOpenCodeRunner && isCodeClass;
+    const deepseekOpencodeOk = glmOpencodeOk && repoCodeException === true;
+    // The opencode gateway label is released only when a checked model actually
+    // qualifies for the GLM/DeepSeek exception; the runner alone opens nothing.
+    const qualifyingOpencodeModel = names.some((n) => (glmOpencodeOk && famOf(n) === 'zhipu')
+      || (deepseekOpencodeOk && famOf(n) === 'deepseek'));
     const laneFams = repoCodeOk ? privateLaneCodeFamilies() : [];
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
@@ -407,7 +417,14 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       const epFam = famOf(epName);
       const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
         || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
-        || (repoCodeOk && laneFams.includes(epFam));
+        || (qualifyingOpencodeModel && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
+        || (repoCodeOk && laneFams.includes(epFam))
+        // opencode / opencode-go is a gateway label, not a model family: when the
+        // repo-code exception is armed and at least one checked model is in
+        // laneFams, the label itself is released. The per-model loop below is
+        // unchanged, so non-laneFams models still refuse.
+        || (repoCodeOk && /^(opencode|opencode-go)$/i.test(String(endpoint).trim())
+          && names.some((n) => laneFams.includes(famOf(n))));
       if (!epOk) {
         return {
           ok: false,
@@ -421,6 +438,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       const fam = famOf(n);
       if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
       if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
+      if (glmOpencodeOk && fam === 'zhipu') continue;
+      if (deepseekOpencodeOk && fam === 'deepseek') continue;
       if (repoCodeOk && laneFams.includes(fam)) continue;
       // A published local endpoint (shared judgment) makes an unknown-family
       // model name local self-hosted hardware, but only for a local runner —

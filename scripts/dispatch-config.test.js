@@ -76,7 +76,8 @@ console.log('dispatch-config.test.js: ok');
 
 const { test } = require('node:test');
 const { cachePath } = require('./lib/model-pool');
-const builtins = require('./lib/routing-table').load().local_first.size_model_order.S;
+const sizeOrders = require('./lib/routing-table').load().local_first.size_model_order;
+const builtins = sizeOrders.S;
 function checkOrder(t, key, defaults, size, expected, displayKey = key) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-order-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -102,6 +103,6 @@ test('size override includes repo defaults and builtins', t =>
 test('repo override includes size defaults and builtins', t =>
   checkOrder(t, 'engine_by_repo.r.S', { engine_by_size: { S: ['eng-b'] } }, 'S', ['eng-a', 'eng-b', ...builtins]));
 test('S_compile uses its own repo override and size default', t =>
-  checkOrder(t, 'engine_by_repo.r.S_compile', { engine_by_size: { S_compile: ['eng-b'] } }, 'S_compile', ['eng-a', 'eng-b', ...builtins]));
-test('unset S_compile inherits the complete S order', t =>
-  checkOrder(t, 'engine_by_size.S', { engine_by_repo: { r: { S: ['eng-b'] } } }, 'S_compile', ['eng-a', 'eng-b', ...builtins], 'engine_by_size.S_compile'));
+  checkOrder(t, 'engine_by_repo.r.S_compile', { engine_by_size: { S_compile: ['eng-b'] } }, 'S_compile', ['eng-a', 'eng-b', ...sizeOrders.S_compile]));
+test('unset S_compile uses its builtin compile engine, not the S order', t =>
+  checkOrder(t, 'engine_by_size.S_compile', {}, 'S_compile', ['eng-a', ...sizeOrders.S_compile]));

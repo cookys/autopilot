@@ -17,7 +17,7 @@ function parseArgs(argv) {
   const map = {
     '--seat': 'seat', '--role': 'role', '--seat-lease-id': 'seat_lease_id',
     '--note-file': 'noteFile', '--note-wait-sec': 'noteWaitSec',
-    '--session-id': 'session_id', '--cwd': 'cwd', '--source-timeout-ms': 'timeoutMs',
+    '--session-id': 'session_id', '--cwd': 'cwd', '--source-timeout-ms': 'timeoutMs', '--transcript-path': 'transcriptPath',
   };
   for (let i = 0; i < argv.length; i++) {
     const k = map[argv[i]];
@@ -53,14 +53,14 @@ function run(opts) {
 
   const baseOpts = {
     seat, role, trigger: 'seat-close', seat_lease_id: opts.seat_lease_id || null,
-    session_id: opts.session_id, cwd, timeoutMs, env,
+    session_id: opts.session_id, transcriptPath: opts.transcriptPath, cwd, timeoutMs, env,
   };
   let res = write(noteObj ? { ...baseOpts, noteObj } : baseOpts);
   if (res.exit === 2 && noteObj) res = write(baseOpts);
   if (res.exit !== 0) return { exit: res.exit, error: res.error || 'handoff_write_failed' };
 
   const writtenCursor = res.result.work_cursor || '';
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd, env });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd, env, sessionId: opts.session_id, transcriptPath: opts.transcriptPath });
   const currentCursor = profile.work_cursor || '';
   if (role === 'pm' && ['cached', 'unavailable'].includes(profile.sources.fleet_resume.status)) {
     return { exit: 0, output: { close: 'cancel', reason: 'fleet_resume_unavailable', file: res.result.file, work_cursor: currentCursor } };

@@ -26,3 +26,8 @@ export function wideNext(wasWide: boolean, cols: number, maxRows: number): boole
   if (!(maxRows >= WIDE_MIN_ROWS)) return false
   return wasWide ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
 }
+
+// Decide dock only: width alone decides, never rows. Enter at WIDE_MIN_COLS, stay above WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS.
+export function decideDockNext(wasDock: boolean, cols: number): boolean {
+  return wasDock ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
+}

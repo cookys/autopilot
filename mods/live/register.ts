@@ -82,7 +82,7 @@ import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { PANE_COLS, wideNext } from './wide/geometry'
+import { PANE_COLS, decideDockNext, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -462,7 +462,7 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
         // Panefix3: a narrow window is never two-column, so the judgment above missed the same
         // withdrawal there (80/120 cols, or 200 cols too short) — one card left outside the
         // wide band guards the same way.
-        const wasTwoCol = decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: ids.length + 1, wide: bandWide })
+        const wasTwoCol = decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: ids.length + 1, wide: bandWide || decideDock })
         const loneLeft = !bandWide && ids.length === 1
         // undokey1224: a withdrawal that lands while the user is on another page (the block above
         // runs on every box render, not only 待決) guards a card the user never saw — the first
@@ -2316,6 +2316,8 @@ const framePageId = (): string => panePage
 let v74Open = false
 // console v5: the wide band (wide/geometry.ts) is on for the last band draw; the pane then docks 94 columns wide and Tab cycles the pages. Set only in the v7.4 band draw.
 let bandWide = false
+// decide dock: at >= 200 columns the decide page goes to the right dock Pane (width only, never rows); the band keeps one row
+let decideDock = false
 // the host Pane was opened for the wide layout: closed again when the band leaves wide (the narrow frame has no host Pane)
 let wideHostOpen = false
 export let wideDecideOverflow: WideDecideOverflow = { steps: [], list: [] } // rows the wide 待決 page could not fit: P2's pane draws them (steps after the question, the list's tail)
@@ -2351,12 +2353,12 @@ function widePaneModel(nowMs: number): PaneModel {
 // `bandLegacy` is null until the first AbovePrompt draw of this session: the mode is not known yet, so an open asked before it (`/live-pane` at startup) is only recorded
 // (v74Open) and the first draw opens the host Pane when it turns out to be the old layout.
 let bandLegacy: boolean | null = null
-const openHostPane = ($: EngineInterface): Promise<unknown> => $.ui.open({ id: PANE_ID, title: 'Autopilot', focus: true, closeOnEscape: true, ...(bandWide ? { columns: PANE_COLS } : {}) } as never)
+const openHostPane = ($: EngineInterface): Promise<unknown> => $.ui.open({ id: PANE_ID, title: 'Autopilot', focus: true, closeOnEscape: true, ...(bandWide || decideDock ? { columns: PANE_COLS } : {}) } as never)
 // console v5: the wide layout draws its right column in the host Pane (94 columns), so an operator open in the wide band opens the host Pane too;
 // the narrow v7.4 frame keeps its page inside the band and never opens one.
 async function openPane($: EngineInterface): Promise<void> {
-  if (bandLegacy !== true && bandWide) wideHostOpen = true
-  if (bandLegacy === true || bandWide) await openHostPane($)
+  if (bandLegacy !== true && (bandWide || decideDock)) wideHostOpen = true
+  if (bandLegacy === true || bandWide || decideDock) await openHostPane($)
   else $.ui.invalidate('ui.render')
 }
 async function closePane($: EngineInterface): Promise<void> {
@@ -2608,7 +2610,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       if (anchorSentId !== null && (k.kind === 'move' || k.kind === 'cursor')) anchorSentId = null
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
-      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0, wide: bandWide, cols: decideCols })
+      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0, wide: bandWide || decideDock, cols: decideCols })
       if (k.kind === 'cursor' && k.at === decideLocal.cursor && !compactCollapsed) {
         void v74Keylog($, {
           handler: 'frameKey', component: 'AbovePrompt', key: 'cursor', event: 'cursor',
@@ -2617,7 +2619,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
         })
         return
       }
-      const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, wide: bandWide, t: tr, nowMs, v74 }
+      const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, wide: bandWide || decideDock, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
       // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
@@ -2706,7 +2708,7 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     bgOpen: page === 'decide' && decideLocal.bgOpen === true,
     compactExpanded: page === 'decide' && decideLocal.compactExpanded === true,
     cardCount,
-    wide: bandWide,
+    wide: bandWide || decideDock,
     askFocus: page === 'ask',
     askExpanded: page === 'ask' && askPaneExpanded,
     maxRows: page === 'decide' ? decideMaxRows : undefined,
@@ -3244,6 +3246,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
     bandWide = v5On && wideNext(bandWide, termCols, rows)
+    decideDock = v74 && decideDockNext(decideDock, termCols)
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
@@ -3259,7 +3262,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
       const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
-      const showBox = v74Open && height >= V74_FRAME_MIN
+      const showBox = v74Open && height >= V74_FRAME_MIN && !decideDock
       const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
       const firstOpenCard = decideCards !== null && decideCards.length > 0
@@ -3906,7 +3909,7 @@ function decideCardCountNow(): number {
   return cards === null ? 0 : durableClosedIds.size === 0 ? cards.length : cards.filter(c => !durableClosedIds.has(c.id)).length
 }
 function decideListModeNow(): boolean {
-  return decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCardCountNow(), wide: bandWide, cols: decideCols })
+  return decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCardCountNow(), wide: bandWide || decideDock, cols: decideCols })
 }
 // One arrow / wheel / focus step on the decide page: in the list it walks the cards (a wheel notch
 // is one card, a step as long as the event's own bodyRows is a page); expanded it scrolls the open
@@ -3925,7 +3928,7 @@ function decideArrowStep($: EngineInterface, by: number, bodyRows?: number): voi
   if (by === 0) return
   const page = typeof bodyRows === 'number' && bodyRows > 0 && Math.abs(by) >= bodyRows
   if (decideListModeNow()) void frameKey($, page ? { kind: 'movePage', by: by > 0 ? 1 : -1 } : { kind: 'move', by: by > 0 ? 1 : -1 })
-  else if (Math.abs(by) <= 1 && decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: decideCardCountNow(), wide: bandWide })) void frameKey($, { kind: 'move', by: by > 0 ? 1 : -1 })
+  else if (Math.abs(by) <= 1 && decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: decideCardCountNow(), wide: bandWide || decideDock })) void frameKey($, { kind: 'move', by: by > 0 ? 1 : -1 })
   else scrollPendingPane($, by)
 }
 const decideScroll = newScroll()

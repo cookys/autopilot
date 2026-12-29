@@ -917,7 +917,7 @@ function grepScope(name, args, git = false) {
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
       else if (long === 'line-number') out.line = true;
-      else if (long === 'with-filename') { out.line = true; out.fn = true; }
+      else if (long === 'with-filename') out.fn = true;
       else if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
       else if (long === 'fixed-strings') fixed = true;
@@ -932,7 +932,7 @@ function grepScope(name, args, git = false) {
       if (/[EGP]/.test(ch)) regex = true; // with -F as well, which one wins is not certain
       if (namesOnly.includes(ch)) out.names = true;
       else if (ch === 'n') out.line = true;
-      else if (ch === 'H') { out.line = true; out.fn = true; }
+      else if (ch === 'H') out.fn = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
@@ -1010,8 +1010,9 @@ function downstreamTrimmed(segs, i) {
 function phraseBeyondKey(pattern) {
   return /[一-鿿]/u.test(pattern) || /\s[\p{L}\p{N}]/u.test(pattern);
 }
-// Every top-level alternation branch that names a key must itself carry the phrase marker:
-// 'TOKEN|Token 紀律' matches on the bare first branch, so the phrase on the other branch proves nothing.
+// Every top-level alternation branch must itself carry the phrase marker, key name or not:
+// 'TOKEN|Token 紀律' matches on the bare first branch, and 'Token 紀律|.*' would let .* print
+// arbitrary lines, so a phrase on one branch proves nothing for the others.
 function phraseBranchesOk(pattern) {
   const branches = [''];
   let plain = 0; let escaped = 0;
@@ -1023,7 +1024,7 @@ function phraseBranchesOk(pattern) {
     if (part === '|' || part === '\\|') branches.push('');
     else branches[branches.length - 1] += part;
   }
-  return branches.every((b) => !SECRET_GREP_NAME.test(b) || phraseBeyondKey(b));
+  return branches.every((b) => phraseBeyondKey(b));
 }
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {

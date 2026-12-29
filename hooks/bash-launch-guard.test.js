@@ -741,6 +741,8 @@ const trimmedDenied = [
   "grep -rnE 'TOKEN|Secret 章節' docs | head",
   "grep -r 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rn --after-context=1 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "grep -H 'TOKEN' app.yaml | cut -d: -f1,2 | head",
+  "grep -rnE 'Token 紀律|.*' docs | head",
   "grep -rnE '(TOKEN|Token 紀律)' docs | head",
 ];
 test('secret-print: downstream file:line cut and key-word phrases allow, widening stays denied', () => {

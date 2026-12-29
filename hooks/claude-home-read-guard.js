@@ -1952,6 +1952,50 @@ function substBaseVariants(pat) {
   }
   return out;
 }
+function disjointSafeGlob(cur, rest, inProtected, matchLeaf, deadline, depth = 0) {
+  if (Date.now() >= deadline || depth > GLOB_EXPAND_MAX_DEPTH) return true;
+  if (!rest.length) return matchLeaf(cur);
+  const seg = rest[0];
+  const tail = rest.slice(1);
+  if (!HAS_GLOB.test(seg)) {
+    const next = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st = null;
+    try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; } catch (e) { if (e && (e.code === 'EACCES' || e.code === 'EPERM')) return false; return true; }
+    if (st && st.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(next); } catch { return true; }
+      if (inProtected(real)) return true;
+      if (!tail.length) return matchLeaf(real);
+      return disjointSafeGlob(real, tail, inProtected, matchLeaf, deadline, depth + 1);
+    }
+    if (!tail.length) return matchLeaf(next);
+    if (inProtected(next)) return true;
+    if (st && st.isFile()) return false;
+    return disjointSafeGlob(next, tail, inProtected, matchLeaf, deadline, depth + 1);
+  }
+  let ents;
+  try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return false; }
+  for (const ent of ents) {
+    if (Date.now() >= deadline) return true;
+    if (!globSegMatches(seg, ent.name)) continue;
+    let st = null;
+    try { st = fs.lstatSync(cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`); } catch { continue; }
+    if (st.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`); } catch { return true; }
+      if (inProtected(real)) return true;
+      if (!tail.length) { if (matchLeaf(real)) return true; continue; }
+      if (disjointSafeGlob(real, tail, inProtected, matchLeaf, deadline, depth + 1)) return true;
+      continue;
+    }
+    const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+    if (tail.length && st.isFile()) continue;
+    if (!tail.length) { if (matchLeaf(next)) return true; continue; }
+    if (inProtected(next)) return true;
+    if (disjointSafeGlob(next, tail, inProtected, matchLeaf, deadline, depth + 1)) return true;
+  }
+  return false;
+}
 function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = undefined) {
   let cur = path.isAbsolute(pat) ? '/' : realOrLexical(root);
   if (isUnresolvedPath(cur)) return true;
@@ -2000,6 +2044,16 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
     if (!targetOpts?.write && ownSeatConfigRead(cfg, false, Boolean(targetOpts?.namesOnly))) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel, descend)) return true;
+  }
+  // Disjoint fixed prefix: a literal directory neither inside a config dir nor an
+  // ancestor of one. Walk only the pattern's own entries, resolving every symlink;
+  // an unreadable subdir yields no expandable entries for the judged command too,
+  // so it is a miss here, while a symlink into a config dir is still a hit.
+  if (!targetOpts?.write && !descend && rest.some((s) => HAS_GLOB.test(s)) && !rest.includes('**') && !rest.includes('..')
+    && !rest.some((s) => /[$`\\"']|\{|\}/.test(s)) && !segs.slice(0, k).some((s) => /[$`\\"']|\{|\}/.test(s))
+    && !isCfgAncestor(cur) && !configRoot(cur, homes, cfgDirs) && homes.some((h) => cur.startsWith(`${h}/`))) {
+    const st = cachedStat(cur);
+    if (st && st.isDirectory()) { return disjointSafeGlob(cur, rest, inProtected, matchLeaf, targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS)); }
   }
   // Lexical comparison misses a wildcard entry whose symlink target lies in a config dir
   // (`<profiles>/*/*.json` -> ~/.claude/settings.json). Expand bounded directory entries and resolve each match.
@@ -3229,8 +3283,17 @@ def check_open_call(n, want_mode):
                 return False
     return record(n.args[0]) is not None
 
+def check_read_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'read'):
+        return False
+    if n.args or n.keywords:
+        return False
+    return check_open_call(n.func.value, False)
+
 def check_read_text_call(n):
     if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'read_text'):
+        return False
+    if n.args:
         return False
     if not (isinstance(n.func.value, ast.Name) and bindings.get(n.func.value.id, (None,))[0] == 'pathlib'):
         return False
@@ -3276,7 +3339,7 @@ try:
                 op = argv_operand(v); paths.append(op)
                 bindings[name] = ('argv', op)
             elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read'
-                    and check_open_call(v.func.value, False)):
+                    and check_read_call(v)):
                 if name in bindings: ok = False; break
                 bindings[name] = ('content',)
             elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read_text' and check_read_text_call(v):
@@ -3369,13 +3432,34 @@ function textReplacementAccepted(command, cwd, here) {
   }
   const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(cmd);
   if (!sm) return false;
-  const scriptPath = path.resolve(cwd, sm[1]);
   if (targetDecision(sm[1], here, { write: true })) return false;
+  const resolvedScript = realOrLexical(sm[1], cwd);
+  if (isUnresolvedPath(resolvedScript)) return false;
+  if (targetDecision(resolvedScript, here, { write: true, resolved: true })) return false;
+  const scriptPath = path.resolve(cwd, sm[1]);
   let body;
   try { body = fs.readFileSync(scriptPath, 'utf8'); } catch { return false; }
   const args = sm[2] ? sm[2].trim().split(/\s+/) : [];
   const paths = runTextReplacementChecker(body);
-  return paths !== null && textReplacementPathsOk(paths, args, cwd, here, path.dirname(scriptPath));
+  if (paths === null) return false;
+  if (!textReplacementPathsOk(paths, args, cwd, here, path.dirname(scriptPath))) return false;
+  if (path.dirname(resolvedScript) !== path.dirname(scriptPath)
+    && !textReplacementPathsOk(paths, args, cwd, here, path.dirname(resolvedScript))) return false;
+  return true;
+}
+function textReplacementShadowHit(command, cwd, here) {
+  if (typeof commandRedefined === 'function' && commandRedefined('python3')) return false;
+  const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(String(command || ''));
+  if (!sm) return false;
+  const resolvedScript = realOrLexical(sm[1], cwd);
+  if (isUnresolvedPath(resolvedScript)) return false;
+  let body;
+  try { body = fs.readFileSync(path.resolve(cwd, sm[1]), 'utf8'); } catch { return false; }
+  if (runTextReplacementChecker(body) === null) return false;
+  const dirs = [...new Set([path.dirname(path.resolve(cwd, sm[1])), path.dirname(resolvedScript)])];
+  return dirs.some((d) => {
+    try { return fs.readdirSync(d).some((n) => n === 'pathlib' || n === 'pathlib.py' || n === 'sys.py' || n.startsWith('pathlib.')); } catch { return false; }
+  });
 }
 function stdinDataHeredoc(command, cwd, here) {
   const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
@@ -4505,7 +4589,7 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
-function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
+function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = null) {
   const cwd = here.cwd || process.cwd();
   if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -4610,10 +4694,24 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
     return true;
   });
-  const segAt = String(fullCommand || '').indexOf(segment);
-  const pipeNext = segAt >= 0 ? /^\s*\|\s*([^\s|;&]+)/.exec(String(fullCommand).slice(segAt + segment.length)) : null;
-  const pipedOn = Boolean(pipeNext && (SHELLS.has(path.basename(pipeNext[1])) || INTERPRETERS.has(path.basename(pipeNext[1])) || pipeNext[1] === 'source' || pipeNext[1] === '.'));
-  const readSafeSegment = !pipedOn && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
+const segAt = String(fullCommand || '').indexOf(segment);
+  let pipedOn;
+  let anyLaterExec = false;
+  let allLaterSafe = null;
+  if (Array.isArray(laterStages)) {
+    const next = laterStages[0];
+    pipedOn = Boolean(next && (SHELLS.has(path.basename(next)) || INTERPRETERS.has(path.basename(next)) || next === 'source' || next === '.'));
+    anyLaterExec = laterStages.some((w) => w && (SHELLS.has(path.basename(w)) || INTERPRETERS.has(path.basename(w)) || w === 'source' || w === '.'));
+    allLaterSafe = laterStages.length > 0 && laterStages.every((w) => {
+      const base = path.basename(String(w || ''));
+      return HOOKS_READ_SAFE.has(base) && !commandRedefined(base);
+    });
+  } else {
+    const pipeNext = segAt >= 0 ? /^\s*\|\s*([^\s|;&]+)/.exec(String(fullCommand).slice(segAt + segment.length)) : null;
+    pipedOn = Boolean(pipeNext && (SHELLS.has(path.basename(pipeNext[1])) || INTERPRETERS.has(path.basename(pipeNext[1])) || pipeNext[1] === 'source' || pipeNext[1] === '.'));
+    anyLaterExec = pipedOn;
+  }
+  const readSafeSegment = !pipedOn && (allLaterSafe === null || allLaterSafe) && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
     !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
   // git add/commit never runs the files it names; the one substitution accepted is the quoted
   // message heredoc, whose body cannot hold its own terminator line.
@@ -4625,7 +4723,8 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     // A literal read-only first word with no substitution, process substitution or lead wrap
     // names its files as data even when the pattern itself contains an interpreter name or a
     // redirect character: skip both file-content judging loops below.
-    const readerOnly = readSafeSegment;
+    const readerOnly = !pipedOn && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
+      !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (!dataSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
@@ -4636,15 +4735,15 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
       }
     }
   }
-  if (!cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
+  if (!anyLaterExec && !cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
   const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
   const shellToks = toks.filter((m, i) => isShell(m[0], i));
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
-  if (dataSegment) return null;
+if (dataSegment) return null;
   if (!here.scriptSeen) here.scriptSeen = new Map();
-  for (const p of judged) {
+for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
@@ -5218,8 +5317,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
     if (misuse) return misuse;
     const replacementAccepted = depth === 0 && textReplacementAccepted(command, cwd, here);
+    if (depth === 0 && !replacementAccepted && textReplacementShadowHit(command, cwd, here)) return realOrLexical(TEXT_REPLACEMENT_SCRIPT_RE.exec(command)[1], cwd);
     if (!replacementAccepted && (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment))) {
-      const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins);
+      const laterStages = [];
+      for (let j = si + 1; j < parts.length && parts[j - 1].sep === '|'; j++) {
+        const w0 = words(parts[j].text)[0];
+        if (!w0) { laterStages.push(''); continue; }
+        laterStages.push(w0);
+      }
+      const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins, laterStages);
       if (hit) return hit;
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
@@ -5497,6 +5603,7 @@ function stripDocHeredocs(command) {
   if (/[\r\0]/.test(command)) return null;
   const doc = '[A-Za-z0-9_./-]+\\.(?:md|txt)'; const w = '[A-Za-z0-9_./-]+';
   const catRe = new RegExp(`^cat(?: >>? ?${doc})? ?<<'([A-Za-z_][A-Za-z0-9_]*)'(?: ?>>? ?${doc})?$`);
+  const teeRe = new RegExp(`^tee (?:-a )?${doc} ?<<'([A-Za-z_][A-Za-z0-9_]*)'$`);
   const closeRe = new RegExp(`^\\}(?: ?>>? ?${doc})?$`);
   // 01MAKP7V4X40WFAHKSXPHECZT1：文件檔的路徑不含萬用字元、變數和 ..（df）；date、純數字的
   // sed -n 列印、head/tail/cat 看一份 .md/.txt，都只是看那份文件，後面真的去讀設定目錄仍會擋。
@@ -5518,7 +5625,7 @@ function stripDocHeredocs(command) {
       const c = cmds[k];
       if (c === '' && k === cmds.length - 1 && k > 0) continue;
       if (closeRe.test(c) && k > 0) { if (--open < 0) return null; continue; }
-      const h = catRe.exec(c);
+      const h = catRe.exec(c) || teeRe.exec(c);
       if (h) {
         if (k !== cmds.length - 1) return null;
         let j = i + 1; while (j < lines.length && lines[j] !== h[1]) j++;

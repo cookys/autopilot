@@ -158,3 +158,19 @@ test('leading-slash excluded dir warns and leaves full checkout', (t) => {
   assert.ok(errors.some((line) => line.includes('warning') && line.includes('sparse_exclude_dirs')), errors.join('\n'));
   assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), true);
 });
+
+test('NUL in excluded dir warns and leaves full checkout', (t) => {
+  const { repo, head } = makeRepo(t);
+  writeConfig(repo, 'sparse_exclude_dirs: ["big1\\u0000x"]\n');
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  let result;
+  try {
+    result = addWorktree(t, repo, head);
+  } finally {
+    console.error = originalError;
+  }
+  assert.ok(errors.some((line) => line.includes('warning') && line.includes('sparse_exclude_dirs')), errors.join('\n'));
+  assert.strictEqual(fs.existsSync(path.join(result.worktree, 'big1', 'file.txt')), true);
+});

@@ -1621,6 +1621,13 @@
    "owner": "scripts/tests/changelog-union.test.js",
    "retention_days": 1,
    "reason": "Throwaway git repo of the CHANGELOG union-merge test (two branches each adding a line under ## Unreleased, merged with the real .gitattributes); the test's finally block rmSync's it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "cap-output.*",
+   "kind": "scratch",
+   "owner": "scripts/cap-output.sh",
+   "retention_days": 1,
+   "reason": "Full command output kept only so judge fields can be printed capped; caller reads the printed path and the file is age-reaped."
   }
  ]
 }

@@ -36,6 +36,7 @@
 - 主線是 depth-0，只接單排程、寫 brief 派工、判結果驗收、合併、換版、回報；沒有幾個指令就做完的例外。實作與量測（XS 也是）走 `scripts/dispatch-*.sh` 本機引擎，本機做不來才換引擎，每條一個 worktree；Agent 子代理只開工頭（`agents/foreman.md`），小件併同一路。
 - PM 或操作員訊息進來，當輪先回一行並派出去，不排在手上工作後；主線不留佔數分鐘以上的前景工作。
 - 主線上下文約 150k 就 `/handoff` 後重開，不等自動壓縮（`context-budget` 的提醒可能晚於這個數）；工具輸出先截斷（`head`／`tail`、Read 的 offset／limit）。
+- 長 read／search 輸出走 `scripts/cap-output.sh`（或寫檔），只印 judge fields（exit、行／位元組數、首 3 + 尾 10 行、可選 `--grep`），完整輸出留 temp 檔路徑。
 - 兩件以上可做就同時開，不排單線；進度回報附此刻在跑的子代理與本機派工路數。
 - 部署類工具不寫死當次值，寫死退件（[細則](docs/dev/how-we-work.md#部署類工具不寫死當次值)）。
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。

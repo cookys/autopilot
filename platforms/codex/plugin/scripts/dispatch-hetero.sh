@@ -1201,6 +1201,7 @@ CAMPAIGN_CONTRACT_FILE=""
 CAMPAIGN_CONTRACT_SHA256=""
 CAMPAIGN_SEAL_FILE=""
 NO_CAMPAIGN=0
+AUTO_NO_CAMPAIGN=0
 # Set only when enforce admits --no-campaign. Empty otherwise, so the manifest
 # and the branch ledger stay byte-identical for every other dispatch.
 MISSION_ENFORCEMENT_MODE_SEEN=""
@@ -10488,13 +10489,13 @@ _dc_check_lane() {
   if [ "$_dc_judged_real" = "$_dc_wt_real" ]; then
     _dc_wt_real=""
   fi
-  _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" "${_DC_REPO_ARGS[@]}" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+  _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" "${_DC_REPO_ARGS[@]}" --engine "$_dc_engine" --runner "$_dc_runner" --data-class code ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
   if [ "$_dc_rc" -ne 0 ]; then
     printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
     return "$_dc_rc"
   fi
   if [ -n "$_dc_wt_real" ]; then
-    _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" --repo-dir "$_dc_wt_real" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+    _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" --repo-dir "$_dc_wt_real" --engine "$_dc_engine" --runner "$_dc_runner" --data-class code ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
     if [ "$_dc_rc" -ne 0 ]; then
       printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
       return "$_dc_rc"
@@ -11366,6 +11367,16 @@ fi
 if [ "$NO_CAMPAIGN" -eq 1 ] && { [ -n "$CAMPAIGN_CONTRACT_FILE" ] \
     || [ -n "$CAMPAIGN_CONTRACT_SHA256" ] || [ -n "$CAMPAIGN_SEAL_FILE" ]; }; then
   die_precondition "--no-campaign cannot be combined with --campaign-contract, --campaign-contract-sha256, or --campaign-seal"
+fi
+# Ordinary backlog work (no campaign flag at all) auto-carries --no-campaign so
+# Mission enforce mode does not die with precondition_failed. Any --campaign-*
+# flag suppresses the auto-fill; an explicit --no-campaign is untouched. The
+# active l5/l6 session-marker gate (check_session_mode_gate) still refuses
+# --no-campaign on its own — this does not widen that.
+if [ "$NO_CAMPAIGN" -ne 1 ] && [ -z "$CAMPAIGN_CONTRACT_FILE" ] \
+    && [ -z "$CAMPAIGN_CONTRACT_SHA256" ] && [ -z "$CAMPAIGN_SEAL_FILE" ]; then
+  NO_CAMPAIGN=1
+  AUTO_NO_CAMPAIGN=1
 fi
 [ -z "$CAMPAIGN_CONTRACT_FILE" ] || [ -r "$CAMPAIGN_CONTRACT_FILE" ] \
   || die_precondition "campaign contract file not readable: $CAMPAIGN_CONTRACT_FILE"

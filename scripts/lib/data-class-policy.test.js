@@ -117,20 +117,20 @@ test('a folder named fleet with a foreign or missing origin is barred (the name 
   assert.equal(r2.status, 3, 'a repo with no origin is barred');
 });
 
-test('an allowlisted repo does not open other families (zhipu and deepseek stay barred)', () => {
+test('an allowlisted repo does not open other families (zhipu runner stays barred; opencode DeepSeek is released)', () => {
   const env = sandboxEnv();
   const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
-  const r1 = checkLane(env, fleet, ['--engine', 'glm-5.3', '--runner', 'zhipu']);
+  const r1 = checkLane(env, fleet, ['--engine', 'glm-5.3', '--runner', 'zhipu', '--data-class', 'code']);
   assert.equal(r1.status, 3, 'zhipu is not in the exception');
-  // deepseek is not in the lane exception; the chain/gate path is separate.
-  const r2 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode']);
-  assert.equal(r2.status, 3, 'deepseek is not in the lane exception');
+  // Operator a-58b42e36: opencode DeepSeek on an allowlisted repo is released.
+  const r2 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode', '--data-class', 'code']);
+  assert.equal(r2.status, 0, r2.stderr);
 });
 
 test('a private-lane refusal names the rule and the exception scope', () => {
   const env = sandboxEnv();
   const dir = makeRepo(env, 'hangar', 'https://github.com/cookys/hangar.git');
-  const r = checkLane(env, dir, ['--engine', 'glm-5.3', '--runner', 'zhipu']);
+  const r = checkLane(env, dir, ['--engine', 'glm-5.3', '--runner', 'zhipu', '--data-class', 'code']);
   assert.equal(r.status, 3);
   assert.match(r.stderr, /cloud Chinese or unknown/);
   assert.match(r.stderr, /exception scope/);
@@ -147,12 +147,12 @@ test('an allowlisted repo passes opencode-go endpoint for lane families only (en
   // (b) moonshot model with opencode-go endpoint
   const r2 = checkLane(env, fleet, ['--engine', 'opencode-go/kimi-k3', '--runner', 'opencode', '--endpoint', 'opencode-go']);
   assert.equal(r2.status, 0, r2.stderr);
-  // (d) unregistered-family control: glm model must stay refused despite endpoint release
-  const r3 = checkLane(env, fleet, ['--engine', 'opencode-go/glm-5.3', '--runner', 'opencode', '--endpoint', 'opencode-go']);
-  assert.equal(r3.status, 3, 'endpoint release must not open non-laneFams models');
-  // (e) deepseek model with opencode-go endpoint must stay refused
-  const r4 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode', '--endpoint', 'opencode-go']);
-  assert.equal(r4.status, 3, 'deepseek is not in laneFams');
+  // (d) opencode GLM is released on a private lane (operator a-58b42e36)
+  const r3 = checkLane(env, fleet, ['--engine', 'opencode-go/glm-5.3', '--runner', 'opencode', '--endpoint', 'opencode-go', '--data-class', 'code']);
+  assert.equal(r3.status, 0, r3.stderr);
+  // (e) opencode DeepSeek on an allowlisted repo is released
+  const r4 = checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode', '--endpoint', 'opencode-go', '--data-class', 'code']);
+  assert.equal(r4.status, 0, r4.stderr);
 });
 
 test('a non-allowlisted private repo stays barred with opencode-go endpoint (c)', () => {
@@ -173,6 +173,51 @@ test('a github.com fleet origin still infers the internal fleet lane (unchanged 
 // `git config --get remote.origin.url` returns the LAST. The exception's origin judgment
 // must follow the primary fetch URL, so a foreign first URL with an appended allowlisted
 // slug stays barred, and an allowlisted first URL passes even with a foreign URL appended.
+function checkLaneOnly(env, args) {
+  return spawnSync(process.execPath, [POLICY_JS, 'check-lane', ...args], { env, encoding: 'utf8' });
+}
+
+test('opencode-go GLM passes on any private repo (operator a-58b42e36)', () => {
+  const env = sandboxEnv();
+  const priv = makeRepo(env, 'priv-x', 'https://github.com/other/priv-x.git');
+  const r = checkLane(env, priv, ['--engine', 'opencode-go/glm-5.3', '--runner', 'opencode-go', '--data-class', 'code']);
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('opencode-go GLM stays barred on the infra (hangar) lane', () => {
+  const env = sandboxEnv();
+  const r = checkLaneOnly(env, ['--lane', 'hangar', '--engine', 'opencode-go/glm-5.3', '--runner', 'opencode-go', '--data-class', 'code']);
+  assert.equal(r.status, 3, 'infra lanes are never released for GLM');
+});
+
+test('opencode-go DeepSeek passes on allowlisted fleet and autopilot origins only', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  assert.equal(checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode-go', '--data-class', 'code']).status, 0);
+  const autopilot = makeRepo(env, 'autopilot2', 'git@github.example:cookys/autopilot.git');
+  assert.equal(checkLane(env, autopilot, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode-go', '--data-class', 'code']).status, 0);
+  const priv = makeRepo(env, 'priv-x', 'https://github.com/other/priv-x.git');
+  assert.equal(checkLane(env, priv, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode-go', '--data-class', 'code']).status, 3, 'non-allowlisted private repo must stay barred');
+});
+
+test('opencode GLM/DeepSeek without an explicit code data class stay barred (unclassified)', () => {
+  const env = sandboxEnv();
+  const priv = makeRepo(env, 'priv-x', 'https://github.com/other/priv-x.git');
+  assert.equal(checkLane(env, priv, ['--engine', 'opencode-go/glm-5.3', '--runner', 'opencode-go']).status, 3,
+    'omitted data class must not activate the GLM exception');
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  assert.equal(checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'opencode-go']).status, 3,
+    'omitted data class must not activate the DeepSeek exception');
+});
+
+test('non-opencode runners stay barred for GLM and DeepSeek even on fleet', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  assert.equal(checkLane(env, fleet, ['--engine', 'glm-5.3', '--runner', 'zhipu', '--data-class', 'code']).status, 3);
+  assert.equal(checkLane(env, fleet, ['--engine', 'deepseek-v4.1-flash', '--runner', 'codex']).status, 3);
+  assert.equal(checkLane(env, fleet, ['--engine', 'opencode-go/deepseek-v4.1-flash', '--runner', 'codex', '--data-class', 'code']).status, 3);
+});
+
 test('a repo with two origin URLs is judged by the first (fetch) URL, not the last', () => {
   const env = sandboxEnv();
   const foreignFirst = makeRepo(env, 'fleet-mixed', 'https://github.com/other/fleet.git');

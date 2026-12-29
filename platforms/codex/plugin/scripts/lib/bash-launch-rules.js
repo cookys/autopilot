@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -937,6 +937,7 @@ function grepScope(name, args, git = false) {
       else if (ch === 'H') out.fn = true;
       else if (ch === 'h') out.noFn = true;
       else if (ch === 'v') out.invert = true;
+      else if (ch === 'Z' || ch === '0') out.nullOut = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
@@ -1037,14 +1038,16 @@ function searchIsSafe(name, args, ctx) {
   const feed = ctx.feed ? ctx.feed() : 'none';
   // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
   // Only a grep over named operands whose output is PROVEN file:line can be field-cut safely:
-  // -n (line) together with a recursive walk or -H (filename); rg prints file:line by default.
-  // git grep prints neither by default, a recursive walk without -n prints `file:content`, a bare
-  // -n on one file prints `line:content`, and -h/--no-filename drops the filename, so in all
-  // those cases the second field is the content itself. Context lines (-A/-B/-C) use different
-  // separators and pass through cut unchanged, so they never qualify.
-  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && scope.files.length
+  // -n (line) together with a recursive walk or -H (filename). rg prints line numbers by default
+  // but only prefixes a filename for -H or multiple operands, so a single-file rg search prints
+  // `line:content` and its second field is the content itself. git grep prints neither by default,
+  // a recursive walk without -n prints `file:content`, a bare -n on one file prints `line:content`,
+  // and -h/--no-filename drops the filename, so in all those cases the second field is the content
+  // itself. -Z/-0 null output replaces the colon layout entirely. Context lines (-A/-B/-C) use
+  // different separators and pass through cut unchanged, so they never qualify.
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.nullOut && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
-    && (name === 'rg' || (scope.line && (scope.recursive || scope.fn)))) return true;
+    && (name === 'rg' ? (scope.fn || scope.files.length > 1) : (scope.line && (scope.recursive || scope.fn)))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options

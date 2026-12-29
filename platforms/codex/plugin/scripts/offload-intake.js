@@ -528,6 +528,17 @@ function validatePayload(p) {
     else if (f.runner !== 'cc-shim' && f.runner !== 'local') {
       return { ok: false, reason: 'endpoint requires runner cc-shim or local' };
     }
+  } else if (f.model && (!f.runner || f.runner === 'auto' || f.runner === 'cc-shim' || f.runner === 'local')) {
+    // No endpoint carried: a local model this host serves through exactly ONE
+    // local endpoint (the host's own engine registry, the only source of "is
+    // local") gets that endpoint inferred, so the rail judges the real local
+    // endpoint instead of the runner name. Anything else travels untouched.
+    const served = localEndpointsForModel(f.model);
+    if (served.length === 1 && isLocalEndpointName(served[0], f.model)) {
+      process.stderr.write(`offload-intake: note: no endpoint carried; model ${f.model} is served by local endpoint ${served[0]}; using it\n`);
+      f.endpoint = served[0];
+      if (!f.runner || f.runner === 'auto') f.runner = 'cc-shim';
+    }
   }
   return { ok: true, f };
 }

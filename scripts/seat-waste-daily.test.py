@@ -140,12 +140,42 @@ if argv[:1] == ['seats']:
     emit(read_file_env('STUB_SEATS_FILE') or '[]')
     sys.exit(0)
 
-if argv[:2] == ['task', 'create']:
-    title = argv[2] if len(argv) > 2 else ''
-    seat = ''
-    if '--to' in argv and argv.index('--to') + 1 < len(argv):
-        seat = argv[argv.index('--to') + 1]
-    body = sys.stdin.read()
+if argv[:3] == ['seat', 'config', 'show']:
+    seat = argv[3] if len(argv) > 3 else ''
+    raw = read_file_env('STUB_SEAT_CONFIGS_FILE')
+    if seat and raw:
+        try:
+            table = json.loads(raw)
+        except ValueError:
+            table = {}
+        if seat in table:
+            emit(json.dumps(table[seat], ensure_ascii=False))
+            sys.exit(0)
+    sys.exit(1)
+
+if argv[:1] == ['dispatch']:
+    address = argv[1] if len(argv) > 1 else ''
+    opts = {}
+    for flag in ('--size', '--parent', '--dedupe-key'):
+        if flag in argv and argv.index(flag) + 1 < len(argv):
+            opts[flag] = argv[argv.index(flag) + 1]
+    positionals = []
+    skip_next = False
+    for i, arg in enumerate(argv[1:]):
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ('--size', '--parent', '--dedupe-key'):
+            skip_next = True
+            continue
+        if arg.startswith('--'):
+            continue
+        positionals.append(arg)
+    body_arg = positionals[-1] if positionals else ''
+    title, _, body = body_arg.partition('\n\n')
+    if os.environ.get('STUB_DISPATCH_DEDUP') == '1':
+        emit('{"deduped": true, "task_id": "01MAX8W9379E3BY42XWMK000099"}\n')
+        sys.exit(0)
     log = os.environ.get('STUB_FLEET_LOG')
     count = 0
     if log:
@@ -155,9 +185,13 @@ if argv[:2] == ['task', 'create']:
         except OSError:
             count = 0
         with open(log, 'a', encoding='utf-8') as handle:
-            handle.write(json.dumps({'title': title, 'seat': seat, 'body': body},
+            handle.write(json.dumps({'title': title, 'seat': address,
+                                     'address': address, 'size': opts.get('--size'),
+                                     'parent': opts.get('--parent'),
+                                     'dedupe_key': opts.get('--dedupe-key'),
+                                     'body': body},
                                     ensure_ascii=False) + '\n')
-    # STUB_CREATE_MODE 模擬開單結果：timeout（脚本端 --timeout 會掐斷，結果不明）／
+    # STUB_CREATE_MODE 模擬開單結果：timeout（腳本端 --timeout 會掐斷，結果不明）／
     # no-id（成功但無可辨識單號，結果不明）／fail（明確失敗）；預設印 26 碼 ULID
     mode = os.environ.get('STUB_CREATE_MODE')
     if mode == 'timeout':
@@ -674,6 +708,46 @@ class SeatWasteDailyTest(unittest.TestCase):
         if usage is not None:
             env['STUB_USAGE_FILE'] = write_json(
                 os.path.join(self.tmp, 'usage.json'), usage)
+            # live 指標 1 改讀 session jsonl：把 usage calls 轉成逐則 assistant
+            # usage（token 全部放 input_tokens），並給 stub seat config show
+            # 一份席 → session 檔對照；沒有 session 檔的席走「讀不到」路徑。
+            configs = {}
+            for idx, (seat, payload) in enumerate(sorted(usage.items())):
+                calls = payload.get('calls') if isinstance(payload, dict) else None
+                if not isinstance(calls, list):
+                    continue
+                config_dir = os.path.join(self.tmp, 'session-home', str(idx))
+                cwd = '/work/session-%d' % idx
+                encoded = re.sub(r'[^a-zA-Z0-9]', '-', cwd)
+                session_id = '11111111-2222-3333-4444-%012d' % idx
+                dest_dir = os.path.join(config_dir, 'projects', encoded)
+                os.makedirs(dest_dir, exist_ok=True)
+                lines = []
+                for j, call in enumerate(calls):
+                    if not isinstance(call, dict):
+                        continue
+                    total = sum(v for k, v in call.items()
+                                if k in ('input_tokens', 'output_tokens',
+                                         'cache_read_input_tokens',
+                                         'cache_creation_input_tokens')
+                                and isinstance(v, int) and not isinstance(v, bool))
+                    if 'total_tokens' in call and isinstance(call['total_tokens'], int):
+                        total = call['total_tokens']
+                    lines.append(json.dumps({
+                        'type': 'assistant',
+                        'message': {'id': f'msg-{idx}-{j}', 'usage': {
+                            'input_tokens': total,
+                            'cache_read_input_tokens': 0,
+                            'cache_creation_input_tokens': 0}}}))
+                with open(os.path.join(dest_dir, session_id + '.jsonl'), 'w',
+                          encoding='utf-8') as handle:
+                    handle.write('\n'.join(lines) + ('\n' if lines else ''))
+                configs[seat] = {'live': {'config_dir': config_dir,
+                                          'session_id': session_id},
+                                 'registered': {'cwd': cwd}}
+            if configs:
+                env['STUB_SEAT_CONFIGS_FILE'] = write_json(
+                    os.path.join(self.tmp, 'seat-configs.json'), configs)
         if create_mode:
             env['STUB_CREATE_MODE'] = create_mode
         return env
@@ -721,6 +795,15 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(len(created), 3)
         self.assertEqual([c['seat'] for c in created],
                          [SEAT_A, SEAT_AP, SEAT_AP])
+        # dispatch 參數：--size S／--parent none／--dedupe-key 指標 1 用 finding
+        # 席、指標 2／3 機隊級用 fleet
+        self.assertEqual([c['address'] for c in created],
+                         [SEAT_A, SEAT_AP, SEAT_AP])
+        self.assertTrue(all(c['size'] == 'S' for c in created))
+        self.assertTrue(all(c['parent'] == 'none' for c in created))
+        self.assertEqual([c['dedupe_key'] for c in created],
+                         [f'seat-waste:1:{SEAT_A}', 'seat-waste:2:fleet',
+                          'seat-waste:3:fleet'])
         joined = ' '.join(c['title'] for c in created)
         for metric in ('指標1', '指標2', '指標3'):
             self.assertIn(metric, joined)
@@ -756,6 +839,141 @@ class SeatWasteDailyTest(unittest.TestCase):
         doc = self.history()
         self.assertEqual(len(doc['findings']), 1)
         self.assertEqual(doc['skipped_dedup'][0]['source'], 'readback')
+
+    def test_dispatch_creates_ticket_with_size_parent_and_dedupe_key(self):
+        tasks, seats, usage = self.four_finding_snapshot()
+        env = self.live_stub_env(tasks, seats, usage)
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               '--max-tickets', '1', fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        created = self.creates()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]['address'], SEAT_A)
+        self.assertEqual(created[0]['size'], 'S')
+        self.assertEqual(created[0]['parent'], 'none')
+        self.assertEqual(created[0]['dedupe_key'], f'seat-waste:1:{SEAT_A}')
+        self.assertEqual(len(self.history()['opened']), 1)
+
+    def test_dispatch_deduped_hit_skips_without_opening(self):
+        tasks, seats, usage = self.four_finding_snapshot()
+        env = dict(self.live_stub_env(tasks, seats, usage),
+                   STUB_DISPATCH_DEDUP='1')
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.creates(), [])  # deduped 只 comment、不另開
+        doc = self.history()
+        self.assertEqual(doc['opened'], [])
+        deduped = [s for s in doc['skipped_dedup']
+                   if s['reason'] == 'dedup-dispatch']
+        self.assertGreaterEqual(len(deduped), 1)
+        self.assertNotIn('建立結果不明', proc.stdout)
+
+    def test_quota_seats_children_counts_idle_lanes(self):
+        # quota 形狀：children_* 皆 0 計空路、>0 不計；缺欄位回落舊 state 判定
+        def quota_fixture(rows):
+            fix = os.path.join(self.tmp, 'fix-quota-' + str(len(rows)))
+            os.makedirs(fix, exist_ok=True)
+            tasks = [{'status': 'open', 'activity_at': '2026-12-29T03:40:00Z'}
+                     for _ in range(5)] + [
+                         {'status': 'running', 'activity_at': '2026-12-29T03:20:00Z'}]
+            write_json(os.path.join(fix, 'quota.json'),
+                       {'seats': rows, 'tasks': tasks})
+            return fix
+        # ① 兩條 children 皆 0 + 一條 running → 空路 2，指標 2 觸發
+        fix = quota_fixture([
+            {'member': SEAT_A, 'courier': PREFIX, 'children_active': 0,
+             'children_running': 0},
+            {'member': SEAT_GLM, 'courier': PREFIX, 'children_active': 0,
+             'children_running': 0},
+            {'member': SEAT_AP, 'courier': PREFIX, 'children_active': 1,
+             'children_running': 0},
+        ])
+        proc = self.run_script(*self.fixture_args(
+            fixture_dir=fix, extra=('--seat-prefix', PREFIX)))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = self.history()
+        self.assertEqual(doc['metrics']['m2']['idle_lanes'], 2)
+        self.assertEqual({f['metric'] for f in doc['findings']}, {2})
+        # ② children 非整數回落 state idle 判定（idle 計、busy 不計）
+        fix2 = quota_fixture([
+            {'member': SEAT_A, 'courier': PREFIX, 'children_active': '0',
+             'children_running': '0', 'state': 'idle', 'engine': 'local'},
+            {'member': SEAT_GLM, 'courier': PREFIX, 'children_active': 0,
+             'state': 'busy', 'engine': 'local'},
+        ])
+        proc2 = self.run_script('--dry-run', '--fixture-dir', fix2,
+                                '--now-ms', str(NOW_MS),
+                                '--state-dir', os.path.join(self.tmp, 'state-quota2'),
+                                '--seat-prefix', PREFIX)
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        doc2 = self.history(os.path.join(self.tmp, 'state-quota2'))
+        self.assertEqual(doc2['metrics']['m2']['idle_lanes'], 1)
+
+    def test_metric1_live_reads_session_jsonl_with_dedup(self):
+        # live 指標 1 逐則讀 session jsonl：重複 message id 只算一次、
+        # 缺欄位列計 unreadable、>20 萬列計 big
+        config_dir = os.path.join(self.tmp, 'jsonl-home')
+        cwd = '/work/jsonl-seat'
+        encoded = re.sub(r'[^a-zA-Z0-9]', '-', cwd)
+        session_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        dest_dir = os.path.join(config_dir, 'projects', encoded)
+        os.makedirs(dest_dir, exist_ok=True)
+        rows = [
+            {'type': 'assistant', 'message': {'id': 'm1', 'usage': {
+                'input_tokens': 150000, 'cache_read_input_tokens': 60000,
+                'cache_creation_input_tokens': 10000}}},   # 220000 大
+            {'type': 'assistant', 'message': {'id': 'm1', 'usage': {
+                'input_tokens': 999999, 'cache_read_input_tokens': 0,
+                'cache_creation_input_tokens': 0}}},       # 重複 id，忽略
+            {'type': 'assistant', 'message': {'id': 'm2', 'usage': {
+                'input_tokens': 100000}}},                 # 缺欄位 unreadable
+            {'type': 'assistant', 'message': {'id': 'm3', 'usage': {
+                'input_tokens': 50000, 'cache_read_input_tokens': 0,
+                'cache_creation_input_tokens': 0}}},
+            {'type': 'user', 'message': {'id': 'm4', 'usage': {
+                'input_tokens': 999999, 'cache_read_input_tokens': 0,
+                'cache_creation_input_tokens': 0}}},       # 非 assistant 忽略
+        ]
+        with open(os.path.join(dest_dir, session_id + '.jsonl'), 'w',
+                  encoding='utf-8') as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + '\n')
+        configs = {SEAT_A: {'live': {'config_dir': config_dir,
+                                     'session_id': session_id},
+                            'registered': {'cwd': cwd}}}
+        env = {'STUB_FLEET_LOG': self.create_log,
+               'STUB_SEAT_CONFIGS_FILE': write_json(
+                   os.path.join(self.tmp, 'jsonl-configs.json'), configs)}
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--seats', SEAT_A,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        res = self.history()['metrics']['m1'][SEAT_A]
+        self.assertEqual(res['big_calls'], 1)
+        self.assertEqual(res['calls'], 3)          # m1、m2、m3（重複 m1 不算）
+        self.assertEqual(res['unknown_calls'], 1)  # m2 缺欄位
+        self.assertEqual(res['total_tokens'], 270000)
+        self.assertAlmostEqual(res['share'], 220000 / 270000, places=4)
+        self.assertEqual(len(self.creates()), 1)   # 81% > 10% 觸發開單
+
+    def test_metric1_live_missing_session_file_reports_unreadable(self):
+        configs = {SEAT_A: {'live': {'config_dir': os.path.join(self.tmp, 'nope'),
+                                     'session_id': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'},
+                            'registered': {'cwd': '/work/missing'}}}
+        env = {'STUB_FLEET_LOG': self.create_log,
+               'STUB_SEAT_CONFIGS_FILE': write_json(
+                   os.path.join(self.tmp, 'missing-configs.json'), configs)}
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--seats', SEAT_A,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        res = self.history()['metrics']['m1'][SEAT_A]
+        self.assertIsNone(res['share'])
+        self.assertIn('session 檔讀不到', res['reason'])
+        self.assertEqual(self.creates(), [])
 
     def test_live_with_fixture_dir_is_refused(self):
         proc = self.run_script('--live', '--fixture-dir', FIXTURES,
@@ -1719,7 +1937,7 @@ class SeatWasteDailyTest(unittest.TestCase):
         env3 = self.live_stub_env(tasks, [], usage, create_mode='fail')
         state3 = os.path.join(self.tmp, 'state-cap-fail')
         proc3 = self.run_script('--live', '--now-ms', str(NOW_MS),
-                                '--state-dir', state3,
+                                '--state-dir', state3, '--seat-prefix', PREFIX,
                                 fleet=self.stub, extra_env=env3)
         self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
         self.assertEqual(len(self.creates()), 3)   # 舊版：4（失敗不計上限）

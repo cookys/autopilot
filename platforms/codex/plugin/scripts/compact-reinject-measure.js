@@ -50,7 +50,10 @@ function listedHooks(manifest) {
 }
 
 function stemOf(command) {
-  const m = command.match(/\/hooks\/([\w.-]+)/);
+  // Hook commands are wrapped as `--require=<root>/hooks/_shared/<preload>.js <root>/hooks/<hook>.js`.
+  // Match the first /hooks/<name.ext> that is a direct file: the _shared preload lives in a
+  // subdirectory (no dot before the next /), so it is skipped and we report the real hook, not _shared.
+  const m = command.match(/\/hooks\/([^\/\s]+\.[A-Za-z0-9]+)/);
   return m ? m[1] : command;
 }
 

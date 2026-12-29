@@ -100,6 +100,11 @@ git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-e
 git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 printf 'alpha\t%s\n' "$TEST_TMP/repo" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 
+# The --target round clamps the cap to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C).
+# A wide-open stub leaves every parity count exactly as before; an unreadable read would refuse.
+printf '%s\n' '{"free":99,"draining":false}' > "$TEST_TMP/fake/gw-slots.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/fake/gw-slots.json\""
+
 # ---- the shared snapshot, both programs, read-only ---------------------------------------------------------
 # The sweep dry run inventories; the water-level dry run picks and reports, dispatching nothing.
 sweep_row() { # <sweep-script> -> the seat's JSON row (stdout)

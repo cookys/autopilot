@@ -316,7 +316,25 @@ function main() {
   }
 }
 
-module.exports = { handle, onUserPromptSubmit };
+function runHook(stdin) {
+  try {
+    if (typeof stdin === 'string' && stdin.trim()) {
+      const p = JSON.parse(stdin);
+      if (p && typeof p === 'object') {
+        handle(p);
+        if (p.hook_event_name === 'UserPromptSubmit') {
+          try {
+            const report = require('./runs-watch-autostart.js').run(p);
+            if (typeof report === 'string' && report) process.stdout.write(JSON.stringify({ systemMessage: report }));
+          } catch (e) { L.failOpen('awaiting-owner', e); }
+        }
+      }
+    }
+  } catch (e) { L.failOpen('awaiting-owner', e); }
+  return 0;
+}
+
+module.exports = { handle, onUserPromptSubmit, runHook };
 
 if (require.main === module) {
   try { main(); } catch (e) { L.failOpen('awaiting-owner', e); }

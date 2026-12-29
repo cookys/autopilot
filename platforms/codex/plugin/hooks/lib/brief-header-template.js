@@ -3,8 +3,9 @@
 // The header lines an autopilot Agent brief is expected to open with. Role is advisory:
 // no hook denies for it. Engine and Lane are enforced by different hooks; Size and
 // Used-by are checked by dispatch-model-guard for autopilot briefs (Lane: present).
-// Fable/opus add a Cost line (see costLineFor); the session hint names it.
-const BRIEF_HEADER_TEMPLATE = 'Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>\nrefs 已由派工端備好，不要 git fetch';
+// Fable/opus add a Cost line (see costLineFor); the session hint names it. The
+// trailing refs/watch lines are advisory hint text, not fields; no hook parses them.
+const BRIEF_HEADER_TEMPLATE = 'Engine: <model>\nRole: <role>\nLane: <slug>\nSize: XS|S|M|L|XL\nUsed-by: user|e2e|n/a <reason>\nrefs 已由派工端備好，不要 git fetch\n要等事情用 fleet watch --block <條件>，不自己寫 sleep 迴圈';
 // Trio Claude-family seats: chair dispatches with Agent; include `trio-seat: <model>` in the first 8 lines.
 
 // Advisory only (dispatch-model-guard never denies on it). One canonical sentence.
@@ -174,6 +175,7 @@ function sessionStartBriefHeaderLine() {
     'Size: XS|S|M|L|XL',
     'Used-by: user|e2e|n/a <reason>',
     'refs 已由派工端備好，不要 git fetch',
+    '要等事情用 fleet watch --block <條件>，不自己寫 sleep 迴圈',
     FABLE_OPUS_COST_LINE,
     'Model-Reason: <why>',
   ];

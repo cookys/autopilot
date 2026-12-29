@@ -403,13 +403,13 @@ test('real gateway: first backend without a state field is no cap data -> first 
   } finally { gw.server.close(); }
 });
 
-test('real gateway: cap.effective 0 with free_for_caller 0 is a valid full backend -> next candidate, full:0/0', async () => {
+test('real gateway: cap.effective 0 with free_for_caller 0 is a valid full backend -> next candidate, full:0/39', async () => {
   const gw = await sharedGateway({ inFlight: 0, cap: 0, freeForCaller: 0 });
   try {
     const { got } = await decide(sandboxShared(gw.port));
     assert.equal(got.choose, true, JSON.stringify(got));
     assert.equal(got.endpoint, 'qwen4_35b_local', 'cap 0 with free_for_caller 0 is full, not a malformed field');
-    assert.match(got.skipped || '', /llmgw=full:0\/0/);
+    assert.match(got.skipped || '', /llmgw=full:0\/39/, 'live cap 0 is no cap data; the published list cap 39 shows');
   } finally { gw.server.close(); }
 });
 

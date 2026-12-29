@@ -235,4 +235,16 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { handle, handleAccepted, handleHeartbeat, buildAcceptedEvent, dueMs, progressDetail, buildEvent, parseRc, sixteenHex };
+function runHook(stdin) {
+  try {
+    if (typeof stdin === 'string' && stdin.trim()) {
+      const p = JSON.parse(stdin);
+      if (p && typeof p === 'object') handle(p);
+    }
+  } catch (e) {
+    try { process.stderr.write(`lease-progress-emit: ${e && e.message ? e.message : e} (fail-open)\n`); } catch { /* ignore */ }
+  }
+  return 0;
+}
+
+module.exports = { handle, handleAccepted, handleHeartbeat, buildAcceptedEvent, dueMs, progressDetail, buildEvent, parseRc, sixteenHex, runHook };

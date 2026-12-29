@@ -153,9 +153,9 @@ dispatch_attach() {
   AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_DIR" \
   AUTOPILOT_ROOT_RUN_ID=root-mission-16-34 \
   AUTOPILOT_RECONCILE_RECEIPT="$RECEIPT_PATH" \
-  AUTOPILOT_CONTINUATION_NARRATIVE="${1:-}" \
+  AUTOPILOT_CONTINUATION_NARRATIVE="${1:-}" AUTOPILOT_CONTINUATION_DURABLE="$DURABLE" AUTOPILOT_CONTINUATION_CHECKPOINT="$CK" \
   bash "$DH" --branch feat/runtime-convergence --base develop --prompt-file "$PROMPT" \
-    --agy-bin "$STUB_RUNNER" --continuation-durable "$DURABLE" --continuation-checkpoint "$CK" \
+    --agy-bin "$STUB_RUNNER" \
     --run-id root-mission-16-34 --stage implement
 }
 DISPATCH1="$(dispatch_attach "$MISLEADING_NARRATIVE")"
@@ -767,9 +767,9 @@ assert_eq "$(jq -r .reason_code <<<"$DRIFT_OUT")" "accepted_commit_drift" "drift
 set +e
 DISP_FAIL="$(
   cd "$SBX" || exit 1
-  AUTOPILOT_ROOT_RUN_ID=root-drift bash "$DH" \
+  AUTOPILOT_ROOT_RUN_ID=root-drift AUTOPILOT_CONTINUATION_DURABLE="$DRIFT" bash "$DH" \
     --branch feat/should-not-create --base develop --prompt-file "$PROMPT" \
-    --agy-bin "$STUB_RUNNER" --continuation-durable "$DRIFT" --run-id root-drift --stage implement 2>/dev/null
+    --agy-bin "$STUB_RUNNER" --run-id root-drift --stage implement 2>/dev/null
 )"; DISP_FAIL_RC=$?; set -e
 assert_neq "0" "$DISP_FAIL_RC" "dispatch fails closed on commit drift"
 assert_contains "$DISP_FAIL" "precondition_failed" "dispatch emits precondition_failed"

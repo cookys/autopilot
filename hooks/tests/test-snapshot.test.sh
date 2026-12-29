@@ -13,7 +13,7 @@ make_fixture() {
   mkdir -p "$dir"
   git -C "$dir" init -q
   git -C "$dir" config --local user.name "Fixture User"
-  git -C "$dir" config --local user.email "<email>"
+  git -C "$dir" config --local user.email "foo@example.community"
 }
 
 # --- RED1: core.foo added by child is restored; key named; value absent from output ---
@@ -95,7 +95,7 @@ make_fixture() {
 {
   fx="$TEST_TMP/nc2"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   out=""
   rc=0
   out="$(ts_baseline_check "$fx" 2>&1)" || rc=$?
@@ -356,7 +356,7 @@ EOF
 {
   fx="$TEST_TMP/p4a-outer"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -408,7 +408,7 @@ EOF
 {
   fx="$TEST_TMP/p4a-outer-fail"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -447,7 +447,7 @@ EOF
 {
   fx="$TEST_TMP/p4a-nc"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -488,7 +488,7 @@ EOF
 {
   fx="$TEST_TMP/p4-pgid"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -551,7 +551,7 @@ EOF
 {
   fx="$TEST_TMP/p4-ign"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -606,7 +606,7 @@ EOF
 {
   fx="$TEST_TMP/p4-par"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -659,7 +659,7 @@ p4b_outer_env() {
 {
   fx="$TEST_TMP/p4b-sigpipe"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -691,7 +691,7 @@ EOF
 {
   fx="$TEST_TMP/p4b-int"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -751,7 +751,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
 {
   fx="$TEST_TMP/p4b-term"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -808,7 +808,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
 {
   fx="$TEST_TMP/p4b-term-ctor"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -863,7 +863,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
 {
   fx="$TEST_TMP/p4b-wt"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -895,7 +895,7 @@ EOF
 {
   fx="$TEST_TMP/p4b-wt-int"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -947,7 +947,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
 {
   fx="$TEST_TMP/p4b-inv"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -981,7 +981,7 @@ EOF
 {
   fx="$TEST_TMP/p4b-inv-neg"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -1107,7 +1107,7 @@ hide_flock_path() {
 {
   fx="$TEST_TMP/p4-noflock"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -1141,7 +1141,7 @@ EOF
 {
   fx="$TEST_TMP/p4-noflock-guard"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init
@@ -1206,7 +1206,7 @@ l1_fixture() {
   local name="$1" body="$2" fx
   fx="$TEST_TMP/$name"
   make_fixture "$fx"
-  git -C "$fx" config --local user.email "<email>"
+  git -C "$fx" config --local user.email "foo@example.community"
   printf 'base\n' >"$fx/tracked.txt"
   git -C "$fx" add tracked.txt
   git -C "$fx" commit -q -m init

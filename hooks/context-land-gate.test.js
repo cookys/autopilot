@@ -143,6 +143,31 @@ test('3. plain Q&A, no skill and no T2: no block and no spool', () => {
   } finally { rm(sb); }
 });
 
+// Early return: a stop with no pending fire and no landing skill has nothing
+// to say, so it must not start any external process. A PATH of shims that
+// record their own name makes that observable: on the old code the gate still
+// spawned `findmnt` (live-dir probe) and `git` (manual handoff route).
+test('early return: no pending fire and no landing skill starts no external process', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'early-return';
+    writeState(sb, sid, { calls: 2, lastContext: 1000 });
+    const bin = path.join(sb.work, 'bin');
+    const seen = path.join(sb.work, 'spawned.txt');
+    fs.mkdirSync(bin);
+    for (const name of ['findmnt', 'git', 'fleet']) {
+      fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' '${name}' >> '${seen}'\nexit 1\n`);
+      fs.chmodSync(path.join(bin, name), 0o755);
+    }
+    const r = stop(sb, sid, { PATH: bin });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(decision(r), null, 'the gate never decides');
+    assert.strictEqual((r.stdout || '').trim(), '');
+    assert.strictEqual(spool(sb).length, 0);
+    assert.strictEqual(fs.existsSync(seen), false, `no external process may start, saw: ${fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : ''}`);
+  } finally { rm(sb); }
+});
+
 test('4. prompted once, still bad, second Stop is silent and spools stable fields', () => {
   const sb = sandbox();
   try {

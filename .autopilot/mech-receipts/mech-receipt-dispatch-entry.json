@@ -1,0 +1,43 @@
+{
+  "plan": "autopilot:project/plans/2026-12-28-dispatch-entry.md@4af0c80d000e1ebd800b65bb98832474d83c4541#dispatch-entry",
+  "plan_base_sha": "4af0c80d000e1ebd800b65bb98832474d83c4541",
+  "trio_artifact": "trio-dispatch-entry.json",
+  "pm_ruling": "01MAZ90SVR43YJK2MTDVMN2AGY",
+  "note": "PM 01MAZ90SVR43YJK2MTDVMN2AGY：手改、無派工紀錄、本機審 SHIP、6 支紅與底版同名同失敗行",
+  "impl_review": {
+    "reviewer": "cc-shim/glimmer-1.5",
+    "verdict": "implements",
+    "mechanism_id": "dispatch-entry",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e13fb8f59530933d68e8c200c9b216f6ff82b818",
+    "review_verbatim": {
+      "runner": "cc-shim",
+      "model": "glimmer-1.5",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=CLI parsing and ULID/size validation, engine-table resolution/dedup/probing, preflight file/change/acceptance checks, bwrap acceptance trial and cleanup, dispatch-hetero invocation, prompt appendix, idle termination, retry/stop status handling, final JSON/exit codes, fleet reporting, docs entries, and the 9 required tests plus extras; evidence=dispatch.js maps local engines to --runner local --sandbox bwrap --endpoint/--model, retries with -r2/-r3 up to 3 attempts, kills idle children with SIGTERM then SIGKILL, treats only 126/127 sandbox exits as fatal, and emits the specified last-line JSON; dispatch.test.js covers missing file/acceptance, engine_unavailable and question_suspected retries, no_op exhaustion, precondition_failed stop, idle termination, prompt capture, extra arguments, and duplicate-engine dedup; conclusion=no in-scope MUST-FIX failure remains against the frozen specification",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-L9zE7r",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1d94cce86ef099c0e9edd23b921e3429766f76635157d8deffc026e35b2cae9e",
+      "head_sha": "e13fb8f59530933d68e8c200c9b216f6ff82b818",
+      "read_sha": "e13fb8f59530933d68e8c200c9b216f6ff82b818",
+      "served_model": null,
+      "resolved_runner": "cc-shim",
+      "endpoint": "llmgw"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch.js",
+      "mode": "100755",
+      "before": null,
+      "after": "f6ed42d20f6f57761c2d591aba160b47f39e1138"
+    }
+  ]
+}

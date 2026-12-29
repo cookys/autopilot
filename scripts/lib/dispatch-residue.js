@@ -21,6 +21,9 @@ const { gitfileIntact, expectedGitdir } = require('./gitfile-intact');
 const KEEP_OUTCOMES = new Set([
   'verify_failed',
   'verify_timeout',
+  'no_matching_test',
+  'verify_env_error',
+  'verify_inconclusive',
   'question_suspected',
   'engine_unavailable',
   'failure',
@@ -413,9 +416,12 @@ function decide(input, existing) {
   // A committed tip is kept until the merge (post-merge phase) or the lane's own end removes it:
   // fleet seats used to rebuild the worktree by hand between closeout and merge (fleet task
   // 01MA5P31X7ZBGZS5WVABSE8FGR). no_op / sealed_no_op carry no commit and still go at closeout.
-  // verify_failed / verify_timeout that carry a tip hold the same commit, so they get the same guard.
+  // verify_failed / verify_timeout / the three "not verified" verdicts carry the same
+  // committed tip, so they get the same guard.
   const tipGuard = (outcome === 'committed'
-    || ((outcome === 'verify_failed' || outcome === 'verify_timeout') && String(input.tip || '').trim() !== '' && !input.noNewCommits))
+    || ((outcome === 'verify_failed' || outcome === 'verify_timeout'
+      || outcome === 'no_matching_test' || outcome === 'verify_env_error' || outcome === 'verify_inconclusive')
+      && String(input.tip || '').trim() !== '' && !input.noNewCommits))
     && input.phase !== 'post-merge' && input.phase !== 'lane-end';
   if (tipGuard) {
     removeWt = false;
@@ -936,21 +942,12 @@ function processGroupLeaderId() { return processGroupIds().pgid; }
 function processGroupSessionId() { return processGroupIds().sid; }
 
 // Idempotent one-ticket reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). For every residue record
-// carrying the ticket, release its worktree when the release condition holds: the ticket has a
-// merge record (pinned develop_sha evidence, see taskMergeEvidence) AND no process uses the
-// worktree AND the tree is clean. Only `git worktree remove` without --force — dirty, locked,
-// unregistered or path-reused trees are kept with a reason. Every decision is appended to the
-// shared audit log (scripts/lib/worktree-removal-log.js). Never deletes a branch.
-//
-// Durable decision contract (audit-delete-anyway fix, plan §audit-record R6): a remove appends
-// the decision line (phase "decision", outcome "pending") and fsyncs it BEFORE the delete via
-// logWorktreeRemovalDurable; when that write fails, the delete is refused. The proof fields the
-// remove carries (task, develop_sha, merge evidence, lock state, process verdicts) must be
-// non-null: a remove missing any of them is refused (decision "error"). After the delete the
-// result line (phase "result") is appended; when THAT write fails, later removes stop — the
-// audit trail is the sequencer, a missing result is a pending deletion the journal must reconcile.
-// Skip decisions keep the legacy line shape (exact legacy key set) plus, when the evidence was
-// drawn, the proof fields on phase-bearing lines only.
+// carrying the ticket, judge whether the release condition holds: the ticket has a merge record
+// (pinned develop_sha evidence, see taskMergeEvidence) AND no process uses the worktree AND the
+// tree is clean. reclaim never deletes a worktree or a branch: a tree that passes every check is
+// kept with why 'left_for_sweep' (logged as a 'kept' audit row) for scripts/repo-residue-sweep.js
+// to judge and reap. Dirty, locked, unregistered or path-reused trees are kept with a reason.
+// Every decision is appended to the shared audit log (scripts/lib/worktree-removal-log.js).
 function reclaimTicket(repo, task, opts = {}) {
   const ticket = normalizeTaskId(task);
   if (!ticket) {
@@ -965,15 +962,6 @@ function reclaimTicket(repo, task, opts = {}) {
   try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'index.json'); } catch { names = []; }
   const released = [];
   const kept = [];
-  let stopRemoves = false; // a failed result write stops later removes (finding 5)
-  const logDurable = (entry) => {
-    try {
-      const { logWorktreeRemovalDurable } = require('./worktree-removal-log');
-      return logWorktreeRemovalDurable({ remover: 'dispatch-residue.js', ...entry }, process.env);
-    } catch {
-      return false;
-    }
-  };
   for (const file of names.sort()) {
     const runId = file.slice(0, -'.json'.length);
     if (!isSafeRunId(runId)) continue;
@@ -989,7 +977,6 @@ function reclaimTicket(repo, task, opts = {}) {
         logWorktreeRemoval({ remover: 'dispatch-residue.js', path: worktree, branch, reason, lock: 'unavailable', live_pids: pids || [], outcome });
       } catch { /* the audit log never fails the reclaim */ }
     };
-    const base = { run_id: runId, repo, path: worktree, branch };
     if (!worktree || !fs.existsSync(worktree)) {
       kept.push({ run_id: runId, branch, why: 'worktree_absent' });
       logLegacy('skipped', 'worktree_absent');
@@ -1045,11 +1032,6 @@ function reclaimTicket(repo, task, opts = {}) {
       logLegacy('skipped', use.why, use.pids);
       return; // sentinel: the record is handled; end the lock-held judgement
     }
-    if (stopRemoves) {
-      kept.push({ run_id: runId, branch, worktree, why: 'audit_result_write_failed' });
-      logLegacy('skipped', 'audit_result_write_failed');
-      return; // sentinel: the record is handled; end the lock-held judgement
-    }
     // The path must still be this worktree's registration, on the recorded branch (or no branch
     // at all): a seat rebuild that re-pointed the path under a new branch is not ours to remove.
     const onBranch = worktreeBranch(repo, worktree);
@@ -1079,87 +1061,31 @@ function reclaimTicket(repo, task, opts = {}) {
       logLegacy('skipped', 'unmerged_content');
       return; // sentinel: the record is handled; end the lock-held judgement
     }
-    // The proof fields a remove must carry (finding 5): null merge/develop/lock/process fields
-    // refuse the remove. lockState is 'held_by_us' BY CONSTRUCTION: withWorktreeLock holds the
-    // lifetime lock across this whole judgement, so a probing lock answer would be 'held' —
-    // meaningless here. What matters is that the lock WAS holdable (held === true below).
-    const lockState = 'held_by_us';
+    // The proof fields a release judgement must carry: null merge/develop fields refuse the
+    // judgement. withWorktreeLock holds the lifetime lock across this whole judgement, so a
+    // probing lock answer would be 'held' — meaningless here; what matters is that the lock WAS
+    // holdable (held === true below).
     const proofComplete = Boolean(ev.mergeSource && ev.mergeSha && ev.developSha && candidateTip);
     if (!proofComplete) {
       kept.push({ run_id: runId, branch, worktree, why: 'merge_evidence_incomplete' });
       logLegacy('failed', 'merge_evidence_incomplete');
-      const refused = logDurable({ ...base, phase: 'result', decision: 'error', outcome: 'failed', task: ticket, merge_source: ev.mergeSource || null, merge_sha: ev.mergeSha || null, develop_sha: ev.developSha || null, tip: candidateTip || null, reason: 'merge_evidence_incomplete', lock: lockState });
-      if (!refused) stopRemoves = true;
       return; // sentinel: the record is handled; end the lock-held judgement
     }
-    // Durable decision line FIRST: phase decision, outcome pending, fsynced before the delete.
-    const decisionOk = logDurable({
-      ...base,
-      phase: 'decision', decision: 'remove', outcome: 'pending',
-      task: ticket, task_source: 'residue_record',
-      merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
-      tip: candidateTip, lock: lockState, pids: [],
-      reason: 'ticket_merged', preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
-    });
-    if (!decisionOk) {
-      kept.push({ run_id: runId, branch, worktree, why: 'audit_write_failed' });
-      logLegacy('failed', 'audit_write_failed');
-      return; // sentinel: refuse the delete, the decision was not made durable
-    }
-    // Stale-pid-lease fix: the LAST re-read before the delete. A process may have entered the
-    // tree while the evidence draw, status --ignored, HEAD verdict and the durable fsync above
-    // ran. The registered process group is re-read from the record too (the record can change).
-    // Busy or newly registered-without-family = keep, and the pending decision row is closed
-    // with a durable result row (outcome skipped); a failed close sets stopRemoves.
+    // Stale-pid-lease fix: the LAST re-read before the verdict. A process may have entered the
+    // tree while the evidence draw, status --ignored, HEAD verdict ran. The registered process
+    // group is re-read from the record too (the record can change). Busy or newly
+    // registered-without-family = keep with that reason.
     const registeredFinal = recordRegisteredFamily(loadRecord(dir, runId) || {});
     const useFinal = processLegsInUse(worktree, registeredFinal);
     if (useFinal.inUse) {
       kept.push({ run_id: runId, branch, worktree, why: useFinal.why });
       logLegacy('skipped', useFinal.why, useFinal.pids);
-      const closeOk = logDurable({
-        ...base,
-        phase: 'result', decision: 'skip', outcome: 'skipped',
-        task: ticket, task_source: 'residue_record',
-        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
-        tip: candidateTip, lock: lockState, pids: useFinal.pids || [],
-        reason: useFinal.why, preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
-      });
-      if (!closeOk) stopRemoves = true; // the pending decision was never closed
       return; // sentinel: the record is handled; end the lock-held judgement
     }
-    // --force is safe HERE and only here: the tree passed status --ignored with the lifetime-file
-    // whitelist (nothing outside `.autopilot-worktree`/`.autopilot-worktree.lock`), the path reuse
-    // check, the HEAD-outside-develop check, the pre-lock process legs AND the lifetime-lock hold.
-    // Plain `git worktree remove` would refuse on the untracked lock file itself (it is not in the
-    // repo's exclude when the fixture/rail did not add it), so --force removes exactly the judged
-    // tree and nothing else. A dirty or unjudged tree never reaches this line.
-    const removed = git(repo, ['worktree', 'remove', '--force', '--', worktree]);
-    if (removed.status === 0 && !fs.existsSync(worktree)) {
-      released.push({ run_id: runId, branch, worktree });
-      logLegacy('removed', 'ticket_merged');
-      const resultOk = logDurable({
-        ...base,
-        phase: 'result', decision: 'remove', outcome: 'removed',
-        task: ticket, task_source: 'residue_record',
-        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
-        tip: candidateTip, lock: lockState, pids: [],
-        reason: 'ticket_merged', preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
-      });
-      if (!resultOk) stopRemoves = true; // finding 5: a failed result write stops later removes
-    } else {
-      const why = removed.stderr || 'worktree_remove_failed';
-      kept.push({ run_id: runId, branch, worktree, why });
-      logLegacy('failed', why);
-      const resultOk = logDurable({
-        ...base,
-        phase: 'result', decision: 'remove', outcome: 'remove_failed',
-        task: ticket, task_source: 'residue_record',
-        merge_source: ev.mergeSource, merge_sha: ev.mergeSha, develop_sha: ev.developSha,
-        tip: candidateTip, lock: lockState, pids: [],
-        reason: why, preservation: `branch ${branch} kept at ${candidateTip || 'unknown tip'}`,
-      });
-      if (!resultOk) stopRemoves = true;
-    }
+    // Every release check passed, but reclaim never deletes: leave the worktree for
+    // scripts/repo-residue-sweep.js to judge and reap.
+    kept.push({ run_id: runId, branch, worktree, why: 'left_for_sweep' });
+    logLegacy('kept', 'left_for_sweep');
     }); // end withWorktreeLock(body)
     if (held === false) {
       // The lifetime lock could not be held (a rail child holds it, or it cannot be opened):

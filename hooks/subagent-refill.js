@@ -2207,8 +2207,8 @@ function deliver(payload, event) {
   return true;
 }
 
-function main() {
-  const payload = readPayload();
+function main(payloadArg) {
+  const payload = payloadArg || readPayload();
   if (!payload) return;
   try { noteHintSwitch(Date.now()); } catch { /* switch record is optional; the one-hour cap still applies */ }
   try {
@@ -2287,7 +2287,17 @@ function main() {
   }
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost }; // tests
+function runHook(stdin) {
+  try {
+    if (typeof stdin === 'string' && stdin.trim()) {
+      const payload = JSON.parse(stdin);
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) main(payload);
+    }
+  } catch { /* fail open: main() handles its own errors per event */ }
+  return 0;
+}
+
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost, runHook }; // tests
 
 if (require.main === module) {
   try {

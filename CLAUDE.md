@@ -16,15 +16,16 @@
 不到驗收不停（全域「Done = used」）：已合併、live 釘在該 SHA、有實際使用證據。閘門類變更另需在 live 做一次反向探測（故意違規，確認擋得住）。
 
 ## How we work
-- 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單。
-- 主線是 depth-0，只接單排程、寫 brief 派工、判結果驗收、合併、換版、回報；沒有幾個指令就做完的例外，XS 也派本機引擎或 grok，每條一個 worktree。
+- 工作狀態只記在 fleet task：每張單只留開工、卡住、交件三則（改期併進當則），同輪多件合一則，小進度不另發訊息。
+- 主線是 depth-0，只接單排程、寫 brief 派工、判結果驗收、合併、換版、回報；沒有幾個指令就做完的例外。實作與量測（XS 也是）走 `scripts/dispatch-*.sh` 本機引擎，本機做不來才換引擎，每條一個 worktree；Agent 子代理只開工頭（`agents/foreman.md`），小件併同一路。
 - PM 或操作員訊息進來，當輪先回一行並派出去，不排在手上工作後；主線不留佔數分鐘以上的前景工作。
+- 主線上下文約 150k 就 `/handoff` 後重開，不等自動壓縮（`context-budget` 的提醒可能晚於這個數）；工具輸出先截斷（`head`／`tail`、Read 的 offset／limit）。
 - 兩件以上可做就同時開，不排單線；進度回報附此刻在跑的子代理與本機派工路數。
 - 部署類工具不寫死當次值，寫死退件（[細則](docs/dev/how-we-work.md#部署類工具不寫死當次值)）。
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
 - 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
 - 同一件事失敗兩次，就換方法或換引擎。
-- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、sleep 迴圈、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
+- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、`sleep`（單次或迴圈；`session-poll-warn` 只提醒迴圈）、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
 - 一件可獨立驗收的交付物一張單；回覆、轉交、查數、席位操作不開單；沒做完沿用原單號；取消前每項未交付內容要有承接單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
@@ -47,7 +48,7 @@
 
 ## 這個 repo 是什麼
 
-[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 33 skills, 3 methodology agents、64 hooks (63 wired, 1 disabled)。
+[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills, 3 methodology agents、62 hooks (61 wired, 1 disabled)。
 
 ## Scripts（寧可腳本不靠判斷）
 

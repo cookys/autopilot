@@ -58,6 +58,7 @@ const OPT_IN_MANIFEST = LAYOUT.path('opt_in_manifest');
 const HOOKS_README = LAYOUT.path('hooks_readme');
 const POST_TOOL_CHAIN_LIB = LAYOUT.path('post_tool_chain_lib');
 const STOP_AGGREGATOR_LIB = LAYOUT.path('stop_aggregator_lib');
+const SUBAGENT_START_CHAIN = LAYOUT.path('subagent_start_chain');
 const HOOKS_DIR = path.join(REPO, HOOKS_DIR_REL);
 
 // hooks/ scripts that are NOT hooks themselves (libs, tests, diagnostics, backups).
@@ -70,6 +71,7 @@ const NON_HOOK = [
   /^stop-aggregator-prefilter\.sh$/, // the sh pre-filter in front of the aggregator: same chain, drops provably idle members before node starts
   /^per-turn-gate-subagent\.sh$/, // the sh pre-filter in front of per-turn-gate.js on SubagentStop: exits when no gate file exists anywhere (unwraps to the same stem)
   /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
+  /^subagent-start-chain\.js$/, // SubagentStart chain: infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
   /^fleet-hook-run\.sh$/, // wrapper around wired hooks; unwrapHookCommand credits the wrapped stem
 ];
 
@@ -119,7 +121,7 @@ const MULTIPLEXER_EVENT_TABLE = {
 // one parser (quotes, escapes, ordered members; an unparseable chain command is an error, never a default list).
 // MEMBERS has one source, hooks/post-tool-chain-lib.js, read as text (not require'd: it pulls in hooks/_shared).
 function chainMembersList(kind, parallel, pre) {
-  const libRel = kind === 'stop-aggregator' ? STOP_AGGREGATOR_LIB : POST_TOOL_CHAIN_LIB;
+  const libRel = kind === 'stop-aggregator' ? STOP_AGGREGATOR_LIB : kind === 'subagent-start-chain' ? SUBAGENT_START_CHAIN : POST_TOOL_CHAIN_LIB;
   const src = fs.readFileSync(path.join(REPO, libRel), 'utf8');
   const name = pre ? 'PRE_MEMBERS' : parallel ? 'PARALLEL_MEMBERS' : 'MEMBERS';
   const lit = src.match(new RegExp(`const ${name} = \\[([^\\]]*)\\]`));

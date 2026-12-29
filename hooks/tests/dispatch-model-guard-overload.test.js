@@ -41,7 +41,7 @@ function runWith(rows, { checkLog, paceFields, missing, seat } = {}) {
 const row = (pool, used_pct, status = 'ok', cls = 'claude') => ({ pool, class: cls, used_pct, status });
 
 test('every Claude pool at the ceiling: overloaded message', () => {
-  assert.match(runWith([row('a', 90, 'WARN_ahead'), row('b', 88, 'WARN_ahead')]), /Claude pool is overloaded/);
+  assert.match(runWith([row('a', 100, 'WARN_ahead'), row('b', 100, 'WARN_ahead')]), /Claude pool is overloaded/);
 });
 test('one Claude pool with headroom: not overloaded (negative control for the old any-row rule)', () => {
   assert.doesNotMatch(runWith([row('singularaion', 86, 'WARN_ahead'), row('Stranity', 67)]), /Claude pool is overloaded/);
@@ -58,7 +58,7 @@ function runLane(cwdName, extraEnv = {}, withLaneHeader = false) {
   const cwd = path.join(home, 'projects', cwdName); fs.mkdirSync(cwd, { recursive: true });
   const pace = path.join(home, 'pace.json');
   fs.writeFileSync(pace, JSON.stringify({ schema: 'pace.v1', generated_at: new Date().toISOString(), hetero_reserve: { pct: 50 },
-    burn_more: { targets_in_order: ['codex'] }, rows: [{ pool: 'a', class: 'claude', used_pct: 95, status: 'WARN_ahead' }] }));
+    burn_more: { targets_in_order: ['codex'] }, rows: [{ pool: 'a', class: 'claude', used_pct: 100, status: 'WARN_ahead' }] }));
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), XDG_RUNTIME_DIR: path.join(home, 'run'),
     AUTOPILOT_STATE_DIR: path.join(home, 'astate'), AUTOPILOT_HOOK_LOG: path.join(home, 'hook-log.jsonl'),
     AUTOPILOT_PACE_FILE: pace, AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: 'enforce', ...extraEnv };
@@ -102,15 +102,15 @@ test('an explicitly matched seat with fresh headroom and no alert allows', () =>
   assert.doesNotMatch(runWith([row('a', 100), own], { seat: 'build' }), /"permissionDecision":"deny"/);
 });
 
-test('an own seat pool in ALERT_ with low pct still denies', () => {
+test('pace alerts below 100% are not full: allow', () => {
   const own = { ...row('b', 30, 'ALERT_ahead'), seat: 'build' };
-  assert.match(runWith([row('a', 100), own], { seat: 'build' }), /Claude pool is overloaded/);
-  assert.match(runWith([row('a', 100), own], { seat: 'elsewhere' }), /Claude pool is overloaded/);
+  assert.doesNotMatch(runWith([row('a', 100), own], { seat: 'build' }), /"permissionDecision":"deny"/);
+  assert.doesNotMatch(runWith([row('a', 99, 'ALERT_ahead')]), /"permissionDecision":"deny"/);
 });
 
-test('all full or alert pools deny with each reading in the message and log', () => {
+test('all full pools deny with each reading in the message and log', () => {
   const seen_at = new Date().toISOString();
-  const rows = [row('alpha', 85), row('beta', 80, 'ALERT_ahead')].map(r => ({ ...r, seen_at }));
+  const rows = [row('alpha', 100), row('beta', 100, 'ALERT_ahead')].map(r => ({ ...r, seen_at }));
   const output = runWith([...rows, row('capacity headroom', null), row('alpha burn', null)], {
     checkLog(records) {
       assert.strictEqual(records.length, 1);

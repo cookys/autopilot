@@ -319,6 +319,167 @@ assert_eq "0" "$?" "hostfact excl: old scan clean"
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_EXCL" 2>&1)"
 assert_eq "0" "$?" "hostfact excl: no false positive on any excluded shape"
 
+# 誤判回歸: Rust 的 `self.local_model = None;` 曾被判成以 .local 結尾的主機名（字尾後接底線
+# 不是詞邊界）。同一行在 --host-facts 下必須乾淨。
+HF_LOCAL_ATTR="$(hf_file localattr "self.local_model = None;")"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LOCAL_ATTR" 2>&1)"
+assert_eq "0" "$?" "hostfact local-attr: self.local_model is not a host_fact"
+assert_not_contains "$HF_OUT" "host_fact" "hostfact local-attr: no host_fact category reported"
+# 對照題: 以 .local 結尾的假主機名仍要被擋（名稱執行時組出，照上方 suffix 題的組法）。
+HF_LOCAL_HOST="node""7".local
+HF_LOCAL_FAKED="$(hf_file localfake "deploy to ${HF_LOCAL_HOST} tonight")"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LOCAL_FAKED" 2>&1)"
+assert_eq "1" "$?" "hostfact local-fake: a fake .local hostname is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-fake: category host_fact"
+assert_not_contains "$HF_OUT" "$HF_LOCAL_HOST" "hostfact local-fake: matched text never printed"
+
+# ── host facts, .local context: bare ident.local in a CODE file is property access ──
+# Fictional names only. Red on the old rules: the bare code lines hit too; green: only the
+# string and the comment hit. Only .local is relaxed — .lan/.internal still hit in code;
+# config/doc files, unknown kinds and undetermined diff hunks keep blocking.
+HF_PRINTER7="printer""7".local
+HF_NODE7="node""7".local
+HF_CODE_JS="$TEST_TMP/hf-ctx-attr.js"
+{ printf 'if (doc.local === 1) return;\n'
+  printf 'const t = table.local,\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"
+  printf '// deploy to %s before release\n' "$HF_NODE7"; } > "$HF_CODE_JS"
+node "$SCAN" "$HF_CODE_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact local-ctx js: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CODE_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js: the string and comment .local still hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx js: a .local inside a string is a hit"
+assert_contains "$HF_OUT" ":4: host_fact" "hostfact local-ctx js: a .local in a comment is a hit"
+assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx js: bare doc.local === is property access, not a host"
+assert_not_contains "$HF_OUT" ":2:" "hostfact local-ctx js: bare table.local, is property access, not a host"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js: matched text never printed"
+# A slashed line (a bare `/` — division or regex boundary, never guessed) keeps the .local
+# exemption off for the whole line, and the quotes of a slashed line that started fresh are
+# discarded (a quote in /"/ is a phantom, not a string) so the next line's real string
+# hostname still hits. Fictional hostnames only.
+HF_RE_JS="$TEST_TMP/hf-ctx-regex.js"
+{ printf 'const re = /"/;\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_RE_JS"
+node "$SCAN" "$HF_RE_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact local-ctx js regex: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: a double quote inside a regex literal must not open a phantom string"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx js regex: the string on the line after the regex line still hits"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js regex: matched text never printed"
+HF_RE2_JS="$TEST_TMP/hf-ctx-regex2.js"
+printf 'const re = /%s/;\n' "$HF_PRINTER7" > "$HF_RE2_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE2_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: a .local hostname inside a regex literal is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx js regex: category host_fact on the regex line"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js regex: regex-line hit prints no matched text"
+# 對照題: a regex literal that names no hostname (/x\.local/ — the backslash is not a
+# token char) must not loosen a case that was always blocked: the string hostname below
+# the regex line still hits.
+HF_RE3_JS="$TEST_TMP/hf-ctx-regex3.js"
+{ printf 'const re = /x\\.local/;\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_RE3_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE3_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: /x\\.local/ does not loosen the string hit below it"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx js regex: the string line still hits"
+# Round 3: the division-vs-regex guess is gone. Any `/` that belongs to neither `//`, `/*`
+# nor a star-slash close (a division or a regex boundary, never guessed) keeps the .local
+# exemption off for the whole line; a slashed line that also carries a backtick or `/*`
+# (a multi-line construct may swallow what follows) keeps it off for every later line of
+# the file. Fictional hostnames only; red on the old expression-start heuristic, which read
+# a `/` after `)` or `]` as division and let the quote in /"/ open a phantom string that
+# un-hid the hostname.
+HF_SLASH_JS="$TEST_TMP/hf-ctx-slash.js"
+{ printf 'if (x) /"/; const host = "%s";\n' "$HF_PRINTER7"
+  printf 'if (ready) /%s/.test(url);\n' "$HF_NODE7"
+  printf 'a[0]/"/; const h = "%s";\n' "$HF_PRINTER7"; } > "$HF_SLASH_JS"
+node "$SCAN" "$HF_SLASH_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact slash js: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_SLASH_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact slash js: a slashed line's .local is blocked, no division guess"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact slash js: the )-preceded slash line is a hit"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact slash js: a hostname in a regex body is a hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact slash js: the ]-preceded slash line is a hit"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact slash js: matched text never printed"
+# 對照題: a line with no `/` at all keeps the exemption (property access is not a host),
+# and a lone slashed line without a backtick or `/*` kills nothing below it.
+HF_SLASH_OK_JS="$TEST_TMP/hf-ctx-slashok.js"
+{ printf 'if (doc.local === 1) return;\n'
+  printf 'const t = table.local,\n'
+  printf 'const p = p.local_only\n'
+  printf 'const re = /x/;\n'
+  printf 'const doc2 = %s;\n' "$HF_NODE7"; } > "$HF_SLASH_OK_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_SLASH_OK_JS" 2>&1)"
+assert_eq "0" "$?" "hostfact slash ok js: no-slash lines and a lone slashed line keep the exemption"
+# A slashed line that also carries a backtick or `/*` turns the .local exemption off for
+# every later line of the file (red on the old rules: the bare .local below was property
+# access).
+HF_REST_JS="$TEST_TMP/hf-ctx-restoff.js"
+{ printf 'const t = `${h} /x/`;\n'
+  printf 'const doc = %s;\n' "$HF_NODE7"
+  printf '/* c */ const re = /y/;\n'
+  printf 'const doc2 = %s;\n' "$HF_PRINTER7"
+  printf 'if (doc.local === 1) return;\n'; } > "$HF_REST_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_REST_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact restoff js: a slashed backtick line turns the exemption off below"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact restoff js: the bare .local below the rest-off line is a hit"
+assert_contains "$HF_OUT" ":4: host_fact" "hostfact restoff js: the later bare .local is a hit too"
+assert_not_contains "$HF_OUT" "$HF_NODE7" "hostfact restoff js: matched text never printed"
+HF_CODE_PY="$TEST_TMP/hf-ctx-attr.py"
+{ printf 'p.local = None\n'
+  printf 'host = "%s"\n' "$HF_PRINTER7"
+  printf '# route via %s\n' "$HF_NODE7"; } > "$HF_CODE_PY"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CODE_PY" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx py: the string and comment .local still hit"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx py: a .local inside a string is a hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx py: a .local in a comment is a hit"
+assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx py: bare p.local is attribute access, not a host"
+# 對照題: only .local is relaxed — .lan/.internal in a code file still block.
+HF_LAN_JS="$TEST_TMP/hf-ctx-lan.js"
+printf 'ping %s and ns.internal from the build box\n' "$HF_SUFFIXED" > "$HF_LAN_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LAN_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx lan: .lan/.internal in a code file are still hits"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx lan: only .local is relaxed"
+# Config and doc files keep blocking (no code context at all).
+HF_CTX_MD="$TEST_TMP/hf-ctx-host.md"
+printf 'backup to %s nightly\n' "$HF_NODE7" > "$HF_CTX_MD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_MD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx md: a .local hostname in a doc file is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx md: category host_fact"
+HF_CTX_JSON="$TEST_TMP/hf-ctx-host.json"
+printf '{"target": "%s"}\n' "$HF_NODE7" > "$HF_CTX_JSON"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_JSON" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx json: a .local hostname in a config file is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx json: category host_fact"
+# git diff: the file kind comes from the +++ header; the +, - or space prefix is not code.
+HF_CTX_DIFF_JS="$TEST_TMP/hf-ctx-code.diff"
+{ printf 'diff --git a/app.js b/app.js\n'
+  printf -- '--- a/app.js\n'
+  printf '+++ b/app.js\n'
+  printf '@@ -1,2 +1,3 @@\n'
+  printf ' const ref = doc.local;\n'
+  printf -- '-if (table.local === 2) return;\n'
+  printf '+const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_CTX_DIFF_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff js: only the added string line of the .js hunk hits"
+assert_contains "$HF_OUT" ":7: host_fact" "hostfact local-ctx diff js: the added string line hits"
+assert_not_contains "$HF_OUT" ":5:" "hostfact local-ctx diff js: a context line's bare .local is property access"
+assert_not_contains "$HF_OUT" ":6:" "hostfact local-ctx diff js: a removed line's bare .local is property access"
+HF_CTX_DIFF_MD="$TEST_TMP/hf-ctx-doc.diff"
+{ printf 'diff --git a/notes.md b/notes.md\n'
+  printf -- '--- a/notes.md\n'
+  printf '+++ b/notes.md\n'
+  printf '@@ -1 +1 @@\n'
+  printf -- '-old target\n'
+  printf '+backup to %s nightly\n' "$HF_NODE7"; } > "$HF_CTX_DIFF_MD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_MD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff md: the .md hunk keeps blocking"
+assert_contains "$HF_OUT" ":6: host_fact" "hostfact local-ctx diff md: the added line hits"
+HF_CTX_DIFF_BAD="$TEST_TMP/hf-ctx-undiffable.diff"
+printf 'diff --git a/x b/x\n+backup to %s nightly\n' "$HF_NODE7" > "$HF_CTX_DIFF_BAD"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CTX_DIFF_BAD" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx diff undiffable: a hunk with no determined file keeps blocking"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx diff undiffable: the added line hits"
+
 # List file missing: one warning line, and the three built-in kinds still scan.
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/hf-absent" node "$SCAN" --host-facts \
   "$(hf_file mixed "gateway ${HF_IP} then ${HF_SSH} then ${HF_SUFFIXED}")" 2>&1)"

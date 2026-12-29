@@ -428,7 +428,12 @@ else
   fi
 fi
 
-# The local limit counts live leases independently of the eight global slots.
+# (01MATKAC9X5G9PBB9PMWDXQ44C removed the LOCAL start cap and its section 4b gate): live local
+# leases on OTHER tickets no longer refuse a new start — the in-flight local count is bounded
+# by the local gateway's free slots (the --target round reads them), and the classic
+# single-shot path is bounded by the digest-slot walk and the per-ticket admission lease only.
+# A fresh ticket is admitted even with four live leases in the store (the negative control:
+# on the pre-change base the fifth refused with "local start cap reached").
 setup_fleet
 write_stub_queue
 printf '{"title":"cap ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
@@ -439,11 +444,12 @@ for i in 1 2 3 4; do
   printf '{"task_id":"%s","stage":"running","pid":%s,"lease_until":9999999999}\n' "$id" "$$" > "$LEASE_DIR/$id.json"
 done
 cap_out="$(run_refill --task "$(stub_id 9)" --dry-run 2>&1)"; cap_rc=$?
-assert_eq "$cap_rc" "0" "local cap: refusal exits 0"
-assert_contains "$cap_out" "local start cap reached" "local cap: four live leases refuse a fifth"
+assert_eq "$cap_rc" "0" "no local cap: four live leases exit 0 (no refusal)"
+assert_contains "$cap_out" "refill: dry-run" "no local cap: the fresh ticket is admitted, not refused"
+assert_not_contains "$cap_out" "local start cap reached" "no local cap: the old refusal message is gone"
 rm -f "$LEASE_DIR/$(stub_id 4).json"
 cap_out="$(run_refill --task "$(stub_id 9)" --dry-run 2>&1)"; cap_rc=$?
-assert_eq "$cap_rc" "0" "local cap: fourth start exits 0"
-assert_contains "$cap_out" "refill: dry-run" "local cap: three live leases permit a fourth"
+assert_eq "$cap_rc" "0" "no local cap: three live leases exit 0"
+assert_contains "$cap_out" "refill: dry-run" "no local cap: the admission still runs end to end"
 
 finalize_test

@@ -22,16 +22,17 @@
  * `note` field. A blocked call passes only when (a) this seat is the PM seat, (b) the call
  * carries a non-empty `note` (at least four characters after trim), and (c) the skipped rule is
  * not in the never-bypass set (isNeverBypass: tier-2 destructive ops, credentials/keys,
- * ~/.claude read/write, fleet approve). Every pass appends ONE JSON line to
+ * ~/.claude read/write). A fleet-approve rule is the sole approval exception: the PM seat
+ * may now press the permission confirmation, so a fleet-approve rule force-passes with a note
+ * like any other rule (and is audited the same way); other approval rules stay never-bypassed. Every pass appends ONE JSON line to
  * `<fleet state dir>/pm-force-pass.jsonl` (state dir from the existing helper
  * hooks/lib/lease-lib.js fleetStateDir):
  *   { at, seat, task_id, hook, rule, reason }
  * Fail closed: if the audit line cannot be written, the call is NOT let through.
  *
  * WHO MAY CALL notePass — hooks/pm-terminal-call-guard.js (rule 'terminal-call').
- * The red-line guards (tier-2 destructive ops, credential/key scans, claude-home-read-guard,
- * fleet approve) never call this module, and isNeverBypass() keeps their rule categories out of
- * the pass path.
+ * The red-line guards (tier-2 destructive ops, credential/key scans, claude-home-read-guard)
+ * never call this module, and isNeverBypass() keeps their rule categories out of the pass path.
  *
  * This module deliberately does NOT require lib/pm-force.js: pm-force.test.js pins the
  * caller set of that module against the whole hooks/ tree.
@@ -50,15 +51,33 @@ const { fleetStateDir } = require('./lease-lib.js');
 const PM_ADDR_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-// Rule categories a PM seat may NEVER force through, even with a note. The four guard hooks
+// Rule categories a PM seat may NEVER force through, even with a note. The guard hooks
 // name their skipped rule here; these patterns are the shared never-bypass list (tier-2
-// destructive ops, credentials/keys, the real ~/.claude, fleet approve judgement).
+// destructive ops, credentials/keys, the real ~/.claude, and approval rules). A fleet-approve
+// rule is the ONE approval exception (2026-12-28): the PM seat may now press the permission
+// confirmation, so a fleet-approve rule is force-passable with a note (audited like any pass),
+// while every other approve/approval rule (expense-approval, go-approval, a bare `approval`)
+// stays never-bypassed. See isFleetApprove below.
 const NEVER_BYPASS_PATTERNS = [
   /\b(tier2|tier-2|destructive|unrecoverable)\b/i, // tier-2 破壞性操作
   /\b(secret|secrets|credential|credentials|key|keys|pii|redact|leak|token|certificate|password)\b/i, // 憑證或金鑰
   /\bclaude[-_ ]?home\b/i, // 讀寫 ~/.claude
-  /\b(approve|approval)\b/i, // fleet approve
 ];
+// Approval rules are never-bypassed EXCEPT a fleet-approve rule. `_` counts as a
+// separator, not a word character: an underscore-delimited term (expense_approval,
+// approval_gate) is an approval rule. Lookarounds instead of `\b`, which sees no
+// boundary across an underscore and would miss exactly those terms.
+const APPROVAL_PATTERN = /(?<![A-Za-z0-9])(approve|approves|approval|approvals)(?![A-Za-z0-9])/i;
+// A fleet-approve rule: `fleet` immediately qualifying `approve`/`approval` (either order,
+// `-`/`_`/` ` separated, e.g. fleet-approve, fleet_approval, fleet approve). Other
+// approval-bearing rules are NOT fleet-approve.
+const FLEET_APPROVE_RE = /\bfleet[-_ ]?(?:approve|approval)s?\b|\b(?:approve|approval)s?[-_ ]?fleet\b/i;
+// Global form for stripping EVERY fleet-approve phrase, so a separate non-fleet
+// approval in the same rule is still seen by the approval check below.
+const FLEET_APPROVE_GLOBAL_RE = /\bfleet[-_ ]?(?:approve|approval)s?\b|\b(?:approve|approval)s?[-_ ]?fleet\b/gi;
+function isFleetApprove(rule) {
+  return FLEET_APPROVE_RE.test(String(rule || ''));
+}
 
 // The courier decisions file: env override (tests) else the fleet courier's own path
 // (<home>/.config/fleet/decisions.toml, beside hub.toml — the same config dir the courier's
@@ -199,7 +218,12 @@ function isPmSeat(env) {
 function isNeverBypass(rule) {
   const r = String(rule || '');
   if (!r) return false;
-  return NEVER_BYPASS_PATTERNS.some((re) => re.test(r));
+  if (NEVER_BYPASS_PATTERNS.some((re) => re.test(r))) return true;
+  // Approval rules stay never-bypassed, except a fleet-approve phrase: exempt only
+  // that phrase, then re-check the remainder — a separate non-fleet approval in
+  // the same rule (e.g. `fleet-approve expense-approval`) stays never-bypassed.
+  if (APPROVAL_PATTERN.test(r.replace(FLEET_APPROVE_GLOBAL_RE, ' '))) return true;
+  return false;
 }
 
 // The non-empty reason of a tool call, or '': ONLY a structured `note` field of an MCP tool call
@@ -279,4 +303,4 @@ function notePass({ toolName, toolInput, hook, rule, env } = {}) {
   }
 }
 
-module.exports = { notePass, isPmSeat, isNeverBypass, noteOf, taskIdOf, thisSeat, pmSeats, pmCurrentSeat, configPath, passFile, writePass };
+module.exports = { notePass, isPmSeat, isNeverBypass, isFleetApprove, noteOf, taskIdOf, thisSeat, pmSeats, pmCurrentSeat, configPath, passFile, writePass };

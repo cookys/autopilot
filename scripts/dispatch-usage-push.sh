@@ -17,13 +17,17 @@ if [[ -z ${AUTOPILOT_USAGE_PUSH_TO:-} ]]; then
   exit 0
 fi
 # fleet recent only returns the newest 50 messages, so a busy seat loses packs between runs. When
-# AUTOPILOT_USAGE_PUSH_TASK names a fleet task, every sent ref is also written to that task's comments,
-# which usage-inbox-pull.js --task reads back. A failed comment only warns; it never changes the exit code.
-comment_task() {
-  [[ -n ${AUTOPILOT_USAGE_PUSH_TASK:-} ]] || return 0
-  if ! "${FLEET_BIN:-fleet}" task comment "$AUTOPILOT_USAGE_PUSH_TASK" "$1" >/dev/null 2>&1; then
+# AUTOPILOT_USAGE_PUSH_TASK names a fleet task, each ref is written to that task's comments only
+# (usage-inbox-pull.js --task reads them back), so no message wakes the receiving seat every night.
+# Without a task, or when the comment fails, the ref is sent as a message so it is not lost.
+deliver() {
+  if [[ -n ${AUTOPILOT_USAGE_PUSH_TASK:-} ]]; then
+    if "${FLEET_BIN:-fleet}" task comment "$AUTOPILOT_USAGE_PUSH_TASK" "$1" >/dev/null 2>&1; then
+      return 0
+    fi
     printf '%s\n' 'dispatch-usage-push: task comment failed' >&2
   fi
+  "${FLEET_BIN:-fleet}" send "$AUTOPILOT_USAGE_PUSH_TO" "$1" >/dev/null 2>&1
 }
 umask 077
 if ! usage_tmp=$(mktemp "${XDG_RUNTIME_DIR:-/dev/shm}/dispatch-usage-push.XXXXXXXX"); then
@@ -48,11 +52,10 @@ sha=$(printf '%s' "$upload_output" | node -e 'let s=""; process.stdin.on("data",
   printf '%s\n' 'dispatch-usage-push: upload returned no sha256' >&2
   exit 1
 }
-if ! "${FLEET_BIN:-fleet}" send "$AUTOPILOT_USAGE_PUSH_TO" "$summary ref=$sha" >/dev/null 2>&1; then
+if ! deliver "$summary ref=$sha"; then
   printf '%s\n' 'dispatch-usage-push: send failed' >&2
   exit 1
 fi
-comment_task "$summary ref=$sha"
 
 # Ledger rows bundle (skill-usage + dispatch-usage rows of the last seven days), sent the same way: upload, then send the ref.
 # usage-count.js --days reads such files from any host's directory. No rows in the window means nothing is sent.
@@ -76,11 +79,10 @@ if [[ -s $rows_tmp ]]; then
     printf '%s\n' 'dispatch-usage-push: rows upload returned no sha256' >&2
     exit 1
   }
-  if ! "${FLEET_BIN:-fleet}" send "$AUTOPILOT_USAGE_PUSH_TO" "$rows_summary ref=$rows_sha" >/dev/null 2>&1; then
+  if ! deliver "$rows_summary ref=$rows_sha"; then
     printf '%s\n' 'dispatch-usage-push: rows send failed' >&2
     exit 1
   fi
-  comment_task "$rows_summary ref=$rows_sha"
 fi
 
 # Hook usage rows bundle (hook-usage/1 hourly rows of the last 26 hours; export --hours rolls first).
@@ -101,10 +103,8 @@ if [[ -n $hooks_tmp ]]; then
       printf '%s\n' 'dispatch-usage-push: hook-usage upload failed' >&2
     elif ! hooks_sha=$(printf '%s' "$hooks_upload" | node -e 'let s=""; process.stdin.on("data", c => s += c); process.stdin.on("end", () => { const m = s.match(/[0-9a-fA-F]{64}/); if (m) process.stdout.write(m[0].toLowerCase()); else process.exitCode = 1; });'); then
       printf '%s\n' 'dispatch-usage-push: hook-usage upload returned no sha256' >&2
-    elif ! "${FLEET_BIN:-fleet}" send "$AUTOPILOT_USAGE_PUSH_TO" "$hooks_summary ref=$hooks_sha" >/dev/null 2>&1; then
+    elif ! deliver "$hooks_summary ref=$hooks_sha"; then
       printf '%s\n' 'dispatch-usage-push: hook-usage send failed' >&2
-    else
-      comment_task "$hooks_summary ref=$hooks_sha"
     fi
   fi
 fi

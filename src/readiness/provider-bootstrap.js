@@ -43,6 +43,14 @@ function fail(code, message, diagnostics) {
   throw new StrictL5ProviderBootstrapError(code, message, diagnostics);
 }
 
+// BL-0446: model names are compared case-insensitively at match/lookup entries
+// (noncq-pools.json spells `glm-5.3`, the frozen policy spells `GLM-5.3`).
+// Only the comparison key lowercases `model`; the tuple itself keeps the
+// caller's spelling for display and for what is sent to the engine.
+function tupleMatchKey(tuple) {
+  return canonicalDigest({ ...tuple, model: String(tuple.model).toLowerCase() });
+}
+
 function safeCode(value) {
   return typeof value === 'string' && CODE_RE.test(value) ? value : null;
 }
@@ -474,7 +482,7 @@ function deriveStrictL5InvocationPolicy(resolved, level = 'l5', options = {}) {
   const sorted = seats.sort(tupleSort);
   const seen = new Set();
   for (const entry of sorted) {
-    const key = canonicalDigest(entry.tuple);
+    const key = tupleMatchKey(entry.tuple);
     if (seen.has(key)) {
       fail('strict_l5_provider_tuple_duplicate', 'strict /l5 invocation roster contains a duplicate tuple');
     }
@@ -482,7 +490,7 @@ function deriveStrictL5InvocationPolicy(resolved, level = 'l5', options = {}) {
   }
 
   const policy = validateStrictL5ProviderPolicy();
-  const byTuple = new Map(policy.map((entry) => [canonicalDigest(entry.tuple), entry]));
+  const byTuple = new Map(policy.map((entry) => [tupleMatchKey(entry.tuple), entry]));
 
   // Canonical-policy coverage is ADVISORY, not a gate (Board decision 2026-08-16,
   // project/plans/_archive/2026/08/2026-08-16-owner-kernel-retirement.md P4).
@@ -507,7 +515,7 @@ function deriveStrictL5InvocationPolicy(resolved, level = 'l5', options = {}) {
     : '';
   const uncertified = [];
   const invocationPolicy = sorted.map((seat) => {
-    const match = byTuple.get(canonicalDigest(seat.tuple));
+    const match = byTuple.get(tupleMatchKey(seat.tuple));
     if (!match) {
       uncertified.push({ seat_id: seat.seat_id, tuple: seat.tuple });
       return { seat_id: seat.seat_id, claim_id: null, tuple: seat.tuple };
@@ -562,6 +570,8 @@ function providerTupleKey(value) {
   if (!isRecord(value)) return null;
   const projected = {};
   for (const field of PROVIDER_TUPLE_KEYS) projected[field] = value[field];
+  // BL-0446: qualification lookup is a model-keyed comparison too.
+  projected.model = String(projected.model).toLowerCase();
   try {
     return canonicalDigest(projected);
   } catch (_error) {
@@ -598,7 +608,9 @@ function validateCollectedBundle(bundle, matched) {
   }
   const expectedTuples = matched.invocation_policy.map((entry) => entry.tuple);
   const observedTuples = readinessRosterTuples(bundle.roster);
-  if (canonicalDigest(observedTuples) !== canonicalDigest(expectedTuples)) {
+  // BL-0446: observed-vs-expected roster comparison lowercases model only.
+  const matchable = (tuples) => tuples.map((tuple) => ({ ...tuple, model: String(tuple.model).toLowerCase() }));
+  if (canonicalDigest(matchable(observedTuples)) !== canonicalDigest(matchable(expectedTuples))) {
     fail('strict_l5_provider_roster_drift', 'strict /l5 live readiness roster drifted');
   }
   if (bundle.receipt.roster_digest !== canonicalDigest(bundle.roster.map((seat) => ({

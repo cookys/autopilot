@@ -4,7 +4,7 @@
 # Runs scripts/lib/endpoint-probe.js (GET <base>/models, 2 s total) and sets
 #   PROBE_JSON  the helper's one-line JSON ("" when the probe is off or produced nothing)
 #   PROBE_DECISION  ok|unreachable|busy|inconclusive|skipped|"" (off)
-#   PROBE_CLASS  endpoint_unreachable|endpoint_busy|""   PROBE_STATUS  PROBE_MS  PROBE_REASON
+#   PROBE_CLASS  endpoint_unreachable|endpoint_busy|endpoint_auth_refused|""   PROBE_STATUS  PROBE_MS  PROBE_REASON
 #   PROBE_SERVED_MODEL  the first listed id when <model> is not listed (ok, not pinned); "" otherwise
 # A third argument (any non-empty value) pins <model>: the id is left unchanged (reachability only).
 # AUTOPILOT_ENDPOINT_PREPROBE=off turns the probe off (a LAN endpoint that serves no /models).

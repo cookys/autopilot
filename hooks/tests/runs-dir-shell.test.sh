@@ -46,6 +46,42 @@ scenario() {
     export TMPDIR=/dev/shm; runs_tmpdir_ensure; echo "sharedroot_rc=$?"
     echo plain > "$W/tmpfile"; export TMPDIR="$W/tmpfile"
     runs_tmpdir_ensure 2> "$W/tmp.err"; echo "tmpfile_rc=$?"; echo "tmpfile_reason=$(grep -c 'not a directory' "$W/tmp.err")"
+    # 4. fast-root candidate refused by the private-directory walk (its parent owned by
+    # another user -- the live bug shape, fast-root=/data/worktrees): the rail helpers fall
+    # back to the fast-root=off answer instead of failing, with one explanation line.
+    # The JS fallback decision is pinned by runtime-paths.test.js (injected fs); here the
+    # node boundary is shimmed to emit the rail CLI's fallback shape (fallback path on
+    # stdout, one explanation line on stderr, exit 0) and the assertions pin the shell
+    # helper's side: stdout stays a clean path and TMPDIR is re-pointed at the fallback.
+    mkdir -p "$W/fast" "$W/shim"
+    _real_node="$(command -v node)" || _real_node=/usr/bin/node
+    cat > "$W/shim/node" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = "$libdir/runtime-paths.js" ] && [ "\${2:-}" = "runs-dir" ] && [ "\${3:-}" = "--ensure" ] && [ "\${AUTOPILOT_FAST_ROOT:-}" = "$W/fast" ]; then
+  printf 'dispatch: fast-root candidate %s/tmp refused by the private-directory check (TMPDIR: %s is owned by uid 1001; every parent of a private directory must belong to this user or root); using %s instead\n' "$W/fast" "$W/fast/tmp" "$W/plain-runs" >&2
+  printf '%s\n' "$W/plain-runs"
+  exit 0
+fi
+if [ "\${1:-}" = "$libdir/runtime-paths.js" ] && [ "\${2:-}" = "tmpdir" ] && [ "\${3:-}" = "--ensure" ] && [ "\${TMPDIR:-}" = "$W/fast/tmp" ]; then
+  printf 'dispatch: fast-root candidate %s/tmp refused by the private-directory check (TMPDIR: %s is owned by uid 1001; every parent of a private directory must belong to this user or root); using /tmp instead\n' "$W/fast" "\${TMPDIR}" >&2
+  printf '%s\n' /tmp
+  exit 0
+fi
+exec "$_real_node" "\$@"
+EOS
+    chmod +x "$W/shim/node"
+    export PATH="$W/shim:$PATH"
+    export AUTOPILOT_FAST_ROOT="$W/fast"
+    unset AUTOPILOT_DISPATCH_RUNS_DIR _RUNS_DIR_MEMO _RUNS_DIR_FAILED
+    mkdir -p "$W/plain-runs"
+    runs_dir_ensure 2> "$W/fallback.err"; echo "fallback_rc=$?"
+    echo "fallback_dir=$RUNS_DIR_ENSURED"
+    echo "fallback_lines=$(wc -l < "$W/fallback.err" | tr -d ' ')"
+    echo "fallback_named=$(grep -c 'fast-root candidate .* refused by the private-directory check' "$W/fallback.err")"
+    export TMPDIR="$W/fast/tmp"
+    runs_tmpdir_ensure 2> "$W/tmpfallback.err"; echo "tmpfallback_rc=$?"
+    echo "tmpfallback_tmpdir=$TMPDIR"
+    echo "tmpfallback_named=$(grep -c 'fast-root candidate .* refused by the private-directory check' "$W/tmpfallback.err")"
   )
 }
 
@@ -68,6 +104,13 @@ check() { # <lib dir> -> fails (exit 1 via assert) on the first broken expectati
   assert_eq "$(val sharedroot_rc)" "0" "a root-owned sticky shared root (/dev/shm) is accepted"
   assert_eq "$(val tmpfile_rc)" "1" "a TMPDIR that is a file is refused"
   assert_eq "$(val tmpfile_reason)" "1" "...with its reason"
+  assert_eq "$(val fallback_rc)" "0" "fast-root candidate refused: runs_dir_ensure still succeeds"
+  assert_eq "$(val fallback_dir)" "$W/plain-runs" "...on the fallback path the CLI printed (stdout stayed a clean path)"
+  assert_eq "$(val fallback_lines)" "1" "...with ONE explanation line"
+  assert_eq "$(val fallback_named)" "1" "...that names the candidate and why it was refused"
+  assert_eq "$(val tmpfallback_rc)" "0" "fast-root candidate refused: runs_tmpdir_ensure still succeeds"
+  assert_eq "$(val tmpfallback_tmpdir)" "/tmp" "...and TMPDIR is re-pointed at the fallback"
+  assert_eq "$(val tmpfallback_named)" "1" "...with the one explanation line"
 }
 
 # the real helper

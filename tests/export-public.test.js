@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 
 const CLI = path.resolve(__dirname, '../tools/release/export-public.js');
+const { classify } = require(CLI);
 
 function run(args) {
   const r = spawnSync('node', [CLI, ...args], { encoding: 'utf8' });
@@ -61,6 +62,16 @@ function fixture() {
 const ALLOWED = ['.gitattributes', '.githooks/pre-commit', '.gitignore', 'CHANGELOG.md', 'LICENSE', 'README.md', 'config/c.json',
   'docs/README.md', 'docs/assets/a.svg', 'docs/dev/d.md', 'docs/guide/g.md', 'docs/guide/skills-link', 'docs/metrics/m.json',
   'docs/scripts-inventory.md', 'hooks/h.sh', 'plugin.json', 'settings.example.json', 'skills/a/SKILL.md', 'tsconfig.json'].sort();
+
+test('.hippo stores are excluded at any depth', () => {
+  for (const p of ['.hippo/r.md', 'skills/a/.hippo/r.md', 'docs/dev/.hippo/r.md',
+    'src/.hippo/bodies/x.md', 'skills/.hippo/r.md', 'lib/.hippo/r.md']) {
+    assert.equal(classify(p), 'excluded', p);
+  }
+  // exact segment only: a similarly named directory is not a .hippo store
+  assert.equal(classify('skills/a/.hippofriend/r.md'), 'allowed');
+  assert.equal(classify('skills/a/SKILL.md'), 'allowed');
+});
 
 test('write: allowlisted tracked files appear, nothing else does (negative control)', () => {
   const { root, repo } = fixture();

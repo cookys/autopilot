@@ -66,7 +66,7 @@ assert_eq "$role_kept" "cookys/role/pm--claude user/<host>/pm--claude" "internal
 printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg.txt"
 (cd "$R" && node -e '
   const g = require(process.argv[1]);
-  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4] }, { ...process.env, HOME: process.argv[5] }));' \
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg.txt" "$TEST_TMP" >"$TEST_TMP/gate.out" 2>&1)
 assert_eq "$?" "0" "the written receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate.out")" "plan_receipt_ok" "gate verdict is plan_receipt_ok"
@@ -110,7 +110,7 @@ git clone -q "$R" "$TEST_TMP/pm"   # the plan repo is a clone named pm
 printf 'Plan: pm:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-pm.txt"
 (cd "$R" && node -e '
   const g = require(process.argv[1]);
-  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[6], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[6], ledger: process.argv[3], "message-file": process.argv[4] }, { ...process.env, HOME: process.argv[5] }));' \
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-pm.txt" "$TEST_TMP" "$TEST_TMP/pm" >"$TEST_TMP/gate-pm.out" 2>&1)
 assert_eq "$?" "0" "the pm: receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate-pm.out")" "plan_receipt_ok" "pm: gate verdict is plan_receipt_ok"
@@ -133,7 +133,7 @@ assert_eq "$?" "0" "pm_adjudicated receipt keeps FIX and stamps cap fields"
 printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg-adj.txt"
 (cd "$R" && node -e '
   const g = require(process.argv[1]);
-  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4] }, { ...process.env, HOME: process.argv[5] }));' \
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-adj.out" 2>&1)
 assert_eq "$?" "0" "pm_adjudicated receipt passes the real M6 gate"
 assert_contains "$(cat "$TEST_TMP/gate-adj.out")" "plan_receipt_ok" "adjudicated gate verdict is plan_receipt_ok"
@@ -158,7 +158,7 @@ o=$(run "${OKARGS[@]}" --review-json "$TEST_TMP/review-v-fix.json" --pm-adjudica
 assert_eq "$?" "0" "pm_adjudicated below cap: writer exits 0"
 (cd "$R" && node -e '
   const g = require(process.argv[1]);
-  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4], "no-ticket": true }, { ...process.env, HOME: process.argv[5] }));' \
+  process.exit(g.run({ "repo-root": process.argv[2], base: "develop", tip: "feat", "plan-repo-root": process.argv[2], ledger: process.argv[3], "message-file": process.argv[4] }, { ...process.env, HOME: process.argv[5] }));' \
   "$REPO_ROOT/scripts/lib/new-mechanism-gate.js" "$R" "$OUT" "$TEST_TMP/msg-adj.txt" "$TEST_TMP" >"$TEST_TMP/gate-low.out" 2>&1)
 assert_eq "$?" "1" "pm_adjudicated below cap: gate exits 1"
 assert_contains "$(cat "$TEST_TMP/gate-low.out")" "pm_adjudication_generation_not_at_cap" "below cap reason"

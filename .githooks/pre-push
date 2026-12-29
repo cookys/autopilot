@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# pre-push — qc-gate anti-skip forcing function.
+# pre-push — credential/leak and layout guards for pushes.
 #
-# Blocks (or warns on) a push to refs/heads/develop or refs/heads/main whose commit
-# range touches a PROTECTED path without review evidence (a `QC-Verdict: PASS`
-# trailer or a `.qc/<sha>.verdict.json` artifact). Other branch pushes skip this
-# check; tags keep the original whole-range check. On develop/main, each
-# first-parent merge in the range must carry the trailer on that merge commit
-# itself; a range with no merge keeps the original whole-range check. Strength is
-# per-project config, resolved by scripts/resolve-qc-gate.sh (mode: block|warn|off).
-# The goal: make "pushed without a qc gate" a loud, deliberate act (push refused,
-# or `--no-verify` bypass) instead of a silent default.
+# The remaining sections block (or warn on) pushes carrying personal data
+# (leak-guard), new evidence/ files, or layout violations, and run
+# scripts/validate.sh on develop/main tips. The protected-path QC-Verdict
+# check was removed (Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q); merge messages
+# may still carry a QC-Verdict trailer.
 #
 # git feeds pushed refs on stdin as: <local_ref> <local_sha> <remote_ref> <remote_sha>
 #
@@ -36,8 +32,7 @@ if [ -r "$__TIG_LIB" ]; then
 fi
 
 # --- gate receipts: a push of only refs/notes/merge-gate-receipts carries {sha,result,time} notes, not code ---
-# The checks below diff a commit range against the protected paths; a notes commit is not a code range
-# (it was diffed against develop and asked for a QC-Verdict). The identity check above still applies.
+# A notes commit is not a code range. The identity check above still applies.
 __notes_only=1 __notes_any=0
 while read -r __n_lref __n_lsha __n_rref __n_rsha; do
   [ -n "${__n_rref:-}" ] || continue
@@ -132,7 +127,7 @@ fi
 # Modifying or deleting existing tracked evidence files is allowed while legacy evidence is retired;
 # adding a path starting with evidence/ or containing /evidence/ in ANY newly pushed commit
 # (including renames/copies via --no-renames, even if a later commit in the push deletes it) is
-# refused before layout-lint and the qc-gate.
+# refused before layout-lint.
 __ev_fail=0
 __ev_check_diff() {
   local __ev_left="$1" __ev_right="$2" __ev_p
@@ -260,8 +255,8 @@ if [ -r "$__LL" ] && command -v node >/dev/null 2>&1; then
 fi
 
 # --- backlog gate (peer_report_lost + the file gate on the pushed commit) ---
-# Runs before the qc-gate so qc-gate `mode: off` cannot switch it off. Per pushed ref the range is
-# the same one the qc-gate below uses: <remote_sha>..<local_sha>, or origin/HEAD..<local_sha> for a
+# Per pushed ref the range is
+# the same range the other sections use: <remote_sha>..<local_sha>, or origin/HEAD..<local_sha> for a
 # new remote branch (the whole history when origin/HEAD is unknown). A range that never touched the
 # backlog is skipped. A remote sha this clone does not have is skipped with a printed line (fetch,
 # then push again to have that range checked).
@@ -405,119 +400,13 @@ if [ "$__val_fail" -ne 0 ]; then
   exit 1
 fi
 
-RESOLVE="$REPO_ROOT/scripts/resolve-qc-gate.sh"
-if [ ! -x "$RESOLVE" ]; then
-  # Degrade open (a broken install must not wedge every push), but never silently.
-  printf 'qc-gate: WARNING resolver %s missing - qc-gate NOT enforced (broken install?)\n' "$RESOLVE" >&2
-  exit 0
-fi
-
-MODE="$("$RESOLVE" --field mode 2>/dev/null || echo block)"
-[ "$MODE" = "off" ] && exit 0
-
-PATHS_CSV="$("$RESOLVE" --field protected_paths 2>/dev/null || echo 'skills/,agents/,scripts/,references/,hooks/')"
-EVIDENCE="$("$RESOLVE" --field evidence 2>/dev/null || echo trailer)"
-IFS=',' read -r -a PROTECTED <<< "$PATHS_CSV"
-
+# --- archive refs are create-only, with a dated name ---
 ZERO_RE='^0+$'   # all-zero sha = branch create (no remote sha) or delete
-violations=""
-
-# The protected-path / evidence decision lives in ONE place, shared with the status
-# fact (scripts/qc-evidence-status.js): scripts/lib/qc-evidence.sh.
-__QC_LIB="$REPO_ROOT/scripts/lib/qc-evidence.sh"
-if [ ! -r "$__QC_LIB" ]; then
-  # Same posture as a missing resolver: degrade open, but loudly.
-  printf 'qc-gate: WARNING shared decision lib %s missing - qc-gate NOT enforced (broken install?)\n' "$__QC_LIB" >&2
-  exit 0
-fi
-# shellcheck disable=SC1090
-. "$__QC_LIB"
-touches_protected() { qc_touches_protected "$1"; }
-has_evidence() { qc_has_evidence "$1"; }
-
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   if [[ "$remote_ref" == refs/archive/* ]] && { [[ ! "$remote_sha" =~ $ZERO_RE ]] || [[ "$local_sha" =~ $ZERO_RE ]] \
       || [[ ! "$remote_ref" =~ ^refs/archive/[0-9]{4}-[0-9]{2}-[0-9]{2}/.+$ ]]; }; then
-    printf 'qc-gate: archive ref %s refused (create only, dated name)\n' "$remote_ref" >&2
+    printf 'pre-push: archive ref %s refused (create only, dated name)\n' "$remote_ref" >&2
     exit 1
   fi
-  echo "$local_sha" | grep -qE "$ZERO_RE" && continue   # branch delete → nothing to gate
-  # archive/* tags are historical snapshots that never merge into a branch: exempt from this gate only
-  # (leak-guard still applies).
-  __qc_exempt=0
-  case "${remote_ref:-}" in refs/tags/archive/*) __qc_exempt=1 ;; esac
-
-  if echo "${remote_sha:-}" | grep -qE "$ZERO_RE"; then
-    if [[ "$remote_ref" =~ ^refs/archive/[0-9]{4}-[0-9]{2}-[0-9]{2}/.+$ ]]; then
-      printf 'qc-gate: archive ref %s allowed (create only)\n' "$remote_ref" >&2
-      __qc_exempt=1
-    fi
-    # new remote branch: gate the commits not already on the default remote branch.
-    # If origin/HEAD doesn't resolve, range = whole branch history; ANY historical
-    # QC-Verdict trailer then satisfies it (wider window — acceptable: --no-verify is
-    # the escape hatch and the goal is to flip the default, not seal it).
-    base="$(git rev-parse --verify --quiet origin/HEAD 2>/dev/null || true)"
-    if [ -n "$base" ]; then range="${base}..${local_sha}"; else range="$local_sha"; fi
-  else
-    range="${remote_sha}..${local_sha}"
-  fi
-
-  # empty range (nothing new) → skip
-  [ -n "$(git rev-list -n1 "$range" 2>/dev/null)" ] || continue
-
-  # QC-Verdict: only develop/main and tags. Other branch pushes skip this check.
-  # On develop/main, each first-parent merge in the range must carry the trailer on
-  # that merge commit itself (`<sha>^!`); a later receipt tip is not the merge.
-  # A range with no merge keeps the original whole-range evidence check. Tags keep
-  # the original whole-range check.
-  __qc_do_evidence=0
-  __qc_merge_aware=0
-  case "${remote_ref:-}" in
-    refs/heads/develop|refs/heads/main) __qc_do_evidence=1; __qc_merge_aware=1 ;;
-    refs/tags/*|refs/archive/*) __qc_do_evidence=1 ;;
-  esac
-
-  if touches_protected "$range"; then
-    if [ "$__qc_exempt" -eq 0 ] && [ "$__qc_do_evidence" -eq 1 ]; then
-      __qc_missing=0
-      if [ "$__qc_merge_aware" -eq 1 ]; then
-        __qc_merges="$(git rev-list --first-parent --merges "$range" 2>/dev/null || true)"
-        if [ -n "$__qc_merges" ]; then
-          while read -r __qc_m; do
-            [ -n "$__qc_m" ] || continue
-            if ! has_evidence "${__qc_m}^!"; then
-              __qc_missing=1
-              break
-            fi
-          done <<< "$__qc_merges"
-        elif ! has_evidence "$range"; then
-          __qc_missing=1
-        fi
-      elif ! has_evidence "$range"; then
-        __qc_missing=1
-      fi
-      if [ "$__qc_missing" -eq 1 ]; then
-        violations="${violations}  • ${local_ref:-HEAD} (${range}) touches a protected path with no QC-Verdict evidence\n"
-      fi
-    fi
-  fi
 done <<< "$__PUSH_STDIN"
-
-if [ -z "$violations" ]; then
-  exit 0
-fi
-
-printf '\n\033[1mqc-gate: protected-path push without review evidence\033[0m\n' >&2
-printf '%b' "$violations" >&2
-printf '\nProtected: %s\nEvidence required: %s (mode=%s)\n' "$PATHS_CSV" "$EVIDENCE" "$MODE" >&2
-printf 'Fix: run the qc gate (quality-pipeline / reviewer), then add a trailer to the landing commit:\n' >&2
-printf '     QC-Verdict: PASS (reviewer <id>, %s)\n' "$(date +%Y-%m-%d 2>/dev/null || echo YYYY-MM-DD)" >&2
-printf 'The QC-Verdict trailer must be in the same final paragraph of the commit message as Co-Authored-By (same paragraph, no blank line between them), otherwise git cannot read it as a trailer.\n' >&2
-printf 'Deliberate bypass (logged by git): git push --no-verify\n\n' >&2
-
-if [ "$MODE" = "warn" ]; then
-  printf '\033[33m(mode=warn — allowing the push)\033[0m\n\n' >&2
-  exit 0
-fi
-exit 1

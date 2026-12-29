@@ -34,10 +34,13 @@ assert_not_contains "$OUT" "Context budget config:" "payload model small-1: top-
 OUT="$(run_at "$HOOKS_DIR" "")"
 assert_not_contains "$OUT" "Context budget config:" "no model anywhere: top-level tiers, no warning"
 
-# live-file fallback: no model in the payload, the session's live file names it
+# live-file fallback: no model in the payload, the session's live file names it. With the window known (250k),
+# the judgment's formula tier supersedes the per-model 400k: effective T2 = the 167k cap under the 250k
+# compaction point (217k - 50k gap), which fits exactly -> no warning (the bootline states the same value the
+# judgment fires at; see bootline-effective-t2.test.sh for the firing cases).
 printf '%s' "{\"schema_version\":1,\"session_id\":\"$SID\",\"written_at\":\"2026-10-17T00:00:00.000Z\",\"model\":{\"id\":\"big-2[1m]\"},\"context_window\":{\"context_window_size\":250000,\"total_input_tokens\":1}}" > "$LIVE/context/$SID.json"
 OUT="$(run_at "$HOOKS_DIR" "")"
-assert_contains "$OUT" "T2 400k + gap 50k" "live file model.id big-2[1m]: per_model t2 drives the warning"
+assert_not_contains "$OUT" "Context budget config:" "live file model.id big-2[1m]: the effective formula tier (167k + 50k gap) fits under the 217k point -> no warning"
 
 # negative controls
 mk_mut() { # <name> <one sed command>...

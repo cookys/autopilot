@@ -31,6 +31,25 @@
  *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 85) is over_ceiling
  *     and cannot be selected automatically.
  *   - priority.<role> is only a tie-breaker, never a preference before quota.
+ *   - A paid subscription without a weekly reading (routing-table.json#pace
+ *     .paid_subscriptions) ranks BEFORE every engine with a reading while a concurrent
+ *     slot is free (status paid_free_slot, reason paid_subscription_free_slot); among
+ *     such seats the subscription whose weekly (monthly) reset comes first wins, unknown
+ *     resets after known ones in the table's subscription order. An engine whose only
+ *     reading is a 5-hour window counts as "no weekly reading" here, unless that window
+ *     is 100% full and not yet reset (five_hour_full). codex joins this tier when even
+ *     its fastest observed pace (pace.reading_pace, from the quota snapshot's reading
+ *     history) cannot exhaust the remaining quota before reset
+ *     (reason cannot_exhaust_before_reset); two readings at least 30 min apart are the
+ *     evidence, anything less keeps the ordinary quota score.
+ *   - filtered / stopped: engines dropped by a filter are reported, never silent.
+ *     filtered carries {engine, key?, reason} — no_qualification_row (the qualification
+ *     file has no row for the engine), kimi_broker_unreachable (set up but the broker
+ *     cannot be reached) and kimi_broker_not_configured (never set up: no paths file,
+ *     no env override, no default socket — 「Kimi 路徑沒設定」) today; stopped carries
+ *     {engine, reason: "three_discards"} — the engine's last three ended dispatches in
+ *     the dispatch-runs records all failed or produced no commit. Each entry also prints
+ *     one stderr line.
  *   - WARN_*_low readings remain visible in low_keys; quota score sets rank.
  *   - The emitted `model` for agy comes from the fleet pool's runner default for the
  *     role first (`runnerDefaultModel('agy', <role>)`; builtin reviewer/author ->
@@ -54,6 +73,11 @@
  *     A non-blank non-comment line that is not YYYY-MM-DD: bad_available_dates.
  *     Date not listed: not_seam_day. Outside the window stays outside_window.
  *     Absent the key, the window rule is unchanged. A skipped seat is not chosen.
+ *   - A pool flagged `cloud_cn` (cloud Chinese vendors) is never offered inside the
+ *     game repos of routing-table.json#pace.cn_cloud_barred_repos (reason
+ *     game_repo_cn_barred) — the repo is resolved with the CN dispatch gate's own
+ *     judgment (lib/game-repo-gate.js), an unrecognizable repo counts as barred
+ *     (fail closed), and the local GLM seat carries no flag and is unaffected.
  *   - If no candidate key has a usable reading, emit
  *     { engine: null, reason: "pace_unknown", low_keys: [], ... } and exit 3.
  *     If ceiling exclusions exhaust the candidates, reason is "over_ceiling".
@@ -79,7 +103,9 @@
  *     [--pace <pace.v1.json>] [--qualified <qualified.v1.json>]
  *     [--exclude k1,k2] [--json]
  *
- * Default --pace: $AUTOPILOT_PACE_FILE, else $HOME/live/capacity/out/pace.v1.json (written by capacity's timers), else $HOME/projects/capacity/out/pace.v1.json.
+ * Default source (task 01MASSMV6GZ231ZP3GB69SF3RZ): the live quota table `fleet seats --quota --json`
+ * via lib/quota-table.js (60 s read cache). --pace / $AUTOPILOT_PACE_FILE pin a capacity.pace/1 file
+ * instead (tests, replay, offline overrides).
  * Default --qualified: $AUTOPILOT_QUALIFIED_FILE, else $HOME/.autopilot/qualified.v1.json.
  *
  * --dispatch is the shell adapter: five newline-separated values (runner, model,
@@ -109,6 +135,7 @@ const { sameEngine, isChineseFamily } = require('./lib/engine-spelling.js');
 const { BEHIND_PACE_KEYS, evaluateBehindSignal } = require('./lib/broker-run-pace.js');
 const { pace: loadRoutingPace } = require('./lib/routing-table.js');
 const { renameModel, runnerDefaultModel } = require('./lib/model-pool.js');
+const gameRepoGate = require('./lib/game-repo-gate.js');
 
 const EXIT_OK = 0;
 const EXIT_USAGE = 2;
@@ -116,6 +143,25 @@ const EXIT_PACE_UNKNOWN = 3;
 const OVER_PACE_SLACK_FLOOR = -10;
 // capacity pace.v1 rule: a non-Claude pool is "behind" from 20 points under the linear pace.
 const GENERAL_BEHIND_MIN_SLACK = 20;
+// Task 01MASSMV6GZ231ZP3GB69SF3RZ ordering: "at the current pace more than 10% of the
+// window is left at reset" is a filter only — and it is skipped in the first 10% of the
+// 7-day cycle, where a linear projection is noise.
+const PROJECTED_REMAINING_FILTER_PCT = 10;
+const CYCLE_FILTER_FLOOR_FRACTION = 0.1;
+// route5b point 6: a subscription with expiry_window "five_hour" spends at most three
+// picks per 5-hour window, then stops until the next window opens.
+const FIVE_HOUR_EXPIRY_CAP = 3;
+
+// behind = yes/no filter for the wasted-quota preference. Quota-table readings carry the
+// linear projection (projected_remaining at reset, cycle_fraction of the 7-day window);
+// rows without one fall back to the historical behind-slack bar.
+function behindFilterHit(reading) {
+  if (reading.projected_remaining === null || reading.projected_remaining === undefined) {
+    return Number.isFinite(reading.slack) && reading.slack >= GENERAL_BEHIND_MIN_SLACK;
+  }
+  return reading.projected_remaining > PROJECTED_REMAINING_FILTER_PCT
+    && !(Number.isFinite(reading.cycle_fraction) && reading.cycle_fraction < CYCLE_FILTER_FLOOR_FRACTION);
+}
 const QUALIFIED_SCHEMA = 'autopilot.qualified/1';
 const VALID_QUALIFIED_RESULTS = new Set(['pass', 'fail', 'provisional']);
 
@@ -418,6 +464,66 @@ function normRunner(r) {
   return trimmed === 'codex-cli' ? 'codex' : trimmed;
 }
 
+// Runner-level engine classification (route5b point 9, task 01MASSMV6GZ231ZP3GB69SF3RZ).
+// The same runner's models are ONE engine: codex's astra/sol/terra are all codex, every
+// cursor or kimi model is cursor/kimi, agy's non-Claude models are agy. The pool tables
+// are consulted first — one runner can serve several engines (the opencode runner runs
+// both deepseek-flash and glm-go; the model names which) — and a model the tables never
+// heard of falls back to the runner, so unknown counts of a known runner are no longer
+// dropped. unknown_engine is left for runners nothing recognizes. Local seats (the
+// `local` runner, cc-shim over a local endpoint) classify as local; cc-shim over the
+// cloud endpoint is the MiniMax account. Shared by the offline replay and the live
+// routing (lib/quota-table.js engineKeyOfManifest) — one judgment, not two.
+const RUNNER_FAMILY = {
+  codex: 'codex',
+  grok: 'grok',
+  kimi: 'kimi',
+  minimax: 'minimax',
+  cursor: 'cursor',
+  opencode: 'opencode-go',
+  qoder: 'qoder-cn',
+  pi: 'minimax', // the pi runner drives the MiniMax account
+};
+
+function isClaudeModel(model) {
+  return /^claude\b|^claude[-_]/i.test(String(model || ''));
+}
+
+function engineFamilyOf(row, pools = null) {
+  if (!row || typeof row !== 'object') return 'unknown_engine';
+  const runner = normRunner(row.runner);
+  if (!runner) return 'unknown_engine';
+  if (runner === 'local') return 'local';
+  if (runner === 'claude' || runner.startsWith('claude')) return 'claude';
+  const model = typeof row.model === 'string' ? row.model.trim() : '';
+  const endpoint = typeof row.endpoint === 'string' ? row.endpoint.trim() : '';
+  // The shim fronts several seats; a named endpoint decides. `minimax` is the cloud
+  // account, `glm` the local GLM seat (its own key), and every other named endpoint a
+  // local seat (qwen_local, qwen4_35b_local, …). Without an endpoint the model matches
+  // the pool tables below.
+  if (runner === 'cc-shim' && endpoint !== '') {
+    if (endpoint === 'minimax') return 'minimax';
+    if (endpoint === 'glm') return 'glm';
+    return 'local';
+  }
+  // Exact pool match next: it names the engine key when the tables know the model —
+  // one runner can serve several engines (the opencode runner runs both deepseek-flash
+  // and glm-go; the model names which).
+  if (pools && typeof pools === 'object' && !Array.isArray(pools)) {
+    for (const entry of Object.values(pools)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (normRunner(entry.runner) !== runner) continue;
+      if (typeof entry.model === 'string' && entry.model
+        && (sameEngine(entry.model, model) || entry.model.trim() === model)) {
+        if (typeof entry.key === 'string' && entry.key) return entry.key;
+      }
+    }
+  }
+  if (runner === 'cc-shim') return 'unknown_engine';
+  if (runner === 'agy') return isClaudeModel(model) ? 'agyclaude' : 'agy';
+  return RUNNER_FAMILY[runner] ?? 'unknown_engine';
+}
+
 function qualifiedRoleMatches(rowRole, requestedRole) {
   if (rowRole === requestedRole) return true;
   if (requestedRole === 'author' && rowRole === 'verification_author') return true;
@@ -492,7 +598,7 @@ function quotaReading(row, now = new Date(), key = null) {
       hours_to_reset: hours,
       reset_at: Number.isFinite(reset) ? row.reset_at : null,
       status: 'fresh',
-      score: hours !== null ? (100 - used) / Math.max(hours, 1) : -Infinity,
+      score: hours !== null ? (100 - used) / Math.max(hours, 1) : 100 - used,
     };
   }
   if (![false, true].includes(row.stale)) return null;
@@ -502,13 +608,15 @@ function quotaReading(row, now = new Date(), key = null) {
   if (recent && !(reset > clock.getTime() && age >= 0 && age <= SEEN_AT_FRESH_MS)) return null;
   const hours = finiteNum(row.hours_to_reset)
     ?? (reset > clock.getTime() ? (reset - clock.getTime()) / 3600000 : null);
-  if (hours === null) return null;
+  // A quota-table reading without a reset column still carries a usable remaining
+  // share: it scores as its remaining percentage and never trips the projection filter.
   const expected = finiteNum(row.expected_pct);
   if (!recent && expected === null) return null;
   return { pool: row.pool, used_pct: used, expected_pct: expected,
     slack: expected === null ? null : expected - used, hours_to_reset: hours,
     reset_at: Number.isFinite(reset) ? row.reset_at : null,
-    status: recent ? 'stale_recent' : 'fresh', score: (100 - used) / Math.max(hours, 1) };
+    status: recent ? 'stale_recent' : 'fresh',
+    score: hours !== null ? (100 - used) / Math.max(hours, 1) : 100 - used };
 }
 
 function compareDesc(aVal, bVal) {
@@ -517,10 +625,19 @@ function compareDesc(aVal, bVal) {
 }
 
 function compareReadings(a, b) {
-  const rank = r => ['schedule_only', 'observed_available'].includes(r.status) ? 2 : Number(r.status === 'stale_recent');
-  return (rank(a) - rank(b))
+  return (readingStatusRank(a) - readingStatusRank(b))
     || compareDesc(a.score, b.score)
     || compareDesc(a.slack ?? -Infinity, b.slack ?? -Infinity);
+}
+
+// Sort tier of a reading's status. A paid subscription with a free concurrent slot and no
+// weekly reading ranks before every measured reading (its paid quota expires at reset —
+// task 01MASSMV6GZ231ZP3GB69SF3RZ); measured fresh rows come next, then recent stale;
+// schedule-only and the other observed-available seats rank after every measured reading.
+function readingStatusRank(r) {
+  if (r.status === 'paid_free_slot') return -1;
+  if (['schedule_only', 'observed_available'].includes(r.status)) return 2;
+  return Number(r.status === 'stale_recent');
 }
 
 function selectEngine({
@@ -539,6 +656,13 @@ function selectEngine({
   env,
   cwd,
   dispatchCheap = false,
+  paidSubs: paidSubsOverride = null,
+  brokerAvailable: brokerAvailableOverride = null,
+  // route5b point 8/12: a caller that has already judged the working copy's repo (the
+  // offline replay, from the dispatch seat) passes the verdict here — true bars every
+  // cloud_cn engine, false clears them — and the cwd-based resolution below never runs.
+  // null (the default) keeps the existing cwd judgment for live callers, unchanged.
+  cnRepoBarred: cnRepoBarredHint = null,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -577,14 +701,38 @@ function selectEngine({
   const mergedPools = Object.fromEntries(Object.entries(mergePools(resolvedPools, resolvedRoles)).map(([name, entry]) => [name,
     entry && typeof entry === 'object' ? { ...entry, model: resolvedRoles.role_models?.[role]?.[entry.key] || entry.model } : entry]));
   const excluded = normalizeExclude(exclude);
+  // Engines filtered or stopped carry their reason in the output — never a silent
+  // disappearance (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  const filteredList = [];
+  const stoppedList = [];
   // routing-table.json#pace `_disabled`: keys kept in the tables but never offered by the picker (operator: test before enabling).
   // kimi has no usage command: a dispatch-observed exhaustion (kimi-quota-observe.js) is unpickable until its reset.
   if (require('./lib/kimi-quota-observe').exhaustedKimi({ env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined })) excluded.add('kimi');
-  const kimiBrokerAvailable = require('./lib/cursor-broker-client').brokerAvailable('kimi', { env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined });
+  // The kimi broker probe is a live-host check. Offline callers (the replay) stub it the
+  // same way they stub endpoint readiness, so the replay's kimi picks don't depend on the
+  // host's /srv sockets.
+  const kimiBrokerProbe = typeof brokerAvailableOverride === 'function'
+    ? brokerAvailableOverride
+    : (probeOpts) => require('./lib/cursor-broker-client').brokerAvailable('kimi', probeOpts);
+  const kimiBrokerAvailable = kimiBrokerProbe({ env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined });
+  // route5c point 4: an unavailable kimi names WHY — never set up (no paths file, no
+  // env override, no default socket) is kimi_broker_not_configured; set up but
+  // unreachable stays kimi_broker_unreachable. The verdict itself is unchanged.
+  const kimiUnavailableReasonOf = () => {
+    const { reason } = require('./lib/cursor-broker-client').kimiBrokerUnavailableReason(resolvedEnv);
+    return reason;
+  };
   const kimiStopped = require('./lib/kimi-local-stop').isStopped(resolvedEnv);
   const stoppedKeys = new Set();
   if (role !== 'implementer' || !kimiBrokerAvailable) {
     excluded.add('kimi');
+    if (role === 'implementer' && !kimiBrokerAvailable) {
+      const kimiReason = kimiUnavailableReasonOf();
+      filteredList.push({ engine: 'kimi', reason: kimiReason });
+      if (kimiReason === 'kimi_broker_not_configured') {
+        process.stderr.write('pace-select: filtered kimi (kimi_broker_not_configured: Kimi 路徑沒設定)\n');
+      }
+    }
     for (const entry of Object.values(mergedPools)) {
       if (entry && entry.runner === 'kimi') excluded.add(entry.key);
     }
@@ -599,6 +747,87 @@ function selectEngine({
   const cursorState = require('./lib/cursor-quota-observe').cursorState({ env: resolvedEnv, now: now instanceof Date ? now.getTime() : undefined });
   if (role !== 'implementer' || cursorState !== 'available') excluded.add('cursor');
   if (Array.isArray(resolvedRoles._disabled)) for (const k of resolvedRoles._disabled) if (typeof k === 'string') excluded.add(k);
+  // Engines whose only reading is the 5-hour window (pace.five_hour, built by
+  // lib/quota-table.js): no weekly reading, so they walk the paid-subscription rules,
+  // except a 5-hour window already 100% full and not yet reset.
+  const fiveHourState = (pace.five_hour && typeof pace.five_hour === 'object' && !Array.isArray(pace.five_hour))
+    ? pace.five_hour
+    : {};
+  // Engines whose newest WEEKLY reading sits at 100% (pace.weekly_full, built by
+  // lib/quota-table.js) — including stale / past-freshness / untrusted readings that
+  // have no scoring row. The paid-subscription free slot must not admit a full tank
+  // whose reset is still ahead.
+  const weeklyFullState = (pace.weekly_full && typeof pace.weekly_full === 'object' && !Array.isArray(pace.weekly_full))
+    ? pace.weekly_full
+    : {};
+  // Per-subscription reset time, read from the engines' pace rows: the earliest known
+  // reset among the subscription's engines, or null when no reading names one. Drives
+  // both the free-slot tier order and the window-named refusal stops
+  // (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  const subTableCfg = resolvedRoles.paid_subscriptions && typeof resolvedRoles.paid_subscriptions === 'object'
+    ? resolvedRoles.paid_subscriptions
+    : {};
+  const resetMsByKey = new Map();
+  for (const row of pace.rows) {
+    if (!row || typeof row !== 'object') continue;
+    const entry = mergedPools[row.pool];
+    if (!entry || typeof entry.key !== 'string') continue;
+    const ms = typeof row.reset_at === 'string' ? Date.parse(row.reset_at) : NaN;
+    if (!Number.isFinite(ms)) continue;
+    const prev = resetMsByKey.get(entry.key);
+    if (prev === undefined || ms < prev) resetMsByKey.set(entry.key, ms);
+  }
+  const subEnginesOf = new Map();
+  const subResetMs = new Map();
+  // route5b point 6: a subscription may expire on the 5-hour window instead of the
+  // weekly one ("expiry_window": "five_hour"; the default "weekly" is today's behavior).
+  const fiveHourExpirySubs = new Map();
+  for (const [sub, cfg] of Object.entries(subTableCfg)) {
+    if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.engines)) continue;
+    if (cfg.expiry_window === 'five_hour') fiveHourExpirySubs.set(sub, true);
+    const keys = cfg.engines.filter((k) => typeof k === 'string');
+    subEnginesOf.set(sub, keys);
+    let earliest = null;
+    for (const k of keys) {
+      const ms = resetMsByKey.get(k);
+      if (Number.isFinite(ms) && (earliest === null || ms < earliest)) earliest = ms;
+    }
+    if (earliest !== null) subResetMs.set(sub, earliest);
+  }
+  const fiveHourResetOf = (sub) => {
+    let earliest = null;
+    for (const k of subEnginesOf.get(sub) || []) {
+      const fh = fiveHourState[k];
+      const ms = fh && Number.isFinite(fh.resets_at_ms) ? fh.resets_at_ms : null;
+      if (ms !== null && (earliest === null || ms < earliest)) earliest = ms;
+    }
+    return earliest;
+  };
+  // Paid subscriptions without a quota reading (routing-table.json#pace.paid_subscriptions):
+  // concurrent caps from the table, running counts from the dispatch-state records, and a
+  // dispatch-observed provider limit (kimi-quota-observe.js) stopping the engine until its
+  // reset — or 1 h when the limit message named none (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  // opts.paidSubs injects the state (offline replay); the default reads live records.
+  // A refusal message that named its window (5-hour / week / month) but no reset time is
+  // stopped until that window's reset, resolved against the readings here; the readings
+  // carry only the 7-day long window, so a month named resolves to it too.
+  const paidSubs = paidSubsOverride || require('./lib/quota-table').paidSubState({
+    env: resolvedEnv,
+    now,
+    roles: resolvedRoles,
+    windowResets: (sub) => ({
+      five_hour: fiveHourResetOf(sub),
+      week: subResetMs.get(sub) ?? null,
+      month: subResetMs.get(sub) ?? null,
+    }),
+  });
+  // Tie-break order of the subscriptions: the routing table's paid_subscriptions order
+  // (Map insertion order), used when several free slots share an unknown reset time.
+  const paidSubOrder = new Map([...paidSubs.caps.keys()].map((sub, i) => [sub, i]));
+  const subRefusedKeys = new Map(); // engine key -> subscription name (refusal standing)
+  for (const [key, sub] of paidSubs.engines.entries()) {
+    if (paidSubs.refusals.has(sub)) subRefusedKeys.set(key, sub);
+  }
   let allowedKeys;
   if (useQualified) {
     const eligibleKeys = new Set();
@@ -638,7 +867,94 @@ function selectEngine({
   if (cheapSeats) {
     allowedKeys = Object.keys(cheapSeats).filter((k) => !excluded.has(k) && cheapSeats[k] && typeof cheapSeats[k] === 'object');
   }
+  // Same engine, three consecutive discards in the existing dispatch records: stop
+  // dispatching it (task 01MASSMV6GZ231ZP3GB69SF3RZ). The records are read, never
+  // written; telling anyone is somebody else's job.
+  const discardStops = require('./lib/quota-table').threeDiscardStops({ env: resolvedEnv, pools: mergedPools });
+  if (discardStops.size > 0) {
+    const kept = [];
+    for (const k of allowedKeys) {
+      if (discardStops.has(k)) {
+        excluded.add(k);
+        stoppedList.push({ engine: k, reason: 'three_discards' });
+        process.stderr.write(`pace-select: stopped ${k} (three_discards)\n`);
+      } else {
+        kept.push(k);
+      }
+    }
+    allowedKeys = kept;
+  }
   const allowedSet = new Set(allowedKeys);
+
+  // Rollback switch (AUTOPILOT_PACE_ROUTE_LEGACY=1): back to "local first, else the
+  // fleet.model-pool list" instead of quota-scored cloud seats. Every gate, cap and
+  // refusal above and below still holds — only the order changes (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  // The routing table's local implementer engines join the pool map as pseudo entries, so
+  // they pass the same CN-gate and endpoint checks every candidate passes.
+  const legacyRoute = resolvedEnv.AUTOPILOT_PACE_ROUTE_LEGACY === '1';
+  const legacyRank = new Map();
+  if (legacyRoute) {
+    let table = null;
+    try { table = require('./lib/routing-table').load(); } catch { table = null; }
+    const localEntries = [];
+    if (table && typeof table.implementer_engines === 'object' && table.implementer_engines) {
+      for (const [name, e] of Object.entries(table.implementer_engines)) {
+        if (!e || typeof e !== 'object' || e.local !== true) continue;
+        if (typeof e.key !== 'string' || !e.key) continue;
+        localEntries.push({ name, entry: e });
+      }
+    }
+    for (const { name, entry: e } of localEntries) {
+      if (!mergedPools[name]) {
+        mergedPools[name] = {
+          key: e.key,
+          runner: e.runner,
+          model: e.model,
+          ...(e.endpoint ? { endpoint: e.endpoint } : {}),
+          ...(e.sandbox ? { sandbox: e.sandbox } : {}),
+          ...(e.family ? { family: e.family } : {}),
+          local: true,
+        };
+      }
+      if (!allowedSet.has(e.key)) {
+        allowedKeys.push(e.key);
+        allowedSet.add(e.key);
+      }
+    }
+    // Rank: the size's local order first (local_first.size_model_order, env size), then
+    // the published model-pool list order, then everything else by quota score.
+    const size = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim().toUpperCase();
+    const sizeModels = (
+      table
+      && table.local_first
+      && typeof table.local_first === 'object'
+      && table.local_first.enabled !== false
+      && table.local_first.size_model_order
+      && typeof table.local_first.size_model_order === 'object'
+    ) ? (table.local_first.size_model_order[size] || []) : [];
+    const localRankOf = (key) => {
+      const hit = localEntries.find(({ entry }) => (entry.key === key));
+      if (!hit) return Infinity;
+      const model = hit.entry.model;
+      const idx = sizeModels.indexOf(model);
+      return idx >= 0 ? idx : sizeModels.length;
+    };
+    let poolList = [];
+    try {
+      const doc = require('./lib/model-pool').loadModelPool({ env: resolvedEnv });
+      poolList = Array.isArray(doc && doc.local_engines) ? doc.local_engines : [];
+    } catch { poolList = []; }
+    const modelRankOf = (key) => {
+      const hit = localEntries.find(({ entry }) => entry.key === key);
+      const model = hit ? hit.entry.model : null;
+      const idx = poolList.findIndex((row) => row && (row.model === model || row.id === key));
+      return idx >= 0 ? idx : poolList.length;
+    };
+    for (const key of allowedKeys) {
+      const localIdx = localEntries.findIndex(({ entry }) => entry.key === key);
+      legacyRank.set(key, localIdx >= 0 ? localRankOf(key) : localEntries.length + modelRankOf(key));
+    }
+  }
 
   const endpointProbe = checkEndpoint || ((ep, entry) => defaultCheckEndpoint(ep, resolvedEnv, entry));
   const endpointCache = new Map();
@@ -654,6 +970,8 @@ function selectEngine({
   const keyHadPool = new Set();
   const keyHadReadyPool = new Set();
   const blockedKeys = new Map();
+  // Game-repo rule (task 01MASSMV6GZ231ZP3GB69SF3RZ): judged once per selection, lazily.
+  let cnRepoBarred = cnRepoBarredHint;
   for (const [poolName, entry] of Object.entries(mergedPools)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     if (typeof entry.key !== 'string' || !allowedSet.has(entry.key)) continue;
@@ -693,6 +1011,15 @@ function selectEngine({
     if (!blocked && !gate.allowed) {
       blocked = isKimiEntry ? `cn_gate:${gate.cls || 'barred'}` : 'cn_model_dispatch_barred';
     }
+    // The production game-code repos (routing-table.json#pace.cn_cloud_barred_repos)
+    // never dispatch a cloud Chinese model (cloud_cn pool marker), whatever the
+    // operator gate says — the operator gate's own judgment is unchanged. A repo the
+    // gate cannot recognize counts as barred (fail closed); the local GLM seat has no
+    // cloud_cn marker and is untouched.
+    if (!blocked && entry.cloud_cn === true) {
+      if (cnRepoBarred === null) cnRepoBarred = gameRepoGate.cloudCnBarred(cwd, resolvedRoles);
+      if (cnRepoBarred) blocked = 'game_repo_cn_barred';
+    }
     if (excludeFamily && excludeFamily.split(',').map(f => f.trim()).includes(gate.family)) blocked = 'same_family';
     if (blocked) {
       blockedKeys.set(entry.key, blocked);
@@ -706,8 +1033,37 @@ function selectEngine({
     readyPools.set(poolName, entry);
   }
 
+  // A qualification file in play: an engine whose pool entries all lack a pass/provisional
+  // row for this role is reported, never silently dropped (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  // The engine is named the way the qualification file spells it (the pool entry's model),
+  // with the selector's key alongside. Engines excluded for other reasons keep those reasons.
+  if (useQualified) {
+    const reported = new Set();
+    // Relevance is the role's key list plus the paid-subscription engines — not the
+    // qualified-narrowed allowedKeys, which by construction already excludes the very
+    // engines this scan has to name.
+    const relevantKeys = new Set(Array.isArray(resolvedRoles[role]) ? resolvedRoles[role] : []);
+    for (const k of paidSubs.engines.keys()) relevantKeys.add(k);
+    for (const entry of Object.values(mergedPools)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      if (typeof entry.key !== 'string' || !entry.key || reported.has(entry.key)) continue;
+      if (excluded.has(entry.key)) continue;
+      if (!relevantKeys.has(entry.key)) continue;
+      if (poolEntryEligibleInQualified(entry, role, qualified.rows)) continue;
+      reported.add(entry.key);
+      filteredList.push({ engine: entry.model ?? entry.key, key: entry.key, reason: 'no_qualification_row' });
+      process.stderr.write(`pace-select: filtered ${entry.model ?? entry.key} (no_qualification_row)\n`);
+    }
+  }
+
   const ceiling = Number.isFinite(resolvedRoles.PACE_CEILING_PCT) ? resolvedRoles.PACE_CEILING_PCT : 85;
   const selectClock = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  // route5b point 7: engines whose newest reading is untrusted (pace.untrusted, built
+  // by lib/quota-table.js). Their readings never entered the score; a pick admitted
+  // through the no-reading path is marked quota:"untrusted" instead of no_reading.
+  const paceUntrusted = (pace.untrusted && typeof pace.untrusted === 'object' && !Array.isArray(pace.untrusted))
+    ? pace.untrusted
+    : {};
   const overCeiling = new Map();
   const bestByKey = new Map();
   for (const row of pace.rows) {
@@ -769,13 +1125,63 @@ function selectEngine({
     }));
   }
 
-  // Preserve schedule-only diagnostics, but a seat without quota ranks below every usable reading.
+  // Admit seats without a usable reading whose own non-quota gates already passed.
   for (const [poolName, entry] of readyPools.entries()) {
     // A successful broker observation admits Cursor without inventing a usage
     // percentage. Rank it behind all measured readings, including recent stale.
     if (entry.key === 'cursor' && cursorState === 'available' && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
       bestByKey.set(entry.key, { key: entry.key, entry, low: false,
         reading: { pool: 'cursor', slack: null, used_pct: null, expected_pct: null, score: -Infinity, status: 'observed_available' } });
+    }
+    // A paid subscription dispatches while its concurrent cap has a free slot — with
+    // or without a weekly quota reading (route6 point 4: "a capped subscription that
+    // is not full dispatches first", readings or no readings). It ranks BEFORE every
+    // pool with a remaining reading (status tier paid_free_slot) — the paid quota
+    // would otherwise expire unused at the reset (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+    // An engine that already carries a reading joins the same tier with its reading
+    // kept on the hit; the tier's order is unchanged — earliest reset first. The
+    // guards that still block: over the weekly ceiling, a standing refusal, and the
+    // concurrent cap (route6 point 4) — plus, judged against every admission below,
+    // the 5-hour guard and the MiniMax weekly pace window (route5b points 1 and 2).
+    const paidSub = paidSubs.engines.get(entry.key);
+    if (
+      paidSub
+      && !overCeiling.has(entry.key)
+      && !paidSubs.refusals.has(paidSub)
+      && paidSubs.caps.has(paidSub)
+      && (paidSubs.running[paidSub] || 0) < paidSubs.caps.get(paidSub)
+    ) {
+      const slot = {
+        // The subscription's earliest known weekly reset (Infinity: no reading names
+        // one) — the free-slot tier's own order, not a running/cap ratio.
+        resetMs: subResetMs.get(paidSub) ?? Infinity,
+        order: paidSubOrder.get(paidSub) ?? paidSubOrder.size,
+        // route5b point 6: a subscription whose expiry_window is "five_hour" sits at
+        // the very front of the capped tier while its window runs.
+        front: fiveHourExpirySubs.has(paidSub),
+      };
+      const prevHit = bestByKey.get(entry.key);
+      if (prevHit) prevHit.paidFreeSlot = slot;
+      else {
+        bestByKey.set(entry.key, {
+          key: entry.key,
+          entry,
+          low: false,
+          paidFreeSlot: slot,
+          reading: { pool: poolName, slack: null, used_pct: null, expected_pct: null, score: -Infinity, status: 'paid_free_slot' },
+        });
+      }
+    }
+    // Rollback route: a local engine needs no fleet quota reading — it is admitted the
+    // same way and the legacy rank puts it first.
+    if (
+      legacyRoute
+      && legacyRank.has(entry.key)
+      && !bestByKey.has(entry.key)
+      && !overCeiling.has(entry.key)
+    ) {
+      bestByKey.set(entry.key, { key: entry.key, entry, low: false,
+        reading: { pool: poolName, slack: null, used_pct: null, expected_pct: null, score: -Infinity, status: 'observed_available' } });
     }
     // No usable grok pace row: one live probe (cached 15 min) can admit the seat the way a cursor observation does.
     if (
@@ -840,17 +1246,89 @@ function selectEngine({
     }
   }
 
-  // Any other engine whose fresh reading lags the linear pace by GENERAL_BEHIND_MIN_SLACK points or more gets the same
-  // yes/no preference (the pool is under-used and its unused quota is wasted at reset). The 20-point bar is capacity's
-  // own "non-Claude behind" line (pace.v1 rule). Among these the pool furthest behind goes first, so as one fills up
-  // the next takes over; weekly pools no longer lose to a pool that merely resets sooner.
+  // route5b points 1 and 2 (task 01MASSMV6GZ231ZP3GB69SF3RZ): the 5-hour guard and the
+  // subscription's concurrent cap are judged against EVERY admission path — an engine
+  // with a weekly reading, a legacy-routed seat, a behind-pace pick, a paid free slot —
+  // not only the paid-subscription no-reading path above.
+  const selectClockMs = selectClock.getTime();
+  for (const [key, fh] of Object.entries(fiveHourState)) {
+    if (!allowedSet.has(key) || blockedKeys.has(key)) continue;
+    if (
+      bestByKey.has(key)
+      && Number.isFinite(fh.used_pct) && fh.used_pct >= 100
+      && (fh.resets_at_ms === null || fh.resets_at_ms === undefined || fh.resets_at_ms > selectClockMs)
+    ) {
+      blockedKeys.set(key, 'five_hour_full');
+      process.stderr.write(`pace-select: blocked ${key} (five_hour_full)\n`);
+    }
+  }
+  for (const key of allowedSet) {
+    if (blockedKeys.has(key)) continue;
+    const sub = paidSubs.engines.get(key);
+    if (sub === undefined) continue;
+    const cap = paidSubs.caps.get(sub);
+    if (cap !== undefined && (paidSubs.running[sub] || 0) >= cap) {
+      blockedKeys.set(key, 'subscription_at_cap');
+      process.stderr.write(`pace-select: blocked ${key} (subscription_at_cap)\n`);
+    }
+  }
+  // The weekly twin of the 5-hour guard, aimed at the paid-subscription free slot
+  // (task 01MASSMV6GZ231ZP3GB69SF3RZ): a weekly window already 100% full whose reset
+  // is still ahead holds the slot back even when the reading is stale, past the
+  // freshness limit, or untrusted — those readings have no scoring row, so the free
+  // slot would otherwise admit a full tank. Reset passed or unknown: no block (the
+  // window may have rolled over). Only full tanks are blocked; the stale percentage
+  // never re-enters the score.
+  for (const [key, wf] of Object.entries(weeklyFullState)) {
+    if (!allowedSet.has(key) || blockedKeys.has(key)) continue;
+    const hit = bestByKey.get(key);
+    if (!hit || hit.paidFreeSlot === undefined) continue;
+    if (
+      Number.isFinite(wf.used_pct) && wf.used_pct >= 100
+      && Number.isFinite(wf.resets_at_ms) && wf.resets_at_ms > selectClockMs
+    ) {
+      blockedKeys.set(key, 'weekly_full');
+      process.stderr.write(`pace-select: blocked ${key} (weekly_full)\n`);
+    }
+  }
+  // route5b point 6: a five_hour-expiry subscription spends at most 3 picks per
+  // 5-hour window (epoch-aligned, from the dispatch-runs records); spent until the
+  // next window. The offline replay counts its own picks and injects the state, so
+  // this live read never runs for it (its runs dir is a throwaway sandbox).
+  if (fiveHourExpirySubs.size > 0) {
+    const fiveHourExpiryKeys = [...paidSubs.engines.entries()]
+      .filter(([, sub]) => fiveHourExpirySubs.has(sub))
+      .map(([key]) => key)
+      .filter((key) => allowedSet.has(key) && !blockedKeys.has(key));
+    if (fiveHourExpiryKeys.length > 0) {
+      const picks = require('./lib/quota-table').fiveHourWindowPicks({ env: resolvedEnv, pools: mergedPools, now: selectClock });
+      for (const key of fiveHourExpiryKeys) {
+        if ((picks.get(key) || 0) >= FIVE_HOUR_EXPIRY_CAP) {
+          blockedKeys.set(key, 'five_hour_expiry_full');
+          process.stderr.write(`pace-select: blocked ${key} (five_hour_expiry_full)\n`);
+        }
+      }
+    }
+  }
+
+  // A subscription whose limit message is still standing stops its engines until the
+  // reset the message named (or 1 h when it named none) — the refusal is the reading.
+  for (const [key, sub] of subRefusedKeys.entries()) {
+    if (allowedSet.has(key) && !blockedKeys.has(key)) blockedKeys.set(key, `quota_exhausted:${sub}`);
+  }
+
+  // Any other engine whose fresh reading lags the linear pace — at the current speed more
+  // than 10% of the window is left at reset — gets the same yes/no preference (the pool is
+  // under-used and its unused quota is wasted at reset). It stays a filter, never scaled or
+  // ranked by how far behind the pool is; skipped in the first 10% of the cycle, where the
+  // projection is noise. Quota-table rows carry the projection (projected_remaining /
+  // cycle_fraction); hand-built pace rows keep the historical 20-point-slack test.
   for (const [poolKey, hit] of bestByKey.entries()) {
     if (BEHIND_PACE_KEYS.has(poolKey)) continue;
     if (
       hit.reading.status === 'fresh'
       && hit.ahead !== true
-      && Number.isFinite(hit.reading.slack)
-      && hit.reading.slack >= GENERAL_BEHIND_MIN_SLACK
+      && behindFilterHit(hit.reading)
       && !blockedKeys.has(poolKey)
       && !overCeiling.has(poolKey)
     ) {
@@ -871,6 +1349,29 @@ function selectEngine({
       hit.preferBehind = true;
     }
   }
+  // codex exception (task 01MASSMV6GZ231ZP3GB69SF3RZ): when even its fastest observed
+  // pace (reading_pace: the max pct-per-hour over the same weekly window's reading
+  // history) cannot exhaust the remaining quota before the reset, codex joins the
+  // paid-subscription tier — the unused quota would expire at the reset exactly like a
+  // paid subscription's. Two readings at least 30 min apart are the evidence; anything
+  // less keeps codex in the measured tier under its ordinary score.
+  const codexHit = bestByKey.get('codex');
+  if (
+    codexHit
+    && !blockedKeys.has('codex')
+    && codexHit.reading.status === 'fresh'
+    && codexHit.reading.used_pct !== null
+  ) {
+    const paceInfo = pace.reading_pace && pace.reading_pace.codex;
+    const hours = codexHit.reading.hours_to_reset;
+    if (paceInfo && Number.isFinite(paceInfo.pct_per_hour) && Number.isFinite(hours)) {
+      if (100 - codexHit.reading.used_pct > paceInfo.pct_per_hour * hours) {
+        const ms = typeof codexHit.reading.reset_at === 'string' ? Date.parse(codexHit.reading.reset_at) : NaN;
+        codexHit.cannotExhaust = { resetMs: Number.isFinite(ms) ? ms : Infinity };
+      }
+    }
+  }
+
   // Never sole: a cn_gate seat is a candidate only while a non-Chinese-family key has a known reading to pair
   // with it; the pairing key is reported as `pair_with`.
   const pairable = [...bestByKey.values()].filter((h) => h.entry.cn_gate !== true && !isChineseFamily(h.entry.family));
@@ -892,7 +1393,7 @@ function selectEngine({
   // The broker socket is not reachable from this account (socket group) or kimi is out of quota: say so, never drop it silently.
   const kimiPoolNames = new Set(Object.entries(mergedPools).filter(([, e]) => e && e.runner === 'kimi').map(([name]) => name));
   if (role === 'implementer' && !kimiBrokerAvailable && pace.rows.some((r) => r && kimiPoolNames.has(r.pool)) && resolvedRoles[role].includes('kimi') && !resolvedRoles._disabled?.includes('kimi') &&!normalizeExclude(exclude).has('kimi')) {
-    candidates.push({ engine: 'kimi', reason: 'kimi_broker_unreachable' });
+    candidates.push({ engine: 'kimi', reason: kimiUnavailableReasonOf() });
   }
   const known = [];
   const lowKeys = [];
@@ -940,6 +1441,8 @@ function selectEngine({
       engine: null,
       reason: overCeiling.size ? 'over_ceiling' : 'pace_unknown',
       low_keys: [],
+      filtered: filteredList,
+      stopped: stoppedList,
       role,
       qualified_source: resolvedQualifiedSource,
       pace_generated_at: paceGeneratedAt,
@@ -955,12 +1458,39 @@ function selectEngine({
 
   const priorityList = Array.isArray(resolvedRoles.priority?.[role]) ? resolvedRoles.priority[role] : [];
   const priorityRank = key => { const i = priorityList.indexOf(key); return i < 0 ? Infinity : i; };
-  const statusRank = r => ['schedule_only', 'observed_available'].includes(r.status) ? 2 : Number(r.status === 'stale_recent');
+  const statusRank = readingStatusRank;
   known.sort((a, b) => {
+    if (legacyRoute) {
+      const aL = legacyRank.get(a.key);
+      const bL = legacyRank.get(b.key);
+      if (aL !== bL) return aL - bL;
+    }
     if (rawTargets.length > 0) {
       const aT = targetRank(a.key);
       const bT = targetRank(b.key);
       if (aT !== bT) return aT - bT;
+    }
+    // Paid subscriptions with a free slot — and codex, when its fastest observed pace
+    // cannot exhaust the window before reset — rank before every engine with a reading.
+    // Within the tier: a known reset first, earliest first (task 01MASSMV6GZ231ZP3GB69SF3RZ);
+    // unknown resets after, in the routing table's paid_subscriptions order, codex last.
+    // (The previous smallest-running/cap-ratio rule is retired.)
+    const aT2 = a.paidFreeSlot !== undefined || a.cannotExhaust !== undefined;
+    const bT2 = b.paidFreeSlot !== undefined || b.cannotExhaust !== undefined;
+    if (aT2 !== bT2) return aT2 ? -1 : 1;
+    if (aT2) {
+      // route5b point 6: a five_hour-expiry subscription sits at the very front of the
+      // tier while its window runs, ahead of every other free slot and codex's exception.
+      const aF = a.paidFreeSlot !== undefined && a.paidFreeSlot.front === true;
+      const bF = b.paidFreeSlot !== undefined && b.paidFreeSlot.front === true;
+      if (aF !== bF) return aF ? -1 : 1;
+      const tierResetMs = (h) => (h.paidFreeSlot !== undefined ? h.paidFreeSlot.resetMs : h.cannotExhaust.resetMs);
+      const aR = tierResetMs(a);
+      const bR = tierResetMs(b);
+      if (aR !== bR) return aR - bR;
+      const aO = a.paidFreeSlot !== undefined ? a.paidFreeSlot.order : paidSubOrder.size;
+      const bO = b.paidFreeSlot !== undefined ? b.paidFreeSlot.order : paidSubOrder.size;
+      if (aO !== bO) return aO - bO;
     }
     const aAhead = a.ahead === true ? 1 : 0;
     const bAhead = b.ahead === true ? 1 : 0;
@@ -989,9 +1519,15 @@ function selectEngine({
   const chosen = known[0];
   const overPace = chosen.reading.slack !== null && chosen.reading.slack < OVER_PACE_SLACK_FLOOR;
   const selectedBy = chosen.preferBehind === true ? 'behind_pace' : 'quota_score';
-  const selectionReason = chosen.preferBehind === true
-    ? 'behind_pace'
-    : (known[1]?.reading.status === 'stale_recent' && chosen.reading.status === 'fresh' ? 'fresh_before_stale_recent' : 'quota_score');
+  // A paid subscription picked through its free concurrent slot carries its own reason —
+  // never quota_score; the same tier's codex exception carries its own (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  const selectionReason = chosen.paidFreeSlot
+    ? 'paid_subscription_free_slot'
+    : chosen.cannotExhaust
+      ? 'cannot_exhaust_before_reset'
+      : chosen.preferBehind === true
+        ? 'behind_pace'
+        : (known[1]?.reading.status === 'stale_recent' && chosen.reading.status === 'fresh' ? 'fresh_before_stale_recent' : 'quota_score');
   const chosenBehindFields = behindSignals.get(chosen.key)?.fields || {};
 
   // role_models overrides the emitted model per role. An unpinned dispatch
@@ -1042,6 +1578,16 @@ function selectEngine({
     ...chosenBehindFields,
     over_pace: overPace,
     selected_by: selectedBy,
+    // An engine dispatched through its subscription's free slot WITHOUT a reading of
+    // its own has no usable quota reading: say so, never a fabricated 0% (task
+    // 01MASSMV6GZ231ZP3GB69SF3RZ). When the engine DOES have a reading but it is
+    // untrusted (route5b point 7 — a frozen gauge or a status other than "in use"),
+    // the pick is marked quota:"untrusted": treated as no reading, never as a full
+    // tank. A reading-holding engine admitted through the same tier (route6 point 4)
+    // keeps its reading and carries no quota marker.
+    ...(chosen.reading.status === 'paid_free_slot'
+      ? { quota: paceUntrusted[chosen.key] === true ? 'untrusted' : 'no_reading' }
+      : {}),
     low_keys: lowKeys,
     ...(role === 'implementer'
       ? { reviewer_exclude: REVIEWER_FAMILY_EXCLUDE[chosen.key] || [chosen.key] }
@@ -1049,6 +1595,8 @@ function selectEngine({
     role,
     qualified_source: resolvedQualifiedSource,
     pace_generated_at: paceGeneratedAt,
+    filtered: filteredList,
+    stopped: stoppedList,
     candidates,
     ranked_candidates: known.map((entry) => ({
       runner: entry.entry.runner ?? null,
@@ -1289,7 +1837,19 @@ function main(argv = process.argv.slice(2), env = process.env) {
   }
   const checkEndpoint = (ep, entry) => defaultCheckEndpoint(ep, env, entry);
   const dispatchCheap = Boolean(flags.dispatch && !flags.namedRunner && !flags.namedModel && !flags.namedEndpoint);
-  const paceRead = readPaceFile(flags.pace, env);
+  // Usage source (task 01MASSMV6GZ231ZP3GB69SF3RZ): the live quota table
+  // `fleet seats --quota --json` through the shared 60 s read cache. pace.v1.json is
+  // no longer read by default; an explicit --pace (or $AUTOPILOT_PACE_FILE) stays as
+  // the offline override (replay, tests). An unreadable table is all engines without
+  // a reading — the selection still answers through the paid-subscription path.
+  let paceRead;
+  const paceEnvOverride = typeof env.AUTOPILOT_PACE_FILE === 'string' && env.AUTOPILOT_PACE_FILE.trim() !== '';
+  if (flags.pace !== null || paceEnvOverride) {
+    paceRead = readPaceFile(flags.pace, env);
+  } else {
+    const quota = require('./lib/quota-table').paceFromQuota({ env, now: nowDate || undefined });
+    paceRead = { ok: true, path: quota.source, status: 'ok', error: null, pace: quota.pace };
+  }
   if (!paceRead.ok) {
     if (paceRead.status === 'missing') {
       if (!flags.dispatch) process.stderr.write(`pace-select.js: pace file not found: ${paceRead.path}\n`);
@@ -1355,6 +1915,7 @@ module.exports = {
   loadPools,
   loadRoles,
   mergePools,
+  engineFamilyOf,
   defaultCheckEndpoint,
   inAvailableWindow,
   seamDayBlock,

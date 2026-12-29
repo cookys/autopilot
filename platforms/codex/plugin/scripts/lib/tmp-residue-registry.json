@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-tpc-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Diff copy scanned for credentials before a pre-commit rework; removed right after the scan."
+  },
+  {
    "pattern": "autopilot-iso-tmp-*",
    "kind": "scratch",
    "owner": "scripts/isolated-run.sh",
@@ -241,6 +248,13 @@
    "reason": "dispatch/script scratch and logs"
   },
   {
+   "pattern": "dispatch-gw-relay-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/local-gateway-relay.sh",
+   "retention_days": 1,
+   "reason": "Per-dispatch loopback relay scratch for the local-gateway x-backend seal: -state (relay state), -ready (announced URL) and -backend (the x-backend record). Removed by local_gateway_relay_stop / local_gateway_backend_verdict on every normal and failed-start path; age-reaped if the dispatching rail is SIGKILLed. Holds backend ids only, never a key."
+  },
+  {
    "pattern": "dispatch-hetero-ocseal-sock-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",
@@ -260,6 +274,13 @@
    "owner": "scripts/dispatch-hetero.sh",
    "retention_days": 1,
    "reason": "opencode seal git setup scratch: object list and git stderr files; removed at function exit, age-reaped if the dispatcher is SIGKILLed mid-function."
+  },
+  {
+   "pattern": "autopilot-tpc-raw-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "pre-commit output staged for the credential and outbound scans in target_precommit_rework_once; removed on every return path, age-reaped if the dispatcher is SIGKILLed."
   },
   {
    "pattern": "dispatch-hetero-*",

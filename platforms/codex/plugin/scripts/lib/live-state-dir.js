@@ -140,9 +140,24 @@ function fstypeViaProcMounts(dir, procMountsPath) {
 }
 
 // The filesystem type of dir (findmnt, else /proc/mounts when findmnt is not on PATH), or null.
+// The answer for a given mountpoint is process-stable, and every live-dir read used to pay a
+// findmnt spawn for it (a per-dispatch cost on hot paths like pace-select). Cache the
+// default-exec lookups per nearest-existing ancestor; contexts that inject fakes (tests) or
+// a /proc/mounts override bypass the cache entirely.
+const fstypeCache = new Map();
+
 function fstypeOf(dir, ctx) {
+  const stockExec = (!ctx.execFile || ctx.execFile === nodeExecFileSync) && !ctx.procMountsPath;
+  if (!stockExec) {
+    const { fstype, notFound } = fstypeViaFindmnt(dir, ctx.execFile);
+    return notFound ? fstypeViaProcMounts(dir, ctx.procMountsPath) : fstype;
+  }
+  const target = nearestExistingAncestor(dir);
+  if (fstypeCache.has(target)) return fstypeCache.get(target);
   const { fstype, notFound } = fstypeViaFindmnt(dir, ctx.execFile);
-  return notFound ? fstypeViaProcMounts(dir, ctx.procMountsPath) : fstype;
+  const answer = notFound ? fstypeViaProcMounts(dir, ctx.procMountsPath) : fstype;
+  fstypeCache.set(target, answer);
+  return answer;
 }
 
 function isRamBacked(dir, ctx) {

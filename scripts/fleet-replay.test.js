@@ -579,6 +579,20 @@ test('courier patrol digest, wait_over and card-audit are no action', () => {
   }
 });
 
+test('courier prefixes after leading newlines are still classified', () => {
+  // Real fleet notifications carry a leading "\n" (see hooks/redo-on-reject.test.js).
+  const digest = classifyForRules(chatItem(COURIER, '\n[fleet patrol] 3 tasks ok'));
+  assert.equal(digest.disposition, 'no_action');
+  assert.equal(digest.rule, 'courier_digest');
+  assert.equal(digest.isResidue, false);
+  const result = classifyForRules(chatItem(COURIER, '\n[fleet result] task X done'));
+  assert.equal(result.rule, 'courier_result');
+  assert.equal(result.isResidue, false);
+  const escalation = classifyForRules(chatItem(COURIER, '\n\n[fleet patrol] escalation: lane stuck?'));
+  assert.equal(escalation.rule, 'courier_patrol_escalation');
+  assert.equal(escalation.isResidue, false);
+});
+
 test('courier line with an unknown prefix is unchanged (unclassified residue)', () => {
   const r = classifyForRules(chatItem(COURIER, '[fleet rule] task T1 something'));
   assert.equal(r.rule, 'unclassified');

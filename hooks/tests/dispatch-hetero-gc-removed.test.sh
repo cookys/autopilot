@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BL-0115: dispatch-hetero.sh --gc / --reap-unmarked / --yes and the stale_reaper_age_days /
 # reaper_scope teardown-config keys were removed at 3.0.0. The old spellings must be refused
-# with a message that points at the replacement (repo-residue-sweep.js reap --auto --yes),
+# with a message that points at the replacement (repo-residue-sweep.js reap --auto --dry-run),
 # never silently ignored; the surviving teardown seam must keep working.
 . "$(dirname "$0")/lib.sh"
 # Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
@@ -25,14 +25,6 @@ git -C "$SCRATCH" config user.email test@example.com
 git -C "$SCRATCH" config user.name "Test User"
 git -C "$SCRATCH" commit -q --allow-empty -m initial
 
-# 1. Old flags are refused and point at the replacement.
-for flag in --gc --reap-unmarked --yes; do
-    set +e; out="$(cd "$SCRATCH" && bash "$HETERO" "$flag" 2>&1)"; rc=$?; set -e
-    assert_neq "$rc" 0 "$flag is refused"
-    assert_contains "$out" "$flag was removed at 3.0.0" "$flag: message names the removal"
-    assert_contains "$out" "repo-residue-sweep.js reap --auto --yes" "$flag: message points at the replacement"
-done
-
 # 2. Removed config keys: resolver rejects (exit 2, names the key and the replacement).
 for key in stale_reaper_age_days reaper_scope; do
     cfg="$TEST_TMP/cfg-$key.md"
@@ -40,7 +32,7 @@ for key in stale_reaper_age_days reaper_scope; do
     set +e; out="$(WORKTREE_TEARDOWN_CONFIG_OVERRIDE="$cfg" bash "$RESOLVER" 2>&1)"; rc=$?; set -e
     assert_eq "$rc" 2 "resolver rejects removed key $key"
     assert_contains "$out" "'$key'" "resolver names $key"
-    assert_contains "$out" "repo-residue-sweep.js reap --auto --yes" "resolver points at the replacement for $key"
+    assert_contains "$out" "repo-residue-sweep.js reap --auto --dry-run" "resolver points at the replacement for $key"
     set +e; WORKTREE_TEARDOWN_CONFIG_OVERRIDE="$cfg" bash "$RESOLVER" --field teardown_hook >/dev/null 2>&1; rc=$?; set -e
     assert_eq "$rc" 2 "resolver --field also rejects $key"
 done

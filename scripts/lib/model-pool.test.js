@@ -723,6 +723,7 @@ function assertAllBuiltin(out, { localEnginesFeed = false } = {}) {
     // all-builtin load reports them as builtin too (a feed that omits them leaves them builtin).
     model_renames: 'builtin',
     runner_defaults: 'builtin',
+    dispatch_defaults: 'builtin',
   };
   assert.deepEqual(out.section_sources, expected);
   for (const key of Object.keys(expected)) assert.deepEqual(out.doc[key], out.builtin[key], key);

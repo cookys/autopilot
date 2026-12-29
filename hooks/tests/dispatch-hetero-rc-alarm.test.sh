@@ -58,18 +58,18 @@ run_dispatch() {
 fleet_lines() { [ ! -f "$FLEET_CALLS" ] && echo 0 || wc -l < "$FLEET_CALLS" | tr -d ' '; }
 runner_lines() { [ ! -f "$RUNNER_CALLS" ] && echo 0 || wc -l < "$RUNNER_CALLS" | tr -d ' '; }
 
-run_dispatch first --rc-alarm-label same-label --rc-alarm-owner "$OWNER"
+AUTOPILOT_RC_ALARM_LABEL=same-label AUTOPILOT_RC_ALARM_OWNER="$OWNER" run_dispatch first
 assert_eq 1 "$(runner_lines)" "first dispatch starts failing engine: $(cat "$RUNNER_CALLS" 2>/dev/null)"
 assert_eq 0 "$(fleet_lines)" "first failure sends no notice: $(cat "$FLEET_CALLS" 2>/dev/null) :: $(cat "$RUNNER_CALLS" 2>/dev/null)"
-run_dispatch second --rc-alarm-label same-label --rc-alarm-owner "$OWNER"
+AUTOPILOT_RC_ALARM_LABEL=same-label AUTOPILOT_RC_ALARM_OWNER="$OWNER" run_dispatch second
 assert_eq 2 "$(runner_lines)" 'second dispatch starts failing engine'
 assert_eq 2 "$(fleet_lines)" 'second failure notifies configured lead and owner'
 assert_contains "$(cat "$FLEET_CALLS")" '連續 2 次' 'second failure alarm message'
-run_dispatch third --rc-alarm-label same-label --rc-alarm-owner "$OWNER"
+AUTOPILOT_RC_ALARM_LABEL=same-label AUTOPILOT_RC_ALARM_OWNER="$OWNER" run_dispatch third
 assert_eq 3 "$(runner_lines)" 'third dispatch starts failing engine'
 assert_eq 4 "$(fleet_lines)" 'third failure sends count-three notice'
 assert_contains "$(tail -n 2 "$FLEET_CALLS")" '第 3 次失敗' 'third failure alarm message'
-run_dispatch fourth --rc-alarm-label same-label --rc-alarm-owner "$OWNER"
+AUTOPILOT_RC_ALARM_LABEL=same-label AUTOPILOT_RC_ALARM_OWNER="$OWNER" run_dispatch fourth
 assert_eq 3 "$(runner_lines)" 'blocked fourth dispatch does not start engine'
 assert_eq 6 "$(fleet_lines)" 'blocked label sends its single blocked notice'
 assert_eq 75 "$RUN_RC" 'blocked fourth dispatch exits 75'
@@ -82,7 +82,7 @@ assert_eq "$before" "$(fleet_lines)" 'dispatch without label never calls fake fl
 printf 'regular file\n' > "$TEST_TMP/not-a-directory"
 export XDG_RUNTIME_DIR="$TEST_TMP/not-a-directory/sub"
 before_runner="$(runner_lines)"
-run_dispatch broken-state-dir --rc-alarm-label broken-state-dir
+AUTOPILOT_RC_ALARM_LABEL=broken-state-dir run_dispatch broken-state-dir
 assert_eq "$((before_runner + 1))" "$(runner_lines)" 'state directory failure still starts engine'
 assert_contains "$(cat "$TEST_TMP/broken-state-dir.err")" 'rc-alarm: check failed rc=1, continuing' 'state directory failure warns and continues'
 export XDG_RUNTIME_DIR="$TEST_TMP/runtime"

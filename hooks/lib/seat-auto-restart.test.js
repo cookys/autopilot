@@ -294,6 +294,78 @@ test('restart and the boundary clear (no handoff) still hold shells and subagent
   }
 });
 
+test('a landed-handoff clear writes background.json (schema 1) beside the handoff: four items, flags, and the clear still goes', () => {
+  const fleet = fakeFleet();
+  try {
+    const hroot = path.join(fleet.dir, 'hroot');
+    const payload = {
+      background_tasks: [
+        { id: 'sh1', type: 'shell', status: 'running', description: 'build' },
+        { id: 'sh2', type: 'bash', status: 'running', description: 'test' },
+        { id: 'ag1', type: 'subagent', status: 'running', description: 'review' },
+        { id: 'sh3', type: 'shell', status: 'completed', description: 'done' },
+      ],
+      session_crons: [{ id: 'cr1', command: 'hourly sweep' }],
+    };
+    const r = call(fleet, { autoRestart: true }, {
+      payload,
+      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_HANDOFF_ROOT: hroot },
+    });
+    assert.equal(r.out.outcome, 'requested');
+    assert.ok(fleet.argv().some((a) => a[0] === 'seat' && a[1] === 'clear'), 'the clear itself is not held back by the sidecar write');
+    const file = path.join(hroot, 'worker--claude', 'background.json');
+    assert.ok(fs.existsSync(file), 'background.json lands in the seat handoff dir');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(v.schema_version, 1);
+    assert.equal(v.seat, 'worker--claude');
+    assert.equal(v.session_id, 'sid1');
+    assert.ok(Date.parse(v.written_at));
+    assert.deepEqual(v.items, [
+      { kind: 'shell', id: 'sh1', summary: 'build', survives_clear: true },
+      { kind: 'shell', id: 'sh2', summary: 'test', survives_clear: true },
+      { kind: 'subagent', id: 'ag1', summary: 'review', survives_clear: true },
+      { kind: 'cron', id: 'cr1', summary: 'hourly sweep', survives_clear: false },
+    ]);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('a landed-handoff clear with no background fields writes "items":null, not a fake empty list', () => {
+  const fleet = fakeFleet();
+  try {
+    const hroot = path.join(fleet.dir, 'hroot');
+    const r = call(fleet, { autoRestart: true }, {
+      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_HANDOFF_ROOT: hroot },
+    });
+    assert.equal(r.out.outcome, 'requested');
+    const file = path.join(hroot, 'worker--claude', 'background.json');
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.match(raw, /"items":null/);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('the boundary clear (no handoff) writes no background.json', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const prev = process.env.FLEET_ADDRESS;
+  try {
+    process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
+    const hroot = path.join(fleet.dir, 'hroot');
+    const out = requestAtBoundary({
+      sid: 'sid1', state: {}, stateDir: path.join(fleet.dir, 'state'), contextTokens: 150000,
+      payload: { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }], session_crons: [{ id: 'cr1' }] },
+      config: { autoRestart: true, autoRestartInclude: ['worker--claude'] },
+      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_HANDOFF_ROOT: hroot },
+    });
+    // a running shell still holds the boundary clear: the point is that no sidecar is written on the way
+    assert.equal(out.outcome, 'deferred');
+    assert.ok(!fs.existsSync(path.join(hroot, 'worker--claude', 'background.json')));
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});
+
 test('an unrecognised background task type counts as bound (conservative)', () => {
   const fleet = fakeFleet();
   try {

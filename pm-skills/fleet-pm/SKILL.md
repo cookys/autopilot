@@ -53,6 +53,6 @@ PM 席用的管理命令。一般席沒有這些權限。自己收發訊息、�
 | 翻舊單 | `fleet pm search <詞>`（只含最新 2000 筆） |
 | 操作員決策卡 | `fleet decision list`，舊的加 `--all`；單張 `fleet decision show <卡號>` |
 
-`fleet approve` 只有操作員本人能按，PM 席也不能代跑。操作員的答覆先核對再動手，做法在 fleet-usage 的 decisions.md。
+席位的權限確認框由 PM 讀完全文按；碰到紅線的才問操作員。操作員的答覆先核對再動手，做法在 fleet-usage 的 decisions.md。
 
 細節：[seats.md](seats.md)，要讀拒絕代碼、整條線的單、掛計畫時看。

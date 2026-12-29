@@ -44,6 +44,8 @@ const logFile = fs.existsSync(stateLog) ? stateLog : path.join(userRuntimeBase(p
 
 const bySeat = {};
 const byRole = {};
+const byModel = {};
+const byModelRole = {};
 const bySubagentType = {};
 let total = 0;
 let overrides = 0;
@@ -64,19 +66,25 @@ if (fs.existsSync(logFile)) {
     }
     const seat = row.seat || '(none)';
     const role = row.role || '(none)';
+    const model = row.model || '(none)';
     const st = row.subagent_type || '(empty)';
     bySeat[seat] = (bySeat[seat] || 0) + 1;
     byRole[role] = (byRole[role] || 0) + 1;
+    byModel[model] = (byModel[model] || 0) + 1;
+    if (!byModelRole[model]) byModelRole[model] = {};
+    byModelRole[model][role] = (byModelRole[model][role] || 0) + 1;
     bySubagentType[st] = (bySubagentType[st] || 0) + 1;
   }
 }
 
 if (jsonOut) {
-  process.stdout.write(`${JSON.stringify({ since: sinceSpec, total, overrides, by_override: byOverride, by_seat: bySeat, by_role: byRole, by_subagent_type: bySubagentType }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ since: sinceSpec, total, overrides, by_override: byOverride, by_seat: bySeat, by_role: byRole, by_model: byModel, by_model_role: byModelRole, by_subagent_type: bySubagentType }, null, 2)}\n`);
 } else {
   process.stdout.write(`Mechanical reroute report (since ${sinceSpec}): total=${total} overrides=${overrides}\n`);
   process.stdout.write(`  by override: ${JSON.stringify(byOverride)}\n`);
   process.stdout.write(`  by seat: ${JSON.stringify(bySeat)}\n`);
   process.stdout.write(`  by role: ${JSON.stringify(byRole)}\n`);
+  process.stdout.write(`  by model: ${JSON.stringify(byModel)}\n`);
+  process.stdout.write(`  by model x role: ${JSON.stringify(byModelRole)}\n`);
   process.stdout.write(`  by subagent_type: ${JSON.stringify(bySubagentType)}\n`);
 }

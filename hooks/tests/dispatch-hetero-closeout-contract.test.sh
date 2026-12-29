@@ -67,7 +67,7 @@ run_grok_root() { # stub branch task root
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 jget() { node -e 'const o=JSON.parse(process.argv[1]);let v=o;for(const k of process.argv[2].split("."))v=v?.[k];process.stdout.write(v===undefined||v===null?"":String(v))' "$1" "$2"; }
 
-STUB_C="$(mkstub grok-commit 'echo feature > feature.txt; mkdir -p target .scratch node_modules/p .target-local; echo o > target/x.o; echo s > .scratch/y; echo m > node_modules/p/i.js; echo t > .target-local/z')"
+STUB_C="$(mkstub grok-commit 'echo feature > feature.txt; mkdir -p target .scratch node_modules/p .target-local .tmp/x; echo cache > .tmp/x/y; echo o > target/x.o; echo s > .scratch/y; echo m > node_modules/p/i.js; echo t > .target-local/z')"
 OUT="$(run_grok "$STUB_C" feat/keep-a 01MA5P31X7ZBGZS5WVABSE8FA1)"; J="$(last_json "$OUT")"
 assert_eq "$(jget "$J" status)" committed "(a) status committed"
 KPATH="$(jget "$J" path)"
@@ -77,7 +77,7 @@ git -C "$SBX" worktree list --porcelain | grep -qxF "worktree $KPATH" || fail "(
 # (d) junk never committed (status committed above also proves the wrapper judged the tree clean)
 FILES="$(git -C "$SBX" show --name-only --format= "feat/keep-a")"
 assert_contains "$FILES" feature.txt "(d) real file committed"
-for junk in target/ .scratch/ node_modules/ .target-local/; do
+for junk in target/ .scratch/ node_modules/ .target-local/ .tmp/; do
   assert_not_contains "$FILES" "$junk" "(d) $junk not in commit"
 done
 

@@ -196,3 +196,25 @@ test('ownread control: scripts that read the config dir stay denied', () => {
   put(path.join(cwd, 'cats.sh'), `cat "$HOME/${DOT}/settings.json"\n`);
   denied('bash cats.sh');
 });
+
+// 2026-12-29：預設設定根（<HOME>/.claude，受保護）下，本席對話檔接 2>&1 被當成寫入而擋。
+// 上面的帳號池目錄不在 .claude 底下，測不到這條。
+const def = path.join(home, DOT);
+const defOwn = put(path.join(def, 'projects', ownHash, 'one.jsonl'), PAYLOAD);
+const defOther = put(path.join(def, 'projects', '-other', 'two.jsonl'), PAYLOAD);
+put(path.join(cwd, 'waste.py'), 'import sys\nprint(len(sys.argv))\n');
+const out = path.join(temp, 'out');
+const piped = (target) => `python3 -I ${path.join(cwd, 'waste.py')} ${target} --subs --out ${out} 2>&1 | tail -5 | cut -c1-300`;
+
+test('ownread default config: own transcript with 2>&1, with and without nice', () => {
+  for (const command of [piped(defOwn), `nice ${piped(defOwn)}`, `nice -n 10 ${piped(defOwn)}`]) allowed(command, def);
+});
+
+test('ownread default config control: other project, writes and logins stay denied', () => {
+  for (const target of [defOther, settings, secrets, path.join(def, '.credentials.json')]) denied(`nice ${piped(target)}`, def);
+  denied(`nice ${piped(defOwn)} > ${defOwn}`, def);
+  denied(`nice python3 -I waste.py ${defOwn} 2>&1 >> ${defOwn}`, def);
+  denied(`nice python3 -I waste.py ${defOwn} --out ${defOwn} 2>&1`, def);
+  denied(`nice python3 -I waste.py ${defOwn} ${settings} 2>&1`, def);
+  denied(`nice python3 -I ${defOwn} 2>&1`, def);
+});

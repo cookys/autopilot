@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_DISPATCH_REMOVE_OWN_WT=0
 # Exercise the worktree collapse/expand rail through the real dispatcher using a disposable
 # agy runner (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Assertions put actual first.
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -321,11 +322,13 @@ assert_eq "$([ -f "$wt_lp/root.txt" ] && echo present || echo absent)" "present"
 
 # 9) a verify_failed dispatch (exit 3, status unchanged) collapses its own tree too; the
 #    uncommitted edits the failing verify left behind are saved first (--save-dirty) and
-#    survive a collapse/expand round trip byte-identically.
+#    survive a collapse/expand round trip byte-identically. The failing command is red only
+#    on the tip (prompt-copy.txt exists only there) — a base-red command now classifies
+#    verify_inconclusive instead of verify_failed.
 new_repo vf no
 vf_rc=0
 OUT="$(cd "$SBX" && "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
-  --verify-cmd 'printf modified >> data/tracked.txt; printf untracked-dirt > verify-dirt.txt; exit 1' 2>&1)" || vf_rc=$?
+  --verify-cmd 'if test -f prompt-copy.txt; then printf modified >> data/tracked.txt; printf untracked-dirt > verify-dirt.txt; exit 1; fi; exit 0' 2>&1)" || vf_rc=$?
 J="$(last_json "$OUT")"; EXIT="$vf_rc"
 assert_eq "$EXIT" 3 "verify_failed dispatch exits 3: $OUT"
 assert_eq "$(jget "$J" status)" "verify_failed" "status stays verify_failed"
@@ -373,7 +376,7 @@ assert_eq "$(clean_verdict "$wt_pc")" "" "expanded precommit tree reads clean"
 new_repo ownwt no
 reuse_rc=0
 OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
-  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'exit 1' 2>&1)" || reuse_rc=$?
+  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'test ! -f prompt-copy.txt' 2>&1)" || reuse_rc=$?
 J="$(last_json "$OUT")"; EXIT="$reuse_rc"
 assert_eq "$EXIT" 3 "own-tree verify_failed round 1 exits 3: $OUT"
 assert_eq "$(jget "$J" worktree_collapse_reason)" "caller_keeps" "round 1 keeps the tree for the lease"
@@ -381,12 +384,12 @@ wt_own="$(jget "$J" worktree)"
 touch "$TEST_TMP/round2.flag"
 reuse_rc=0
 OUT="$(cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --base "$(jget "$J" commit)" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
-  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'exit 1' \
+  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'test ! -f reuse-round2.txt' \
   --reuse-worktree "$wt_own" --expected-worktree-instance "$(wt_instance_sha "$wt_own")" 2>&1)" || reuse_rc=$?
 J="$(last_json "$OUT")"; EXIT="$reuse_rc"
 rm -f "$TEST_TMP/round2.flag"
-assert_eq "$EXIT" 3 "reused-tree verify_failed round 2 exits 3: $OUT"
-assert_eq "$(jget "$J" status)" "verify_failed" "round 2 status stays verify_failed"
+assert_eq "$EXIT" 3 "reused-tree verify round 2 exits 3: $OUT"
+assert_eq "$(jget "$J" status)" "verify_failed" "round 2 status is verify_failed"
 assert_eq "$(jget "$J" worktree_collapsed)" "false" "reused tree is not collapsed"
 assert_eq "$(jget "$J" worktree_collapse_reason)" "not_own_worktree" "reused tree records not_own_worktree"
 assert_eq "$([ -f "$wt_own/root.txt" ] && echo present || echo absent)" "present" "reused tree keeps its files"
@@ -397,8 +400,13 @@ assert_eq "$([ -f "$wt_own/root.txt" ] && echo present || echo absent)" "present
 new_repo live no
 cat > "$TEST_TMP/lock-to-dir.sh" <<'EOF'
 #!/usr/bin/env bash
-node -e 'const fs=require("fs");fs.unlinkSync(".autopilot-worktree.lock");fs.mkdirSync(".autopilot-worktree.lock")'
-exit 1
+# Red only on the tip (prompt-copy.txt exists only there): the base run exits 0, so the
+# run classifies verify_failed, not verify_env_error / verify_inconclusive.
+if test -f prompt-copy.txt; then
+  node -e 'const fs=require("fs");fs.unlinkSync(".autopilot-worktree.lock");fs.mkdirSync(".autopilot-worktree.lock")'
+  exit 1
+fi
+exit 0
 EOF
 chmod +x "$TEST_TMP/lock-to-dir.sh"
 live_rc=0

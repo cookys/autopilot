@@ -287,6 +287,19 @@
         "skills/dev-flow/SKILL.md",
         "profiles/"
       ]
+    },
+    {
+      "id": "check-skill-gates",
+      "title": "per-role skill-listing defaults (config/skill-gates.json) vs skills/ on disk",
+      "generator": null,
+      "check": "node scripts/skill-gates.js --check",
+      "fix": "align config/skill-gates.json with skills/*/SKILL.md (unknown skill keys or bad values); measure with `node scripts/skill-gates.js --measure`",
+      "tier": "both",
+      "trigger": [
+        "config/skill-gates.json",
+        "scripts/skill-gates.js",
+        "skills/"
+      ]
     }
   ]
 }

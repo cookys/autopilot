@@ -18,10 +18,25 @@
 //   Endpoint allowlisted and V set but not a ULID                      -> no header, and one stderr line
 //       `<rail>: AUTOPILOT_UPSTREAM_TASK_ID is not a ULID; X-Fleet-Task not sent`.
 //
+// Seat line (local-gateway x-fleet-seat): the gateway also wants to know WHICH SEAT is in use.
+//   resolveFleetSeat resolves it in the same order scripts/dispatch-board-publish.js ownSeatNames
+//   uses: AUTOPILOT_REQUESTER_MEMBER, then FLEET_ADDRESS, then FLEET_SEAT, and only when none of
+//   those is set the session identity (lib/fleet-task.js ownerAddress, lazy-required: the
+//   X-Fleet-Task path above never loads it). The value is the `@`-suffixed part stripped off,
+//   then the last `/` segment taken. The result is sent only when it is non-empty, made up
+//   entirely of A-Za-z0-9._- and not `fleet-cli` (the fleet CLI's own whoami member, never a
+//   seat): no guessing, no 'autopilot'-style default. Otherwise '' -> no line.
+//
 // CLI (the bash rails): node lib/fleet-task-header.js --rail <rail-name> [--endpoint <name>]
 //   stdout: the ANTHROPIC_CUSTOM_HEADERS value (`X-Fleet-Task: V`) or nothing.
 //   stderr: the refusal line above when endpoint is allowlisted and V is set but invalid.
 //   exit 0 in every case — a bad id degrades to no header, never a failed dispatch.
+//   node lib/fleet-task-header.js --seat
+//     stdout: the local-gateway seat line `x-fleet-seat: <seat>` or nothing; stderr stays
+//     empty; exit 0 in every case. The four dispatch entry points (dispatch-hetero.sh,
+//     dispatch-review.sh, dispatch-author.sh, dispatch-readback.sh) call it once where they
+//     already send x-lane and append the line after the x-lane line; an empty answer leaves
+//     the header byte-identical to before the seat line existed.
 //
 // API (the Node dispatchers):
 //   parseGatewayAllowlist(raw) -> string[] (trimmed, lowercased, non-empty, deduplicated)
@@ -32,6 +47,9 @@
 //     ok:false, id:''       gateway endpoint + invalid id — send nothing; print warnLine('<rail>') once
 //   headerLine(id) -> 'X-Fleet-Task: <id>' or '' (the ANTHROPIC_CUSTOM_HEADERS value)
 //   warnLine(rail) -> the exact stderr refusal line
+//   resolveFleetSeat(env?) -> the seat name this process runs under, or '' (see below)
+//   seatHeaderLine(seat) -> 'x-fleet-seat: <seat>' or ''
+//   parseSeatLine(line) -> the seat value out of the lib's own `--seat` line, '' for anything else
 'use strict';
 
 const fs = require('fs');
@@ -99,21 +117,69 @@ function warnLine(rail) {
   return `${rail}: ${SOURCE_ENV} is not a ULID; ${HEADER_NAME} not sent`;
 }
 
+// ---- local-gateway seat line (x-fleet-seat) ----------------------------------------------------------
+const SEAT_HEADER_NAME = 'x-fleet-seat';
+// Resolution order: scripts/dispatch-board-publish.js ownSeatNames (one order, never a second one).
+const SEAT_SOURCE_ENVS = Object.freeze(['AUTOPILOT_REQUESTER_MEMBER', 'FLEET_ADDRESS', 'FLEET_SEAT']);
+const SEAT_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const FLEET_CLI_MEMBER = 'fleet-cli';
+
+function resolveFleetSeat(env) {
+  const e = env || process.env;
+  let raw = '';
+  for (const key of SEAT_SOURCE_ENVS) {
+    const v = e[key];
+    if (typeof v === 'string' && v.trim() !== '') { raw = v; break; }
+  }
+  if (raw === '') {
+    // Only the last resort touches the session identity: ownerAddress may spawn the fleet
+    // binary, so the env-var path above never loads (or runs) it.
+    try {
+      // eslint-disable-next-line global-require
+      const { ownerAddress } = require('./fleet-task');
+      raw = String(ownerAddress() || '');
+    } catch (_) {
+      raw = '';
+    }
+  }
+  const seat = String(raw).trim().replace(/@.*$/, '').split('/').pop();
+  if (!seat || seat === FLEET_CLI_MEMBER || !SEAT_NAME_RE.test(seat)) return '';
+  return seat;
+}
+
+function seatHeaderLine(seat) {
+  return seat ? `${SEAT_HEADER_NAME}: ${seat}` : '';
+}
+
+// The header value back out of the lib's own `--seat` stdout: exactly one `x-fleet-seat: <seat>`
+// line whose seat matches the charset, else '' (an unvalidated value never becomes a header —
+// the same discipline the X-Fleet-Task line keeps for the ULID).
+function parseSeatLine(line) {
+  const m = new RegExp(`^${SEAT_HEADER_NAME}: ([A-Za-z0-9._-]+)$`).exec(String(line == null ? '' : line).trim());
+  return m ? m[1] : '';
+}
+
 module.exports = {
   HEADER_NAME,
   SOURCE_ENV,
   GATEWAY_ENV,
   GATEWAY_CONFIG_KEY,
+  SEAT_HEADER_NAME,
+  SEAT_SOURCE_ENVS,
   parseGatewayAllowlist,
   readGatewayAllowlist,
   resolveFleetTask,
   headerLine,
   warnLine,
+  resolveFleetSeat,
+  seatHeaderLine,
+  parseSeatLine,
 };
 
 if (require.main === module) {
   let rail = 'dispatch';
   let endpoint = '';
+  let seatMode = false;
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--rail' && i + 1 < argv.length) {
@@ -122,7 +188,16 @@ if (require.main === module) {
       endpoint = argv[++i] || '';
     } else if (argv[i].startsWith('--endpoint=')) {
       endpoint = argv[i].slice('--endpoint='.length);
+    } else if (argv[i] === '--seat') {
+      seatMode = true;
     }
+  }
+  if (seatMode) {
+    // `x-fleet-seat: <seat>` or nothing; exit 0 in every case; nothing on stderr — the seat
+    // name is a header value, never a log line.
+    const seatLine = seatHeaderLine(resolveFleetSeat(process.env));
+    if (seatLine) process.stdout.write(`${seatLine}\n`);
+    process.exit(0);
   }
   const { ok, id } = resolveFleetTask(process.env[SOURCE_ENV], endpoint);
   if (!ok) process.stderr.write(`${warnLine(rail)}\n`);

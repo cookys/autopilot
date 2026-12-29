@@ -37,7 +37,7 @@
 #       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; when it resolves in a repo here,
 #                               #   the review runs in a detached --detach worktree pinned AT that commit (C5
 #                               #   01MA1HY7AEYEPF35RGCFV7XERG) and the receipt records read_sha = the commit read.
-#                               #   An unresolvable sha fails open: the old cwd behavior, no read_sha, no refusal.
+#                               #   An unreadable sha or failed pin returns no_verdict without starting a reviewer.
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
@@ -373,6 +373,13 @@ MAX_TOKENS=""; MAX_TOKENS_SUPPLIED=0; MAX_TOKENS_PARSE_ERROR=""
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 IMPLEMENTER_FAMILY=""     # --implementer-family; empty infers from dispatch records, else unknown (never openai)
 FAMILY_GUARD_REFUSE=0     # 1 when a retreat has no cross-family rung left
+# Reviewer-seat booking (fleet task 01MASSMWFWAHW21FTJZ7X6772T): REVIEWER_BOOKED_JSON is the
+# matched dispatch record's reviewer_booked object (empty = none found), REVIEWER_BOOKED_RUN_ID
+# the run that booked it, and REVIEWER_BOOKING_JSON the {used, reason|run_id} record the
+# result JSON carries.
+REVIEWER_BOOKED_JSON=""
+REVIEWER_BOOKED_RUN_ID=""
+REVIEWER_BOOKING_JSON=""
 FLEET_TASK_ARG=""         # --fleet-task; caller-declared 26-code task id, fallback for the usage-ledger binding
 # R1 detach coords (all OPTIONAL; absent ⇒ byte-identical inline behavior). When supplied AND
 # DISPATCH_DETACH!=0 (default on), the review runs inside a kill-surviving setsid session that
@@ -682,10 +689,9 @@ review_bind_upstream_task_from_spec_and_parent || true
 # stale worktree reviewed stale code while the receipt claimed the caller's head. When
 # --head-sha resolves in a repo, the review now runs in a detached `git worktree add` pinned AT
 # that commit; the commit actually read is recorded as read_sha on every JSON emit path and in
-# the run manifest. Fail-open by design: an unresolvable sha (or a failed worktree add) keeps
-# the OLD cwd behavior with one stderr line and no read_sha — the pin is additive, never a new
-# dispatch blocker. The caller's worktree is never switched or modified; the pin worktree is
-# removed (and pruned) by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
+# the run manifest. An unresolvable sha or failed worktree add returns no_verdict before
+# starting a reviewer. The caller's worktree is never switched or modified; the pin worktree is
+# removed by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
 #
 # `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
 # against the branch), so the caller's HEAD and toplevel are captured here — before any cd —
@@ -695,15 +701,20 @@ review_bind_upstream_task_from_spec_and_parent || true
 # after it replaces the early EXIT trap.
 review_headlock_teardown() {
   [ -n "${HEADLOCK_CWD:-}" ] || return 0
-  if [ -n "${HEADLOCK_REPO:-}" ]; then
-    git -C "$HEADLOCK_REPO" worktree remove --force -- "$HEADLOCK_CWD" >/dev/null 2>&1 || true
-    git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
-  fi
-  local _hl_parent=""
+  local _hl_parent="" _hl_err="" _hl_rc=0
   _hl_parent="$(dirname -- "$HEADLOCK_CWD")"
-  rm -rf -- "$HEADLOCK_CWD"
-  if [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && [ "$_hl_parent" != "." ]; then
-    rm -rf -- "$_hl_parent"
+  # 只移除本次建的那一棵；移不掉（例如有沒提交的內容）就印路徑和原因並留著。
+  if [ -n "${HEADLOCK_REPO:-}" ]; then
+    _hl_err="$(LC_ALL=C git -C "$HEADLOCK_REPO" worktree remove -- "$HEADLOCK_CWD" 2>&1)" || _hl_rc=$?
+    # add 失敗、根本沒建出來的情況不算移除失敗。
+    if [ "$_hl_rc" -ne 0 ] && [ ! -e "$HEADLOCK_CWD" ]; then
+      case "$_hl_err" in *"is not a working tree"*) _hl_rc=0 ;; esac
+    fi
+  fi
+  if [ "$_hl_rc" -ne 0 ]; then
+    printf 'dispatch-review: 工作樹沒有移除，保留在 %s：%s\n' "$HEADLOCK_CWD" "$_hl_err" >&2
+  else
+    rmdir -- "$_hl_parent" 2>/dev/null || true
   fi
   HEADLOCK_CWD=""
   HEADLOCK_REPO=""
@@ -742,29 +753,32 @@ review_head_sha_pin() {
     done
   fi
   if [ -z "$_repo" ]; then
-    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… does not resolve in a reachable repo; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 提交 ${HEAD_SHA:0:12} 在目前目錄與 --diff-file 所在處都找不到 — 在含該提交的 repo 目錄起跑"
+    return 1
   fi
   # (c) The pinned commit, canonicalized (rev-parse fails on a bad object). `--end-of-options`
   # keeps a leading-dash value from being parsed as a rev-parse flag (`--` would make it a path).
   local _commit _lock_tmp
   _commit="$(git -C "$_repo" rev-parse --verify --end-of-options "${HEAD_SHA}^{commit}" 2>/dev/null)" || {
-    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… unresolvable in ${_repo}; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 提交 ${HEAD_SHA:0:12} 在目前目錄與 --diff-file 所在處都找不到 — 在含該提交的 repo 目錄起跑"
+    return 1
   }
   # (d) Pin worktree under TMPDIR (dispatch scratch precedent). Arm the EXIT trap BEFORE mktemp
   # so a precondition exit (cleanup is not defined yet) still deregisters the worktree.
   trap review_headlock_teardown EXIT
-  _lock_tmp="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>/dev/null)" || {
-    echo "dispatch-review: could not create the head-sha pin worktree dir; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+  local _tmp_err
+  _tmp_err="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>&1)" || {
+    HEADLOCK_FAILURE="沒讀到: 無法建立工作樹暫存目錄: $_tmp_err"
+    return 1
   }
+  _lock_tmp="$_tmp_err"
   HEADLOCK_CWD="$_lock_tmp/wt"
   HEADLOCK_REPO="$_repo"   # set before add so a failed add is still deregistered
-  if ! git -C "$_repo" worktree add --detach -- "$HEADLOCK_CWD" "$_commit" >/dev/null 2>&1; then
+  local _pin_error
+  if ! _pin_error="$(git -C "$_repo" worktree add --detach -- "$HEADLOCK_CWD" "$_commit" 2>&1)"; then
     review_headlock_teardown
-    echo "dispatch-review: git worktree add --detach failed for ${_commit:0:12}; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 工作樹建立失敗: $_pin_error"
+    return 1
   fi
   # The cd below moves the cwd for the WHOLE run: a relative --diff-file/--spec-file/--pack-file
   # would stop resolving (their -f preconditions run after this function). Absolutize the ones the
@@ -786,14 +800,19 @@ review_head_sha_pin() {
     printf -v "$_rl_var" '%s' "$_rl_dir/$(basename -- "$_rl")"
   done
   if ! cd -- "$HEADLOCK_CWD"; then
-    echo "dispatch-review: could not enter the head-sha pin worktree; reviewing the cwd as before (no read_sha)" >&2
+    HEADLOCK_FAILURE="沒讀到: 無法進入工作樹 $HEADLOCK_CWD"
     review_headlock_teardown
-    return 0
+    return 1
   fi
   READ_SHA="$_commit"
   return 0
 }
-review_head_sha_pin
+if ! review_head_sha_pin; then
+  # The standard emitter is defined later, after runner setup. Fail here so no
+  # endpoint probe or automatic seat selection can run on missing evidence.
+  node -e 'const [runner,model,error]=process.argv.slice(1); console.log(JSON.stringify({runner,model,status:"no_verdict",verdict:null,findings:"",no_finding_proof:null,raw_log:"",error,usage:null,unratified_verdict:null,claude_home_deny_hits:0}).replace(/":/g, "\": "))' "${RUNNER:-}" "${MODEL:-}" "$HEADLOCK_FAILURE"
+  exit 1
+fi
 
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
@@ -836,6 +855,18 @@ _local_runner_fields() {
 PROBE_JSON=""
 SERVED_BY=""
 SERVED_MODEL=""
+# 01MAY3M5MHDSBVBNB6X6K65ZMS: which backend ACTUALLY answered, read from the local relay's
+# x-backend record. SERVED_MODEL comes from the executor's own transcript and cannot be
+# trusted — a gateway can name a stand-in behind the requested model and served_model will
+# still read like the requested one. X_BACKEND_ATTEMPTED is set when this run routed through a
+# listed local endpoint, so the result JSON gains "x_backend" (null when unobtainable) and the
+# family-exclusivity gate below applies. Empty on every non-local path, keeping those key sets
+# byte-identical.
+X_BACKEND=""
+X_BACKEND_VALID=""
+X_BACKEND_GATE_REASON=""
+X_BACKEND_FAMILY=""
+X_BACKEND_ATTEMPTED=0
 FALLBACK_JSON=""
 FALLBACK_LOG_ROW=""
 PACE_CHOICE_JSON=""
@@ -896,6 +927,22 @@ review_probe_suffix() {
   else
     _s="${_s}, \"served_model\": null"
   fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS: x_backend is emitted ONLY on a local-gateway path, so every
+  # non-local result keeps its exact key set. null means the header could not be obtained —
+  # which the family gate treats as NOT a valid review, not as a neutral unknown.
+  if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    if [ -n "${X_BACKEND:-}" ]; then
+      _s="${_s}, \"x_backend\": \"$(_rv_esc "$X_BACKEND")\""
+    else
+      _s="${_s}, \"x_backend\": null"
+    fi
+  fi
+  # Reviewer-seat booking outcome (01MASSMWFWAHW21FTJZ7X6772T): {used: true, run_id} when the
+  # booked seat ran, {used: false, reason} when it did not (explicit / no_booking / same_family /
+  # a preflight skip reason). Present on every result emitted after the seat was chosen.
+  if [ -n "${REVIEWER_BOOKING_JSON:-}" ]; then
+    _s="${_s}, \"reviewer_booking\": ${REVIEWER_BOOKING_JSON}"
+  fi
   printf '%s' "$_s"
 }
 # 01MAHKD57QE2GQD5DT809D976X: the one-shot no-verdict-frame engine switch re-runs this
@@ -936,11 +983,8 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
 # assuming openai. When nothing can be inferred it defaults to `unknown`, and with
 # `unknown` the family guard skips nothing (GLM remains eligible). A retreat walks
 # routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude), never choosing codex.
-family_guard_bind() {
-  if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
-    return 0
-  fi
-  local _br="" _wt="" _gdir="" _inf_json="" _fam=""
+family_guard_lookup_json() { # prints the seat-fallback infer-family JSON for this review's coords
+  local _br="" _wt="" _gdir=""
   _wt="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   _br="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   _gdir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
@@ -950,12 +994,38 @@ family_guard_bind() {
   [ -n "$_br" ] && [ "$_br" != "HEAD" ] && _args+=(--branch "$_br")
   [ -n "$_gdir" ] && _args+=(--git-common-dir "$_gdir")
   [ -n "${RUN_ID:-}" ] && _args+=(--run-id "$RUN_ID")
-  _inf_json="$(node "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${_args[@]}" 2>/dev/null)" || _inf_json=""
+  node "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${_args[@]}" 2>/dev/null || true
+}
+
+# Booking half of the same lookup (01MASSMWFWAHW21FTJZ7X6772T): the reviewer_booked object
+# of the dispatch record the family inference matched, verbatim, plus the run that booked it.
+reviewer_booking_from_json() { # <infer-family JSON>
+  REVIEWER_BOOKED_JSON="$(node -e '
+try { const j = JSON.parse(process.argv[1] || "null"); if (j && j.booking) process.stdout.write(JSON.stringify(j.booking)); } catch {}
+' "${1:-}" 2>/dev/null)" || REVIEWER_BOOKED_JSON=""
+  REVIEWER_BOOKED_RUN_ID="$(node -e '
+try { const j = JSON.parse(process.argv[1] || "null"); if (j && j.booking) process.stdout.write(String(j.booking_run_id || "")); } catch {}
+' "${1:-}" 2>/dev/null)" || REVIEWER_BOOKED_RUN_ID=""
+}
+
+family_guard_bind() {
+  if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
+    # The family came from the caller; the booking lookup still runs so a named family
+    # never disables booking consumption (the record match is the same one).
+    REVIEWER_BOOKED_JSON="" ; REVIEWER_BOOKED_RUN_ID=""
+    if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
+      reviewer_booking_from_json "$(family_guard_lookup_json)"
+    fi
+    return 0
+  fi
+  local _inf_json="" _fam=""
+  _inf_json="$(family_guard_lookup_json)"
   _fam="$(node -e '
 try { const j = JSON.parse(process.argv[1]); process.stdout.write(String(j && j.family ? j.family : "unknown")); }
 catch { process.stdout.write("unknown"); }
 ' "$_inf_json" 2>/dev/null)" || _fam="unknown"
   IMPLEMENTER_FAMILY="${_fam:-unknown}"
+  reviewer_booking_from_json "$_inf_json"
 }
 
 _review_family_of() {
@@ -982,6 +1052,57 @@ family_guard_same() {
   return 1
 }
 
+# Booking consumption (01MASSMWFWAHW21FTJZ7X6772T). Called ONLY when no runner/model was
+# named, after family_guard_bind filled REVIEWER_BOOKED_JSON. When the booked seat is
+# usable it becomes the review seat (RUNNER/MODEL/ENDPOINT) and the result records
+# {used: true, run_id}; any refusal (same family as the author, quota spent, auth missing,
+# CN-barred, nothing booked) records {used: false, reason} and leaves the default pace
+# selection to run exactly as before — the booked key is then excluded from that selection
+# so the retreat lands elsewhere. Reads only the capacity table, the runs manifests and the
+# existing gate rules (engine-preflight never invokes a runner; cn gate never calls a model).
+reviewer_booking_consume() {
+  REVIEWER_BOOKING_JSON='{ "used": false, "reason": "no_booking" }'
+  [ -n "${REVIEWER_BOOKED_JSON:-}" ] || return 0
+  local _eng _runner _model _ep _fam _pf_json _pf_rc=0
+  _eng="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.engine==null?"":String(j.engine))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _eng=""
+  [ -n "$_eng" ] || return 0
+  _runner="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.runner==null?"":String(j.runner))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _runner=""
+  _model="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.model==null?"":String(j.model))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _model=""
+  _ep="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.endpoint==null?"":String(j.endpoint))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _ep=""
+  _fam="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.family==null?"":String(j.family))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _fam=""
+  [ -n "$_runner" ] && [ -n "$_model" ] || return 0
+  # Same family as the author: the booking is stale relative to the re-inferred family.
+  if [ -n "$_fam" ] && family_guard_same "$_fam"; then
+    REVIEWER_BOOKING_JSON='{ "used": false, "reason": "same_family" }'
+    return 0
+  fi
+  # Availability: quota table + recent manifests + (codex) auth, all local reads.
+  # engine-preflight exits 0 when a candidate clears and 3 when every candidate is
+  # skipped — 3 still carries the {chosen:null, skipped:[{reason}...]} JSON on stdout.
+  _pf_json="$(node "$_REVIEW_SELF_DIR/lib/engine-preflight.js" \
+    --candidates-json "[{\"runner\":\"$(printf '%s' "$_runner" | sed 's/["\\]/\\&/g')\",\"model\":\"$(printf '%s' "$_model" | sed 's/["\\]/\\&/g')\"}]" 2>/dev/null)" || _pf_rc=$?
+  if { [ "$_pf_rc" -ne 0 ] && [ "$_pf_rc" -ne 3 ]; } || [ -z "$_pf_json" ]; then
+    REVIEWER_BOOKING_JSON='{ "used": false, "reason": "unavailable" }'
+    _ps_args+=(--exclude "$_eng")
+    return 0
+  fi
+  local _pf_chosen
+  _pf_chosen="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.chosen&&j.chosen.runner?j.chosen.runner:"")}catch{}' "$_pf_json" 2>/dev/null)" || _pf_chosen=""
+  if [ -z "$_pf_chosen" ]; then
+    local _pf_reason
+    _pf_reason="$(node -e 'try{const j=JSON.parse(process.argv[1]);const s=Array.isArray(j.skipped)?j.skipped:[];process.stdout.write(s.length&&s[0].reason?String(s[0].reason):"unavailable")}catch{}' "$_pf_json" 2>/dev/null)" || _pf_reason="unavailable"
+    REVIEWER_BOOKING_JSON="{ \"used\": false, \"reason\": \"$(_rv_esc "$_pf_reason")\" }"
+    _ps_args+=(--exclude "$_eng")
+    return 0
+  fi
+  # The seat clears its preflight: use it. The caller-named endpoint (if any) wins.
+  RUNNER="$_runner"
+  MODEL="$_model"
+  if [ "${ENDPOINT_SUPPLIED:-0}" -ne 1 ] && [ -n "$_ep" ]; then ENDPOINT="$_ep"; fi
+  REVIEWER_BOOKING_JSON="{ \"used\": true, \"run_id\": \"$(_rv_esc "${REVIEWER_BOOKED_RUN_ID:-}")\" }"
+  return 0
+}
+
 # Reviewer retreat must not land on a restricted cloud operator for private repository work.
 # Exit 0 when the operator/workdir/brief gate allows this rung.
 cn_gate_reviewer_ok() {
@@ -993,12 +1114,21 @@ cn_gate_reviewer_ok() {
   return 0
 }
 
+# BL-0591: exit 0 when the rung names the endpoint that just failed the probe. A rung that
+# names no endpoint is never skipped.
+family_guard_endpoint_avoided() { # $1 rung endpoint  $2 endpoint to avoid
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ "$1" = "$2" ]
+}
+
 # $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
 # $6 exclude (optional): a model to skip — the post-failure retreat passes the failed model
 #    so the re-selection can only land on a DIFFERENT seat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+# $7 avoid_endpoint (optional): an endpoint to skip — the post-probe retreat passes the endpoint
+#    that just failed so the walk tries the NEXT eligible rung instead of the caller refusing the
+#    whole retreat (BL-0591). Every other caller omits it and keeps its behaviour.
 # Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
 family_guard_select() {
-  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" avoid_ep="${7:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
   local has_override="0" custom_prefs="0" custom_rung="0"
   _FG_ENGINE=""
   _FG_EFFORT=""
@@ -1029,7 +1159,9 @@ process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
 
   if [[ "$has_override" == "1" && "$custom_rung" == "1" && "$run" != "codex" && -n "$eng" && -n "$eff" && -n "$run" ]]; then
     if ! family_guard_same "$eng"; then
-      if cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
+      if family_guard_endpoint_avoided "$rung_ep" "$avoid_ep"; then
+        echo "family-guard: skipping rung ${eng}/${eff}@${run}#${rung_ep} (endpoint ${avoid_ep} just failed)" >&2
+      elif cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
         _FG_ENGINE="$eng"
         _FG_EFFORT="$eff"
         _FG_RUNNER="$run"
@@ -1088,6 +1220,10 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
           continue
         fi
       fi
+      if family_guard_endpoint_avoided "$ep" "$avoid_ep"; then
+        echo "family-guard: skipping rung ${e}/${f}@${r}${ep:+#${ep}} (endpoint ${avoid_ep} just failed)" >&2
+        continue
+      fi
       cn_gate_reviewer_ok "$r" "$e" "$ep" || continue
       _FG_ENGINE="$e"
       _FG_EFFORT="$f"
@@ -1114,7 +1250,18 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
       [ -n "${_ps_effort:-}" ] && _FG_EFFORT="$_ps_effort"
       unset _ps_effort
     fi
-    return 0
+    if family_guard_endpoint_avoided "$_FG_ENDPOINT" "$avoid_ep"; then
+      # The quota pick names the endpoint that just failed: drop it and keep walking the
+      # legacy chain below, which skips that endpoint too. Never return it to the caller.
+      echo "family-guard: skipping pace pick ${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}#${_FG_ENDPOINT} (endpoint ${avoid_ep} just failed)" >&2
+      _FG_ENGINE=""
+      _FG_EFFORT=""
+      _FG_RUNNER=""
+      _FG_ENDPOINT=""
+      _FG_PACE_CHOICE_JSON=""
+    else
+      return 0
+    fi
   fi
 
   # Legacy fallback.reviewer chain when pace is unknown.
@@ -1136,6 +1283,10 @@ for (const r of plan.chain) {
   while IFS='|' read -r e f r ep dem; do
     [ -n "${e:-}" ] && [ -n "${r:-}" ] || continue
     [ "$r" = "codex" ] && continue
+    if family_guard_endpoint_avoided "${ep:-}" "$avoid_ep"; then
+      echo "family-guard: skipping rung ${e}/${f}@${r}${ep:+#${ep}} (endpoint ${avoid_ep} just failed)" >&2
+      continue
+    fi
     if [ -n "${exclude:-}" ]; then
       # Re-selection after a fleet-renamed failure: the chain may list the failed seat under its
       # config spelling, or a same-family seat (e.g. the hydrogen rung for a neon failure) — the
@@ -1214,6 +1365,11 @@ validate_d2_agy_claims() {
 }
 
 # Default quota choice; nonempty runner/model/endpoint (including strict roster tuples) are caller pins.
+# A caller-named runner/model never consults the booking (01MASSMWFWAHW21FTJZ7X6772T): behavior is
+# unchanged, the result just records it.
+if [ -n "${RUNNER:-}${MODEL:-}" ]; then
+  REVIEWER_BOOKING_JSON='{ "used": false, "reason": "explicit" }'
+fi
 _ps_args=(--dispatch --role reviewer)
 [ -z "${RUNNER:-}" ] || _ps_args+=(--named-runner "$RUNNER")
 [ -z "${MODEL:-}" ] || _ps_args+=(--named-model "$MODEL")
@@ -1222,12 +1378,48 @@ _ps_args=(--dispatch --role reviewer)
 if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
   family_guard_bind
   [ -z "${IMPLEMENTER_FAMILY:-}" ] || _ps_args+=(--exclude-family "$IMPLEMENTER_FAMILY")
+  reviewer_booking_consume
 fi
+# The default pace selection is skipped only when the booking actually placed the seat. A
+# caller-named seat (half or full) walks the same selection path it walked before the booking
+# existed, with the named flags passed through unchanged; with nothing named and no usable
+# booking the default selection runs exactly as before (01MASSMWFWAHW21FTJZ7X6772T).
+_booking_used=0
+case "${REVIEWER_BOOKING_JSON:-}" in *'"used": true'*) _booking_used=1 ;; esac
+if [ "$_booking_used" -eq 0 ]; then
 _ps_parsed="$(node "$_REVIEW_SELF_DIR/pace-select.js" "${_ps_args[@]}")" || die_precondition "pace selection refused"
 if [ -n "$_ps_parsed" ]; then
   _ps_ep=""
   { IFS= read -r RUNNER; IFS= read -r MODEL; IFS= read -r _ps_ep; IFS= read -r _ps_full; IFS= read -r PACE_CHOICE_JSON; } <<< "$_ps_parsed"
   [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
+fi
+fi
+# A half-named seat is completed from the same roster the selection ranks on
+# (pace.role_models.reviewer, else pace.unpinned_seats): the named half always wins and only
+# the missing half is filled, so --model alone or --runner alone reaches the review exactly as
+# a full pin does (01MASSMWFWAHW21FTJZ7X6772T). agy's model keeps its model-pool default below;
+# an unmatched half still fails closed at the runner/model checks.
+if [ -n "${MODEL:-}" ] && [ -z "${RUNNER:-}" ]; then
+  RUNNER="$(node -e '
+const p = require(process.argv[1]).pace() || {};
+const want = String(process.argv[2]).toLowerCase();
+for (const [runner, model] of Object.entries((p.role_models || {}).reviewer || {})) {
+  if (String(model).toLowerCase() === want) { process.stdout.write(runner); process.exit(0); }
+}
+for (const [runner, row] of Object.entries(p.unpinned_seats || {})) {
+  if (row && String(row.model || "").toLowerCase() === want) { process.stdout.write(runner); process.exit(0); }
+}
+' "$_REVIEW_SELF_DIR/lib/routing-table.js" "$MODEL" 2>/dev/null || true)"
+  [ -z "$RUNNER" ] || echo "dispatch-review: no --runner; using roster seat ${RUNNER}/${MODEL}" >&2
+fi
+if [ -n "${RUNNER:-}" ] && [ -z "${MODEL:-}" ] && [ "$RUNNER" != "agy" ]; then
+  MODEL="$(node -e '
+const p = require(process.argv[1]).pace() || {};
+const r = String(process.argv[2]);
+const m = ((p.role_models || {}).reviewer || {})[r] || ((p.unpinned_seats || {})[r] || {}).model || "";
+process.stdout.write(m);
+' "$_REVIEW_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+  [ -z "$MODEL" ] || echo "dispatch-review: no --model; using roster default ${RUNNER}/${MODEL}" >&2
 fi
 
 [[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"
@@ -1735,7 +1927,9 @@ process.stdout.write(row.map(clean).join("|"));
             unreachable|busy)
               echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); nothing sent" >&2
               # Never retreat onto the endpoint that just failed (manual cc-shim calls may name it).
-              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
+              # The walk itself skips that endpoint and returns the next eligible rung (BL-0591);
+              # the inequality clause stays as the last line of defence.
+              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" "" "$ENDPOINT" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
                 _rv_from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
                 _rv_to_rung="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
                 _rv_fb_reason="${PROBE_CLASS:-endpoint_${PROBE_DECISION}}"
@@ -2594,6 +2788,7 @@ emit_no_verdict() {
 # still read them, but that is the OS trust boundary (same UID = same trust); no temp-file mode
 # defends against it, and the files are removed on EXIT. (gpt-5.5 review: umask premise is moot.)
 PROMPT_FILE="$(mktemp -t dispatch-review-prompt-XXXXXX)"
+REVIEW_FULLTEXT_FILE="$(mktemp -t dispatch-review-fulltext-XXXXXX)"
 # The raw log is NEVER removed by this script's EXIT trap — the caller reads `raw_log` after
 # this process ends, on the reviewed AND the no_verdict path — so it must not accumulate in
 # the temp root (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B). It lives in review-logs/ under the
@@ -2659,7 +2854,7 @@ cleanup() {
   # Captured FIRST, before rm/rmdir can clobber it.
   _cleanup_rc=$?
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_rc"
-  rm -f "$PROMPT_FILE" "$BLOCK_FILE"
+  rm -f "$PROMPT_FILE" "$BLOCK_FILE" "$REVIEW_FULLTEXT_FILE"
   [ -n "${REVIEW_DIFF_FILTERED:-}" ] && rm -f "$REVIEW_DIFF_FILTERED"
   [ -n "${_SUP_PAYLOAD:-}" ] && rm -f "$_SUP_PAYLOAD"
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
@@ -2961,11 +3156,14 @@ if declare -F context_window_gate > /dev/null 2>&1; then
       "${CONTEXT_WINDOW_VERDICT:-}" "${CONTEXT_WINDOW_JSON:-}" >> "$RAW_LOG"
 fi
 
+if [ "$(review_seat_tier "$RUNNER")" = packet ]; then
+  _fulltext_error="$(node "$_REVIEW_SELF_DIR/lib/review-fulltext.js" "$DIFF_FILE" "$READ_SHA" 2>&1 1> "$REVIEW_FULLTEXT_FILE")" || emit_no_verdict "$_fulltext_error"
+fi
 NONCE=""
 NONCE_TRIES=0
 while :; do
   NONCE="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  if ! grep -qF "$NONCE" "$DIFF_FILE"; then
+  if ! grep -qF "$NONCE" "$DIFF_FILE" && ! grep -qF "$NONCE" "$REVIEW_FULLTEXT_FILE"; then
     break
   fi
   NONCE_TRIES=$((NONCE_TRIES + 1))
@@ -2991,6 +3189,10 @@ Diff under review:
 EOF
     cat "$DIFF_FILE"
     printf '\n```\n'
+    if [ -s "$REVIEW_FULLTEXT_FILE" ]; then
+      printf '以下是改到的檔在受審提交的全文；若你需要的內容不在其中，回答「沒讀到」，不要給 verdict。\n'
+      cat "$REVIEW_FULLTEXT_FILE"
+    fi
   else
   cat <<EOF
 You are a code reviewer. Review ONLY the diff for correctness, security, completeness. Do NOT edit/create files or projects, or run commands. Output ONLY a wrapped block (no other text/fences), beginning with:
@@ -3093,7 +3295,14 @@ Diff under review:
 ```
 EOF
   cat "$DIFF_FILE"
-  printf '\n```\n%s\n' "$END"
+  if [ -s "$REVIEW_FULLTEXT_FILE" ]; then
+    printf '\n```\n以下是改到的檔在受審提交的全文；若你需要的內容不在其中，回答「沒讀到」，不要給 verdict。\n'
+    cat "$REVIEW_FULLTEXT_FILE"
+    printf '\n```\n'
+  else
+    printf '\n```\n'
+  fi
+  printf '%s\n' "$END"
   cat <<EOF
 
 Format reminder (literal English, even if the spec and diff are Chinese):
@@ -3922,6 +4131,16 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _review_resolve_lane() { local PROMPT_FILE=""; resolve_local_lane; }
     _review_resolve_lane
     _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+    # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+    # call, listed endpoints only (this branch is exactly the x-lane condition); the
+    # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
+    # header stays byte-identical to the x-lane-only form. The seat name is not
+    # printed, like the lane.
+    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    if [ -n "$_review_lane_seat" ]; then
+      _FT_HEADER="${_FT_HEADER}"$'\n'"$_review_lane_seat"
+    fi
+    unset _review_lane_seat
   fi
   # Local-lane gateway (01MAKKKJQP2B8J3Y1P95GPG4RC): a listed local endpoint whose resolved URL
   # is a listed gateway host authenticates by LANE IDENTITY, not by the endpoint key — the same
@@ -3974,6 +4193,26 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
+  # Local-gateway backend recording (Fleet-Task 01MAY3M5MHDSBVBNB6X6K65ZMS). The cc-shim child
+  # talks to the gateway from inside a subprocess, so the gateway's x-backend response header —
+  # the only trustworthy signal of WHICH backend answered — is unreachable from here. Route the
+  # child through the per-dispatch loopback relay, which records it. The endpoint URL stays the
+  # recorded one; only the child env sees the relay. A listed local endpoint whose relay cannot
+  # start leaves the header unobtainable, and the gate below then refuses the review: an unknown
+  # backend is not a review of the engine that was asked for.
+  _REVIEW_RELAY_BASE_URL=""
+  _REVIEW_ORIG_BASE_URL="${ANTHROPIC_BASE_URL:-}"
+  if [ -n "$ENDPOINT" ] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    # Attempted regardless of whether the relay comes up: a listed local endpoint whose header
+    # we could not observe is exactly the case the gate must refuse, not a silent pass.
+    X_BACKEND_ATTEMPTED=1
+    # shellcheck source=lib/local-gateway-relay.sh
+    . "$_REVIEW_SELF_DIR/lib/local-gateway-relay.sh"
+    if local_gateway_relay_start "$ANTHROPIC_BASE_URL"; then
+      _REVIEW_RELAY_BASE_URL="$LGW_RELAY_URL"
+      export ANTHROPIC_BASE_URL="$_REVIEW_RELAY_BASE_URL"
+    fi
+  fi
   # qwen_local endpoint (Qwen 27B backend): the backend rejects the CLI's own default effort
   # (high), so an unspecified effort launches as medium — the same default dispatch-hetero.sh
   # already applies (01MAHB15Z5J0B876MW1Z67MVT2). Resolved HERE, at launch, not at flag-parse:
@@ -4016,6 +4255,25 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   trap - TERM INT HUP
   _ACCT_CHILD=""
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
+  # Read back which backend ACTUALLY answered, then put the endpoint URL back for every record.
+  # Runs whenever a local endpoint was attempted, including the relay-failed-to-start case:
+  # there the record file is absent and the verdict is x_backend_missing, which the gate refuses.
+  if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    [ -n "${_REVIEW_RELAY_BASE_URL:-}" ] && export ANTHROPIC_BASE_URL="${_REVIEW_ORIG_BASE_URL:-}"
+    if declare -F local_gateway_backend_verdict >/dev/null 2>&1; then
+      local_gateway_relay_stop
+      local_gateway_backend_verdict
+      X_BACKEND="$LGW_X_BACKEND"
+      X_BACKEND_VALID="$LGW_BACKEND_VALID"
+      X_BACKEND_GATE_REASON="$LGW_GATE_REASON"
+      X_BACKEND_FAMILY="$LGW_BACKEND_FAMILY"
+    else
+      X_BACKEND=""
+      X_BACKEND_VALID="false"
+      X_BACKEND_GATE_REASON="x_backend_unreadable"
+      X_BACKEND_FAMILY=""
+    fi
+  fi
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
   # served_model (01MAHB15Z5J0B876MW1Z67MVT2): the responding model is read back from the
   # executor's own transcript — the LAST assistant message carrying a string message.model —
@@ -4523,6 +4781,41 @@ if [ "$VERDICT" = "SHIP-AS-IS" ]; then
 fi
 
 review_scan_claude_home_deny
+# 01MAY3M5MHDSBVBNB6X6K65ZMS — family exclusivity is judged by the backend that ACTUALLY
+# answered, not by the model this rail asked for. A local gateway can name a stand-in behind the
+# requested model (2026-12-28 11:38–18:31: dispatches and reviews naming GLM-5.3-Flash were
+# answered by glm-standin-glimmer, yet the result read status=reviewed, endpoint=glm_local —
+# undetectable). served_model comes from the executor's own transcript and cannot be the
+# criterion; the gateway response header x-backend is the only trustworthy signal, and the relay
+# is the only place that can read it. So: a stand-in, or a local-gateway dispatch whose header
+# was never obtained, is NOT a review of the engine that was asked for and must not be reported
+# as `reviewed`. The error names the answering backend. Non-local-gateway dispatches never set
+# X_BACKEND_ATTEMPTED and keep their exact previous behaviour.
+if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" != "true" ]; then
+  _xb_reason="${X_BACKEND_GATE_REASON:-x_backend_missing}"
+  if [ -n "${X_BACKEND:-}" ]; then
+    _xb_who="backend '${X_BACKEND}'"
+  else
+    _xb_who="no backend could be observed"
+  fi
+  emit_no_verdict "x_backend_invalid: $_xb_reason — the review was answered by $_xb_who, not by the requested engine; a stand-in or an unobserved backend is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+fi
+# A backend that IS valid can still be the wrong family: the stand-in rule above only catches a
+# value that says "standin", so a real backend answering in the implementer's own family passes it
+# while breaking the exclusivity this rail exists to enforce. Judge it with the SAME comparison the
+# rung walk uses (family_guard_same), on the value the gateway actually reported — not on the model
+# this rail asked for. No implementer family known => nothing is excluded, so nothing fires.
+if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" = "true" ] && [ -n "${X_BACKEND:-}" ]; then
+  _xb_rest="${X_BACKEND},"
+  while [[ "$_xb_rest" == *,* ]]; do
+    _xb_one="${_xb_rest%%,*}"
+    _xb_rest="${_xb_rest#*,}"
+    [ -n "$_xb_one" ] || continue
+    if family_guard_same "$_xb_one"; then
+      emit_no_verdict "x_backend_family_conflict: the backend that actually answered ('${_xb_one}', family ${X_BACKEND_FAMILY:-unknown}) is in the implementer's own family, so this review is not family-exclusive; a review of one's own family is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+    fi
+  done
+fi
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
 _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \

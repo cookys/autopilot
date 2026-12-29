@@ -740,10 +740,14 @@ WT_BASE="$WT_TMP/base"
 PATCH_FILE="$WT_TMP/test.patch"
 
 cleanup() {
-  git -C "$REPO" worktree remove --force "$WT_HEAD" 2>/dev/null || true
-  git -C "$REPO" worktree remove --force "$WT_BASE" 2>/dev/null || true
-  git -C "$REPO" worktree prune 2>/dev/null || true
-  rm -rf "$WT_TMP"
+  local wt err kept=0
+  for wt in "$WT_HEAD" "$WT_BASE"; do
+    err="$(git -C "$REPO" worktree remove --force "$wt" 2>&1)" && continue
+    [[ -e "$wt" ]] || continue
+    echo "verify-red-green: worktree not removed, kept at $wt: $err" >&2
+    kept=1
+  done
+  if [[ "$kept" -eq 0 ]]; then rm -rf "$WT_TMP"; else rm -f "$PATCH_FILE"; fi
 }
 trap cleanup EXIT
 

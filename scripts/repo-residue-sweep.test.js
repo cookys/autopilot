@@ -364,6 +364,166 @@ test('manual reap writes decision before delete and exactly one result, and refu
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+function recordingGitBin(root) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'the test needs a real git on PATH to build the recording stub');
+  const log = path.join(root, 'git-calls.log');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> ${log}; done\nexec ${realGit} "$@"\n`);
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  return { bin, log };
+}
+
+// Parse the one-argument-per-line log into { cwd, argv } calls, keeping -C targets.
+// A new invocation starts at a leading -c/-C (every git() call opens with -c pairs
+// then -C) or at a bare subcommand after a previous call already has argv.
+function parseGitCalls(log) {
+  const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+  const out = [];
+  let cur = null;
+  const start = () => { cur = { cwd: null, argv: [] }; out.push(cur); };
+  for (let i = 0; i < lines.length; i += 1) {
+    const a = lines[i];
+    if (!cur) start();
+    if ((a === '-c' || a === '-C') && cur.argv.length > 0) start();
+    if (cur.argv.length > 0 && (a === 'patch-id' || a === 'check-ref-format')) start();
+    if (a === '-C') { cur.cwd = lines[i + 1]; i += 1; continue; }
+    if (a === '-c') { i += 1; continue; }
+    cur.argv.push(a);
+  }
+  return out;
+}
+
+function runReapRecordingGit(repo, root, args, configFile, bin) {
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  return spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home,
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile,
+      AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'), AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+    },
+  });
+}
+
+test('reap --worktree classifies only the named worktree: no git call touches an unnamed tree and no git log -p runs', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-only-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    const named = addWorktree(repo, root, 'lane/named'); // at base: integrated, reapable
+    const other = addWorktree(repo, root, 'lane/other');
+    fs.writeFileSync(path.join(other, 'other.txt'), 'other\n');
+    git(other, ['add', 'other.txt']);
+    git(other, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'other']);
+    const { bin, log } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), false, 'the named integrated worktree is still removed');
+    assert.equal(fs.existsSync(other), true, 'the unnamed worktree is untouched');
+    const report = JSON.parse(run.stdout);
+    assert.deepEqual(report.worktrees.map((w) => w.path), [named], 'only the named worktree is classified');
+    assert.deepEqual(report.branches, [], 'the branch phase does not run for a named reap');
+    assert.deepEqual(report.after.branches, {}, 'report.after has no branch classification');
+    const calls = parseGitCalls(log);
+    assert.ok(calls.some((c) => c.cwd === named), 'the named worktree was classified');
+    assert.equal(calls.filter((c) => c.cwd === other).length, 0, `no git call may target the unnamed worktree: ${JSON.stringify(calls.filter((c) => c.cwd === other))}`);
+    assert.equal(calls.filter((c) => c.argv.includes('log') && c.argv.includes('-p')).length, 0, `no git log -p may run: ${JSON.stringify(calls.filter((c) => c.argv.includes('log')))}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --worktree keeps a named unmerged worktree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-unmerged-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    const named = addWorktree(repo, root, 'lane/unmerged');
+    fs.writeFileSync(path.join(named, 'unmerged.txt'), 'unmerged\n');
+    git(named, ['add', 'unmerged.txt']);
+    git(named, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'unmerged']);
+    const { bin } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), true, 'an unmerged named worktree is kept');
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.worktrees_kept.some((k) => k.path === named && k.class === 'clean-unintegrated'), JSON.stringify(report.actions.worktrees_kept));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --worktree with many other branches runs no branch/seat classification and no cherry or log -p for an ancestor tip', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-many-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    // A seat subtree that a full reap would classify: a named reap must not touch it.
+    const seatRoot = path.join(repo, '.git', 'autopilot', 'final-panel-seats', 'campaign-x');
+    fs.mkdirSync(seatRoot, { recursive: true });
+    fs.writeFileSync(path.join(seatRoot, 'artifact.txt'), 'x\n');
+    const named = addWorktree(repo, root, 'lane/named-many'); // at base: ancestor of develop
+    for (const b of ['lane/other-1', 'lane/other-2', 'lane/other-3']) {
+      const wt = addWorktree(repo, root, b);
+      const fname = `${b.replace(/\//g, '-')}.txt`;
+      fs.writeFileSync(path.join(wt, fname), `${b}\n`);
+      git(wt, ['add', fname]);
+      git(wt, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', b]);
+    }
+    const { bin, log } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), false, 'the named ancestor worktree is removed');
+    assert.equal(fs.existsSync(seatRoot), true, 'the seat subtree is untouched');
+    const report = JSON.parse(run.stdout);
+    assert.deepEqual(report.final_panel_seats, [], 'the seat phase does not run for a named reap');
+    const calls = parseGitCalls(log);
+    assert.equal(calls.filter((c) => c.argv.includes('for-each-ref') && c.argv.includes('refs/heads')).length, 0, `no branch classification (for-each-ref refs/heads): ${JSON.stringify(calls.filter((c) => c.argv.includes('for-each-ref')))}`);
+    assert.equal(calls.filter((c) => c.argv.includes('cherry')).length, 0, `an ancestor tip needs no git cherry: ${JSON.stringify(calls.filter((c) => c.argv.includes('cherry')))}`);
+    assert.equal(calls.filter((c) => c.argv.includes('log') && c.argv.includes('-p')).length, 0, `an ancestor tip needs no git log -p: ${JSON.stringify(calls.filter((c) => c.argv.includes('log')))}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --worktree keeps a named dirty worktree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-dirty-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    const named = addWorktree(repo, root, 'lane/dirty-named'); // ancestor tip, but dirty
+    fs.writeFileSync(path.join(named, 'dirty.txt'), 'dirty\n');
+    const { bin } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), true, 'a dirty named worktree is kept');
+    assert.equal(fs.readFileSync(path.join(named, 'dirty.txt'), 'utf8'), 'dirty\n', 'dirty content is untouched');
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.worktrees_kept.some((k) => k.path === named && k.class === 'dirty'), JSON.stringify(report.actions.worktrees_kept));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a representative removal never writes into an ambient XDG_RUNTIME_DIR sentinel (residued8-1224)', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-xdg-sentinel-'));
   try {

@@ -307,6 +307,16 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_FULLTEXT_CAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "600000",
+      "readers": [
+        "scripts/lib/review-fulltext.js"
+      ]
+    },
+    {
       "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
       "kind": "env",
       "audience": "internal",
@@ -2833,6 +2843,21 @@
       "note": "Override path to capacity.pace/1 JSON read by scripts/pace-select.js (and via dispatch-hetero.sh --pace-role). Default: $HOME/projects/capacity/out/pace.v1.json."
     },
     {
+      "name": "AUTOPILOT_PACE_ROUTE_LEGACY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/pace-select.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_PACE_FILE"
+      ],
+      "note": "Rollback switch (task 01MASSMV6GZ231ZP3GB69SF3RZ): =1 routes pace-select local-first (routing-table implementer_engines local rows, then the fleet.model-pool list) instead of quota-scored cloud seats. Every gate, cap, refusal and repo rule still applies — only the order changes."
+    },
+    {
       "name": "AUTOPILOT_INVENTORY_PACE",
       "kind": "env",
       "audience": "internal",
@@ -4588,6 +4613,32 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_DISPATCH_REMOVE_OWN_WT",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "1",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Remove the worktree a dispatch created once it closes out (after saving its content to refs/archive/dispatch/<run-id>); 0 keeps the previous behavior.",
+      "type": "string"
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_RESUME_OWNS_WT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_REVIEW_SCRIPT",
       "kind": "env",
       "audience": "internal",
@@ -5278,6 +5329,21 @@
         "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
       ],
       "note": "The ORIGINAL call's own --effort (empty when the user gave none), captured at the first chain hop and carried verbatim; in-chain candidate evaluation falls back to the roster effort, then the engine default, instead of reading the hop's own --effort as a user choice."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_PAUSED_NEXT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_BUSY_NEXT"
+      ],
+      "note": "Comma-separated local engine endpoints the paused-engine switch chain (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN) already tried, carried across the re-exec onto the next local engine so each engine runs at most once per dispatch."
     },
     {
       "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",
@@ -9294,7 +9360,6 @@
       "default": null,
       "readers": [
         "skills/finish-flow/SKILL.md",
-        "scripts/install-hooks.sh",
         "scripts/resolve-qc-gate.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -10682,13 +10747,58 @@
       "kind": "env",
       "audience": "user",
       "group": "residue",
-      "default": "5",
+      "default": null,
       "readers": [
         "scripts/lib/disk-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Estimated GiB per dispatch lane on small disks."
+      "summary": "Explicit per-lane GiB reservation on small disks. When set to a valid number it wins over the measured estimate (checkout size plus build scratch, 512 MiB floor)."
+    },
+    {
+      "name": "disk_guard.fallback_roots",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS"
+      ],
+      "summary": "Directories a dispatch worktree may be moved to when the primary disk fails the small-disk lane threshold. Array of existing absolute paths; used verbatim, never created. Unset (or invalid, which warns) falls back to scanning other local filesystems for an existing <mount>/worktrees directory.",
+      "type": "string_array",
+      "invalid_effect": "A non-array value warns and is ignored; the mount scan runs instead."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "disk_guard.fallback_roots"
+      ],
+      "summary": "':'-separated fallback roots for dispatch worktrees; beats disk_guard.fallback_roots. Roots must already exist and be writable or owned by the caller."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_FAKE_DU",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "summary": "Test seam: path of a JSON file mapping absolute paths to du byte readings in scripts/lib/disk-guard.js; no real du runs while it is set."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_LARGE_MIN_GB",
@@ -10716,7 +10826,7 @@
       ],
       "doc": null,
       "relates": [],
-      "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} that replaces statfs in scripts/lib/disk-guard.js."
+      "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} or {\"total_bytes\":..,\"free_bytes\":..} that replaces statfs in scripts/lib/disk-guard.js; an optional \"mounts\":[{root,total_bytes,free_bytes}] list stands in for /proc/mounts and answers per-root readings."
     },
     {
       "name": "AUTOPILOT_LEAK_GUARD_HOSTS",
@@ -11069,6 +11179,19 @@
       ],
       "summary": "Seconds allowed for the target repository's pre-commit hook.",
       "type": "number"
+    },
+    {
+      "name": "AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test-seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test seam: pattern file used by the credential scan."
     },
     {
       "name": "AUTOPILOT_TARGET_PRECOMMIT",
@@ -11732,54 +11855,6 @@
       "default": null,
       "readers": [
         "scripts/lib/fleet-decision.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_STOP_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_BACKLOG_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
       ],
       "doc": null,
       "relates": []
@@ -12638,6 +12713,32 @@
       "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
+      "name": "AUTOPILOT_BUILD_OUT_MIN_FREE_GB",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "20",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Minimum GiB free on the _dispatch_tmpdir_pick parent's filesystem before sandbox_build_out_setup creates the autopilot-build-<run-id> leaf; below it (or a non-integer value, which falls back to 20) no leaf is created and the build lands in the worktree."
+    },
+    {
+      "name": "AUTOPILOT_BUILD_OUT_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of an existing directory to use as CARGO_TARGET_DIR for a dispatch instead of a per-dispatch leaf: bound writable, never created or reaped. A relative, missing, non-directory, or symlink value prints one line and falls back to a per-dispatch leaf."
+    },
+    {
       "name": "AUTOPILOT_FAST_ROOT",
       "kind": "env",
       "audience": "internal",
@@ -12650,6 +12751,19 @@
       "doc": null,
       "relates": [],
       "note": "Legacy env read by scripts/lib/fast-tmp.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
+    },
+    {
+      "name": "AUTOPILOT_FAST_TMPDIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/runtime-paths.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Origin marker written by scripts/lib/fast-tmp.sh and the broken-TMPDIR pick in scripts/dispatch-hetero.sh when the rail itself assigns TMPDIR to <fast-root>/tmp. runtime-paths.js ensureRail* only fall back from a TMPDIR whose marker still names it; a user-set value equal to <fast-root>/tmp has no marker and is checked, never moved."
     },
     {
       "name": "AUTOPILOT_GATE_ASSUME_BLOCK",
@@ -13067,6 +13181,22 @@
       "note": "Set to 1 by dispatch-refill.sh on its ticket-run child env so the finished row triggers the NEXT refill (one layer at a time); the slot cap bounds the chain."
     },
     {
+      "name": "AUTOPILOT_REFILL_MARK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CHILD"
+      ],
+      "note": "Marker decision (in/out/unmarked/weird) eligibility made from the queue row, propagated by dispatch-refill.sh / refill-sweep.sh to a spawned pinned child so its final gate reuses that decision instead of re-fetching the queue and falling back to the show row."
+    },
+    {
       "name": "AUTOPILOT_REFILL_DISPATCH_RUN_DIRS",
       "kind": "env",
       "audience": "internal",
@@ -13112,15 +13242,16 @@
       "kind": "env",
       "audience": "user",
       "group": "dispatch",
-      "default": "8",
+      "default": null,
       "readers": [
         "scripts/refill-sweep.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "AUTOPILOT_REFILL_MACHINE_CAP"
+        "AUTOPILOT_REFILL_MACHINE_CAP",
+        "AUTOPILOT_LOCAL_SLOTS_CMD"
       ],
-      "summary": "Per-seat cap on active digest:<task-id> fleet locks that refill-sweep.sh counts before dispatching more work for one seat."
+      "summary": "Per-seat cap that refill-sweep.sh uses before dispatching more work for one seat. Unset (default) = the local gateway's free-slot count, read per seat through scripts/lib/local-impl-slot.js (the dispatch-refill --target reader); an unreadable gateway starts nothing for the seat (slots_unreadable). An explicitly set non-negative integer wins over the gateway."
     },
     {
       "name": "AUTOPILOT_REFILL_ROTATION_FD",
@@ -13418,7 +13549,6 @@
       "class": "experiment_flag",
       "default": "0",
       "readers": [
-        "scripts/dispatch-hetero.sh",
         "scripts/repo-residue-sweep.js"
       ],
       "doc": null,
@@ -13814,6 +13944,36 @@
       "doc": null,
       "relates": [],
       "note": "Repo slug for engine_by_repo lookup; single source in dispatch-config resolveRepo(): AUTOPILOT_REPO, else git origin last segment, else directory basename."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_TIMEOUT"
+      ],
+      "note": "Test seam: replaces the pace-select binary the pre-launch reviewer-seat booking runs (Fleet task 01MASSMWFWAHW21FTJZ7X6772T). Must accept the booking argv and print pace-select --dispatch output; a failing or empty run books no seat and never blocks the dispatch."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_TIMEOUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_BIN"
+      ],
+      "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
     }
   ]
 }

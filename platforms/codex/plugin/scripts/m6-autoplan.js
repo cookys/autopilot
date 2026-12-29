@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// m6-autoplan.js — automatic M6 plan + receipt helper for S-grade local-implementer fixes.
+// m6-autoplan.js — automatic M6 plan + receipt helper (any implementer engine; family derived from dispatch manifests).
 //
 // Does NOT modify or relax M6 (scripts/lib/new-mechanism-gate.js, managed-paths.json,
 // scripts/m6-receipt.sh, .githooks/*). Reuses detect/parseScope/loadConfig from
@@ -22,10 +22,13 @@
 //       [--brief-file <file>] [--clean-seed-ref <ref>]
 //       [--repo-root <dir>] [--config <file>] [--counter-file <file>]
 //
-// Guards (PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB):
+// Guards (PM ruling 01MAX1NVKCQS3N9JK7ET64NEJD):
 //   - Config scripts/lib/m6-autoplan-config.json must have enabled=true and a 26-char ULID
 //     pm_ruling_msg (never fabricated by this script).
-//   - Only Size=S fixes by a local implementer (local-sandbox-endpoints / local routing-table row).
+//   - Implementer families are derived from dispatch manifests only (never --impl-engine
+//     or plan self-claims); every code commit on the branch needs an implementer manifest.
+//     A reviewer manifest (same runner/model/read_sha/log_path/verdict) is required and
+//     the reviewer family must differ from every implementer family.
 //   - Plan scope accepts exact repo-relative file paths only (no trailing '/', globs, '..', abs paths).
 //   - Receipt refuses with exit 3 (scope_gap) if ANY diff file falls outside the plan scope
 //     (other than the plan file itself and this id's own receipt files on re-run).
@@ -38,7 +41,7 @@
 // Exit codes:
 //   0 = generated (or not_needed)
 //   1 = merge conflict or M6 dry-run gate blocked
-//   2 = usage / config disabled / invalid input / policy refusal (size, non-local, verdict, family, pm_msg)
+//   2 = usage / config disabled / invalid input / policy refusal (manifests, verdict, family, pm_msg)
 //   3 = scope_gap (diff touched a file outside plan scope; nothing written)
 
 const fs = require('fs');
@@ -50,6 +53,7 @@ const { spawnSync } = require('child_process');
 const gate = require('./lib/new-mechanism-gate');
 const { familyOfEngine } = require('./lib/stage-write');
 const { stateDir } = require('./lib/state-dir');
+const manifestsLib = require('./lib/dispatch-runs-manifests');
 
 const DEFAULT_CONFIG_PATH = path.join(__dirname, 'lib', 'm6-autoplan-config.json');
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'lib', 'local-sandbox-endpoints.json');
@@ -103,12 +107,12 @@ function appendCounter(counterPath, row) {
 }
 
 function parseFlags(argv) {
-  const flags = { file: [] };
-  const multi = new Set(['file']);
+  const flags = { file: [], 'impl-run': [] };
+  const multi = new Set(['file', 'impl-run']);
   const valued = new Set([
     'brief-file', 'id', 'fleet-task', 'base', 'seed-ref', 'size', 'impl-engine',
     'files', 'file', 'date', 'repo-root', 'config', 'counter-file',
-    'branch', 'plan', 'review-json', 'body-file', 'out-body', 'clean-seed-ref',
+    'branch', 'plan', 'review-json', 'body-file', 'out-body', 'clean-seed-ref', 'impl-run', 'runs-dir',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -229,6 +233,32 @@ function resolveReviewerFamily(rv) {
     if (derived !== 'unknown') return derived;
   }
   return 'unknown';
+}
+
+function manifestFamily(m) {
+  for (const v of [m.runner, m.model]) {
+    const f = familyOfEngine(String(v || '').toLowerCase());
+    if (f !== 'unknown') return f;
+  }
+  return 'unknown';
+}
+
+function loadRunsManifests(flags) {
+  const explicit = new Set();
+  let dirs;
+  if (flags['runs-dir']) { dirs = [flags['runs-dir']]; explicit.add(flags['runs-dir']); }
+  else dirs = manifestsLib.defaultRunsDirs(process.env);
+  dirs = manifestsLib.dedupeDirs(dirs);
+  return manifestsLib.readManifests(dirs, explicit);
+}
+
+function commitChangedFiles(repoRoot, sha) {
+  // -m diffs a merge against every parent (a plain diff-tree returns nothing
+  // for merges); --root covers a root commit. Dedupe: -m repeats a file once
+  // per parent.
+  const r = gate.git(repoRoot, ['diff-tree', '-m', '-r', '--root', '--no-commit-id', '--name-only', sha]);
+  if (r.status !== 0) return null;
+  return [...new Set(r.stdout.split('\n').map((s) => s.trim()).filter(Boolean))];
 }
 
 function validateScopePath(rawPath, gateCfg) {
@@ -372,7 +402,7 @@ function resolveBaseRef(repoRoot, flagBase) {
   return null;
 }
 
-function buildPlanMarkdown({ id, repo, fleetTask, briefSha256, implEngine, files, brief }) {
+function buildPlanMarkdown({ id, repo, fleetTask, briefSha256, implEngine, size, files, brief }) {
   const summaryLines = brief.norm
     .split('\n')
     .map((l) => l.trim())
@@ -397,7 +427,7 @@ function buildPlanMarkdown({ id, repo, fleetTask, briefSha256, implEngine, files
     `Fleet-Task: ${fleetTask}`,
     '來源：工頭自動產生（m6-autoplan）',
     `Brief-SHA256: ${briefSha256}`,
-    'Size: S',
+    `Size: ${size || 'S'}`,
     `Impl-Engine: ${implEngine}`,
     '',
     '## 問題',
@@ -500,24 +530,11 @@ function runPlan(flags, counterPath) {
   const briefSha256 = crypto.createHash('sha256').update(briefBytes).digest('hex');
   const brief = parseBrief(briefBytes.toString('utf8'));
 
-  // Size must be S (PM condition 1)
   if (flags.size && brief.size && flags.size !== brief.size) {
     return stop(2, 'size_mismatch', `--size ${flags.size} differs from brief Size: ${brief.size}`);
   }
-  const size = flags.size || brief.size;
-  if (size !== 'S') {
-    return stop(2, 'size_not_s', `m6-autoplan is restricted to Size S (got ${JSON.stringify(size || null)})`);
-  }
-
-  // Local implementer only (PM condition 1)
-  const implEngine = flags['impl-engine'] || brief.engine;
-  const implInfo = classifyLocalImplementer(implEngine);
-  if (!implInfo.local) {
-    return stop(2, 'not_local_implementer', `m6-autoplan is restricted to local implementers (got ${JSON.stringify(implEngine || null)})`);
-  }
-  if (implInfo.family === 'unknown') {
-    return stop(2, 'unknown_impl_family', `cannot derive model family for local implementer ${JSON.stringify(implEngine)}`);
-  }
+  const size = flags.size || brief.size || 'S';
+  const implEngine = flags['impl-engine'] || brief.engine || 'unknown';
 
   // Fleet-Task ULID
   const fleetTask = flags['fleet-task'] || brief.fleetTask;
@@ -578,6 +595,7 @@ function runPlan(flags, counterPath) {
     fleetTask,
     briefSha256,
     implEngine,
+    size,
     files: validFiles,
     brief,
   });
@@ -691,24 +709,12 @@ function runReceipt(flags, counterPath) {
   const planText = showPlan.stdout;
   const planMeta = parsePlanMetadata(planText);
 
-  // Size must be S (PM condition 1)
   if (flags.size && planMeta.size && flags.size !== planMeta.size) {
     return stop(2, 'size_mismatch', `--size ${flags.size} differs from plan Size: ${planMeta.size}`);
   }
-  const size = flags.size || planMeta.size;
-  if (size !== 'S') {
-    return stop(2, 'size_not_s', `m6-autoplan receipt is restricted to Size S (got ${JSON.stringify(size || null)})`);
-  }
-
-  // Local implementer only (PM condition 1)
-  const implEngine = flags['impl-engine'] || planMeta.implEngine;
-  const implInfo = classifyLocalImplementer(implEngine);
-  if (!implInfo.local) {
-    return stop(2, 'not_local_implementer', `m6-autoplan receipt is restricted to local implementers (got ${JSON.stringify(implEngine || null)})`);
-  }
-  if (implInfo.family === 'unknown') {
-    return stop(2, 'unknown_impl_family', `cannot derive model family for implementer ${JSON.stringify(implEngine)}`);
-  }
+  const implEngine = flags['impl-engine'] || planMeta.implEngine || 'unknown';
+  let implFamilies = [];
+  let implFamily = 'unknown';
 
   // Brief SHA-256 provenance (PM condition 3)
   let briefSha256 = planMeta.briefSha256;
@@ -792,17 +798,99 @@ function runReceipt(flags, counterPath) {
   if (reviewerFamily === 'unknown') {
     return stop(2, 'unknown_reviewer_family', `cannot derive reviewer model family from ${rv.runner}/${rv.model}`);
   }
-  if (reviewerFamily === implInfo.family) {
-    return stop(
-      2,
-      'same_family_review',
-      `reviewer family (${reviewerFamily} via ${rv.runner}/${rv.model}) matches implementer family (${implInfo.family} via ${implEngine})`,
-      { impl_family: implInfo.family, reviewer_family: reviewerFamily },
-    );
+  // Implementer manifests: every code commit on base..branch needs a matching
+  // implementer manifest; families come from manifests, never flags/plan text.
+  const runs = loadRunsManifests(flags);
+  if (flags['runs-dir'] && runs.explicitMissing && runs.explicitMissing.length) {
+    return stop(2, 'runs_dir_missing', `--runs-dir not found: ${runs.explicitMissing.join(', ')}`);
+  }
+  const implRuns = flags['impl-run'] && flags['impl-run'].length ? new Set(flags['impl-run']) : null;
+  const implMansAll = runs.manifests.filter(({ obj: m }) => m && m.role === 'implementer' && m.final_status === 'committed'
+    && typeof m.commit === 'string' && /^[0-9a-f]{40}$/i.test(m.commit));
+  // --impl-run pins commits, not run_ids: every implementer manifest for a
+  // pinned commit must count, or a same-commit manifest in the reviewer
+  // family could be hidden by naming only one run.
+  const implMans = implRuns
+    ? implMansAll.filter(({ obj: m }) => implMansAll.some(({ obj: p }) => implRuns.has(p.run_id)
+      && p.commit.toLowerCase() === m.commit.toLowerCase()))
+    : implMansAll;
+  const commitFam = new Map();
+  const revList = gate.git(repoRoot, ['rev-list', `${baseSha}..${branchTip}`]);
+  if (revList.status !== 0) return stop(2, 'usage', 'cannot list branch commits');
+  const codeCommits = [];
+  for (const sha of revList.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
+    const changed = commitChangedFiles(repoRoot, sha);
+    if (changed === null) return stop(2, 'usage', `cannot diff commit ${sha}`);
+    const isCode = changed.some((f) => !/^project\/plans\/.+\.md$/.test(f) && !f.startsWith('.autopilot/mech-receipts/'));
+    if (isCode) codeCommits.push(sha);
+  }
+  if (!codeCommits.length) {
+    // A new-mechanism diff reached here, so some commit must carry code; an
+    // empty set means per-commit diffs saw no code (e.g. a merge) — fail
+    // closed instead of issuing a receipt with no implementer attribution.
+    return stop(2, 'no_impl_manifest', 'branch has no code commit with an implementer manifest');
+  }
+  // Only manifests for this branch's code commits are in scope: unrelated
+  // historical manifests in a shared runs dir must not abort the receipt.
+  const codeSet = new Set(codeCommits.map((s) => s.toLowerCase()));
+  for (const { obj: m } of implMans) {
+    if (!codeSet.has(m.commit.toLowerCase())) continue;
+    const fam = manifestFamily(m);
+    if (fam === 'unknown') return stop(2, 'unknown_impl_family', `cannot derive family for implementer manifest ${m.run_id} (${m.runner}/${m.model})`);
+    const key = m.commit.toLowerCase();
+    if (!commitFam.has(key)) commitFam.set(key, new Set());
+    commitFam.get(key).add(fam);
+  }
+  const missingImpl = codeCommits.filter((sha) => !commitFam.has(sha.toLowerCase()));
+  if (missingImpl.length) {
+    return stop(2, 'no_impl_manifest', `code commit(s) without implementer manifest: ${missingImpl.join(', ')}`, { missing: missingImpl });
+  }
+  implFamilies = [...new Set(codeCommits.flatMap((sha) => [...(commitFam.get(sha.toLowerCase()) || [])]))];
+  implFamily = implFamilies.length === 1 ? implFamilies[0] : implFamilies.join(',');
+  // Reviewer manifest: same runner/model/read_sha/log_path/verdict as review JSON.
+  if (typeof rv.raw_log !== 'string' || !rv.raw_log.trim()) {
+    return stop(2, 'no_review_manifest', 'review json lacks raw_log to match a reviewer manifest');
+  }
+  const headForMatch = String(rv.head_sha || '').toLowerCase();
+  const revMan = runs.manifests.find(({ obj: m }) => m && m.role === 'reviewer' && m.final_status === 'reviewed'
+    && m.runner === rv.runner && m.model === rv.model && String(m.read_sha || '').toLowerCase() === headForMatch
+    && m.log_path === rv.raw_log && m.verdict === rv.verdict);
+  if (!revMan) {
+    return stop(2, 'no_review_manifest', `no reviewer manifest matches runner=${rv.runner} model=${rv.model} read_sha=${rv.head_sha} log_path=${rv.raw_log}`);
+  }
+  if (implFamilies.includes(reviewerFamily)) {
+    return stop(2, 'same_family_review', `reviewer family (${reviewerFamily}) matches implementer family (${implFamily})`, { impl_family: implFamily, reviewer_family: reviewerFamily });
   }
   const headSha = resolveCommit(repoRoot, rv.head_sha);
   if (!headSha || gate.git(repoRoot, ['merge-base', '--is-ancestor', headSha, branchTip]).status !== 0) {
     return stop(2, 'review_head_not_ancestor', `review head_sha ${rv.head_sha} is not an ancestor of ${flags.branch} (${branchTip})`);
+  }
+  if (headSha !== branchTip) {
+    // Only tool-owned files (this plan / this id's receipt+trio) may follow
+    // the review head: the plan is added only, while receipt+trio may be
+    // added or modified (a rerun receipt rewrites them in place); any other
+    // status or path is unreviewed drift.
+    const drift = gate.git(repoRoot, ['diff', '--name-status', '-z', headSha, branchTip]);
+    const bad = [];
+    if (drift.status !== 0) bad.push('<diff failed>');
+    else {
+      const parts = String(drift.stdout || '').split('\0').filter(Boolean);
+      for (let i = 0; i < parts.length; i += 1) {
+        const status = parts[i];
+        if (status.startsWith('R') || status.startsWith('C')) {
+          const f = parts[i + 2];
+          bad.push(f || parts[i + 1] || '<missing-path>');
+          i += 2;
+          continue;
+        }
+        const f = parts[i + 1];
+        const allowed = f && ((f === planPath && status === 'A')
+          || ((f === receiptRel || f === trioRel) && (status === 'A' || status === 'M')));
+        if (!allowed) bad.push(f || '<missing-path>');
+        i += 1;
+      }
+    }
+    if (bad.length) return stop(2, 'code_changed_after_review', `code changed after review head: ${bad.join(', ')}`, { changed: bad });
   }
 
   const fleetTask = flags['fleet-task'] || planMeta.fleetTask;
@@ -813,7 +901,7 @@ function runReceipt(flags, counterPath) {
   const planTrailer = `Plan: ${gateCfg.repo}:${planPath}@${planSha}#${flags.id}`;
   const outBodyText = buildOutBody(bodyText, planTrailer);
   const reviewJsonAbs = path.resolve(flags['review-json']);
-  const note = `工頭自動產生（m6-autoplan）；brief_sha256=${briefSha256}；PM ruling ${pmMsg}；impl=${implEngine}（${implInfo.family}）；reviewer=${rv.runner}/${rv.model}（${reviewerFamily}）`;
+  const note = `工頭自動產生（m6-autoplan）；brief_sha256=${briefSha256}；PM ruling ${pmMsg}；impl=${implFamilies.join('/')}（${implFamily}）；reviewer=${rv.runner}/${rv.model}（${reviewerFamily}）`;
 
   let newTip;
   let wtDir;
@@ -925,7 +1013,7 @@ function runReceipt(flags, counterPath) {
     trio_path: trioRel,
     brief_sha256: briefSha256,
     pm_ruling: pmMsg,
-    impl_family: implInfo.family,
+    impl_family: implFamily,
     reviewer_family: reviewerFamily,
     gate_reason: 'plan_receipt_ok',
     out_body: flags['out-body'],

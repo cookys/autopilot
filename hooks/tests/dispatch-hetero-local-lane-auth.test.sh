@@ -521,6 +521,91 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
 assert_eq "$EXIT" "2" "unterminated final Lane line with trailing CR is refused with exit 2"
 assert_contains "$OUT" "precondition_failed" "unterminated-CR Lane refusal is precondition_failed"
 
+# --- x-lane lowercasing (gateway rejects uppercase x-lane with 401) -----------
+# Every resolution source must reach the header lowercased, unified at the end
+# of resolve_local_lane. Negative control: removing the final lowercasing makes
+# each case below send the uppercase value and go red.
+OUT="$(run_local feat/lane-uppercase-env \
+  AUTOPILOT_LANE='GPU-Lead' \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  2>"$TEST_TMP/lane-uppercase-env.err")"; EXIT=$?
+assert_eq "$EXIT" "0" "uppercase AUTOPILOT_LANE dispatch exits 0"
+assert_contains "$(git -C "$SBX" show "$(git -C "$SBX" rev-parse feat/lane-uppercase-env):local-lane-auth.txt")" "x-lane:gpu-lead" "uppercase AUTOPILOT_LANE is sent lowercased"
+
+printf '%s\n' 'Lane: Mixed-Case_Seat' 'create ok.txt' > "$TEST_TMP/prompt-mixed-lane.txt"
+OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-uppercase-brief --prompt-file "$TEST_TMP/prompt-mixed-lane.txt" 2>"$TEST_TMP/lane-uppercase-brief.err")"; EXIT=$?
+assert_eq "$EXIT" "0" "uppercase brief Lane dispatch exits 0"
+assert_contains "$(git -C "$SBX" show "$(git -C "$SBX" rev-parse feat/lane-uppercase-brief):local-lane-auth.txt")" "x-lane:mixed-case_seat" "uppercase brief Lane line is sent lowercased"
+
+cat > "$TEST_TMP/bin/fleet" <<'EOF'
+#!/bin/sh
+[ "$1" = whoami ] && { printf '%s\n' '{"member":"Seat-Dev","courier":"fixture-courier"}'; exit 0; }
+exit 1
+EOF
+chmod +x "$TEST_TMP/bin/fleet"
+OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
+  FLEET_BIN="$TEST_TMP/bin/fleet" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  --model mini --worktree-parent "$LANE_WTS" \
+  --branch feat/lane-uppercase-whoami --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-uppercase-whoami.err")"; EXIT=$?
+assert_eq "$EXIT" "0" "uppercase whoami member dispatch exits 0"
+assert_contains "$(git -C "$SBX" show "$(git -C "$SBX" rev-parse feat/lane-uppercase-whoami):local-lane-auth.txt")" "x-lane:seat-dev" "uppercase whoami member is sent lowercased"
+cat > "$TEST_TMP/bin/fleet" <<'EOF'
+#!/bin/sh
+[ "$1" = whoami ] && { printf '%s\n' '{"courier":"fixture-courier"}'; exit 0; }
+exit 1
+EOF
+chmod +x "$TEST_TMP/bin/fleet"
+
+# Probe: PROBE_LANE arrives uppercase; the probe must send it lowercased, and a
+# 401 on a keyless probe that already carried x-lane is endpoint_auth_refused,
+# not endpoint_unreachable. Negative control: reverting either change makes the
+# first case 401 (endpoint_unreachable) and the second case unreachable.
+XL_MODE="$TEST_TMP/xlane-probe.mode"; XL_PORT="$TEST_TMP/xlane-probe.port"
+cat > "$TEST_TMP/xlane-probe-server.js" <<'NODE'
+const http = require('http');
+const fs = require('fs');
+const [modeFile, portFile] = process.argv.slice(2);
+const srv = http.createServer((req, res) => {
+  const mode = fs.readFileSync(modeFile, 'utf8').trim();
+  if (mode === 'always401') { res.writeHead(401); return res.end('{}'); }
+  if (req.headers['x-lane'] === 'gpu-lead') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ data: [{ id: 'mini' }] }));
+  }
+  res.writeHead(401); res.end('{}');
+});
+srv.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(srv.address().port)));
+NODE
+printf 'upper401' > "$XL_MODE"
+"$REAL_NODE" "$TEST_TMP/xlane-probe-server.js" "$XL_MODE" "$XL_PORT" &
+XL_PID=$!
+for _ in $(seq 1 50); do [ -s "$XL_PORT" ] && break; sleep 0.1; done
+XL_OUT="$(env -u AUTOPILOT_ENDPOINT_XLANEPROBE_TOKEN PROBE_LANE='GPU-Lead' AUTOPILOT_ENDPOINT_XLANEPROBE_URL="http://127.0.0.1:$(cat "$XL_PORT")" "$REAL_NODE" "$REPO_ROOT/scripts/lib/endpoint-probe.js" --endpoint xlaneprobe --model mini 2>/dev/null)"
+assert_contains "$XL_OUT" '"decision":"ok"' "probe sends PROBE_LANE lowercased (gateway 401s uppercase)"
+printf 'always401' > "$XL_MODE"
+XL_OUT="$(env -u AUTOPILOT_ENDPOINT_XLANEPROBE_TOKEN PROBE_LANE='GPU-Lead' AUTOPILOT_ENDPOINT_XLANEPROBE_URL="http://127.0.0.1:$(cat "$XL_PORT")" "$REAL_NODE" "$REPO_ROOT/scripts/lib/endpoint-probe.js" --endpoint xlaneprobe --model mini 2>/dev/null)"
+assert_contains "$XL_OUT" '"class":"endpoint_auth_refused"' "probe 401 with x-lane on a keyless endpoint is endpoint_auth_refused"
+assert_not_contains "$XL_OUT" '"class":"endpoint_unreachable"' "probe 401 with x-lane is not endpoint_unreachable"
+kill "$XL_PID" 2>/dev/null || true
+
 set_mode quota
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \

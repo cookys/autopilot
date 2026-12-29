@@ -54,6 +54,7 @@ dev-flow's intent-node skill routing enforces on the main session, applied to su
 - Estimated effort: [N conversation turns / small / medium]
 - Model: [inherit / sonnet / opus]
 - Complexity ceiling: [what NOT to architect]
+- Batching: put small related items in one brief, not one subagent each.
 - **Scale budget (MANDATORY for dispatched/hetero work — gate 5): [max LOC delta,
   e.g. ≤250; max files touched, e.g. ≤3].** A brief with no scale budget is
   incomplete — a worker with no ceiling grinds instead of escalating. If the work
@@ -74,6 +75,9 @@ dev-flow's intent-node skill routing enforces on the main session, applied to su
 - Do not introduce new dependencies unless strictly necessary
 - Do not modify [files owned by other agents]
 - To delete files, use one standalone rm command whose targets are literal paths under the scratchpad or $TMPDIR. Never put rm inside sh -c / bash -c / zsh -c, a heredoc, or a for/while loop. Write briefs and other text files with the Write tool, not a heredoc inside bash -c.
+- Do not wait with `sleep`; run it in the background (or `fleet watch`) and act on the completion notification.
+- Do not read unbounded output: cut it first (`head` / `tail`, Read with offset / limit).
+- If the brief names a fleet task, comment on it only at start, when blocked, and at delivery.
 ```
 
 ### Why SKILLS is a separate element (not just a WHY/WHAT line)

@@ -74,6 +74,7 @@ const DEFAULT_REGISTRY = {
     hook_harness_evidence: 'hooks/harness-support-evidence.json',
     post_tool_chain_lib: 'hooks/post-tool-chain-lib.js',
     stop_aggregator_lib: 'hooks/stop-aggregator-lib.js',
+    subagent_start_chain: 'hooks/subagent-start-chain.js',
     hook_tests_dir: 'hooks/tests',
     suite_runner: 'hooks/tests/run.sh',
     serial_suites: 'hooks/tests/lib/serial-suites.txt',

@@ -424,11 +424,15 @@ function generateReceipt(opts) {
       }
     }
   } finally {
+    let kept = false;
     if (wtDir) {
-      runGit(repoTop, ['worktree', 'remove', '--force', wtDir], gitEnv);
-      runGit(repoTop, ['worktree', 'prune'], gitEnv);
+      const rem = runGit(repoTop, ['worktree', 'remove', '--force', wtDir], gitEnv);
+      if (rem.status !== 0 && fs.existsSync(wtDir)) {
+        process.stderr.write(`warning: worktree not removed, kept at ${wtDir}: ${(rem.stderr || rem.stdout || '').trim().split(/\r?\n/)[0] || 'unknown error'}\n`);
+        kept = true;
+      }
     }
-    if (tmpRoot) {
+    if (tmpRoot && !kept) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   }

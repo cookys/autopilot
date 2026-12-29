@@ -42,9 +42,9 @@
 //   Review-Generation: <n>
 //   Fleet-Task: <id>
 //   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-// The QC-Verdict value starts with PASS because the pre-push qc-gate
-// (scripts/lib/qc-evidence.sh:qc_has_evidence) accepts only `QC-Verdict: PASS…` as
-// review evidence; a SHIP-AS-IS value there is refused as "no review evidence".
+// The QC-Verdict value starts with PASS because
+// scripts/lib/qc-evidence.sh:qc_has_evidence accepts only `QC-Verdict: PASS…` as
+// review evidence.
 // The review verdict itself is SHIP-AS-IS (checked above); the trailer records the
 // gate's verdict on the landing.
 //
@@ -472,7 +472,7 @@ function commitMessage(branch, bodyText, model, fleetTask, reviewGeneration, run
   const splitAt = norm.indexOf('\n');
   const first = (splitAt === -1 ? norm : norm.slice(0, splitAt)).replace(/[ \t]+$/g, '');
   const rest = (splitAt === -1 ? '' : norm.slice(splitAt + 1)).replace(/^\s+/, '').replace(/\s+$/, '');
-  // The value the pre-push qc-gate accepts (scripts/lib/qc-evidence.sh:qc_has_evidence
+  // The value qc-evidence accepts (scripts/lib/qc-evidence.sh:qc_has_evidence
   // greps `QC-Verdict: PASS`): PASS first, then the reviewer seat, then the date. The
   // verdict the review gave is SHIP-AS-IS; the trailer records the gate's own verdict.
   const reviewer = [runner && String(runner).trim(), model && String(model).trim()].filter(Boolean).join(' ');
@@ -626,6 +626,58 @@ function contentTreeFingerprint(git, sha) {
   }
   rows.sort();
   return rows.join('\n');
+}
+
+// m6-autoplan receipt commits only add/modify tool-owned paths after the review head:
+// this id's plan file (project/plans/<date>-<id>.md, added only) and this id's
+// receipt / trio (.autopilot/mech-receipts/{mech-receipt,trio}-<id>.json, added or
+// modified — a rerun receipt rewrites them in place). Every such path must share
+// one id, and a receipt must actually name that id and the review head as its
+// source head — any other added/modified/deleted path is unreviewed drift.
+function autoplanOwnedDiffOnly(git, a, b) {
+  const d = git(['diff', '--name-status', '-z', a, b]);
+  if (d.status !== 0) return false;
+  const parts = String(d.stdout || '').split('\0').filter(Boolean);
+  if (!parts.length) return true;
+  const ids = new Set();
+  let sawReceipt = false;
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i++];
+    const pathName = parts[i];
+    if (status.startsWith('R') || status.startsWith('C')) { i++; return false; }
+    if (!pathName) return false;
+    let m = /^project\/plans\/\d{4}-\d{2}-\d{2}-([A-Za-z0-9_-]+)\.md$/.exec(pathName);
+    if (m) { if (status !== 'A') return false; ids.add(m[1]); continue; }
+    m = /^\.autopilot\/mech-receipts\/mech-receipt-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
+    if (m) {
+      if (status !== 'A' && status !== 'M') return false;
+      ids.add(m[1]);
+      const shown = git(['show', `${b}:${pathName}`]);
+      if (shown.status !== 0) return false;
+      let receipt;
+      try { receipt = JSON.parse(shown.stdout); } catch { return false; }
+      if (!receipt || typeof receipt !== 'object'
+        || receipt.trio_artifact !== `trio-${m[1]}.json`
+        || typeof receipt.plan !== 'string' || !receipt.plan.endsWith(`#${m[1]}`)
+        || !receipt.impl_review || String(receipt.impl_review.source_head_sha || '').toLowerCase() !== String(a).toLowerCase()) return false;
+      sawReceipt = true;
+      continue;
+    }
+    m = /^\.autopilot\/mech-receipts\/trio-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
+    if (m) {
+      if (status !== 'A' && status !== 'M') return false;
+      ids.add(m[1]);
+      const shown = git(['show', `${b}:${pathName}`]);
+      if (shown.status !== 0) return false;
+      let trio;
+      try { trio = JSON.parse(shown.stdout); } catch { return false; }
+      if (!trio || typeof trio !== 'object' || typeof trio.plan_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(trio.plan_sha256)) return false;
+      continue;
+    }
+    return false;
+  }
+  if (ids.size !== 1 || !sawReceipt) return false;
+  return true;
 }
 
 function contentTreesEqual(git, a, b) {
@@ -1184,7 +1236,7 @@ function main() {
     finish({ status: 'review_head_moved', detail: `review receipt pins ${receiptSha.slice(0, 12)}… but branch ref ${opts.branch} no longer exists; refusing to merge` }, 1);
   }
   const tipSha = tipNow.stdout.trim().toLowerCase();
-  if (tipSha !== receiptSha && !contentTreesEqual(git, receiptSha, tipSha)) {
+  if (tipSha !== receiptSha && !contentTreesEqual(git, receiptSha, tipSha) && !autoplanOwnedDiffOnly(git, receiptSha, tipSha)) {
     finish({
       status: 'review_head_moved',
       detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipSha.slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,

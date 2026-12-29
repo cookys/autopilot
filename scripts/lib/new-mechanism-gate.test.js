@@ -45,7 +45,7 @@ function mk(opts = {}) {
   put(root, 'scripts/old.js', 'console.log(1);\n');
   put(root, 'tests/t.js', 'x\n');
   const base = commit(root, 'base');
-  const planA = PLAN_PREFIX + scopeText([{ id: 'M6', repo: 'autopilot', paths: ['scripts/', 'hooks/'] }, { id: 'M7', repo: 'autopilot', paths: ['scripts/'] }]);
+  const planA = opts.planA || PLAN_PREFIX + scopeText([{ id: 'M6', repo: 'autopilot', paths: ['scripts/', 'hooks/'] }, { id: 'M7', repo: 'autopilot', paths: ['scripts/'] }]);
   put(planRepo, 'plan.md', planA);
   const A = commit(planRepo, 'plan A');
   const art = path.join(d, 'trio.json');
@@ -338,18 +338,21 @@ test('pass: rebase keeps blobs, so the receipt still holds', () => {
   assert.strictEqual(r.code, 0, JSON.stringify(r));
 });
 
-test('Fix-of: existing task passes and opens an urgent review ticket; nonexistent block; second run opens no second ticket', () => {
+test('Fix-of: existing task passes (urgent for a kind b/c/d change); nonexistent or malformed target blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
   const id = '01M8THE1CXV4798T0C2AKNJ1GY';
   const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: ${id}\n`) });
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
-  const log = fs.readFileSync(c.env.FLEET_LOG, 'utf8');
-  assert.match(log, /task open .*--kind review/); assert.match(log, /task priority 01M8ZZZZZZZZZZZZZZZZZZZZZZ P0/); assert.match(log, /task evidence .* --due 24h/);
   assert.strictEqual(r.out.urgent, true);
-  gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: ${id}\n`) });
-  assert.strictEqual((fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/task open/g) || []).length, 1);
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 01M8NOSUCHTASK00000000000A\n') }).out.reason, 'fix_of_unknown');
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 1234567abc\n') }).out.reason, 'fix_of_unknown');
+});
+
+test('Fix-of: a legit Fix-of pass makes no task open call on the fleet at all', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
+  const r = gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
+  assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task open/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
 });
 
 test('Fix-of: fleet SIGTERM is unknown, not a missing task and not a pass', () => {
@@ -383,7 +386,6 @@ test('Fix-of with a gate-config change (d) is urgent; a new-file-only fix is not
   const r = gate(c, { tip, extra: withMsg(c, 'Fix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') }); assert.strictEqual(r.out.urgent, true);
   const c2 = mk(); put(c2.root, 'scripts/helper.js', 'module.exports = 1;\n'); const tip2 = commit(c2.root, 'helper');
   const r2 = gate(c2, { tip: tip2, extra: withMsg(c2, 'Fix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') }); assert.strictEqual(r2.out.urgent, false);
-  assert.doesNotMatch(fs.readFileSync(c2.env.FLEET_LOG, 'utf8'), /priority/);
 });
 
 test('pass: a pure revert', () => {
@@ -695,7 +697,9 @@ const GATE_COPY = [
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',
   'hooks/_shared/gate-registry.js',
+  'hooks/_shared/guard-progress.js',
   'hooks/_shared/hook-log.js',
+  'hooks/_shared/retired-hooks.js',
 ];
 function copyGateTree(root) {
   for (const f of GATE_COPY) {
@@ -769,14 +773,6 @@ test('a sync merge of the remote branch is not re-judged at push', () => {
     sh(root, ['merge', '-q', '--no-ff', '-m', 'Merge origin/develop', 'origin/develop']);
   });
   assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
-});
-
-test('Fix-of: the merge-time tree check and the push check open one review ticket', () => {
-  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
-  const msg = withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n');
-  gate(c, { tip: sh(c.root, ['rev-parse', `${tip}^{tree}`]), extra: msg });
-  gate(c, { tip, push: true, extra: msg });
-  assert.strictEqual(fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/^task open/gm).length, 1);
 });
 
 test('a sync merge that adds a mechanism in the merge itself is not blocked by M6 at push', () => {
@@ -879,25 +875,16 @@ test('negative control 5: pass-through gate (receipt check removed) would accept
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'receipt_blob_mismatch');
 });
 
-test('Fix-of with PM-Cap-Ruling (26-char fleet message id) passes without opening a review ticket', () => {
+test('Fix-of with PM-Cap-Ruling (26-char fleet message id) passes and records the ruling; a bogus target still blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
   const ruling = '01M8WDFTBA1WBNH40XZSE5XEMA';
   const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\nPM-Cap-Ruling: ${ruling}\n`) });
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
-  assert.strictEqual(r.out.review_ticket, 'skipped_pm_cap_ruling'); assert.strictEqual(r.out.pm_cap_ruling, ruling);
+  assert.strictEqual(r.out.pm_cap_ruling, ruling);
   assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task (open|evidence|priority)/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
   assert.ok(fs.readFileSync(c.env.AUTOPILOT_STOP_AUDIT, 'utf8').includes(`"pm_cap_ruling":"${ruling}"`));
   // the ruling does not excuse a bogus Fix-of target
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8NOSUCHTASK00000000000A\nPM-Cap-Ruling: ${ruling}\n`) }).out.reason, 'fix_of_unknown');
-});
-
-test('Fix-of without a well-formed PM-Cap-Ruling still opens the review ticket', () => {
-  for (const line of ['', 'PM-Cap-Ruling:\n', 'PM-Cap-Ruling: yes\n', 'PM-Cap-Ruling: ZZZZZZZZZZZZZZZZZZZZZZZZZZ\n', 'PM-Cap-Ruling: 01M8WDFTBA\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMAX\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMA ok\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMU\n', 'PM-Cap-Ruling:\n01M8WDFTBA1WBNH40XZSE5XEMA\n']) {
-    const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
-    const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n${line}`) });
-    assert.strictEqual(r.out.review_ticket, '01M8ZZZZZZZZZZZZZZZZZZZZZZ', `${JSON.stringify(line)} ${JSON.stringify(r)}`);
-    assert.match(fs.readFileSync(c.env.FLEET_LOG, 'utf8'), /task open .*--kind review/);
-  }
 });
 
 test('git() ignores a hook-style GIT_DIR and finds a commit in an external plan repo', () => {
@@ -1305,4 +1292,318 @@ test('plan_ref_external (3): no trailer unchanged (no_plan)', () => {
   const { c, tip, extra } = planRefCtx(null);
   const r = gate(c, { tip, extra });
   assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
+});
+
+// ---- BL-0599 follow-up: a blank Plan: line is judged before the Plan-Ref / Fix-of early returns ----
+const PLAN_REF_OK = 'fleet/docs/plans/2026-12-17-fleet-views-resume.md@cd43e4a7cb';
+test('blank Plan: + valid Plan-Ref: blocked as plan_malformed, never plan_ref_external', () => {
+  for (const line of [
+    `Plan:\nPlan-Ref: ${PLAN_REF_OK}`,
+    `Plan-Ref: ${PLAN_REF_OK}\nPlan:`,
+    // a Plan: line that carries a value but is malformed was already blocked (it never reaches the early return)
+    `Plan: not-a-ref\nPlan-Ref: ${PLAN_REF_OK}`,
+  ]) {
+    const { c, tip, extra } = planRefCtx(line);
+    const r = gate(c, { tip, extra });
+    assert.strictEqual(r.code, 1, `${JSON.stringify(line)} ${JSON.stringify(r)}`); assert.strictEqual(r.out.reason, 'plan_malformed');
+  }
+});
+
+test('blank Plan: + valid Fix-of: blocked as plan_malformed, no review ticket opened', () => {
+  // Fix-of to a task that already has a Plan receipt (the fix_of_planned early return)
+  const { c, tip } = fixOfCtx(PLANNED_ID);
+  const r = gate(c, { tip, extra: [...withMsg(c, `fix\n\nPlan:\nFix-of: ${PLANNED_ID}\n`), '--ledger', path.join(c.d, 'ledger'), '--plan-repo-root', c.planRepo] });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_malformed');
+  assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task open/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
+  // Fix-of to an ordinary existing task (the fix_of early return)
+  const o = fixOfCtx(null);
+  const r2 = gate(o.c, { tip: o.tip, extra: [...withMsg(o.c, 'fix\n\nPlan:\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n'), '--ledger', path.join(o.c.d, 'ledger')] });
+  assert.strictEqual(r2.code, 1, JSON.stringify(r2)); assert.strictEqual(r2.out.reason, 'plan_malformed');
+});
+
+test('no Plan: line + valid Plan-Ref: still passes as plan_ref_external (unchanged)', () => {
+  const { c, tip, extra } = planRefCtx(`Plan-Ref: ${PLAN_REF_OK}`);
+  const r = gate(c, { tip, extra });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_ref_external'); assert.strictEqual(r.out.plan_ref, PLAN_REF_OK);
+});
+
+test('blank Plan: on a change that is not a new mechanism is untouched (no_new_mechanism)', () => {
+  const c = mk(); put(c.root, 'docs/a.md', 'd\n'); const tip = commit(c.root, 'docs');
+  const r = gate(c, { tip, extra: withMsg(c, `docs\n\nPlan:\nPlan-Ref: ${PLAN_REF_OK}\n`) });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_new_mechanism');
+});
+
+// ---- BL-0599: one merge may hang several plan ids (M1/M2/M3 of one plan on one branch) ----
+const TRIO = [
+  { id: 'M1', repo: 'autopilot', paths: ['hooks/m1/'] },
+  { id: 'M2', repo: 'autopilot', paths: ['scripts/m2/'] },
+  { id: 'M3', repo: 'autopilot', paths: ['scripts/m3/'] },
+];
+const TRIO_FILES = ['hooks/m1/a.js', 'scripts/m2/b.js', 'scripts/m3/c.js'];
+// One plan with M1/M2/M3, a change with one file per id, and one receipt per id in a ledger.
+function trioCtx() {
+  const c = mk({ planA: PLAN_PREFIX + scopeText(TRIO) });
+  for (const f of TRIO_FILES) put(c.root, f, 'x\n');
+  const tip = commit(c.root, 'trio');
+  const ledger = path.join(c.d, 'ledger'); fs.mkdirSync(ledger);
+  const files = lib.changedFiles(c.root, c.base, tip).map((f) => ({ path: f.path, mode: f.mode, before: f.before, after: f.after }));
+  const refs = {};
+  for (const { id } of TRIO) {
+    refs[id] = `pm:plan.md@${c.A}#${id}`;
+    fs.writeFileSync(path.join(ledger, `mech-receipt-${id}.json`), JSON.stringify({ plan: refs[id], plan_base_sha: c.A, trio_artifact: c.art, impl_review: { reviewer: 'astra', verdict: 'implements', mechanism_id: id }, files }));
+  }
+  const run = (msg, over = {}) => gate(c, { tip, extra: [...withMsg(c, msg), '--ledger', ledger], ...over });
+  const lines = (...ids) => `feat\n\n${ids.map((id) => `Plan: ${refs[id]}`).join('\n')}\n`;
+  return { c, tip, ledger, refs, run, lines };
+}
+
+test('multi-plan (1): three Plan: lines for M1/M2/M3 of one plan, one file each, pass', () => {
+  const t = trioCtx();
+  const r = t.run(t.lines('M1', 'M2', 'M3'));
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+  assert.deepStrictEqual(r.out.plans, ['M1', 'M2', 'M3'].map((id) => t.refs[id]));
+  assert.deepStrictEqual(r.out.files, TRIO_FILES);
+});
+
+test('multi-plan (2): comma-separated refs on one Plan: line pass', () => {
+  const t = trioCtx();
+  const r = t.run(`feat\n\nPlan: ${t.refs.M1}, ${t.refs.M2},${t.refs.M3}\n`);
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+  assert.deepStrictEqual(r.out.plans, ['M1', 'M2', 'M3'].map((id) => t.refs[id]));
+});
+
+test('multi-plan (3) negative: one id left off, its file is blocked and named', () => {
+  const t = trioCtx();
+  const r = t.run(t.lines('M1', 'M2'));
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'scope_not_covered');
+  assert.match(r.out.detail, /scripts\/m3\/c\.js/);
+  assert.doesNotMatch(r.out.detail, /scripts\/m2\/b\.js|hooks\/m1\/a\.js/);
+  // comma form, same reverse
+  const r2 = t.run(`feat\n\nPlan: ${t.refs.M1}, ${t.refs.M3}\n`);
+  assert.strictEqual(r2.code, 1, JSON.stringify(r2)); assert.strictEqual(r2.out.reason, 'scope_not_covered');
+  assert.match(r2.out.detail, /scripts\/m2\/b\.js/);
+});
+
+test('multi-plan (4) negative: one id not approved (FIX verdict, no pm_adjudicated) is blocked and the id is named', () => {
+  const t = trioCtx();
+  const f = path.join(t.ledger, 'mech-receipt-M2.json');
+  const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.impl_review.verdict = 'FIX'; fs.writeFileSync(f, JSON.stringify(j));
+  const r = t.run(t.lines('M1', 'M2', 'M3'));
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'receipt_no_impl_review');
+  assert.match(r.out.detail, /M2/); assert.doesNotMatch(r.out.detail, /M1|M3/);
+  // the same merge with only the two approved ids hangs nothing on M2: its file is then uncovered
+  const r2 = t.run(t.lines('M1', 'M3'));
+  assert.strictEqual(r2.out.reason, 'scope_not_covered'); assert.match(r2.out.detail, /scripts\/m2\/b\.js/);
+});
+
+test('multi-plan (5): a repeated ref counts once', () => {
+  const t = trioCtx();
+  const r = t.run(`feat\n\nPlan: ${t.refs.M1}, ${t.refs.M2}, ${t.refs.M3}\nPlan: ${t.refs.M2}\nPlan: ${t.refs.M1}\n`);
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+  assert.deepStrictEqual(r.out.plans, ['M1', 'M2', 'M3'].map((id) => t.refs[id]));
+});
+
+test('multi-plan (6) negative: an empty or malformed id blocks, never ignored', () => {
+  const t = trioCtx();
+  const cases = [
+    `feat\n\nPlan: ${t.refs.M1},\nPlan: ${t.refs.M2}\n`,
+    `feat\n\nPlan: ${t.refs.M1}, ${t.refs.M2}, \n`,
+    `feat\n\nPlan: ${t.refs.M1}\nPlan:\n`,
+    `feat\n\nPlan: ${t.refs.M1}, M2\n`,
+    `feat\n\nPlan: ${t.refs.M1}, pm:plan.md@${t.c.A}#\n`,
+    `feat\n\nPlan: ${t.refs.M1}, plan-first\n`,
+  ];
+  // a single ref whose path contains a comma is still one id, exactly as before, not a list
+  const c = mk();
+  put(c.planRepo, 'pl,an.md', c.planA); const A2 = commit(c.planRepo, 'plan at comma path');
+  const art2 = path.join(c.d, 'trio2.json');
+  fs.writeFileSync(art2, JSON.stringify({ plan_sha256: crypto.createHash('sha256').update(c.planA).digest('hex') }));
+  put(c.root, 'hooks/a.js', 'x\n'); const tip = commit(c.root, 'one');
+  const ref = `pm:pl,an.md@${A2}#M6`;
+  const one = gate(c, { tip, receipt: receiptFor(c, tip, ref, { plan_base_sha: A2, trio_artifact: art2 }), extra: withMsg(c, `feat\n\nPlan: ${ref}\n`) });
+  assert.strictEqual(one.code, 0, JSON.stringify(one)); assert.strictEqual(one.out.reason, 'plan_receipt_ok');
+  for (const msg of cases) {
+    const r = t.run(msg);
+    assert.strictEqual(r.code, 1, `${JSON.stringify(msg)} ${JSON.stringify(r)}`);
+    assert.ok(['plan_malformed', 'plan_first'].includes(r.out.reason), `${JSON.stringify(msg)} ${JSON.stringify(r)}`);
+  }
+});
+
+test('multi-plan (7) negative: an id outside the plan scope block, or without a receipt, is blocked and named', () => {
+  const t = trioCtx();
+  // M9 has a well-formed receipt but is not in the plan's scope block
+  fs.copyFileSync(path.join(t.ledger, 'mech-receipt-M1.json'), path.join(t.ledger, 'mech-receipt-M9.json'));
+  const unknown = t.run(`feat\n\nPlan: ${t.refs.M1}, ${t.refs.M2}, pm:plan.md@${t.c.A}#M9\n`);
+  assert.strictEqual(unknown.code, 1, JSON.stringify(unknown)); assert.strictEqual(unknown.out.reason, 'plan_id_unknown');
+  assert.match(unknown.out.detail, /M9/);
+  fs.rmSync(path.join(t.ledger, 'mech-receipt-M3.json'));
+  const missing = t.run(t.lines('M1', 'M2', 'M3'));
+  assert.strictEqual(missing.code, 1, JSON.stringify(missing)); assert.strictEqual(missing.out.reason, 'receipt_missing');
+  assert.match(missing.out.detail, /M3/);
+});
+
+test('multi-plan (8) negative: one explicit --receipt cannot serve several ids', () => {
+  const t = trioCtx();
+  const r = t.run(t.lines('M1', 'M2'), { receipt: path.join(t.ledger, 'mech-receipt-M1.json') });
+  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'receipt_ambiguous');
+});
+
+// ---- Plan: <task id> (PM ruling 01MAZJYBR1BK0DGWA8433NCS1A) ----
+// The Plan trailer may be a 26-char task id when the task itself states a goal (目標/Goal line),
+// a scope (範圍/Scope line) and an executable (cmd) done_when item. The gate re-reads the task with
+// fleet task show --json; the receipt mech-receipt-<id>.json is still required. No plan repo.
+const TASK_PLAN_ID = '01M8THE1CXV4798T0C2AKNJ1GY'; // 26-char ULID; the fake fleet serves its show --json
+function taskShowJson(over = {}) {
+  return {
+    task_id: TASK_PLAN_ID, state: 'running', title: 'M6 接受單號為 Plan',
+    body: '## 目標\n讓 M6 合併門接受 26 碼單號為 Plan\n\n## 範圍\n只改 scripts/lib/new-mechanism-gate.js\n',
+    done_when: { total: 2, checked: 0 },
+    done_when_items: [{ text: 'cmd node --test scripts/lib/new-mechanism-gate.test.js =~ fail 0' }, { text: '反向對照先紅後綠' }],
+    comments: [],
+    ...over,
+  };
+}
+// A fleet that serves show --json for one task (FLEET_BIN swap, same as the Fix-of unknown tests).
+function taskFleet(ctx, task, mode = 'ok') {
+  const fleet = path.join(ctx.d, 'fleet-task');
+  const json = path.join(ctx.d, 'task.json');
+  fs.writeFileSync(json, task == null ? 'null' : JSON.stringify(task));
+  const body = mode === 'ok' ? `cat "${json}"`
+    : mode === 'exit3' ? 'printf "truncated-show" >&2; exit 3'
+    : mode === 'term' ? 'kill -TERM $$'
+    : `printf "no task '$3' in this courier's table or at the hub" >&2; exit 1`;
+  fs.writeFileSync(fleet, `#!/bin/sh\necho "$@" >> "$FLEET_LOG"\ncase "$1 $2" in\n  "task show") ${body};;\nesac\nexit 0\n`, { mode: 0o755 });
+  return { ...ctx, env: { ...ctx.env, FLEET_BIN: fleet } };
+}
+// One repo with a new hook, a ledger, and a task receipt on demand (mech-receipt-<task id>.json).
+function taskCtx(task = taskShowJson(), { mode = 'ok' } = {}) {
+  const c = taskFleet(mk(), task, mode);
+  put(c.root, 'hooks/new-gate.js', 'x\n');
+  c.tip = commit(c.root, 'add');
+  c.ledger = path.join(c.d, 'ledger');
+  fs.mkdirSync(c.ledger);
+  c.files = lib.changedFiles(c.root, c.base, c.tip).map((f) => ({ path: f.path, mode: f.mode, before: f.before, after: f.after }));
+  c.receipt = (over = {}) => {
+    const f = path.join(c.ledger, `mech-receipt-${TASK_PLAN_ID}.json`);
+    fs.writeFileSync(f, JSON.stringify({ plan: TASK_PLAN_ID, impl_review: { reviewer: 'astra', verdict: 'implements', mechanism_id: TASK_PLAN_ID }, files: c.files, ...over }));
+    return f;
+  };
+  c.run = (msg, over = {}) => gate(c, { tip: c.tip, extra: [...withMsg(c, msg), '--ledger', c.ledger], ...over });
+  return c;
+}
+
+test('plan task (1): goal + scope + cmd done_when + receipt for the task id passes (ledger and --receipt)', () => {
+  const c = taskCtx();
+  c.receipt();
+  let r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+  assert.strictEqual(r.out.plan, TASK_PLAN_ID);
+  // the same merge also passes with an explicit --receipt
+  fs.rmSync(path.join(c.ledger, `mech-receipt-${TASK_PLAN_ID}.json`));
+  const explicit = path.join(c.d, 'receipt.json');
+  fs.writeFileSync(explicit, JSON.stringify({ plan: TASK_PLAN_ID, impl_review: { reviewer: 'astra', verdict: 'implements', mechanism_id: TASK_PLAN_ID }, files: c.files }));
+  r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`, { receipt: explicit });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+});
+
+test('plan task (2) negative: a gate that skipped the task checks would pass these — the real gate names the missing condition', () => {
+  const one = (task) => {
+    const c = taskCtx(task);
+    c.receipt();
+    const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+    assert.strictEqual(r.code, 1, JSON.stringify(r));
+    assert.strictEqual(r.out.reason, 'task_plan_incomplete');
+    return r.out.detail;
+  };
+  assert.match(one(taskShowJson({ body: '沒有任何標題行\n' })), /目標\/Goal/);
+  assert.match(one(taskShowJson({ body: '## 目標\nG\n' })), /範圍\/Scope/);
+  assert.match(one(taskShowJson({ done_when: { total: 0, checked: 0 }, done_when_items: [] })), /done_when/);
+  assert.match(one(taskShowJson({ done_when_items: [{ text: '人工確認測試全綠' }] })), /done_when/);
+  // prose that merely starts with a word, or a bare command without =~, is not cmd-type
+  assert.match(one(taskShowJson({ done_when_items: [{ text: 'CI green on develop' }] })), /done_when/);
+  assert.match(one(taskShowJson({ done_when_items: [{ text: 'node --test scripts/lib/new-mechanism-gate.test.js' }] })), /done_when/);
+});
+
+test('plan task (3) negative: a failed or truncated task read is 狀態未知, never a pass and never "does not exist"', () => {
+  for (const mode of ['exit3', 'term']) {
+    const c = taskCtx(taskShowJson(), { mode });
+    c.receipt();
+    const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+    assert.strictEqual(r.code, 1, JSON.stringify(r));
+    assert.strictEqual(r.out.reason, 'task_plan_unknown');
+    assert.match(r.out.detail, /狀態未知/);
+    assert.doesNotMatch(r.out.detail, /does not exist/);
+  }
+});
+
+test('plan task (4) negative: an absent task blocks; a payload with another task_id is 狀態未知', () => {
+  const c = taskCtx(null, { mode: 'absent' });
+  c.receipt();
+  const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'task_plan_unknown');
+  assert.match(r.out.detail, /does not exist/);
+  const c2 = taskCtx(taskShowJson({ task_id: '01M8ANOTHERVALID0000000001' }));
+  c2.receipt();
+  const r2 = c2.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r2.out.reason, 'task_plan_unknown');
+  assert.match(r2.out.detail, /狀態未知/);
+});
+
+test('plan task (5) negative: no receipt → receipt_missing and names the task', () => {
+  const c = taskCtx();
+  const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'receipt_missing');
+  assert.match(r.out.detail, new RegExp(TASK_PLAN_ID));
+});
+
+test('plan task (6) negative: receipt missing one file, or impl_review verdict not implements → block', () => {
+  const c = taskCtx();
+  put(c.root, 'scripts/extra-gate.js', 'z\n');
+  c.tip = commit(c.root, 'more');
+  c.files = lib.changedFiles(c.root, c.base, c.tip).map((f) => ({ path: f.path, mode: f.mode, before: f.before, after: f.after }));
+  c.receipt({ files: c.files.slice(0, -1) });
+  let r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'receipt_files_mismatch');
+  assert.match(r.out.detail, /scripts\/extra-gate\.js/);
+  c.receipt({ impl_review: { reviewer: 'astra', verdict: 'FIX', mechanism_id: TASK_PLAN_ID } });
+  r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'receipt_no_impl_review');
+});
+
+test('plan task (7) negative: a receipt whose plan is not the task id → receipt_plan_mismatch', () => {
+  const c = taskCtx();
+  c.receipt({ plan: 'pm:plan.md@deadbeef1#M6' });
+  const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\n`);
+  assert.strictEqual(r.code, 1, JSON.stringify(r));
+  assert.strictEqual(r.out.reason, 'receipt_plan_mismatch');
+});
+
+test('plan task (8): a task id and a full plan ref on one message pass together; a failing task names the id', () => {
+  const planReceipt = (c2) => fs.writeFileSync(path.join(c2.ledger, 'mech-receipt-M6.json'), JSON.stringify({ plan: planRef(c2, 'M6'), plan_base_sha: c2.A, trio_artifact: c2.art, impl_review: { reviewer: 'astra', verdict: 'implements', mechanism_id: 'M6' }, files: c2.files }));
+  const c = taskCtx();
+  c.receipt(); planReceipt(c);
+  const ref = planRef(c, 'M6');
+  const r = c.run(`feat\n\nPlan: ${TASK_PLAN_ID}\nPlan: ${ref}\n`);
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'plan_receipt_ok');
+  assert.deepStrictEqual(r.out.plans, [TASK_PLAN_ID, ref]);
+  // reverse: the task is incomplete and the other id is fine — the block names the task id
+  const c2 = taskCtx(taskShowJson({ body: '沒有條件\n' }));
+  c2.receipt(); planReceipt(c2);
+  const r2 = c2.run(`feat\n\nPlan: ${TASK_PLAN_ID}\nPlan: ${planRef(c2, 'M6')}\n`);
+  assert.strictEqual(r2.code, 1, JSON.stringify(r2));
+  assert.strictEqual(r2.out.reason, 'task_plan_incomplete');
+  assert.match(r2.out.detail, new RegExp(`^${TASK_PLAN_ID}: `));
+});
+
+test('plan task (9) negative: a 25-char id, an O-bearing id, or an id with a suffix is still plan_malformed', () => {
+  const c = taskCtx();
+  for (const raw of [TASK_PLAN_ID.slice(0, 25), `${TASK_PLAN_ID.slice(0, 25)}O`, `${TASK_PLAN_ID}-extra`]) {
+    const r = c.run(`feat\n\nPlan: ${raw}\n`);
+    assert.strictEqual(r.code, 1, JSON.stringify(r));
+    assert.strictEqual(r.out.reason, 'plan_malformed');
+  }
 });

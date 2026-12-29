@@ -131,6 +131,45 @@ test('a ref missing from the live sections is rejected; with a cut hub list or a
   assert.match(JSON.parse(w2.stdout).warnings[0].reason, /source unavailable/);
 });
 
+test('a task query that reports task query 失敗 or 快取過期 in its output is unreadable: the note is accepted, with a warning that names the marker (old code red)', () => {
+  // The hub can exit 0 (or still emit other text) with the failure inline. Detection keys on the marker
+  // phrases only, never the parenthesised error text (it changes) — so the parentheticals vary per case.
+  const cases = [
+    [`task query 失敗 (hub: connection refused)`, /task query 失敗/],
+    [`task query 失敗 (db timeout after 30s)`, /task query 失敗/],
+    [`快取過期 (age: 72h)`, /快取過期/],
+    // a stale cache that still carries old rows: the marker wins, nothing is compared
+    [`快取過期 (age: 72h)\nIN_FLIGHT (1)\n  ${ID1} working x\n`, /快取過期/],
+  ];
+  for (const [resume, marker] of cases) {
+    const sb = sandbox({ resume });
+    const r = sb.note(good({ decisions: [{ text: '決定的對象查不到', ref: GHOST }] }));
+    assert.strictEqual(r.status, 0, `resume=${JSON.stringify(resume)}: ${r.stderr}`);
+    const out = JSON.parse(r.stdout);
+    const w = out.warnings.find((x) => x.field === 'decisions[0].ref');
+    assert.ok(w, `resume=${JSON.stringify(resume)}: no warning for decisions[0].ref`);
+    assert.match(w.reason, new RegExp(`${GHOST} not in the live sections`));
+    assert.match(w.reason, /source unavailable/);
+    assert.match(w.reason, marker);
+    assert.strictEqual(sb.files().length, 1);
+  }
+});
+
+test('an unreadable query warns even when the note has no ticket refs', () => {
+  const sb = sandbox({ resume: 'task query 失敗 (hub down)' });
+  const r = sb.note(good({ next_steps: [{ kind: 'wait', text: '等回覆', who: 'PM' }], decisions: [] }));
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).warnings.some((w) => /task query 失敗/.test(w.reason)));
+});
+
+test('a successful query still rejects a ref that is not in any live section', () => {
+  const sb = sandbox(); // RESUME_A: IN_FLIGHT has ID1 and ID2 only
+  const r = sb.note(good({ decisions: [{ text: '決定的對象查不到', ref: GHOST }] }));
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, new RegExp(`decisions\\[0\\]\\.ref: ${GHOST} is not in any live section`));
+  assert.strictEqual(sb.files().length, 0);
+});
+
 test('when open work changed, a verbatim copy of the previous model section is rejected; unchanged work may reuse it', () => {
   const sb = sandbox();
   assert.strictEqual(sb.note(good()).status, 0);

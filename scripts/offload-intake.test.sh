@@ -220,6 +220,15 @@ const cache = {
         model: "glimmer-1.5",
         dispatch: { endpoint: "llmgw", rank: 1, roles: ["implementer"] },
       },
+      // qwen4-a3b is ALSO served by the tracked registry (qwen4_35b_local), so
+      // this pool row makes it a TWO-endpoint model: the no-endpoint inference
+      // must leave it untouched (the exactly-one-endpoint rule).
+      {
+        id: "qwen4-pool",
+        model: "qwen4-a3b",
+        // Non in-code endpoint: a loopback base_url keeps the row listed.
+        dispatch: { endpoint: "pool_qwen_ep", base_url: "http://127.0.0.1:8081/v1", rank: 1, roles: ["implementer"] },
+      },
     ],
   },
 };
@@ -1483,6 +1492,128 @@ else
   fail "xg: rail flags (runner=$(rail_arg_x "$STATE_XG" --runner) endpoint=$(rail_arg_x "$STATE_XG" --endpoint) model=$(rail_arg_x "$STATE_XG" --model))"
 fi
 
+# (xi-infer) no endpoint carried: a local model served by exactly ONE local
+# endpoint gets that endpoint inferred; anything else travels untouched.
+# (1) runner cc-shim + glimmer-1.5 -> --endpoint llmgw, runner preserved, note.
+STATE_XI1="$(new_state xi-infer1)"
+PAYLOAD_XI1="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer1", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "infer endpoint\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI1" "$PAYLOAD_XI1"
+run_intake "$REPO_KNOWN" "$STATE_XI1" "$STATE_XI1/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI1" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XI1" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI1" --model)" = "glimmer-1.5" ]; then
+  pass "xi-infer1: no endpoint + cc-shim + local model -> --endpoint llmgw"
+else
+  fail "xi-infer1: inference (rc=$RC endpoint=$(rail_arg_x "$STATE_XI1" --endpoint) runner=$(rail_arg_x "$STATE_XI1" --runner))"
+fi
+if grep -q "offload-intake: note: no endpoint carried; model glimmer-1.5 is served by local endpoint llmgw; using it" "$STATE_XI1/intake-stderr.log"; then
+  pass "xi-infer1: inference note on stderr"
+else
+  fail "xi-infer1: inference note on stderr"
+fi
+
+# (2) runner null + glimmer-1.5 -> --runner cc-shim --endpoint llmgw
+STATE_XI2="$(new_state xi-infer2)"
+PAYLOAD_XI2="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer2", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "infer endpoint runner null\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI2" "$PAYLOAD_XI2"
+run_intake "$REPO_KNOWN" "$STATE_XI2" "$STATE_XI2/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI2" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI2" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XI2" --model)" = "glimmer-1.5" ]; then
+  pass "xi-infer2: no endpoint + runner null + local model -> --runner cc-shim --endpoint llmgw"
+else
+  fail "xi-infer2: inference (rc=$RC runner=$(rail_arg_x "$STATE_XI2" --runner) endpoint=$(rail_arg_x "$STATE_XI2" --endpoint))"
+fi
+
+# (3) cloud model glm-5.4, no local endpoint serves it -> argv unchanged (no --endpoint)
+STATE_XI3="$(new_state xi-infer3)"
+PAYLOAD_XI3="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer3", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glm-5.4",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "no inference for cloud model\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI3" "$PAYLOAD_XI3"
+run_intake "$REPO_KNOWN" "$STATE_XI3" "$STATE_XI3/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI3" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI3" --model)" = "glm-5.4" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI3/rail-args.txt"; then
+  pass "xi-infer3: cloud model with no local endpoint -> no --endpoint inferred"
+else
+  fail "xi-infer3: cloud model unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI3" --endpoint))"
+fi
+
+# (4) runner codex + local model name -> unchanged (no --endpoint)
+STATE_XI4="$(new_state xi-infer4)"
+PAYLOAD_XI4="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer4", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "codex", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "no inference for codex\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI4" "$PAYLOAD_XI4"
+run_intake "$REPO_KNOWN" "$STATE_XI4" "$STATE_XI4/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI4" --runner)" = "codex" ] \
+   && [ "$(rail_arg_x "$STATE_XI4" --model)" = "glimmer-1.5" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI4/rail-args.txt"; then
+  pass "xi-infer4: runner codex + local model name -> no --endpoint inferred"
+else
+  fail "xi-infer4: codex unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI4" --endpoint))"
+fi
+
+# (5) model served by TWO local endpoints (pool_qwen_ep + qwen4_35b_local) -> unchanged
+STATE_XI5="$(new_state xi-infer5)"
+PAYLOAD_XI5="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-infer5", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "qwen4-a3b",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "ambiguous model\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XI5" "$PAYLOAD_XI5"
+run_intake "$REPO_KNOWN" "$STATE_XI5" "$STATE_XI5/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XI5" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XI5" --model)" = "qwen4-a3b" ] \
+   && ! grep -q '^"--endpoint"$' "$STATE_XI5/rail-args.txt"; then
+  pass "xi-infer5: model served by two local endpoints -> no --endpoint inferred"
+else
+  fail "xi-infer5: two-endpoint model unchanged (rc=$RC endpoint=$(rail_arg_x "$STATE_XI5" --endpoint))"
+fi
+
 # (xh) an endpoint field present but MALFORMED (newline, whitespace only, array,
 # number) is a decline — never a silent "not carried" — and the raw value is not
 # echoed back into the decline reason. Every case checks its OWN comments.jsonl.
@@ -2111,6 +2242,156 @@ else
   fail "z1g: the acceptance line alone is not read as a receipt (got: $RECEIPT_LINE)"
 fi
 
+
+# --- repo fallback: cwd is a different repo, payload.repo names a candidate clone --
+CLONE_ROOTS="$WORK/clone-roots"
+mkdir -p "$CLONE_ROOTS"
+TARGET_REPO="$CLONE_ROOTS/target-repo"
+SHA_TARGET="$(make_repo "$TARGET_REPO")"
+git -C "$TARGET_REPO" remote add origin "https://example.com/org/target-repo.git"
+OTHER_CWD="$WORK/other-cwd"
+SHA_OTHER="$(make_repo "$OTHER_CWD")"
+STATE_R1="$(new_state r1)"
+PAYLOAD_R1="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r1",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R1" "$PAYLOAD_R1"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R1" "$STATE_R1/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R1/rail-args.txt" ]; then
+  pass "r1: cwd is another repo, candidate clone under clone roots adopted"
+else
+  fail "r1: candidate clone adopted (rc=$RC rail=$(test -f "$STATE_R1/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R1/intake-stderr.log" 2>/dev/null))"
+fi
+
+# r2: same-name candidate whose origin is a different repo -> declined, naming searched repo
+MISMATCH_REPO="$CLONE_ROOTS/mismatch-repo"
+SHA_MISMATCH="$(make_repo "$MISMATCH_REPO")"
+git -C "$MISMATCH_REPO" remote add origin "https://example.com/other/mismatch-repo.git"
+STATE_R2="$(new_state r2)"
+PAYLOAD_R2="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r2",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+  repo: "https://example.com/org/mismatch-repo.git",
+}));' "$SHA_MISMATCH")"
+write_task "$STATE_R2" "$PAYLOAD_R2"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R2" "$STATE_R2/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R2/rail-args.txt" ] && grep -q 'mismatch-repo' "$STATE_R2/comments.jsonl" 2>/dev/null; then
+  pass "r2: same-name candidate with different origin declines, naming searched repo"
+else
+  fail "r2: same-name different-origin declines (rc=$RC rail=$(test -f "$STATE_R2/rail-args.txt" && echo yes || echo no) comments=$(head -1 "$STATE_R2/comments.jsonl" 2>/dev/null))"
+fi
+
+# r3: payload.repo with path traversal -> declined, naming searched repo
+STATE_R3="$(new_state r3)"
+PAYLOAD_R3="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r3",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+  repo: "https://example.com/org/../../evil.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R3" "$PAYLOAD_R3"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R3" "$STATE_R3/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R3/rail-args.txt" ] && grep -q 'evil' "$STATE_R3/comments.jsonl" 2>/dev/null; then
+  pass "r3: repo name with path traversal declines, naming searched repo"
+else
+  fail "r3: traversal repo declines (rc=$RC rail=$(test -f "$STATE_R3/rail-args.txt" && echo yes || echo no) comments=$(head -1 "$STATE_R3/comments.jsonl" 2>/dev/null))"
+fi
+
+# r4: no repo field (old sender) -> old cwd-only behaviour, declined
+STATE_R4="$(new_state r4)"
+PAYLOAD_R4="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r4",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+}));' "$SHA_TARGET")"
+write_task "$STATE_R4" "$PAYLOAD_R4"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R4" "$STATE_R4/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R4/rail-args.txt" ]; then
+  pass "r4: payload without repo keeps old cwd-only behaviour"
+else
+  fail "r4: payload without repo declines as before (rc=$RC rail=$(test -f "$STATE_R4/rail-args.txt" && echo yes || echo no))"
+fi
+
+# r5: clone root with a trailing slash still contains its candidates
+STATE_R5="$(new_state r5)"
+PAYLOAD_R5="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r5",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R5" "$PAYLOAD_R5"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS/" run_intake "$OTHER_CWD" "$STATE_R5" "$STATE_R5/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R5/rail-args.txt" ]; then
+  pass "r5: clone root with trailing slash adopts candidate"
+else
+  fail "r5: trailing-slash clone root adopts candidate (rc=$RC rail=$(test -f "$STATE_R5/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R5/intake-stderr.log" 2>/dev/null))"
+fi
+
+# r7: a RELATIVE clone root (./clones) is resolved against the intake's cwd,
+# exactly like an absolute one: a raw relative root never equals path.dirname of
+# a candidate joined under it (path.join normalizes `./` away), so without
+# normalizing BOTH sides of the containment check the candidate is skipped and
+# the payload declines. The cwd here ($WORK, not a git repo) is the base the
+# relative root resolves against.
+STATE_R7="$(new_state r7)"
+PAYLOAD_R7="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r7",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@" + "example.com" + ":org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R7" "$PAYLOAD_R7"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=./clone-roots" run_intake "$WORK" "$STATE_R7" "$STATE_R7/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R7/rail-args.txt" ]; then
+  pass "r7: relative clone root (./clone-roots) resolves against the cwd and adopts the candidate"
+else
+  fail "r7: relative clone root adopts candidate (rc=$RC rail=$(test -f "$STATE_R7/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R7/intake-stderr.log" 2>/dev/null))"
+fi
+
+# r6: first same-origin candidate cannot resolve the base -> next candidate tried
+ROOT_BAD="$WORK/clone-roots-bad"
+ROOT_GOOD="$WORK/clone-roots-good"
+mkdir -p "$ROOT_BAD" "$ROOT_GOOD" "$WORK/origin-bare/org"
+git init -q --bare "$WORK/origin-bare/org/target-repo.git"
+BAD_REPO="$ROOT_BAD/target-repo"
+make_repo "$BAD_REPO" >/dev/null
+git -C "$BAD_REPO" remote add origin "$WORK/origin-bare/org/target-repo.git"
+GOOD_REPO="$ROOT_GOOD/target-repo"
+SHA_GOOD="$(make_repo "$GOOD_REPO")"
+git -C "$GOOD_REPO" remote add origin "https://example.com/org/target-repo.git"
+STATE_R6="$(new_state r6)"
+PAYLOAD_R6="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r6",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN SECOND CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_GOOD")"
+write_task "$STATE_R6" "$PAYLOAD_R6"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$ROOT_BAD:$ROOT_GOOD" run_intake "$OTHER_CWD" "$STATE_R6" "$STATE_R6/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R6/rail-args.txt" ]; then
+  pass "r6: unresolvable first candidate falls through to the next same-origin clone"
+else
+  fail "r6: second candidate adopted after first cannot resolve base (rc=$RC rail=$(test -f "$STATE_R6/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R6/intake-stderr.log" 2>/dev/null))"
+fi
 
 # --- z2: two dispatch identities replayed =========================================
 # Identity 1: the sender's courier holds digest:<task> -> the child gets the marker

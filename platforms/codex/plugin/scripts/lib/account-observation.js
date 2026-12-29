@@ -66,7 +66,12 @@ const RECORD_KEYS = Object.freeze([
 const WINDOW_KEYS = Object.freeze([
   'kind', 'utilization', 'used', 'limit', 'unit', 'remaining', 'resets_at', 'source', 'observed_at', 'clamped',
 ]);
-const REFUSAL_KEYS = Object.freeze(['observed_at', 'retry_at', 'reason']);
+const REFUSAL_KEYS = Object.freeze(['observed_at', 'retry_at', 'reason', 'window']);
+// Optional refusal.window (task 01MASSMV6GZ231ZP3GB69SF3RZ): the limit message named its
+// window but no reset time, so the reader resolves the stop against the current quota
+// readings. Absent means the message named a time (or nothing) — the key is optional and
+// the closed set only judges it when present.
+const REFUSAL_WINDOWS = Object.freeze(['five_hour', 'week', 'month']);
 const VIEW_KEYS = Object.freeze(['schema', 'namespace', 'hub_offset', 'rows']);
 const ROW_KEYS = Object.freeze(['writer_courier', 'host_role', 'observed_at_hub', 'skewed', 'record']);
 // Spellings that belong to another contract (21.5) or to the frame / connection, never to the record (N38, N39).
@@ -187,6 +192,7 @@ function refusalProblem(r) {
   p = epochProblem(r.retry_at, true);
   if (p) return `refusal.retry_at:${p}`;
   if (!REFUSAL_REASONS.includes(r.reason)) return 'refusal_reason';
+  if (r.window !== undefined && r.window !== null && !REFUSAL_WINDOWS.includes(r.window)) return 'refusal_window';
   return null;
 }
 

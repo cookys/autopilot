@@ -14,7 +14,22 @@ const { spawnSync } = require('child_process');
 // Broker observations are test inputs, never the host account's ambient quota rows.
 const quotaFixture = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'pace-quota-test-'));
 process.env.AUTOPILOT_LIVE_DIR = quotaFixture;
-test.after(() => fs.rmSync(quotaFixture, { recursive: true, force: true }));
+// The paid-subscription running counts read the dispatch-runs manifests; tests stay
+// hermetic with an empty runs dir (nothing is running, the caps never block).
+const runsFixture = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'pace-runs-test-'));
+process.env.AUTOPILOT_DISPATCH_RUNS_DIR = runsFixture;
+// The game-repo gate (task 01MASSMV6GZ231ZP3GB69SF3RZ) resolves the working copy's
+// origin and fails closed when it cannot. The suite's default cwd is a throwaway
+// recognized non-game repo, so cloud-CN engines stay selectable for every test that
+// does not pin its own cwd, and no test depends on the host checkout's git config.
+const suiteRepoDir = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'pace-suite-repo-'));
+spawnSync('git', ['init', '-q'], { cwd: suiteRepoDir, stdio: 'ignore' });
+spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/cookys/autopilot.git'], { cwd: suiteRepoDir, stdio: 'ignore' });
+test.after(() => {
+  fs.rmSync(quotaFixture, { recursive: true, force: true });
+  fs.rmSync(runsFixture, { recursive: true, force: true });
+  fs.rmSync(suiteRepoDir, { recursive: true, force: true });
+});
 
 const {
   freshReading,
@@ -111,6 +126,7 @@ function selectEngine(options = {}) {
   } else if (options.env.AUTOPILOT_KIMI_BROKER_AUDIT === undefined) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
+  if (options.cwd === undefined) options.cwd = suiteRepoDir;
   return rawSelectEngine({ ...options, env });
 }
 
@@ -185,6 +201,8 @@ function cli(args, envExtra = {}) {
   // Hermetic default: isolate from host ~/.autopilot/qualified.v1.json and endpoints.env
   // unless a test explicitly overrides AUTOPILOT_QUALIFIED_FILE or AUTOPILOT_ENDPOINT_GLM_*.
   env.AUTOPILOT_QUALIFIED_FILE = path.join(FIXTURES_DIR, '__missing_qualified__.json');
+  // Isolate from the host's dispatch-runs records (the three-discard stop reads them).
+  env.AUTOPILOT_DISPATCH_RUNS_DIR = path.join(FIXTURES_DIR, '__missing_runs__');
   env.AUTOPILOT_CURSOR_BROKER_AUDIT = MISSING_CURSOR_AUDIT;
   env.AUTOPILOT_KIMI_BROKER_AUDIT = MISSING_KIMI_AUDIT;
   env.AUTOPILOT_CURSOR_BROKER_SOCK = MISSING_CURSOR_SOCKET;
@@ -206,6 +224,7 @@ function cli(args, envExtra = {}) {
     encoding: 'utf8',
     env,
     input: '',
+    cwd: suiteRepoDir,
   });
 }
 
@@ -300,7 +319,10 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.match(roles._why, /yes\/no preference/);
 
   assert.deepEqual(roles.reviewer, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'deepseek']);
-  assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi']);
+  // 01MASSMV6GZ231ZP3GB69SF3RZ: minimax (paid subscription, no reading) and the
+  // opencode-go deepseek seat join the implementer list; the CN gate still decides.
+  // glm-go (opencode-go GLM, same subscription cap) joins in lane route2b.
+  assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
     implementer: ['agy', 'grok', 'glm', 'deepseek-flash'],
@@ -321,13 +343,22 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
     assert.equal(roles[r].includes('agyclaude'), true);
     assert.equal(roles[r].includes('minimax'), false);
   }
-  assert.equal(roles.implementer.includes('minimax'), false);
+  // 01MASSMV6GZ231ZP3GB69SF3RZ: minimax returned from _disabled as a paid subscription
+  // without a reading; it is an implementer-list key now, capped by paid_subscriptions.
+  assert.equal(roles.implementer.includes('minimax'), true);
+  // route5b: expiry_window 'weekly' is the explicit default — 'five_hour' would ride
+  // the epoch-aligned 5-hour window instead (3 picks, front of the paid tier).
+  assert.deepEqual(roles.paid_subscriptions.minimax, { cap: 1, engines: ['minimax', 'minimax-m4'], expiry_window: 'weekly' });
+  assert.deepEqual(roles.paid_subscriptions.kimi, { cap: 2, engines: ['kimi'] });
+  assert.deepEqual(roles.paid_subscriptions['opencode-go'], { cap: 2, engines: ['deepseek-flash', 'glm-go'] });
+  assert.deepEqual(roles.paid_subscriptions['qoder-cn'], { cap: 1, engines: [] });
 
   assert.deepEqual(roles.pools, {
     'codex A': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     'codex B': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     deepseek: roles.pools.deepseek, // the cn_gate seat: pinned field by field in the (deepseek 1) test
-    'deepseek-flash': { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cn_gate: true },
+    'deepseek-flash': { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cloud_cn: true, cn_gate: true },
+    'glm-go': { key: 'glm-go', runner: 'opencode', model: 'opencode-go/glm-5.4', family: 'zhipu', cloud_cn: true },
   });
 
   const badWhy = cli(['--role', '_why', '--pace', fixturePath('ahead-vs-behind.json')]);
@@ -357,8 +388,54 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    // Deterministic offline run: the kimi broker socket is missing (kimi excluded and
+    // reported in filtered) and no dispatch records are read.
+    env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
   });
+  // 01MASSMV6GZ231ZP3GB69SF3RZ: the paid subscriptions (no reading, free slot) rank
+  // before every engine with a reading — minimax first (unknown resets, table order),
+  // the opencode-go GLM runner-up.
   assert.deepEqual(withoutRankedCandidates(res), {
+    engine: 'minimax',
+    runner: 'cc-shim',
+    model: 'MiniMax-M3.1-Flash',
+    endpoint: 'minimax',
+    pool: 'minimax',
+    slack_pts: null,
+    used_pct: null,
+    expected_pct: null,
+    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    over_pace: false,
+    selected_by: 'quota_score',
+    quota: 'no_reading',
+    filtered: [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }],
+    stopped: [],
+    low_keys: [],
+    reviewer_exclude: ['minimax'],
+    role: 'implementer',
+    qualified_source: 'routing-table.json#pace',
+    pace_generated_at: '2026-11-13T02:00:00Z',
+    candidates: [
+      { engine: 'agy', pool: 'agy', slack_pts: -25, basis: 'pace', demoted: 'ahead' },
+      { engine: 'glm', pool: 'glm', slack_pts: -3 },
+      { engine: 'codex', reason: 'unknown' },
+      { engine: 'grok', pool: 'grok-cli', slack_pts: 14 },
+      { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
+    ],
+  });
+
+  // The reading-only walk (paid subs excluded) still pins the reset-weighted quota
+  // order: glm's fresh reading outranks grok, and the ahead-demoted agy ranks last.
+  assert.deepEqual(withoutRankedCandidates(selectEngine({
+    pace,
+    pools,
+    roles,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading
+  })), {
     engine: 'glm',
     runner: 'cc-shim',
     model: 'glm-5.3',
@@ -370,6 +447,8 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     reset_at: null, score: 57 / 14.4, status: 'fresh', runner_up: 'grok', reason: 'quota_score',
     over_pace: false,
     selected_by: 'quota_score',
+    filtered: [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }],
+    stopped: [],
     low_keys: [],
     reviewer_exclude: ['glm'],
     role: 'implementer',
@@ -383,9 +462,18 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     ],
   });
 
-  const r = cli(['--role', 'implementer', '--pace', fixturePath('ahead-vs-behind.json'), '--json']);
+  // MINIMAX_API_KEY makes the minimax endpoint resolvable, so the CLI admits the paid
+  // subscription exactly like the direct selectEngine call above does. (JSON has no
+  // -Infinity: the CLI roundtrip serializes the free slot's score as null.) The CLI
+  // harness's kimi broker socket is missing, so kimi is reported as filtered — the
+  // direct call stubbed the broker available and reports an empty list instead.
+  const r = cli(['--role', 'implementer', '--pace', fixturePath('ahead-vs-behind.json'), '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(withoutRankedCandidates(JSON.parse(r.stdout)), withoutRankedCandidates(res));
+  const viaCli = JSON.parse(r.stdout);
+  const direct = withoutRankedCandidates(res);
+  assert.equal(viaCli.score, direct.score === -Infinity ? null : direct.score);
+  assert.deepEqual(viaCli.filtered, [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }]);
+  assert.deepEqual(withoutRankedCandidates(viaCli), { ...direct, score: viaCli.score });
 
   // Even if a pool map entry mapped claude-pool-a (+80 slack) to codex, class "claude" is rejected.
   const poolsWithClaudeMapped = {
@@ -398,6 +486,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the claude rejection
   });
   assert.equal(withClaude.engine, 'glm');
   assert.deepEqual(
@@ -414,6 +503,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go',
   });
   assert.equal(agyClaudeLater.engine, 'glm');
   assert.equal(agyClaudeLater.candidates.some((c) => c.engine === 'agyclaude'), false);
@@ -532,7 +622,7 @@ test('(b) stale row and null expected_pct/used_pct rows are reported as unknown 
 });
 
 test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: true', () => {
-  const r = cli(['--role', 'author', '--pace', fixturePath('only-ahead.json'), '--json']);
+  const r = cli(['--role', 'author', '--pace', fixturePath('only-ahead.json'), '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.engine, 'glm');
@@ -546,18 +636,33 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
   assert.equal(out.over_pace, true);
 
   // implementer: the priority walk fails (agy -32, grok -22, glm -15, agyclaude unknown),
-  // so the slack fallback picks glm (-15), the least-behind eligible key.
+  // every reading is ahead-of-pace and demoted, so the admitted paid subscription
+  // (minimax: no reading, under its cap — 01MASSMV6GZ231ZP3GB69SF3RZ) is picked first.
   const impl = selectEngine({
     pace: readFixture('only-ahead.json'),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
   });
-  assert.equal(impl.engine, 'glm');
+  assert.equal(impl.engine, 'minimax');
   assert.equal(impl.selected_by, 'quota_score');
-  assert.equal(impl.slack_pts, -15);
-  assert.equal(impl.over_pace, true);
+  assert.equal(impl.slack_pts, null);
+  assert.equal(impl.over_pace, false);
+  // Without the paid subscriptions the slack fallback picks glm (-15), the least-behind
+  // eligible key. glm-go is excluded with minimax: both are admitted no-reading paid subs.
+  const implNoMinimax = selectEngine({
+    pace: readFixture('only-ahead.json'),
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go',
+  });
+  assert.equal(implNoMinimax.engine, 'glm');
+  assert.equal(implNoMinimax.selected_by, 'quota_score');
+  assert.equal(implNoMinimax.slack_pts, -15);
+  assert.equal(implNoMinimax.over_pace, true);
 
   // Boundary: slack === -10 qualifies (over_pace: false); slack === -11 sets over_pace: true.
+  // The paid subscriptions are excluded: they outrank an ahead-demoted reading, and this
+  // pins the over_pace boundary of the reading itself.
   const atFloor = selectEngine({
     pace: {
       schema: 'capacity.pace/1',
@@ -566,6 +671,7 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
     },
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go',
   });
   assert.equal(atFloor.engine, 'agy');
   assert.equal(atFloor.slack_pts, -10);
@@ -579,6 +685,7 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
     },
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go',
   });
   assert.equal(belowFloor.engine, 'agy');
   assert.equal(belowFloor.slack_pts, -11);
@@ -607,7 +714,7 @@ test('(d) all unknown -> exit 3 with engine: null and reason: pace_unknown', () 
     defaultPacePath({ AUTOPILOT_PACE_FILE: fixturePath('ahead-vs-behind.json'), HOME: '/nonexistent' }),
     fixturePath('ahead-vs-behind.json'),
   );
-  const viaEnv = cli(['--role', 'implementer', '--json'], {
+  const viaEnv = cli(['--role', 'implementer', '--exclude', 'minimax,glm-go', '--json'], {
     AUTOPILOT_PACE_FILE: fixturePath('ahead-vs-behind.json'),
   });
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
@@ -616,11 +723,22 @@ test('(d) all unknown -> exit 3 with engine: null and reason: pace_unknown', () 
   let emptyHome;
   try {
     emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-select-home-'));
-    const missingDefault = cli(['--role', 'implementer', '--json'], { HOME: emptyHome });
-    assert.equal(missingDefault.status, 3);
-    const missingOut = JSON.parse(missingDefault.stdout);
-    assert.equal(missingOut.engine, null);
-    assert.equal(missingOut.reason, 'pace_unknown');
+    // 01MASSMV6GZ231ZP3GB69SF3RZ: with no pace file and a quota table that answers an
+    // empty array, EVERY engine is without a reading — the paid subscription still
+    // answers under its cap instead of exit 3 (fake fleet, fixed output, never live).
+    const fakeFleet = path.join(emptyHome, 'fleet');
+    fs.writeFileSync(fakeFleet, '#!/usr/bin/env sh\nprintf \'[]\\n\'\n');
+    fs.chmodSync(fakeFleet, 0o755);
+    const noQuota = cli(['--role', 'implementer', '--json'], {
+      HOME: emptyHome,
+      FLEET_BIN: fakeFleet,
+      AUTOPILOT_FLEET_READ_CACHE: '0',
+      MINIMAX_API_KEY: 'test-token',
+    });
+    assert.equal(noQuota.status, 0, noQuota.stderr);
+    const noQuotaOut = JSON.parse(noQuota.stdout);
+    assert.equal(noQuotaOut.engine, 'minimax');
+    assert.equal(noQuotaOut.status, 'paid_free_slot');
   } finally {
     if (emptyHome) fs.rmSync(emptyHome, { recursive: true, force: true });
   }
@@ -690,10 +808,49 @@ test('(e2) --exclude <key> removes the key from the priority walk: same input tw
 });
 
 test('(f) alias rows of one key: the larger fresh slack is used', () => {
-  const r = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--json']);
+  // 01MASSMV6GZ231ZP3GB69SF3RZ: the paid subs (no reading, free slot) take the pick; the
+  // alias-slack mechanics stay pinned by the excluded walk below and the candidates list.
+  const r = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
+  assert.equal(out.engine, 'minimax');
+  assert.equal(out.reason, 'paid_subscription_free_slot');
+  assert.deepEqual(out.candidates.find((c) => c.engine === 'agy'), { engine: 'agy', pool: 'agy(alias 2)', slack_pts: 28 });
+  assert.deepEqual(out.candidates.find((c) => c.engine === 'grok'), { engine: 'grok', pool: 'grok-cli(alias 2)', slack_pts: 11 });
   assert.deepEqual(withoutRankedCandidates(out), {
+    engine: 'minimax',
+    runner: 'cc-shim',
+    model: 'MiniMax-M3.1-Flash',
+    endpoint: 'minimax',
+    pool: 'minimax',
+    slack_pts: null,
+    used_pct: null,
+    expected_pct: null,
+    reset_at: null, score: null, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    over_pace: false,
+    selected_by: 'quota_score',
+    quota: 'no_reading',
+    filtered: [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }],
+    stopped: [],
+    low_keys: [],
+    reviewer_exclude: ['minimax'],
+    role: 'implementer',
+    qualified_source: 'routing-table.json#pace',
+    pace_generated_at: '2026-11-13T02:20:00Z',
+    candidates: [
+      { engine: 'agy', pool: 'agy(alias 2)', slack_pts: 28 },
+      { engine: 'glm', reason: 'unknown' },
+      { engine: 'codex', reason: 'unknown' },
+      { engine: 'grok', pool: 'grok-cli(alias 2)', slack_pts: 11 },
+      { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
+    ],
+  });
+
+  // With the paid subs excluded, the alias walk decides: agy(alias 2) +28 beats grok(alias 2) +11.
+  const noPaid = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--exclude', 'minimax,glm-go', '--json'], { MINIMAX_API_KEY: 'test-token' });
+  assert.equal(noPaid.status, 0, noPaid.stderr);
+  assert.deepEqual(withoutRankedCandidates(JSON.parse(noPaid.stdout)), {
     engine: 'agy',
     runner: 'agy',
     model: 'gemini-helium-low',
@@ -704,6 +861,8 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
     reset_at: null, score: 88 / 72, status: 'fresh', runner_up: 'grok', reason: 'behind_pace',
     over_pace: false,
     selected_by: 'behind_pace',
+    filtered: [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }],
+    stopped: [],
     low_keys: [],
     reviewer_exclude: ['agy'],
     role: 'implementer',
@@ -735,20 +894,28 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
   });
+  // 01MASSMV6GZ231ZP3GB69SF3RZ: the ahead-demoted codex reading loses to the admitted
+  // paid subscriptions (no reading, under their caps — minimax first by list order,
+  // the opencode-go GLM runner-up); codex keeps its slack in the candidates list.
   assert.deepEqual(withoutRankedCandidates(res), {
-    engine: 'codex',
-    runner: 'codex',
-    model: 'gpt-6.1-terra',
-    pool: 'codex A',
-    slack_pts: -35,
-    used_pct: 75,
-    expected_pct: 40,
-    reset_at: null, score: 25 / 96, status: 'fresh', runner_up: null, reason: 'quota_score',
-    over_pace: true,
+    engine: 'minimax',
+    runner: 'cc-shim',
+    model: 'MiniMax-M3.1-Flash',
+    endpoint: 'minimax',
+    pool: 'minimax',
+    slack_pts: null,
+    used_pct: null,
+    expected_pct: null,
+    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    over_pace: false,
     selected_by: 'quota_score',
+    quota: 'no_reading',
+    filtered: [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }],
+    stopped: [],
     low_keys: [],
-    reviewer_exclude: ['codex'],
+    reviewer_exclude: ['minimax'],
     role: 'implementer',
     qualified_source: 'routing-table.json#pace',
     pace_generated_at: '2026-11-13T02:25:00Z',
@@ -757,6 +924,8 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
       { engine: 'glm', reason: 'unknown' },
       { engine: 'codex', pool: 'codex A', slack_pts: -35, basis: 'pace', demoted: 'ahead' },
       { engine: 'grok', reason: 'unknown' },
+      { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
     ],
   });
 
@@ -782,11 +951,230 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go', // the paid subs admitted above are out of scope here: this pins the codex slack walk
   });
   assert.equal(bothRes.engine, 'codex');
   assert.equal(bothRes.pool, 'codex B');
   assert.equal(bothRes.slack_pts, -8);
   assert.equal(bothRes.over_pace, false);
+});
+
+// ---- 01MASSMV6GZ231ZP3GB69SF3RZ: paid subscriptions dispatch first while a slot is free ----
+
+// A paidSubs-shaped state override (offline injection; the live path reads the dispatch records).
+function paidSubsState(running, { caps, engines, refusals } = {}) {
+  return {
+    caps: caps || new Map([['minimax', 1], ['kimi', 2], ['opencode-go', 2]]),
+    engines: engines || new Map([['minimax', 'minimax'], ['kimi', 'kimi'], ['deepseek-flash', 'opencode-go'], ['glm-go', 'opencode-go']]),
+    running: running || {},
+    refusals: refusals || new Map(),
+  };
+}
+
+test('paid-subscription free slot: no-reading paid subs outrank a reading; at the caps the reading wins', () => {
+  // codex carries the only reading (3% used = 97% left); minimax / opencode-go have none.
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}),
+  });
+  // Negative control: this assertion IS the new ranking — under the old order (paid subs
+  // behind every reading) codex would win this pick instead.
+  assert.equal(res.engine, 'minimax'); // ratio tie 0 -> the routing table's subscription order
+  assert.equal(res.runner_up, 'glm-go');
+  assert.equal(res.reason, 'paid_subscription_free_slot');
+  assert.equal(res.status, 'paid_free_slot');
+  assert.equal(res.slack_pts, null);
+
+  // Every subscription at its cap: the pick falls back to the reading (codex, 97% left).
+  const resFull = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+  });
+  assert.equal(resFull.engine, 'codex');
+  assert.equal(resFull.reason, 'quota_score');
+  assert.equal(resFull.status, 'fresh');
+});
+
+test('paid-subscription free slot: the smallest running/cap ratio first, ties by table order', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  // minimax sits at 1/2 = 0.5 while opencode-go is at 0: glm-go wins despite the later
+  // spot in the routing table's paid_subscriptions order.
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1 }),
+  });
+  assert.equal(res.engine, 'glm-go');
+  assert.equal(res.runner_up, 'codex', 'minimax at its cap of 1 is not admitted at all');
+
+  // Exact tie (both 0): the routing table's paid_subscriptions order — minimax (row 1)
+  // before the opencode-go seats (row 3).
+  const tie = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}),
+  });
+  assert.equal(tie.engine, 'minimax');
+});
+
+test('paid-subscription free slot: a twgameproject repo never picks a cloud_cn paid sub', () => {
+  const gameRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-twgame-'));
+  spawnSync('git', ['init', '-q'], { cwd: gameRepo, stdio: 'ignore' });
+  spawnSync('git', ['config', 'remote.origin.url', 'https://github.com/cookys/twgameproject.git'], { cwd: gameRepo, stdio: 'ignore' });
+  try {
+    const pace = priorityPace([paceRow('codex A', 3, 10)]);
+    const res = selectEngine({
+      pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+      paidSubs: paidSubsState({}),
+      cwd: gameRepo,
+    });
+    assert.equal(res.engine, 'codex', 'the reading wins: every cloud_cn paid sub is barred');
+    for (const key of ['minimax', 'glm-go']) {
+      assert.equal(res.candidates.find((c) => c.engine === key).reason, 'game_repo_cn_barred');
+    }
+  } finally {
+    fs.rmSync(gameRepo, { recursive: true, force: true });
+  }
+});
+
+test('paid-subscription free slot: a standing refusal keeps the subscription out of the pick', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}, { refusals: new Map([['minimax', { retry_at: 1798311989 }]]) }),
+  });
+  assert.equal(res.engine, 'glm-go', 'the next free paid sub takes the pick');
+  assert.equal(res.candidates.find((c) => c.engine === 'minimax').reason, 'quota_exhausted:minimax');
+});
+
+// route6 point 4: a capped subscription with a free slot dispatches first whether or
+// not a weekly reading exists — the reading no longer keeps the engine in the measured
+// tier. Negative control: under the no-reading-only rule codex's better score won.
+test('route6: a paid subscription with a weekly reading still dispatches first while its slot is free', () => {
+  // minimax: fresh 50% reading (score ~0.5) — codex: fresh 3% reading (score ~9.7).
+  // Under the old rule codex's better score won; the free slot now outranks it.
+  const pace = priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 50, 100)]);
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}),
+  });
+  assert.equal(res.engine, 'minimax', `the free slot outranks the better measured score (got ${res.engine})`);
+  assert.equal(res.reason, 'paid_subscription_free_slot');
+  // The engine's own reading stays on the pick — no fabricated no-reading marker.
+  assert.equal(res.used_pct, 50, `the measured reading is kept: ${JSON.stringify(res)}`);
+  assert.equal(res.quota, undefined, 'no no-reading quota marker on a reading-holding pick');
+
+  // Still blocked, unchanged: over the weekly ceiling the reading loses its slot.
+  const over = selectEngine({
+    pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 95, 100)]),
+    role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}),
+    exclude: 'glm-go', // the other free-slot paid sub out: this pins the ceiling guard
+  });
+  assert.equal(over.engine, 'codex', 'a reading over the ceiling never walks the free-slot path');
+
+  // Still blocked, unchanged: at the concurrent cap the pick falls back to the reading.
+  const atCap = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1 }),
+    exclude: 'glm-go', // this pins the cap guard
+  });
+  assert.equal(atCap.engine, 'codex', 'a subscription at its cap is not admitted through its reading');
+  assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
+});
+
+test('five-hour-only reading: no weekly window walks the paid-sub rules; 100% unreset blocks the seat', () => {
+  const nowMs = Date.parse('2026-12-20T10:00:00Z');
+  // A kimi-style 0.01% five-hour reading with no weekly window: the paid-sub path picks it.
+  const withFiveHour = priorityPace([paceRow('codex A', 3, 10)]);
+  withFiveHour.five_hour = { minimax: { used_pct: 0.01, resets_at_ms: nowMs + 3600 * 1000 } };
+  const admitted = selectEngine({
+    pace: withFiveHour, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }), // opencode-go at cap: only minimax is left
+    now: new Date(nowMs),
+  });
+  assert.equal(admitted.engine, 'minimax');
+  assert.equal(admitted.reason, 'paid_subscription_free_slot');
+
+  // The 5-hour window 100% full and not yet reset: not dispatched.
+  const fullUnreset = priorityPace([paceRow('codex A', 3, 10)]);
+  fullUnreset.five_hour = { minimax: { used_pct: 100, resets_at_ms: nowMs + 3600 * 1000 } };
+  const blocked = selectEngine({
+    pace: fullUnreset, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(blocked.engine, 'codex');
+  assert.equal(blocked.candidates.find((c) => c.engine === 'minimax').reason, 'five_hour_full');
+
+  // 100% full but the reset time has passed: the window rolled over, the seat is usable.
+  const fullReset = priorityPace([paceRow('codex A', 3, 10)]);
+  fullReset.five_hour = { minimax: { used_pct: 100, resets_at_ms: nowMs - 60 * 1000 } };
+  const afterReset = selectEngine({
+    pace: fullReset, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(afterReset.engine, 'minimax');
+});
+
+test('weekly-full guard: a stale 100% weekly reading with the reset ahead holds back the paid free slot', () => {
+  const nowMs = Date.parse('2026-12-20T10:00:00Z');
+  // minimax has no scoring row (the reading is stale / untrusted / past the freshness
+  // limit — pace.rows carries none), but its weekly window sits 100% full with the
+  // reset still ahead: the paid-subscription free slot must not admit it.
+  const fullWeek = priorityPace([paceRow('codex A', 3, 10)]);
+  fullWeek.weekly_full = { minimax: { used_pct: 100, resets_at_ms: nowMs + 3600 * 1000 } };
+  const blocked = selectEngine({
+    pace: fullWeek, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(blocked.engine, 'codex', `the full unreset tank is not dispatched: ${JSON.stringify(blocked)}`);
+  assert.equal(blocked.candidates.find((c) => c.engine === 'minimax').reason, 'weekly_full');
+
+  // The reset has passed: the window may have rolled over, the seat is usable again.
+  const resetPassed = priorityPace([paceRow('codex A', 3, 10)]);
+  resetPassed.weekly_full = { minimax: { used_pct: 100, resets_at_ms: nowMs - 60 * 1000 } };
+  const afterReset = selectEngine({
+    pace: resetPassed, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(afterReset.engine, 'minimax');
+  assert.equal(afterReset.reason, 'paid_subscription_free_slot');
+
+  // No reset time named: not blocked either.
+  const noReset = priorityPace([paceRow('codex A', 3, 10)]);
+  noReset.weekly_full = { minimax: { used_pct: 100, resets_at_ms: null } };
+  const unknownReset = selectEngine({
+    pace: noReset, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(unknownReset.engine, 'minimax', 'no reset time: the guard does not block');
+
+  // Not full (the map only lists full tanks; a 99% entry never blocks): selectable.
+  const notFull = priorityPace([paceRow('codex A', 3, 10)]);
+  notFull.weekly_full = { minimax: { used_pct: 99, resets_at_ms: nowMs + 3600 * 1000 } };
+  const under = selectEngine({
+    pace: notFull, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2 }),
+    now: new Date(nowMs),
+  });
+  assert.equal(under.engine, 'minimax', 'only a full tank is blocked');
+});
+
+test('rollback route: S/M sizes still dispatch the local engines before the paid subscriptions', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  for (const [size, key, model] of [['S', 'qwen4', 'qwen4-a3b'], ['M', 'glimmer-1.5', 'glimmer-1.5']]) {
+    const res = selectEngine({
+      pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+      paidSubs: paidSubsState({}),
+      env: { AUTOPILOT_PACE_ROUTE_LEGACY: '1', AUTOPILOT_DISPATCH_SIZE: size },
+    });
+    assert.equal(res.engine, key, `size ${size} keeps its local engine`);
+    assert.equal(res.model, model);
+  }
 });
 
 test('(h) endpoint readiness: glm has best slack (+30) but endpoint_not_ready -> another engine is chosen', () => {
@@ -1070,7 +1458,9 @@ test('selectEngine emits reviewer_exclude only when role is implementer', () => 
 
 test('quota tie-breaks: score, slack, then configured priority; role model and family exclusions stay intact', () => {
   const pace = priorityPace([paceRow('agy', 40, 50), paceRow('codex A', 40, 60)]);
-  const run = (role = 'implementer') => selectEngine({ pace, role, checkEndpoint: allEndpointsReady });
+  // The paid subs are excluded: with a free slot they outrank every reading, and this
+  // test pins the tie-breaks among the readings themselves.
+  const run = (role = 'implementer') => selectEngine({ pace, role, checkEndpoint: allEndpointsReady, exclude: 'minimax,glm-go' });
   assert.equal(run().engine, 'codex'); // equal score, codex has larger slack
   pace.rows[0].expected_pct = 60;
   assert.equal(run().engine, 'agy'); // exact tie uses priority
@@ -1205,8 +1595,15 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
   }
 }));
 
-test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
-  const chainAll = implementerFallbackChain({ now: '2026-12-31' });
+test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', (t) => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
+  // The deepseek-flash rung is CN-gated to the allowlisted origins: a throwaway repo with
+  // one keeps the chain deterministic on every host (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  const allowlistedRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fb-origin-'));
+  fs.writeFileSync(path.join(allowlistedRepo, '.git-keep'), '');
+  spawnSync('git', ['-C', allowlistedRepo, 'init', '-q'], { stdio: 'ignore' });
+  spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
+  const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
+  const chainAll = implementerFallbackChain(chainOpts);
   assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
   assert.equal(chainAll[0].model, 'gemini-helium-low');
   assert.equal(chainAll[1].key, 'grok');
@@ -1217,12 +1614,48 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
     failedModel: 'gemini-helium-low',
+    cwd: allowlistedRepo,
   });
   assert.equal(afterAgy.key, 'grok');
   assert.equal(afterAgy.runner, 'grok');
   assert.equal(afterAgy.model, 'grok-4.7');
   assert.equal(afterAgy.effort, 'high');
   assert.equal(afterAgy.family, 'xai');
+  fs.rmSync(allowlistedRepo, { recursive: true, force: true });
+
+  // The engine sub-cases need a usable local sandbox parent (a non-tmpfs directory with
+  // no .git ancestor) that can actually hold a new directory: evaluateCandidate says
+  // nothing about writability, and a read-only or missing /var/tmp in an isolated
+  // sandbox throws EROFS/ENOENT at mkdtemp (task 01MASSMV6GZ231ZP3GB69SF3RZ). Each
+  // candidate is qualified AND really created once; a candidate that fails moves to
+  // the next one. The repo root's parent is a candidate too (the root itself carries a
+  // .git, its parent often qualifies). Only when no candidate at all accepts a new
+  // directory does the case skip — loudly, with every failure named, through t.skip.
+  const { evaluateCandidate } = require('./lib/local-sandbox-parent.js');
+  const repoRoot = path.join(__dirname, '..');
+  const baseCandidates = ['/var/tmp', '/tmp', process.env.HOME, process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT, path.dirname(repoRoot)]
+    .filter((d) => typeof d === 'string' && d !== '');
+  const tried = [];
+  let sandboxRoot = null;
+  for (const candidate of baseCandidates) {
+    const verdict = evaluateCandidate(candidate);
+    if (!verdict.ok) {
+      tried.push(`${candidate}: ${verdict.reason}`);
+      continue;
+    }
+    try {
+      sandboxRoot = fs.mkdtempSync(path.join(verdict.base, 'seat-fb-d-'));
+      break;
+    } catch (err) {
+      tried.push(`${verdict.base}: mkdir failed (${err && err.code ? err.code : err})`);
+    }
+  }
+  if (!sandboxRoot) {
+    t.skip(`no qualified base accepts a new directory (read-only/EROFS or missing everywhere): ${tried.join('; ')}`);
+    return;
+  }
+  const prevSandboxParent = process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT;
+  process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT = sandboxRoot;
 
   const flagOf = (argv, flag) => {
     if (!Array.isArray(argv)) return '';
@@ -1434,6 +1867,9 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
     assert.equal(outFb.status, 'committed');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(sandboxRoot, { recursive: true, force: true });
+    if (prevSandboxParent === undefined) delete process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT;
+    else process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT = prevSandboxParent;
   }
 }));
 
@@ -1511,6 +1947,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     roles: loadRoles(),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go', // the paid subs outrank every reading; this pins the reading walk
   });
   assert.equal(resWithCodex.engine, 'codex');
   assert.equal(resWithCodex.selected_by, 'behind_pace');
@@ -1539,6 +1976,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     roles: loadRoles(),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go',
   });
   assert.equal(resLastResort.engine, 'agy');
   assert.equal(resLastResort.demoted_last_resort, undefined);
@@ -1552,7 +1990,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     fs.writeFileSync(f1, JSON.stringify(withCodex));
     fs.writeFileSync(f2, JSON.stringify(withoutCodexOrGrok));
 
-    const r1 = cli(['--role', 'implementer', '--pace', f1, '--json']);
+    const r1 = cli(['--role', 'implementer', '--pace', f1, '--exclude', 'minimax,glm-go', '--json']);
     assert.equal(r1.status, 0, r1.stderr);
     const out1 = JSON.parse(r1.stdout);
     assert.equal(out1.engine, 'codex');
@@ -1560,7 +1998,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     assert.deepEqual(out1.low_keys, []);
     assert.equal(out1.demoted_last_resort, undefined);
 
-    const r2 = cli(['--role', 'implementer', '--pace', f2, '--json']);
+    const r2 = cli(['--role', 'implementer', '--pace', f2, '--exclude', 'minimax,glm-go', '--json']);
     assert.equal(r2.status, 0, r2.stderr);
     const out2 = JSON.parse(r2.stdout);
     assert.equal(out2.engine, 'agy');
@@ -1574,7 +2012,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
 test('quota score supersedes legacy WARN low demotion; low_keys remains diagnostic', () => {
   const res = selectEngine({ pace: priorityPace([
     paceRow('agy', 10, 40, { status: 'WARN_agy_low' }), paceRow('glm', 38, 40),
-  ]), role: 'implementer', checkEndpoint: allEndpointsReady });
+  ]), role: 'implementer', checkEndpoint: allEndpointsReady, exclude: 'minimax,glm-go' });
   assert.equal(res.engine, 'agy');
   assert.equal(res.selected_by, 'behind_pace');
   assert.deepEqual(res.low_keys, ['agy']);
@@ -1651,7 +2089,8 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     assert.deepEqual(recDemoted.demoted, ['hydrogen']);
 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
-    const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31' });
+    const implRepo = allowlistedRepoDir();
+    const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
     assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
@@ -1664,9 +2103,10 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
 
     const cliEnv = spawnSync(process.execPath, [
       SEAT_FALLBACK_CLI, 'implementer', '--all',
-    ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' } });
+    ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
     assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
+    fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1674,6 +2114,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
 
 test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback order unchanged', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fb-nopace-'));
+  const implRepo = allowlistedRepoDir();
   try {
     const missing = path.join(tmpDir, 'does-not-exist.json');
     const badJson = path.join(tmpDir, 'not-json.json');
@@ -1688,12 +2129,13 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.chain.map((r) => r.key), ['grok', 'agyclaude']);
       assert.deepEqual(revGoogle.demoted, []);
 
-      const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31' });
+      const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
       assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(implRepo, { recursive: true, force: true });
   }
 });
 
@@ -1719,17 +2161,20 @@ test('no kimi highspeed model id in the live roster, implementer/reviewer lists 
   }
 });
 
-test('routing-table pace _disabled: a disabled key with a fresh pace row is never returned, enabling it makes it pickable', () => {
+test('routing-table pace _disabled: emptied by 01MASSMV6GZ231ZP3GB69SF3RZ, a listed key is still honoured', () => {
   const pace = priorityPace([paceRow('minimax', 5, 60)]);
   const pools = loadPools();
   const stock = loadRoles();
-  assert.deepEqual(stock._disabled, ['minimax', 'minimax-m4', 'cursor', 'opencode']);
+  // minimax / minimax-m4 / opencode / cursor all left the list: minimax and minimax-m4
+  // returned as paid subscriptions, cursor is gated by its broker observation, the
+  // opencode-go deepseek seat by the CN gate.
+  assert.deepEqual(stock._disabled, []);
   const roles = { ...stock, implementer: [...stock.implementer, 'minimax'] };
-  const run = (r) => { try { return selectEngine({ pace, pools, roles: r, role: 'implementer', checkEndpoint: allEndpointsReady }); } catch (e) { return { error: e.code || e.message }; } };
-  const off = run(roles);
-  assert.notEqual(off.engine, 'minimax', JSON.stringify(off));
+  const run = (r) => { try { return selectEngine({ pace, pools, roles: r, role: 'implementer', checkEndpoint: allEndpointsReady, exclude: 'glm-go' }); } catch (e) { return { error: e.code || e.message }; } };
   const on = run({ ...roles, _disabled: [] });
   assert.equal(on.engine, 'minimax', JSON.stringify(on));
+  const off = run({ ...roles, _disabled: ['minimax'] });
+  assert.notEqual(off.engine, 'minimax', JSON.stringify(off));
 });
 
 // ---- DeepSeek restricted reviewer seat (PM 01M7EETN): cn_gate pool in routing-table.json (pace) -------------------
@@ -2148,12 +2593,13 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
     fs.writeFileSync(pacePath, JSON.stringify(pace));
 
     // Direction 1: cc-shim + glm endpoint while glm >=85% and minimax 0% must still warn about glm.
+    // (--exclude keeps the free-slot paid subs out of the alternative text: this test pins the warning.)
     for (const extra of [
       ['--named-runner', 'cc-shim', '--named-endpoint', 'glm'],
       ['--named-endpoint', 'glm'],
       ['--named-runner', 'cc-shim', '--named-model', 'glm-5.3', '--named-endpoint', 'glm'],
     ]) {
-      const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, ...extra]);
+      const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--exclude', 'minimax,glm-go', ...extra]);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stdout, '');
       assert.match(r.stderr, /pace: glm is at 90% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
@@ -2520,8 +2966,14 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the kimi walk
     });
-    assert.equal(notBehind.engine, 'agy');
+    // route6 point 4: kimi's own subscription has a free slot, so kimi's reading no
+    // longer keeps it in the measured tier — kimi outranks agy. The audit proxy is
+    // still ignored: the pick is the free slot, never a behind-pace preference.
+    assert.equal(notBehind.engine, 'kimi');
+    assert.equal(notBehind.selected_by, 'quota_score');
+    assert.equal(notBehind.reason, 'paid_subscription_free_slot');
     const kimiCand = notBehind.candidates.find((c) => c.engine === 'kimi');
     assert.deepEqual(kimiCand, {
       engine: 'kimi',
@@ -2542,6 +2994,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go',
     });
     assert.equal(alertRes.engine, 'kimi');
     assert.equal(alertRes.basis, 'pace');
@@ -2569,6 +3022,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go',
     });
     assert.equal(overRes.engine, 'agy');
     assert.equal(overRes.candidates.find((c) => c.engine === 'kimi')?.reason, 'over_ceiling');
@@ -2773,6 +3227,7 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
       now: TAIPEI_1500_DATE,
       env: baseEnv,
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the kimi freshness walk
     });
     assert.equal(freshRes.engine, 'kimi');
     assert.equal(freshRes.basis, 'pace');
@@ -2786,6 +3241,7 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
         '--pace', freshPacePath,
         '--prompt-file', fixturePath('prompt-size-s.md'),
         '--now', TAIPEI_1500_ISO,
+        '--exclude', 'minimax,glm-go',
         '--json',
       ],
       {
@@ -2821,6 +3277,7 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
       now: TAIPEI_1500_DATE,
       env: baseEnv,
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go',
     });
     assert.equal(boundaryRes.engine, 'kimi');
     assert.equal(boundaryRes.basis, 'pace');
@@ -2861,10 +3318,17 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
         env: baseEnv,
         checkEndpoint: allEndpointsReady,
       });
-      assert.equal(staleRes.engine, 'agy', `stale/missing seen_at=${String(badSeenAt)} must not prefer kimi`);
+      // 01MASSMV6GZ231ZP3GB69SF3RZ: the stale/missing seen_at row is not a reading, so
+      // kimi walks the paid-subscription free-slot path — but as the paid sub (basis
+      // none), never as a pace reading. The pick itself is kimi: its row names a weekly
+      // reset, and a known reset ranks before the table-order tie under the new
+      // free-slot rule (the old smallest-ratio tie is retired).
+      assert.equal(staleRes.engine, 'kimi', `stale/missing seen_at=${String(badSeenAt)} must not read as a pace reading`);
+      assert.equal(staleRes.reason, 'paid_subscription_free_slot');
       assert.deepEqual(
         staleRes.candidates.find((c) => c.engine === 'kimi'),
-        { engine: 'kimi', reason: 'unknown', basis: 'none' },
+        // kimi without a fresh reading: annotated as the paid subscription (no slack), not a pace reading.
+        { engine: 'kimi', pool: 'kimi', slack_pts: null, basis: 'none' },
       );
 
       const staleCli = cli(
@@ -2881,7 +3345,9 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
         },
       );
       assert.equal(staleCli.status, 0, staleCli.stderr);
-      assert.equal(JSON.parse(staleCli.stdout).engine, 'agy');
+      // Without MINIMAX_API_KEY the CLI cannot resolve the minimax endpoint, so kimi
+      // takes the free slot — still as the paid subscription, never as a pace reading.
+      assert.equal(JSON.parse(staleCli.stdout).engine, 'kimi');
     }
 
     // A stale-seen_at kimi row with status "ok" and future reset_at does NOT retire the daily-run proxy.
@@ -2912,6 +3378,7 @@ test('behind-pace (2b): kimi reading freshness is judged by row seen_at, not res
         AUTOPILOT_KIMI_BROKER_AUDIT: fixturePath('kimi-audit-behind.tsv'),
       },
       checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the kimi proxy fallback
     });
     assert.equal(staleOkFallback.engine, 'kimi');
     assert.equal(staleOkFallback.basis, 'proxy_runs');
@@ -3031,6 +3498,7 @@ test('WARN_ahead demotion: two eligible candidates -> non-ahead picked and ahead
     ]),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the demotion
   });
   assert.equal(res.engine, 'grok');
   const agyCand = res.candidates.find((c) => c.engine === 'agy');
@@ -3045,12 +3513,23 @@ test('WARN_ahead demotion: only eligible candidate is WARN_ahead -> still picked
     ]),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
+    exclude: 'minimax,glm-go', // the admitted paid subs outrank an ahead-demoted reading; this pins the demotion itself
   });
   assert.equal(res.engine, 'agy');
   const agyCand = res.candidates.find((c) => c.engine === 'agy');
   assert.equal(agyCand.basis, 'pace');
   assert.equal(agyCand.demoted, 'ahead');
 });
+
+// A throwaway git repo whose origin is on the CN allowlist (cn-repo-allowlist-families):
+// chain walks that consult the gate (the deepseek seat) stay deterministic on every host
+// instead of depending on the ambient checkout's remote (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+function allowlistedRepoDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allowlisted-repo-'));
+  spawnSync('git', ['-C', dir, 'init', '-q'], { stdio: 'ignore' });
+  spawnSync('git', ['-C', dir, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
+  return dir;
+}
 
 function grokOnlyOptions(extraEnv) {
   return {
@@ -3150,7 +3629,9 @@ test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', ()
 
 // ---- general behind-pace preference (Fleet-Task 01M8NB95C6YD00CKJR5AZ8T52T) ----
 const gbSelect = (rows, extra = {}) => selectEngine({
-  pace: priorityPace(rows), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady, ...extra,
+  pace: priorityPace(rows), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
+  exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; these pin the behind filter
+  ...extra,
 });
 
 test('(general-behind 1) a weekly pool 20+ points behind beats a pool that resets sooner, furthest behind first', () => {
@@ -3187,7 +3668,7 @@ test('(general-behind 3) a stale pool never gets the preference', () => {
 
 test('(general-behind 4) negative control: with the preference disabled the sooner-resetting codex wins', () => {
   const src = fs.readFileSync(path.join(__dirname, 'pace-select.js'), 'utf8');
-  const mutated = src.replace('hit.reading.slack >= GENERAL_BEHIND_MIN_SLACK', 'false');
+  const mutated = src.replace('reading.slack >= GENERAL_BEHIND_MIN_SLACK', 'false');
   assert.notEqual(mutated, src);
   const file = path.join(__dirname, `.mut-pace-select-${process.pid}.js`);
   fs.writeFileSync(file, mutated);
@@ -3198,6 +3679,7 @@ test('(general-behind 4) negative control: with the preference disabled the soon
         paceRow('codex A', 30, 40, { class: 'scarce', hours_to_reset: 2 }),
         paceRow('agy', 10, 50, { hours_to_reset: 100 }),
       ]), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
+      exclude: 'minimax,glm-go',
     });
     assert.equal(res.engine, 'codex');
   } finally { fs.rmSync(file, { force: true }); }
@@ -3215,4 +3697,448 @@ test('(general-behind 5) a kimi pool row with an unreachable broker is listed as
   // counter-cases: excluded by the caller, or no kimi pool row in the pace file -> not listed
   assert.equal(gbSelect(rows, { env, exclude: 'kimi' }).candidates.some((c) => c.reason === 'kimi_broker_unreachable'), false);
   assert.equal(gbSelect([rows[0]], { env }).candidates.some((c) => c.reason === 'kimi_broker_unreachable'), false);
+});
+
+// route5c point 4: an unavailable kimi names WHY — kimi_broker_not_configured when
+// nothing was ever set up (no paths file, no env override, no default socket,
+// 「Kimi 路徑沒設定」), kimi_broker_unreachable when set up but dead. Hermetic: the
+// paths file lives in a temp dir; the broker probe is stubbed; the host's real
+// ~/.config is never read.
+test('(route5c 4) an unavailable kimi is not_configured when never set up, unreachable when set up but dead', () => {
+  const rows = [
+    paceRow('agy', 10, 50, { hours_to_reset: 100 }),
+    paceRow('kimi', 10, 50, { hours_to_reset: 100, seen_at: '2026-11-18T06:30:00Z' }),
+  ];
+  const base = {
+    pace: priorityPace(rows), pools: loadPools(), roles: loadRoles(), role: 'implementer',
+    checkEndpoint: allEndpointsReady, brokerAvailable: () => false, cwd: suiteRepoDir,
+  };
+  const configuredDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-kimi-reason-'));
+  try {
+    // rawSelectEngine: the suite wrapper injects AUTOPILOT_KIMI_BROKER_SOCK when the
+    // caller's env has none — exactly the configured case this test must not assume.
+    const hermeticEnv = {
+      AUTOPILOT_LIVE_DIR: testLiveDir,
+      AUTOPILOT_DISPATCH_RUNS_DIR: runsFixture,
+      AUTOPILOT_GROK_PROBE: 'off',
+      AUTOPILOT_TEST_CN_GATE_OFF: '1',
+    };
+    // Set up but dead: a temp paths file names kimi at a socket that does not exist.
+    const pathsFile = path.join(configuredDir, 'broker-paths.json');
+    fs.writeFileSync(pathsFile, JSON.stringify({ kimi: { socket: path.join(configuredDir, 'dead.sock'), workRoot: configuredDir } }));
+    const configured = rawSelectEngine({ ...base, env: { ...hermeticEnv, AUTOPILOT_BROKER_PATHS_FILE: pathsFile } });
+    assert.deepEqual(configured.filtered.find((f) => f.engine === 'kimi'), { engine: 'kimi', reason: 'kimi_broker_unreachable' },
+      'a kimi entry in the paths file is set up: unreachable');
+
+    // Never set up: no paths file, no env override. Only a host with a deployed
+    // /srv/kimi-broker-team/sock counts as set up (unreachable); everywhere else the
+    // reason is kimi_broker_not_configured.
+    const bare = rawSelectEngine({ ...base, env: { ...hermeticEnv, AUTOPILOT_BROKER_PATHS_FILE: path.join(configuredDir, 'missing.json') } });
+    const expected = fs.existsSync('/srv/kimi-broker-team/sock') ? 'kimi_broker_unreachable' : 'kimi_broker_not_configured';
+    assert.deepEqual(bare.filtered.find((f) => f.engine === 'kimi'), { engine: 'kimi', reason: expected });
+    assert.ok(bare.candidates.some((c) => c.engine === 'kimi' && c.reason === expected),
+      `the candidates list carries the same reason: ${JSON.stringify(bare.candidates)}`);
+  } finally {
+    fs.rmSync(configuredDir, { recursive: true, force: true });
+  }
+});
+// --- 01MASSMV6GZ231ZP3GB69SF3RZ: filtered (no_qualification_row) -------------------------------
+
+test('filtered no_qualification_row: engines the qualification file has no row for are reported, never silent (negative control: with rows they vanish)', () => {
+  const pools = {
+    'minimax-m4': { key: 'minimax-m4', runner: 'cc-shim', endpoint: 'minimax', model: 'MiniMax-M4' },
+    kimi: { key: 'kimi', runner: 'kimi', model: 'kimi-code/k3.2-flash' },
+    'glm-go': { key: 'glm-go', runner: 'opencode', model: 'opencode-go/glm-5.4' },
+  };
+  // unpinned_seats would replace the allowed keys: null it so the implementer list rules.
+  const roles = { ...loadRoles(), implementer: ['minimax-m4', 'kimi', 'glm-go'], unpinned_seats: null };
+  const base = {
+    pace: priorityPace([]),
+    pools,
+    roles,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date('2026-11-13T04:00:00Z'),
+    paidSubs: paidSubsState({}, { engines: new Map([['kimi', 'kimi'], ['glm-go', 'opencode-go']]) }),
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+  const qualified = (rows) => ({ schema: QUALIFIED_SCHEMA, rows });
+
+  // Only kimi-code/k3.2-flash has a qualification row: MiniMax-M4 and opencode-go/glm-5.4
+  // are filtered, each with one stderr line.
+  const stderrLines = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => { stderrLines.push(String(chunk)); return true; };
+  let res;
+  try {
+    res = selectEngine({
+      ...base,
+      qualified: qualified([
+        { engine: 'kimi-code/k3.2-flash', runner: 'kimi', role: 'implementer', result: 'pass' },
+      ]),
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.deepEqual([...res.filtered].sort((a, b) => a.key.localeCompare(b.key)), [
+    { engine: 'opencode-go/glm-5.4', key: 'glm-go', reason: 'no_qualification_row' },
+    { engine: 'MiniMax-M4', key: 'minimax-m4', reason: 'no_qualification_row' },
+  ]);
+  assert.equal(res.engine, 'kimi', 'the qualified kimi seat stays pickable');
+  assert.ok(
+    stderrLines.some((l) => l.includes('filtered MiniMax-M4 (no_qualification_row)')),
+    `one stderr line per filtered engine (got ${JSON.stringify(stderrLines)})`,
+  );
+  assert.ok(stderrLines.some((l) => l.includes('filtered opencode-go/glm-5.4 (no_qualification_row)')));
+
+  // Negative control: with a qualification row for every pool entry nothing is filtered.
+  const clean = selectEngine({
+    ...base,
+    qualified: qualified([
+      { engine: 'kimi-code/k3.2-flash', runner: 'kimi', role: 'implementer', result: 'pass' },
+      { engine: 'MiniMax-M4', runner: 'cc-shim', role: 'implementer', result: 'provisional' },
+      { engine: 'opencode-go/glm-5.4', runner: 'opencode', role: 'implementer', result: 'pass' },
+    ]),
+  });
+  assert.deepEqual(clean.filtered, [], 'every engine has a row: nothing filtered');
+});
+
+// --- 01MASSMV6GZ231ZP3GB69SF3RZ: the free-slot tier orders by reset time ------------------------
+
+test('paid-subscription free slots: the subscription whose weekly reset comes first wins; unknown resets rank after known ones', () => {
+  const pools = {
+    'alpha-a': { key: 'alpha-a', runner: 'ra', model: 'ma' },
+    'alpha-b': { key: 'alpha-b', runner: 'rb', model: 'mb' },
+    'beta-a': { key: 'beta-a', runner: 'rc', model: 'mc' },
+    'beta-b': { key: 'beta-b', runner: 'rd', model: 'md' },
+  };
+  const roles = { ...loadRoles(), implementer: ['alpha-a', 'alpha-b', 'beta-a', 'beta-b'] };
+  roles.paid_subscriptions = {
+    alpha: { cap: 1, engines: ['alpha-a', 'alpha-b'] }, // table order first, but the later reset
+    beta: { cap: 1, engines: ['beta-a', 'beta-b'] },
+  };
+  const paidSubs = paidSubsState({}, {
+    caps: new Map([['alpha', 1], ['beta', 1]]),
+    engines: new Map([['alpha-a', 'alpha'], ['alpha-b', 'alpha'], ['beta-a', 'beta'], ['beta-b', 'beta']]),
+  });
+  const base = {
+    pools,
+    roles,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T04:00:00Z')),
+    paidSubs,
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+  const pace = (alphaReset, betaReset) => priorityPace([
+    // The "a" seats carry the subscriptions' known weekly resets (readings); the "b"
+    // seats have no reading and walk the free-slot path.
+    paceRow('alpha-a', 50, 60, alphaReset ? { reset_at: alphaReset } : {}),
+    paceRow('beta-a', 50, 60, betaReset ? { reset_at: betaReset } : {}),
+  ]);
+
+  // beta resets earlier: beta-b wins even though alpha is first in the table.
+  const betaFirst = selectEngine({ ...base, pace: pace(null, '2026-11-16T04:00:00Z') });
+  assert.equal(betaFirst.engine, 'beta-b', `the earlier-reset subscription is picked: ${betaFirst.engine}`);
+  assert.equal(betaFirst.reason, 'paid_subscription_free_slot');
+
+  // Negative control: swap the resets and alpha-b wins instead.
+  const alphaFirst = selectEngine({ ...base, pace: pace('2026-11-16T04:00:00Z', '2026-11-20T04:00:00Z') });
+  assert.equal(alphaFirst.engine, 'alpha-b', 'swapping the reset times swaps the pick');
+
+  // Unknown resets rank after known ones: with alpha's reset unknown, beta still wins.
+  const unknownAlpha = selectEngine({ ...base, pace: pace(null, '2026-11-20T04:00:00Z') });
+  assert.equal(unknownAlpha.engine, 'beta-b', 'a known reset ranks before an unknown one');
+});
+
+// --- 01MASSMV6GZ231ZP3GB69SF3RZ: codex cannot-exhaust-before-reset exception --------------------
+
+test('codex whose fastest observed pace cannot exhaust the window joins the paid-subscription tier (negative control: a fast pace keeps the score order)', () => {
+  const base = {
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T04:00:00Z')),
+    paidSubs: paidSubsState({}),
+    exclude: 'minimax,glm-go,kimi,deepseek-flash', // the paid subs out: this pins the codex exception
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+  const pace = (pctPerHour) => {
+    const p = priorityPace([
+      // agy: 40% left over ~3.5 h -> score ~11.4, the best measured reading.
+      paceRow('agy', 60, 60, { hours_to_reset: 3.5, reset_at: '2026-11-13T07:30:00Z' }),
+      // codex: 97% left over ~148 h -> score ~0.65, the slower score — but a slow observed
+      // pace cannot burn it before the reset.
+      paceRow('codex A', 3, 3, { hours_to_reset: 148, reset_at: '2026-11-19T16:00:00Z' }),
+    ]);
+    return { ...p, reading_pace: { codex: { pct_per_hour: pctPerHour, points: 3, span_ms: 3 * 3600 * 1000 } } };
+  };
+
+  const cannotExhaust = selectEngine({ ...base, pace: pace(0.1) });
+  assert.equal(cannotExhaust.engine, 'codex', `0.1 pct/h over 148 h cannot exhaust 97%: codex is picked (got ${cannotExhaust.engine})`);
+  assert.equal(cannotExhaust.reason, 'cannot_exhaust_before_reset');
+
+  // Negative control: at 50 pct/h the window burns out long before the reset — the
+  // ordinary quota score decides and agy wins.
+  const fastPace = selectEngine({ ...base, pace: pace(50) });
+  assert.equal(fastPace.engine, 'agy', `a fast pace keeps the measured order (got ${fastPace.engine})`);
+  assert.notEqual(fastPace.reason, 'cannot_exhaust_before_reset');
+
+  // No reading history at all (fewer than two points): no exception, agy wins.
+  const noHistory = selectEngine({ ...base, pace: { ...pace(0.1), reading_pace: {} } });
+  assert.equal(noHistory.engine, 'agy', 'without pace evidence the exception never applies');
+});
+
+// --- 01MASSMV6GZ231ZP3GB69SF3RZ: three consecutive discards stop the engine ---------------------
+
+test('three consecutive discards in the dispatch records stop the engine (negative control: two discards do not)', () => {
+  const manifest = (over) => Object.assign({
+    run_id: 'run', role: 'implementer', runner: 'codex', model: 'gpt-6.1-terra',
+    started_at: '2026-11-13T09:00:00Z', ended_at: '2026-11-13T10:00:00Z', final_status: 'completed', commit: 'abc1234',
+  }, over);
+  const writeManifests = (dir, specs) => {
+    for (const [i, m] of specs.entries()) {
+      fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
+    }
+  };
+  const pace = priorityPace([
+    paceRow('agy', 30, 40),
+    paceRow('codex A', 3, 3, { hours_to_reset: 148 }),
+  ]);
+  const base = {
+    pace,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T11:00:00Z')),
+    paidSubs: paidSubsState({}),
+    exclude: 'minimax,glm-go,kimi,deepseek-flash',
+  };
+
+  const stoppedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-discards-'));
+  try {
+    writeManifests(stoppedDir, [
+      manifest({ run_id: 'f1', final_status: 'failed', commit: '' }),
+      manifest({ run_id: 'f2', final_status: 'timeout', commit: '' }),
+      manifest({ run_id: 'f3', final_status: 'verify_failed', commit: '' }),
+    ]);
+    const res = selectEngine({ ...base, env: { AUTOPILOT_DISPATCH_RUNS_DIR: stoppedDir } });
+    assert.deepEqual(res.stopped, [{ engine: 'codex', reason: 'three_discards' }]);
+    assert.equal(res.engine, 'agy', 'the stopped codex is not picked');
+    assert.equal(res.candidates.some((c) => c.engine === 'codex'), false,
+      'the stopped codex is not among the pickable candidates');
+  } finally {
+    fs.rmSync(stoppedDir, { recursive: true, force: true });
+  }
+
+  // Negative control: two discards around a success never stop the engine.
+  const cleanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-discards-'));
+  try {
+    writeManifests(cleanDir, [
+      manifest({ run_id: 'f1', final_status: 'failed', commit: '' }),
+      manifest({ run_id: 's1', final_status: 'completed', commit: 'abc1234' }),
+      manifest({ run_id: 'f2', final_status: 'failed', commit: '' }),
+    ]);
+    const res = selectEngine({ ...base, env: { AUTOPILOT_DISPATCH_RUNS_DIR: cleanDir } });
+    assert.deepEqual(res.stopped, [], 'no streak below three: nothing stopped');
+    assert.equal(res.engine, 'agy', 'the best score still wins (codex 0.65 < agy 2.9)');
+    assert.ok(res.candidates.some((c) => c.engine === 'codex' && c.pool === 'codex A'),
+      'codex stays pickable (a scored candidate, slack_pts 0)');
+  } finally {
+    fs.rmSync(cleanDir, { recursive: true, force: true });
+  }
+});
+
+// ==== route5b (task 01MASSMV6GZ231ZP3GB69SF3RZ) ==================================
+
+// Point 1: the 5-hour guard (100% full and not yet reset -> not dispatched) judges
+// EVERY engine with a 5-hour window — including engines that also have a weekly
+// reading, codex among them — not only the no-weekly-reading paid-sub path.
+test('(route5b 1) a 100% unreset 5-hour window blocks an engine with a weekly reading too', () => {
+  const nowMs = Date.parse('2026-12-20T10:00:00Z');
+  const base = {
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(nowMs),
+    // Every paid sub at its cap: codex's weekly reading is the only thing left to pick.
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+  const pace = () => priorityPace([paceRow('codex A', 3, 3, { hours_to_reset: 24 })]);
+
+  const withoutFiveHour = selectEngine({ ...base, pace: pace() });
+  assert.equal(withoutFiveHour.engine, 'codex', 'the control: the weekly reading picks codex');
+
+  const blocked = { ...pace(), five_hour: { codex: { used_pct: 100, resets_at_ms: nowMs + 3600 * 1000 } } };
+  const res = selectEngine({ ...base, pace: blocked });
+  assert.equal(res.engine, null, 'the 5-hour window is full and unreset: codex is not dispatched either');
+  assert.equal(res.candidates.find((c) => c.engine === 'codex').reason, 'five_hour_full');
+
+  // Negative controls: not full, or already reset — the engine stays pickable.
+  const notFull = selectEngine({
+    ...base,
+    pace: { ...pace(), five_hour: { codex: { used_pct: 99, resets_at_ms: nowMs + 3600 * 1000 } } },
+  });
+  assert.equal(notFull.engine, 'codex', '99% is not full: codex is picked');
+
+  const resetPassed = selectEngine({
+    ...base,
+    pace: { ...pace(), five_hour: { codex: { used_pct: 100, resets_at_ms: nowMs - 1000 } } },
+  });
+  assert.equal(resetPassed.engine, 'codex', 'the window already reset: codex is picked');
+});
+
+// Point 2: the concurrent cap is checked before ANY path selects a capped
+// subscription — including an engine that carries a usable weekly reading.
+test('(route5b 2) a capped subscription at its cap is blocked even when a fresh reading would pick it', () => {
+  const nowMs = Date.parse('2026-12-20T10:00:00Z');
+  // minimax carries the only (fresh, low-usage) reading and every other subscription
+  // sits at its cap — under the old rules the reading wins.
+  const pace = priorityPace([paceRow('minimax', 10, 12, { hours_to_reset: 24, reset_at: '2026-12-21T10:00:00Z' })]);
+  const base = {
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(nowMs),
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs', AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+  };
+
+  const free = selectEngine({ ...base, pace, paidSubs: paidSubsState({ kimi: 2, 'opencode-go': 2 }) });
+  // route6 point 4: with a free slot the reading-holding subscription dispatches first
+  // (reason paid_subscription_free_slot) — the reading no longer keeps it measured.
+  assert.equal(free.engine, 'minimax', 'the control: with a free slot the reading picks minimax');
+  assert.equal(free.reason, 'paid_subscription_free_slot');
+
+  const atCap = selectEngine({ ...base, pace, paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }) });
+  assert.equal(atCap.engine, null, 'the subscription is at its cap of 1: minimax is not picked through its reading');
+  assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
+});
+
+// Point 6: expiry_window "five_hour" — the subscription ranks at the FRONT of the
+// capped tier while its window runs, 3 picks per window, then stops until the next.
+const fiveHourRoles = (expiry) => {
+  const roles = { ...loadRoles(), paid_subscriptions: { ...loadRoles().paid_subscriptions } };
+  roles.paid_subscriptions = {
+    minimax: { cap: 1, engines: ['minimax'], ...(expiry ? { expiry_window: expiry } : {}) },
+    kimi: { cap: 2, engines: ['kimi'] },
+    'opencode-go': { cap: 2, engines: ['deepseek-flash', 'glm-go'] },
+  };
+  return roles;
+};
+
+test('(route5b 6a) expiry_window five_hour ranks the subscription at the front of the capped tier (weekly keeps the codex-first order)', () => {
+  const base = {
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T04:00:00Z')),
+    paidSubs: paidSubsState({ kimi: 2, 'opencode-go': 2 }), // minimax: the only free sub slot
+    exclude: 'kimi,deepseek-flash,glm-go',
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+  const pace = (pctPerHour) => {
+    const p = priorityPace([
+      paceRow('agy', 60, 60, { hours_to_reset: 3.5, reset_at: '2026-11-13T07:30:00Z' }),
+      paceRow('codex A', 3, 3, { hours_to_reset: 148, reset_at: '2026-11-19T16:00:00Z' }),
+    ]);
+    return { ...p, reading_pace: { codex: { pct_per_hour: pctPerHour, points: 3, span_ms: 3 * 3600 * 1000 } } };
+  };
+
+  // weekly (the default): codex's finite cannot-exhaust reset ranks before the
+  // free-slot subscription with no known reset.
+  const weekly = selectEngine({ ...base, pace: pace(0.1), roles: loadRoles() });
+  assert.equal(weekly.engine, 'codex', 'the control: the default expiry_window (weekly) keeps codex in front');
+
+  // five_hour: minimax sits at the front of the capped tier, ahead of codex.
+  const fiveHour = selectEngine({ ...base, pace: pace(0.1), roles: fiveHourRoles('five_hour') });
+  assert.equal(fiveHour.engine, 'minimax', 'the 5-hour expiry ranks minimax at the very front of the tier');
+  assert.equal(fiveHour.reason, 'paid_subscription_free_slot');
+});
+
+test('(route5b 6b) expiry_window five_hour: three picks in the current window stop it until the next window', () => {
+  const runsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'route5b-expiry-'));
+  try {
+    const nowMs = Date.parse('2026-12-20T10:00:00Z');
+    const manifest = (i, startedAt) => ({
+      run_id: `mm-${i}`, role: 'implementer', runner: 'cc-shim', endpoint: 'minimax',
+      model: 'MiniMax-M3.1-Flash', started_at: startedAt, ended_at: startedAt + 60 * 1000, final_status: 'completed', commit: 'abc1234',
+    });
+    // Three MiniMax picks inside the current epoch-aligned 5-hour window.
+    for (let i = 0; i < 3; i += 1) {
+      fs.writeFileSync(path.join(runsDir, `mm${i}.manifest.json`), JSON.stringify(manifest(i, nowMs - (i + 1) * 1200 * 1000)));
+    }
+    // One pick in the PREVIOUS window: must not count against this one.
+    fs.writeFileSync(path.join(runsDir, 'mm-old.manifest.json'), JSON.stringify(manifest(9, nowMs - 6 * 3600 * 1000)));
+    const base = {
+      role: 'implementer',
+      checkEndpoint: allEndpointsReady,
+      brokerAvailable: () => true,
+      now: new Date(nowMs),
+      paidSubs: paidSubsState({ kimi: 2, 'opencode-go': 2 }),
+      exclude: 'kimi,deepseek-flash,glm-go',
+      env: { AUTOPILOT_DISPATCH_RUNS_DIR: runsDir, AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+    };
+    const pace = priorityPace([paceRow('agy', 60, 60, { hours_to_reset: 3.5, reset_at: '2026-12-20T13:30:00Z' })]);
+
+    const full = selectEngine({ ...base, pace, roles: fiveHourRoles('five_hour') });
+    assert.equal(full.engine, 'agy', 'three picks already spent this window: minimax stops until the next one');
+    assert.equal(full.candidates.find((c) => c.engine === 'minimax').reason, 'five_hour_expiry_full');
+
+    // Negative control: with the default expiry_window (weekly) the manifest count
+    // never applies — the concurrent cap does — and minimax keeps the pick.
+    const weekly = selectEngine({ ...base, pace, roles: fiveHourRoles('weekly') });
+    assert.equal(weekly.engine, 'minimax', 'weekly expiry: no per-window pick count, minimax is picked');
+  } finally {
+    fs.rmSync(runsDir, { recursive: true, force: true });
+  }
+});
+
+// Point 7: a pick admitted through the no-reading path over an untrusted reading is
+// marked quota:"untrusted" — treated as no reading, never as 100% remaining.
+test('(route5b 7) an untrusted reading shows up as quota:"untrusted" on the pick; a plain no-reading stays no_reading', () => {
+  const nowMs = Date.parse('2026-12-20T10:00:00Z');
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  const base = {
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ 'opencode-go': 2, kimi: 2 }), // only minimax's sub slot is free
+    now: new Date(nowMs),
+  };
+
+  const plain = selectEngine({ ...base });
+  assert.equal(plain.engine, 'minimax');
+  assert.equal(plain.quota, 'no_reading', 'the control: a plain no-reading pick is marked no_reading');
+
+  const untrusted = selectEngine({ ...base, pace: { ...pace, untrusted: { minimax: true } } });
+  assert.equal(untrusted.engine, 'minimax', 'an untrusted reading still walks the no-reading rules');
+  assert.equal(untrusted.quota, 'untrusted', 'the pick is marked untrusted, never treated as a full tank');
+});
+
+// Point 9: the runner-level engine classifier, shared by the replay and live routing.
+test('(route5b 9) engineFamilyOf: runner-level classification — codex astra/sol are codex, cc-shim local endpoints are local, unknown runners stay unknown_engine', () => {
+  const { engineFamilyOf } = require('./pace-select.js');
+  const pools = loadPools();
+  // A codex model the pool table has never heard of is still codex (the old
+  // unknown_engine hole that dropped codex dispatches from the population).
+  assert.equal(engineFamilyOf({ runner: 'codex', model: 'gpt-6.1-astra' }, pools), 'codex');
+  assert.equal(engineFamilyOf({ runner: 'codex', model: 'gpt-6.1-sol' }, pools), 'codex');
+  assert.equal(engineFamilyOf({ runner: 'codex', model: 'gpt-6.1-terra' }, pools), 'codex');
+  // agy: non-Claude models are agy, Claude models are agyclaude.
+  assert.equal(engineFamilyOf({ runner: 'agy', model: 'gemini-helium-ultra' }, pools), 'agy');
+  assert.equal(engineFamilyOf({ runner: 'agy', model: 'claude-opus-5-5-medium' }, pools), 'agyclaude');
+  // cursor / kimi: every model of the runner is the same engine.
+  assert.equal(engineFamilyOf({ runner: 'cursor', model: 'grok-4.7-low' }, pools), 'cursor');
+  assert.equal(engineFamilyOf({ runner: 'cursor', model: 'composer-9' }, pools), 'cursor');
+  assert.equal(engineFamilyOf({ runner: 'kimi', model: 'kimi-code/kimi-for-coding' }, pools), 'kimi');
+  // local: the local runner, and cc-shim over a local endpoint.
+  assert.equal(engineFamilyOf({ runner: 'local', model: 'glimmer-1.5' }, pools), 'local');
+  assert.equal(engineFamilyOf({ runner: 'cc-shim', endpoint: 'qwen_local', model: 'qwen4-a3b' }, pools), 'local');
+  assert.equal(engineFamilyOf({ runner: 'cc-shim', endpoint: 'glm', model: 'glm-5.3' }, pools), 'glm');
+  // cc-shim over the cloud endpoint is the MiniMax account, not a local seat.
+  assert.equal(engineFamilyOf({ runner: 'cc-shim', endpoint: 'minimax', model: 'MiniMax-M4' }, pools), 'minimax');
+  // unknown_engine only for runners nothing recognizes.
+  assert.equal(engineFamilyOf({ runner: 'mystery', model: 'mystery-1' }, pools), 'unknown_engine');
+  assert.equal(engineFamilyOf({ runner: '', model: '' }, pools), 'unknown_engine');
 });

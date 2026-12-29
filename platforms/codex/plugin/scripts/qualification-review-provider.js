@@ -779,7 +779,7 @@ function sessionHeader() {
 // QRP_LANE is the lane name, not a credential. Empty means send nothing.
 function laneHeader() {
   const lane = String(process.env.QRP_LANE || '').trim();
-  return lane ? { 'x-lane': lane } : {};
+  return lane ? { 'x-lane': lane.toLowerCase() } : {};
 }
 
 function authHeaders(token) {
@@ -1636,7 +1636,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt, env = process.
         DISABLE_AUTOUPDATER: '1',
       };
       const lane = String(process.env.QRP_LANE || '').trim();
-      if (lane) env.ANTHROPIC_CUSTOM_HEADERS = `x-lane: ${lane}`;
+      if (lane) env.ANTHROPIC_CUSTOM_HEADERS = `x-lane: ${lane.toLowerCase()}`;
     } else {
       throw new Error(examSandbox.refusalMessage(kind, 'no sealed exam transport'));
     }

@@ -11,7 +11,8 @@
  * intent is required for --role pm (20-240 chars); the whole JSON is at most 1800 chars. Validation (schema,
  * placeholder blacklist, ticket refs against the live sections, no verbatim copy when open work changed) and the
  * scrub run inside handoff-write; on a reject nothing is written and stderr names each field and reason.
- * Exit: 0 written (stdout: JSON result, `warnings` when a ref may lie beyond a truncated hub list) / 1 store refused /
+ * Exit: 0 written (stdout: JSON result, `warnings` when a ref may lie beyond a truncated hub list or the task
+ * query came back unreadable (任務查詢失敗 / 快取過期 — accepted with a warning naming the reason)) / 1 store refused /
  * 2 invalid note or scrub hit / 3 usage.
  */
 const fs = require('fs');

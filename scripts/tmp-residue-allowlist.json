@@ -376,6 +376,11 @@
   },
   {
    "file": "scripts/lib/repo-identity.sh",
+   "match": "[ -n \"$_rt_path\" ] && [ \"$_rt_path\" != \"$TMPDIR\" ] && export TMPDIR=\"$_rt_path\"",
+   "reason": "runs_tmpdir_ensure re-points TMPDIR at the fallback path runtime-paths.js itself printed on stdout (only when it differs); the line allocates no temp path and creates nothing."
+  },
+  {
+   "file": "scripts/lib/repo-identity.sh",
    "match": "[ -k \"$TMPDIR\" ]",
    "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR is a root-owned sticky shared root before delegating its check to scripts/lib/runtime-paths.js; it allocates nothing."
   },
@@ -1028,6 +1033,11 @@
     "file": "scripts/lib/safe-delete.js",
     "match": "path.resolve(os.tmpdir())",
     "reason": "removeOwnScratch only compares a caller-supplied directory's parent with the system temp root before deleting it; it allocates no temp path itself."
-   }
+   },
+  {
+   "file": "scripts/send-review.js",
+   "match": "send-review-",
+   "reason": "The review output directory is the result: its path is printed for the caller to read verdict JSON and logs, so it is kept on purpose."
+  }
   ]
 }

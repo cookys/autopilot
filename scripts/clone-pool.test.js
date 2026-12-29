@@ -53,7 +53,7 @@ function mutant(f, replacements, extraEnv = {}, code = '') {
 }
 
 const bypassReasons = ["if (reasons.length) return reasons.join(',');", "if (false) return reasons.join(',');"];
-const bypassTips = ["if (!tip || git(dir, ['merge-base', '--is-ancestor', tip, trunk]).status !== 0) return 'unmerged';", "if (false) return 'unmerged';"];
+const bypassTips = ["if (!tip || !remoteTargets.some((target) => git(dir, ['merge-base', '--is-ancestor', tip, target]).status === 0)) return 'unmerged';", "if (false) return 'unmerged';"];
 const bypassStash = ["if (stash.status !== 0 || stash.stdout.trim()) return 'stash';", "if (false) return 'stash';"];
 
 for (const branch of ['current', 'other']) {
@@ -239,7 +239,7 @@ test('fetch failure keeps slot and uses overflow', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /跳過 1：fetch failed/);
     assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), old);
-    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', '--prune', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', '--prune', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"], ["const remoteTargets = remoteHeadTargets(dir);", "const remoteTargets = [trunk];"]]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused', unsafe.stderr);
   } finally { f.cleanup(); }
@@ -272,7 +272,7 @@ test('configured custom trunk is reused and retains its own safety checks', () =
     f.git('-C', f.clone, 'checkout', '--detach', 'origin/release');
     const config = path.join(f.dir, 'config.json');
     const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.trunk = 'origin/release'; fs.writeFileSync(config, JSON.stringify(doc));
-    const legacy = mutant(f, [["ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: [trunk], partialUnknown: false, reason: null });", "// omitted custom trunk cache"]]);
+    const legacy = mutant(f, [["ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: remoteTargets, partialUnknown: false, reason: null });", "// omitted custom trunk cache"]]);
     assert.equal(legacy.status, 0, legacy.stderr);
     assert.match(legacy.stderr, /跳過 1：.*not_merged/);
     const good = f.acquire();
@@ -319,7 +319,7 @@ test('a local branch cannot be used as the remote trunk', () => {
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /跳過 1：refs unknown/);
     assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
-    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"], ["targets: remoteTargets", "targets: [trunk]"], bypassTips]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
   } finally { f.cleanup(); }
@@ -562,6 +562,59 @@ for (const branch of ['current', 'other']) {
   });
 }
 
+test('pushed but unmerged branch on a remote branch reuses the same slot', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+    assert.equal(row.action, 'reused');
+    assert.equal(row.sequence, 1);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+  } finally { f.cleanup(); }
+});
+
+test('unpushed branch commit is not reused, with a negative control', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'unpushed');
+    f.git('-C', f.clone, 'commit', '-am', 'unpushed');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    // 反向驗證：把新判法改成一律視為遠端已有（繞過 judgeWorktree 與末端檢查），此題會變紅。
+    const unsafe = mutant(f, [bypassReasons, bypassTips]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('branch deleted on the remote after push is not reused', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed then deleted');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed then deleted');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    f.git('-C', f.clone, 'push', 'origin', ':private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally { f.cleanup(); }
+});
+
 for (const kind of ['modified', 'untracked', 'stash']) {
   test(`${kind} content is preserved byte for byte`, () => {
     const f = fixture();
@@ -636,7 +689,7 @@ test('job handling TERM and exiting 7 returns 7', async () => {
 });
 
 for (const mode of ['in_use', 'unset']) {
-  test(`unreadable root process blocks reuse when root query is ${mode}`, () => {
+  test(`unreadable root process ${mode === 'in_use' ? 'blocks reuse' : 'does not block reuse'} when root query is ${mode}`, () => {
     const f = fixture();
     try {
       const config = path.join(f.dir, '.autopilot', 'config.json');
@@ -651,10 +704,292 @@ for (const mode of ['in_use', 'unset']) {
       const bytes = fs.readFileSync(path.join(f.clone, 'a'));
       const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stderr, mode === 'in_use' ? /in_use/ : /needs_root_query|use_unknown/);
-      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+      if (mode === 'in_use') {
+        assert.match(result.stderr, /in_use/);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+      } else {
+        assert.match(result.stderr, /不擋重用/);
+        const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+        assert.equal(row.action, 'reused');
+        assert.equal(row.unseen_processes, 1);
+      }
       assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), head);
       assert.deepEqual(fs.readFileSync(path.join(f.clone, 'a')), bytes);
     } finally { f.cleanup(); }
   });
 }
+
+test('previous job background process blocks reuse, with a negative control', async () => {
+  const f = fixture();
+  try {
+    const pidfile = path.join(f.dir, 'sleep-pid');
+    const code = 'const cp = require("child_process"); const c = cp.spawn("sleep", ["30"], {stdio: "ignore"}); c.unref(); require("fs").writeFileSync(process.argv[1], String(c.pid));';
+    const acquireWithJob = (script) => spawnSync(process.execPath, [script, 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code, pidfile], { cwd: f.dir, env: f.env, encoding: 'utf8' });
+    const first = acquireWithJob(path.join(__dirname, 'clone-pool.js'));
+    assert.equal(first.status, 0, first.stderr);
+    const sleepPid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.ok(fs.existsSync(`/proc/${sleepPid}`), 'background sleep is running');
+    const blocked = f.acquire();
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.match(blocked.stderr, /跳過 1：previous job alive/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["const previous = previousJobAlive(dir);", "const previous = null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+    process.kill(sleepPid, 'SIGTERM');
+    for (let n = 0; n < 100 && fs.existsSync(`/proc/${sleepPid}`); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const reused = f.acquire();
+    assert.equal(reused.status, 0, reused.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('background process left by a job does not hold the tool open', async () => {
+  const f = fixture();
+  try {
+    const started = Date.now();
+    const first = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', 'sh', '-c', 'cd /; sleep 20 >/dev/null 2>&1 & exit 5'], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 5000 });
+    assert.ok(!first.error, first.error && first.error.message);
+    assert.ok(Date.now() - started < 5000, `tool took ${Date.now() - started}ms`);
+    assert.equal(first.status, 5, first.stderr);
+    const second = f.acquire();
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(second.stderr, /跳過 1：previous job alive/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally {
+    for (const name of fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n))) {
+      try { if (fs.readFileSync(`/proc/${name}/cmdline`, 'utf8') === 'sleep\x0020\x00') process.kill(Number(name), 'SIGTERM'); } catch { /* gone */ }
+    }
+    f.cleanup();
+  }
+});
+
+test('work command does not see fd 3', () => {
+  const f = fixture();
+  try {
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', 'sh', '-c', 'test ! -e /proc/self/fd/3'], { cwd: f.dir, env: f.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  } finally { f.cleanup(); }
+});
+
+test('broken job record prevents reuse, with a negative control', () => {
+  const f = fixture();
+  try {
+    fs.writeFileSync(path.join(f.clone, '.git', 'autopilot-clone-pool-job'), 'not json');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：job record unknown/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["return 'job record unknown';", "return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('ready clone with no job record is not reused, with a negative control', () => {
+  const f = fixture();
+  try {
+    fs.unlinkSync(path.join(f.clone, '.git', 'autopilot-clone-pool-job'));
+    assert.ok(fs.existsSync(path.join(f.clone, '.git', 'autopilot-clone-pool-ready')));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：job record unknown/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["    return 'job record unknown';\n  }", "    return null;\n  }"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('stale local remote ref for a branch deleted on origin is not reused', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed then deleted');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed then deleted');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    assert.equal(f.git('-C', f.clone, 'rev-parse', '--verify', 'refs/remotes/origin/private'), sha);
+    f.git('-C', f.clone, 'config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop');
+    f.git('-C', f.clone, 'push', 'origin', ':private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const localRefs = "const remoteTargets = (() => { const r = git(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin/']); if (r.status !== 0) return null; return [...new Set(r.stdout.trim().split('\\n').filter(Boolean).map((line) => { const [ref, sha] = line.trim().split(/\\s+/); return ref === 'refs/remotes/origin/HEAD' ? null : sha; }).filter(Boolean))]; })();";
+    const unsafe = mutant(f, [['const remoteTargets = remoteHeadTargets(dir);', localRefs]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+// --- namespace ancestor mounts (reuse is not deletion) -----------------------
+
+// Mutation anchors over the reuse-level recheck in clone-pool.js.
+const disableRecount = ['const recount = reuseAncestorOnly(dir, ctx);', 'const recount = null;'];
+const dropInsideMountCheck = ['if (underOrEqual(row.root, target.root)) return null;', 'if (false) return null;'];
+const dropCategoryGate = ["if (verdict.category !== 'namespace' || verdict.alsoUnknown) return null;", 'if (false) return null;'];
+
+const bwrapSkip = (() => {
+  // Probe with the same bind shape startSandbox uses: a real source bound
+  // onto a fresh, user-writable mount point. A probe without --bind would
+  // pass on hosts where /mnt/outer cannot be created.
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-probe-src-'));
+  const mountPoint = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-probe-mnt-'));
+  let probe;
+  try {
+    probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', source, mountPoint, 'true'], { encoding: 'utf8', timeout: 15000 });
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(mountPoint, { recursive: true, force: true });
+  }
+  if (probe.status === 0) return null;
+  return `bwrap unavailable: ${probe.error ? (probe.error.code || probe.error.message) : `exit ${probe.status}${probe.stderr ? ` (${probe.stderr.trim()})` : ''}`}`;
+})();
+
+// A background bwrap sandbox that bind-mounts bindTarget at a fresh
+// user-writable mount point (never under f.dir or the clone) and stays up
+// until the ready file is removed.
+async function startSandbox(f, label, bindTarget, cwd) {
+  const ready = path.join(f.dir, `sandbox-ready-${label}`);
+  const mountPoint = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-mnt-'));
+  const child = spawn('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', bindTarget, mountPoint, process.execPath, '-e', 'const fs = require("fs"); fs.writeFileSync(process.argv[1], "ok"); const t = setInterval(() => { if (!fs.existsSync(process.argv[1])) process.exit(0); }, 50);', ready], { cwd, env: f.env, stdio: 'ignore' });
+  for (let n = 0; n < 150 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+  return { child, ready, mountPoint, started: fs.existsSync(ready) };
+}
+
+async function stopSandbox(sandbox) {
+  if (!sandbox) return;
+  try { fs.rmSync(sandbox.ready, { force: true }); } catch { /* already gone */ }
+  if (sandbox.child.exitCode !== null || sandbox.child.signalCode !== null) {
+    // Already exited (e.g. bwrap failed to start): waiting on 'exit' again
+    // would hang forever.
+  } else {
+    await new Promise((resolve) => { sandbox.child.once('exit', resolve); sandbox.child.kill('SIGTERM'); });
+  }
+  if (sandbox.mountPoint) fs.rmSync(sandbox.mountPoint, { recursive: true, force: true });
+}
+
+function lastLogRow(f) {
+  return JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+}
+
+for (const [name, bind, cwdInClone] of [['parent of the clone', 'ancestor', false], ['clone itself', 'clone', false], ['parent with cwd inside the clone', 'ancestor', true]]) {
+  test(`bwrap sandbox mounting the ${name} is judged at reuse`, { skip: bwrapSkip || false }, async () => {
+    const f = fixture();
+    let sandbox;
+    try {
+      sandbox = await startSandbox(f, String(cwdInClone) + bind, bind === 'clone' ? f.clone : f.dir, cwdInClone ? f.clone : f.dir);
+      assert.ok(sandbox.started, 'bwrap sandbox did not start');
+      if (cwdInClone) {
+        // 3: an ancestor is mounted but the cwd sits inside the clone —
+        // reuse stays blocked.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉類別關卡，cwd 在副本裡的行程被重算略過。
+        const unsafe = mutant(f, [dropCategoryGate]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      } else if (bind === 'clone') {
+        // 2: the clone itself is mounted elsewhere — reuse stays blocked.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉「來源在副本裡」的判斷就會錯誤重用。
+        const unsafe = mutant(f, [dropInsideMountCheck]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      } else {
+        // 1: only an ancestor of the clone is mounted — the clone is reused
+        // and the ancestor mounts are counted.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        const row = lastLogRow(f);
+        assert.equal(row.action, 'reused');
+        assert.ok(row.ancestor_mounts >= 1, `ancestor_mounts missing: ${row.ancestor_mounts}`);
+        // 反向控制：拿掉重算，上層掛載又擋回來。
+        const unsafe = mutant(f, [disableRecount]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.match(unsafe.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+      }
+    } finally {
+      await stopSandbox(sandbox);
+      f.cleanup();
+    }
+  });
+}
+
+// A fake proc root in the shape safe-delete.test.js uses: self/ carries the
+// own mountinfo and namespace identity, 4242/ carries the judged process's
+// mountinfo. The own view is one root row on device 0:42, so the clone maps
+// to its realpath minus the leading slash as the filesystem-internal root.
+function fakeProcRoot(f, procMountinfo) {
+  const root = path.join(f.dir, 'proc-fake');
+  fs.mkdirSync(path.join(root, 'self', 'ns'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'ns', 'mnt'), '');
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), '36 35 0:42 / / rw - ext4 /dev/sda1 rw\n');
+  fs.mkdirSync(path.join(root, '4242'), { recursive: true });
+  fs.writeFileSync(path.join(root, '4242', 'mountinfo'), procMountinfo);
+  return root;
+}
+
+function fakeProcPreload(root) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  return `const safe = require(${JSON.stringify(path.join(__dirname, 'lib', 'safe-delete.js'))}); const original = safe.createContext; safe.createContext = (...args) => { const ctx = original(...args); ctx.procRoot = ${JSON.stringify(root)}; ctx.procSnapshot = { unknown: false, processes: [{ pid: 4242, paths: [], unreadable: null, uids: { real: ${uid}, eff: ${uid} }, nsId: 'ns-fake-4242' }] }; return ctx; };`;
+}
+
+for (const [kind, expected] of [['ancestor-only mount', 'reused'], ['mount of the clone itself', 'overflow']]) {
+  test(`fake proc: a ${kind} of another namespace is ${expected === 'reused' ? 'not blocking reuse and counted' : 'blocking reuse'}`, () => {
+    const f = fixture();
+    try {
+      // The own view is one root row on device 0:42 with mountPoint '/', so
+      // a filesystem-internal root is the realpath itself (leading slash).
+      const targetRoot = fs.realpathSync(f.clone);
+      const source = expected === 'reused' ? path.posix.dirname(targetRoot) : targetRoot;
+      const root = fakeProcRoot(f, `37 36 0:42 ${source} /mnt/outer rw - ext4 /dev/sda1 rw\n`);
+      const preload = path.join(f.dir, 'fake-proc.cjs');
+      fs.writeFileSync(preload, fakeProcPreload(root));
+      const env = { NODE_OPTIONS: `--require=${preload}` };
+      const result = f.acquire(env);
+      assert.equal(result.status, 0, result.stderr);
+      if (expected === 'reused') {
+        const row = lastLogRow(f);
+        assert.equal(row.action, 'reused');
+        assert.ok(row.ancestor_mounts >= 1, `ancestor_mounts missing: ${row.ancestor_mounts}`);
+        // 反向控制：拿掉重算，上層掛載又擋回來。
+        const unsafe = mutant(f, [disableRecount], env);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.match(unsafe.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+      } else {
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉「來源在副本裡」的判斷就會錯誤重用。
+        const unsafe = mutant(f, [dropInsideMountCheck], env);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      }
+    } finally { f.cleanup(); }
+  });
+}
+
+test('gate closed without the go line leaves the command unexecuted', () => {
+  const f = fixture();
+  try {
+    const marker = path.join(f.dir, 'ran');
+    const code = `require("fs").writeFileSync(${JSON.stringify(marker)}, "ok")`;
+    const brokenGate = ["gate.write('go\\n');", "gate.destroy();"];
+    const broken = mutant(f, [brokenGate], {}, code);
+    assert.equal(broken.status, 1, broken.stderr);
+    assert.ok(!fs.existsSync(marker), 'command must not run when the gate closes unwritten');
+    // 反向控制：把 && 拿掉，管線關閉後指令照跑。
+    const unsafe = mutant(f, [brokenGate, ['read -r _ <&3 && exec', 'read -r _ <&3; exec']], {}, code);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.ok(fs.existsSync(marker), 'without the fix the command runs anyway');
+  } finally { f.cleanup(); }
+});

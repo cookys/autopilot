@@ -9,3 +9,4 @@
 {"op_id":"01M78952M84DXD15R208674HGR","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"set","field":"tags/trigger:event","value":true,"supersedes":[],"create_nonce":"c9c1131e84d5ba0aff262f9c32de29b9"}
 {"op_id":"01M78952M84DXD15R208674HGS","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"c9c1131e84d5ba0aff262f9c32de29b9"}
 {"op_id":"01M78952M84DXD15R208674HGT","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"body","body_sha":"sha256:b685853bce324dd31f3ae5fc184dcb044e3b369d8b46677cd9bd7c03b2e916f5","supersedes":[],"create_nonce":"c9c1131e84d5ba0aff262f9c32de29b9"}
+{"op_id":"01MAW6AV9DJ6MJFMMG3BQMR4XC","actor":"local/cookys","at":"2026-12-27T16:46:24.557Z","kind":"set","field":"priority","value":"p3","supersedes":[],"create_nonce":"c9c1131e84d5ba0aff262f9c32de29b9"}

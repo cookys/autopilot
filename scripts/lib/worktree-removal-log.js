@@ -70,7 +70,7 @@ const PF_KTHREAD = 0x00200000;
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const VALID_LOCKS = new Set(['held_by_us', 'free', 'unavailable']);
-const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed', 'kept']);
+const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed', 'kept', 'intent']);
 const VALID_PHASES = new Set(['decision', 'result']);
 const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
 
@@ -115,22 +115,258 @@ function buildProofRow(entry, lock, outcome, decision, phase, prov) {
   };
 }
 
-function appendLine(logPath, line) {
-  const lineBytes = Buffer.byteLength(line, 'utf8');
-  let curSize = 0;
+const LOCK_STALE_MS = 10000;
+const LOCK_TIMEOUT_MS = 1000;
+const LOCK_RETRY_MS = 10;
+
+function sleepMs(ms) {
   try {
-    curSize = fs.statSync(logPath).size;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
-    curSize = 0;
+    const end = Date.now() + ms;
+    while (Date.now() < end) { /* Atomics.wait unavailable: busy-wait the retry interval */ }
   }
-  if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
+}
+
+// Field 22 (starttime) of a /proc/<pid>/stat line. Field 2 (comm) may contain
+// spaces and parentheses, so fields are counted only after the LAST ')'.
+function procStatStart(text) {
+  if (typeof text !== 'string') return null;
+  const close = text.lastIndexOf(')');
+  if (close < 0) return null;
+  const fields = text.slice(close + 1).trim().split(/\s+/);
+  // fields[0] is field 3 (state); field 22 is therefore fields[19].
+  const v = fields[19];
+  return v && /^[0-9]+$/.test(v) ? v : null;
+}
+
+function ownProcStart() {
+  try {
+    return procStatStart(fs.readFileSync('/proc/self/stat', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function parseLockOwner(lockPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8').trim());
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) return null;
+    if (parsed.start === null || parsed.start === undefined || parsed.start === '') return null;
+    const start = String(parsed.start);
+    if (!/^[0-9]+$/.test(start)) return null;
+    return { pid: parsed.pid, start };
+  } catch {
+    return null; // empty / legacy / unreadable lock: fall back to the mtime rule
+  }
+}
+
+// True only when the owner demonstrably still exists with the same starttime
+// (same pid, same boot-time start). A recycled pid has a different starttime.
+function lockOwnerAlive(owner) {
+  if (!owner) return false;
+  try {
+    fs.statSync('/proc');
+  } catch {
+    // No /proc on this platform: fall back to signal 0 (EPERM still means alive).
     try {
-      fs.renameSync(logPath, `${logPath}.1`);
-    } catch {
-      // Best-effort rotation; never fail the legacy caller.
+      process.kill(owner.pid, 0);
+      return true;
+    } catch (e) {
+      return !!(e && e.code === 'EPERM');
     }
   }
-  fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
+  try {
+    return procStatStart(fs.readFileSync(`/proc/${owner.pid}/stat`, 'utf8')) === owner.start;
+  } catch {
+    return false; // process gone (or stat unreadable: not proven alive)
+  }
+}
+
+function unlinkIfSameInode(lockPath, ino) {
+  try {
+    if (fs.statSync(lockPath).ino !== ino) return false;
+  } catch {
+    return false;
+  }
+  fs.unlinkSync(lockPath);
+  return true;
+}
+
+function acquireLogLock(lockPath) {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let stoleStale = false;
+  for (;;) {
+    let fd;
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+      let st;
+      try {
+        st = fs.statSync(lockPath);
+      } catch (statErr) {
+        if (statErr && statErr.code === 'ENOENT') continue;
+        throw statErr;
+      }
+      const owner = parseLockOwner(lockPath);
+      if (owner) {
+        if (lockOwnerAlive(owner)) {
+          // Owner still alive: never steal, however old the lock is.
+          if (Date.now() >= deadline) {
+            const err = new Error(`worktree-removal log lock held: ${lockPath}`);
+            err.code = 'ELOCKED';
+            throw err;
+          }
+          sleepMs(LOCK_RETRY_MS);
+          continue;
+        }
+        // Owner gone, or pid recycled (different starttime): steal immediately.
+        if (unlinkIfSameInode(lockPath, st.ino)) {
+          stoleStale = true;
+          continue;
+        }
+        continue; // lock changed under us: retry from the top
+      }
+      if (!stoleStale && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+        if (unlinkIfSameInode(lockPath, st.ino)) {
+          stoleStale = true;
+          continue;
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        const err = new Error(`worktree-removal log lock held: ${lockPath}`);
+        err.code = 'ELOCKED';
+        throw err;
+      }
+      sleepMs(LOCK_RETRY_MS);
+      continue;
+    }
+    let ino = null;
+    try { ino = fs.fstatSync(fd).ino; } catch { /* release check degrades to no-unlink */ }
+    try {
+      const start = ownProcStart();
+      fs.writeSync(fd, `${JSON.stringify(start === null ? { pid: process.pid } : { pid: process.pid, start })}\n`);
+    } catch { /* lock identity is best-effort; the fd itself is the lock */ }
+    return { fd, ino };
+  }
+}
+
+// Append one whole line, or leave the log byte-identical to before the call.
+// Holds a same-directory `<logPath>.lock` so a truncate-back cannot cut a line
+// another process just wrote. Rotation happens under the lock; a failed
+// rotation is ignored unless rotateStrict (the durable caller refuses instead).
+// On any failure after the fd is open (including a 0-byte write), the file is
+// truncated back to its pre-write length before the error is rethrown; a
+// failed truncate throws instead.
+function appendWhole(logPath, line, { fsync = false, rotateStrict = false } = {}) {
+  const lockPath = `${logPath}.lock`;
+  const lock = acquireLogLock(lockPath);
+  const lockFd = lock.fd;
+  let fd = null;
+  try {
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    let curSize = 0;
+    try {
+      curSize = fs.statSync(logPath).size;
+    } catch {
+      curSize = 0;
+    }
+    if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
+      try {
+        fs.renameSync(logPath, `${logPath}.1`);
+      } catch (e) {
+        if (rotateStrict) throw e;
+        // Best-effort rotation; never fail the legacy caller.
+      }
+    }
+    fd = fs.openSync(logPath, 'a', 0o600);
+    const beforeLength = fs.fstatSync(fd).size;
+    // Repair a torn tail left by a writer killed mid-line (SIGKILL): a
+    // non-newline-terminated tail that parses is a complete row missing only
+    // its newline; one that does not is a half line and is truncated away.
+    // The rollback length for the write below is the post-repair length.
+    let rollbackLength = beforeLength;
+    if (beforeLength > 0) {
+      try {
+        rollbackLength = repairTornTail(logPath, fd, beforeLength);
+      } catch (e) {
+        try { fs.ftruncateSync(fd, beforeLength); } catch { /* report the repair failure */ }
+        throw e;
+      }
+    }
+    const buf = Buffer.from(line, 'utf8');
+    let offset = 0;
+    try {
+      while (offset < buf.length) {
+        const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+        if (!Number.isFinite(written) || written <= 0) {
+          const err = new Error(`worktree-removal log write wrote ${written} bytes`);
+          err.code = 'ESHORTWRITE';
+          throw err;
+        }
+        offset += written;
+      }
+      if (fsync) fs.fsyncSync(fd);
+    } catch (e) {
+      try {
+        fs.ftruncateSync(fd, rollbackLength);
+      } catch (truncErr) {
+        throw truncErr;
+      }
+      throw e;
+    }
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* the write outcome already decided */ }
+    }
+    try { fs.closeSync(lockFd); } catch { /* lock file already removed */ }
+    // Release only OUR lock: a lock that was stolen and recreated is someone else's.
+    if (lock.ino !== null && lock.ino !== undefined) {
+      try { unlinkIfSameInode(lockPath, lock.ino); } catch { /* a stale lock is reclaimed after LOCK_STALE_MS */ }
+    } else {
+      try { fs.unlinkSync(lockPath); } catch { /* a stale lock is reclaimed after LOCK_STALE_MS */ }
+    }
+  }
+}
+
+// Repair a torn tail on an append-mode fd; returns the file length after repair.
+// Reads only the last 64 KiB through a separate read-only fd (the write fd is 'a').
+function repairTornTail(logPath, fd, size) {
+  const TAIL_SCAN_BYTES = 64 * 1024;
+  const readFd = fs.openSync(logPath, 'r');
+  try {
+    const tailLen = Math.min(TAIL_SCAN_BYTES, size);
+    const buf = Buffer.alloc(tailLen);
+    const read = fs.readSync(readFd, buf, 0, tailLen, size - tailLen);
+    const tail = buf.subarray(0, read);
+    if (tail.length === 0 || tail[tail.length - 1] === 0x0a) return size;
+    const lastNl = tail.lastIndexOf(0x0a);
+    const tailText = (lastNl < 0 ? tail : tail.subarray(lastNl + 1)).toString('utf8');
+    try {
+      JSON.parse(tailText);
+      fs.writeSync(fd, '\n');
+      return size + 1;
+    } catch {
+      if (lastNl < 0 && size > TAIL_SCAN_BYTES) {
+        // No newline in the scanned window of a larger file: the tail may be
+        // a very long complete row; do not truncate, just terminate it.
+        fs.writeSync(fd, '\n');
+        return size + 1;
+      }
+      const keepLen = lastNl < 0 ? 0 : size - (tail.length - lastNl - 1);
+      fs.ftruncateSync(fd, keepLen);
+      return keepLen;
+    }
+  } finally {
+    try { fs.closeSync(readFd); } catch { /* ignore */ }
+  }
+}
+
+function appendLine(logPath, line) {
+  appendWhole(logPath, line, { fsync: false });
 }
 
 function logWorktreeRemoval(entry = {}, env = process.env) {
@@ -142,10 +378,14 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
     // Head provenance for THIS row, read at row-build time (pre-delete for the decision row).
     // Best-effort: it never changes the outcome, the return value, or anything but its two fields.
     const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
+    // An explicit 40-hex head (read by the caller BEFORE the delete) wins for the
+    // row: the post-delete row in a fresh process cannot re-read a gone path, so
+    // the caller carries the pre-delete head across both rows.
+    const explicitHead = typeof entry.head === 'string' && HEAD_RE.test(entry.head) ? entry.head : null;
     let line;
     if (VALID_PHASES.has(entry.phase)) {
       const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
-      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
+      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, explicitHead ? { ...prov, head: explicitHead, head_on_remote_trunk: prov.head === explicitHead ? prov.head_on_remote_trunk : null } : prov))}\n`;
     } else {
       const row = {
         ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
@@ -157,8 +397,8 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
         lock,
         live_pids: normalizePids(entry.live_pids),
         outcome,
-        head: prov.head,
-        head_on_remote_trunk: prov.head_on_remote_trunk,
+        head: explicitHead || prov.head,
+        head_on_remote_trunk: explicitHead ? (prov.head === explicitHead ? prov.head_on_remote_trunk : null) : prov.head_on_remote_trunk,
       };
       // registered-list mode (safe-delete.js) carries the registration id its
       // removal ran under; callers that do not set it keep byte-identical rows.
@@ -190,26 +430,7 @@ function logWorktreeRemovalDurable(entry = {}, env = process.env) {
     const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
     const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
     // Mandatory rotation: a durable line that cannot rotate out of the cap is refused, not oversized.
-    let curSize = 0;
-    try {
-      curSize = fs.statSync(logPath).size;
-    } catch {
-      curSize = 0;
-    }
-    if (curSize > 0 && curSize + Buffer.byteLength(line, 'utf8') > MAX_LOG_BYTES) {
-      try {
-        fs.renameSync(logPath, `${logPath}.1`);
-      } catch {
-        return false;
-      }
-    }
-    const fd = fs.openSync(logPath, 'a', 0o600);
-    try {
-      fs.writeSync(fd, line, 0, Buffer.byteLength(line, 'utf8'));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    appendWhole(logPath, line, { fsync: true, rotateStrict: true });
     return true;
   } catch {
     return false;
@@ -817,6 +1038,7 @@ function main(argv) {
     else if (a === '--lock') opts.lock = argv[++i];
     else if (a === '--outcome') opts.outcome = argv[++i];
     else if (a === '--live-pids') opts.livePids = argv[++i];
+    else if (a === '--head') opts.head = argv[++i];
     else if (a === '--log-skip') opts.logSkip = true;
   }
 
@@ -853,7 +1075,7 @@ function main(argv) {
   }
 
   if (cmd === 'log') {
-    logWorktreeRemoval({
+    const ok = logWorktreeRemoval({
       remover: opts.remover || 'unknown',
       path: opts.path || '',
       branch: opts.branch || null,
@@ -861,8 +1083,9 @@ function main(argv) {
       lock: VALID_LOCKS.has(opts.lock) ? opts.lock : probeWorktreeLock(opts.path || ''),
       live_pids: parsePidArg(opts.livePids),
       outcome: opts.outcome || 'failed',
+      head: opts.head || undefined,
     });
-    return 0;
+    return ok ? 0 : 1;
   }
 
   return 2;
@@ -886,5 +1109,6 @@ module.exports = {
   probeWorktreeLock,
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
+  appendWhole,
   readHeadProvenance,
 };

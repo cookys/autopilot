@@ -10,7 +10,7 @@ Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "
 | discuss | `scripts/dispatch-discuss.js` | Discussion voice when the discuss seat is on; refuses before any transport when off. |
 | explore | `scripts/dispatch-explore.sh` | Hetero engine reads the real repo and answers from what it read. |
 | plan-review | `scripts/dispatch-plan-review.js` | Durable multi-seat review of one frozen plan. |
-| review | `scripts/dispatch-review.sh` | Read-only verdict on a diff passed as text. |
+| review | `scripts/dispatch-review.sh` | Read-only review of a diff; packet-only seats also receive the changed files’ full text when available. |
 | batch | `scripts/dispatch-batch.sh` | Git and artifact rails for a width fan-out (plan, verify, merge-back, reap). |
 
 Before dispatching a parallel batch, run `scripts/check-batch-overlap.js` on the briefs; exit 1 means re-split. `platforms/**` is exempt (every ticket regenerates those mirrors). An `--allow` clears a pair only when every path in the intersection is exempt. Contract: the script header.
@@ -94,8 +94,8 @@ usage/slack, never an invented zero. Existing qualification checks still apply.
 Test seams: `AUTOPILOT_CURSOR_BROKER_SOCK`, `AUTOPILOT_CURSOR_WORK_ROOT`, and
 `AUTOPILOT_CURSOR_GROUP_WRAPPER` (executable taking `lanegit -c <command>`). The default is
 `sg`; tests replace it with a no-op wrapper and use a Node stub socket. Retained
-`--cursor-bin` / `--cursor-fast` flags have repository consumers, but the implementer
-refuses them clearly because the broker exposes neither option. Review/author CLI behavior
+`--cursor-bin` flag has repository consumers, but the broker-backed implementer
+refuses it because the broker does not expose that option. Review/author CLI behavior
 is unchanged. Rollback: revert this change and regenerate the Codex package; the legacy
 local implementer then requires its own CLI login again.
 
@@ -176,6 +176,30 @@ scripts/dispatch-hetero.sh --no-campaign --branch feat/x --prompt-file brief.md
 scripts/dispatch-author.sh --prompt-file brief.md
 scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
 ```
+
+### Reviewer seat booked before the implementer launches (Fleet task 01MASSMWFWAHW21FTJZ7X6772T)
+
+`dispatch-hetero.sh` books the review seat BEFORE the implementer worker starts (implementer role
+only; reviewer dispatches, verifiers and the foreman rail never book). The booking calls
+`pace-select.js --dispatch --role reviewer` with the author's family excluded — the family comes
+from `lib/cn-model-dispatch-gate.js` `familyOf` (the same judgment the CN gate and
+`--exclude-family` compare), plus the implementer choice's own `reviewer_exclude` keys — and with
+the same `--prompt-file` cloud gate, reading only the quota table, never calling a model. The
+record rides the manifest and result JSON as `reviewer_booked`
+(`{engine, runner, model, endpoint, family, implementer_family, booked_at, reason}`; `engine`
+null + `reason` + one stderr line when nothing was bookable — selection failure, 10 s timeout
+(`AUTOPILOT_REVIEWER_BOOK_TIMEOUT`), or no admissible seat never blocks the dispatch and never
+changes its exit code). Every manifest rewrite preserves the field.
+
+`dispatch-review.sh` consumes the booking when no runner/model was named: the matched dispatch
+record (the same `seat-fallback.js infer-family` lookup that infers the author family) carries a
+booked seat, the review uses it first, and the result records `reviewer_booking:
+{used: true, run_id}`. A seat that is same-family, quota-spent, auth-missing, CN-barred or
+otherwise unusable falls back to the default selection with `{used: false, reason}` and the booked
+key excluded; a caller-named runner/model behaves exactly as before and records
+`{used: false, reason: "explicit"}`. `scripts/reviewer-booking-readback.js` reads the run
+manifests and prints `讀回1 件數=<n> 開工前訂好=<n> 不同家=<n> 提交=<head12>` (`--json` lists each
+record's run_id and fail reasons; `--since <ISO>` scopes to post-launch records).
 
 A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
 
@@ -867,7 +891,7 @@ Durable acknowledgement and destructive reap currently support SHA-1 object-form
 
 Exit 2 is a usage/environment failure. Bundles default under the git common dir; a relative `--bundle-dir` resolves against the repo root, never caller CWD. The tool never touches remote refs and never treats a name match alone as deletion authority.
 
-Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. `--gc` retries only exact registered own-user worktrees and holds the normal lifetime-flock proof through removal, so a live or unsafe/unsupported lock preserves the worktree and its retry entry.
+Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE_DIR:-${TMPDIR:-/tmp}/autopilot-${UID}}`. It must be a real owner-owned mode-0700 directory; unsafe mode, symlink, non-directory, or foreign ownership fails startup closed with exit 2. Orphan cleanup is handled by the residue sweep.
 
 ## Offload to the build host
 
@@ -1039,7 +1063,7 @@ On `dispatch-hetero.sh`, an implementer call that omits `--runner` (and has no p
 
 Through the fleet gateway (`<gateway>`), only the `local` path adds the `x-lane` header; a hand-written `--runner cc-shim --endpoint <local>` call sends none and the gateway answers 401 (fleet 01M9HS36B8, 2026-12-11). Dispatch a local engine with `--runner local` or omit `--runner`.
 
-**S-grade local implementer M6 auto-plan (`scripts/m6-autoplan.js`, PM ruling `01M9ENSBCWPKTM1HY0XP82BSKB`).** For Size `S` local-implementer fixes touching M6-managed paths (`hooks/`, `scripts/`), the foreman calls `node scripts/m6-autoplan.js plan --brief-file <brief> --id <slug> --fleet-task <id> --base origin/develop` BEFORE `dispatch-hetero.sh --base <plan_sha>` (never mutate main-repo refs while a dispatch is running) and `node scripts/m6-autoplan.js receipt --branch <branch> --plan <path>@<plan_sha> --id <slug> --review-json <file> --base origin/develop --body-file <body> --out-body <new-body>` AFTER a cross-family `SHIP-AS-IS` review before `scripts/land-branch.js --body-file <new-body>`. Enabled via `scripts/lib/m6-autoplan-config.json`; any out-of-scope file exits 3 (`scope_gap`) with nothing written.
+**M6 auto-plan (`scripts/m6-autoplan.js`, PM ruling `01MAX1NVKCQS3N9JK7ET64NEJD`).** For fixes touching M6-managed paths (`hooks/`, `scripts/`), the foreman calls `node scripts/m6-autoplan.js plan --brief-file <brief> --id <slug> --fleet-task <id> --base origin/develop` BEFORE `dispatch-hetero.sh --base <plan_sha>` (never mutate main-repo refs while a dispatch is running) and `node scripts/m6-autoplan.js receipt --branch <branch> --plan <path>@<plan_sha> --id <slug> --review-json <file> --base origin/develop --body-file <body> --out-body <new-body> [--impl-run <run_id>]... [--runs-dir <dir>]` AFTER a `SHIP-AS-IS` review before `scripts/land-branch.js --body-file <new-body>`. Engine-agnostic: implementer and reviewer families are derived from dispatch manifests (`scripts/lib/dispatch-runs-manifests.js`), never from flags or plan self-claims. Every code commit on the branch needs an implementer manifest; the review JSON must match a reviewer manifest on runner/model/read_sha/log_path/verdict, the reviewer family must differ from every implementer family, and no code may change after the review head (only tool-owned plan/receipt paths may be added). Enabled via `scripts/lib/m6-autoplan-config.json`; any out-of-scope file exits 3 (`scope_gap`) with nothing written.
 
 ## Implementer ladder (unit class + red repair)
 
@@ -1096,6 +1120,7 @@ Direction: [`project/plans/2026-11-05-rolekit-direction.md`](../project/plans/20
 
 - **Kit layout.** `<dir>/role.md` (the role card), optional `<dir>/plugin/` (a Claude plugin dir, normally the role's skills), `<dir>/tools` (one line, comma-separated allowlist; the single word `none` means no tools). Kits are read from wherever the caller points; the pilot kits live under `evals/rolekit/`.
 - **Child argv.** `--system-prompt <exact bytes of role.md>` (claude 2.1.318 has no `--system-prompt-file`), `--plugin-dir <kit>/plugin` when `plugin/` exists, `--tools <list>`. On the review and author rails `--tools <list>` replaces the fixed `--tools ""`; on the hetero worker (claude-native, cc-shim and local) it is added. The same argv goes through `claude-account.js run` when the account layer is active. Without the flag the child argv and env are byte-identical to before (`ROLE_KIT_BASELINE_SCRIPTS=<old scripts dir> bash hooks/tests/role-kit-rails.test.sh` compares them against another tree).
+- **No project instruction files on dispatch-hetero.** A role kit on `dispatch-hetero` also sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` for the child, so the project rules the hand needs must be in `role.md` or in the task; `evals/rolekit/slim/implementer` is the slim kit.
 - **Refused before any spawn** (one line, `precondition_failed`, exit 2; on `dispatch-hetero.sh` before the worktree exists): an unsupported role; kit dir missing or not a directory; `role.md` missing, empty, not UTF-8, containing NUL, lacking an `A9:` rule line (`/^A9:/m`, case-sensitive at line start: `role.md missing the A9 rule line`), or over 8 KiB (a card is about 2 KiB including its `A9:` line; the cap leaves 4x headroom, stays far below the argv limit and keeps the prompt small, which is the point of a kit); `tools` missing, empty, more than one line, or an entry that is not a tool-name shape (`[A-Za-z][A-Za-z0-9_-]*`); `plugin/` present but not a directory; any symlink under the kit that dangles or resolves outside the kit dir. Any unsupported runner — anything other than `claude-native` on `dispatch-review.sh` and `dispatch-author.sh` (plus kimi on `dispatch-author.sh`, below), or anything other than `claude-native` or `cc-shim` (including `--runner local`) on `dispatch-hetero.sh` (codex, agy, grok, cc-shim on review/author, opencode, ...) — is refused with `role-kit unsupported for runner <r>`; the flag is never ignored.
 - **Record.** The result JSON (and the manifest on `dispatch-hetero.sh`) gets an additive `role_kit` object `{path, role_md_sha256, tools_sha256, tools, plugin}`, only when a kit was given. There is no skipped-kit field: an unsupported role is refused rather than recorded.
 - **Tools are the kit's choice, not zero.** The review and author rails normally run with no tools at all (`--tools ""`) because the diff is untrusted. A kit whose `tools` line names tools replaces that, so the reviewer is then no longer zero-tool. For a review kit use read-only tools only (`Read`, `Grep`, `Glob`) or `none`.
@@ -1115,6 +1140,7 @@ Direction: [`project/plans/2026-11-05-rolekit-direction.md`](../project/plans/20
 - `/etc` per file only: generated minimal `passwd`/`group` (self-produced, never the host's) and an empty `resolv.conf`, plus host copies of `hosts`, `nsswitch.conf`, `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `ssl/certs`, `alternatives`, `localtime`. A host symlink is recreated as a symlink to its resolved target (never a content copy) whenever that target sits inside a mounted system dir — `alternatives/cc` must stay a link into `/usr/bin` or gcc cannot find its own components; a link whose target is not mounted is not built. `scripts/lib/exam-sandbox.js prepare-etc` builds it in the exam's private scratch dir and the seal binds it read-only at `/etc`.
 - Engine and language executables enter only as STAGED COPIES: the outer layer copies the engine binary, the node runtime (and any dynamic library outside the allowed system roots) into this exam's private scratch dir (`stage-runtime` / `node-runtime-args`), and the seal binds the copies read-only at fixed locations (`/opt/exam-bin/<engine>`, `/opt/node/bin/node`). Staging copies only the install tree the engine needs, keeps symlinks as links instead of following them out of the tree, and STOPS with an error when a login-file-like name (`auth.json`, `credentials`, …) appears in the copied tree. The host install location is never mounted.
 - Toolchains for daily work (Fleet-Task 01MAEA6AGY), read-only at their host paths and admitted through the per-call extra-exam parameter: rustup whole plus cargo's `bin`/`registry`/`git` subdirs (`CARGO_HOME`, `RUSTUP_HOME`, `CARGO_NET_OFFLINE=true`; the cargo home itself, which can hold login files, is never mounted), and npm from node's own install prefix — `<prefix>/lib/node_modules` at `/opt/node/lib/node_modules` with `npm`/`npx` links at `/opt/node/bin`, plus the cargo bin dir on the sandbox `PATH`. The seal has no network, so `npm test` / `npm run` work but package DOWNLOADS DO NOT (`npm install` of anything new fails); the user's own npm config and login files (`~/.npmrc`) are not part of the mounted install tree and never enter. Absent toolchain dirs degrade to no mounts, never an error.
+- Build output (`CARGO_TARGET_DIR`, buildout1 2026-12-26; root moved in buildout2; buildout3 2026-12-26): every dispatch creates a per-run leaf directly under the fast-tmp parent picked by `_dispatch_tmpdir_pick` (`<fast-root>/tmp`, else `/tmp`; named `autopilot-build-<run-id>`, no ticket layer, no ticket id required), with a bare `mkdir` so an already-existing name is never reused, binds it writable, and points `CARGO_TARGET_DIR` at `<leaf>/cargo` — in every bwrap seal and on the no-sandbox direct path — so the multi-GB cargo `target/` tree never accumulates in the worktree or on the dispatch state root's disk (`~/.autopilot`); an ambient `CARGO_TARGET_DIR` never wins (seats commonly preset a shared one), and if the parent cannot be picked, the name already exists, or fewer than `AUTOPILOT_BUILD_OUT_MIN_FREE_GB` GiB (default 20) are free there, no leaf is created, `CARGO_TARGET_DIR` is unset, and the build lands in the worktree as before (never forwarding an unmounted path into a `--clearenv` seal); the leaf is deleted at dispatch end (guarded: recorded inode + tmp parent + not a symlink; any mismatch keeps it with one stderr line). To reuse a directory of one's own, set `AUTOPILOT_BUILD_OUT_DIR` to an absolute existing directory: it is bound writable and used as `CARGO_TARGET_DIR`, never created or reaped; a relative, missing, non-directory, or symlink value prints one line and falls back to a per-dispatch leaf. Host-side acceptance runs (tip verify, pre-commit) reuse the dispatch's dir. A test that hardcodes `target/debug/…` is the consumer's side: build artifacts now live under the leaf, not the worktree — this lane does not rewrite such tests.
 - This exam's worktree (writable), an empty home (writable), the read-only prompt copy and the proxy socket.
 
 There is no protected-path list and no executable exception any more: every mount source is resolved to its real path and must sit inside an allowed system root or one of this exam's own dirs, else the run stops with an error (`exam sandbox unavailable: … outside the exam allowlist`) — no skip, no downgrade. The real HOME, the autopilot repo, login files, other exams' dirs and execution-log dirs are simply outside the allowlist. No environment variable, argv or file inside the sandbox carries the real key; the host proxy holds it and injects it on the upstream request (opencode-go and Anthropic-compatible `cc-shim`/local endpoints, `exam-key-proxy.js --service anthropic`). The engine reaches only the proxy's Unix socket through the in-sandbox loopback bridge; `--unshare-net` removes every other network route. When the exam temp root is too deep for the 107-char socket limit, the socket moves to a short-path private dir under `/tmp` (`qrp-exam-sock-*`, registered in `scripts/lib/tmp-residue-registry.json`) instead of failing.
@@ -1405,3 +1431,5 @@ For reviewer isolation, the engine supports a `--spec-file <file>` flag to pass 
 ## No skill yet — deliberately
 
 Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`project/backlog/BACKLOG.md`](../project/backlog/BACKLOG.md).
+
+**Review evidence:** `--head-sha` pins a detached worktree; an unreadable commit or failed pin returns `no_verdict` before starting a reviewer. Packet-only seats receive changed-file content from that commit, or from new blob IDs in an indexed diff when no head SHA is supplied. Unreadable content or a total above `AUTOPILOT_REVIEW_FULLTEXT_CAP` (default 600000 bytes) returns `no_verdict`; binary files are identified without their contents and deleted files are omitted. Diffs without index lines retain their previous behavior when no SHA is supplied.

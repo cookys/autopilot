@@ -7,7 +7,10 @@ scripts/dispatch-author.sh	check_session_mode_gate()	6.4-rewire
 scripts/check-canonical-invariants.sh	invariant string assertion	6.4-unaffected
 hooks/tests/autopilot-cli.test.sh	marker fixture	6.4-unaffected
 hooks/tests/child-session-identity.test.sh	SessionStart identity fixture	6.4-unaffected
+hooks/tests/dispatch-hetero-part2.test.sh	marker glob skip assertion over the real script	6.4-unaffected
+hooks/tests/dispatch-refill-marker.test.sh	extracts and runs the real check_session_mode_gate	6.4-rewire
 hooks/tests/engine-bind-campaign-root.test.sh	marker fixture	6.4-unaffected
+hooks/tests/m6-receipt.test.sh	convergence marker field in a review fixture (not a session marker)	6.4-unaffected
 hooks/tests/mission-routing-campaign-bridge.test.sh	fixture dir listing	6.4-unaffected
 hooks/tests/session-mode-phase.test.sh	gate comment	6.4-unaffected
 hooks/tests/session-mode.test.sh	marker fixture	6.4-unaffected
@@ -15,3 +18,4 @@ hooks/tests/skill-onoff-findings-batch-v2.test.sh	JSON fixture	6.4-unaffected
 hooks/tests/skill-onoff-findings-batch-v3.test.sh	git fixture	6.4-unaffected
 hooks/tests/skill-onoff-g67.test.sh	plugin manifest assertion	6.4-unaffected
 hooks/tests/skill-onoff-stage-graph.test.sh	stage marker fixture parser	6.4-unaffected
+hooks/tests/worktree-collapse.test.sh	collapse marker JSON fixture (not a session marker)	6.4-unaffected

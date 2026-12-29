@@ -2347,7 +2347,7 @@ function readSparseExcludeDirs(cwd) {
         (dir) =>
           typeof dir !== 'string' ||
           dir.replace(/\/+$/, '') === '' ||
-          dir.includes('\0') ||
+          /[\x00-\x1f\x7f]/.test(dir) ||
           dir.startsWith('/') ||
           dir.split('/').some((seg) => seg === '' || seg === '.' || seg === '..'),
       )

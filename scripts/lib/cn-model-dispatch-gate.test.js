@@ -232,3 +232,158 @@ test('(l) a caller-supplied endpoint that the inventory cannot resolve cannot bo
     assert.notEqual(vendor.cls, 'model_pool_private_code');
   } finally { fs.rmSync(pool, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); }
 }));
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the repo-allowlist branch covers the subscribed
+// CN families (minimax, moonshot) on fleet/autopilot origins; the brief scans still bite
+// and a folder name never counts as the judgment. The gate reads the slug list from the
+// same data file as the lane gate (cn-repo-allowlist-families.json via model-pool).
+function originRepo(root, name, url) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  if (url) execFileSync('git', ['config', 'remote.origin.url', url], { cwd: dir });
+  return dir;
+}
+function raEnv(sandbox, name) {
+  const env = { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || '/dev/shm', AUTOPILOT_HOME: path.join(sandbox, `auto-${name}`), AUTOPILOT_FLEET_BIN: 'false' };
+  fs.mkdirSync(env.AUTOPILOT_HOME, { recursive: true });
+  return env;
+}
+test('(ra-mm) minimax and kimi on allowlisted origins are repo_allowlist; a worktree counts', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const auto = originRepo(root, 'autopilot', 'https://github.com/cookys/autopilot.git');
+  const briefFile = path.join(sandbox, 'brief-ra');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra');
+  const run = (cwd, overrides) => gate.check({ runner: '', model: '', endpoint: '', cwd, files: [briefFile], env, ...overrides });
+  const mm = run(fleet, { runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax' });
+  assert.equal(mm.allowed, true, JSON.stringify(mm));
+  assert.equal(mm.cls, 'repo_allowlist');
+  const kimi = run(auto, { runner: 'kimi', model: 'kimi-code/kimi-k3', endpoint: 'kimi' });
+  assert.equal(kimi.allowed, true, JSON.stringify(kimi));
+  assert.equal(kimi.cls, 'repo_allowlist');
+  const omm = run(fleet, { runner: 'opencode', model: 'opencode-go/minimax-m4' });
+  assert.equal(omm.allowed, true, JSON.stringify(omm));
+  assert.equal(omm.cls, 'repo_allowlist');
+  // A linked worktree of the fleet repo shares the repo origin.
+  execFileSync('git', ['-C', fleet, 'commit', '-q', '--allow-empty', '-m', 'base']);
+  const wt = path.join(root, 'fleet-wt');
+  execFileSync('git', ['-C', fleet, 'worktree', 'add', '-q', wt, '-b', 'wt-ra']);
+  const wtm = run(wt, { runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax' });
+  assert.equal(wtm.allowed, true, JSON.stringify(wtm));
+  assert.equal(wtm.cls, 'repo_allowlist');
+}));
+test('(ra-hostfact) an allowlisted repo with a host-fact brief stays blocked (outbound scans untouched)', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const bad = path.join(sandbox, 'bad-ra');
+  // Assembled from octets so this file carries no literal IPv4 address. The brief content is
+  // unchanged, so the gate's ipv4 finding (and this test's expectation) is unchanged.
+  const ip = [10, 20, 30, 40].join('.');
+  fs.writeFileSync(bad, `ssh to ${ip}\n`);
+  const env = raEnv(sandbox, 'ra2');
+  const got = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [bad], env });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'restricted_operator_brief_scan');
+}));
+test('(ra-spoof) a folder named fleet with a foreign origin is not repo_allowlist', () => fixture(({ root, sandbox }) => {
+  const spoof = originRepo(root, 'fleet', 'https://github.com/other/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra3');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra3');
+  const got = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: spoof, files: [briefFile], env });
+  assert.equal(got.allowed, false);
+  assert.notEqual(got.cls, 'repo_allowlist');
+}));
+// Codex review round 3 (origin-multiple-urls): git fetches the FIRST origin URL while
+// `git config --get remote.origin.url` returns the LAST. The judgment must follow the
+// primary fetch URL (`git remote get-url origin`), so appending an allowlisted slug after
+// a foreign URL does not open the repo — and an allowlisted first URL passes even when a
+// foreign URL is appended.
+test('(ra-multi-origin) the judgment follows the first (fetch) origin URL, not the last', () => fixture(({ root, sandbox }) => {
+  const foreignFirst = originRepo(root, 'mixed-foreign-first', 'https://github.com/other/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'github-autopilot:cookys/fleet.git'], { cwd: foreignFirst });
+  const allowFirst = originRepo(root, 'mixed-allow-first', 'github-autopilot:cookys/fleet.git');
+  execFileSync('git', ['config', '--add', 'remote.origin.url', 'https://github.com/other/fleet.git'], { cwd: allowFirst });
+  const briefFile = path.join(sandbox, 'brief-ra-multi');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-multi');
+  const run = (cwd) => gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd, files: [briefFile], env });
+  const barred = run(foreignFirst);
+  assert.equal(barred.allowed, false, 'a foreign fetch URL with an appended allowlisted slug must stay barred');
+  assert.notEqual(barred.cls, 'repo_allowlist');
+  const allowed = run(allowFirst);
+  assert.equal(allowed.allowed, true, JSON.stringify(allowed));
+  assert.equal(allowed.cls, 'repo_allowlist');
+}));
+
+// Legacy override (only repo_allowlist_families, no repo_allowlist_slugs key) falls back
+// to model-pool for the slug list; an explicit empty array is kept as-is.
+test('(ra-legacy-slugs) legacy override without slugs falls back to model-pool; explicit [] stays empty', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-legacy');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-legacy');
+
+  // The override env var must be on process.env: originAllowlisted() builds its own
+  // env from process.env, so a test-only env object is never seen by repoAllowlistSlugs().
+  const savedOverride = process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+  try {
+    // Case 1: legacy override JSON with only repo_allowlist_families (no slugs key).
+    const legacyFile = path.join(sandbox, 'legacy-families.json');
+    fs.writeFileSync(legacyFile, JSON.stringify({ repo_allowlist_families: ['minimax', 'moonshot'] }));
+    process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = legacyFile;
+
+    // With fallback to model-pool, the slug list includes cookys/fleet, so the check passes.
+    const legacyResult = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env });
+    assert.equal(legacyResult.allowed, true, 'legacy override falls back to model-pool slugs');
+    assert.equal(legacyResult.cls, 'repo_allowlist');
+
+    // Case 2: override with explicit empty repo_allowlist_slugs: [] — no fallback, stays empty.
+    const emptyFile = path.join(sandbox, 'empty-slugs.json');
+    fs.writeFileSync(emptyFile, JSON.stringify({ repo_allowlist_families: ['minimax', 'moonshot'], repo_allowlist_slugs: [] }));
+    process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = emptyFile;
+
+    const emptyResult = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env });
+    assert.equal(emptyResult.allowed, false, 'explicit empty slug list is not overridden by fallback');
+    assert.notEqual(emptyResult.cls, 'repo_allowlist');
+  } finally {
+    if (savedOverride === undefined) delete process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+    else process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE = savedOverride;
+  }
+}));
+
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656 (slug-policy-env): originAllowlisted() resolves
+// slugs through the caller's policy environment (opts.env), not the git-subprocess env.
+// These tests pass the override via opts.env only — process.env is never touched.
+test('(ra-env-slugs) env-only override with empty slugs blocks allowlisted repo via opts.env', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-env-slugs');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-env-slugs');
+
+  // Override file: families include minimax, but slugs is explicitly empty.
+  const overrideFile = path.join(sandbox, 'env-empty-slugs.json');
+  fs.writeFileSync(overrideFile, JSON.stringify({ repo_allowlist_families: ['minimax'], repo_allowlist_slugs: [] }));
+
+  // Pass the override via opts.env only; process.env is NOT modified.
+  const envWithOverride = { ...env, AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: overrideFile };
+  const result = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env: envWithOverride });
+  assert.equal(result.allowed, false, 'env-only override with empty slugs blocks the repo');
+  assert.notEqual(result.cls, 'repo_allowlist', 'must not reach the repo_allowlist branch');
+}));
+
+test('(ra-env-legacy) env-only override with families only falls back to model-pool slugs via opts.env', () => fixture(({ root, sandbox }) => {
+  const fleet = originRepo(root, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const briefFile = path.join(sandbox, 'brief-ra-env-legacy');
+  fs.writeFileSync(briefFile, OC_CLEAN);
+  const env = raEnv(sandbox, 'ra-env-legacy');
+
+  // Override file: families only, no slugs key — should fall back to model-pool.
+  const overrideFile = path.join(sandbox, 'env-legacy-families.json');
+  fs.writeFileSync(overrideFile, JSON.stringify({ repo_allowlist_families: ['minimax'] }));
+
+  // Pass the override via opts.env only; process.env is NOT modified.
+  const envWithOverride = { ...env, AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: overrideFile };
+  const result = gate.check({ runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax', cwd: fleet, files: [briefFile], env: envWithOverride });
+  assert.equal(result.allowed, true, 'env-only legacy override falls back to model-pool slugs');
+  assert.equal(result.cls, 'repo_allowlist');
+}));

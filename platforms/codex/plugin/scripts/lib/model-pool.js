@@ -113,8 +113,8 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
       { runner: 'claude-native', model: 'sonnet', hint: 'Claude implementer; private lanes allowed' },
       { runner: 'claude-native', model: 'opus', hint: 'Claude implementer; private lanes allowed' },
       { runner: 'claude-native', model: 'haiku', hint: 'Claude implementer; private lanes allowed' },
-      { runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', hint: 'opencode deepseek; fleet/autopilot code only, never private repos' },
-      { runner: 'opencode', model: 'opencode-go/kimi-k3', hint: 'opencode kimi; private-repo code only when the published pool lists this runner+id' },
+      { runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', hint: 'opencode deepseek; code-only from cookys/fleet or cookys/autopilot repo origins; no other private repo' },
+      { runner: 'opencode', model: 'opencode-go/kimi-k3', hint: 'opencode kimi; private-repo code only when the published pool lists this runner+id; cookys/fleet and cookys/autopilot origins are code-only allowed' },
     ],
     local: [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'local qwen4 implementer; stays on the host' },
@@ -439,6 +439,11 @@ function validate(doc) {
   }
   const fam = doc.cn_repo_allowlist_families;
   if (!fam || !isStringArray(fam.repo_allowlist_families)) return 'cn_repo_allowlist_families';
+  // Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the slug allowlist and the private-lane code
+  // families are optional keys (an older feed may lack them; the readers fall back to
+  // the builtin file), but a present-but-malformed value is rejected.
+  if (fam.repo_allowlist_slugs !== undefined && !isStringArray(fam.repo_allowlist_slugs)) return 'cn_repo_allowlist_slugs';
+  if (fam.private_lane_code_families !== undefined && !isStringArray(fam.private_lane_code_families)) return 'private_lane_code_families';
   if (!Array.isArray(doc.private_code_exceptions)) return 'private_code_exceptions';
   for (const ex of doc.private_code_exceptions) {
     if (!ex || typeof ex !== 'object' || Array.isArray(ex)) return 'exception_row';
@@ -881,6 +886,30 @@ function dataClassPolicy(opts = {}) {
 function repoAllowlistFamilies(opts = {}) {
   const listed = loadModelPool(opts).doc.cn_repo_allowlist_families.repo_allowlist_families;
   return Array.isArray(listed) ? listed.map(String) : [];
+}
+
+// Fleet-Task 01MB0MQNVDX8DP426Y0H8AJ656: the repo slug allowlist and the private-lane
+// code families live in cn-repo-allowlist-families.json (the cn_repo_allowlist_families
+// section) — one source of truth read by both the dispatch gate and the lane gate. A
+// document that lacks a key (an older feed or cache) falls back to the builtin file, so
+// the operator's list never disappears by omission; a malformed value fails closed to [].
+function readAllowlistListKey(opts, key) {
+  let listed;
+  try {
+    listed = loadModelPool(opts).doc.cn_repo_allowlist_families[key];
+  } catch { listed = undefined; }
+  if (!Array.isArray(listed)) {
+    try { listed = readJsonFile(FAMILIES_PATH)[key]; } catch { listed = undefined; }
+  }
+  return Array.isArray(listed) ? listed.map(String) : [];
+}
+
+function repoAllowlistSlugs(opts = {}) {
+  return readAllowlistListKey(opts, 'repo_allowlist_slugs');
+}
+
+function privateLaneCodeFamilies(opts = {}) {
+  return readAllowlistListKey(opts, 'private_lane_code_families');
 }
 
 // --- runner_defaults / model_renames readers (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ) ---
@@ -1618,6 +1647,8 @@ module.exports = {
   cloudOperators,
   dataClassPolicy,
   repoAllowlistFamilies,
+  repoAllowlistSlugs,
+  privateLaneCodeFamilies,
   runnerDefaultModel,
   renameModel,
   localEngines,

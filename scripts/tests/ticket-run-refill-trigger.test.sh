@@ -223,6 +223,18 @@ assert_eq "$(meta_field terminal)" "escalated" "escalated: refill saw the termin
 assert_eq "$(census_count)" "1" "escalated: census gained one row"
 assert_census_started_le_cap "escalated"
 
+# ---- (a2) AUTOPILOT_REFILL_PER_SEAT unset -> the trigger passes --target 100000, not 8 ----
+make_repo refill_unset_target
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE_UNSET="$TEST_TMP/state-unset-target.json"
+run_with_refill "$WORK" "$STATE_UNSET" AUTOPILOT_AUTO_REFILL=1 AUTOPILOT_REFILL_PER_SEAT=
+assert_eq "$TICKET_RC" "0" "unset PER_SEAT exits 0"
+wait_calls 1 || true
+assert_eq "$(call_count)" "1" "unset PER_SEAT: exactly one dispatch-refill call"
+assert_contains "$(cat "$REFILL_CALLS" 2>/dev/null)" "--target 100000" "unset PER_SEAT: the call carries --target 100000, not a binding 8"
+
 # ---- (b) AUTOPILOT_AUTO_REFILL unset → 0 calls ----
 make_repo refill_off
 printf 'committed\n' > "$MODE_DIR/hetero"

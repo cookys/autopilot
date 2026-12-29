@@ -412,6 +412,23 @@ i=0
 while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
 assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-d: exactly three dispatches (the env cap, not 20)'
 assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((gw_jsonl_before_d + 3))" 'gw-d: one jsonl row per start'
+# gw-e: 10 already running + 10 free -> cap is capacity_live + free (20), so the queued
+# tickets start. On the double-deduction base the cap was just the 10 free slots and
+# capacity_live (10) ate all of it: started 0. The 10 running are digest locks, not in the queue.
+queue_tickets 3 E
+: > "$FAKE_CALLS"
+node -e 'for (let i=0;i<10;i++) console.log(JSON.stringify({name:"digest:01R"+String(i).padStart(23,"0"), state:"ACTIVE", holder:"refill-sweep-start-test"}));' > "$FAKE_DIR/locked"
+gw_jsonl_before_e="$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")"
+printf '%s\n' '{"free":10,"draining":false}' > "$GW_TEST_JSON"
+out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwe")"; rc=$?
+assert_eq "$rc" '0' 'gw-e: sweep exits 0'
+assert_contains "$out" '"running":10' 'gw-e: the ten digest locks count as running'
+assert_contains "$out" '"started":3' 'gw-e: 10 running + 10 free starts the three queued tickets (no double deduction)'
+assert_contains "$out" '"per_seat_cap":20' 'gw-e: the row reports capacity_live + free as the cap'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-e: exactly three dispatches'
+assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((gw_jsonl_before_e + 3))" 'gw-e: one jsonl row per start'
 # Restore the file-wide isolation env: the seat-floor rounds below run with the fixed cap 8
 # (the gateway seam is gone for them), so the section's unsets must not leak past it.
 unset AUTOPILOT_LOCAL_SLOTS_CMD

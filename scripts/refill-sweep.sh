@@ -2471,19 +2471,16 @@ sweep_seat() { # <member>
     done <<< "$queue_rows"
   fi
   # Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C: an unset AUTOPILOT_REFILL_PER_SEAT resolves this
-  # seat's cap to the local gateway's FREE slots (same reader as the --target path). Unreadable
-  # = slots_unreadable: the seat starts nothing this round (fail closed) and the row's reasons
-  # say why. A seat with an explicitly set cap never pays for the read.
-  local cap="$PER_SEAT" cap_rc=0
+  # seat's cap to capacity_live + the local gateway's FREE slots (same reader as the --target
+  # path) — the free count is headroom ON TOP of what is already running, so the in-flight
+  # runs are not deducted twice. Unreadable = slots_unreadable: the seat starts nothing this
+  # round (fail closed) and the row's reasons say why. A seat with an explicitly set cap never
+  # pays for the read. The free count is read here but only folded into cap once capacity_live
+  # is known, below.
+  local cap="$PER_SEAT" gateway_free="" gateway_rc=0
   if [ -z "$cap" ]; then
-    cap="$(sweep_gateway_free)" || cap_rc=$?
-    case "$cap" in
-      ''|*[!0-9]*)
-        cap=""
-        [ -n "$notes" ] || notes="slots_unreadable"
-        echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$cap_rc); no starts this round" >&2
-        ;;
-    esac
+    gateway_free="$(sweep_gateway_free)" || gateway_rc=$?
+    case "$gateway_free" in ''|*[!0-9]*) gateway_free="" ;; esac
   fi
   local claim_seat=0 claim_rc=0
   claim_seat="$(bash "$CLAIM_SH" count --seat "$member" 2>/dev/null)" || claim_rc=$?
@@ -2493,6 +2490,15 @@ sweep_seat() { # <member>
   fi
   local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress + run_child + run_auto_branch + claim_seat))
   [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
+  if [ -z "$PER_SEAT" ]; then
+    if [ -n "$gateway_free" ]; then
+      cap=$((capacity_live + gateway_free))
+    else
+      cap=""
+      [ -n "$notes" ] || notes="slots_unreadable"
+      echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); no starts this round" >&2
+    fi
+  fi
   local max_start_per_round=$((cap - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"

@@ -4609,12 +4609,11 @@ NODE
       _rf_repo="${IDENTITY_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
       [ -n "$_rf_repo" ] || _rf_repo="$SELF_DIR/.."
       # The seat's water level: the SAME env the sweep reads (scripts/refill-sweep.sh PER_SEAT)
-      # — one water level per seat, never two entries with two targets. An unset env keeps this
-      # trigger's own water level of 8 (the sweep's unset behavior is the gateway's free slots,
-      # but this one-start-per-finished-run trigger is a fixed water level; the round still
-      # clamps to the gateway's free slots). A value the round cannot parse is not passed at
-      # all (the hook stays silent, as before).
-      _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-8}"
+      # — one water level per seat, never two entries with two targets. An unset env passes a
+      # non-binding 100000: the --target round itself clamps to the gateway's free slots, so
+      # this one-start-per-finished-run trigger never caps the refill on its own. A value the
+      # round cannot parse is not passed at all (the hook stays silent, as before).
+      _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-100000}"
       case "$_rf_target" in ''|*[!0-9]*) exit 0 ;; esac
       bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" --target "$_rf_target" >/dev/null 2>&1
     ) >/dev/null 2>&1 &

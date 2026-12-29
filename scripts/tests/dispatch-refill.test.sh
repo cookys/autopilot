@@ -36,6 +36,11 @@ wait_nonempty() {
   return 1
 }
 chmod +x "$AUTOPILOT_FLEET_BIN" "$DISPATCH_REFILL_RESOLVE_DISPATCH" "$DISPATCH_REFILL_TICKET_RUN"
+# The classic single-shot path reads the local gateway's free slots before the lease; give it
+# a readable, non-full gateway so the pre-existing single-path cases dispatch as before. The
+# target-gateway section below re-points this seam at its own file.
+printf '%s\n' '{"free":9,"draining":false}' > "$TEST_TMP/gw-default.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
 echo '{"runner":"agy","model":"gemini"}' > "$HOME/route"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"
 assert_contains "$out" 'no_local_engine' 'cloud route rejected'
@@ -2230,4 +2235,26 @@ STUB
     assert_not_contains "$out" 'approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: no approvals_unreadable refusal remains"
   done
 done
+# ---- single-shot gateway admission: a classic --task start reads the gateway before the lease ----
+# free 0 -> slots_full, exit 0, nothing dispatched; unreadable -> slots_unreadable, exit 0,
+# nothing dispatched; a readable free count dispatches as before (the control).
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"; rm -f "$HOME/target-calls"
+printf '%s\n' '{"free":0,"draining":false}' > "$TEST_TMP/gw-default.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01CCCCCCCCCCCCCCCCCCCCCCCC 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'single-shot (free 0): exits 0'
+assert_contains "$out" 'refill: slots_full' 'single-shot (free 0): a full gateway names slots_full'
+assert_file_absent "$HOME/target-calls" 'single-shot (free 0): nothing reaches ticket-run'
+rm -f "$HOME/target-calls"
+export AUTOPILOT_LOCAL_SLOTS_CMD="false"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01CCCCCCCCCCCCCCCCCCCCCCCC 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'single-shot (unreadable): exits 0'
+assert_contains "$out" 'refill: slots_unreadable' 'single-shot (unreadable): an unreadable gateway names slots_unreadable'
+assert_file_absent "$HOME/target-calls" 'single-shot (unreadable): nothing reaches ticket-run'
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
+printf '%s\n' '{"free":9,"draining":false}' > "$TEST_TMP/gw-default.json"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01CCCCCCCCCCCCCCCCCCCCCCCC 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'single-shot (free 9): exits 0'
+wait_lines "$HOME/target-calls" 1 || fail 'single-shot (free 9): the start never reached ticket-run'
+assert_contains "$(cat "$HOME/target-calls")" '01CCCCCCCCCCCCCCCCCCCCCCCC' 'single-shot (free 9): a readable gateway dispatches as before'
 finalize_test

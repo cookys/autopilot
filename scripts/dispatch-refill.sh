@@ -2815,6 +2815,20 @@ if [ "$claim_ticket" != "$pick_id" ]; then
   pick_title=""
 fi
 
+# ---- 4a. single-shot gateway admission: a classic --task / queue-pick start reads the local
+# gateway's free slots once, before the lease. The --target round already clamps to them, and a
+# child carrying DISPATCH_REFILL_RESERVE_TOKEN is already inside that round's admission, so
+# neither re-reads. --manual is a human dispatch and --dry-run starts nothing: both skip.
+# Unreadable = slots_unreadable, 0 free = slots_full: exit 0, nothing started (fail closed).
+if [ -z "$TARGET" ] && [ -z "${DISPATCH_REFILL_RESERVE_TOKEN:-}" ] && [ "$MANUAL" -ne 1 ] && [ "$DRY_RUN" -ne 1 ]; then
+  _single_free="$(target_gateway_free)" || _single_free=""
+  case "$_single_free" in
+    ''|*[!0-9]*) echo "refill: slots_unreadable"; exit 0 ;;
+    0) echo "refill: slots_full"; exit 0 ;;
+  esac
+  unset _single_free
+fi
+
 # ---- 4b. the admission lease: the ONE gate every refill entry passes through ----------------------
 # Runs on the FINAL ticket (pick or walked claim), before anything is started. A ticket whose
 # lease has not expired is refused REGARDLESS of the holder pid: one blocked row, exit 0, nothing
@@ -2836,8 +2850,7 @@ esac
 
 # (01MATKAC9X5G9PBB9PMWDXQ44C removed the LOCAL_START_CAP lease-census gate here: the number
 # of in-flight local starts is bounded by the local gateway's free slots, which the --target
-# round reads; the classic single-shot path has no gateway read of its own, so it is bounded
-# by the digest-slot walk above and the admission lease alone.)
+# round reads and the classic single-shot path reads at 4a above, before this lease.)
 flock -u "$admission_fd"
 exec {admission_fd}>&-
 

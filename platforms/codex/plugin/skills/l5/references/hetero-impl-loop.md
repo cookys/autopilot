@@ -327,12 +327,12 @@ directory is shared). Fetch the hands' branches into the main checkout only afte
 Full recipe, brief template and receipts: `evidence/2026-09-18-parallel-kimi-foremen/`.
 
 **Foremen via hetero dispatch (measured 2026-09-19, v2.36.71: six units, 15 hand commits, ~3 h wall incl. two sweep-driven fixture rounds; spawn path updated off the Claude Agent tool).**
-Same clone-per-unit shape, but depth-0 opens the foreman with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low` (foreman 用 grok 4.7 low、實作者用本機引擎), not a Claude `Agent` subagent and not `dispatch-foreman.sh`
+Same clone-per-unit shape, but depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (工頭引擎由 resolver 解析、實作手走 `implementer_ladder: auto`), not a Claude `Agent` subagent and not `dispatch-foreman.sh`
 (kimi-only). What the brief must then carry: the hand dispatch runs with the Bash tool's `run_in_background: true` (a 40-min
 foreground call hits the tool timeout) paired with a background dead-man (`sleep N; echo WAKE-<unit>`) started in the SAME turn,
 and the foreman ends its turn — on any wake it checks `rc=` in the dispatch stderr, else waits once more via
 `wait-dispatch-results.js --timeout 500`; every rail call is prefixed `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID`
-so the hand's suites cannot read the depth-0 marker; do not open that foreman as a Claude Agent brief (`Engine: sonnet` / `Role: worker`). Launch it with `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`;
+so the hand's suites cannot read the depth-0 marker; do not open that foreman as a Claude Agent brief (`Engine: sonnet` / `Role: worker`). Launch it with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`;
 `foreman-guard`'s 40-call cap is live. A brief may raise or lower that cap for one subagent with a `Bash-Cap: <n>` line in its first 10 lines, where `<n>` is an integer written as plain digits from 1 to 200. The depth-0 l5 marker never applies to the clones (`repo_root` mismatch → INACTIVE), which
 is what lets hands run without a sealed campaign — and it also means the marker cannot be cleared through the l5 receipt path;
 degrade it (`set --level l3 --entry-level l5 --fallback precondition_failed`) and clear. Engine units must add cases in NEW

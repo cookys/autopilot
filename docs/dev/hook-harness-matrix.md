@@ -40,7 +40,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `redo-on-reject` | Stop<br>未驗證 | — | — | — |
 | `rolling-input-record` | UserPromptSubmit<br>未驗證 | — | — | — |
 | `runs-watch-autostart` | SessionStart<br>未驗證 | — | — | — |
-| `seat-test-direct-log` | PreToolUse<br>未驗證 | — | — | — |
 | `secret-output-redact` | PostToolUse<br>未驗證 | — | — | — |
 | `session-handoff` | SessionEnd<br>未驗證 | — | — | — |
 | `session-mode-end` | SessionEnd<br>未驗證 | — | — | — |
@@ -53,7 +52,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
-| `suggest-compact` | PostToolUse<br>未驗證 | — | — | — |
 | `task-boundary-clear` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |

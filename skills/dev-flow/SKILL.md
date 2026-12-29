@@ -89,7 +89,7 @@ and continue. A "no" changes the approach; "unsure" → first make the smallest 
 | plan-review | L, XL only, and only for hard-to-revert or shared-architecture work: invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip. All other sizes proceed directly | [unit-loop](references/unit-loop.md) |
 | implement | Before the first edit answer 「這個任務做完，跑什麼命令能客觀證明？」 Do not ask "continue?" between units | M, L, XL: [unit-loop](references/unit-loop.md) |
 | verify | Run that command and read its output. Each unit: affected tests pass, commit, and write one line on the ticket | M, L, XL: [unit-loop](references/unit-loop.md#verify) |
-| code-review | Blocking hetero review only for shared core, credentials, or data migration; other diffs merge, then review in background | [unit-loop](references/unit-loop.md) |
+| code-review | Blocking hetero review before merge only for shared core, credentials, data migration, and root tools — reviewed by a reviewer from a different family than the author, at any size; other diffs merge, then review in background | [unit-loop](references/unit-loop.md) |
 | qc-gate | XS, S: project gate (default lint + test), no feature beyond the goal; money, auth/security or production protocol ⇒ `autopilot:quality-pipeline`. M, L, XL: `autopilot:quality-pipeline`, at most 3 fix rounds. Then commit; a bug's message states root cause, what was wrong, how it is fixed | |
 | finish | Invoke `autopilot:finish-flow`; it owns merge, archive and branch/worktree cleanup (`scripts/finish-hygiene-check.sh` exits 0). Never inline it | [unit-loop](references/unit-loop.md#finish) |
 

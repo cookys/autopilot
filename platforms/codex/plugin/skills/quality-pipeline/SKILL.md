@@ -74,7 +74,7 @@ Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-q
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **XS / S** | affected tests pass, then merge | credentials and data migration excepted |
+| **XS / S** | affected tests pass, then merge | shared core, credentials, data migration, and root tools excepted — reviewed before merge by a reviewer from a different family than the author, at any size; other diffs merge, then review in background |
 | **M / L / XL** | test → scan → completeness → review | all steps |
 | **urgent (`!`)** | test → review | skip scan/completeness for speed |
 

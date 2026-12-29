@@ -30,7 +30,7 @@ money; otherwise proceed without waiting for approval.
 ### Phase 0 — (optional) discover the design  · delegate → `autopilot:brainstorm`
 **Only when the topic starts fuzzy — the *options don't exist yet***. If the user hands a vague need
 ("not sure how to approach X / 還沒想清楚"), run `autopilot:brainstorm` first: Socratic exploration →
-2-3 approaches → a design spec the user approves. Then carry the chosen approach into Phase 1. **Skip
+2-3 approaches → a design spec. Only when the user explicitly says to discuss first does the spec wait for explicit approval; otherwise record the chosen approach and proceed. Then carry the chosen approach into Phase 1. **Skip
 Phase 0 when the topic is already a clear question** (most invocations) — go straight to Phase 1.
 ### Phase 1 — Research best-practice  · delegate → `autopilot:survey`
 Invoke `autopilot:survey` on the topic for external best-practice (dual researcher + skeptic). If the

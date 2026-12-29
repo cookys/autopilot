@@ -2,8 +2,8 @@
 /**
  * advisory-sink.js — the advisory bridge (stage-graph plan, owner addendum A1, P7a).
  *
- * Four hooks used to inject a human-facing nudge into the model's context: cost-tracker's queued
- * cache-read advice, version-drift-check's SessionStart text, context-budget T1, suggest-compact.
+ * Three hooks used to inject a human-facing nudge into the model's context: cost-tracker's queued
+ * cache-read advice, version-drift-check's SessionStart text, context-budget T1.
  * Those texts are for the owner, not the model. With the bridge ON (the default) each hook calls
  * writeAdvisory() instead of emitting additionalContext: one row per advisory, text UNCHANGED, appended to
  *   <live>/advisories/<sanitised session id>.jsonl      row = {id, kind, severity, text, at}
@@ -11,11 +11,10 @@
  * The stderr copy each hook already wrote stays.
  *
  * Knob per hook (restores the old injection): advisoryMode(hook) === 'inject'.
- *   env     AUTOPILOT_ADVISORY_BRIDGE_<HOOK>=inject|sink   (HOOK = COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET, SUGGEST_COMPACT)
- *   env     AUTOPILOT_ADVISORY_BRIDGE=inject|sink          (all four)
+ *   env     AUTOPILOT_ADVISORY_BRIDGE_<HOOK>=inject|sink   (HOOK = COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET)
+ *   env     AUTOPILOT_ADVISORY_BRIDGE=inject|sink          (all three)
  *   config  ~/.autopilot/config.json  {"advisory_bridge": {"mode": "inject", "cost_tracker": "inject", ...}}
  * Precedence: per-hook env, global env, per-hook config, config mode, default 'sink'.
- * suggest-compact never injected anything (stderr only): its 'inject' means "no bridge row".
  *
  * Fail-open: nothing here throws; writeAdvisory returns false when the row could not be written.
  */

@@ -18,6 +18,14 @@
 #      --untracked-files=all is required: under a host `status.showUntrackedFiles=no` the default
 #      hides newly created files from porcelain, so empty output would no longer prove clean.
 #      A FAILED status is NOT proof — it falls through to node.)
+#   6. scan throttle (ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the node hook records every scan it
+#      runs in a marker under the live dir (dirty-tree-reminder/<cwd-key>-<session>.json,
+#      carrying the resolved interval_minutes). When that marker is fresh, the hook would run
+#      NO git either, so the wrapper exits before its own git calls — the expensive
+#      `git status --untracked-files=all` (~1.5 s on a large repo) runs at most once per
+#      interval per (cwd, session). The key is reproduced with tr for ASCII paths; a path the
+#      two layers sanitise differently makes the probe miss and falls through to node (never
+#      the reverse). interval 0 writes no marker, so the throttle is off without config reads.
 #
 # Anything the sh layer cannot PROVE silent (garbage/invalid-JSON stdin, missing or malformed
 # `"cwd"`, dirty tree, missing git, a failed status command, any doubt) falls through: node runs
@@ -98,8 +106,13 @@ if [ -n "$replay" ]; then
   [ "$cwd_key_count" = "1" ] || cwd_key_count=""
 fi
 cwd=""
+pp_sid=""
 if [ -n "$cwd_key_count" ]; then
   cwd=$(grep -o '"cwd"[[:space:]]*:[[:space:]]*"[^"\\]*"' "$replay" 2>/dev/null | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
+  # Payload session id (the hook's first precedence) for the scan-throttle marker key; an
+  # escaped/absent value leaves pp_sid empty → env fallback below (a divergence only costs
+  # a marker miss, i.e. one extra scan through node).
+  pp_sid=$(grep -o '"session_id"[[:space:]]*:[[:space:]]*"[^"\\]*"' "$replay" 2>/dev/null | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
   first=$(sed 's/^[[:space:]]*//' "$replay" 2>/dev/null | grep -v '^$' | head -n 1)
   last=$(sed 's/[[:space:]]*$//' "$replay" 2>/dev/null | grep -v '^$' | tail -n 1)
   case "$first" in
@@ -110,6 +123,41 @@ if [ -n "$cwd_key_count" ]; then
     *\}) : ;;
     *) cwd="" ;;
   esac
+fi
+
+# 6. Scan throttle: a fresh scan marker means the node hook would return before ANY git call,
+#    so the wrapper exits before its own. The marker lives under the same live-dir base the
+#    node resolver picks; the candidates are tried in the resolver's order and the first that
+#    EXISTS is read — a miss (no marker, unparsable numbers, no base yet) falls through to node,
+#    which stays the single source of truth. No marker is ever written here.
+if [ -n "$cwd" ]; then
+  pp_uid=$(id -u 2>/dev/null || echo 0)
+  pp_base=
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR/autopilot" ]; then
+    pp_base="$XDG_RUNTIME_DIR/autopilot"
+  elif [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$pp_uid/autopilot" ]; then
+    pp_base="/run/user/$pp_uid/autopilot"
+  elif [ -d "/dev/shm/autopilot-$pp_uid" ]; then
+    pp_base="/dev/shm/autopilot-$pp_uid"
+  elif [ -d "/tmp/autopilot-$pp_uid" ]; then
+    pp_base="/tmp/autopilot-$pp_uid"
+  elif [ -n "${HOME:-}" ] && [ -d "$HOME/.autopilot" ]; then
+    pp_base="$HOME/.autopilot"
+  fi
+  if [ -n "$pp_base" ]; then
+    pp_sid=$(printf '%s' "${pp_sid:-${CLAUDE_CODE_SESSION_ID:-}${CODEX_THREAD_ID:-}}" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-64)
+    pp_sid="${pp_sid:-unknown}"
+    pp_key=$(printf '%s' "$cwd" | tr -c 'A-Za-z0-9_-' '_' | tail -c 100)
+    pp_marker="$pp_base/dirty-tree-reminder/${pp_key}-${pp_sid}.json"
+    pp_scan=$(sed -n 's/.*"last_scanned_at":\([0-9][0-9]*\).*/\1/p' "$pp_marker" 2>/dev/null | head -n 1)
+    pp_iv=$(sed -n 's/.*"interval_minutes":\([0-9][0-9]*\).*/\1/p' "$pp_marker" 2>/dev/null | head -n 1)
+    if [ -n "$pp_scan" ] && [ -n "$pp_iv" ] && [ "$pp_iv" -gt 0 ] 2>/dev/null; then
+      pp_now=$(date +%s)
+      if [ $(( pp_now * 1000 - pp_scan )) -lt $(( pp_iv * 60000 )) ] 2>/dev/null; then
+        exit 0
+      fi
+    fi
+  fi
 fi
 
 if [ -n "$cwd" ] && [ -d "$cwd" ]; then

@@ -85,7 +85,7 @@ const WHITELIST = {
   'hooks/lib/tri-state.js': 2,
   'hooks/lib/wake-digest.js': 5,
   'hooks/plan-receipt.js': 6,
-  'hooks/seat-test-direct-log.js': 2,
+  'hooks/seat-test-direct-log.js': 0, // tombstone (removed 2026-12-27): drains stdin, exits 0, no env use
   'hooks/subagent-refill.js': 16,
   'hooks/task-boundary-clear.js': 1,
   'hooks/depth0-delegate-gate.js': 2, // classEventsEnv()/liveRoots() take it as an in-process argument (telemetry + live-checkout roots)

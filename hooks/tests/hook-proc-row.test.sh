@@ -109,7 +109,7 @@ console.log("ok");
 # chain: exactly one proc row for the chain process, naming the event, tool and members that ran
 rm -f "$AUTOPILOT_GUARD_STATS"
 printf '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"%s/x"}}' "$T" | \
-  sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn >/dev/null 2>&1
+  sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard session-poll-warn >/dev/null 2>&1
 n=$(proc_rows "$AUTOPILOT_GUARD_STATS" | wc -l)
 [ "$n" -eq 1 ] && ok chain-one-row || no "chain-one-row: $n rows"
 row="$(proc_rows "$AUTOPILOT_GUARD_STATS" | head -1)"

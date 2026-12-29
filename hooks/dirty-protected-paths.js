@@ -17,7 +17,14 @@
  *   the whole tree counts), files = count, lines = `git diff --numstat HEAD` adds+dels for
  *   tracked entries + line count of untracked files (text, ≤ 2 MB each).
  * Fires when files ≥ min_files OR lines ≥ min_lines, at most once per interval per
- * (repo, session), state kept in the RAM-backed live dir (scripts/lib/live-state-dir.js).
+ * (cwd, session), state kept in the RAM-backed live dir (scripts/lib/live-state-dir.js).
+ * Scan throttle (ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the reminder can fire at most once per
+ * interval anyway, so a (cwd, session) already scanned within `interval_minutes` short-circuits
+ * BEFORE any git call — `git status --untracked-files=all` costs ~1.5 s on a large repo and the
+ * outcome cannot change inside the interval. 0 runs every turn. The state key is the payload
+ * working directory + session id (both git-free), so the pure-sh prefilter
+ * (hooks/dirty-protected-paths.sh) reads the same marker and can skip its own git calls too;
+ * the marker records the resolved `interval_minutes`, which is the value both layers trust.
  *
  * Output: `{"systemMessage": "…"}` on stdout (Claude shows it to the user, non-blocking) and
  * the same line on stderr (for harnesses that surface stderr). Never a decision field.
@@ -37,7 +44,6 @@ const fs = require('fs');
 const os = require('os');
 const { configPath } = require('../scripts/lib/config-path.js');
 const path = require('path');
-const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const DEFAULTS = Object.freeze({ min_files: 3, min_lines: 150, interval_minutes: 30 });
@@ -168,13 +174,33 @@ function measure(repoRoot, prefixes) {
   return { files: dirty.length, lines, sample: dirty.slice(0, 5).map((e) => e.file) };
 }
 
-function stateFile(repoRoot, sessionId) {
+// Same sanitising grammar as sanitizeSessionId (scripts/lib/live-state-dir.js), but for a path
+// key: every char not in [A-Za-z0-9_-] becomes one '_', trimmed to the LAST `max` chars (the
+// tail carries the project name). The pure-sh prefilter reproduces this byte-for-byte with tr
+// for ASCII paths; a non-ASCII path makes the two keys diverge, which only costs an extra scan
+// (the sh layer's probe misses and it falls through to node — it never suppresses wrongly).
+function sanitizeKey(raw, max) {
+  const cleaned = String(raw ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
+  return cleaned.length > max ? cleaned.slice(-max) : cleaned;
+}
+
+function scanStateFile(cwd, sessionId) {
   const { resolveLiveDir, sanitizeSessionId } = require(path.join(__dirname, '..', 'scripts', 'lib', 'live-state-dir.js'));
   const base = resolveLiveDir({ warn: () => {} }).base;
   const dir = path.join(base, 'dirty-tree-reminder');
   fs.mkdirSync(dir, { recursive: true });
-  const repoKey = crypto.createHash('sha256').update(repoRoot).digest('hex').slice(0, 16);
-  return path.join(dir, `${repoKey}-${sanitizeSessionId(sessionId)}.json`);
+  return path.join(dir, `${sanitizeKey(cwd, 100)}-${sanitizeSessionId(sessionId)}.json`);
+}
+
+// The scan marker: {last_scanned_at, last_warned_at, interval_minutes}. Written after every
+// scan (reminder fired or not) when interval_minutes > 0 — the prefilter (sh) and this hook
+// both read it to skip the work they already did inside the interval. Best effort: a write
+// failure only costs a redundant scan.
+function readScanState(file) {
+  try {
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return st && typeof st === 'object' && !Array.isArray(st) ? st : null;
+  } catch { return null; }
 }
 
 function main() {
@@ -183,33 +209,48 @@ function main() {
   const userCfg = loadUserConfig();
   if (optedOut(env, userCfg)) return;
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  const sessionId = input.session_id || env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || 'unknown';
+  const knobs = resolveKnobs(env, userCfg);
+  const intervalMs = knobs.interval_minutes * 60 * 1000;
+
+  // Scan throttle: inside the interval the answer cannot change, so return before ANY git call
+  // (the sh prefilter makes the same decision from the same marker, before its own git calls).
+  let stateFile = null;
+  let state = null;
+  if (intervalMs > 0) {
+    try { stateFile = scanStateFile(cwd, sessionId); } catch { stateFile = null; }
+    if (stateFile) {
+      state = readScanState(stateFile);
+      if (state && Number.isFinite(state.last_scanned_at)
+          && Date.now() - state.last_scanned_at < intervalMs) {
+        return;
+      }
+    }
+  }
+
   let repoRoot;
   try { repoRoot = git(cwd, ['rev-parse', '--show-toplevel']).trim(); } catch { return; }
   if (!repoRoot) return;
 
-  const knobs = resolveKnobs(env, userCfg);
   const protectedPaths = loadProtectedPaths(repoRoot, env);
   const m = measure(repoRoot, protectedPaths.paths);
-  if (m.files === 0) return;
-  if (m.files < knobs.min_files && m.lines < knobs.min_lines) return;
-
-  const sessionId = input.session_id || env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || 'unknown';
   const now = Date.now();
-  let state = null;
-  let file = null;
-  try {
-    file = stateFile(repoRoot, sessionId);
-    state = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch { state = null; }
-  if (state && typeof state.last_warned_at === 'number'
-      && now - state.last_warned_at < knobs.interval_minutes * 60 * 1000) {
+  const recordScan = (warnedAt) => {
+    if (stateFile) {
+      try { fs.writeFileSync(stateFile, JSON.stringify({ last_scanned_at: now, last_warned_at: warnedAt, interval_minutes: knobs.interval_minutes })); } catch { /* best effort */ }
+    }
+  };
+  if (m.files === 0 || (m.files < knobs.min_files && m.lines < knobs.min_lines)) {
+    recordScan(0);
     return;
   }
-  if (file) {
-    try {
-      fs.writeFileSync(file, JSON.stringify({ last_warned_at: now, files: m.files, lines: m.lines }));
-    } catch { /* state is best-effort */ }
+
+  if (stateFile && state && Number.isFinite(state.last_warned_at) && state.last_warned_at > 0
+      && now - state.last_warned_at < intervalMs) {
+    recordScan(state.last_warned_at);
+    return;
   }
+  recordScan(now);
 
   const scope = protectedPaths.paths.length > 0
     ? `protected paths (${protectedPaths.paths.join(', ')})`

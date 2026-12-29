@@ -99,7 +99,7 @@ Hard rules:
   gate-attempt budget.
 - **Depth-0 context discipline**: depth-0 never authors implementation or verification content inline — even verification-prompt authoring is dispatched (dispatch-author.sh). Inline execution only via --solo or a recorded precondition_failed fallback.
 - **Expensive-model thrift**: depth-0 assumes the session model is the most expensive engine in the fleet; inline fallback (`--solo` or authoring content itself) is an escalation event governed by `on_engine_unavailable` (from `resolve-review-loop.sh`), never a silent default.
-- **Depth-0 opens the foreman with** `bash scripts/dispatch-hetero.sh --runner grok --model grok-4.7 --effort low`, not the Claude `Agent` tool (foreman 用 grok 4.7 low、實作者用本機引擎). A Claude `Agent` subagent with no `model` inherits the parent session's model and burns the expensive session engine. See [`../ceo-agent/references/level-front-door.md`](../ceo-agent/references/level-front-door.md) § "Dispatching the foreman".
+- **Depth-0 opens the foreman with** `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`, not the Claude `Agent` tool (工頭引擎由 resolver 解析、實作手走 `implementer_ladder: auto`). A Claude `Agent` subagent with no `model` inherits the parent session's model and burns the expensive session engine. See [`../ceo-agent/references/level-front-door.md`](../ceo-agent/references/level-front-door.md) § "Dispatching the foreman".
 - 工頭等 leaf 的等待方式、工頭一刀一命、接手 read-list 上限：共用正本見 [`../../references/foreman-section.md`](../../references/foreman-section.md)。
 
 **Capability profile (shadow):** `/l6` fixes heterogeneous implementation and verification-author

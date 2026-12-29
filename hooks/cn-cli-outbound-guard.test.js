@@ -381,3 +381,7 @@ test('unquoted heredoc: a quoted ) inside $(...) does not end the substitution e
 test('unquoted heredoc: an escaped \\$(...) is literal data', () => {
   allowed(run(`cat <<EOF\n\\$(kimi -p "host ${IP}")\nEOF`));
 });
+test('unquoted heredoc: a ) inside a comment or nested quoted substitution does not hide the call', () => {
+  blocked(run(`cat <<EOF\n$( # )\nkimi ${IP}\n)\nEOF`));
+  blocked(run(`cat <<EOF\n$(printf '%s' "$(printf "x)"; kimi ${IP}")\nEOF`));
+});

@@ -149,45 +149,6 @@ function words(seg) {
  * programs (a line that starts with a `.kimi-code` path used to look like starting the kimi CLI). The text that would be
  * SENT is still scanned whole by outboundText; this only decides which program runs. In doubt, keep the lines.
  */
-// The command fragments an unquoted heredoc body actually executes: the
-// contents of $(...) (not arithmetic $((...))) and backtick substitutions.
-// Plain body text is data, so it is dropped; only these run.
-function expansionFragments(text) {
-  const frags = [];
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === '\\') { i += 2; continue; } // escaped: literal, not a substitution
-    if (text[i] === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
-      let depth = 0, j = i + 1, quote = null;
-      for (; j < text.length; j++) {
-        const c = text[j];
-        if (quote) {
-          if (c === '\\' && quote === '"') { j++; continue; }
-          if (c === quote) quote = null;
-          continue;
-        }
-        if (c === '\\') { j++; continue; }
-        if (c === "'" || c === '"') { quote = c; continue; }
-        if (c === '(') depth++;
-        else if (c === ')') { depth--; if (depth === 0) break; }
-      }
-      if (depth === 0) { frags.push(text.slice(i + 2, j)); i = j + 1; continue; }
-      i += 2; continue;
-    }
-    if (text[i] === '`') {
-      let j = i + 1;
-      for (; j < text.length; j++) {
-        if (text[j] === '\\') { j++; continue; }
-        if (text[j] === '`') break;
-      }
-      if (j < text.length) { frags.push(text.slice(i + 1, j)); i = j + 1; continue; }
-      i++; continue;
-    }
-    i++;
-  }
-  return frags.join('\n');
-}
-
 function stripHeredocBodies(command) {
   const lines = command.split('\n');
   const out = [];
@@ -345,9 +306,11 @@ function stripHeredocBodies(command) {
         out.push(lines[seg.term]);
       } else if (!seg.h.quoted) {
         // An unquoted heredoc body is expanded: $(...) and backticks in it run,
-        // even though plain body lines are just data for the receiver.
-        const frags = expansionFragments(lines.slice(seg.bodyStart, seg.term).join('\n'));
-        if (frags) out.push(frags);
+        // even though plain body lines are just data for the receiver. Keep the
+        // whole body whenever it carries a substitution (over-blocking is safe;
+        // parsing nested substitutions inside quotes/comments is not).
+        const bodyText = lines.slice(seg.bodyStart, seg.term).join('\n');
+        if (/(?<!\\)\$\((?!\()|(?<!\\)`/.test(bodyText)) out.push(bodyText);
       }
     }
     idx = start;

@@ -195,15 +195,31 @@ function windowsDerived(row) {
 
 function resetMsFor(row, used, isSevenDay) {
   const want = isSevenDay ? 'seven' : 'five';
-  const exact = (Array.isArray(row.windows) ? row.windows : [])
-    .filter((w) => w && typeof w === 'object' && windowIdentity(row, w) === want
-      && finiteOrNull(w.used_pct) === used
+  const sameIdentity = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && windowIdentity(row, w) === want);
+  // Only EXHAUSTED (>=100%) windows of this identity decide the recovery
+  // time, and the LATEST reset among them wins: an already-passed reset on
+  // one exhausted window must not mask a still-future reset on another.
+  // An exhausted window with no readable reset makes the identity unknown
+  // (unknown is never treated as already reset / usable).
+  const exhausted = sameIdentity.filter((w) => {
+    const v = finiteOrNull(w.used_pct);
+    return v !== null && v >= 100;
+  });
+  if (exhausted.length) {
+    const known = exhausted
+      .map((w) => (typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : null))
+      .filter((ms) => ms !== null);
+    return { ms: known.length ? Math.max(...known) : null, unknown: known.length < exhausted.length };
+  }
+  const exact = sameIdentity
+    .filter((w) => finiteOrNull(w.used_pct) === used
       && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
-  if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
+  if (exact.length) return { ms: Math.max(...exact.map((w) => w.resets_at_ms)), unknown: false };
   // No same-identity window carries this exact reading with a reset: never
   // borrow another window's reset time. Fall back to the top-level reset
   // (possibly null; the caller then consults the capability record).
-  return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
+  return { ms: parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at), unknown: false };
 }
 
 // Shared exhausted judgement for agy/codex, on the selected row. Returns a reason
@@ -235,7 +251,7 @@ function directQuotaExhausted(opts, fleet, nowMs) {
   // that window is skipped and the other window is still checked.
   for (const { value, isSeven } of [{ value: used7, isSeven: true }, { value: used5, isSeven: false }]) {
     if (value === null) continue;
-    const resetMs = resetMsFor(row, value, isSeven);
+    const { ms: resetMs, unknown } = resetMsFor(row, value, isSeven);
     const label = isSeven ? '7 日額度' : '5 小時額度';
     if (row.stale === true) {
       // Stale only counts at >=100% with a reset still ahead; other stale
@@ -249,7 +265,13 @@ function directQuotaExhausted(opts, fleet, nowMs) {
       continue;
     }
     if (value < 100) continue; // readable and not exhausted — no capability lookup
-    if (resetMs === null) {
+    if (unknown || resetMs === null) {
+      // Unknown reset (some exhausted window has no reset time): a known
+      // future reset still blocks; otherwise the capability record decides.
+      if (resetMs !== null && resetMs > nowMs) {
+        const stamp = localResetStamp(new Date(resetMs).toISOString());
+        return `${opts.runner} ${label} ${value}%，${stamp} 重置`;
+      }
       const hit = capabilityExhausted(opts.runner, nowMs);
       if (!hit) continue;
       return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${value}%（重置時間未知，capability 紀錄確認未過期）`;

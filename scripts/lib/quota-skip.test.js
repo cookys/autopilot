@@ -677,3 +677,52 @@ test('agy takes the maximum among same-identity windows (second 5-hour window at
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /agy 5 小時額度 100%/);
 });
+
+// Same-identity multi-window: only exhausted (>=100%) windows decide, and the
+// LATEST reset among them wins. A passed reset on one exhausted window must
+// not mask a still-future reset on another exhausted window of the same
+// identity (fleet 01MB09JY42: earliest reset masked a later recovery).
+const CODEX_MULTI_5H_PAST_AND_FUTURE = fleetFile('fleet-codex-multi-5h-past-and-future.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 40, resets_at_ms: futureMs + 86400000 },
+    { name: '5h', used_pct: 100, resets_at_ms: pastMs },
+    { name: '5-hour', used_pct: 100, resets_at_ms: futureMs + 3 * 86400000 },
+  ]),
+]);
+const CODEX_MULTI_BOTH_IDENTITIES_EXHAUSTED = fleetFile('fleet-codex-multi-both-identities-exhausted.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: futureMs + 3 * 86400000 },
+    { name: '5h', used_pct: 100, resets_at_ms: futureMs },
+  ]),
+]);
+const CODEX_MULTI_5H_PAST_AND_UNKNOWN = fleetFile('fleet-codex-multi-5h-past-and-unknown.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 40, resets_at_ms: futureMs + 86400000 },
+    { name: '5h', used_pct: 100, resets_at_ms: pastMs },
+    { name: '5-hour', used_pct: 100 },
+  ]),
+]);
+
+test('codex same-identity 5-hour windows: latest exhausted reset wins, passed reset does not mask it', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_MULTI_5H_PAST_AND_FUTURE],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 5 小時額度 100%/);
+});
+
+test('codex both identities exhausted with future resets: blocks', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_MULTI_BOTH_IDENTITIES_EXHAUSTED],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex exhausted window without a reset is unknown, not usable: passed reset on a sibling does not release it', () => {
+  const noCap = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_MULTI_5H_PAST_AND_UNKNOWN],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(noCap.status, 1, noCap.stdout);
+  const withCap = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_MULTI_5H_PAST_AND_UNKNOWN],
+    { FLEET_ADDRESS: 'ns/build/lane--claude', ENGINE_CAPABILITY_FILE: CAP_CODEX_EXHAUSTED });
+  assert.equal(withCap.status, 0, withCap.stdout);
+  assert.match(withCap.stdout, /重置時間未知/);
+});

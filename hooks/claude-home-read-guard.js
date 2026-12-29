@@ -3999,8 +3999,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           && require('node:crypto').createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex') === MEASURE_USAGE_SCRIPT_SHA256) return null;
       } catch { /* fall through to deny */ }
       return scriptPath;
-    }
-    if (rules.isMeasureUsageAttempt(command)) return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+    } else if (rules.isMeasureUsageAttempt(command)) return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
   }
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested

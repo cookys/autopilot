@@ -5,6 +5,8 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 // PreToolUse Claude default-config boundary. Card exceptions (never enabled by default):
 // d-522f32f4 / d-7436a800: read this seat's own project's session files; writes only in its memory/.
 // d-d031e0de: AUTOPILOT_CLAUDE_HOME_EXCEPTION=usage permits own-home projects/**/*.jsonl reads only.
+// PM 01MB1SYP: the fixed shape `node scripts/measure-session-usage.js [path]` (cwd-relative) is always
+// allowed — the script prints model/timestamp/token counts only, never session content.
 // d-4b987a63: AUTOPILOT_CLAUDE_HOME_EXCEPTION=updater permits own-home plugins/** and settings.json.
 // copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
@@ -3967,6 +3969,19 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   return true;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
+  // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
+  // the script prints model/timestamp/token counts only. Any widened variant (a flag such as
+  // --dump/--text, a quoted/glob/metacharacter argument, extra commands) is denied outright.
+  if (depth === 0) {
+    const rules = require('../scripts/lib/bash-launch-rules.js');
+    if (rules.isMeasureUsageInvocation(command)) {
+      const scriptPath = path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+      try { if (fs.lstatSync(scriptPath).isFile()) return null; } catch { /* fall through to deny */ }
+      return scriptPath;
+    }
+    if (rules.isMeasureUsageAttempt(command)) return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+  }
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
   // calls spread this payload, so the stamp survives every depth.

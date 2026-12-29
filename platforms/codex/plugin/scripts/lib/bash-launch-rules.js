@@ -2174,10 +2174,32 @@ function detectSecretPrint(cmd, opts) {
   }
 }
 
+// Measure-session-usage fixed shape (PM 01MB1SYP, cards d-522f32f4 / d-d031e0de):
+// the ONE Bash shape allowed to read a session file: `node scripts/measure-session-usage.js`
+// with zero or one bare path argument, relative to the caller's cwd. The script itself
+// only ever prints model/timestamp/token counts. No flags, no quotes, no globs,
+// no metacharacters, no extra commands: anything wider is not this shape.
+const MEASURE_USAGE_ARG_RE = /^\/?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*$/;
+function isMeasureUsageInvocation(command) {
+  if (typeof command !== 'string') return false;
+  const parts = command.trim().split(/\s+/);
+  if (parts.length < 2 || parts.length > 3) return false;
+  if (parts[0] !== 'node' || parts[1] !== 'scripts/measure-session-usage.js') return false;
+  if (parts.length === 3 && !MEASURE_USAGE_ARG_RE.test(parts[2])) return false;
+  return true;
+}
+function isMeasureUsageAttempt(command) {
+  if (typeof command !== 'string') return false;
+  const parts = command.trim().split(/\s+/);
+  return parts.length >= 2 && parts[0] === 'node' && parts[1] === 'scripts/measure-session-usage.js';
+}
+
 module.exports = {
   detectSecretPrint,
   findSubstitutions,
   commandPosition,
   segments,
   expandSegments,
+  isMeasureUsageInvocation,
+  isMeasureUsageAttempt,
 };

@@ -84,8 +84,10 @@
  * CPU. So: a member hook's row is marked in_chain:true exactly when the chain has a guard-stats row
  * in that hour and the member has no process row of its own (those are standalone processes); reports sum cpu_s over in_chain:false rows only. In hours without a chain row the
  * member rows stay in_chain:false and their own process CPU (a standalone run) still counts.
- * Member sets are read live from hooks/post-tool-chain-lib.js (MEMBERS ∪ PARALLEL_MEMBERS ∪
- * PRE_MEMBERS) and hooks/stop-aggregator-lib.js (MEMBERS), the same source scripts/hook-member-stats.js reads.
+ * Member sets are read live from hooks/post-tool-chain-lib.js (MEMBERS ∪ TOMBSTONED_MEMBERS ∪
+ * PARALLEL_MEMBERS ∪ PRE_MEMBERS) and hooks/stop-aggregator-lib.js (MEMBERS), the same source
+ * scripts/hook-member-stats.js reads; TOMBSTONED_MEMBERS are kept because historical guard-stats
+ * rows may still carry the split-out members.
  *
  * ---- rerun policy (why recompute + per-row max) ------------------------------------------------------------
  * Every run recomputes ALL hours from the raw files that exist right now (.1 first, then the current
@@ -158,7 +160,7 @@ const DAILY_RETAIN_DAYS = 30;
 const READ_CHUNK = 1 << 20;
 
 const CHAIN_HOOKS = new Set(['post-tool-chain', 'stop-aggregator']);
-const MEMBER_HOOKS = new Set([...chainLib.MEMBERS, ...chainLib.PARALLEL_MEMBERS, ...chainLib.PRE_MEMBERS, ...stopLib.MEMBERS]);
+const MEMBER_HOOKS = new Set([...chainLib.MEMBERS, ...chainLib.TOMBSTONED_MEMBERS, ...chainLib.PARALLEL_MEMBERS, ...chainLib.PRE_MEMBERS, ...stopLib.MEMBERS]);
 
 // bucket = Math.floor(Math.log2(Math.max(ms,1))*4) — the decided formula, verbatim.
 function bucketOf(ms) {
@@ -191,7 +193,7 @@ function newAcc() {
 // scripts/hook-cpu-window.sh uses.
 const SAME_PROCESS_MS = 2000;
 const PRE_CHAIN = new Set(chainLib.PRE_MEMBERS);
-const POST_CHAIN = new Set([...chainLib.MEMBERS, ...chainLib.PARALLEL_MEMBERS]);
+const POST_CHAIN = new Set([...chainLib.MEMBERS, ...chainLib.TOMBSTONED_MEMBERS, ...chainLib.PARALLEL_MEMBERS]);
 function legacyGroup(hook) {
   if (PRE_CHAIN.has(hook)) return 'c:pre';
   return POST_CHAIN.has(hook) ? 'c:post' : `h:${hook}`;

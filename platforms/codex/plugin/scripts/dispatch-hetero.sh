@@ -3828,18 +3828,34 @@ dispatch_record_write_mode_mismatch() {
 }
 
 # review_verdict_from_log — print the last verdict token from $LOG, or nothing.
-# Matches: a `VERDICT: <TOKEN>` line, or a bold known conclusion
+# Matches a `VERDICT: <TOKEN>` or a bold known conclusion
 # **SHIP-AS-IS** / **FIX-THEN-SHIP** / **REJECT** at the start of a line
-# (JSON-escaped \\n sequences count as line breaks, since raw logs carry the
-# agent text inside one JSON line). A bold token mentioned inside prose
+# (JSON-escaped \\n sequences count as line breaks) or right after a JSON
+# string quote (raw logs carry the agent text inside a JSON envelope, e.g.
+# `"result":"**FIX-THEN-SHIP** ...`). A bold token mentioned inside prose
 # (e.g. "I cannot determine whether **SHIP-AS-IS** applies") is NOT a verdict.
 # The last occurrence in the log wins. Prints only the token. No log content.
 review_verdict_from_log() {
   local log="${LOG:-}"
   [ -n "$log" ] && [ -r "$log" ] || return 0
   sed 's/\\n/\n/g' "$log" 2>/dev/null | awk '
-    /^VERDICT:[[:space:]]*[A-Z][A-Z-]*[[:space:]]*$/ { v=$0; sub(/^VERDICT:[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); last=v; next }
-    /^\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/ { last=$0; sub(/^\*\*/, "", last); sub(/\*\*.*$/, "", last); next }
+    function note(tok) { last = tok }
+    {
+      # VERDICT: form, at line start or right after a JSON quote.
+      while (match($0, /VERDICT:[[:space:]]*[A-Z][A-Z-]*/)) {
+        if (RSTART == 1 || substr($0, RSTART - 1, 1) == "\"") {
+          note(substr($0, RSTART, RLENGTH)); sub(/^VERDICT:[[:space:]]*/, "", last)
+        }
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+      # Bold known conclusions, at line start or right after a JSON quote.
+      while (match($0, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) {
+        if (RSTART == 1 || substr($0, RSTART - 1, 1) == "\"") {
+          note(substr($0, RSTART, RLENGTH)); sub(/^\*\*/, "", last); sub(/\*\*$/, "", last)
+        }
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
     END { if (last != "") print last }
   ' 2>/dev/null || true
 }

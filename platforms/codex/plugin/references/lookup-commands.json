@@ -161,7 +161,7 @@
     },
     {
       "category": "派工",
-      "want": "查某角色派工会用到的引擎順序（model/mode/agent）",
+      "want": "查某角色派工會用到的引擎順序（model/mode/agent）",
       "command": "scripts/resolve-dispatch.sh --role 'ROLE'",
       "sees": "印 JSON {model, mode, agent, source}；把 'ROLE' 換成 reviewer／planner／implementer／manager／ar-analyst／trio 之一；加 --tree 看整個順序表",
       "keywords": ["派工", "dispatch", "引擎", "engine", "順序", "order", "角色", "role", "resolve", "routing"],

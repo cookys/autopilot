@@ -634,16 +634,19 @@ chmod +x "$DISPATCH_REFILL_TICKET_RUN"
 echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
 # The target round reads the local gateway's free slots through the ONE slots reader
 # (scripts/lib/local-impl-slot.js). The stub rides the module's own cmd seam; the default
-# 9 free slots leaves every pre-existing cap assertion untouched. Individual cases rewrite
-# the file (or export a failing command) to exercise the bound.
+# 9 free slots IS the round's cap whenever S is absent (no --slots, unset
+# REFILL_TARGET_SLOTS) and leaves every explicit --slots case untouched. Individual cases
+# rewrite the file (or export a failing command) to exercise the bound.
 GW_SLOTS_JSON="$TEST_TMP/gw-slots.json"
 printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
 rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 # ---- target-below-target: a seat below its target starts up to the water level, no further -------------
-# Three eligible tickets, --target 2 (no --slots: S = LOCAL_START_CAP 4, so the water level is
-# the bound): exactly 2 start — P0 and P1 — the P3 is NOT started, the census row says started=2,
+# Three eligible tickets, --target 2 (no --slots: S is absent — 01MATKAC9X5G9PBB9PMWDXQ44C
+# removed the LOCAL_START_CAP fallback — so the water level and the gateway's free slots bound
+# the round; the water level is the tighter): exactly 2 start — P0 and P1 — the P3 is NOT
+# started, the census row says started=2,
 # and the spawned children actually run (reservation consumed, lease ended, store back to empty).
 BT1="01T${T22}1" ; BT2="01T${T22}2" ; BT3="01T${T22}3"
 install_target_fleet "[{\"task_id\":\"$BT1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$BT2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$BT3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P3\",\"refill_ok\":true}]"
@@ -670,7 +673,7 @@ assert_contains "$out" 'eligible=5 cap=2 started=2' 'target-slots (a): the expli
 wait_lines "$HOME/target-calls" 2 || fail 'target-slots (a): the starts never ran'
 assert_eq "$(grep -c . "$HOME/target-calls")" '2' 'target-slots (a): exactly two runs (S caps, not N)'
 lease_gone || fail 'target-slots (a): leases never ended'
-# (b) the water level is the tighter bound: the same 5 eligible, target 1, no --slots (S=4) -> 1 starts.
+# (b) the water level is the tighter bound: the same 5 eligible, target 1, no --slots (S absent) -> 1 starts.
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-b --repo-root "$TEST_TMP/repo" --target 1 2>&1)"
 assert_contains "$out" 'cap=1 started=1' 'target-slots (b): the water level caps the round'
@@ -684,10 +687,13 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-c --repo-root "
 assert_eq "$rc" '0' 'target-slots (c): target 0 exits 0'
 assert_contains "$out" 'target=0 active=0 reserved=0 eligible=5 cap=0 started=0 reason=at_target' 'target-slots (c): zero target is a legal no-start round'
 assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"started":0,"reason":"at_target"' 'target-slots (c): the census row is the at_target no-start'
-# (d) the eligible count is the bound: 5 eligible, target 10 -> all the cap allows (S=4, so 4).
+# (d) the gateway's free count is the bound when S is absent (01MATKAC9X5G9PBB9PMWDXQ44C:
+# the LOCAL_START_CAP fallback is gone): 5 eligible, target 10, no --slots -> cap = min(10,
+# F=9) = 9, so all five start. (On the pre-change base S=4, this read cap=4 started=4 — the
+# red that proves the hardcoded cap is what this case retires.)
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-d --repo-root "$TEST_TMP/repo" --target 10 --dry-run 2>&1)"
-assert_contains "$out" 'eligible=5 cap=4 started=4 reason=ok' 'target-slots (d): the round starts up to its cap'
+assert_contains "$out" 'eligible=5 cap=9 started=5 reason=ok' 'target-slots (d): no S — the gateway free count caps the round, not a hardcoded 4'
 # ---- target-no-eligible: the blocked classes never start; the clean control does -------------------------
 # Migrated from the old test-qo (queue-owner) blocked-class assertions into the water-level
 # vocabulary: a typed-wait ticket, a waiting ticket and an other-seat ticket are never started
@@ -967,6 +973,29 @@ assert_file_absent "$HOME/gw-calls" 'target-gateway (empty queue): the gateway i
 assert_file_absent "$HOME/target-calls" 'target-gateway (empty queue): nothing reached ticket-run'
 # Restore the plain slots seam: the counting cmd only matters for (g).
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+# (h) no S at all (no --slots, unset REFILL_TARGET_SLOTS — 01MATKAC9X5G9PBB9PMWDXQ44C):
+# the gateway's free count alone caps the round, and the pinned admission rides the same bound.
+# install_target_fleet regenerates the fleet stub (reverting (g)'s prescan patch).
+install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$GS2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$GS3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
+printf '%s\n' '{"free":2,"draining":false}' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-h --repo-root "$TEST_TMP/repo" --target 10 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (h, no S, free 2): the round exits 0'
+assert_contains "$out" 'eligible=3 cap=2 started=2 reason=ok' 'target-gateway (h, no S, free 2): the gateway free count caps the round by itself'
+assert_contains "$out" "skip task=$GS3 reason=slots_full" 'target-gateway (h, no S, free 2): the leftover eligible ticket names slots_full'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"cap":2' 'target-gateway (h, no S, free 2): the census row records the gateway-bound cap'
+# free 0 with no S: a full gateway starts nothing, the census names slots_full.
+printf '%s\n' '{"free":0,"draining":false}' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-h --repo-root "$TEST_TMP/repo" --target 10 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (h, no S, free 0): the round exits 0'
+assert_contains "$out" 'eligible=3 cap=0 started=0 reason=slots_full' 'target-gateway (h, no S, free 0): a full gateway starts nothing without any S'
+# The pinned admission refuses on the same bound (the pinned ladder must not lean on S).
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-h --repo-root "$TEST_TMP/repo" --target 10 --task "$GS1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (h, no S, pinned, free 0): the round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED reason=slots_full' 'target-gateway (h, no S, pinned, free 0): the pin is refused with the gateway reason'
+assert_contains "$out" "skip task=$GS1 reason=slots_full" 'target-gateway (h, no S, pinned, free 0): the refused pin names slots_full on stderr'
 printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
 # ---- target-skip-lines: every filtered candidate names its reason (01MATKAC9X5G9PBB9PMWDXQ44C) ----------
 # The known case: a list-marked-yes ticket vanished from the round with NO output. The silent

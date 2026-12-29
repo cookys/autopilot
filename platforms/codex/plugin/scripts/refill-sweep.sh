@@ -72,7 +72,10 @@
 # read fails closed; ONE ticket whose read fails or names no assignee is named on stderr and
 # skipped — it is unattributed for this census, never a reason to abort the sweep (PM 01MAAARC6R:
 # a hangar-seat ticket unreadable through `task show` must not leave every seat without a
-# dispatchable list). AUTOPILOT_REFILL_PER_SEAT defaults to 8 and
+# dispatchable list). When AUTOPILOT_REFILL_PER_SEAT is unset the per-seat cap is the local
+# gateway's free-slot count, read per seat via scripts/lib/local-impl-slot.js (the same reader
+# the dispatch-refill --target path uses); gateway unreadable = no starts for that seat
+# (slots_unreadable). An explicitly set env still wins.
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
 #
@@ -296,8 +299,11 @@ REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 RESIDENT=0
 [ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
 WAKE_SECS="${REFILL_SWEEP_WAKE_SECS:-0}"
-PER_SEAT_DEFAULT=8
-PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-$PER_SEAT_DEFAULT}"
+# No hardcoded per-seat default (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): an unset
+# AUTOPILOT_REFILL_PER_SEAT means "start as many as the local gateway has free slots",
+# resolved per seat in sweep_seat via scripts/lib/local-impl-slot.js. An explicitly set
+# env still wins and keeps the old fixed-cap behaviour for that run.
+PER_SEAT="${AUTOPILOT_REFILL_PER_SEAT:-}"
 MACHINE_CAP="${AUTOPILOT_REFILL_MACHINE_CAP:-92}"
 
 usage() {
@@ -309,7 +315,7 @@ usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run
        bash scripts/refill-sweep.sh --batch-read [--seat MEMBER] [--state-dir DIR] [--runs-dir DIR] [--window from_ms,to_ms] [--json]
 --gate-slots N caps how many starts one non-dry-run round of this sweep may make (the gate the
 astra side reads): the cap clamps the per-seat round cap, and a seat already at its water level
-(no headroom under PER_SEAT) starts nothing. Without the flag the sweep keeps its historic
+(no headroom under the seat's cap — PER_SEAT when set, else the local gateway's free slots) starts nothing. Without the flag the sweep keeps its historic
 un-capped-per-seat behaviour; with it, the round's starts obey the gate on top of every other
 headroom check.
 --writeback-report aggregates this batch's ticket-run result records (the --out state files) into
@@ -372,8 +378,10 @@ while [ $# -gt 0 ]; do
 done
 [ -d "$REPO_ROOT" ] || { echo "refill-sweep: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
 # A non-integer target would make every arithmetic comparison below fail open or closed at random.
+# Empty PER_SEAT is the gateway-driven default; only an explicitly set non-integer env is a
+# usage error.
 case "$PER_SEAT" in
-  ''|*[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_PER_SEAT must be a non-negative integer, got: $PER_SEAT" >&2; exit 2 ;;
+  *[!0-9]*) echo "refill-sweep: AUTOPILOT_REFILL_PER_SEAT must be a non-negative integer, got: $PER_SEAT" >&2; exit 2 ;;
 esac
 case "$MAX_PER_SEAT" in
   ''|*[!0-9]*) echo "refill-sweep: --max-per-seat must be a non-negative integer, got: $MAX_PER_SEAT" >&2; exit 2 ;;
@@ -2174,6 +2182,30 @@ prescan_no_optin() { # <seat> -> prints no-marked row, rc 0 proceed / 10 early /
   return 1
 }
 
+# The local gateway's FREE slot count for the sweep's unset-AUTOPILOT_REFILL_PER_SEAT default
+# (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C). Same reader and seams as dispatch-refill's
+# target_gateway_free: scripts/lib/local-impl-slot.js with AUTOPILOT_LOCAL_SLOTS_CMD first,
+# then AUTOPILOT_LOCAL_SLOTS_URL. Prints the free count and exits 0; unreadable (no seam set,
+# command/http failure, non-numeric) exits non-empty/1 — the caller treats that as
+# slots_unreadable and starts nothing for the seat.
+sweep_gateway_free() {
+  node -e '
+    const mod = require(process.argv[1]);
+    const env = process.env;
+    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
+    const cmd = (hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD) : "").trim();
+    const url = (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL") ? String(env.AUTOPILOT_LOCAL_SLOTS_URL) : "").trim();
+    const read = cmd ? Promise.resolve(mod.slotsFromCmd(cmd, env))
+      : url ? mod.slotsFromHttp(url, env)
+      : Promise.resolve(null);
+    read.then((slot) => {
+      const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
+      if (free === null) process.exit(1);
+      process.stdout.write(String(free) + "\n");
+    }).catch(() => process.exit(1));
+  ' "$SELF_DIR/lib/local-impl-slot.js" 2>/dev/null
+}
+
 sweep_seat() { # <member>
   local member="$1"
   # Per-seat copy: the walk runs this function in the sweep's OWN shell (so the digest_total it
@@ -2438,6 +2470,21 @@ sweep_seat() { # <member>
       running=$((running + 1))
     done <<< "$queue_rows"
   fi
+  # Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C: an unset AUTOPILOT_REFILL_PER_SEAT resolves this
+  # seat's cap to the local gateway's FREE slots (same reader as the --target path). Unreadable
+  # = slots_unreadable: the seat starts nothing this round (fail closed) and the row's reasons
+  # say why. A seat with an explicitly set cap never pays for the read.
+  local cap="$PER_SEAT" cap_rc=0
+  if [ -z "$cap" ]; then
+    cap="$(sweep_gateway_free)" || cap_rc=$?
+    case "$cap" in
+      ''|*[!0-9]*)
+        cap=""
+        [ -n "$notes" ] || notes="slots_unreadable"
+        echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$cap_rc); no starts this round" >&2
+        ;;
+    esac
+  fi
   local claim_seat=0 claim_rc=0
   claim_seat="$(bash "$CLAIM_SH" count --seat "$member" 2>/dev/null)" || claim_rc=$?
   case "$claim_seat" in ''|*[!0-9]*) claim_seat=0 ;; esac
@@ -2446,7 +2493,7 @@ sweep_seat() { # <member>
   fi
   local capacity_live=$((digest_seat_running + run_manifest + run_worktree + run_progress + run_child + run_auto_branch + claim_seat))
   [ "$capacity_live" -ge "$live" ] || capacity_live="$live"
-  local max_start_per_round=$((PER_SEAT - capacity_live))
+  local max_start_per_round=$((cap - capacity_live))
   [ "$max_start_per_round" -ge 0 ] || max_start_per_round=0
   [ "$max_start_per_round" -le "$MAX_PER_SEAT" ] || max_start_per_round="$MAX_PER_SEAT"
   # --gate-slots (lane-pipe-cutover u1): the gate this sweep side reads caps the round's starts
@@ -2456,12 +2503,12 @@ sweep_seat() { # <member>
   fi
   # The start budget for this seat's collection (review round 1: the round cap alone is not
   # headroom — a seat with 1 slot left must not start max_start_per_round tickets). Clamp to
-  # the per-seat headroom left (PER_SEAT - capacity_live) AND the machine headroom left
+  # the per-seat headroom left (cap - capacity_live) AND the machine headroom left
   # (MACHINE_CAP - digest_total): digest_total is the fleet-wide census the starts block moves
   # with every start, and the walk runs sweep_seat in the sweep's own shell, so the next seat
   # budgets against the updated total and cannot overshoot MACHINE_CAP across seats.
   local start_budget="$max_start_per_round"
-  local seat_headroom=$((PER_SEAT - capacity_live))
+  local seat_headroom=$((cap - capacity_live))
   [ "$seat_headroom" -ge 0 ] || seat_headroom=0
   if [ "$start_budget" -gt "$seat_headroom" ]; then start_budget="$seat_headroom"; fi
   # The gate clamps the collection budget too, not only the reported round cap: the starts the
@@ -2478,8 +2525,11 @@ sweep_seat() { # <member>
   [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # A capped seat starts nothing this round — the same gate the retired fill loop's
   # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
-  # "no headroom" apart from "no startable ticket".
-  [ -n "$notes" ] || [ "$capacity_live" -lt "$PER_SEAT" ] || notes="per_seat_cap"
+  # "no headroom" apart from "no startable ticket". An empty cap (gateway unreadable) fails
+  # closed the same way — unreachable in practice, since that path already named a note.
+  if [ -z "$notes" ] && { [ -z "$cap" ] || [ "$capacity_live" -ge "$cap" ]; }; then
+    notes="per_seat_cap"
+  fi
 
   # ---- the report ------------------------------------------------------------------------------------------
   if [ "$queue_ok" -eq 0 ]; then
@@ -2667,7 +2717,7 @@ sweep_seat() { # <member>
           continue
         fi
         start_log="$starts_log_dir/refill-$sid.log"
-        # The shared admission round: --target is the seat's WATER LEVEL (PER_SEAT, the round's
+        # The shared admission round: --target is the seat's WATER LEVEL (cap — the round's
         # own bound: it admits while active + reserved < target and its census row records that
         # target, which the Go/No-Go excess check compares against active+reserved). Passing a
         # pre-computed headroom instead would make the round subtract the seat's live runs a
@@ -2678,7 +2728,7 @@ sweep_seat() { # <member>
         # names why) and the sweep's claim is released, never left dangling.
         target_out="$(AUTOPILOT_REFILL_MARK="${sid:+$sid:}${smark:-}" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
           timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --seat "$seat" --repo-root "$REPO_ROOT" \
-          --target "$PER_SEAT" --task "$sid" 2>&1 9>&-)"
+          --target "$cap" --task "$sid" 2>&1 9>&-)"
         target_rc=$?
         target_admitted="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_ADMITTED=' | cut -d= -f2)"
         target_token="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_RESERVE_TOKEN=' | cut -d= -f2)"
@@ -2748,12 +2798,12 @@ sweep_seat() { # <member>
     process.stdout.write(JSON.stringify({
       at, seat,
       running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
-      running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: Number(perSeat), max_start_per_round: Number(maxStart),
+      running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: perSeat === "" ? null : Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$PER_SEAT" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" \
     2>/dev/null
 }
 

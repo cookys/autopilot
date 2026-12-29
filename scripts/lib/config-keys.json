@@ -13242,15 +13242,16 @@
       "kind": "env",
       "audience": "user",
       "group": "dispatch",
-      "default": "8",
+      "default": null,
       "readers": [
         "scripts/refill-sweep.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "AUTOPILOT_REFILL_MACHINE_CAP"
+        "AUTOPILOT_REFILL_MACHINE_CAP",
+        "AUTOPILOT_LOCAL_SLOTS_CMD"
       ],
-      "summary": "Per-seat cap on active digest:<task-id> fleet locks that refill-sweep.sh counts before dispatching more work for one seat."
+      "summary": "Per-seat cap that refill-sweep.sh uses before dispatching more work for one seat. Unset (default) = the local gateway's free-slot count, read per seat through scripts/lib/local-impl-slot.js (the dispatch-refill --target reader); an unreadable gateway starts nothing for the seat (slots_unreadable). An explicitly set non-negative integer wins over the gateway."
     },
     {
       "name": "AUTOPILOT_REFILL_ROTATION_FD",

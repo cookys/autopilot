@@ -64,6 +64,13 @@ function inferWindowTokens(observedMax, windows = KNOWN_WINDOWS) {
   return windows[windows.length - 1];
 }
 
+/** Window priority: a live statusline reading, then a configured (per-model) window, then inference. */
+function resolveWindowTokens({ observedMax, configuredWindow, liveWindow } = {}) {
+  if (Number.isFinite(liveWindow) && liveWindow > 0) return liveWindow;
+  if (Number.isFinite(configuredWindow) && configuredWindow > 0) return configuredWindow;
+  return inferWindowTokens(observedMax);
+}
+
 /**
  * Tiers for an INFERRED window. Defaults (t1=100k, t2=150k) are absolute and NEVER scale up:
  * cost is turns x context regardless of window size, so a 1M window must not push T2 to 750k.
@@ -344,7 +351,9 @@ function budgetDecision(state, cfg) {
       ? '(window set by AUTOPILOT_CONTEXT_WINDOW / context_budget.window)'
     : cfg.windowSource === 'session-window'
       ? '(this session\'s window, read from the statusline earlier)'
-      : 'inferred from observed usage';
+      : cfg.windowSource === 'per-model'
+        ? '(window set by context_budget.per_model)'
+        : 'inferred from observed usage';
   // The percentage uses the same window the T2 threshold came from: the auto-compact window when it is below the model's.
   // T3 has its own, model-window threshold and keeps the model window.
   const isT3 = cfg.t3 > 0 && cfg.t3 > (cfg.t2 || 0) && cfg.seat !== 'resident' && contextTokens >= cfg.t3;
@@ -463,6 +472,7 @@ module.exports = {
   T3_WINDOW_RATIO,
   usageOf,
   inferWindowTokens,
+  resolveWindowTokens,
   scaleTiers,
   tiersForKnownWindow,
   unreachableT2Warning,

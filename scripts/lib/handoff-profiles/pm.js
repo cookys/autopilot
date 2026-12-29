@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const store = require('../handoff-store.js');
 const { resolveSeatAddr } = require('../seat-addr.js');
 const { fleet, quota, cutSections, gitSource, inFlightSource, ID_RE, clipBytes } = require('./common.js');
+const { lastOperatorResult } = require('./worker.js');
 
 const sha16 = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -20,7 +21,7 @@ function lastSentences(text, maxChars = 300, maxSentences = 5) {
   return parts.slice(-maxSentences).join(' ');
 }
 
-function collect({ seat, timeoutMs, resumeTimeoutMs, cwd, env, sessionId }) {
+function collect({ seat, timeoutMs, resumeTimeoutMs, cwd, env, sessionId, transcriptPath }) {
   const o = { timeoutMs, cwd, env, sessionId };
   // Full address (ns/courier/member) to the courier; a short name that cannot be completed stays as given.
   seat = resolveSeatAddr(seat, env || process.env) || seat;
@@ -85,7 +86,10 @@ function collect({ seat, timeoutMs, resumeTimeoutMs, cwd, env, sessionId }) {
   const workCursor = computeWorkCursor(infRows);
   const inf = sources.fleet_resume.sections ? sources.fleet_resume.sections.IN_FLIGHT.total : 'n/a';
   const summary = clipBytes(`pm in_flight=${inf} branch=${sources.git.branch || 'n/a'}`, 160);
-  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 50), work_cursor: workCursor, summary, last_operator: sources.operator.last_operator || '' };
+  // last_operator still comes from the hub check above; a supplied transcriptPath
+  // is only validated (same own-session/readable/user-message rules as worker).
+  const op = lastOperatorResult(transcriptPath, sessionId);
+  return { sources, hub_truncated: hubTruncated, open_ids: openIds.slice(0, 50), work_cursor: workCursor, summary, last_operator: sources.operator.last_operator || '', ...(op.error ? { last_operator_error: op.error } : {}) };
 }
 
 module.exports = { collect, lastSentences, computeWorkCursor };

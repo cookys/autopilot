@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const common = require('./common.js');
 const worker = require('./worker.js');
+const pm = require('./pm.js');
 
 // Point FLEET_BIN at a shell stub (the profile runners resolve the binary from env.FLEET_BIN, see fleet-task.js bin()).
 // AUTOPILOT_FLEET_BIN is set alongside, the way the compaction-handoff tests do, though this module reads FLEET_BIN.
@@ -80,6 +81,31 @@ test('a failed tasks read names itself in the handoff instead of leaving the lis
   assert.notStrictEqual(sec.status, 'ok');
 });
 
+test('worker last_operator: last own user message, clipped to 300 chars', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op-'));
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, [
+    JSON.stringify({ type: 'user', message: { content: 'first' } }),
+    JSON.stringify({ type: 'assistant', message: { content: 'done' } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }),
+    JSON.stringify({ type: 'user', message: { content: 'x'.repeat(400) } }),
+  ].join('\n'));
+  assert.strictEqual(worker.lastOperator(tp, 'S1').length, 300);
+  assert.match(worker.lastOperator(tp, 'S1'), /^x+$/);
+});
+
+test('worker last_operator: other-seat transcript and missing transcript give empty, no throw', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op2-'));
+  const dir = path.join(d, 'OTHER'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: 'secret' } }) + '\n');
+  assert.strictEqual(worker.lastOperator(tp, 'S1'), '');
+  assert.strictEqual(worker.lastOperator(path.join(d, 'nope.jsonl'), 'S1'), '');
+  assert.strictEqual(worker.lastOperator(undefined, 'S1'), '');
+  assert.strictEqual(worker.lastOperator(tp, undefined), '');
+});
+
 test('worker profile tasks read is scoped the same way and still writes on failure', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-worker-'));
   const rows = [{ task_id: '01MAAEAAAAAAAAAAAAAAAAAA', state: 'running', title: 'open', assignee_addr: 'ns/courier/member1' }];
@@ -93,4 +119,53 @@ test('worker profile tasks read is scoped the same way and still writes on failu
   const res2 = worker.collect({ seat: 'lane--claude', timeoutMs: 5000, cwd: d, env: baseEnv(d, withFleetStub(d, { fail: 3 })), sessionId: 'S1' });
   assert.strictEqual(res2.sources.tasks.status, 'unavailable');
   assert.match(res2.sources.tasks.reason || '', /ENOBUFS|exit/);
+});
+
+test('worker lastOperatorResult: supplied-but-failed transcripts name the cause; unsupplied does not', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op3-'));
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir);
+  const tp = path.join(dir, 'transcript.jsonl');
+  // no user message
+  fs.writeFileSync(tp, JSON.stringify({ type: 'assistant', message: { content: 'hi' } }) + '\n');
+  assert.deepStrictEqual(worker.lastOperatorResult(tp, 'S1'), { text: '', error: `transcript has no user message: ${tp}` });
+  // unreadable
+  const missing = path.join(dir, 'missing.jsonl');
+  assert.match(worker.lastOperatorResult(missing, 'S1').error || '', /transcript unreadable/);
+  // other-seat
+  const other = path.join(d, 'OTHER', 'transcript.jsonl');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, JSON.stringify({ type: 'user', message: { content: 'secret' } }) + '\n');
+  assert.match(worker.lastOperatorResult(other, 'S1').error || '', /not-own-session/);
+  // not supplied: no marker (callers keep today's empty behaviour)
+  assert.deepStrictEqual(worker.lastOperatorResult(undefined, 'S1'), { text: '', error: null });
+  assert.deepStrictEqual(worker.lastOperatorResult('', 'S1'), { text: '', error: null });
+  // happy path: no error
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: '先做 P2' } }) + '\n');
+  assert.deepStrictEqual(worker.lastOperatorResult(tp, 'S1'), { text: '先做 P2', error: null });
+});
+
+test('pm collect: supplied unreadable transcriptPath sets last_operator_error; valid/no path do not', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-pm-op-'));
+  const bin = withFleetStub(d, {});
+  const env = baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/pm--claude' });
+  const args = { seat: 'pm--claude', timeoutMs: 5000, cwd: d, env, sessionId: 'S1' };
+  const bad = pm.collect({ ...args, transcriptPath: path.join(d, 'S1', 'missing.jsonl') });
+  assert.match(bad.last_operator_error || '', /transcript unreadable/);
+  const dir = path.join(d, 'S1'); fs.mkdirSync(dir, { recursive: true });
+  const tp = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: '先做 P2' } }) + '\n');
+  const good = pm.collect({ ...args, transcriptPath: tp });
+  assert.strictEqual(good.last_operator_error, undefined);
+  const none = pm.collect(args);
+  assert.strictEqual(none.last_operator_error, undefined);
+});
+test('worker collect: last_operator_error is set only when a supplied transcript fails', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-op4-'));
+  const bin = withFleetStub(d, {});
+  const env = baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/member1' });
+  const bad = worker.collect({ seat: 'member1', timeoutMs: 5000, cwd: d, env, sessionId: 'S1', transcriptPath: path.join(d, 'S1', 'missing.jsonl') });
+  assert.strictEqual(bad.last_operator, '');
+  assert.match(bad.last_operator_error || '', /unreadable/);
+  const none = worker.collect({ seat: 'member1', timeoutMs: 5000, cwd: d, env, sessionId: 'S1' });
+  assert.strictEqual(none.last_operator_error, undefined);
 });

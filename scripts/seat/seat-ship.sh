@@ -36,6 +36,7 @@ others=$(staged --relative -- . | grep -vxF -f <(printf '%s\n' "${files[@]}"))
 [ -z "$others" ] || die "暫存區有沒列出的檔，停：$others"
 echo "分支 $br  遠端 $remote  身分 $name"; printf '會提交 %s\n' "${files[@]}"
 [ $apply = 1 ] || { echo "空跑，沒動。加 --apply 執行"; exit 0; }
+snap=$(GL ls-files -s -z -- "${files[@]}" | tr '\0' '\n')   # 這些檔原本的暫存狀態；掃描失敗時原樣還原，只 reset 回 HEAD 會丟掉部分暫存
 GL add -- "${files[@]}" || exit 1
 G diff --cached --quiet && { echo "沒有變動可提交"; exit 1; }
 tree=$(G write-tree) || exit 1
@@ -43,6 +44,7 @@ top=$(G rev-parse --show-toplevel)
 "$SCAN" git --staged --redact --no-banner --exit-code 42 "$top" >/dev/null 2>&1; src=$?
 if [ $src != 0 ]; then
   GL reset -q -- "${files[@]}"
+  [ -z "$snap" ] || printf '%s\n' "$snap" | GL update-index --index-info
   [ $src = 42 ] && die "掃到疑似金鑰，沒提交；自己跑 gitleaks git --staged --redact 看位置"
   die "掃描沒跑成（結束碼 $src），沒提交"
 fi
@@ -50,6 +52,9 @@ fi
 body=$(printf '%s\n\nFleet-Task: %s\nCo-Authored-By: Claude Code <noreply@anthropic.com>' "$msg" "$task")
 GIT_AUTHOR_NAME=$name GIT_COMMITTER_NAME=$name GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_EMAIL=$email G commit -q -m "$body" || exit 1
 sha=$(G rev-parse HEAD)
+# pre-commit hook 可能在提交時暫存了掃描過的內容以外的東西；推送前核對提交樹和掃描樹相同
+ctree=$(G rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)
+[ "$ctree" = "$tree" ] || { echo "提交樹和掃描樹不符（pre-commit hook 動過暫存？），沒推送；本地提交 $sha 還在"; exit 1; }
 G push -q "$remote" "$sha:refs/heads/$br" || { echo "推送失敗，本地提交 $sha 還在"; exit 1; }
 got=$(G ls-remote --heads "$remote" "refs/heads/$br" | cut -f1)
 [ "$got" = "$sha" ] || { echo "讀回不符 本地 $sha 遠端 ${got:-查不到}"; exit 1; }

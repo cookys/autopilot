@@ -116,6 +116,9 @@ out=$(env -u SEAT_GIT_NAME -u SEAT_GIT_EMAIL -u FLEET_ADDRESS $S n 2>&1); rc=$?;
 out=$(GITLEAKS_BIN=$T/leak $S --apply n 2>&1); rc=$?; ok "第6項 掃到金鑰就停、退出暫存" '[ $rc = 2 ] && has 疑似金鑰 && none && [ -z "$(git diff --cached --name-only)" ]'
 out=$(GITLEAKS_BIN=$T/broken $S --apply n 2>&1); rc=$?; ok "第6項 掃描壞掉就停" '[ $rc = 2 ] && has 沒跑成 && none'
 out=$(GITLEAKS_BIN=$T/nothere $S --apply n 2>&1); rc=$?; ok "第6項 沒有掃描工具就停" '[ $rc = 2 ] && none'
+printf orig > p1; git add p1; b1=$(git rev-parse ":p1"); printf worktree > p1
+out=$(GITLEAKS_BIN=$T/leak $S --apply p1 2>&1); rc=$?
+ok "掃描失敗保留原有暫存內容" '[ $rc = 2 ] && has 疑似金鑰 && [ "$(git rev-parse ":p1")" = "$b1" ] && [ "$(cat p1)" = worktree ]'; git reset -q -- p1; rm -f p1
 if command -v gitleaks >/dev/null; then
   # 假金鑰，執行時才組出來，檔案裡不留完整字串
   printf 'aws_key = "%s%s"\n' AKIA "$(tr -dc 'A-Z2-7' < /dev/urandom | head -c 16)" > k
@@ -124,6 +127,10 @@ fi
 git add m; out=$($S --apply n 2>&1); rc=$?; ok "別人暫存的檔在就停" '[ $rc = 2 ] && has 沒列出的檔 && none'; git reset -q -- m
 git rm -q --cached a; cp a mine; git add mine; out=$($S --apply mine 2>&1); rc=$?
 ok "B 別人暫存的刪除（改名）不會一起提交" '[ $rc = 2 ] && has 沒列出的檔 && none'; git reset -q; rm mine
+printf '#!/bin/bash\necho hook > h1\ngit add h1\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit
+echo seed > h0; out=$($S --apply h0 2>&1); rc=$?
+ok "hook 掃描後暫存的內容不推送" '[ $rc = 1 ] && has 沒推送 && [ -n "$(git log --oneline master..HEAD)" ] && [ -z "$(git ls-remote --heads origin feat/t)" ]'
+git push -q origin :refs/heads/feat/t 2>/dev/null || :; git reset -q --hard HEAD~1; rm -f .git/hooks/pre-commit h0 h1
 printf '#!/bin/bash\necho "${GIT_LITERAL_PATHSPECS-unset}" >> %s\n' "$T/hookenv" | tee .git/hooks/pre-push > .git/hooks/pre-commit; chmod +x .git/hooks/pre-*
 out=$(timeout 5 $H/seat-ship.sh --task 2>&1); rc=$?; ok "提交工具缺值會停" '[ $rc = 2 ] && has 缺值'
 out=$($S --apply n 2>&1); rc=$?

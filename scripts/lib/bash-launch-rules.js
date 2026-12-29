@@ -1350,8 +1350,14 @@ function readsOwnOutput(segs) {
 }
 // Does any command of this call name a credential file (operand, redirection, download source, inline program text)?
 // Search patterns and the directory of a cd are not files. The -c body and $(…) are segments of their own.
+// Substrings every secretPath() trigger carries (credential/secret names, key/token
+// suffixes, .env, auth.json, .netrc, .pgpass, my.cnf, config_main.php, dbdef.h,
+// *.service.d/, id_*). A command with none of them cannot name a credential file,
+// so namesCredentialFile() skips its segment parse entirely.
+const CREDENTIAL_SUBSTRING_RE = /\.env|credentials?|secrets?|password|passwd|token|auth\.json|\.netrc|\.pgpass|my\.cnf|config_main\.php|dbdef\.h|\.service\.d|id_[A-Za-z0-9_-]|\.(?:pem|key|token)\b/i;
 function namesCredentialFile(cmd) {
   const raw = typeof cmd === 'string' ? cmd : '';
+  if (!CREDENTIAL_SUBSTRING_RE.test(raw)) return false;
   const parse = (t) => expandSegments(rewriteProcSubst(executableText(t)));
   const top = parse(raw);
   const segs = [...top, ...runHeredocBodies(raw, top).flatMap(parse)];
@@ -2144,8 +2150,14 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
   settle(first.frames[0]);
   return { hits, state: anyPicks(first.frames[0].out) };
 }
+// Fast-path pre-filter for detectSecretPrint: every detection path needs a path-like
+// token (/, ~, $ expansion, backtick, heredoc), a reader/env/walk head, or a
+// credential-named operand. A command with none of those cannot print a secret,
+// so secretText() (segment expansion + per-segment position work) is skipped.
+const SECRET_FASTPATH_RE = /[/~$`]|<<|\b(?:env|printenv|set|export|bash|sh|zsh|dash|git|cat|less|more|head|tail|bat|sed|awk|grep|egrep|rg|ugrep|find|docker|kubectl|systemctl|tmux|xargs|parallel|read|mapfile|readarray|strings|xxd|od|jq|python|python3|node|perl|ruby|fd|rg)\b|\.env|credentials?|secrets?|password|passwd|token|auth\.json|\.netrc|\.pgpass|my\.cnf|config_main\.php|dbdef\.h|\.service\.d|id_[A-Za-z0-9_-]|\.(?:pem|key|token)\b/i;
 function detectSecretPrint(cmd, opts) {
   try {
+    if (typeof cmd !== 'string' || !SECRET_FASTPATH_RE.test(cmd)) return null;
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     secretKeyWalkDeny = false;
     const hit = secretText(cmd, 0, cwd);

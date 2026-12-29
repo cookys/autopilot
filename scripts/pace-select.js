@@ -28,7 +28,7 @@
  *     before every stale_recent row. Older/incomplete rows stay unknown.
  *   - A recent stale row may lack expected_pct: its slack stays unknown, never zero.
  *   - Alias pools sharing an engine key merge by quota score, then slack.
- *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 85) is over_ceiling
+ *   - used_pct >= PACE_CEILING_PCT (routing-table.json#pace, default 100) is over_ceiling
  *     and cannot be selected automatically.
  *   - priority.<role> is only a tie-breaker, never a preference before quota.
  *   - A paid subscription without a weekly reading (routing-table.json#pace
@@ -1056,7 +1056,7 @@ function selectEngine({
     }
   }
 
-  const ceiling = Number.isFinite(resolvedRoles.PACE_CEILING_PCT) ? resolvedRoles.PACE_CEILING_PCT : 85;
+  const ceiling = Number.isFinite(resolvedRoles.PACE_CEILING_PCT) ? resolvedRoles.PACE_CEILING_PCT : 100;
   const selectClock = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   // route5b point 7: engines whose newest reading is untrusted (pace.untrusted, built
   // by lib/quota-table.js). Their readings never entered the score; a pick admitted
@@ -1125,8 +1125,16 @@ function selectEngine({
     }));
   }
 
+  const quotaUnknown = new Set(Array.isArray(pace.unknown) ? pace.unknown : []);
   // Admit seats without a usable reading whose own non-quota gates already passed.
   for (const [poolName, entry] of readyPools.entries()) {
+    // A stale 100% reading whose reset is still ahead stays full (weekly_full), not unknown.
+    const fullReset = finiteNum(pace.weekly_full?.[entry.key]?.resets_at_ms);
+    const stillFull = pace.weekly_full?.[entry.key] !== undefined && (fullReset === null || fullReset > selectClock.getTime());
+    if (quotaUnknown.has(entry.key) && !stillFull && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
+      bestByKey.set(entry.key, { key: entry.key, entry, low: false,
+        reading: { pool: poolName, slack: null, used_pct: null, expected_pct: null, score: null, status: 'unknown' } });
+    }
     // A successful broker observation admits Cursor without inventing a usage
     // percentage. Rank it behind all measured readings, including recent stale.
     if (entry.key === 'cursor' && cursorState === 'available' && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
@@ -1460,6 +1468,12 @@ function selectEngine({
   const priorityRank = key => { const i = priorityList.indexOf(key); return i < 0 ? Infinity : i; };
   const statusRank = readingStatusRank;
   known.sort((a, b) => {
+    // Paid free slots and the cannot-exhaust pick keep their own tier below.
+    const isUnknown = (h) => quotaUnknown.has(h.key) && h.reading.used_pct === null
+      && h.paidFreeSlot === undefined && h.cannotExhaust === undefined;
+    const aUnknown = isUnknown(a);
+    const bUnknown = isUnknown(b);
+    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (legacyRoute) {
       const aL = legacyRank.get(a.key);
       const bL = legacyRank.get(b.key);
@@ -1585,7 +1599,9 @@ function selectEngine({
     // the pick is marked quota:"untrusted": treated as no reading, never as a full
     // tank. A reading-holding engine admitted through the same tier (route6 point 4)
     // keeps its reading and carries no quota marker.
-    ...(chosen.reading.status === 'paid_free_slot'
+    ...(quotaUnknown.has(chosen.key) && chosen.reading.used_pct === null
+      ? { quota: 'unknown' }
+      : chosen.reading.status === 'paid_free_slot'
       ? { quota: paceUntrusted[chosen.key] === true ? 'untrusted' : 'no_reading' }
       : {}),
     low_keys: lowKeys,
@@ -1726,7 +1742,7 @@ function emitSelection(result, flags, pace, pools, roles, nowDate = null) {
       return Boolean(flags.namedEndpoint) || singleKeyRunner;
     }).sort((a, b) => a.used_pct - b.used_pct);
     const row = rows[0];
-    if (row && row.used_pct >= (roles.PACE_CEILING_PCT ?? 85)) {
+    if (row && row.used_pct >= (roles.PACE_CEILING_PCT ?? 100)) {
       const key = entries[row.pool].key;
       const alternative = result.engine
         ? (result.basis === 'proxy_runs'

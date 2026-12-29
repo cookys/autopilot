@@ -1037,11 +1037,14 @@ function lineOnlyHeadTail(rest) {
 function downstreamTrimmed(segs, i) {
   // A stdout redirection on the grep itself sends the whole lines elsewhere before the pipe:
   // `grep -rn TOKEN hooks > /dev/stderr | cut …` leaves the cut with nothing and prints everything.
-  const own = commandPosition(segs[i].text, { decode: true }).rest;
-  if (own.some((a) => /^(?:&|1?)(?:>>?|<>)/.test(a))) return false;
+  // A redirection may sit before the command word too (`> /dev/stderr grep …`), which
+  // commandPosition skips, so scan every raw token of the grep and of each pass-through stage.
+  const stdoutRedirected = (text) => tokens(text).some((t) => /^(?:&|0*1)?(?:>>?|<>)/.test(t.raw));
+  if (stdoutRedirected(segs[i].text)) return false;
   for (let j = i; segs[j] && segs[j].pipe; j += 1) {
     const next = segs[j + 1];
     if (!next || next.cond || next.lvl !== segs[j].lvl || next.list !== segs[j].list) return false;
+    if (stdoutRedirected(next.text)) return false;
     const { head, rest } = commandPosition(next.text, { decode: true });
     const name = path.posix.basename(head || '');
     if (name === 'cut' && trimmedCut(rest)) return true;
@@ -1054,7 +1057,7 @@ function downstreamTrimmed(segs, i) {
 // A key word inside a longer literal phrase ('Token 紀律'): the line must carry the extra word too,
 // so a bare key-name search over a directory stays denied while a chapter/term search passes.
 function phraseBeyondKey(pattern) {
-  return /[一-鿿]/u.test(pattern) || /[ \t][\p{L}\p{N}]/u.test(pattern);
+  return /[一-鿿]/u.test(pattern) || /[\p{L}\p{N}][^\n\r]*[ \t][\p{L}\p{N}]/u.test(pattern);
 }
 // Every top-level alternation branch must be a literal phrase in its own right, key name or not:
 // 'TOKEN|Token 紀律' matches on the bare first branch, 'Token 紀律|.*' lets .* print arbitrary
@@ -1095,7 +1098,7 @@ function searchIsSafe(name, args, ctx) {
     return k === 'dir' || (k === null && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f)));
   });
   if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && !scope.nullData && scope.files.length
-    && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
+    && scope.files.every((f) => !/[$`*?[\]<>\n]/.test(f)) && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
     && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.fn || (scope.recursive && walkProvesFn))))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;

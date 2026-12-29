@@ -768,6 +768,11 @@ const trimmedDenied = [
   "grep -rn 'TOKEN' hooks | awk -F: \"{print $1}\" | head",
   "grep -rn 'TOKEN' hooks | awk -F: \"{print $1\\\":\\\"$2}\" | head",
   "grep -rnE \"Token 紀律`id`\" app.yaml | head",
+  "grep -rn ' TOKEN' app.yaml | head",
+  "grep -rn 'TOKEN' app.yam* | cut -d: -f1,2 | head",
+  "F=.env; grep -rn 'TOKEN' \"$F\" | cut -d: -f1,2 | head",
+  "> /dev/stderr grep -rn 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "grep -rn 'TOKEN' hooks | > /dev/stderr head | cut -d: -f1,2 | head",
   "grep -rnE 'TOKEN( 紀律)?' docs | head",
   "grep -rnv 'Token 紀律' docs | head",
   "grep -rn -e 'Token 紀律' -e '.*' docs | head",
@@ -886,7 +891,7 @@ test('secret-print: a credential file named elsewhere in the call keeps the sear
   const onlyNamed = new Module(RULES_FILE, module);
   onlyNamed.filename = RULES_FILE;
   onlyNamed.paths = module.paths;
-  onlyNamed._compile(src.replace('(ctx.named && ctx.named())', 'false'), RULES_FILE);
+  onlyNamed._compile(src.replaceAll('(ctx.named && ctx.named())', 'false'), RULES_FILE);
   assert.strictEqual(secretHit(onlyNamed.exports, namedElsewhere[1]), false);
 });
 test('secret-print: source searches pass, credential files and unknown input stay denied', () => {

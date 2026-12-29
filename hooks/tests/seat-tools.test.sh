@@ -31,6 +31,7 @@ git config status.showUntrackedFiles no; out=$($A dirty); ok "設定藏起未追
 out=$($R master); ok "master 受保護" 'has protected'
 git worktree lock "$T/wt-two"; out=$($R two); ok "鎖住的樹空跑就說不收" 'has 不收:locked'; git worktree unlock "$T/wt-two"
 tree guard-1; out=$(SEAT_REAP_PROTECT='guard-*' $R guard-1); ok "SEAT_REAP_PROTECT 命中的分支被保留" 'has protected && kept guard-1'
+tree multi-1; out=$(SEAT_REAP_PROTECT=$'nope-*\nmulti-*' $R multi-1); ok "SEAT_REAP_PROTECT 第二行的樣式也生效" 'has protected && kept multi-1'
 
 out=$($A 2>&1); rc=$?; ok "第5項 套用不給名稱就停" '[ $rc = 2 ] && has 不可掃全部 && kept one && kept two'
 out=$($R --no-hold-check --apply one 2>&1); rc=$?; ok "套用沒給紀錄就停" '[ $rc = 2 ] && kept one'
@@ -155,5 +156,7 @@ ok "身分由 FLEET_ADDRESS 推出" '[ $rc = 0 ] && [ "$(git log -1 --format=%an
 echo w > cliid
 out=$(SEAT_GIT_NAME=envname FLEET_ADDRESS="https://fleet.example/seat-qa@host" $S --name CLI --email cli@x --apply cliid 2>&1); rc=$?
 ok "--name/--email 優先於環境變數和 FLEET_ADDRESS" '[ $rc = 0 ] && [ "$(git log -1 --format=%an)" = CLI ] && [ "$(git log -1 --format=%ae)" = cli@x ]'
+echo e > emptymail; out=$(SEAT_GIT_EMAIL= $S --apply emptymail 2>&1); rc=$?
+ok "空的 SEAT_GIT_EMAIL 回退成 <名>@localhost" '[ $rc = 0 ] && [ "$(git log -1 --format=%ae)" = "${SEAT_GIT_NAME}@localhost" ]'
 git checkout -q master; out=$($S --apply m 2>&1); ok "拒絕在 master 上提交" 'has 拒絕'
 echo "共 $n 項"; exit $fail

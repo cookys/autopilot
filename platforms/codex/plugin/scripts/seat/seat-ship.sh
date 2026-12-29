@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do case $1 in
 [ -n "$name" ] || name=${SEAT_GIT_NAME-}
 [ -n "$name" ] || { name=${FLEET_ADDRESS-}; name=${name##*/}; name=${name%%@*}; }
 [ -n "$name" ] || die "沒有提交身分"
-[ -n "$email" ] || email=${SEAT_GIT_EMAIL-${name}@localhost}
+[ -n "$email" ] || email=${SEAT_GIT_EMAIL:-${name}@localhost}
 [ -n "$msg" ] && [ -n "$task" ] && [ ${#files[@]} -gt 0 ] || die "要 --task、-m 和至少一個檔案"
 repo=$(cd "$repo" && pwd -P) || exit 2
 G() { git -C "$repo" "$@"; }

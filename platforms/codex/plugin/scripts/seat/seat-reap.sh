@@ -134,7 +134,7 @@ for it in "${items[@]}"; do
   prot=0
   case "$b" in master|main|develop|seat/*|"("*) prot=1;; esac
   if [ $prot = 0 ] && [ -n "${SEAT_REAP_PROTECT-}" ]; then
-    read -ra _pats <<< "$SEAT_REAP_PROTECT"
+    read -r -d '' -a _pats <<< "$SEAT_REAP_PROTECT" || :
     for _pat in "${_pats[@]}"; do [[ $b == $_pat ]] && { prot=1; break; }; done
   fi
   [ $prot = 0 ] || why+=("protected")

@@ -310,7 +310,15 @@ function stripHeredocBodies(command) {
         // whole body whenever it carries a substitution (over-blocking is safe;
         // parsing nested substitutions inside quotes/comments is not).
         const bodyText = lines.slice(seg.bodyStart, seg.term).join('\n');
-        if (/(?<!\\)\$\((?!\()|(?<!\\)`/.test(bodyText)) out.push(bodyText);
+        // A substitution counts only when not escaped: an odd run of backslashes
+        // before it escapes it, an even run (or none) leaves it live.
+        let hasSubst = false;
+        for (let k = 0; k < bodyText.length; k++) {
+          if (bodyText[k] === '\\') { k++; continue; }
+          if (bodyText[k] === '$' && bodyText[k + 1] === '(' && bodyText[k + 2] !== '(') { hasSubst = true; break; }
+          if (bodyText[k] === '`') { hasSubst = true; break; }
+        }
+        if (hasSubst) out.push(bodyText);
       }
     }
     idx = start;

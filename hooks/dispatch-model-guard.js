@@ -754,11 +754,10 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
   const seat = process.env.FLEET_SEAT;
   if (seat) {
     const own = claudeRows.filter(r => r.seat === seat);
-    if (own.length === 1 && own[0].used_pct < 85
-      && !(typeof own[0].status === 'string' && /^ALERT_/i.test(own[0].status))) return;
+    if (own.length === 1 && own[0].used_pct < 100) return;
   }
   const claudeOverloaded = claudeRows.length > 0
-    && claudeRows.every((r) => r.used_pct >= 85 || (typeof r.status === 'string' && /^ALERT_/i.test(r.status)));
+    && claudeRows.every((r) => r.used_pct >= 100);
   if (!claudeOverloaded) return;
 
   const lane = laneFromBrief(prompt) || ambientLane();
@@ -772,7 +771,7 @@ function checkOverloadedClaudeMechanical(toolInput, prompt, advisories) {
     pace.rows
       .filter((r) => {
         if (!r || typeof r.used_pct !== 'number' || !Number.isFinite(r.used_pct) || typeof r.pool !== 'string') return false;
-        const ceiling = r.pool.toLowerCase() === 'agy' ? agyReserveCeiling : 85;
+        const ceiling = r.pool.toLowerCase() === 'agy' ? agyReserveCeiling : 100;
         return r.used_pct >= ceiling;
       })
       .map((r) => r.pool.toLowerCase())

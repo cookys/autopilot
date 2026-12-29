@@ -38,7 +38,7 @@ for (const [label, slug, codeLine, allowed] of [
     const repo = repoWith(slug);
     const brief = path.join(repo, 'brief.md');
     fs.writeFileSync(brief, `改 a.js\n${codeLine}\n\n## Acceptance\n\n\`\`\`bash\ntrue\n\`\`\`\n`);
-    for (const [engine, model] of [['cc-shim:MiniMax-M4', 'MiniMax-M4'], ['kimi:kimi-code/kimi-for-coding', 'kimi-for-coding']]) {
+    for (const [engine, model] of [['cc-shim:MiniMax-M4', 'MiniMax-M4'], ['kimi:kimi-code/k3.2-flash', 'k3.2-flash']]) {
       const p = spawnSync(process.execPath, [path.join(root, 'scripts/dispatch.js'), ID, brief, 'S', '--engine', engine, '--repo', repo, '--base', 'HEAD', '--check'], { env: hermetic(), encoding: 'utf8' });
       assert.equal(skipped(p.stdout, model), !allowed, p.stdout + p.stderr);
     }

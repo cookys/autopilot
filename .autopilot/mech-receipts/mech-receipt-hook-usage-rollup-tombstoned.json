@@ -1,0 +1,24 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-hook-usage-rollup-tombstoned.md@e95efc712c4c788a90e11580d3e8248b17089f58#hook-usage-rollup-tombstoned",
+  "plan_base_sha": "e95efc712c4c788a90e11580d3e8248b17089f58",
+  "trio_artifact": "trio-hook-usage-rollup-tombstoned.json",
+  "impl_review": {
+    "reviewer": "autopilot--claude 工頭",
+    "verdict": "implements",
+    "mechanism_id": "hook-usage-rollup-tombstoned",
+    "source_verdict": "任務 01MB1X3MVHTHG0ZNCQSAZ48ZAP 交件留言：tip 944224a6744，修法納入 TOMBSTONED_MEMBERS，隔離驗收",
+    "review_verbatim": {
+      "note": "任務 01MB1X3MVHTHG0ZNCQSAZ48ZAP 交件留言：tip 944224a6744，修法納入 TOMBSTONED_MEMBERS，隔離驗收",
+      "fleet_task": "01MB1X3MVHTHG0ZNCQSAZ48ZAP"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/hook-usage-rollup.js",
+      "mode": "100644",
+      "before": "9402affe043abb3266f8a0d6389ca3ab99c5ffd8",
+      "after": "674651d0595f44a85c4b462ee6a2ff577501fcdc",
+      "status": "M"
+    }
+  ]
+}

@@ -9,6 +9,14 @@
  * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
  * or `Fix-of:` (C5: the target task/commit must exist — a missing target blocks; the gate opens no follow-up
  * ticket and only reports `urgent` for (b)/(c)/(d)).
+ * The Plan trailer may also be a 26-char task id (PM ruling 01MAZJYBR1BK0DGWA8433NCS1A): when the ticket itself
+ * states a goal (a body line starting 目標/Goal), a scope (a body line starting 範圍/Scope, # / - / blank allowed
+ * at line start) and at least one executable (cmd) done_when item, the merge passes without a plan page. The gate
+ * re-reads the task with `fleet task show <id> --json` at merge time (a failed or truncated read, an absent task,
+ * or a payload that is not that task's JSON blocks); each missing condition blocks and names what is missing.
+ * No plan repo, no lineage, no scope coverage; the receipt mech-receipt-<id>.json is still required and judged as
+ * before (impl_review names the task id as mechanism id, files match the change). A full ref and a task id may
+ * hang on the same message; each id is checked on its own.
  * One merge may hang several ids: more `Plan:` lines, or comma-separated full refs on one line. Each id is checked
  * on its own (own receipt mech-receipt-<id>.json in the ledger, own lineage, own approval) and the changed files must
  * be covered by the union of the ids' scopes. A block names the id; an empty or malformed ref blocks; a repeated ref
@@ -473,6 +481,65 @@ function checkFixOf(value, root, env) {
   } else throw new Block('fix_of_unknown', 'Fix-of must be a 26-char task id or a commit sha');
 }
 
+// ---- Plan: <task id> (PM ruling 01MAZJYBR1BK0DGWA8433NCS1A) ----
+// A 26-char task id in the Plan trailer stands for a plan page when the ticket itself states a goal,
+// a scope and an executable done_when. Everything is re-derived from the fleet at merge time; nothing
+// on the merge message is trusted. No plan repo, no lineage, no scope coverage — but the receipt is
+// still required and judged (impl_review names the task id as mechanism id, files match the change).
+// Line start allows #, - and blank (markdown headings and bullets: "## 目標", "- 範圍：…").
+const GOAL_LINE_RE = /^[ \t#-]*(目標|Goal)/;
+const SCOPE_LINE_RE = /^[ \t#-]*(範圍|Scope)/;
+const CMD_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_+-]*$/;
+const CMD_PLACEHOLDER_RE = /<[A-Za-z_][A-Za-z0-9_-]*>/;
+// cmd-type (executable) by the same executable-looking rule as the ## Acceptance fenced lines
+// (dispatch-hetero.sh header): first token starts with ./ ../ or /, or is a plain ASCII word.
+function isCmdLine(t) {
+  const s = String(t || '').trim();
+  if (!s || s.startsWith('#') || CMD_PLACEHOLDER_RE.test(s)) return false;
+  const tok = s.split(/\s+/)[0];
+  return tok.startsWith('./') || tok.startsWith('../') || tok.startsWith('/') || CMD_TOKEN_RE.test(tok);
+}
+// Item texts of the real show shape (done_when is the counts object {total,checked}; the texts live in
+// done_when_items as {text} objects or strings) and of the older shapes (done_when as an array or {items}).
+function doneWhenItemTexts(task) {
+  const of = (it) => (it && typeof it === 'object' ? String(it.text ?? '') : String(it ?? ''));
+  const items = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' && Array.isArray(v.items) ? v.items : null));
+  const out = [];
+  for (const v of [task.done_when, task.done_when_items]) for (const it of items(v) || []) out.push(of(it));
+  return out;
+}
+// fleet may print warning lines before the JSON: cut from the first { to the last, then check the
+// payload is this task's object (same task_id check as pm-readback's showTask).
+function taskShowTask(shown, id) {
+  const s = String(shown.out || '');
+  const i = s.indexOf('{'); const j = s.lastIndexOf('}');
+  if (i < 0 || j <= i) return null;
+  try {
+    const t = JSON.parse(s.slice(i, j + 1));
+    return t && typeof t === 'object' && !Array.isArray(t) && t.task_id === id ? t : null;
+  } catch { return null; }
+}
+// Reads the task behind a `Plan: <task id>` trailer. Blocks (task_plan_unknown) on a failed or
+// truncated read, an absent task, or an unparseable / mismatched payload; blocks (task_plan_incomplete)
+// naming every missing condition: 目標/Goal line, 範圍/Scope line, executable (cmd) done_when item.
+function loadTaskPlan(raw, env) {
+  const shown = fleetRun(env, ['task', 'show', raw, '--json']);
+  if (shown.unknown) {
+    const tail = shown.err.trim().split('\n').pop() || '';
+    throw new Block('task_plan_unknown', `狀態未知：Plan task ${raw} 讀失敗或截斷${shown.status != null ? ` exit ${shown.status}` : ''}${tail ? `（${tail}）` : ''}。補救：重跑 fleet task show，或查 counts。`);
+  }
+  if (!shown.ok) throw new Block('task_plan_unknown', `Plan task ${raw} does not exist`);
+  const task = taskShowTask(shown, raw);
+  if (!task) throw new Block('task_plan_unknown', `狀態未知：Plan task ${raw} 的 task show 輸出不是該單的 JSON（截斷或 task_id 不符）。補救：重跑 fleet task show。`);
+  const missing = [];
+  const lines = String(task.body || '').split('\n');
+  if (!lines.some((l) => GOAL_LINE_RE.test(l))) missing.push('目標/Goal 行');
+  if (!lines.some((l) => SCOPE_LINE_RE.test(l))) missing.push('範圍/Scope 行');
+  if (!doneWhenItemTexts(task).some(isCmdLine)) missing.push('可執行（cmd）型 done_when 條件');
+  if (missing.length) throw new Block('task_plan_incomplete', `Plan task ${raw} 缺：${missing.join('、')}`);
+  return task;
+}
+
 function evaluate(opts, env) {
   const { root, base, tip } = opts;
   const gateCfg = loadConfig(root, base);
@@ -518,7 +585,7 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   const planRef = trailer(msg, 'Plan-Ref');
   // A blank `Plan:` line is malformed whichever way the message would otherwise pass, so it is judged here,
   // before the Plan-Ref / Fix-of early returns (those only apply to a message with no Plan: line that carries a value).
-  if (planEmpty) throw new Block('plan_malformed', 'Plan must be <repo>:<path>@<sha>#<id>, got (empty Plan: line)');
+  if (planEmpty) throw new Block('plan_malformed', 'Plan must be <repo>:<path>@<sha>#<id> or a 26-char task id, got (empty Plan: line)');
   if (planRef && !planRaw && planRefOk(planRef)) return { ...result, result: 'pass', reason: 'plan_ref_external', plan_ref: planRef };
   if (fixOf && !planRaw) {
     const planned = plannedFixOf(fixOf, opts.receipt ? path.dirname(opts.receipt) : opts.ledger, { root, gateCfg, planRepo: opts.planRepo });
@@ -548,33 +615,45 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
   }
   if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
   // One merge may hang several plan ids: several `Plan:` lines, or comma-separated refs on one line.
-  // Every ref is a full <repo>:<path>@<sha>#<id>; an empty or malformed one blocks, a repeated one counts once.
+  // Every ref is a full <repo>:<path>@<sha>#<id> or a 26-char task id; an empty or malformed one
+  // blocks, a repeated one counts once.
   const entries = [];
   for (const raw of planRaws) {
     if (/^plan-first$/i.test(raw)) throw new Block('plan_first', '"Plan: plan-first" does not count for a new mechanism');
+    if (ULID_RE.test(raw)) {
+      if (!entries.some((e) => e.raw === raw)) entries.push({ raw, task: raw });
+      continue;
+    }
     const m = PLAN_RE.exec(raw);
-    if (!m) throw new Block('plan_malformed', `Plan must be <repo>:<path>@<sha>#<id>, got ${raw}`);
+    if (!m) throw new Block('plan_malformed', `Plan must be <repo>:<path>@<sha>#<id> or a 26-char task id, got ${raw}`);
     if (!entries.some((e) => e.raw === raw)) entries.push({ raw, plan: { repo: m[1], path: m[2], sha: m[3], id: m[4] } });
   }
   const multi = entries.length > 1;
   // --receipt names one receipt file, so it can only serve one id; several ids read mech-receipt-<id>.json from the ledger.
   if (multi && opts.receipt) throw new Block('receipt_ambiguous', `--receipt names one receipt file; a merge with ${entries.length} plan ids reads mech-receipt-<id>.json from --ledger`);
-  // Each id is validated on its own (plan exists, receipt readable, lineage, id in scope); any failure blocks and names the id.
-  const loaded = entries.map((e) => withPlanTag(multi, e.plan.id, () => {
-    const receiptFile = (!multi && opts.receipt) || path.join(opts.ledger, `mech-receipt-${e.plan.id}.json`);
+  // Each id is validated on its own (plan ref: plan exists, lineage, id in scope; task id: the task
+  // states goal/scope/cmd-done_when). Any failure blocks and names the id. A task id skips the plan
+  // repo, lineage and scope coverage, but still needs its own receipt (mech-receipt-<id>.json).
+  const loaded = entries.map((e) => withPlanTag(multi, e.plan ? e.plan.id : e.task, () => {
+    const receiptFile = (!multi && opts.receipt) || path.join(opts.ledger, `mech-receipt-${e.plan ? e.plan.id : e.task}.json`);
     const receipt = readReceipt(receiptFile);
+    if (e.task) {
+      loadTaskPlan(e.task, env);
+      return { ...e, receipt };
+    }
     const planRepo = resolvePlanRepo(e.plan.repo, gateCfg, root, opts.planRepo);
     const scopeB = checkLineage({ plan: e.plan, planRepo, receipt, ledger: path.dirname(receiptFile) });
     if (!scopeB.some((i) => i.id === e.plan.id)) throw new Block('plan_id_unknown', `mechanism id ${e.plan.id} is not in the plan scope block`);
     return { ...e, receipt, scopeB };
   }));
-  const covers = (f, { plan, scopeB }) => scopeB.some((i) => i.id === plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
+  // A task id has no scope block: it covers the whole change its receipt was written for (everything here).
+  const covers = (f, l) => l.task || l.scopeB.some((i) => i.id === l.plan.id && i.repo === gateCfg.repo && i.paths.some((p) => f.path === p || f.path.startsWith(p)));
   const uncovered = files.filter((f) => !loaded.some((l) => covers(f, l)));
   if (uncovered.length) {
     if (!multi) throw new Block('scope_not_covered', `${uncovered[0].path} is not covered by scope ${entries[0].plan.id}/${gateCfg.repo}`);
     throw new Block('scope_not_covered', `${uncovered.map((f) => f.path).join(', ')} not covered by any of scope ${entries.map((e) => e.plan.id).join(', ')}/${gateCfg.repo}`);
   }
-  for (const l of loaded) withPlanTag(multi, l.plan.id, () => checkReceipt({ receipt: l.receipt, planRaw: l.raw, plan: l.plan, gateCfg, files }));
+  for (const l of loaded) withPlanTag(multi, l.plan ? l.plan.id : l.task, () => checkReceipt({ receipt: l.receipt, planRaw: l.raw, plan: l.plan || { id: l.task }, gateCfg, files }));
   return { ...result, result: 'pass', reason: 'plan_receipt_ok', plan: entries[0].raw, ...(multi ? { plans: entries.map((e) => e.raw) } : {}) };
 }
 

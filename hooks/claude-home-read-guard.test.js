@@ -8151,3 +8151,41 @@ test('01MATMAXSKJW23Q3356C76WXA7 guardpin2: RUNNER_PINS is exported with namePre
   const stripped = json.replace(/[0-9a-f]{64}/g, '').replace(/lib\/gate-host\.sh/g, '');
   assert.ok(!/gate-run-[0-9]/.test(stripped), `host-bearing runner name leaked into RUNNER_PINS: ${json}`);
 });
+
+test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-fed program still judged', () => {
+  const opCfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'readdata4-'));
+  const dataA = `cat ${opCfg}\nopen('${opCfg}')\n`;
+  const dataB = `單子標題 > ${opCfg}\n`;
+  const heredoc = (body, args = 'list.txt', term = "'PY'") => `python3 - ${args} <<${term}\n${body}\nPY`;
+  const loopBody = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  // 放行（甲乙各一次）：逐行形狀。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataB);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  // 放行：其他資料-only 形狀。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  allowed(call('Bash', { command: heredoc('print(len(open(sys.argv[1]).read().splitlines()))') }, {}, dir));
+  fs.writeFileSync(path.join(dir, 'list.txt'), '{"a": 1}\n');
+  allowed(call('Bash', { command: heredoc('import json\nprint(json.load(open(sys.argv[1])))') }, {}, dir));
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  allowed(call('Bash', { command: heredoc('with open(sys.argv[1]) as fh:\n    for l in fh:\n        print(l)') }, {}, dir));
+  // 仍擋（甲）。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  denied(call('Bash', { command: heredoc('exec(open(sys.argv[1]).read())') }, {}, dir));
+  denied(call('Bash', { command: heredoc("import os\nos.system('echo hi')") }, {}, dir));
+  denied(call('Bash', { command: heredoc(loopBody, 'list.txt', 'PY') }, {}, dir));
+  denied(call('Bash', { command: `${heredoc(loopBody)}\nbash list.txt` }, {}, dir));
+  const jsonDir = fs.mkdtempSync(path.join(temp, 'readdata4-json-'));
+  fs.writeFileSync(path.join(jsonDir, 'list.txt'), dataA);
+  fs.writeFileSync(path.join(jsonDir, 'json.py'), '# local shadow\n');
+  denied(call('Bash', { command: heredoc('import json\nprint(json.load(open(sys.argv[1])))') }, {}, jsonDir));
+  denied(call('Bash', { command: heredoc(loopBody, opCfg) }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | bash' }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | python3' }, {}, dir));
+  denied(call('Bash', { command: `cat ${opCfg}` }, {}, dir));
+  // 放行：管線是 -c／bash -n 程式的資料。
+  allowed(call('Bash', { command: "cat list.txt | python3 -c 'import sys; print(len(sys.stdin.read()))'" }, {}, dir));
+  allowed(call('Bash', { command: 'cat list.txt | bash -n' }, {}, dir));
+});

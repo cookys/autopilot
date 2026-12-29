@@ -3086,6 +3086,96 @@ function programFromStdin(cmd, args) {
   const cut = args.findIndex((a) => a === '<<<' || String(a).startsWith('<<<'));
   return consumesStdin(cmd, cut >= 0 ? args.slice(0, cut) : args);
 }
+// Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: the piped bytes ARE the program only when no program is named at
+// all — bare `bash`/`python3`, a leading `-`, interpreter flags. A -c/-e/-m body or a script operand means
+// the pipe is DATA for that program (`cat data | python3 -c 'read stdin'`), and `bash -n` never executes.
+function stdinProgram(cmd, args) {
+  const before = [];
+  for (const a of args) { if (a === '-' || a.startsWith('-')) before.push(a); else break; }
+  if (SHELLS.has(cmd) || cmd === 'dash') return !args.some((a) => a === '--command' || /^-[A-Za-z]*c/.test(a))
+    && !before.some((a) => /^-[A-Za-z]*n/.test(a)) && (firstOperand(args) === null || firstOperand(args) === '-');
+  if (INTERPRETERS.has(cmd)) return !args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a)) && (firstOperand(args) === null || firstOperand(args) === '-');
+  return false;
+}
+// Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: `python3 - <data> <<'PY' ... PY` — the program is the
+// here-doc body on stdin and the operands are data files, not a script to scan. Only the exact
+// whole-command shape with an AST-checked, data-only body (no imports beyond sys/json, no
+// file access except sys.argv[N]) may exempt the operands from the script-body scan; any
+// doubt falls through to the old judgment.
+const STDIN_HEREDOC_CHECKER = String.raw`import ast, sys
+
+CALL_NAMES = {'open', 'print', 'len', 'str', 'int', 'sorted', 'enumerate', 'range', 'set', 'list', 'dict', 'max', 'min', 'sum', 'repr'}
+METHODS = {'read', 'readline', 'readlines', 'split', 'splitlines', 'strip', 'rstrip', 'lstrip', 'join', 'startswith', 'endswith', 'get', 'items', 'keys', 'values', 'load', 'loads', 'append', 'add', 'format'}
+NODES = (ast.Module, ast.Import, ast.alias, ast.Expr, ast.Assign, ast.AugAssign, ast.For, ast.With, ast.withitem, ast.If,
+         ast.Continue, ast.Break, ast.Pass, ast.Call, ast.keyword, ast.Name, ast.Load, ast.Store, ast.Attribute,
+         ast.Constant, ast.Subscript, ast.Slice, ast.Tuple, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp,
+         ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.IfExp, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare,
+         ast.boolop, ast.operator, ast.unaryop, ast.cmpop, ast.JoinedStr, ast.FormattedValue)
+
+
+def ok(tree):
+    stored = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if any(s in CALL_NAMES or s in ('sys', 'json') or s.startswith('__') for s in stored):
+        return False
+    funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for n in ast.walk(tree):
+        if not isinstance(n, NODES):
+            return False
+        if isinstance(n, ast.alias) and (n.name not in ('sys', 'json') or n.asname):
+            return False
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+            if n.id not in stored and n.id not in ('sys', 'json') and not (n.id in CALL_NAMES and id(n) in funcs):
+                return False
+        if isinstance(n, ast.Attribute):
+            if not isinstance(n.ctx, ast.Load) or n.attr.startswith('_'):
+                return False
+            of_sys = isinstance(n.value, ast.Name) and n.value.id == 'sys'
+            if of_sys:
+                if n.attr not in ('argv', 'stdin'):
+                    return False
+            elif not (id(n) in funcs and n.attr in METHODS):
+                return False
+        if isinstance(n, ast.Call):
+            f = n.func
+            if not isinstance(f, (ast.Name, ast.Attribute)):
+                return False
+            name = f.id if isinstance(f, ast.Name) else None
+            if name is not None and name not in CALL_NAMES:
+                return False
+            allowed_kw = {'print': ('sep', 'end'), 'open': ('encoding',)}.get(name, ())
+            if any(k.arg not in allowed_kw or not isinstance(k.value, ast.Constant) for k in n.keywords):
+                return False
+            if name == 'open':
+                a = n.args
+                if len(a) != 1 or not (isinstance(a[0], ast.Subscript) and isinstance(a[0].value, ast.Attribute)
+                                       and isinstance(a[0].value.value, ast.Name) and a[0].value.value.id == 'sys'
+                                       and a[0].value.attr == 'argv' and isinstance(a[0].slice, ast.Constant)
+                                       and type(a[0].slice.value) is int and a[0].slice.value >= 1):
+                    return False
+    return True
+
+
+try:
+    good = ok(ast.parse(sys.stdin.read()))
+except Exception:
+    good = False
+sys.exit(0 if good else 1)
+`;
+function stdinDataHeredoc(command, cwd, here) {
+  const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
+  if (!m) return false;
+  const args = m[1].split(' ').filter(Boolean);
+  const body = m[4];
+  if (body.split('\n').some((l) => l === m[3])) return false;
+  if (args.some((arg) => targetDecision(expand(arg, cwd), here))) return false;
+  let names;
+  try { names = fs.readdirSync(cwd); } catch { return false; }
+  if (names.some((n) => n === 'json' || n.startsWith('json.'))) return false;
+  try {
+    const { spawnSync } = require('node:child_process');
+    return spawnSync('python3', ['-I', '-S', '-c', STDIN_HEREDOC_CHECKER], { input: body, timeout: 1000 }).status === 0;
+  } catch { return false; }
+}
 // Binary-content exemption for the script-body scan in readBounded. The scan reads the first
 // 256 KB as UTF-8 text; a system ELF or a real image whose bytes merely contain the config-dir
 // spelling is not script text. Skip (return null, like a missing file) only when every condition
@@ -4930,6 +5020,26 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           const hit = textWriteDecision(fed.line, here, { reads: true });
           if (hit) return hit;
         }
+        // Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: `cat 檔案 | bash`（python3/node 同）——檔案就是被
+        // 執行的程式，不是資料：把檔案內文當程式判。只認「cat|head|tail + 單一文字檔」的生產者
+        // 與「程式來自 stdin」的消費者（stdinProgram：裸 bash／python3、-、直譯器旗標；有 -c／
+        // -e 本體或腳本參數時管線是該程式的資料，bash -n 不執行）；生產者含變數／萬用字元或
+        // 本席對話檔時不認（opaque 與 ownTranscriptMisuse 照舊處理）。
+        const pw = si > 0 ? words(segments[si - 1]) : [];
+        if (si > 0 && parts[si - 1].sep === '|' && stdinProgram(cmd, ws.slice(1))
+            && ['cat', 'head', 'tail'].includes(path.basename(pw[0] || ''))
+            && pw.length === 2 && !/^[<>-]/.test(pw[1]) && !/[$`\\*?[\]]/.test(pw[1])) {
+          const fp = expand(pw[1], cwd);
+          if (!isOwnTranscript(pw[1], here)) {
+            const ftext = readBounded(fp);
+            if (ftext !== null) {
+              const hit = withFileJudgment(fp, ftext, () => SHELLS.has(cmd)
+                ? bashDecision(ftext, here, depth + 1, deadline)
+                : (textWriteDecision(ftext, here) || (OPEN_BODY_HINT.test(ftext) && textWriteDecision(ftext, here, { reads: true }))));
+              if (hit) return hit;
+            }
+          }
+        }
       }
     }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
@@ -4941,7 +5051,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;
     if (depth < 3) {
-      const script = casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const script = casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) || (depth === 0 && stdinDataHeredoc(command, cwd, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;

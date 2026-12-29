@@ -149,6 +149,37 @@ function words(seg) {
  * programs (a line that starts with a `.kimi-code` path used to look like starting the kimi CLI). The text that would be
  * SENT is still scanned whole by outboundText; this only decides which program runs. In doubt, keep the lines.
  */
+// The command fragments an unquoted heredoc body actually executes: the
+// contents of $(...) (not arithmetic $((...))) and backtick substitutions.
+// Plain body text is data, so it is dropped; only these run.
+function expansionFragments(text) {
+  const frags = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
+      let depth = 0, j = i + 1;
+      for (; j < text.length; j++) {
+        if (text[j] === '\\') { j++; continue; }
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')') { depth--; if (depth === 0) break; }
+      }
+      if (depth === 0) { frags.push(text.slice(i + 2, j)); i = j + 1; continue; }
+      i += 2; continue;
+    }
+    if (text[i] === '`') {
+      let j = i + 1;
+      for (; j < text.length; j++) {
+        if (text[j] === '\\') { j++; continue; }
+        if (text[j] === '`') break;
+      }
+      if (j < text.length) { frags.push(text.slice(i + 1, j)); i = j + 1; continue; }
+      i++; continue;
+    }
+    i++;
+  }
+  return frags.join('\n');
+}
+
 function stripHeredocBodies(command) {
   const lines = command.split('\n');
   const out = [];
@@ -225,16 +256,19 @@ function stripHeredocBodies(command) {
         if (line[j] === '-') { dash = true; j++; }
         while (j < line.length && isBlank(line[j])) j++;
         let delim = '';
+        let quoted = false;
         while (j < line.length) {
           const c = line[j];
           if (isBlank(c) || '; & | < > ( )'.includes(c)) break;
           if (c === "'") {
+            quoted = true;
             j++;
             while (j < line.length && line[j] !== "'") { delim += line[j]; j++; }
             if (j < line.length) j++;
             continue;
           }
           if (c === '"') {
+            quoted = true;
             j++;
             while (j < line.length && line[j] !== '"') {
               if (line[j] === '\\' && j + 1 < line.length) { delim += line[j + 1]; j += 2; }
@@ -244,13 +278,14 @@ function stripHeredocBodies(command) {
             continue;
           }
           if (c === '\\') {
+            quoted = true;
             if (j + 1 < line.length) { delim += line[j + 1]; j += 2; }
             else { j++; }
             continue;
           }
           delim += c; j++;
         }
-        if (delim) queue.push({ delim, dash, opener: line });
+        if (delim) queue.push({ delim, dash, quoted, opener: line });
         i = j; continue;
       }
       if (ch === '(' && line[i + 1] === '(' && wordStart(line, i)) {
@@ -300,6 +335,11 @@ function stripHeredocBodies(command) {
         const bodyLines = lines.slice(seg.bodyStart, seg.term);
         if (bodyLines.length) out.push(stripHeredocBodies(bodyLines.join('\n')));
         out.push(lines[seg.term]);
+      } else if (!seg.h.quoted) {
+        // An unquoted heredoc body is expanded: $(...) and backticks in it run,
+        // even though plain body lines are just data for the receiver.
+        const frags = expansionFragments(lines.slice(seg.bodyStart, seg.term).join('\n'));
+        if (frags) out.push(frags);
       }
     }
     idx = start;

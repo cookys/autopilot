@@ -362,3 +362,16 @@ test('supplement: a ~300KB command is judged within 2 seconds', () => {
   allowed(run(cmd));
   assert.ok(Date.now() - started < 2000, 'judgement exceeded 2 seconds');
 });
+
+// Unquoted heredoc bodies are expanded: command substitutions inside them run.
+test('unquoted heredoc: $(kimi ...) in the body executes and blocks', () => {
+  blocked(run(`cat <<123\n$(kimi -p "host ${IP}")\n123`));
+  blocked(run(`cat <<EOF\n\`kimi -p "host ${IP}"\`\nEOF`));
+});
+test('quoted heredoc: $(kimi ...) in the body is literal and stays allowed', () => {
+  allowed(run(`cat <<'EOF'\n$(kimi -p "host ${IP}")\nEOF`));
+});
+test('unquoted heredoc: plain body lines are data, arithmetic does not execute', () => {
+  allowed(run(`cat <<EOF\nkimi -p "host ${IP}"\nEOF`));
+  allowed(run(`cat <<EOF\n$((1 + 2))\nEOF`));
+});

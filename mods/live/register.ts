@@ -3241,6 +3241,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // console v5 is opt-in while the 209-column suites still pin the v7.4 frame: AUTOPILOT_LIVE_V5=1 and the size switch (wide/geometry.ts) both have to hold
     const v5On = v74 && (await $.env.get('AUTOPILOT_LIVE_V5').catch(() => undefined)) === '1'
     const wasWide = bandWide
+    const wasDock = decideDock
     // the switch reads the terminal's width, not the band's: once the host Pane docks (94 columns) both the band's bodyColumns and its viewport
     // drop to the main column (209x49: 115), and switching on those would close the Pane, widen the band again and reopen it on every draw
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
@@ -3250,6 +3251,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
+    // decideDock suppresses the band box (showBox) and draws in the host Pane, so entering it must open the Pane the same way bandWide does
+    if (decideDock && !wasDock && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) }
+    if (!decideDock && wasDock && wideHostOpen && !bandWide) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
     if (v74) {
       decideMaxRows = rows
       decideCols = paneWidth(columns)

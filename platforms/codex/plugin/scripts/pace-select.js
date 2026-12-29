@@ -1128,7 +1128,10 @@ function selectEngine({
   const quotaUnknown = new Set(Array.isArray(pace.unknown) ? pace.unknown : []);
   // Admit seats without a usable reading whose own non-quota gates already passed.
   for (const [poolName, entry] of readyPools.entries()) {
-    if (quotaUnknown.has(entry.key) && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
+    // A stale 100% reading whose reset is still ahead stays full (weekly_full), not unknown.
+    const fullReset = finiteNum(pace.weekly_full?.[entry.key]?.resets_at_ms);
+    const stillFull = pace.weekly_full?.[entry.key] !== undefined && (fullReset === null || fullReset > selectClock.getTime());
+    if (quotaUnknown.has(entry.key) && !stillFull && !bestByKey.has(entry.key) && !overCeiling.has(entry.key)) {
       bestByKey.set(entry.key, { key: entry.key, entry, low: false,
         reading: { pool: poolName, slack: null, used_pct: null, expected_pct: null, score: null, status: 'unknown' } });
     }
@@ -1465,8 +1468,11 @@ function selectEngine({
   const priorityRank = key => { const i = priorityList.indexOf(key); return i < 0 ? Infinity : i; };
   const statusRank = readingStatusRank;
   known.sort((a, b) => {
-    const aUnknown = quotaUnknown.has(a.key) && a.reading.used_pct === null;
-    const bUnknown = quotaUnknown.has(b.key) && b.reading.used_pct === null;
+    // Paid free slots and the cannot-exhaust pick keep their own tier below.
+    const isUnknown = (h) => quotaUnknown.has(h.key) && h.reading.used_pct === null
+      && h.paidFreeSlot === undefined && h.cannotExhaust === undefined;
+    const aUnknown = isUnknown(a);
+    const bUnknown = isUnknown(b);
     if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (legacyRoute) {
       const aL = legacyRank.get(a.key);

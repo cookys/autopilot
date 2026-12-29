@@ -30,3 +30,7 @@ test('agy pools are independent, and 96 remains usable while 100 is full', () =>
   assert.equal(select([row('codex', 96)], ['codex']).result.engine, 'codex');
   assert.notEqual(select([row('codex', 100)], ['codex']).result.engine, 'codex');
 });
+
+test('a stale 100% reading with the reset ahead stays full', () => {
+  assert.notEqual(select([row('codex', 100, { stale: true })], ['codex']).result.engine, 'codex');
+});

@@ -2632,7 +2632,7 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
     assert.match(grokDiffModel.stderr, /pace: grok is at 100% of its 7-day window/);
 
     const multiPace = structuredClone(pace);
-    multiPace.rows.find(r => r.pool === 'codex A').used_pct = 90;
+    multiPace.rows.find(r => r.pool === 'codex A').used_pct = 100;
     multiPace.rows.find(r => r.pool === 'agy').used_pct = 90;
     multiPace.rows.push({ pool: 'agyclaude', class: 'other', used_pct: 0, expected_pct: 60, stale: false, hours_to_reset: 12, reset_at: '2026-11-17T12:00:00.000Z', seen_at: '2026-11-16T23:00:00Z', status: 'ok' });
     const multiPacePath = path.join(dir, 'pace-multi.json');
@@ -2640,7 +2640,7 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
 
     const codexOnly = cli(['--role', 'implementer', '--dispatch', '--pace', multiPacePath, '--named-runner', 'codex']);
     assert.equal(codexOnly.status, 0, codexOnly.stderr);
-    assert.match(codexOnly.stderr, /pace: codex is at 90% of its 7-day window/);
+    assert.match(codexOnly.stderr, /pace: codex is at 100% of its 7-day window/);
 
     const agyOnly = cli(['--role', 'implementer', '--dispatch', '--pace', multiPacePath, '--named-runner', 'agy']);
     assert.equal(agyOnly.status, 0, agyOnly.stderr);
@@ -3020,7 +3020,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
     // Over-ceiling fresh row is still blocked even if status were ALERT_behind.
     const overCeilingPace = priorityPace([
       paceRow('agy', 10, 50, { hours_to_reset: 4 }),
-      paceRow('kimi', 90, 95, { status: 'ALERT_behind', hours_to_reset: 10, seen_at: '2026-11-18T06:00:00Z' }),
+      paceRow('kimi', 100, 95, { status: 'ALERT_behind', hours_to_reset: 10, seen_at: '2026-11-18T06:00:00Z' }),
     ]);
     const overRes = selectEngine({
       pace: overCeilingPace,

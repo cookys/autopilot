@@ -54,7 +54,7 @@ Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-t
 | architecture | astra or neon (external pool, two proposals) | both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable | keep the existing interface -> sonnet | inference n=3 |
 | plan review | sonnet, one round, with a counterexample | a blocking dispute remains after one round -> fable, at most 2 rounds | missing field -> script; GLM barred | partial |
 | solution search / research | non-private: neon; private or transcript: sonnet | two rounds with no usable conclusion -> fable, read-only | one known source -> local excerpt | inference n=2 |
-| implementation | foreman 依序 grok 4.7 low → cursor 的 grok → sonnet 5.6 → gpt-6.1-terra，前一家額度用完或起不來換下一家；實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
+| implementation | foreman 依序 grok 4.7 low → cursor 的 grok → gpt-6.1-terra → sonnet 5.6，前一家額度用完或起不來換下一家；不需要機隊工具的工頭先派 grok / cursor grok / terra 裡有額度的，要機隊工具或跨席協調才開 Claude；實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
 | code review | sonnet, sha and file list locked | permissions, safety gate, data migration, live pin, or >300 lines -> fable | formatting -> lint; GLM barred | partial |
 | debug | sonnet | two root-cause hypotheses both reproduced and rejected -> astra, then fable | known error code -> local compare | inference n=2 |
 | test writing | local GLM (spec locked) | reviewer catches a false green -> sonnet | same-shape boundary -> parameterized generator | inference |

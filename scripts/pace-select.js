@@ -656,11 +656,13 @@ function validConfirmedAt(v, nowMs) {
   return !Number.isNaN(t) && t <= nowMs;
 }
 
-// Owner confirmation for the claude-native implementer fallback, from the
-// canonical config path (lib/config-path.js configPath) — implementer_claude_native.confirmed_at.
+// Owner confirmation for the claude-native implementer fallback: <HOME>/.autopilot/config.json,
+// implementer_claude_native.confirmed_at. Same path rule as run-approval.js
+// cnativeConfigPath — AUTOPILOT_CONFIG_FILE overrides are ignored here on
+// purpose, so a caller cannot point the gate at a self-made confirmed config.
 function claudeNativeConfirmedFromConfig(env, nowMs) {
   try {
-    const file = require('./lib/config-path.js').configPath({ env, home: resolveHome(env) });
+    const file = path.join(resolveHome(env), '.autopilot', 'config.json');
     const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
     const v = cfg && cfg.implementer_claude_native && cfg.implementer_claude_native.confirmed_at;
     return validConfirmedAt(v, nowMs);

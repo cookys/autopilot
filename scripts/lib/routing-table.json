@@ -188,6 +188,10 @@
       "kimi"
     ],
     "priority": {
+      "implementer": [
+        "agy",
+        "codex"
+      ],
       "reviewer": [
         "agy",
         "grok",
@@ -238,7 +242,8 @@
     },
     "role_models": {
       "implementer": {
-        "deepseek-flash": "opencode-go/deepseek-v4.1-flash",
+        "agy": "gemini-helium-low",
+        "codex": "gpt-6.1-terra",
         "minimax": "MiniMax-M4"
       },
       "reviewer": {

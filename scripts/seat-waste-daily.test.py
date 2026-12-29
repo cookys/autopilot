@@ -130,7 +130,25 @@ if argv[:1] == ['tasks']:
     rc = os.environ.get('STUB_TASKS_RC')
     if rc:
         sys.exit(int(rc))
-    emit(read_file_env('STUB_TASKS_FILE') or '[]')
+    # 計數本次 tasks 呼叫（STUB_FLEET_LOG + '.tasks-count'）：第二次起若設
+    # STUB_TASKS_SECOND_FILE 則回該檔（指標 3 雙讀覆核）；未設時行為不變。
+    count = 0
+    log = os.environ.get('STUB_FLEET_LOG')
+    if log:
+        count_path = log + '.tasks-count'
+        try:
+            with open(count_path, 'r', encoding='utf-8') as handle:
+                count = int(handle.read().strip() or '0')
+        except (OSError, ValueError):
+            count = 0
+        count += 1
+        with open(count_path, 'w', encoding='utf-8') as handle:
+            handle.write(str(count))
+    second = os.environ.get('STUB_TASKS_SECOND_FILE')
+    if count >= 2 and second:
+        emit(read_file_env('STUB_TASKS_SECOND_FILE') or '[]')
+    else:
+        emit(read_file_env('STUB_TASKS_FILE') or '[]')
     if os.environ.get('STUB_VANISH_AFTER_TASKS') == '1':
         # 取數最後一步 tasks 後自刪：dispatch spawn 時路徑已不存在 → OSError
         try:
@@ -162,7 +180,7 @@ if argv[:3] == ['seat', 'config', 'show']:
 if argv[:1] == ['dispatch']:
     address = argv[1] if len(argv) > 1 else ''
     opts = {}
-    for flag in ('--size', '--parent', '--dedupe-key'):
+    for flag in ('--size', '--priority', '--parent', '--dedupe-key'):
         if flag in argv and argv.index(flag) + 1 < len(argv):
             opts[flag] = argv[argv.index(flag) + 1]
     positionals = []
@@ -171,7 +189,7 @@ if argv[:1] == ['dispatch']:
         if skip_next:
             skip_next = False
             continue
-        if arg in ('--size', '--parent', '--dedupe-key'):
+        if arg in ('--size', '--priority', '--parent', '--dedupe-key'):
             skip_next = True
             continue
         if arg.startswith('--'):
@@ -197,6 +215,7 @@ if argv[:1] == ['dispatch']:
         with open(log, 'a', encoding='utf-8') as handle:
             handle.write(json.dumps({'title': title, 'seat': address,
                                      'address': address, 'size': opts.get('--size'),
+                                     'priority': opts.get('--priority'),
                                      'parent': opts.get('--parent'),
                                      'dedupe_key': opts.get('--dedupe-key'),
                                      'body': body},
@@ -805,12 +824,14 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(len(created), 3)
         self.assertEqual([c['seat'] for c in created],
                          [SEAT_A, SEAT_AP, SEAT_AP])
-        # dispatch 參數：--size S／--parent none／--dedupe-key 指標 1 用 finding
-        # 席、指標 2／3 機隊級用 fleet
+        # dispatch 參數：--size S／--priority P2／--parent 系列父單／--dedupe-key
+        # 指標 1 用 finding 席、指標 2／3 機隊級用 fleet
         self.assertEqual([c['address'] for c in created],
                          [SEAT_A, SEAT_AP, SEAT_AP])
         self.assertTrue(all(c['size'] == 'S' for c in created))
-        self.assertTrue(all(c['parent'] == 'none' for c in created))
+        self.assertTrue(all(c['priority'] == 'P2' for c in created))
+        self.assertTrue(all(c['parent'] == '01MAX8W9379E3BY42XWMKYMGNG'
+                            for c in created))
         self.assertEqual([c['dedupe_key'] for c in created],
                          [f'seat-waste:1:{SEAT_A}', 'seat-waste:2:fleet',
                           'seat-waste:3:fleet'])
@@ -861,9 +882,70 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]['address'], SEAT_A)
         self.assertEqual(created[0]['size'], 'S')
-        self.assertEqual(created[0]['parent'], 'none')
+        self.assertEqual(created[0]['priority'], 'P2')
+        self.assertEqual(created[0]['parent'], '01MAX8W9379E3BY42XWMKYMGNG')
         self.assertEqual(created[0]['dedupe_key'], f'seat-waste:1:{SEAT_A}')
-        self.assertEqual(len(self.history()['opened']), 1)
+        opened = self.history()['opened']
+        self.assertEqual(len(opened), 1)
+        # stub 預設回 01MAX8W9379E3BY42XWMK00000（count=0），opened task_id 為 26 碼單號
+        self.assertEqual(opened[0]['task_id'], '01MAX8W9379E3BY42XWMK00000')
+        self.assertRegex(opened[0]['task_id'], r'^[0-9A-Z]{26}$')
+
+    def _m3_confirm_env(self, second_tasks):
+        # 只放非終態滯單列（updated_at 遠早於 NOW_MS 04:00Z）；seats 給 []、
+        # usage 給 {} → 指標 1 讀不到、指標 2 可派單/空路皆不達門檻、指標 4
+        # 單列不成組，其他指標不誤觸。第二次 tasks 呼叫回 second_tasks。
+        stale_row = [{'task_id': '01MAX8W9379E3BY42XWMK000610',
+                      'title': '滯單', 'state': 'running', 'assignee': SEAT_A,
+                      'created_at': '2026-12-28T20:00:00Z',
+                      'updated_at': '2026-12-29T00:30:00Z'}]
+        env = self.live_stub_env(stale_row, [], {})
+        env['STUB_TASKS_SECOND_FILE'] = write_json(
+            os.path.join(self.tmp, 'tasks-second.json'), second_tasks)
+        return env
+
+    def test_metric3_confirm_below_threshold_second_read_does_not_open(self):
+        # 第一次滯單 1、覆核讀數 0 → 未 confirmed：無指標 3 finding、不開指標 3 單，
+        # 列印同時出現首次與覆核數字
+        env = self._m3_confirm_env([])
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               '--max-tickets', '10', '--seat-prefix', PREFIX,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn(3, {f['metric'] for f in self.history()['findings']})
+        self.assertEqual(self.creates(), [])
+        doc = self.history()
+        self.assertEqual(doc['metrics']['m3']['stale'], 1)
+        self.assertEqual(doc['metrics']['m3']['confirm_stale'], 0)
+        self.assertFalse(doc['metrics']['m3']['confirm_fired'])
+        m3_line = [ln for ln in proc.stdout.splitlines() if ln.startswith('指標3')][0]
+        self.assertIn('指標3 超過兩小時沒人動：1 張（首次）／0 張（覆核未達門檻', m3_line)
+        self.assertNotIn('→ 觸發', m3_line)
+
+    def test_metric3_confirm_both_reads_fire_opens_ticket(self):
+        # 兩次都滯單 >=1 → confirmed：指標 3 finding 產出、--ticket-to 下開出單
+        stale_row = [{'task_id': '01MAX8W9379E3BY42XWMK000620',
+                      'title': '滯單', 'state': 'running', 'assignee': SEAT_A,
+                      'created_at': '2026-12-28T20:00:00Z',
+                      'updated_at': '2026-12-29T00:30:00Z'}]
+        env = self._m3_confirm_env(stale_row)
+        proc = self.run_script('--live', '--now-ms', str(NOW_MS),
+                               '--state-dir', self.state, '--ticket-to', SEAT_AP,
+                               '--max-tickets', '10', '--seat-prefix', PREFIX,
+                               fleet=self.stub, extra_env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(3, {f['metric'] for f in self.history()['findings']})
+        created = self.creates()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]['dedupe_key'], 'seat-waste:3:fleet')
+        doc = self.history()
+        self.assertEqual(doc['metrics']['m3']['stale'], 1)
+        self.assertEqual(doc['metrics']['m3']['confirm_stale'], 1)
+        self.assertTrue(doc['metrics']['m3']['confirm_fired'])
+        m3_line = [ln for ln in proc.stdout.splitlines() if ln.startswith('指標3')][0]
+        self.assertIn('指標3 超過兩小時沒人動：1 張（首次）／1 張（覆核，門檻 >2 小時） → 觸發',
+                      m3_line)
 
     def test_dispatch_deduped_hit_skips_without_opening(self):
         tasks, seats, usage = self.four_finding_snapshot()
@@ -1996,6 +2078,11 @@ class SeatWasteDailyTest(unittest.TestCase):
         self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
         self.assertEqual(len(self.creates()), 3)   # 舊版：4（失敗不計上限）
         self.assertIn('每日上限 3', proc3.stdout)
+        # 反向對照補齊：STUB_CREATE_MODE='fail' 的 live 執行（有 finding）→
+        # history opened 為空、errors 含「開單失敗」、結束碼 1（見上）
+        doc3 = self.history(state3)
+        self.assertEqual(doc3['opened'], [])
+        self.assertTrue(any('開單失敗' in e for e in doc3['errors']), doc3['errors'])
 
     def test_spawn_error_create_is_ambiguous_and_stops(self):
         # spawn-ambiguity：AUTOPILOT_FLEET_BIN 指向的路徑在 dispatch 時已不存在

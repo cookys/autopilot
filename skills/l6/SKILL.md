@@ -15,7 +15,7 @@ except verification AUTHORING is ALSO leaf-dispatched to a heterogeneous engine;
 depth-0 remains pure orchestration.
 
 Hard rules:
-- At every size including XS, never skipped, before any TaskCreate, branch, worktree, runner, or model effect (managed campaign:
+- At every size including XS, never skipped, before any branch, worktree, runner, or model effect (managed campaign:
   [hetero-impl-loop](../l5/references/hetero-impl-loop.md) step 6, after step 5b's pre-marker plan review), size per [dev-flow Sizing](../dev-flow/SKILL.md#sizing) (prose `M!` = `--size M --urgent`) and run
   `node <plugin>/scripts/session-mode.js set --level l6 --size <XS|S|M|L|XL> [--urgent] [--bug] --repo-root <repo>`; `--size` is required.
   `--solo` uses `set --level l3 --entry-level l6 --fallback solo --size <size> [--urgent] [--bug]`; a recorded
@@ -25,6 +25,7 @@ Hard rules:
   Mission prepare/grant may not.
   A new task after the previous one finished (not a resume) runs `set --new-task --level <the live level> --size <size> [--urgent] [--bug]`
   instead of the entry `set` (level unchanged; urgent and bug do not carry over).
+- unit record: first post-admission step — record one implementation unit per admitted graph node on the fleet task before any other effect.
 - **Delegate the labor, never the trust**: depth-0 still EXECUTES committed
   artifacts, runs the mechanical checks, judges convergence-by-verification, and
   holds merge authority. A dispatched green or reviewer pass is never

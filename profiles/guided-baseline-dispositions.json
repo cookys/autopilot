@@ -2894,6 +2894,30 @@
       "content_hash": "104d87a1b75d797f59f6fb5d385812e5a4497ee73a1763719114c1dde097591a",
       "disposition": "removed",
       "rationale": "P0 skills/dev-flow/SKILL.md:660 (\"- Completeness scan on new handlers/routes (invisible data loss)\"). Removed by the dev-flow completeness-scan detail line, compacted by the same r12j revision. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "b0e7592d41bcc1181f2f49c69c96c6d7604d26e48d347866b08823dc538ff2cb",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "58b4e49be8647431ee4bb04d8ea1edb8c1fd537d89745759bb42d4a73862dc19"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:86 (Normal mode: dev-flow -> ask user at each decision point). Rewritten by the 12-section revision (01MASS4PA7WS9JVMVZZHWRRP2Q, r12s): normal mode decides and records, stopping only at an authority boundary or a Goal change; the ask-user-at-each-decision wording is the slow-down pattern this task removes. Successor is current skills/ceo-agent/SKILL.md:79."
+    },
+    {
+      "content_hash": "1e1e11f0a5e83b22a95907024ec9a2afcee7324e3f87c2e785ed92efe5801c05",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "6463148e182ef8592724b7b199d500ede8fc77c0ba6f8da9a738d35e87be0dbb"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:87 (CEO mode: dev-flow -> CEO decides within DOA / only escalate at DOA boundary, two lines). Merged into one line by the 12-section revision (01MASS4PA7WS9JVMVZZHWRRP2Q, r12s); wording unchanged. Successor is current skills/ceo-agent/SKILL.md:80."
+    },
+    {
+      "content_hash": "bc86322816e60b308b928752060a1c98aecf1312c723d59fcd6709a2f6ae9663",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "6463148e182ef8592724b7b199d500ede8fc77c0ba6f8da9a738d35e87be0dbb"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:88 (continuation line of the two-line CEO mode entry: -> only escalate at DOA boundary). Merged into the single CEO mode line by the 12-section revision (01MASS4PA7WS9JVMVZZHWRRP2Q, r12s). Successor is current skills/ceo-agent/SKILL.md:80."
     }
   ]
 }

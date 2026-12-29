@@ -67,7 +67,7 @@ path, the foreman heartbeats it, and depth-0 watches
 on CC; `--once` snapshot **only at a stage boundary** elsewhere). Ritual +
 report-only discipline: front-door § "Live sensing". Foreman wait on leaves is
 notification-only — see `/l5` Hard rules and `scripts/check-foreman-polling.js`,
-and pair every background wait with a dead-man timer (task notifications drop).
+and wait with `fleet watch` with `timeout_s` bound to the fleet task (task notifications drop).
 
 The rail emits a waiting condition event when a hand stops with question_suspected.
 When a CONDITION line disagrees with what you expect, get the on-disk picture
@@ -329,7 +329,7 @@ Full recipe, brief template and receipts: `evidence/2026-09-18-parallel-kimi-for
 **Foremen via hetero dispatch (measured 2026-09-19, v2.36.71: six units, 15 hand commits, ~3 h wall incl. two sweep-driven fixture rounds; spawn path updated off the Claude Agent tool).**
 Same clone-per-unit shape, but depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (工頭引擎由 resolver 解析、實作手走 `implementer_ladder: auto`), not a Claude `Agent` subagent and not `dispatch-foreman.sh`
 (kimi-only). What the brief must then carry: the hand dispatch runs with the Bash tool's `run_in_background: true` (a 40-min
-foreground call hits the tool timeout) paired with a background dead-man (`sleep N; echo WAKE-<unit>`) started in the SAME turn,
+foreground call hits the tool timeout) waited on with `fleet watch` with `timeout_s` bound to the fleet task, started in the SAME turn,
 and the foreman ends its turn — on any wake it checks `rc=` in the dispatch stderr, else waits once more via
 `wait-dispatch-results.js --timeout 500`; every rail call is prefixed `env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID`
 so the hand's suites cannot read the depth-0 marker; do not open that foreman as a Claude Agent brief (`Engine: sonnet` / `Role: worker`). Launch it with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`;

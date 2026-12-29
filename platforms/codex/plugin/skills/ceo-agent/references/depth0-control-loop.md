@@ -33,15 +33,17 @@ node <plugin>/scripts/session-mode.js set --level l3 --entry-level lN \
   --fallback precondition_failed --repo-root <repo>
 ```
 
-This command must complete before TaskCreate, branch, worktree, runner, model, or inline
+This command must complete before branch, worktree, runner, model, or inline
 implementation effects. `READY` is required in enforce mode. `SHADOW` records `admitted` and
 `would_block` but is not authority. `LEGACY` preserves off-mode execution. Corrupt, expired,
 absent, or foreign prior session markers are observations only and can never replace the fresh
 policy/graph/source check.
 
+unit record — first post-admission step: record one implementation unit per admitted graph node on the fleet task before any branch, worktree, runner, model, or inline implementation effect.
+
 Source `Phase`/`P0..PN` headings, modules, tests, verification authoring, reviewer seats, and
 retries are provenance/coverage or gates inside caller-authored bounded deliverables. Only
-admitted graph nodes become implementation TaskCreates. A fallback, failed test, review round,
+admitted graph nodes become implementation units recorded on the fleet task. A fallback, failed test, review round,
 or repair consumes the same node's gate-attempt budget; it cannot create a new node or reset
 admission. Routing admission is not the durable Mission grant: forward its exact policy/graph
 binding into `mission prepare`/`grant` when that runtime is active, without inventing lineage,
@@ -110,11 +112,8 @@ merge authority, and it is absent on non-CC hosts — never a dependency of the 
 - Pick a wall-clock deadline and a round cap before dispatch (a small fixed
   default, e.g. 30 min / 3 rounds, scaled to task size). **Token-estimate budget
   is deferred** (needs a counting source — Open Q3).
-- Arm the deadline with a **one-shot background Bash**, not a Monitor sleep loop —
-  e.g. `Bash(command: "sleep 1800; echo DEADLINE_HIT", run_in_background: true)`;
-  when the `DEADLINE_HIT` notification wakes you, `TaskStop` the foreman if still
-  running. (Kill the background timer once the foreman returns normally, else it
-  fires a harmless stale event at the cap.) The wall-clock itself is plain
+- Arm the deadline with `fleet watch` (with `timeout_s`), bound to the fleet task;
+  when it wakes you, `TaskStop` the foreman if still running. The wall-clock itself is plain
   depth-0 timing (no new primitive). Foremen must not use this timer to wait on
   leaves.
 - **On timeout or cap-hit, judge by git artifacts BEFORE acting.** Read the foreman
@@ -164,10 +163,8 @@ Use this 7-step recovery sequence:
    where `buffer_secs` avoids exact-boundary wake and `jitter_secs` reduces herd
    collisions on shared accounts.
 4. Schedule the wakeup using one of the real wakeup primitives:
-   - Primary: one-shot `Bash(run_in_background: true)` timer, e.g.
-     `Bash(command: "sleep ${delay}; echo QUOTA_WAKEUP", run_in_background: true)`
-     — the host task-notification wakes the session; do not Monitor-loop or
-     poll from a live turn.
+   - Primary: `fleet watch` with `timeout_s` set to the delay, bound to the fleet task
+     — it wakes the session; do not poll from a live turn.
    - Alternate portability path: `"/loop"` with a self-throttled checkpointed prompt
      that waits until `now >= wake_at` before leaving reset mode.
 5. On wakeup, run the **separate probe budget** first against the endpoint that maps to
@@ -535,14 +532,14 @@ drives the batch. The deterministic git/artifact/merge/telemetry/reap rails live
 [`scripts/dispatch-batch.sh`](../../../scripts/dispatch-batch.sh) (full contract:
 [`references/batch-dispatch.md`](../../../references/batch-dispatch.md)); the loop below
 is the harness-only half a shell cannot do (it holds N `agentId`s and uses
-`Agent`/`Monitor`/`TaskStop`, which are **not shell-callable**).
+`Agent`/`fleet watch`/`TaskStop`, which are **not shell-callable**).
 
 ```
 CEO depth-0 loop (clock owner)
 ├─ 1. dispatch-batch.sh plan  → ENFORCE single-base; collision-safe branches; advisory propose
 ├─ 2. telemetry t_dispatch    → start the Amdahl clock
 ├─ 3. Agent(run_in_background, isolation:"worktree") ×N  → hold N agentIds (one per unit)
-├─ 4. Monitor for all-N completion (or budget cap → TaskStop ALL + escalate)
+├─ 4. Wait for all-N completion via fleet watch / task notifications (or budget cap → TaskStop ALL + escalate)
 ├─ 5. telemetry t_all_committed
 ├─ 6. dispatch-batch.sh verify  → per-unit outcome table + ALL-OR-NOTHING verdict
 │        any non-committed OR undeclared touch ⇒ TaskStop survivors, GC worktrees, ESCALATE
@@ -653,7 +650,7 @@ machine-local `~/.autopilot/config.json`, and never touches a version-controlled
   `--base "$(git rev-parse HEAD)"` to `dispatch-hetero.sh` instead.
 - **`git worktree prune` alone is a no-op** on an on-disk worktree — `remove
   --force` first.
-- **Cross-platform**: `/lN`, `Agent(run_in_background)`, `TaskStop`, and `Monitor`
+- **Cross-platform**: `/lN`, `Agent(run_in_background)`, `TaskStop`, and `fleet watch`
   are Claude-Code-deep. On other agents the front-door may degrade to `--solo`
   (inline CEO), but it still runs the same Mission routing admission first. Only the
   offload topology depends on the CC primitives.

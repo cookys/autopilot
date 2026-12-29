@@ -54,13 +54,14 @@ except the IMPLEMENTER is a heterogeneous engine driven through the canonical
 (`bin/autopilot.js` → campaign controller → `dispatch-hetero.sh`).
 
 Hard rules:
-- At every size including XS, never skipped, before any TaskCreate, branch, worktree, runner, or model effect (managed campaign:
+- At every size including XS, never skipped, before any branch, worktree, runner, or model effect (managed campaign:
   [hetero-impl-loop](references/hetero-impl-loop.md) step 6, after step 5b's pre-marker plan review), size per [dev-flow Sizing](../dev-flow/SKILL.md#sizing) (prose `M!` = `--size M --urgent`) and run
   `node <plugin>/scripts/session-mode.js set --level l5 --size <XS|S|M|L|XL> [--urgent] [--bug] --repo-root <repo>`; `--size` is required.
   The `--solo` / precondition-degradation / `--new-task` set variants: `references/level5-detail.md` § session-mode set variants.
   The command admits canonical Mission policy/graph/source
   coverage before writing the marker. Topology may change; its admission digest and later
   Mission prepare/grant may not.
+- unit record: first post-admission step — record one implementation unit per admitted graph node on the fleet task before any other effect.
 - The roster from [`../../scripts/resolve-review-loop.sh`](../../scripts/resolve-review-loop.sh)
   is the ONLY source of truth — never hardcode model/runner/effort inline; implementer ladder rung 0 first.
 - Implementation dispatch uses an **immutable base SHA**; verification is by **git

@@ -127,7 +127,7 @@
     "hooks/plain-session-root.test.js:65:spawnSync",
     "hooks/plain-session-root.test.js:74:spawnSync",
     "hooks/plain-session-root.test.js:159:spawnSync",
-    "hooks/pm-dispatch-plan-guard.test.js:75:spawnSync",
+    "hooks/pm-console.test.js:75:spawnSync",
     "hooks/pm-output-cap.test.js:52:spawnSync",
     "hooks/pm-output-cap.test.js:483:spawnSync",
     "hooks/pm-output-cap.test.js:514:spawnSync",

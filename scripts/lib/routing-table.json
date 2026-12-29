@@ -331,7 +331,8 @@
   "local_first": {
     "_why": "PM 01M9AHW4FQ 裁 A：讀檔整理類子代理本地 ready 走本地，否則照表。PM 01M9K9EM79 追加：implementer 依 12-10 實作交本機裁定加入，限 qwen_local。",
     "enabled": true,
-    "roles": ["hands", "implementer"],
+    "roles": ["hands", "implementer", "fast-worker", "test-runner"],
+    "role_endpoints": { "implementer": ["qwen_local"] },
     "endpoints": ["glm_local", "qwen_local"],
     "size_model_order": { "XS": ["qwen4-a3b"], "S": ["qwen4-a3b"], "M": ["glimmer-1.5"], "S_compile": ["qwen-local"], "L": ["GLM-5.3-Flash"], "XL": ["GLM-5.3-Flash"] },
     "switch_order": {

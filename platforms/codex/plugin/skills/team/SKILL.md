@@ -71,18 +71,11 @@ TeamCreate:
   description: "<one-line description>"
 ```
 
-### Create Tasks
+### Record Work Units
 
-One task per parallelizable work unit:
-```
-TaskCreate:
-  subject: "Phase N: <specific work>"
-  description: "Full description including:
-    - Files to modify
-    - Completion criteria
-    - Verification method"
-  activeForm: "Working on Phase N"
-```
+Record the division of labour on the fleet task: one entry per parallelizable work unit, with
+subject, full description (files to modify, completion criteria, verification method), and
+active form.
 
 ### Spawn Teammates
 

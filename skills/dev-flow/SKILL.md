@@ -86,10 +86,10 @@ and continue. A "no" changes the approach; "unsure" → first make the smallest 
 | diagnose (bug) | See it fail (test or reproduction) before editing. `autopilot:debug` unless the cause is known. State the root cause in one sentence before leaving. L/XL also run the entry gates | L/XL: [entry-gates](references/entry-gates.md) |
 | research, proposal | Only what the probe's `eligible_max` calls for; choose the recommended option yourself and record it in the plan; open a card only at a boundary or when the Goal changes | [entry-gates](references/entry-gates.md#research-when-classify-reports-eligible_max-above-u0) |
 | plan | M: entry gates 1–5, then unit list, verify command, acceptance, written to a file. L, XL: plan file under `<plans_dir>`, no code before it; three-family consult only for hard-to-revert or shared-architecture work, otherwise implement directly | [entry-gates](references/entry-gates.md#plan) |
-| plan-review | L, XL only, and only for hard-to-revert or shared-architecture work: invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip. All other sizes proceed directly | [unit-loop](references/unit-loop.md) |
+| plan-review | M, L, XL: invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. For M, either a direct plan review or, only when `plan_review` resolves to `off`, an opt-out receipt (`node scripts/hetero-review-loop.js opt-out --phase <phase> --knob plan_review --ledger <ledger> --repo-root <repo>`, validated by `check-phase-review-receipt.js --ledger <ledger> --phase <phase> --branch <b>`) passes. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip | [unit-loop](references/unit-loop.md) |
 | implement | Before the first edit answer 「這個任務做完，跑什麼命令能客觀證明？」 Do not ask "continue?" between units | M, L, XL: [unit-loop](references/unit-loop.md) |
 | verify | Run that command and read its output. Each unit: affected tests pass, commit, and write one line on the ticket | M, L, XL: [unit-loop](references/unit-loop.md#verify) |
-| code-review | Blocking hetero review before merge only for shared core, credentials, data migration, and root tools — reviewed by a reviewer from a different family than the author, at any size; other diffs merge, then review in background | [unit-loop](references/unit-loop.md) |
+| code-review | A valid code-review receipt is required before merge at every size (urgent-low excepted): `scripts/land-branch.js` refuses a non-`SHIP-AS-IS` review or a review whose `head_sha` is not the branch tip, so merging first and reviewing in the background is not accepted. Only findings on shared core, credentials, data migration, and root tools — or a finding with a reachable failure scenario — block the merge, by a reviewer from a different family than the author; other findings are dispositioned non-blocking in the review | [unit-loop](references/unit-loop.md) |
 | qc-gate | XS, S: project gate (default lint + test), no feature beyond the goal; money, auth/security or production protocol ⇒ `autopilot:quality-pipeline`. M, L, XL: `autopilot:quality-pipeline`, at most 3 fix rounds. Then commit; a bug's message states root cause, what was wrong, how it is fixed | |
 | finish | Invoke `autopilot:finish-flow`; it owns merge, archive and branch/worktree cleanup (`scripts/finish-hygiene-check.sh` exits 0). Never inline it | [unit-loop](references/unit-loop.md#finish) |
 
@@ -105,7 +105,7 @@ and continue. A "no" changes the approach; "unsure" → first make the smallest 
 
 Mutating campaigns enter through `engine implement-review --campaign-contract <campaign.json>`.
 
-#### Scope Completeness Audit (MANDATORY before phase TaskCreate)
+#### Scope Completeness Audit (MANDATORY before the first unit)
 
 L, XL: walk the dimension checklist in [entry-gates](references/entry-gates.md#scope-completeness-audit--checklist), and map every requirement the user stated to a unit. One that maps to nothing fails the audit.
 
@@ -138,4 +138,6 @@ User may request skipping process steps. When overridden:
 ## Mission Routing Override
 
 Project governance configures `mission_convergence` ⇒ read [session-rules](references/session-rules.md#mission-routing-override) and run `scripts/mission-routing-admission.js` before any
-TaskCreate, branch, worktree, runner or model effect; it overrides every unit rule above.
+branch, worktree, runner or model effect; it overrides every unit rule above.
+
+- unit record: first post-admission step — record one implementation unit per admitted graph node on the fleet task before any other effect.

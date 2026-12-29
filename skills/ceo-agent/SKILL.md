@@ -76,9 +76,8 @@ Non-negotiable principles during execution. These complement (not duplicate) qua
 CEO Agent **wraps** dev-flow, not replaces it:
 
 ```
-Normal mode:  dev-flow -> ask user at each decision point
-CEO mode:     dev-flow -> CEO decides within DOA
-                       -> only escalate at DOA boundary
+Normal mode:  dev-flow -> decide and record; stop only at an authority boundary or a Goal change
+CEO mode:     dev-flow -> CEO decides within DOA; only escalate at DOA boundary
 ```
 
 When the owner must decide, open a card with `node scripts/open-decision.js open` because a card needs a question, at least two options, a recommendation and a reason (`--category <money|identity|presence|goal|public-release|unbackable-loss|authority>`, required: only these seven kinds of question reach the operator, anything else you or the PM decide (exit 7); `--executor <address>`, required, who carries out the answer (the PM address for a card the PM handles itself); `--question`, repeated `--option <label>::<description>`, `--recommendation <label>`, `--why <reason>`, and `--not-authorized <boundary>[:<why the owner must decide>]`, required; boundary is `read_only|reversible|external|irreversible|goal-change|scope-expansion|resources-2x|red-line`, and a class your DOA lets you decide alone is refused: decide it yourself), write the printed id in the reply, act on an owner line starting `[待決回覆]`, then `node scripts/open-decision.js close --id <id>` ([`references/review-page.md`](../../references/review-page.md) decisions; [`references/mods.md`](../../references/mods.md)).
@@ -263,10 +262,9 @@ When encountering these, pause and propose:
 3. IF M/L/XL (multi-deliverable work):
    a. Create feature branch
    b. (L/XL) **Scope Completeness Audit** — first task, per dev-flow's canonical `#### Scope Completeness Audit (MANDATORY before phase TaskCreate)`; status lives on the fleet task, no project dir/README.
-   c. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND both forcing-function tasks:
-      "intent: skill routing — invoke required skills for all affected code areas" and
-      "finish: invoke autopilot:finish-flow". Both are NON-OPTIONAL — missing either =
-      failed intent gate.
+   c. Record phases (P0..PN; each phase is a graph `unit`) on the fleet task, with skill routing
+      (invoke required skills for all affected code areas) and `finish: invoke autopilot:finish-flow`.
+      Both are required.
    Status lives on the fleet task, not in a local project dir/README/INDEX; open a plan
    file only for cross-seat plans. "I'll track it mentally" is NOT acceptable.
    Review layers (per-phase verifier, one hetero code review on the full diff, qc gate): `node scripts/stage-graph.js nodes --size <size>`; strength per `scripts/resolve-review-loop.sh`.
@@ -400,6 +398,7 @@ node <plugin>/scripts/mission-routing-admission.js \
   --repo-root <repo> --level <entry-level>
 ```
 
+- unit record: first post-admission step — in `READY`, record one implementation unit per admitted graph node on the fleet task before any other effect; keep the historical implementation sequence in a separate README ledger.
 - Enforce requires `READY`; shadow records `admitted`/`would_block` without claiming authority;
   off returns `LEGACY`.
 - Plan `Phase`/`P0..PN` headings, modules, reviewer seats, tests, retries, repairs, and fallbacks

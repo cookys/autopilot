@@ -74,7 +74,7 @@ Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-q
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **XS / S** | affected tests pass, then merge | shared core, credentials, data migration, and root tools excepted — reviewed before merge by a reviewer from a different family than the author, at any size; other diffs merge, then review in background |
+| **XS / S** | affected tests pass, then merge with a valid code-review receipt | A valid receipt is required before merge: `scripts/land-branch.js` refuses a non-`SHIP-AS-IS` review or a review whose `head_sha` is not the branch tip, so merging first and reviewing in the background is not accepted. Only findings on shared core, credentials, data migration, and root tools — or a finding with a reachable failure scenario — block the merge, by a reviewer from a different family than the author; other findings are dispositioned non-blocking in the review |
 | **M / L / XL** | test → scan → completeness → review | all steps |
 | **urgent (`!`)** | test → review | skip scan/completeness for speed |
 
@@ -107,11 +107,10 @@ Follow references/test-policy.md
 > that was missing (2026-06-26 methodology inventory).
 
 > **Long-running / CI-backed test commands (Claude Code only, capability-gated):** when the
-> test command is a remote CI run or a multi-minute build, prefer the **`Monitor`** tool over
-> re-running `gh run watch` in a busy-loop — Monitor runs the watch script in the background
-> and streams each output line back, re-invoking the session on change instead of polling.
-> This is optional leverage; on agents without Monitor, fall back to manual `gh run watch` /
-> re-checking by hand. See [references/multi-agent-portability.md §7](../../references/multi-agent-portability.md).
+> test command is a remote CI run or a multi-minute build, wait with `fleet watch` or run it in
+> the background — do not use the `Monitor` tool and do not re-check in the foreground in a
+> loop. This is optional leverage; on agents without `fleet watch`, fall back to a background
+> run and check the recorded output path. See [references/multi-agent-portability.md §7](../../references/multi-agent-portability.md).
 
 ### Completeness Gate (if not skip)
 

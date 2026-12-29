@@ -12,11 +12,11 @@ An operator answer to a decision card (message kind `decision_answer` or `decisi
   - Chat-downgraded delivery (the text ends with the verify sentence, which starts after a blank line with
     ``verify with `fleet decision verify ``): split at the LAST such marker and hash only the part before it.
 - Exit 0: act on the answer it prints, not on the received text. Exit 7, or a landing file under
-  `<git common dir>/fleet/decision-answers/` that fails verify: unverified; do not act; tell the operator.
+  `<git common dir>/fleet/decision-answers/` that fails verify: unverified; do not act; tell the PM.
 - Before acting on an answer the operator typed in chat to an open card, or before closing its ledger entry, run
   `fleet decision claim <card_id> --option <label>` (or `--free-text <text>`). Exit 3: the console answered first;
-  act on the printed answer and tell the operator. Exit 9 (courier unreachable): do not act and do not close the
-  entry; tell the operator the answer is held and retry the claim.
+  act on the printed answer and tell the PM. Exit 9 (courier unreachable): do not act and do not close the
+  entry; tell the PM the answer is held and retry the claim.
 - Relaying a claimed answer to another session: forward the claim JSON's `content` verbatim (not a summary); the
   hash is for integrity and lookup. Another host's `fleet decision verify` of a band (local) answer is
   `not_answered`: cross-host authorization is console-only. `content_hash_absent` on the owner host: the answer's text

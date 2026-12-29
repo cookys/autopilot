@@ -357,7 +357,7 @@ function parseTmpArgs(argv) {
   const out = { cmd: 'tmp', repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: 3, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
   for (let i = 1; i < argv.length; i += 1) {
     const k = argv[i];
-    const need = () => { if (argv[i + 1] === undefined) usage(`${k} needs a value`); i += 1; return argv[i]; };
+    const need = () => { if (argv[i + 1] === undefined || argv[i + 1] === '') usage(`${k} needs a value`); i += 1; return argv[i]; };
     if (k === '--tmpdir') out.tmpdir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
     else if (k === '--sizes') out.sizes = true;
@@ -3608,7 +3608,7 @@ function tmpMeasureBytes(p, st) {
     let total = 0;
     for (const name of fs.readdirSync(p)) {
       const child = path.join(p, name);
-      let cst; try { cst = fs.lstatSync(child); } catch { continue; }
+      let cst; try { cst = fs.lstatSync(child); } catch { return null; }
       const n = tmpMeasureBytes(child, cst);
       if (n === null) return null;
       total += n;
@@ -3621,7 +3621,7 @@ function tmpClassifyItem(tmpdir, name, st, now, olderThanDays, entries) {
   const kind = tmpResidue.classify(name, entries);
   const rawAge = (now - st.mtimeMs) / 86400000;
   const item = { name, path: full, kind, ageDays: Math.round(rawAge * 100) / 100, type: tmpItemType(st), reason: '' };
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const uid = typeof process.geteuid === 'function' ? process.geteuid() : null;
   if (uid !== null && st.uid !== uid) return { bucket: 'human', item: { ...item, reason: 'other_owner' } };
   if (kind === 'worktree' || kind === 'live' || kind === 'lock') {
     return { bucket: 'preserve', item: { ...item, reason: kind === 'worktree' ? 'worktree_use_scan_reap' : 'preserve_kind' } };
@@ -3655,7 +3655,7 @@ function runTmp(o) {
     const remaining = [];
     for (const item of buckets.deletable) {
       let st = null; try { st = fs.lstatSync(item.path); } catch { /* gone: recheck fails */ }
-      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      const uid = typeof process.geteuid === 'function' ? process.geteuid() : null;
       const stillOk = st !== null && (uid === null || st.uid === uid)
         && tmpResidue.classify(item.name, doc.entries) === item.kind
         && tmpResidue.AGE_DELETABLE.includes(item.kind)

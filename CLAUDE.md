@@ -7,6 +7,22 @@
 - Not goals now: 重排 P2–P5、白名單匯出與 public repo、角色套件往後排（不動派工與收尾路徑，理由見同單）；升 3.1、hosted CI 不做。
 - Source: 操作員在 PM 席親口說（ask a-1d6fdadb），PM 核於單 01M9JRP5TH85W6NATP2DBSAT2N（2026-12-11）。
 
+## 要做什麼、先看哪裡
+
+| 要做什麼 | 先看哪裡 |
+|---|---|
+| 架構與設計 | `docs/dev/architecture.md` |
+| 操作步驟 | `skills/`（各 `SKILL.md`） |
+| 腳本清單 | `docs/scripts-inventory.md`、`scripts/CLAUDE.md`、`docs/dev/scripts-index.md` |
+| 經驗與坑 | `.claude/knowledge/INDEX.md` |
+| 單況 | fleet task（`fleet tasks`） |
+| 帳號與引擎順序 | fleet repo `docs/architecture.md` 第 3.1 與第 4 節 |
+| 派工與審查 | `references/hetero-dispatch.md`、`skills/dev-flow/references/hetero-loops.md` |
+| 工作流程與單規矩 | `docs/dev/how-we-work.md` |
+| 版本 | `docs/dev/versioning.md` |
+
+寫新腳本或技能前先查清單，有八成像的就改現有的。
+
 ## 這個 repo 是你的
 
 長期維護：權責內壞了、過時、重複、沒測的，不等指示就修；修不了的進 backlog 並註明影響。
@@ -25,7 +41,7 @@
 - 隨時保留兩件預檢已過、可直接開工的工作；等 go 不空等。內部換版的 go 跟 PM 要，先 canary 再全面換。
 - 卡住只向 PM 或 lead 回報一次，附建議；等別人時寫帶型別的 waiting_on。
 - 同一件事失敗兩次，就換方法或換引擎。
-- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、`sleep`（單次或迴圈；`session-poll-warn` 只提醒迴圈）、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
+- 不輪詢：等待只用 fleet watch、背景完成通知或單上帶型別的等待；不用 session 排程、`sleep`、反覆讀同一狀態，不開子代理去等。子代理照這條，寫進 brief。
 - 一件可獨立驗收的交付物一張單；回覆、轉交、查數、席位操作不開單；沒做完沿用原單號；取消前每項未交付內容要有承接單號。
 - 單狀態、未結單處置、禁止事項、開單查同題、KR：見 [`docs/dev/how-we-work.md`](docs/dev/how-we-work.md)。
 
@@ -44,15 +60,15 @@
 
 其他 agent：[`AGENTS.md`](AGENTS.md)；[portability](references/multi-agent-portability.md)。
 
-[原始措辭](docs/dev/_archive/entry-docs/claude-md-detail.md)；2026-12-27 瘦身前全文見 [claude-md-2026-12-27.md](docs/dev/_archive/entry-docs/claude-md-2026-12-27.md)。session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,references,platforms,mods}/CLAUDE.md`；腳本裡組出的路徑不觸發載入，故漏了會出事的規則也留在本檔。
+[原始措辭](docs/dev/_archive/entry-docs/claude-md-detail.md)。session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,references,platforms,mods}/CLAUDE.md`；腳本裡組出的路徑不觸發載入，故漏了會出事的規則也留在本檔。
 
 ## 這個 repo 是什麼
 
-[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills, 3 methodology agents、62 hooks (61 wired, 1 disabled)。
+[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills、62 hooks (61 wired, 1 disabled)。
 
 ## Scripts（寧可腳本不靠判斷）
 
-**手寫機械步驟前先查 `scripts/`**（[指引](docs/dev/_archive/entry-docs/claude-md-detail.md#script-guidance)）：分組索引與全名單在 `scripts/CLAUDE.md`，說明在 [`docs/scripts-inventory.md`](docs/scripts-inventory.md)。
+**手寫機械步驟前先查 `scripts/`**：分組索引與全名單在 `scripts/CLAUDE.md`，說明在 [`docs/scripts-inventory.md`](docs/scripts-inventory.md)。
 
 - 新關卡：真事故、登記 gates-registry、14 天到期。
 - 每個新增或修改的檢查（gate、hook、scan）附反向對照：故意弄壞的案例先紅後綠（[evidence-discipline §58](references/evidence-discipline.md)）。

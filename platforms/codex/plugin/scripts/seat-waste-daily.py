@@ -14,7 +14,8 @@
 
 模式：
   --dry-run（預設）  只量測、列表、印「擬開」的單，不開任何單、不送任何 fleet 寫入。
-  --live             真的開單：`fleet dispatch <受派席> --size S --parent none
+  --live             真的開單：`fleet dispatch <受派席> --size S --priority P2
+                     --parent 01MAX8W9379E3BY42XWMKYMGNG
                      --dedupe-key seat-waste:<指標>:<席或 fleet> <標題>\\n\\n<內文>`
                      （正文是位置參數，不走 stdin）。
                      --live 與 --fixture-dir 互斥：fixture 重放不是 live 證據，拒絕（結束碼 2）；
@@ -124,6 +125,7 @@ M3_STALE_SECS = 2 * 3600           # 指標 3 門檻：>2 小時沒人動
 M4_REPEAT_MIN = 3                  # 指標 4 門檻：同席同查詢 ≥3 次
 M4_WINDOW_SECS = 3600              # 指標 4：1 小時視窗
 MAX_TICKETS_PER_DAY = 3
+PARENT_TASK_ID = '01MAX8W9379E3BY42XWMKYMGNG'  # seat-waste 系列父單
 DEFAULT_TIMEOUT_SECS = 12
 
 FLEET_TASKS_ARGV = ('tasks', '--json')
@@ -1177,6 +1179,23 @@ def metric3(tasks_payload, tasks_why, now_ms):
     return out
 
 
+def confirm_metric3(m3, timeout_secs, now_ms):
+    """live 指標 3 雙讀覆核：再呼叫一次 `fleet tasks --json` 算 m3_confirm，
+    只有第一次與第二次都 fired（第二次 stale >= 1）才 confirmed。第二次讀不到
+    payload 或 stale 為 None 時 confirm_fired=False、confirmed=False（不 crash）。
+    回傳含 confirm_stale／confirm_fired／confirm_reason／confirmed 的 dict 併入 m3。"""
+    payload, why = run_fleet(FLEET_TASKS_ARGV, timeout_secs)
+    second = metric3(payload, why, now_ms)
+    confirm_fired = bool(second['fired'] and second['stale'] is not None
+                         and second['stale'] >= 1)
+    return {
+        'confirm_stale': second['stale'],
+        'confirm_fired': confirm_fired,
+        'confirm_reason': second['reason'],
+        'confirmed': bool(m3['fired'] and confirm_fired),
+    }
+
+
 # --- 指標 4：同席短時間重複查同一件事 ----------------------------------------------
 
 def metric4(tasks_payload, tasks_why, now_ms):
@@ -1394,8 +1413,8 @@ def ticket_body(finding, provenance, now_ms, date):
 
 
 def create_ticket(title, seat, body, timeout_secs, metric, dedupe_seat=None):
-    """`fleet dispatch <seat> --size S --parent none --dedupe-key
-    seat-waste:<metric>:<dedupe_seat or fleet> <title>\\n\\n<body>`，正文是
+    """`fleet dispatch <seat> --size S --priority P2 --parent <PARENT_TASK_ID>
+    --dedupe-key seat-waste:<metric>:<dedupe_seat or fleet> <title>\\n\\n<body>`，正文是
     位置參數、不走 stdin；回 (task_id, 原因, ambiguous, deduped)。
     ambiguous=True＝結果不明：逾時（回應遺失，單可能已建）、本機 spawn 失敗
     （OSError：fleet 程式無法啟動，結果不明）或回應成功但輸出裡沒有
@@ -1406,8 +1425,9 @@ def create_ticket(title, seat, body, timeout_secs, metric, dedupe_seat=None):
     if dedupe_seat is None:
         dedupe_seat = seat if metric in (1, 4) else 'fleet'
     dedupe_key = f'seat-waste:{metric}:{dedupe_seat}'
-    argv = [fleet_bin(), 'dispatch', seat, '--size', 'S', '--parent', 'none',
-            '--dedupe-key', dedupe_key, f'{title}\n\n{body}']
+    argv = [fleet_bin(), 'dispatch', seat, '--size', 'S', '--priority', 'P2',
+            '--parent', PARENT_TASK_ID, '--dedupe-key', dedupe_key,
+            f'{title}\n\n{body}']
     try:
         proc = subprocess.run(argv, capture_output=True, text=True,
                               timeout=timeout_secs, stdin=subprocess.DEVNULL)
@@ -1577,6 +1597,13 @@ def main(argv=None):
     m2 = metric2(sources['tasks'], sources['tasks_why'], sources['seats'],
                  sources['seats_why'], now_ms)
     m3 = metric3(sources['tasks'], sources['tasks_why'], now_ms)
+    m3.update(confirm_stale=None, confirm_fired=None, confirm_reason=None,
+              confirmed=None)
+    if args.fixture_dir is None:
+        # live 雙讀覆核：單次讀數不穩，連續兩次都超過門檻才開單。
+        m3.update(confirm_metric3(m3, args.timeout, now_ms))
+        if not m3['confirmed']:
+            m3['fired'] = False
     m4 = metric4(sources['tasks'], sources['tasks_why'], now_ms)
 
     findings = collect_findings(m1_findings, m2, m3, m4, date)
@@ -1728,7 +1755,9 @@ def main(argv=None):
             'm1': {addr: {k: v for k, v in res.items()} for addr, res in m1_results.items()},
             'm2': m2,
             'm3': {'stale': m3['stale'], 'no_time_rows': m3['no_time_rows'],
-                   'rows': m3['rows']},
+                   'rows': m3['rows'],
+                   'confirm_stale': m3.get('confirm_stale'),
+                   'confirm_fired': m3.get('confirm_fired')},
             'm4': {'groups': m4['groups'], 'unparsable_rows': m4['unparsable_rows']},
         },
         'findings': [{'metric': f['metric'], 'seat': f['seat'], 'title': f['title']}
@@ -1803,6 +1832,15 @@ def main(argv=None):
           f'空路≥{M2_IDLE_LANES_MIN}）{m2_fired}')
     if m3['stale'] is None:
         print(f'指標3 超過兩小時沒人動：{UNREADABLE}（{m3["reason"]}）')
+    elif args.fixture_dir is None:
+        note = f'，另有 {m3["no_time_rows"]} 筆無時間欄位未計入' if m3['no_time_rows'] else ''
+        if m3.get('confirm_stale') is None:
+            suffix = '／量不到（覆核讀不到，門檻 >2 小時）'
+        elif m3['confirmed']:
+            suffix = f'／{m3["confirm_stale"]} 張（覆核，門檻 >2 小時） → 觸發'
+        else:
+            suffix = f'／{m3["confirm_stale"]} 張（覆核未達門檻，門檻 >2 小時）'
+        print(f'指標3 超過兩小時沒人動：{m3["stale"]} 張（首次）{suffix}{note}')
     else:
         note = f'，另有 {m3["no_time_rows"]} 筆無時間欄位未計入' if m3['no_time_rows'] else ''
         print(f'指標3 超過兩小時沒人動：{m3["stale"]} 張（門檻 >2 小時{note}）'
@@ -1828,7 +1866,7 @@ def main(argv=None):
         for entry in would_open:
             dedupe_seat = entry['seat'] or 'fleet'
             print(f'  擬開 fleet dispatch {json.dumps(entry["to"], ensure_ascii=False)} '
-                  f'--size S --parent none '
+                  f'--size S --priority P2 --parent {PARENT_TASK_ID} '
                   f'--dedupe-key seat-waste:{entry["metric"]}:{dedupe_seat} '
                   f'{json.dumps(entry["title"], ensure_ascii=False)}')
     else:

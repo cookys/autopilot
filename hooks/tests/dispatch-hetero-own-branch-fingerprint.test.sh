@@ -98,6 +98,7 @@ case "${MUTATE:-none}" in
   deltrack) git -C "$MAIN_SBX" branch -D tracked ;;
   corecfg) git -C "$MAIN_SBX" config core.something fixture ;;
   archive) git -C "$MAIN_SBX" update-ref refs/archive/dispatch/sibling-run-1 "$(git -C "$MAIN_SBX" rev-parse HEAD)" ;;
+  archivebase) git -C "$MAIN_SBX" update-ref refs/archive/dispatch/base-run-1 "$(git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t commit-tree "HEAD^{tree}" -m move)" ;;
   identitycfg) git -C "$MAIN_SBX" config user.name sibling; git -C "$MAIN_SBX" config autopilot.testidentitygate 1 ;;
   worktree) git -C "$MAIN_SBX" worktree add -q -b other-wt-branch "$OTHER_WT" HEAD ;;
   switch) git -C "$MAIN_SBX" checkout -q side-branch ;;
@@ -107,9 +108,13 @@ EOS
 chmod +x "$STUB"; make_agy_stub_versioned "$STUB"
 
 run() {
-  # (env DISPATCH_QUIET is inherited) # branch mutate [extra args]
+  # (env DISPATCH_QUIET is inherited) # branch mutate [base] [extra args]
+  # A third positional not starting with '-' is the --base value (default: BASE_FULL short);
+  # every existing caller passes only '-' extra args here, so this never swallows one.
   local br="$1" mu="$2"; shift 2
-  (cd "$SBX" && env MAIN_SBX="$SBX" MUTATE="$mu" OTHER_WT="$TEST_TMP/other-wt" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --base "${BASE_FULL:0:9}" --branch "$br" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@" 2>&1)
+  local base="${BASE_FULL:0:9}"
+  if [ $# -gt 0 ] && [[ "$1" != -* ]]; then base="$1"; shift; fi
+  (cd "$SBX" && env MAIN_SBX="$SBX" MUTATE="$mu" OTHER_WT="$TEST_TMP/other-wt" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --base "$base" --branch "$br" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@" 2>&1)
 }
 
 git -C "$SBX" branch pre-existing
@@ -181,6 +186,14 @@ assert_contains "$OUT" '"status": "committed"' "sibling dispatch archive ref is 
 assert_not_contains "$OUT" 'main_checkout_mutated' "archive …no boundary_code"
 assert_eq "0" "$(git -C "$SBX" rev-parse --verify --quiet refs/archive/dispatch/sibling-run-1 >/dev/null; echo $?)" "archive fixture: the sibling archive ref really exists"
 git -C "$SBX" update-ref -d refs/archive/dispatch/sibling-run-1
+
+git -C "$SBX" update-ref refs/archive/dispatch/base-run-1 "$BASE_FULL"
+ARCH_BEFORE="$(git -C "$SBX" rev-parse refs/archive/dispatch/base-run-1)"
+OUT="$(run hetero/day-look/ab archivebase refs/archive/dispatch/base-run-1)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "archive --base ref moving is a mutation, not bookkeeping"
+assert_contains "$OUT" '"status": "boundary_rejected"' "archivebase …status boundary_rejected"
+assert_neq "$ARCH_BEFORE" "$(git -C "$SBX" rev-parse refs/archive/dispatch/base-run-1)" "archivebase fixture: the --base archive ref really moved"
+git -C "$SBX" update-ref -d refs/archive/dispatch/base-run-1
 
 OUT="$(run hetero/day-look/ident identitycfg)"
 assert_contains "$OUT" '"status": "committed"' "sibling identity config is bookkeeping, not a main-checkout mutation"

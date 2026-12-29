@@ -712,6 +712,8 @@ main_checkout_fingerprint() {
       {
         name = $0
         sub(/=.*/, "", name)
+        # The archive exclusion yields to --base (baseref), as the refs/heads handling below does.
+        if (baseref != "" && name == baseref) { print; next }
         if (index(name, "refs/archive/dispatch/") == 1) next
         if (index(name, "refs/heads/") != 1) { print; next }
         if (headref != "" && name == headref) { print; next }

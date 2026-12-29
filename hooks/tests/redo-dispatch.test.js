@@ -316,6 +316,12 @@ test('PM 01MB204Z item 3: dispatch_failed context with an env-reject token is re
     assert.equal(fs.existsSync(path.join(dir,'calls')),false,`env-reject context ${token} burned a dispatch`);
     assert.equal(fs.existsSync(ctx),false,'refused run left the context file behind');
   }
+  // JSON escape 寫法的環境 token 解碼後仍拒（審查 FIX-THEN-SHIP）。
+  const ectx=path.join(dir,'ctx-escaped.txt');
+  fs.writeFileSync(ectx,'target\\u005fprecommit\\u005ffailed',{mode:0o600});
+  const er=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ectx]);
+  assert.notEqual(er.status,0,'JSON-escaped env token dispatched');
+  assert.equal(fs.existsSync(path.join(dir,'calls')),false);
   const ctx=path.join(dir,'ctx-test.txt');
   fs.writeFileSync(ctx,'verify_failed: tests failed on fix/xyz',{mode:0o600});
   const r=run({...env,TASK_STATE:'open'},['--trigger','dispatch_failed','--context-file',ctx]);

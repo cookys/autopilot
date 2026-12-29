@@ -661,6 +661,13 @@ test('PM 01MB204Z item 3: env rejects never trigger dispatch_failed; test verify
       assert.equal(f.count(), 0, `verify_failed carrying env token ${token} triggered dispatch_failed`);
     } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
   }
+  // JSON escape 寫法的環境 token（_）解碼後仍排除（審查 FIX-THEN-SHIP）。
+  const escaped = fixture();
+  try {
+    fs.appendFileSync(escaped.transcript, `{"timestamp":"${new Date().toISOString()}","type":"result","status":"verify_failed","fleet_task":"${task}","output":"target\\u005fprecommit\\u005ffailed"}\n`);
+    escaped.run();
+    assert.equal(escaped.count(), 0, 'JSON-escaped env token triggered dispatch_failed');
+  } finally { fs.rmSync(escaped.dir, { recursive: true, force: true }); }
   // 測試失敗：verify_failed 無環境 token 觸發（與既有 verify_failed 測試互補，鎖住分流兩邊）。
   const testFail = fixture();
   try {

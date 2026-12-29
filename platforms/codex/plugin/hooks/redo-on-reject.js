@@ -57,6 +57,8 @@ const triggerFor = marker => marker === 'reopen_notice' ? 'reopen' : marker;
 // status 行同理排除（原本就不匹配，但明列鎖死）。
 const ENV_REJECT_REASONS = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable'];
 const hasEnvReject = text => ENV_REJECT_REASONS.some(r => text.includes(r));
+// JSON escape 寫法（_ 等）解碼後再比對，否則 escape 過的環境 token 繞過閘門。
+const decodeJsonEscapes = text => text.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 
 function run() {
   if (switchedOff()) return;
@@ -83,7 +85,7 @@ function run() {
     // PM 01MB204Z item 3 分流：只剩無環境 token 的 verify_failed（測試失敗）觸發；
     // target_precommit_failed / boundary_rejected / precondition_failed 等環境退件
     // （含 verify_failed 行帶環境原因）一律不觸發，見 ENV_REJECT_REASONS。
-    if (/"status"\s*:\s*"(?:verify_failed|target_precommit_failed|boundary_rejected|precondition_failed)"/.test(line) && !hasEnvReject(line)) {
+    if (/"status"\s*:\s*"(?:verify_failed|target_precommit_failed|boundary_rejected|precondition_failed)"/.test(decodeJsonEscapes(line)) && !hasEnvReject(decodeJsonEscapes(line))) {
       let fresh = !firstScan;
       if (firstScan) {
         let row = null; try { row = JSON.parse(line); } catch { row = null; }

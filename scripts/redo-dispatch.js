@@ -42,6 +42,8 @@ const TRIGGERS = ['reopen', 'dispatch_failed', 'review_fix'];
 // token 時是測試失敗，照常重派。
 const ENV_REJECT_REASONS = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable'];
 const hasEnvReject = text => ENV_REJECT_REASONS.some(r => text.includes(r));
+// JSON escape 寫法（_ 等）解碼後再比對，否則 escape 過的環境 token 繞過閘門。
+const decodeJsonEscapes = text => text.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 function options(args) {
   const o = {};
   for (let i = 0; i < args.length; i++) {
@@ -238,7 +240,7 @@ function runRedo(o, start) {
     catch (err) { console.error(`redo-dispatch: --context-file unreadable (${o['context-file']}): ${err.message}; continuing without 觸發內容`); }
   }
   // 第二道閘門：dispatch_failed 的 context 帶環境退件 token 時不派（PM 01MB204Z item 3）。
-  if (o.trigger === 'dispatch_failed' && hasEnvReject(triggerContext)) {
+  if (o.trigger === 'dispatch_failed' && hasEnvReject(decodeJsonEscapes(triggerContext))) {
     console.error(`redo-dispatch: 環境退件不可觸發自動重派（context 帶環境原因 token）；不派`);
     process.exitCode = 1;
     return;

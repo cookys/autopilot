@@ -26,7 +26,10 @@
 #     entries for EVERY <name> (a refs/heads name): parallel rails share this config, and a
 #     sibling's own --branch can be this round's --base or checkout branch; it also drops the
 #     worktree keys git writes into the shared config when a sibling rail creates a worktree
-#     (extensions.worktreeConfig, extensions.relativeworktrees, worktree.*);
+#     (extensions.worktreeConfig, extensions.relativeworktrees, worktree.*); it also drops the
+#     sibling dispatch archive bookkeeping refs (refs/archive/dispatch/*, like refs/remotes) and
+#     the parallel identity bookkeeping config keys (user.name, user.email,
+#     autopilot.testidentitygate; identity is restored by containment);
 #     two-level branch.<var> and every other section stay. This round's own --branch stays
 #     exempt (the round creates and moves it) unless that ref IS the checkout branch or the
 #     --base ref. Creation, move or deletion of any other refs/heads/* is not a mutation, and
@@ -709,6 +712,9 @@ main_checkout_fingerprint() {
       {
         name = $0
         sub(/=.*/, "", name)
+        # The archive exclusion yields to --base (baseref), as the refs/heads handling below does.
+        if (baseref != "" && name == baseref) { print; next }
+        if (index(name, "refs/archive/dispatch/") == 1) next
         if (index(name, "refs/heads/") != 1) { print; next }
         if (headref != "" && name == headref) { print; next }
         if (baseref != "" && name == baseref) print
@@ -763,14 +769,17 @@ main_checkout_fingerprint() {
   # add -b`, `git branch -D`), and a sibling's --branch can be this round's --base or the
   # checkout branch. It also drops the keys git's worktree machinery writes into the shared
   # config when a sibling rail creates a worktree (extensions.worktreeConfig,
-  # extensions.relativeworktrees, worktree.*). The rail's own `git config` writes are
-  # user.name/user.email only (identity containment, restored before emit), so nothing else is
-  # exempt. Two-level branch.<var> (the branch.autoSetupMerge SETTING, branch.sort, ...) and
-  # every other key — core.hooksPath, remote.*, protocol.*, user.* — still are measured.
-  # cfgfilter=round
-  # Negative control: sed 's/cfgfilter=round/cfgfilter=fullcfg/' restores the full config hash
-  # while ref scope stays round. With origin/develop present, `git branch -f other origin/develop`
-  # then changes the digest, which is main_checkout_mutated.
+  # extensions.relativeworktrees, worktree.*). It also drops the parallel identity
+  # bookkeeping keys user.name, user.email and autopilot.testidentitygate: parallel
+  # identity processes rewrite them in the shared config, and identity is restored by
+  # containment before emit, so their churn is not this round's mutation. Only those
+  # three keys are exempt: every other user.* key, and every other key — core.hooksPath,
+  # remote.*, protocol.* — still is measured. Two-level branch.<var> (the
+  # branch.autoSetupMerge SETTING, branch.sort, ...) is measured too.
+  # Negative control: core.hooksPath and remote.origin.url changes still move the digest
+  # (see the fingerprint tests). sed 's/cfgfilter=round/cfgfilter=fullcfg/' restores the
+  # full config hash while ref scope stays round. With origin/develop present, `git branch -f
+  # other origin/develop` then changes the digest, which is main_checkout_mutated.
   local cfgfilter=round
   if [ "${MAIN_CHECKOUT_FP_REF_SCOPE:-}" = round ] && [ "$cfgfilter" = round ]; then
     cfg="$(printf '%s\n' "$cfg" | awk '
@@ -783,6 +792,7 @@ main_checkout_fingerprint() {
         sub(/=.*/, "", key)
         if (key ~ /^worktree\./) next
         if (key == "extensions.worktreeconfig" || key == "extensions.relativeworktrees") next
+        if (key == "user.name" || key == "user.email" || key == "autopilot.testidentitygate") next
         if (key !~ /^branch\./) { print line; next }
         rest = substr(key, 8)
         if (index(rest, ".") == 0) { print line; next }

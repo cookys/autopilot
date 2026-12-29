@@ -55,7 +55,8 @@ const REAL_SAMPLE = [
 ];
 
 const pools = loadPools();
-const roles = loadRoles();
+// Quota-ranking mechanics only: the engine-tier order is covered by implementer-order.test.js.
+const roles = { ...loadRoles(), implementer_tiers: undefined };
 const allReady = () => true;
 
 function tempDir() {

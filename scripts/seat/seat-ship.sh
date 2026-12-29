@@ -36,15 +36,14 @@ others=$(staged --relative -- . | grep -vxF -f <(printf '%s\n' "${files[@]}"))
 [ -z "$others" ] || die "暫存區有沒列出的檔，停：$others"
 echo "分支 $br  遠端 $remote  身分 $name"; printf '會提交 %s\n' "${files[@]}"
 [ $apply = 1 ] || { echo "空跑，沒動。加 --apply 執行"; exit 0; }
-snap=$(GL ls-files -s -z -- "${files[@]}" | tr '\0' '\n')   # 這些檔原本的暫存狀態；掃描失敗時原樣還原，只 reset 回 HEAD 會丟掉部分暫存
+before=$(G write-tree) || exit 1   # 原本的暫存區（含已暫存的刪除）；掃描失敗時從這棵樹還原這些路徑
 GL add -- "${files[@]}" || exit 1
 G diff --cached --quiet && { echo "沒有變動可提交"; exit 1; }
 tree=$(G write-tree) || exit 1
 top=$(G rev-parse --show-toplevel)
 "$SCAN" git --staged --redact --no-banner --exit-code 42 "$top" >/dev/null 2>&1; src=$?
 if [ $src != 0 ]; then
-  GL reset -q -- "${files[@]}"
-  [ -z "$snap" ] || printf '%s\n' "$snap" | GL update-index --index-info
+  GL reset -q "$before" -- "${files[@]}"
   [ $src = 42 ] && die "掃到疑似金鑰，沒提交；自己跑 gitleaks git --staged --redact 看位置"
   die "掃描沒跑成（結束碼 $src），沒提交"
 fi

@@ -43,10 +43,11 @@ export function decideDockFor(wasDock: boolean, cols: number, rows: number, view
   return decideDockNext(wasDock, cols)
 }
 
-// Dock height latch: once the dock has drawn at `held` rows, a smaller host
-// allocation (the host eats rows for the sub-agent list) never shrinks it.
-// Agent count / list length are ignored on purpose: height is held, not computed.
+// Dock height follows the host's current allocation on every draw. `held` is
+// kept only for call-site compatibility; it no longer locks the height to a
+// historical maximum, which cut off the top when the visible viewport shrank.
+// Agent count / list length are ignored on purpose: height is host-given.
 export function decideDockRows(available: number, held = 0, _agentCount = 0, _listLength = 0): number {
-  void _agentCount; void _listLength
-  return Math.max(held, Math.max(0, available))
+  void held; void _agentCount; void _listLength
+  return Math.max(0, available)
 }

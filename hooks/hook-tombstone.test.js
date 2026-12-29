@@ -20,8 +20,6 @@ const TOMBSTONES = [
   'waiting-typed-guard',
   'fleet-dispatch-class',
   'lead-judge-prefilter',
-  'pm-waive-receipt',
-  'close-dangling-guard',
   'bash-test-timeout-guard',
   'residue-auto-reap',
   'mcp-health',

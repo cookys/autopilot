@@ -7050,6 +7050,20 @@ test('01MATMAXSKJW23Q3356C76WXA7 guardvar2 resolved-arg, logOutside and fd check
   denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> ${path.join(dir, 'outside', 'take.out')}`));
 });
 
+test('01MB1KJT66ST7SR1BK6W7555DJ fd exec search root in protected home denies, project cwd allows', () => {
+  denied(call('Bash', { command: 'fd -x cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec-batch cat' }, {}, home));
+  allowed(call('Bash', { command: 'fd -x cat' }, {}, cwd));
+  allowed(call('Bash', { command: 'fd -ex cat' }, {}, home)); // -e takes attached value x, not an exec flag
+  denied(call('Bash', { command: 'fd -I -x cat' }, {}, home)); // -I is boolean, -x is still an exec flag
+  denied(call('Bash', { command: 'fd -g -x cat' }, {}, home)); // -g is boolean too
+  allowed(call('Bash', { command: 'fd --max-results 1 -x echo' }, {}, home)); // option value is not a search path
+  allowed(call('Bash', { command: 'fd -Ie json -x echo' }, {}, home)); // -e attached value is not a search path
+  allowed(call('Bash', { command: `fd --search-path ${cwd} -x cat` }, {}, home)); // explicit root outside the home
+  denied(call('Bash', { command: 'fd -S 1 -x cat' }, {}, home)); // -S takes a value, -x is still exec
+});
+
 test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {
   const dir = fs.mkdtempSync(path.join(temp, 'guardvar4-'));
   const C = path.join(dir, 'cs');

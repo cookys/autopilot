@@ -5201,6 +5201,92 @@ function briefBodies(command) {
   return listed ? bodies : [];
 }
 
+// 01MB1KJT66ST7SR1BK6W7555DJ: fd -x/-X/--exec/--exec-batch runs its command on every
+// match, so a search rooted in a protected home reads pool files even when no literal
+// protected path appears. Deny-only layer: pre-flag operands that resolve into a
+// protected home, or a search root (explicit path operand, else cwd) inside a
+// protected home combined with a read command in the exec string.
+function fdExecHit(ws, payload, cwd, homes) {
+  const args = ws.slice(1);
+  let flagIdx = -1; let attached = null; let endOptions = false;
+  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'E', 'c', 'm', 'j', 'S']);
+  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude', 'max-results', 'max-count', 'min-size', 'size', 'exact-size', 'ignore-file', 'search-path', 'and', 'or', 'format', 'path-separator']);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && (a === '--exec' || a === '--exec-batch')) { flagIdx = i; break; }
+    if (!endOptions && (a.startsWith('--exec=') || a.startsWith('--exec-batch='))) { flagIdx = i; attached = a.slice(a.indexOf('=') + 1); break; }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster left to right: a value-taking short option swallows
+      // the rest of the cluster as its attached value (`-ex` = -e x), so an
+      // x/X after it is data, not an exec flag; only a bare x/X char is one.
+      const cluster = a.slice(1);
+      for (let n = 0; n < cluster.length; n++) {
+        const ch = cluster[n];
+        if (FD_VALUE_SHORT.has(ch)) {
+          if (n === cluster.length - 1) i++; // value is the next argument
+          break;
+        }
+        if (ch === 'x' || ch === 'X') { flagIdx = i; attached = cluster.slice(n + 1) || null; break; }
+      }
+      if (flagIdx >= 0) break;
+    }
+  }
+  if (flagIdx < 0) return null;
+  const execTokens = [];
+  if (attached) execTokens.push(attached);
+  for (let i = flagIdx + 1; i < args.length; i++) {
+    if (args[i] === ';' || args[i] === '+') break;
+    execTokens.push(args[i]);
+  }
+  const execCmd = execTokens.length ? path.basename(execTokens[0]) : '';
+  const isProtected = (raw) => {
+    const p = expand(raw, cwd);
+    if (ancestorOfHome(p, homes)) return p;
+    for (const h of homes) { const rh = realOrLexical(h); if (p === rh || p.startsWith(rh + path.sep)) return p; }
+    if (targetDecision(p, payload, { resolved: true })) return p;
+    return null;
+  };
+  // Pre-flag operands, skipping values of options that take them. An
+  // explicit --search-path (attached or separate) names the search root.
+  const operands = [];
+  let searchPath = null;
+  endOptions = false;
+  for (let i = 0; i < flagIdx; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = a.slice(2, eq < 0 ? undefined : eq);
+      if (name === 'search-path') { searchPath = eq >= 0 ? a.slice(eq + 1) : args[++i]; continue; }
+      if (FD_VALUE_LONG.has(name) && eq < 0) i++;
+      continue;
+    }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster: a value-taking short option at the end consumes
+      // the next argument as its value; an attached value stays in-cluster.
+      const cluster = a.slice(1);
+      for (let n = 0; n < cluster.length; n++) {
+        if (FD_VALUE_SHORT.has(cluster[n])) {
+          if (n === cluster.length - 1) i++;
+          break;
+        }
+      }
+      continue;
+    }
+    if (!a.startsWith('-') || a === '-') operands.push(a);
+  }
+  // fd takes at most one path after the pattern, so only the last operand
+  // before the exec flag can be the search root; earlier operands are the
+  // pattern filter, which fd never opens as a path. Judging just the last
+  // operand keeps an unrecognized option value from becoming a search root.
+  const searchRoot = searchPath || (operands.length > 1 ? operands[operands.length - 1] : null);
+  if (!READ_COMMANDS.has(execCmd)) return null;
+  const root = searchRoot || cwd;
+  const hit = isProtected(root);
+  return hit;
+}
+
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -5592,6 +5678,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const procLinks = cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null;
     const read = READ_COMMANDS.has(cmd) || Boolean(procLinks); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
+      if (cmd === 'fd') { const fdHit = fdExecHit(ws, { ...payload, cwd }, cwd, homes); if (fdHit) { if (!deniedTrigger.has(fdHit)) deniedTrigger.set(fdHit, ws[1] || ''); return fdHit; } }
       let pathArgs;
       if (cmd === 'find' && plainNameFind) {
         pathArgs = plainNameFindDirs(ws.slice(1));

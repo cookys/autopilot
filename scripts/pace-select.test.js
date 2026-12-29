@@ -327,7 +327,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'grok', 'glm', 'deepseek-flash'],
+    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi'],
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -1606,12 +1606,12 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
   const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
   const chainAll = implementerFallbackChain(chainOpts);
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
+  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
   assert.equal(chainAll[0].model, 'gemini-helium-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
   assert.equal(chainAll[1].model, 'grok-4.7');
-  assert.equal(chainAll[2].endpoint, 'glm');
+  assert.equal(chainAll[2].endpoint, 'minimax');
 
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
@@ -2093,7 +2093,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implRepo = allowlistedRepoDir();
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -2107,7 +2107,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
     fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2132,7 +2132,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
@@ -3760,7 +3760,7 @@ test('filtered no_qualification_row: engines the qualification file has no row f
     'glm-go': { key: 'glm-go', runner: 'opencode', model: 'opencode-go/glm-5.4' },
   };
   // unpinned_seats would replace the allowed keys: null it so the implementer list rules.
-  const roles = { ...loadRoles(), implementer: ['minimax-m4', 'kimi', 'glm-go'], unpinned_seats: null };
+  const roles = { ...loadRoles(), implementer: ['minimax-m4', 'kimi', 'glm-go'], unpinned_seats: null, implementer_tiers: undefined, priority: {}, role_models: {} };
   const base = {
     pace: priorityPace([]),
     pools,

@@ -302,6 +302,8 @@ if [[ "$ROLE" == "implementer" ]]; then
   config="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
   role_pattern="$ROLE"
   [[ "$TREE_MODE" -eq 1 ]] && role_pattern="tree:$ROLE"
+  # A malformed exclusion list stops here with exit 2 (seat_excluded exits by itself).
+  seat_excluded --model implementer-order-check || true
   row="$(grep -iE "^\|[[:space:]]*(\*\*)?${role_pattern}(\*\*)?[[:space:]]*\|" "$config" 2>/dev/null | head -1 || true)"
   if [[ -n "$row" ]]; then
     model="$(echo "$row" | awk -F'|' '{print $3}' | tr -d ' *')"
@@ -309,6 +311,8 @@ if [[ "$ROLE" == "implementer" ]]; then
     if valid_token "$model" && valid_token "$mode" && ! seat_excluded --model "$model" && node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$model"; then
       tree_field=""; [[ "$TREE_MODE" -eq 1 ]] && tree_field=',"table":"tree"'
       finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","source":"project"%s}' "$model" "$mode" "$tree_field")"
+    elif valid_token "$model" && valid_token "$mode" && seat_excluded --model "$model"; then
+      echo "warning: override row for ${role_pattern} names an excluded engine; using defaults" >&2
     elif ! valid_token "$model" || ! valid_token "$mode"; then
       echo "warning: ignoring override row for ${role_pattern} (model/mode must match [A-Za-z0-9._-]+); using defaults" >&2
     fi

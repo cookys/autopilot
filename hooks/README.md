@@ -2,7 +2,7 @@
 
 Every hook knob (config.json keys and environment variables) is indexed in [docs/guide/settings-reference.md](../docs/guide/settings-reference.md).
 
-62 hooks shipped: 61 wired (**46 default-on** (Tier A) + **15 opt-in** (Tier B)), 1 disabled — Claude Code hooks for runtime enforcement of development discipline, with `owner-question-guard` the one disabled hook (shipped but unwired, 2026-12-25). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 15 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
+61 hooks shipped: 60 wired (**45 default-on** (Tier A) + **15 opt-in** (Tier B)), 1 disabled — Claude Code hooks for runtime enforcement of development discipline, with `owner-question-guard` the one disabled hook (shipped but unwired, 2026-12-25). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 15 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
 
 ## Fleet process counts
 
@@ -227,7 +227,7 @@ Rows carry a `seat` name resolved from the environment only — `AUTOPILOT_FLEET
 
 `scripts/hook-usage-rollup.js roll` aggregates guard-stats + gate-events (and each `.1`) into hourly per-hook rows under `hook-usage/<UTC-date>.jsonl` (numbers and names only), safe to rerun across rotations; `export --hours N` is what `scripts/dispatch-usage-push.sh` sends to the fleet. See the rollup's header for the summation rules and the rerun policy.
 
-## Tier A — Default-On (46 hooks)
+## Tier A — Default-On (45 hooks)
 
 Registered in `hooks.json`. Active for all autopilot users. Register each new guard in `hooks.json`; the executor skips guards that are not registered. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)
 

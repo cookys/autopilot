@@ -48,7 +48,6 @@
     "hooks/pii-read-guard.js",
     "hooks/plan-gap-hint.js",
     "hooks/plan-receipt.js",
-    "hooks/pm-intake-a.js",
     "hooks/pm-output-cap.js",
     "hooks/post-tool-chain-lib.js",
     "hooks/post-tool-chain.js",

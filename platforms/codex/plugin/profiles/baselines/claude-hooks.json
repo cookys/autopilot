@@ -125,12 +125,6 @@
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
             "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-a.sh",
-            "timeout": 8,
-            "onFailure": "continue"
           }
         ]
       },

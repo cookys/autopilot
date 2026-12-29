@@ -27,7 +27,7 @@ function makeRepo() {
   const fleetStub = path.join(home, 'fleet-stub');
   fs.writeFileSync(fleetStub, '#!/bin/sh\nprintf "usage: fleet <command>\\n  fleet task show\\n"\n', { mode: 0o755 });
   env.AUTOPILOT_FLEET_BIN = fleetStub;
-  for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'PM_CONSTRAINTS_FILE', 'FLEET_BIN', 'AUTOPILOT_ROOT_RUN_ID']) delete env[k];
+  for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_BIN', 'AUTOPILOT_ROOT_RUN_ID']) delete env[k];
   return {
     home, repo, env,
     run(args) { return spawnSync(process.execPath, [OD, ...args], { env, encoding: 'utf8' }); },

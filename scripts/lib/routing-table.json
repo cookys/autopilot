@@ -7,9 +7,9 @@
   ],
   "roles": {
     "planner": { "model": "sonnet", "mode": "plan", "agent": "autopilot:planner" },
-    "reviewer": { "model": "gemini-4-neon-high", "mode": "plan", "agent": "autopilot:reviewer", "runner": "agy", "effort": "high" },
+    "reviewer": { "model": "gpt-6.1-terra", "mode": "plan", "agent": "autopilot:reviewer", "runner": "codex", "effort": "high" },
     "debugger": { "model": "opus", "mode": "plan", "agent": "autopilot:debugger" },
-    "implementer": { "model": "qwen4-a3b", "mode": "default", "agent": "", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "fallback": { "model": "qwen-local", "endpoint": "qwen_local", "effort": "medium", "runner": "cc-shim" } },
+    "implementer": { "model": "glimmer-1.5", "mode": "default", "agent": "", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "fallback": { "model": "gpt-6.1-terra", "runner": "codex", "effort": "medium" } },
     "foreman": { "model": "gpt-6.1-terra", "mode": "default", "agent": "", "runner": "codex", "effort": "medium" },
     "deep-reasoner": { "model": "opus", "mode": "plan", "agent": "" },
     "fast-worker": { "model": "sonnet", "mode": "default", "agent": "" },
@@ -34,7 +34,7 @@
     "sub-orchestrator": { "model": "opus", "mode": "default", "agent": "" },
     "planner": { "model": "sonnet", "mode": "plan", "agent": "" },
     "researcher": { "model": "sonnet", "mode": "default", "agent": "" },
-    "implementer": { "model": "qwen4-a3b", "mode": "default", "agent": "", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "fallback": { "model": "qwen-local", "endpoint": "qwen_local", "effort": "medium", "runner": "cc-shim" } },
+    "implementer": { "model": "glimmer-1.5", "mode": "default", "agent": "", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "fallback": { "model": "gpt-6.1-terra", "runner": "codex", "effort": "medium" } },
     "judge": { "model": "haiku", "mode": "plan", "agent": "" },
     "synthesizer": { "model": "haiku", "mode": "plan", "agent": "" }
   },

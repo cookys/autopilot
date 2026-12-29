@@ -325,7 +325,6 @@ if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
 ' "$ROOT/hooks/hooks.json" && ok wiring-hooks-json || no wiring-hooks-json
 grep -q 'proc-preload' "$ROOT/hooks/fleet-hook-run.sh" && ok wiring-wrapper || no wiring-wrapper
 grep -q "require('./proc-row.js').arm" "$ROOT/hooks/_shared/gate-preload.js" && ok wiring-gate-preload || no wiring-gate-preload
-grep -q "proc-preload" "$ROOT/hooks/pm-intake-a.sh" && ok wiring-pm-intake || no wiring-pm-intake
 grep -q "proc-preload" "$ROOT/hooks/dirty-protected-paths.sh" && ok wiring-dirty-paths || no wiring-dirty-paths
 # it finds the preload next to itself, with or without CLAUDE_PLUGIN_ROOT (反例: a default of <hooks>/hooks/_shared: no row)
 for root in "$ROOT" ''; do

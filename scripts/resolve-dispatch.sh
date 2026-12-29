@@ -38,10 +38,13 @@
 # stderr saying only Claude is allowed. No flag overrides that file.
 # implementer and the mechanical roles move to grok (then agy, codex) while the Claude 5H usage is over 70%
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
-# Unset engine: implementer (legacy and --tree) is local qwen4-a3b (cc-shim, qwen4_35b_local, bwrap),
-# gateway model name; Qwen4-35B-A3B remains an accepted alias.
-# fallback qwen-local / qwen_local effort medium; foreman prefers grok, then cursor, then the table default.
-# Reviewer stays off the Claude family (grok-4.7).
+# Unset engine: implementer (legacy and --tree) is local glimmer-1.5 (runner local, endpoint
+# llmgw, bwrap); the size tiering lives in routing-table.json local_first.size_model_order
+# (S qwen4-a3b, M glimmer-1.5, L GLM-5.3-Flash; the single default is the M engine).
+# When no local endpoint answers, the implementer retreats to gpt-6.1-terra (codex, effort medium);
+# foreman prefers grok, then cursor, then the table default.
+# Reviewer is gpt-6.1-terra (codex); the review loop's family-conflict fallback takes
+# gemini-4-neon-high (agy) first when the author is codex family.
 # ar-analyst's default seat is haiku, first of haiku, sonnet, opus (Claude only for transcript).
 #
 # Operator engine exclusion list (scripts/lib/engine-exclude.js, operator config

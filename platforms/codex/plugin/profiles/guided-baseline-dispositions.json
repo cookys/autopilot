@@ -191,12 +191,12 @@
       "content_hash": "12fb8846aec4a9f9da4e64636069a0ee4e25163c270d3da6a458957d8620c7a7",
       "disposition": "rewritten",
       "successor_hashes": [
-        "a107e0da28943888ed31dcb77ef58b2836f1bfb18c5c15028d7a0d17d4d89cc8",
-        "4d2a2342d8dc19dc2bfb6e45dec6a7be1342db57c842971b71629240f35943ce",
-        "d8ea8ae52de539c606de4c2c88e0cfb290f8488a96675e01153182b11885ad6f",
-        "6f20ee22cd76f18619feb67e45cb7d70d11388710142cc3a9a8301c0cf75d5d0"
+        "c505092b27a94409364a49d761aa55943896cef70be93b1f2bb770862c7d5589",
+        "f8e5244a39392438c4daa238cab49dae602cb94bad7b6fcefc7b6dcc975f99bb",
+        "755e9f290e1c9202f81739efe69350fa88e68c4873a017bf9ee7daa66936cba7",
+        "f97fa1ddd9a31bc48e73b0549a472c5550d35cee7f745548971dee68daf5a124"
       ],
-      "rationale": "P0 skills/ceo-agent/SKILL.md:299 ('a. Create project dir (docs/projects/YYYY-MM-DD-<name>/) ← MANDATORY'). The MANDATORY project-dir step survives at current :299; the literal docs/ path became <projects_dir> resolved by scripts/resolve-project-paths.sh, with :300-:302 stating the resolver and the `none` ⇒ ask rule. v2.36.33 (12b2de41, Project Paths reader); re-pinned v2.36.49 after the drift sat unpinned 2026-09-13→15. Successor re-pinned 3.0.0 (stage-graph G2): :299 now reads 'a. (L/XL) Create project dir (<projects_dir>/YYYY-MM-DD-<name>/) ← MANDATORY' — the step is scoped back to L/XL (P0 keyed it on L-size; P5b's 'IF M/L/XL' had over-extended it to M), wording otherwise unchanged."
+      "rationale": "P0 skills/ceo-agent/SKILL.md:299 ('a. Create project dir (docs/projects/YYYY-MM-DD-<name>/) ← MANDATORY'). The MANDATORY project-dir step survives at current :299; the literal docs/ path became <projects_dir> resolved by scripts/resolve-project-paths.sh, with :300-:302 stating the resolver and the `none` ⇒ ask rule. v2.36.33 (12b2de41, Project Paths reader); re-pinned v2.36.49 after the drift sat unpinned 2026-09-13→15. Successor re-pinned 3.0.0 (stage-graph G2): :299 now reads 'a. (L/XL) Create project dir (<projects_dir>/YYYY-MM-DD-<name>/) ← MANDATORY' — the step is scoped back to L/XL (P0 keyed it on L-size; P5b's 'IF M/L/XL' had over-extended it to M), wording otherwise unchanged. Re-pinned r12j (2026-12-27, ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the 3.0.0-era successor lines (old :303-:306, project-dir step + resolver + none⇒ask) were themselves rewritten by the 12-section revision; the plan-file discipline now reads 'Status lives on the fleet task, not in a local project dir/README/INDEX; open a plan file only for cross-seat plans' (current :269-:270) inside the rewritten stage-entry steps (current :263-:265), so the successor hashes move to those four lines."
     },
     {
       "content_hash": "073d53d70688de78ed7a1dfcd9bb18e34269b7c9fafc55162c22c0f30ee56c42",
@@ -2052,17 +2052,21 @@
       "content_hash": "47bda1922a039a670db850f877d18e94be7d7da2df048871aaf06abefb5c5537",
       "disposition": "rewritten",
       "successor_hashes": [
-        "6d6f3ce1a8b058a29aaaaf0c15d848312ca37486108e62043f2807245fb6d401"
+        "c505092b27a94409364a49d761aa55943896cef70be93b1f2bb770862c7d5589",
+        "f8e5244a39392438c4daa238cab49dae602cb94bad7b6fcefc7b6dcc975f99bb",
+        "755e9f290e1c9202f81739efe69350fa88e68c4873a017bf9ee7daa66936cba7",
+        "f97fa1ddd9a31bc48e73b0549a472c5550d35cee7f745548971dee68daf5a124"
       ],
-      "rationale": "P0 skills/ceo-agent/SKILL.md:305 ('b. Write README.md with OKR, phases, success criteria', under step 3 'IF L-size'). Restated (reworded, not verbatim) at skills/ceo-agent/SKILL.md:303 as 'b. (L/XL) Write README.md with OKR, phases, success criteria': only the (L/XL) scope tag was added. 3.0.0 stage-graph G2: P5b's 'IF M/L/XL' header had extended the project README to M, whose graph has no intent node and whose closing has no archive; the tag restores P0's L-only keying (L/XL in the 3.0.0 size set)."
+      "rationale": "P0 skills/ceo-agent/SKILL.md:305 ('b. Write README.md with OKR, phases, success criteria', under step 3 'IF L-size'). Restated (reworded, not verbatim) at skills/ceo-agent/SKILL.md:303 as 'b. (L/XL) Write README.md with OKR, phases, success criteria': only the (L/XL) scope tag was added. 3.0.0 stage-graph G2: P5b's 'IF M/L/XL' header had extended the project README to M, whose graph has no intent node and whose closing has no archive; the tag restores P0's L-only keying (L/XL in the 3.0.0 size set). Re-pinned r12j (2026-12-27, ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the named successor line (old :307, ceo.execution-scaffolding) was itself rewritten by the 12-section revision; the step block now lives at current :263-:272 and the successor hashes move to the rewritten lines :264/:265/:269/:270."
     },
     {
       "content_hash": "deda9b7f5ecda30fc92d4cb8e327d09eca38d83e939fce359d7c427240be9089",
       "disposition": "rewritten",
       "successor_hashes": [
-        "7267f6c3ee87bea5d95b80e29b984e56d0228f5d0524f4dd04b62ebe14a91858"
+        "755e9f290e1c9202f81739efe69350fa88e68c4873a017bf9ee7daa66936cba7",
+        "f97fa1ddd9a31bc48e73b0549a472c5550d35cee7f745548971dee68daf5a124"
       ],
-      "rationale": "P0 skills/ceo-agent/SKILL.md:306 ('c. Update INDEX.md', under step 3 'IF L-size'). Restated (reworded, not verbatim) at skills/ceo-agent/SKILL.md:304 as 'c. (L/XL) Update INDEX.md': only the (L/XL) scope tag was added. 3.0.0 stage-graph G2: the project INDEX row pairs with finish-flow's L/XL-only Archive project row, so the step is scoped back to L/XL after P5b's 'IF M/L/XL' header."
+      "rationale": "P0 skills/ceo-agent/SKILL.md:306 ('c. Update INDEX.md', under step 3 'IF L-size'). Restated (reworded, not verbatim) at skills/ceo-agent/SKILL.md:304 as 'c. (L/XL) Update INDEX.md': only the (L/XL) scope tag was added. 3.0.0 stage-graph G2: the project INDEX row pairs with finish-flow's L/XL-only Archive project row, so the step is scoped back to L/XL after P5b's 'IF M/L/XL' header. Re-pinned r12j (2026-12-27, ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the 'c. (L/XL) Update INDEX.md' successor line (old :308) was removed by the 12-section revision — the INDEX/project-dir discipline was replaced by the fleet-task doctrine ('Status lives on the fleet task, not in a local project dir/README/INDEX; open a plan file only for cross-seat plans', current :269-:270), so the successor hashes move to those two lines."
     },
     {
       "content_hash": "8b71a1a272f8b19127a8f9b1cb160de19f90526400f6a3f9e54c14fef175ecd0",
@@ -2544,6 +2548,352 @@
       "content_hash": "3eb515d53a9d35e0f59e3585dfae42a6f7d0aaddda5ad2c9371d5d59ee1e8951",
       "disposition": "removed",
       "rationale": "P0 skills/dev-flow/SKILL.md:450 ('- [ ] Tests pass: zero failures'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "3abc1bc35d272597214e3af1a86869f286a7475ac41aaf372382facb5d7cce04",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "fae44a94cd0a7fce560ffd0c375eed92b36c69c72f92df1cecdc7990c2381874"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md closing line of the Owner Kernel Governance segment (old :41, segment ceo.owner-governance). The r12j 12-section revision reworded the same rule in place — the successor (current :41, 'When the config is absent, use the legacy Startup defaults below.') keeps the config-absent fallback to the legacy Startup defaults; what changed is wording only, the governed behaviour (owner-kernel config absent → legacy Startup defaults) is unchanged. Rest of the segment (old :20-:40) is carried verbatim (current :20-:39)."
+    },
+    {
+      "content_hash": "da85dc29e4bcc00b687ebb950c793715db71e8cdfbb8e8929103b4d1cd16c245",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "1ca29e265a9f8fd9fba97669e1951d2edaf3fc1a37ff1bb07e21d0d5db8b056e"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:50 (\"4. **Focus as subtraction** — Primary value-add is what to *not* do. Default: do fewer thi\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:50 (\"4. **Focus as subtraction** — Primary value-add is what to *not* do. Default: do fewer thi\"). the r12j 12-section revision of the skill — same governing intent, condensed wording (fuzzy match 0.74)."
+    },
+    {
+      "content_hash": "85d34ecfe1b014206435533c27f3dd325598bb22f6fd26351ab870d29dca057d",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:62 (\"AI-assisted coding makes the marginal cost of completeness near-zero. When choosing betwee\"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "a1d8c36694c8c288baae1dcb154d297cdc1a2b7109185f32e905da09ad022624",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:64 (\"- If Option A is the **complete implementation** (all edge cases, full test coverage) and \"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "80e8ded6df946decfc7a7cb4102cb6079ba76e781fd8efbf256eec10d687b356",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:65 (\"- **Lake vs ocean**: A \"lake\" is boilable — 100% test coverage for a module, handling all \"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "d9ed07d2a69006c09a581235a164eff62b084f162a982dd90296ef8bac01a65f",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:66 (\"- **Anti-patterns**:\"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "1caf7b5774245313bb2516af7112b34cd8ac4f62035a87cf1bd9f5540c0d0db3",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:67 (\"- BAD: \"Choose B — it covers 90% of the value with less code.\" (If A is 70 lines more, cho\"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "786cf4ad875b7eecb9cd64acb591d8cad5b728d783746069e9e71f9ca15c6b26",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:68 (\"- BAD: \"We can skip edge case handling to save time.\" (Edge cases cost minutes with AI.)\"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "77a9014ae0a45bdd0422261a99cd5fbcca9464e44ac81120e3763f56795b7e60",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:69 (\"- BAD: \"Let's defer test coverage to a follow-up.\" (Tests are the cheapest lake to boil.)\"). Removed by the Completeness Principle detail block (lake-vs-ocean rationale and its BAD anti-pattern bullets), compacted into the one-line principle now at skills/ceo-agent/SKILL.md:62. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "d6bcd200bfd4a29039896912e573548ce711f9f4d7bbe17ad28582093f68ff24",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "a77a2cece625324b83a63cbcc1d03d450688253b438883ebcc8d3e4f89ddf9c4"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:77 (\"3. **Data flows have shadow paths** — Every data flow has a happy path and three shadow pa\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:70 (\"3. **Data flows have shadow paths** — Every data flow has a happy path and three shadow pa\"). the r12j 12-section revision of the skill — same governing intent, condensed wording (fuzzy match 0.74)."
+    },
+    {
+      "content_hash": "c9f9bd290de618abcb351bd5fb8d5f44c6e40f691d209f5461ff5b4af0a2459f",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "9a3f536dc801b2585714098dfd03d1c32bdc275a494d9cb012713b54173a8842"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:105 (\"CEO **must** invoke `autopilot:think-tank` when encountering any of these:\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:110 (\"CEO **must** escalate from `autopilot:think-tank` to `autopilot:think-tank-dialectic` when\"). the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules — same governing intent, condensed wording (fuzzy match 0.52)."
+    },
+    {
+      "content_hash": "fa1cef65279bd844ee3ec0c33b9f420f578579e25da446452bb98abee7f5625f",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "e20079bff15f6c7175766fc968ed93c346fd82cecb040928753cf84a6f99c36f"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:107 (\"| Signal | Example | Why |\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:112 (\"| Signal | Example |\"). the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules — same governing intent, condensed wording (fuzzy match 0.80)."
+    },
+    {
+      "content_hash": "5884f946e6a661ef9d1ebf5e5f1f3cd2bb071be297ee47930052de2ddf112176",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:109 (\"| Scope choice (2+ options) | \"A or B first?\" \"What's in Phase 1?\" | Multi-role perspectiv\"). Removed by the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "a3eee974bdbee681d85145711341b4eb8369629988a5db0aa4c20d71c9bb2687",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:110 (\"| Blast radius across 3+ modules | Changing core module affects multiple downstream | QA/O\"). Removed by the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "0fe8172b57a177dc4d8f680a8e169f92d7870b8aa9e0c1b17cc2d2630e3909dc",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:111 (\"| UX tradeoff | Performance vs features, simple vs complete | UX/Customer advocates bring \"). Removed by the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "e2f42d911a1b93d50b439edd0a611c024fb51322220e92194d61d2fe916392ad",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:112 (\"| Uncertain ROI | \"Is this worth doing?\" | Product + Customer roles can quantify value |\"). Removed by the Think Tank trigger table (signal/example/why rows), compacted into the short trigger-rules prose now under Think Tank trigger rules. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "f568ec5577c4f360caefe2883ccb62e3233478fa5934e653cf997065bf4aa3a8",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:198 (\"Confirm four things after receiving the user's goal only when no Owner Kernel governance c\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "c67149fca728d76360833e14deaf9793605f658007055e24df541b4bdba716dc",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:199 (\"injected. With a valid config, apply the resolved defaults above and proceed.\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "00f8e578876db81dc47bb4de6d43aca34fa36c428d3fc6fb35cdedfdf74bd92d",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:203 (\"Not vague \"do X well\" but concrete conditions. Clarify if user is vague:\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "4db4fe68c9a1e41ec12c5d723d77fc59cbfc341e4750e03c77933117e23e79af",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "18afa1dc346c27506b720ff193b1fded38219825395e6daf10427f9b8a2485e1"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:207 (\"CEO: \"Confirming goal: WS transfer reduced 50%+, no new client deps,\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:199 (\"CEO: goal = WS transfer reduced 50%+, no new client deps, latency increase < 5ms (assumed)\"). the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections — same governing intent, condensed wording (fuzzy match 0.80)."
+    },
+    {
+      "content_hash": "14b84b9383d3dfdf0490a6a40b10d25934da357f1f255851538774fb91a9a61a",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:208 (\"latency increase < 5ms. Correct?\"\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "4f52e23ff8e15a21fbc263a4f78545dede7e8b45c611c253708bf4883f146581",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:213 (\"Ask directly:\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "40d4dd335dd0c68f37b3d515f030d0b84bfeb2d93886f7e685e31e41d58619c0",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:215 (\"> **How involved do you want to be?**\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "f8533c4127ce3c88ebed9f31a03e915dfc0c1f4cb99889faedf8aca2839eb03f",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:216 (\"> 1. **Every step** -- report each decision point\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "0ff435919f7ead83530c72ac41e152c63816c3c93e82ef78b133ef55ba7ab15b",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:217 (\"> 2. **Phase reports** -- report at each phase completion\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "955ce3cd769a626eff3bdf70a5d653c32cde1d3758423f7229f7d5ab0c1b0d30",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "018e42314a47781e266dac69529db7430051176be18eee956269380d210004d9"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:218 (\"> 3. **Just results** -- full autonomy, notify when done\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:204 (\"Default **3. Just results** — full autonomy, notify when done. The user can downgrade anyt\"). the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections — same governing intent, condensed wording (fuzzy match 0.58)."
+    },
+    {
+      "content_hash": "0f9dbe19466c24b91c450a024eab832f42b40629c3c9fa7a4c433368202b4875",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:222 (\"Ask which posture to take toward scope:\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "68b059ffc187e69521340ee6ab94c98a245a54c7db1d3aa06340dfe3eab1de60",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:224 (\"> **How should I handle scope?**\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "028f46f38ce06bbb126ebea678097a93a97ffaa412863f108cc766f8777b4fb2",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:225 (\"> 1. **Expand** — dream big, propose scope additions (user opts in to each)\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "fd61708745adf5704901c5c86ac10bab9bec0a5f68427423629e6a48bb2f73fd",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:226 (\"> 2. **Selective** — hold scope as baseline, but surface expansion opportunities for cherr\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "c48663abaa0e47905853ea89bff68dbf7f61e049458a71691094932a03f19725",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:227 (\"> 3. **Hold** — make it bulletproof, no scope changes in either direction\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "32e40bfa319fe6388de531983e3150a790e5d733159012aa5eae577301ec71e1",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:228 (\"> 4. **Reduce** — ruthless minimalism, strip to absolute essentials\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "1773f6df6d4487fda4c7b5a40f1657038edaa943d495eff0fbc0c4a42562192b",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:232 (\"Scope mode shapes how the CEO handles every fork in the road:\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "73bfd3285575f5fa1a314eeab0e42f4180e6953b40f3b26a384e201dc31da4ee",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:233 (\"- **Expand**: when encountering optional improvements, propose them enthusiastically with \"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "b1e05ce6a2c39db9b54e63d7f944c3a4d81f619e82266e6e97483f21d4c29012",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:234 (\"- **Selective**: note opportunities neutrally, present as individual decisions\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "883d841dd2f9b518c264d2b5182d3f0fadecc05f2c7c0a4ba440197376dbaa7b",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:235 (\"- **Hold**: ignore opportunities, focus on edge cases and robustness\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "73096489026acb2f2cb9ba0b5f2aa44b8eb2018d8398757aa14e7a5126f3bddd",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:236 (\"- **Reduce**: actively cut anything non-essential, challenge every sub-task\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "c2a9eabe46b5e89fe319a07d071edea20aecdca0cc5eb44bcc32282808c760e5",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:238 (\"Once selected, **commit to the mode faithfully**. Do not silently drift. If Expand is sele\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "d0fe61b45996493d4f70fd03c491b1f83a0a3c783e86ab9c35d32cfa9d87fef0",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:240 (\"**Scope Mode and DOA interaction**: Scope mode governs the CEO's *posture* toward opportun\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "51d98698a38a1b74cd890b62be4a314febf278c4dbccfab92a043c6a845cb196",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:244 (\"Ask if anything is absolutely off-limits. If none, use default DOA.\"). Removed by the Startup/OKR/Involvement/Scope-Mode/DOA narrative blocks, compacted into the shortened Startup and DOA sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "3833d07b5058be439ea266f86effb89510e0a3ddb0f9ad748882dac1ae5ef245",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:268 (\"| Scope expansion | \"Need to refactor X first\" | Resources exceed estimate |\"). Removed by the scope-expansion estimate table rows, compacted into the Scope Creep Detection section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "889e6f420c78a6bbc979d6f470865abc356e7557c67920f61f8e3d0346c9057e",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "8249edb41b8f523c076955dc24b328c547d6ed5e8ee6488098d1bf49dcfce9a4"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:269 (\"| Irreversible ops | Delete files/branches, force-push, drop tables | Cannot undo |\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:237 (\"| Irreversible ops | Delete files/branches, force-push, drop tables — per the tier 0/1/2 c\"). the scope-expansion estimate table rows, compacted into the Scope Creep Detection section — same governing intent, condensed wording (fuzzy match 0.85)."
+    },
+    {
+      "content_hash": "7baefaaadff3b739b3ac0dc489cedaae5669eba923290d2a5a3cfc460393e3ab",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:270 (\"| Resources 2x+ | Work estimate doubles original | Exceeds implied budget |\"). Removed by the scope-expansion estimate table rows, compacted into the Scope Creep Detection section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "658851cae3240892ca528459bf9572789a4ac1afc8c969dad759e7ebc0d0ab1a",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "abd27392c69b8f3358ff94e71d16c1adef1b2c71dad878b5bb415b06793e2e34"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:298 (\"1. Confirm OKR + involvement level + scope mode + red lines\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:258 (\"1. Derive OKR + involvement level + scope mode + red lines (Startup defaults above)\"). the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections — same governing intent, condensed wording (fuzzy match 0.74)."
+    },
+    {
+      "content_hash": "767ae2027b309bc64fc9db3b7a308ad62576980e76a20d6dce9113bc06361603",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "c505092b27a94409364a49d761aa55943896cef70be93b1f2bb770862c7d5589"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:311 (\"d. Create feature branch\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:264 (\"a. Create feature branch\"). the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections — same governing intent, condensed wording (fuzzy match 1.00)."
+    },
+    {
+      "content_hash": "ee4253c9d7bf5949a0acdb759ea14d492761666bca2a8b76205232f7f0ba5df2",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:315 (\"version/migration/consumers/dogfood). For each \"yes\" row, add a phase task\"). Removed by the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "1a59d84ab2bd4bf30aad164ce36a10f120c5ed24d5d8d775b5404587c3e92f19",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:316 (\"OR record it as explicitly out-of-scope in README. Do not proceed to (f) until\"). Removed by the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "0dc4c0413f9d401bca3a01534f30f03ebff31ec877e3a9a277eb1cd0abf5fe2d",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:319 (\"executes an incomplete scope still ships incomplete work.\"). Removed by the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "bf6576431e1a0c92c4cea3298baada75e3b9eb12019f920e923e9ad1ae7d82fe",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "f97fa1ddd9a31bc48e73b0549a472c5550d35cee7f745548971dee68daf5a124"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:325 (\"CEO mode does NOT exempt project setup. \"I'll track it mentally\" is NOT acceptable.\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:270 (\"file only for cross-seat plans. \"I'll track it mentally\" is NOT acceptable.\"). the circuit-breaker and scope-audit step list, compacted into the Circuit Breaker / Quality Checks sections — same governing intent, condensed wording (fuzzy match 0.54)."
+    },
+    {
+      "content_hash": "aebc6883c55256b0cad7e40f98ebf7134a0d6a1416faf5ca97876ca81c2658ad",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:383 (\"After every phase, ask: \"Does remaining scope still match the README scope boundary?\"\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "78340c4774c5e6d34328f623c0bbf0684c2aa709e6f8dfb0e2d612a4cbf4d4d4",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:385 (\"Indicators:\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "f87efba35a6868d026d0d96d41a1c42b7a51c2368278b0b74da797544d8aaf90",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:390 (\"If expanded → Board Decision required (NOT within CEO DOA):\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "d1d064e62e4b0180d5404decd7edc87bdf7d060a1a95d46771fb359dd626bff1",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:391 (\"→ Pause. Present Board Decision with situation + options + CEO recommendation.\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "084aea9e50245337857ff71e0b8d99e246c26696a76c8fa957f93ebe0ff3f834",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:392 (\"→ Update README scope boundary only AFTER Board approves.\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "f603b679530e808f4fbb6de85a81f13e18e74e99086af7b1513145e7dfba3879",
+      "disposition": "rewritten",
+      "successor_hashes": [
+        "3bd1feac771181a1dd03b5ddec78c8b45fe4f8eb5959e33d259850fdd2427ac2"
+      ],
+      "rationale": "P0 skills/ceo-agent/SKILL.md:393 (\"→ Record in CEO Report decision log.\"). The r12j 12-section revision reworded the line in place; the closest current form is skills/ceo-agent/SKILL.md:287 (\"11. Final CEO Report with complete decision log.\"). the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section — same governing intent, condensed wording (fuzzy match 0.57)."
+    },
+    {
+      "content_hash": "4db47289de9c2b4fbf5d0561361ceaf5cb1c123a8c7392fd276eeb86d074bb7f",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:396 (\"This maps to the existing DOA \"Resources 2x+ / Scope expansion\" entries — CEO cannot\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "efe106d158f2b22e982ddcecb1105dfca9ac384d6c4dfbaac21c87e95006b06c",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:397 (\"approve scope expansion unilaterally even in Hold or Selective mode.\"). Removed by the scope-creep/Board-decision expansion detail rows, compacted into the Board Decision Needed section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "dbfe475d40567184cf0e37d9b89879f48c7624c12d595f5aca79d17c76eac4ba",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:487 (\"| L-scope expansion approved autonomously by CEO as a tactical decision | Doubled estimate\"). Removed by the anti-pattern and delegation table rows, compacted into the Anti-patterns section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "dc927a15f0a579b20001b45589c13ba1aad2a184fed47a5ae3b3a0a2b04f6a9d",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:488 (\"| \"Skip edge cases to save time\" | Boil the Lake — completeness costs minutes with AI |\"). Removed by the anti-pattern and delegation table rows, compacted into the Anti-patterns section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "02bb2d066450d7a9f656670388dedbcd71ddd2f21c5d8ebfc66e19ea873cc17b",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:496 (\"| Enumerate phases before running the scope audit | Scope audit determines WHICH phases ex\"). Removed by the anti-pattern and delegation table rows, compacted into the Anti-patterns section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "fe9866ee9798d6b47b993f95d77bc9040161e146dd033b6d597d55669f381bc7",
+      "disposition": "removed",
+      "rationale": "P0 skills/ceo-agent/SKILL.md:502 (\"| Dispatch Fable-class model as a delegate | Manager (depth 0) is Fable-class; Fable is NE\"). Removed by the anti-pattern and delegation table rows, compacted into the Anti-patterns section. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
+    },
+    {
+      "content_hash": "104d87a1b75d797f59f6fb5d385812e5a4497ee73a1763719114c1dde097591a",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:660 (\"- Completeness scan on new handlers/routes (invisible data loss)\"). Removed by the dev-flow completeness-scan detail line, compacted by the same r12j revision. No single successor line: the detail row/bullet was folded into the surviving section prose by the same revision; the section heading and its governing rule remain in the current file (see the sibling rewritten dispositions from this same batch)."
     }
   ]
 }

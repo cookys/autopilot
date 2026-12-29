@@ -110,11 +110,6 @@
     "reason": "PostToolUse task_accept: `task show` read (immutable-only snapshot read first, fresh read only for plan tasks; same budget: 2 per accept, both via hubSpawn: breaker + shared 1 s budget) + `task comment` write (sync fallback after outbox enqueue)"
   },
   {
-    "file": "pm-intake-a.js",
-    "sites": 2,
-    "reason": "UserPromptSubmit PM seat: resolveFleetSeat (cached whoami); the spawnSync(bin) line runs the PM intake binary, not fleet"
-  },
-  {
     "file": "redo-on-reject.js",
     "sites": 2,
     "reason": "Stop: `fleet task show` reads the assignee and state for a rejected task; +1 the dependency-predecessor state read (01MAENGGG0APPDYKH2Y2QA0P0P item 3). Worst case per Stop: 1 + one per dependency (bounded by the P8 after-list); the hook processes at most one pending ticket per run."

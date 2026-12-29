@@ -74,7 +74,7 @@ Dormant. Do not run `scripts/qc-panel.js`. See docs/dev/adr/0002-task-tree-and-q
 
 | Size | Route | Steps |
 |------|-------|-------|
-| **XS / S** | scan → completeness → review | completeness (if not skip) + review |
+| **XS / S** | affected tests pass, then merge | credentials and data migration excepted |
 | **M / L / XL** | test → scan → completeness → review | all steps |
 | **urgent (`!`)** | test → review | skip scan/completeness for speed |
 
@@ -140,7 +140,7 @@ Follow references/code-review.md (dispatches per .claude/dispatch-config.md '## 
        → scope check after every repair mutation (full base_sha..HEAD) → re-review
        → completeness + scope check before acceptance / commit
        (severity orthogonal; union-on-verified Critical/Major intact inside must-fix-now)
-  → Suggestion/Minor? → dispatch via Decision Tree below
+  → Suggestion/Minor? → block only if it states a reachable scenario; otherwise one-line note, no disposition needed
   → LGTM? → completeness + scope check before acceptance → pass
 ```
 
@@ -155,10 +155,10 @@ Follow references/test-policy.md "Pre-existing Error Cleanup" section
 
 ## Dispatch Decision Tree (Non-Critical Findings)
 
-After code review, each Suggestion/Minor finding must be dispatched — never ignored:
+After code review, a Suggestion/Minor blocks only if it states a reachable scenario; otherwise record a one-line note and do not require disposition:
 
 ```
-Finding (Suggestion or Minor severity)
+Blocking Suggestion/Minor (reachable scenario stated)
 ├── (a) XS/S-size fix (< 5 min, self-contained) → fix now, treat as Major
 ├── (b) False positive / by-design → close with written rationale
 ├── (c) Independent task needing separate analysis → create task with context
@@ -166,7 +166,7 @@ Finding (Suggestion or Minor severity)
 ```
 
 **Rules:**
-- Every finding must reach exactly one of (a)-(d). "Will look at it later" is not a valid outcome.
+- Only a blocking Suggestion/Minor must reach exactly one of (a)-(d); "Will look at it later" is not a valid outcome for a blocking one.
 - Backlog entries without a trigger condition are rejected (see [`references/backlog-entry.md`](../../references/backlog-entry.md)).
 - If 3+ findings route to (c) in the same review, consider whether scope was underestimated.
 
@@ -189,7 +189,7 @@ During fix loops, track cumulative risk via `scripts/risk-counter.js` (persisted
 
 ## Failure Handling
 
-Any step fails → stop → fix → resume from that step. **Never skip.**
+Affected-scope pass → proceed; full suite runs in background.
 
 ```
 Step N fails

@@ -262,7 +262,8 @@ When encountering these, pause and propose:
    CEO mode does NOT exempt entry or the E1 size bump (see Scope Creep Detection).
 3. IF M/L/XL (multi-deliverable work):
    a. Create feature branch
-   b. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND both forcing-function tasks:
+   b. (L/XL) **Scope Completeness Audit** — first task, per dev-flow's canonical `#### Scope Completeness Audit (MANDATORY before phase TaskCreate)`; status lives on the fleet task, no project dir/README.
+   c. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND both forcing-function tasks:
       "intent: skill routing — invoke required skills for all affected code areas" and
       "finish: invoke autopilot:finish-flow". Both are NON-OPTIONAL — missing either =
       failed intent gate.

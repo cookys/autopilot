@@ -137,7 +137,7 @@ assert_contains "$(cat "$TEST_TMP/nogate.out")" "d-" "omitted gate flags still p
 
 # identity whitelist unreadable fails closed
 printf 'C-442faf8d\n' > "$TEST_TMP/constraints.md"
-PM_CONSTRAINTS_FILE="$TEST_TMP/constraints.md" AUTOPILOT_CARD_PREGATE= node "$OD" open --category identity --tier 2 --scope external --hangar-path none --reversible no --signals own-login --operator-step-none "test fixture" --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/wl.err"
+AUTOPILOT_CARD_PREGATE= node "$OD" open --category identity --tier 2 --scope external --hangar-path none --reversible no --signals own-login --operator-step-none "test fixture" --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question '要改嗎？' --option A::a --option B::b --recommendation A --not-authorized irreversible >/dev/null 2>"$TEST_TMP/wl.err"
 assert_eq "$?" 7 "identity allow-list without keys refuses"
 assert_contains "$(cat "$TEST_TMP/wl.err")" "fail closed" "identity allow-list fail closed"
 

@@ -498,9 +498,13 @@ function protectedHomesRaw() {
 function protectedConfigDirs(homes) {
   const dirs = new Set();
   for (const h of homes) {
-    const lex = path.join(h, '.claude');
-    dirs.add(lex);
-    dirs.add(realOrLexical(lex));
+    // PM 01MB1TWK: ~/.claude-pools holds per-account config dirs (settings and login
+    // files); it is protected exactly like ~/.claude.
+    for (const name of ['.claude', '.claude-pools']) {
+      const lex = path.join(h, name);
+      dirs.add(lex);
+      dirs.add(realOrLexical(lex));
+    }
   }
   // a1-config-prefix: CLAUDE_CONFIG_DIR is a real config prefix only when it resolves
   // onto one of the HOME/.claude roots above. A non-default profile path stays outside
@@ -536,10 +540,12 @@ function configRoot(p, homes, cfgDirs = null) {
     return undefined;
   }
   for (const h of homes) {
-    const lex = path.join(h, '.claude');
-    if (p === lex || p.startsWith(lex + path.sep)) return h;
-    const real = realOrLexical(lex);
-    if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
+    for (const name of ['.claude', '.claude-pools']) {
+      const lex = path.join(h, name);
+      if (p === lex || p.startsWith(lex + path.sep)) return h;
+      const real = realOrLexical(lex);
+      if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
+    }
   }
   return undefined;
 }
@@ -679,6 +685,9 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     const rel = path.relative(defaultOwn, p);
     if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
   } else {
+    // Credential-named files are never allowed through this exception (pools accounts
+    // hold login files beside their projects/ tree).
+    if (p.split(path.sep).some((seg) => CRED_NAME.test(seg))) return false;
     // Anchor the own-project allowlist at a FIXED lexical path beneath the seat's resolved config dir:
     // never re-resolve ownRoot, because a symlink planted at projects/<ownHash> would otherwise
     // redirect the allowlist to another project or profile. p arrives already realpath-resolved, so a

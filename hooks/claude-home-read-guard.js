@@ -4758,6 +4758,34 @@ function deny(p, extra = '', tag = '', ownDir = false) {
     `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；${ownNote} [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra + tag } };
 }
+// PM 01MB1T1PHHJ7GW1DW3ZN5Y72JT: a script staged with Write/Edit and run later must be judged
+// by what it reads at execution time, not by how it was written. Only script-shaped content
+// (interpreter/shell shebang, or a .py/.js/.mjs/.cjs/.sh/.bash/.rb/.pl destination) is scanned,
+// with the same judgment Bash applies to a script body; prose that merely mentions a config-dir
+// path is not scanned (01MAZZ81 false-block fix stays). Non-script content returns null.
+function writtenScriptHit(input, payload) {
+  const dest = input.file_path || input.notebook_path;
+  const content = typeof input.content === 'string' ? input.content
+    : typeof input.new_string === 'string' ? input.new_string : null;
+  if (!dest || !content) return null;
+  const shebang = /^#!\s*(\S.*)?$/.exec(content.split('\n', 1)[0])?.[1] || '';
+  const ext = path.extname(String(dest)).toLowerCase();
+  let lang = null;
+  if (/^(?:\/|[A-Za-z]:)?\S*(?:env\s+-\S+\s+)*(?:ba|z)?sh\b/.test(shebang) || ['.sh', '.bash'].includes(ext)) lang = 'shell';
+  else if (/\bnode\b/.test(shebang) || ['.js', '.mjs', '.cjs'].includes(ext)) lang = 'js';
+  else if (/\bpython3?(?:\.\d+)?\b/.test(shebang) || ext === '.py') lang = 'py';
+  else if (/\bruby\b/.test(shebang) || ext === '.rb') lang = 'ruby';
+  else if (/\bperl\b/.test(shebang) || ext === '.pl') lang = 'perl';
+  if (!lang) return null;
+  if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
+  if (lang === 'shell') return bashDecision(content, payload, 1, Date.now() + GLOB_EXPAND_TIMEOUT_MS);
+  const jsComments = lang === 'js';
+  const pyComments = lang === 'py';
+  // Interpreter bodies: the write pass (WRITE_HINT) plus, only when an open/list call is
+  // present, the read pass — the same two passes Bash applies to an interpreter script body.
+  return textWriteDecision(content, payload, { jsComments, pyComments })
+    || (OPEN_BODY_HINT.test(content) && textWriteDecision(content, payload, { jsComments, pyComments, reads: true }));
+}
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
@@ -4796,7 +4824,10 @@ function handle(payload) {
     hit = targetDecision(input.file_path, payload);
     if (hit && typeof input.file_path === 'string' && expand(input.file_path, payload.cwd || process.cwd()) === driftMdPath() && driftGrantUsed()) hit = null;
   }
-  else if (['Edit','Write','MultiEdit','NotebookEdit'].includes(name)) hit = targetDecision(input.file_path || input.notebook_path, payload, { write: true });
+  else if (['Edit','Write','MultiEdit','NotebookEdit'].includes(name)) {
+    hit = targetDecision(input.file_path || input.notebook_path, payload, { write: true });
+    if (!hit) hit = writtenScriptHit(input, payload);
+  }
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());
     hit = targetDecision(root, payload);

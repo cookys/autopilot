@@ -135,10 +135,16 @@ git add feature
 git commit -qm feature -m "Fleet-Task: fixture"
 git checkout -q develop
 git worktree add -q "$WORKTREE_ROOT/rewt-test" impl/test
+# rewt.sh sources $AP/scripts/lib/sparse-worktree.sh (self-contained); seed the
+# fake $AP with the real lib so the fixture can recreate worktrees.
+mkdir -p "$D/scripts/lib"
+cp "$P/../lib/sparse-worktree.sh" "$D/scripts/lib/sparse-worktree.sh"
+# pipe4.sh (and its $D/mut-* copies) sources ../lib/git-env-sanitize.sh.
+mkdir -p "$D/lib"
+cp "$P/../lib/git-env-sanitize.sh" "$D/lib/git-env-sanitize.sh"
 bash "$P/rewt.sh" test impl/test
 wt=$WORKTREE_ROOT/rewt-test
 [[ $(git -C "$wt" rev-parse HEAD) == "$(git rev-parse impl/test)" ]]
-export OWNER_MODE=1
 # Default missing gate preserves the existing receipt.
 mv "$REPO/deploy/wt-regate.sh" "$D/default-gate"
 if bash "$P/pipe4.sh" missing "$wt" "$PIPE_TASK"; then exit 2; fi
@@ -206,7 +212,7 @@ log=$STATE/runs/CJ.cj.log
 printf '%s\n' '{"status":"none"}' > "$log"
 cj=$STATE/runs/CJ.cj.child.json
 echo '{"child":"c1","engine":"codex"}' > "$cj"
-PATH="$D:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+PATH="$D:$PATH" bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
 [[ ! -e $cj ]] || { echo "FAIL child.json survived a successful child end"; exit 4; }
 cat >"$D/fleet.fail" <<'FLEET'
 #!/bin/bash
@@ -214,7 +220,7 @@ exit 1
 FLEET
 mkdir -p "$D/failbin"; cp "$D/fleet.fail" "$D/failbin/fleet"; chmod +x "$D/failbin/fleet"
 echo '{"child":"c1","engine":"codex"}' > "$cj"
-PATH="$D/failbin:$PATH" OWNER_MODE=0 bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
+PATH="$D/failbin:$PATH" bash "$P/after-run.sh" CJ cj "$log" "" local "" "$REPO" >/dev/null 2>&1 || true
 [[ -e $cj ]] || { echo "FAIL child.json removed after a failed child end"; exit 4; }
 # Negative control (boundary gate): an implementation whose latest receipt is
 # boundary_rejected must never reach the pipe, committed or not. With a valid
@@ -226,7 +232,7 @@ log=$STATE/runs/B.boundary.log
 before=$(wc -l < "$STATE/pipe.result")
 printf '%s\n' '{"status":"boundary_rejected","commit":"0123456789abcdef0123456789abcdef01234567","branch":"impl/test"}' > "$log"
 rc=0
-PATH="$D:$PATH" OWNER_MODE=0 LANE_READBACK_RETRY=1 bash "$P/after-run.sh" B b "$log" "" local "" "$REPO" 2>"$D/boundary.err" || rc=$?
+PATH="$D:$PATH" LANE_READBACK_RETRY=1 bash "$P/after-run.sh" B b "$log" "" local "" "$REPO" 2>"$D/boundary.err" || rc=$?
 if (( rc == 0 )); then
   echo "FAIL boundary_rejected did not stop the external path"
   exit 4
@@ -240,24 +246,27 @@ if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
   exit 4
 fi
 grep -q 'boundary_rejected' "$STATE/runs/lane.log" || { echo "FAIL boundary event not logged"; exit 4; }
-# Negative control (owner handoff): in OWNER_MODE after-run.sh publishes the
-# end event and hands every transition to the owner. It must never dispatch
-# review or boundary retry synchronously: an owner poll between the event and
-# the resulting receipt would otherwise schedule the same work twice. Remove
-# the owner-mode exit and this case goes green via a synchronous pipe
-# dispatch (a REGATE-RED receipt for short `own`).
+# Negative control (former OWNER_MODE handoff): OWNER_MODE is gone, so a
+# committed record must always take the external path — lane.log records
+# `external`, never `end`, and after-run.sh dispatches pipe4 synchronously.
+# Restoring the owner-mode exit in after-run.sh makes this case red (no new
+# pipe.result line, an `end` event instead of `external`).
 mkdir -p "$STATE/runs"
 faillog=$STATE/runs/B.owner.log
 printf '%s\n' '{"status":"failed","worktree":"'"$wt"'"}' '{"status":"committed","branch":"impl/test"}' > "$faillog"
 before=$(wc -l < "$STATE/pipe.result")
-PATH="$D:$PATH" OWNER_MODE=1 bash "$P/after-run.sh" B own "$faillog" "" local "" "$REPO" 2>/dev/null || true
-if [[ $(wc -l < "$STATE/pipe.result") != "$before" ]]; then
-  echo "FAIL owner mode dispatched pipe4 synchronously"
+export OWNER_MODE=1
+PATH="$D:$PATH" bash "$P/after-run.sh" B own "$faillog" "" local "" "$REPO" 2>/dev/null || true
+unset OWNER_MODE
+grep -q ' external B own committed$' "$STATE/runs/lane.log" || { echo "FAIL external event not published for former-owner case"; exit 5; }
+if grep -q ' end B own committed$' "$STATE/runs/lane.log"; then
+  echo "FAIL former owner-mode end event still published"
   exit 5
 fi
-grep -q ' end B own committed$' "$STATE/runs/lane.log" || { echo "FAIL owner end event not published"; exit 5; }
-# The remaining cases exercise the external (non-owner) path.
-unset OWNER_MODE
+if [[ $(wc -l < "$STATE/pipe.result") == "$before" ]]; then
+  echo "FAIL committed record did not enter pipe4 (no new pipe.result line)"
+  exit 5
+fi
 # Negative control (single-record field extraction): fields must come
 # exclusively from the LAST status-bearing JSON record. A per-key scan across
 # records would carry the failed attempt's worktree into the committed

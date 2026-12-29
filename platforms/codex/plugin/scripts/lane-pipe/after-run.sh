@@ -33,10 +33,9 @@
 #    the dispatcher's stdout JSON/exit are never rewritten.
 #
 # 2. LEGACY mode (positional, the pre-lane-launch interface used by
-#    launch.sh/queue-owner): after-run.sh <task> <short> <log> [brief] [runner]
+#    launch.sh): after-run.sh <task> <short> <log> [brief] [runner]
 #    [cid] [base] — unchanged behavior (child end, lane.log event, boundary
-#    retry, pipe4 handoff for committed runs). Kept so the existing queue-owner
-#    and its tests keep working during the migration observation period.
+#    retry, pipe4 handoff for committed runs).
 set -eu
 source "$(dirname "$0")/common.sh"
 
@@ -202,7 +201,7 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
   exit 1
 fi
 
-# --- LEGACY positional interface (unchanged; queue-owner/launch.sh migration period) ------
+# --- LEGACY positional interface (launch.sh) ---------------------------------
 # field <log> <key> — one field of the LAST status-bearing JSON record. All
 # fields come from that single object: a per-key scan across records would
 # carry fields of earlier records (e.g. a failed attempt's worktree) into the
@@ -232,14 +231,7 @@ if command -v fleet >/dev/null 2>&1; then
     rm -f "$child_json" ||
     echo "child end failed for $task" >&2
 fi
-event=external
-if [[ ${OWNER_MODE:-0} == 1 ]]; then event=end; fi
-echo "$(date -u +%FT%TZ) $event $task $short ${status:-none}" >> "$STATE/runs/lane.log"
-# Owner mode: the end event is published above and the owner consumes it; the
-# owner owns every transition from here (retry chain, review pipe). Never
-# dispatch synchronously here — a second owner poll between this event and a
-# local dispatch would schedule the same work twice.
-[[ $event == external ]] || exit 0
+echo "$(date -u +%FT%TZ) external $task $short ${status:-none}" >> "$STATE/runs/lane.log"
 # Only a committed implementation reaches the pipe. A boundary_rejected
 # receipt never enters the pipe whether or not it carried a commit: it rides
 # the retry chain (re-dispatch) until a fresh receipt clears the rejection.

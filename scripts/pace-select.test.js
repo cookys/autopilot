@@ -4164,3 +4164,56 @@ test('implementer tiers rank pools and prefer the account with most remaining qu
   assert.equal(run(80, 20).engine, 'codex');
   assert.equal(run(20, 80).engine, 'agy');
 });
+
+test('claude-native fallback: no known candidate + unconfirmed -> engine null with claude_native_unconfirmed filtered', () => {
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: emptyHome },
+    });
+    assert.equal(r.engine, null);
+    assert.equal(r.reason, 'pace_unknown');
+    assert.ok(r.filtered.some((f) => f.engine === 'claude-native' && f.reason === 'claude_native_unconfirmed'),
+      JSON.stringify(r.filtered));
+  } finally {
+    fs.rmSync(emptyHome, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: no known candidate + confirmed_at in config -> claude-native fallback', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-cnative-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'),
+      JSON.stringify({ implementer_claude_native: { confirmed_at: '2020-01-01T00:00:00Z' } }));
+    const r = selectEngine({
+      pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
+      role: 'implementer',
+      exclude: loadRoles().implementer.join(','),
+      checkEndpoint: allEndpointsReady,
+      env: { HOME: home },
+    });
+    assert.equal(r.engine, 'claude-native');
+    assert.equal(r.reason, 'claude_native_fallback');
+    assert.ok(r.candidates.some((c) => c.engine === 'claude-native'), JSON.stringify(r.candidates));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('claude-native fallback: known candidate wins even when confirmed', () => {
+  const r = selectEngine({
+    pace: readFixture('ahead-vs-behind.json'),
+    role: 'implementer',
+    exclude: 'minimax,glm-go',
+    checkEndpoint: allEndpointsReady,
+    claudeNativeConfirmed: true,
+    env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  });
+  assert.equal(r.engine, 'glm');
+  assert.notEqual(r.reason, 'claude_native_fallback');
+});

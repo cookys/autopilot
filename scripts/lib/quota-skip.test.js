@@ -365,6 +365,60 @@ test('fresh agy row below 100% with an exhausted capability record still passes:
   assert.equal(r.status, 1, r.stdout);
 });
 
+// windows[]-only codex rows: no top-level seven_day_pct / five_hour_pct.
+const winOnlyCodexRow = (courier, windows, extra = {}) => ({
+  kind: 'harness', harness: 'codex', courier, pool: 'codex',
+  stale: false, seen_at_ms: Date.now(), windows, ...extra,
+});
+const CODEX_WINDOWS_7D_100 = fleetFile('fleet-codex-windows-7d-100.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 100, resets_at_ms: futureMs },
+    { name: '5h', used_pct: 20, resets_at_ms: futureMs - 3600000 },
+  ]),
+]);
+const CODEX_WINDOWS_5H_100 = fleetFile('fleet-codex-windows-5h-100.json', [
+  winOnlyCodexRow('build', [
+    { name: '5h', used_pct: 100, resets_at_ms: futureMs },
+    { name: '7d', used_pct: 40, resets_at_ms: futureMs + 86400000 },
+  ]),
+]);
+const CODEX_WINDOWS_OLD_100_NEW_EMPTY = fleetFile('fleet-codex-windows-old-100-new-empty.json', [
+  winOnlyCodexRow('build', [{ name: '7d', used_pct: 100, resets_at_ms: futureMs }], { seen_at_ms: Date.now() - 60000 }),
+  winOnlyCodexRow('build', [], { seen_at_ms: Date.now() }),
+]);
+const CODEX_WINDOWS_40 = fleetFile('fleet-codex-windows-40.json', [
+  winOnlyCodexRow('build', [
+    { name: '7d', used_pct: 40, resets_at_ms: futureMs },
+    { name: '5h', used_pct: 30, resets_at_ms: futureMs - 3600000 },
+  ]),
+]);
+
+test('codex reading only in windows[]: 7-day window at 100% skips', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_7D_100],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex reading only in windows[]: 5-hour window at 100% skips even when 7-day is 40%', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_5H_100],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 5 小時額度 100%/);
+});
+
+test('codex newer reading-less row does not mask an older windows[] 100% row', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_OLD_100_NEW_EMPTY],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test('codex reading only in windows[]: 40% does not skip', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_WINDOWS_40],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
 test('module contract: runner→engine mapping exports and CLI wiring', () => {
   const mod = require(QUOTA_SKIP);
   assert.equal(mod.runnerToEngine('grok'), 'grok');

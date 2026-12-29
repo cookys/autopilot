@@ -88,19 +88,72 @@ function ownCourier(env) {
   return { courier: parts[1], prefix: parts.slice(0, 2).join('/') };
 }
 
+function hasReading(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (finiteOrNull(row.seven_day_pct) !== null || finiteOrNull(row.used_7d) !== null
+    || finiteOrNull(row.five_hour_pct) !== null || finiteOrNull(row.used_5h) !== null) return true;
+  return (Array.isArray(row.windows) ? row.windows : [])
+    .some((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+}
+
+// Prefer the newest row that actually carries a reading (top level or
+// windows[]); a newer reading-less row must not mask an older 100% row.
+// All reading-less: fall back to the newest row.
+function newestWithReading(rows) {
+  const readable = rows.filter(hasReading);
+  return newestSeen(readable.length ? readable : rows);
+}
+
 function selectQuotaRow(opts, data) {
   const rows = fleetRows(data).filter((r) => r.harness === opts.runner);
   if (opts.runner === 'agy') {
     const model = String(opts.model || '').trim();
     if (!model) return null; // no model: cannot tell which pool applies — unreadable
     const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
-    return newestSeen(rows.filter((r) => r.pool === pool));
+    return newestWithReading(rows.filter((r) => r.pool === pool));
   }
   // codex: only this host's courier. A row names the courier either bare
   // (second FLEET_ADDRESS segment) or as the ns/courier prefix.
   const own = ownCourier(process.env);
   if (!own) return null;
-  return newestSeen(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix));
+  return newestWithReading(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix));
+}
+
+// Mirror of engine-quota.js isSevenDayLabel (not exported there): a window
+// label naming the 7-day window.
+function isSevenDayLabel(v) {
+  if (typeof v !== 'string' || v === '') return false;
+  const s = v.toLowerCase().replace(/[\s_-]+/g, '');
+  return s === '7d' || s === '7day' || s === '7days' || s === 'week' || s === 'weekly' || s.includes('sevenday');
+}
+
+function isSevenDayWindow(w) {
+  return isSevenDayLabel(w.name) || isSevenDayLabel(w.kind) || isSevenDayLabel(w.window);
+}
+
+// Derive used_7d / used_5h from windows[] when the top level is missing them.
+// A 7-day-labelled window wins; with no 7-day label, the window with the latest
+// resets_at_ms is the 7-day window (engine-quota.js sevenDayWindow); every
+// other readable window is the 5-hour window.
+function windowsDerived(row) {
+  const wins = (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && finiteOrNull(w.used_pct) !== null);
+  if (!wins.length) return { used7: null, used5: null };
+  const hasLabel = (w) => typeof w.name === 'string' && w.name !== ''
+    || typeof w.kind === 'string' && w.kind !== '' || typeof w.window === 'string' && w.window !== '';
+  const seven = wins.find(isSevenDayWindow) || null;
+  let sevenWin = seven;
+  if (!sevenWin && !wins.some(hasLabel)) {
+    // No labels at all: the latest-resetting window is the 7-day one.
+    let bestMs = -Infinity;
+    for (const w of wins) {
+      const ms = typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms) ? w.resets_at_ms : -Infinity;
+      if (ms > bestMs) { bestMs = ms; sevenWin = w; }
+    }
+    if (bestMs === -Infinity) sevenWin = null; // no reset info: cannot tell the windows apart
+  }
+  const five = wins.find((w) => w !== sevenWin && !isSevenDayWindow(w)) || null;
+  return { used7: sevenWin ? finiteOrNull(sevenWin.used_pct) : null, used5: five ? finiteOrNull(five.used_pct) : null };
 }
 
 function windowResets(row) {
@@ -129,8 +182,10 @@ function directQuotaExhausted(opts, fleet, nowMs) {
     const hit = capabilityExhausted(opts.runner, nowMs);
     return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
   }
-  const used7 = finiteOrNull(row.seven_day_pct) ?? finiteOrNull(row.used_7d);
-  const used5 = row.five_hour_na === true ? null : (finiteOrNull(row.five_hour_pct) ?? finiteOrNull(row.used_5h));
+  // windows[] only fills a value the top level lacks; it never overrides it.
+  const derived = windowsDerived(row);
+  const used7 = finiteOrNull(row.seven_day_pct) ?? finiteOrNull(row.used_7d) ?? derived.used7;
+  const used5 = row.five_hour_na === true ? null : (finiteOrNull(row.five_hour_pct) ?? finiteOrNull(row.used_5h) ?? derived.used5);
   const readings = [used7, used5].filter((v) => v !== null);
   if (!readings.length) {
     const hit = capabilityExhausted(opts.runner, nowMs);

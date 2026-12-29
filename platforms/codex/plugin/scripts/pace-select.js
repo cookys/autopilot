@@ -640,6 +640,35 @@ function readingStatusRank(r) {
   return Number(r.status === 'stale_recent');
 }
 
+// Same strict confirmed_at rule as run-approval.js validConfirmedAt: strict
+// ISO 8601, a real calendar date, not in the future (checked against `nowMs`).
+function validConfirmedAt(v, nowMs) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(v);
+  if (!m) return false;
+  const [y, mo, d, h, mi, se] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || h > 23 || mi > 59 || se > 59) return false;
+  const cal = new Date(Date.UTC(y, mo - 1, d));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d) return false;
+  const tz = m[7];
+  if (tz !== 'Z' && (Number(tz.slice(1, 3)) > 23 || Number(tz.slice(4, 6)) > 59)) return false;
+  const t = Date.parse(v);
+  return !Number.isNaN(t) && t <= nowMs;
+}
+
+// Owner confirmation for the claude-native implementer fallback, from the
+// canonical config path (lib/config-path.js configPath) — implementer_claude_native.confirmed_at.
+function claudeNativeConfirmedFromConfig(env, nowMs) {
+  try {
+    const file = require('./lib/config-path.js').configPath({ env, home: resolveHome(env) });
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const v = cfg && cfg.implementer_claude_native && cfg.implementer_claude_native.confirmed_at;
+    return validConfirmedAt(v, nowMs);
+  } catch {
+    return false;
+  }
+}
+
 function selectEngine({
   pace,
   pools,
@@ -664,6 +693,7 @@ function selectEngine({
   // null (the default) keeps the existing cwd judgment for live callers, unchanged.
   cnRepoBarred: cnRepoBarredHint = null,
   cnLimitChecked = false,
+  claudeNativeConfirmed,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -1452,6 +1482,30 @@ function selectEngine({
   }
 
   if (known.length === 0) {
+    // claude-native fallback (implementer only — resolve-dispatch-topology keeps
+    // it out of every other role's ladder): only when no known candidate exists,
+    // and only behind the owner's confirmed_at. Unconfirmed stays the existing
+    // engine:null return, with the refusal recorded in filtered.
+    if (role === 'implementer') {
+      const confirmed = typeof claudeNativeConfirmed === 'boolean'
+        ? claudeNativeConfirmed
+        : claudeNativeConfirmedFromConfig(resolvedEnv, selectClock.getTime());
+      if (confirmed) {
+        return {
+          engine: 'claude-native',
+          reason: 'claude_native_fallback',
+          low_keys: [],
+          filtered: filteredList,
+          stopped: stoppedList,
+          role,
+          qualified_source: resolvedQualifiedSource,
+          pace_generated_at: paceGeneratedAt,
+          candidates: [...candidates, { engine: 'claude-native', reason: 'claude_native_fallback' }],
+        };
+      }
+      filteredList.push({ engine: 'claude-native', reason: 'claude_native_unconfirmed' });
+      process.stderr.write('pace-select: filtered claude-native (claude_native_unconfirmed)\n');
+    }
     return {
       engine: null,
       reason: overCeiling.size ? 'over_ceiling' : 'pace_unknown',

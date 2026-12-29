@@ -13985,6 +13985,25 @@
         "AUTOPILOT_REVIEWER_BOOK_BIN"
       ],
       "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
+    },
+    {
+      "name": "expiry_window",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "needle": "expiry_window",
+      "default": "weekly",
+      "readers": [
+        "scripts/pace-select.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "type": "enum",
+      "allowed": [
+        "weekly",
+        "five_hour"
+      ],
+      "note": "Per-subscription expiry window in routing-table.json#pace.paid_subscriptions: \"five_hour\" caps the subscription at three picks per 5-hour window; anything else keeps the weekly behaviour."
     }
   ]
 }

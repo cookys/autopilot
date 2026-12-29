@@ -3845,7 +3845,7 @@ review_verdict_from_log() {
       rest = $0; seen = 0
       while (rest != "") {
         vpos = 0; vlen = 0; bpos = 0; blen = 0
-        if (match(rest, /VERDICT:[[:space:]]*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)([^A-Z]|$)/)) { vpos = RSTART; vlen = RLENGTH }
+        if (match(rest, /VERDICT:[[:space:]]*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)([^A-Z-]|$)/)) { vpos = RSTART; vlen = RLENGTH }
         if (match(rest, /\*\*(SHIP-AS-IS|FIX-THEN-SHIP|REJECT)\*\*/)) { bpos = RSTART; blen = RLENGTH }
         if (vpos == 0 && bpos == 0) break
         if (bpos != 0 && (vpos == 0 || bpos < vpos)) {

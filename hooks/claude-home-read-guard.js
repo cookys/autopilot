@@ -3179,6 +3179,10 @@ def ok(tree):
     if any(s in CALL_NAMES or s in ('sys', 'json') or s.startswith('__') for s in stored):
         return False
     funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    # sys.argv is only ever indexed for reading (or counted): no alias, no write, no method.
+    readonly = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)}
+    readonly |= {id(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id == 'len' and len(n.args) == 1}
     for n in ast.walk(tree):
         if not isinstance(n, NODES):
             return False
@@ -3192,7 +3196,7 @@ def ok(tree):
                 return False
             of_sys = isinstance(n.value, ast.Name) and n.value.id == 'sys'
             if of_sys:
-                if n.attr not in ('argv', 'stdin'):
+                if n.attr not in ('argv', 'stdin') or (n.attr == 'argv' and id(n) not in readonly):
                     return False
             elif not (id(n) in funcs and n.attr in METHODS):
                 return False
@@ -3483,7 +3487,7 @@ function textReplacementAccepted(command, cwd, here) {
 }
 function stdinDataHeredoc(command, cwd, here) {
   const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
-  if (!m) return false;
+  if (!m || commandRedefined('python3')) return false;
   const args = m[1].split(' ').filter(Boolean);
   const body = m[4];
   if (body.split('\n').some((l) => l === m[3]) || codingCookiePossible(body)) return false;
@@ -4633,6 +4637,16 @@ function mentionOnlyDoc(file, followedText) {
 // quote (so it really opens one), and no body line starting with WORD (bash may end there).
 const GIT_PLAIN_WORDS = '(?: [A-Za-z0-9_./=:@-]+)*';
 const GIT_HEREDOC_MESSAGE_RE = new RegExp(`^\\s*git commit${GIT_PLAIN_WORDS} (?:-[A-Za-z]*m|--message) "\\$\\(cat <<'([A-Z][A-Z0-9_]*)'\\n(?:(?!\\1)[^\\n]*\\n)*?\\1\\n\\)"${GIT_PLAIN_WORDS}(?: 2>&1)?\\s*$`);
+// The only pipe stages naming a shell or interpreter that do not run what is piped in: a syntax
+// check, json.tool, and an inline -c/-e program (the input is that program's data).
+function neverRunsStdin(stage) {
+  const args = stage.slice(1).filter((w) => w !== '2>&1' && w !== '2>/dev/null');
+  const b = path.basename(stage[0]);
+  if (commandRedefined(b)) return false;
+  if (SHELLS.has(b)) return args.length === 1 && args[0] === '-n';
+  if (/^python3?$/.test(b) && args.length === 2 && args[0] === '-m' && args[1] === 'json.tool') return true;
+  return args.length >= 2 && (/^python3?$/.test(b) ? args[0] === '-c' : b === 'node' && args[0] === '-e');
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = []) {
   const cwd = here.cwd || process.cwd();
   if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
@@ -4737,16 +4751,17 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (mentionOnlyDoc(p, here.followedText)) return false;
     return true;
   });
-  const runsInput = (w) => { const b = path.basename(String(w || '')); return SHELLS.has(b) || INTERPRETERS.has(b) || b === 'source' || b === '.'; };
-  const anyLaterExec = laterStages.some(runsInput);
-  const laterSafe = laterStages.every((w) => HOOKS_READ_SAFE.has(path.basename(String(w || ''))) && !commandRedefined(path.basename(String(w || ''))));
+  const stageName = (stage) => path.basename(String((stage && stage[0]) || ''));
+  const runsInput = (stage) => { const b = stageName(stage); return SHELLS.has(b) || INTERPRETERS.has(b) || b === 'source' || b === '.'; };
+  const anyLaterExec = laterStages.some((stage) => runsInput(stage) && !neverRunsStdin(stage));
+  const laterSafe = laterStages.every((stage) => HOOKS_READ_SAFE.has(stageName(stage)) && !commandRedefined(stageName(stage)));
   const segmentReader = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
   const readSafeSegment = segmentReader && laterSafe;
   // git add/commit never runs the files it names; the one substitution accepted is the quoted
   // message heredoc, and only when the whole segment has that exact shape (GIT_HEREDOC_MESSAGE_RE).
   const dataSegment = readSafeSegment || (words[0] === 'git' && (words[1] === 'add' || words[1] === 'commit')
     && !commandRedefined('git') && !leadWrap
-    && (GIT_HEREDOC_MESSAGE_RE.test(segment) || !/\$\(|`|[<>]\(/.test(segment)));
+    && ((GIT_HEREDOC_MESSAGE_RE.test(segment) && !commandRedefined('cat')) || !/\$\(|`|[<>]\(/.test(segment)));
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
     // A literal read-only first word with no substitution, process substitution or lead wrap
@@ -5388,7 +5403,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     if (!replacementAccepted && (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment))) {
       const laterStages = [];
       for (let j = si + 1; j < parts.length && parts[j - 1].sep === '|'; j++) {
-        laterStages.push(words(parts[j].text)[0] || '');
+        laterStages.push(words(parts[j].text));
       }
       const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins, laterStages);
       if (hit) return hit;

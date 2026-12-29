@@ -8624,3 +8624,31 @@ test('homeread2 round 4: a stdlib module shadowed beside the program keeps the o
     judge(run(`python3 - list.txt <<'PY'\n${loop}\nPY`));
   }
 });
+
+test('homeread2 round 5: argv stays read-only, git heredoc needs the real cat, non-executing pipe stages', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r5-'));
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const py = (body) => run(`python3 - list.txt <<'PY'\nimport sys\n${body}\nPY`);
+  allowed(py('print(open(sys.argv[1]).read())'));
+  allowed(py('print(len(sys.argv))\nfor l in open(sys.argv[1]):\n    print(l)'));
+  for (const body of [
+    'sys.argv[1] = open(sys.argv[1]).read().split()[1]\nprint(open(sys.argv[1]).read())',
+    'sys.argv.append(open(sys.argv[1]).read().split()[1])\nprint(open(sys.argv[2]).read())',
+    'a = sys.argv\na.append(open(a[1]).read())\nprint(open(sys.argv[2]).read())',
+    'for sys.argv[1] in open(sys.argv[1]).read().split():\n    print(open(sys.argv[1]).read())',
+  ]) denied(py(body));
+  const msg = `git commit -m "$(cat <<'EOF'\nrun bash docs/x.sh\nEOF\n)"`;
+  allowed(run(msg));
+  denied(run(`cat() { bash; }\n${msg}`));
+  allowed(run('cat docs/x.sh 2>/dev/null | bash -n'));
+  allowed(run('cat docs/x.sh 2>/dev/null | python3 -m json.tool'));
+  allowed(run("cat docs/x.sh 2>/dev/null | python3 -c 'import sys; print(len(sys.stdin.read()))'"));
+  denied(run('cat docs/x.sh 2>/dev/null | bash'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash -s'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash 2>/dev/null'));
+  denied(run('cat docs/x.sh 2>/dev/null | tee copy | sh -x'));
+});

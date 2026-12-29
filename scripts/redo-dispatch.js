@@ -157,11 +157,21 @@ function runRedo(o, start) {
   // The detached child does not write one: its stdout already lands in the parent's log file.
   // task_closed and cap_exceeded are not redo attempts and never write.
   const writeCompletionLog = (resultDoc) => {
-    if (process.env.REDO_DETACHED_CHILD === '1') return;
+    if (process.env.REDO_DETACHED_CHILD === '1') return true;
     try {
       fs.mkdirSync(redoLogDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(redoLogDir, `${o.task}-${start}.log`), JSON.stringify(resultDoc), { mode: 0o600 });
-    } catch (err) { console.error(`redo-dispatch: completion record not written: ${err.message}`); }
+      return true;
+    } catch (err) { console.error(`redo-dispatch: completion record not written: ${err.message}`); return false; }
+  };
+  // Fail closed when the completion record cannot be written: emit only a record_failed
+  // result (never the success shape) with ended_at_ms, and exit non-zero so the hook
+  // treats it as redo-dispatch-failed (no stamp, not counted as handled).
+  const emitRecordFailed = () => {
+    console.log(JSON.stringify({ task: o.task,
+      attempts: [{ model: null, status: 'record_failed', commit: null, exit_code: null, stderr: '', reason: 'completion record write failed' }],
+      branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+    process.exitCode = 1;
   };
   let completed = 0;
   try {
@@ -195,8 +205,12 @@ function runRedo(o, start) {
       // `branch: x`, `分支：x` and the `=`/full-width-＝ forms (the auto-dispatch task comment
       // writes branch=<name>) all count; a candidate containing `..` never does (01MAPPK3 item 2).
       const m = s.match(/(?:branch|分支)\s*[:：=＝]\s*[`"']?([A-Za-z0-9_][\w./-]*)/i);
-      const candidate = m?.[1].replace(/\.+$/, '');
-      if (candidate && !candidate.includes('..')) return candidate;
+      const raw = m?.[1];
+      // Check `..` on the raw candidate BEFORE stripping trailing dots: `fix/xyz..` must
+      // be rejected outright, not trimmed into a valid-looking `fix/xyz`.
+      if (!raw || raw.includes('..')) continue;
+      const candidate = raw.replace(/\.+$/, '');
+      if (candidate) return candidate;
     }
     return null;
   };
@@ -237,7 +251,7 @@ function runRedo(o, start) {
         stderr: (probeErr || String(probe.stderr ?? '')).slice(0, STDERR_LIMIT),
         reason: probeErr ? probeErr.split(':')[0] : probeReason(probe) });
       const resultDoc = { task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger };
-      writeCompletionLog(resultDoc);
+      if (!writeCompletionLog(resultDoc)) { emitRecordFailed(); return; }
       console.log(JSON.stringify(resultDoc));
       return;
     }
@@ -261,7 +275,7 @@ function runRedo(o, start) {
       stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
       reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
     const resultDoc = { task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger };
-    writeCompletionLog(resultDoc);
+    if (!writeCompletionLog(resultDoc)) { emitRecordFailed(); return; }
     console.log(JSON.stringify(resultDoc));
     // One line back on the ticket once the dispatch is done (committed or not). A comment
     // failure is a stderr warning only: the result JSON above is already out, exit code unchanged.

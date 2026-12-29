@@ -338,6 +338,7 @@ test('branch=<name> and 分支=<name> win the continuation base', t => {
     ['[自動派改] trigger=dispatch_failed branch=fix/xyz base=origin/develop model=picked-model status=committed commit=abc123','fix/xyz'],
     ['分支＝fix/xyz 續派','fix/xyz'],
     ['branch=fix/xyz..evil','origin/develop'],
+    ['branch=fix/xyz..','origin/develop'],
   ]) {
     const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
     const r=run({...env,BRANCH_TEXT:text,TASK_STATE:'open'},['--trigger','dispatch_failed']);
@@ -373,6 +374,34 @@ test('foreground runs write completion records and count toward the cap', t => {
 
 // Item 4 guard: the detached child's stdout already lands in the parent's log, so it must
 // not write a second completion record (that would double-count the attempt).
+// Completion-record write failure is fail-closed (second review round): the state dir's
+// redo-dispatch path is made a file so mkdir/write fails even as root. The dispatch still
+// runs once, but the result is record_failed with a non-zero exit, never a success shape.
+test('unwritable completion record after dispatch is record_failed with non-zero exit', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(dir,'state'),{recursive:true});
+  fs.writeFileSync(path.join(dir,'state','redo-dispatch'),'not a directory');
+  const r=run({...env,TASK_STATE:'open'});
+  assert.notEqual(r.status,0);
+  const out=JSON.parse(r.stdout);
+  assert.ok(out.ended_at_ms);
+  assert.ok(out.attempts.some(a=>a.status==='record_failed' && a.reason==='completion record write failed'), JSON.stringify(out));
+  assert.notEqual(out.attempts[0].status,'committed');
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1,'fake dispatch must still run once');
+});
+
+test('unwritable completion record on the no_local_engine path is record_failed', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(dir,'state'),{recursive:true});
+  fs.writeFileSync(path.join(dir,'state','redo-dispatch'),'not a directory');
+  const r=run({...env,UNAVAILABLE:'1'});
+  assert.notEqual(r.status,0);
+  const out=JSON.parse(r.stdout);
+  assert.ok(out.ended_at_ms);
+  assert.ok(out.attempts.some(a=>a.status==='record_failed' && a.reason==='completion record write failed'), JSON.stringify(out));
+  assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch must not run when the engine is unavailable');
+});
+
 test('the detached child does not write a second completion record', t => {
   const {dir,env}=setup();
   const r=run(env,['--detach']); assert.equal(r.status,0,r.stderr); const out=JSON.parse(r.stdout); assert.ok(out.pid>0);

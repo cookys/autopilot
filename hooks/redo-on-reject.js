@@ -132,6 +132,7 @@ function run() {
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   let processed = 0;
   let remaining = false;
+  let contextWriteFailed = false;
   const skip = (item, reason) => {
     skipped.add(`${item.task}:${item.marker}`);
     fs.writeFileSync(skippedPath, JSON.stringify([...skipped]), { mode: 0o600 });
@@ -200,7 +201,13 @@ function run() {
         fs.mkdirSync(ctxDir, { recursive: true, mode: 0o700 });
         contextFile = path.join(ctxDir, `${item.task}-${item.marker}-${Date.now()}.txt`);
         fs.writeFileSync(contextFile, item.text, { mode: 0o600 });
-      } catch { contextFile = null; }
+      } catch {
+        // Fail closed: no dispatch, no stamp, and do not mark skipped — audit only, so the
+        // next scan retries. reopen_notice has no context file and is unaffected.
+        contextWriteFailed = true;
+        try { fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, marker: item.marker, trigger: triggerFor(item.marker), reason: 'context-write-failed' }) + '\n', { mode: 0o600 }); } catch {}
+        continue;
+      }
     }
     const dispatchArgs = ['--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--trigger', triggerFor(item.marker), '--detach'];
     if (contextFile) dispatchArgs.push('--context-file', contextFile);
@@ -211,7 +218,7 @@ function run() {
     let pid = null; try { const out = dispatch.stdout; pid = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).pid ?? null; } catch {}
     fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, pid, marker: item.marker, trigger: triggerFor(item.marker) }) + '\n', { mode: 0o600 });
   }
-  if (!remaining) {
+  if (!remaining && !contextWriteFailed) {
     writeScanOffset(offset, scan.nextOffset);
     try { fs.unlinkSync(skippedPath); } catch {}
   }

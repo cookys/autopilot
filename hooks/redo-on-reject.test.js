@@ -763,6 +763,24 @@ test('review_fix passes --context-file holding the channel body; reopen passes n
   } finally { fs.rmSync(g.dir, { recursive: true, force: true }); }
 });
 
+test('context-write failure blocks dispatch, writes no stamp, and stays retryable', () => {
+  const f = fixture();
+  try {
+    const { transcript, dir, count } = f;
+    // Make the context dir unwritable by turning it into a file: mkdir/write throws.
+    fs.writeFileSync(path.join(dir, 'redo-trigger-context'), 'not a directory');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'x' }) + '\n');
+    f.run();
+    assert.equal(count(), 0, 'redo-dispatch spawned despite the context-write failure');
+    assert.equal(fs.readdirSync(dir).filter(x => x.endsWith('.stamp')).length, 0, 'a stamp was written');
+    const audit = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.ok(audit.some(a => a.reason === 'context-write-failed' && a.task === task && a.marker === 'dispatch_failed'), JSON.stringify(audit));
+    for (const x of fs.readdirSync(dir).filter(x => x.endsWith('.skipped'))) {
+      assert.ok(!fs.readFileSync(path.join(dir, x), 'utf8').includes(`${task}:dispatch_failed`), `skipped file ${x} contains the key`);
+    }
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
 test('a failed spawn leaves no context file behind', () => {
   const f = fixture();
   try {

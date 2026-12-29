@@ -721,7 +721,7 @@ const trimmedAllowed = [
   "grep -rn 'key: prod' docs | head",
   "grep -nH 'TOKEN' a.js | cut -d: -f1,2 | head",
   "git grep -nH 'TOKEN' -- app.yaml | cut -d: -f1,2 | head",
-  "rg -H 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "rg -nH 'TOKEN' hooks | cut -d: -f1,2 | head",
   "grep -rnE 'Token 紀律|Secret 章節' docs | head",
   "grep -rnE '(Token 紀律|Secret 章節)' docs | head",
 ];
@@ -751,6 +751,9 @@ const trimmedDenied = [
   "rg 'TOKEN' app.yaml | cut -d: -f1,2 | head",
   "rg -0 'TOKEN' hooks | cut -d: -f1,2 | head",
   "rg -H -N 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "rg -H 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "grep -rnz 'TOKEN' hooks | cut -d: -f1,2 | head",
+  "grep -rn 'TOKEN' hooks | tail -c100 | cut -d: -f1,2 | head",
   "grep -rnE 'TOKEN( 紀律)?' docs | head",
   "grep -rnv 'Token 紀律' docs | head",
   "grep -rn -e 'Token 紀律' -e '.*' docs | head",

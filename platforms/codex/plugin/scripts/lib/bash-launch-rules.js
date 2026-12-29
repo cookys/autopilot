@@ -886,7 +886,7 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false, noLine: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false, line: false, fn: false, context: false, noFn: false, invert: false, nullOut: false, noLine: false, nullData: false };
   const words = [];
   let given = false;
   let fixed = false;
@@ -940,6 +940,7 @@ function grepScope(name, args, git = false) {
       else if (ch === 'v') out.invert = true;
       else if (ch === 'Z' || ch === '0') out.nullOut = true;
       else if (rg && ch === 'N') out.noLine = true;
+      else if (ch === 'z') out.nullData = true;
       else if ('ABC'.includes(ch)) out.context = true;
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
@@ -999,6 +1000,18 @@ function trimmedAwk(rest) {
   return delim === ':' && words.length === 1
     && /^\{\s*print\s+\$1(?:\s*":"\s*\$2|\s*,\s*\$2)?\s*\}$/.test(words[0]);
 }
+// head/tail between the grep and the cut only preserve whole lines: -n / -<count> by line.
+// -c/--bytes cuts by byte and can eat the file:line prefix, leaving an undelimited secret line.
+function lineOnlyHeadTail(rest) {
+  for (let k = 0; k < rest.length; k += 1) {
+    const a = rest[k];
+    if (a === '2>&1' || a === '2>/dev/null') continue;
+    if (a === '-n') { if (!/^\d+$/.test(rest[++k] || '')) return false; continue; }
+    if (/^-n\d+$/.test(a) || /^-\d+$/.test(a)) continue;
+    return false;
+  }
+  return true;
+}
 function downstreamTrimmed(segs, i) {
   for (let j = i; segs[j] && segs[j].pipe; j += 1) {
     const next = segs[j + 1];
@@ -1007,7 +1020,7 @@ function downstreamTrimmed(segs, i) {
     const name = path.posix.basename(head || '');
     if (name === 'cut' && trimmedCut(rest)) return true;
     if (name === 'awk' && trimmedAwk(rest)) return true;
-    if ((name === 'head' || name === 'tail') && rest.every((a) => a.startsWith('-') || a === '2>&1' || a === '2>/dev/null')) continue;
+    if ((name === 'head' || name === 'tail') && lineOnlyHeadTail(rest)) continue;
     return false;
   }
   return false;
@@ -1040,16 +1053,17 @@ function searchIsSafe(name, args, ctx) {
   const feed = ctx.feed ? ctx.feed() : 'none';
   // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
   // Only a grep over named operands whose output is PROVEN file:line can be field-cut safely:
-  // -n (line) together with a recursive walk or -H (filename). rg prints line numbers by default
-  // but only prefixes a filename for -H or multiple operands, so a single-file rg search prints
-  // `line:content` and its second field is the content itself. git grep prints neither by default,
-  // a recursive walk without -n prints `file:content`, a bare -n on one file prints `line:content`,
-  // and -h/--no-filename drops the filename, so in all those cases the second field is the content
-  // itself. -Z/-0 null output replaces the colon layout entirely. Context lines (-A/-B/-C) use
-  // different separators and pass through cut unchanged, so they never qualify.
-  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && scope.files.length
+  // -n (line) together with a recursive walk or -H (filename). rg prints line numbers only on a
+  // TTY, so in a pipeline it needs -n too, and only prefixes a filename for -H or multiple
+  // operands, so a single-file rg search prints `line:content` and its second field is the
+  // content itself. git grep prints neither by default, a recursive walk without -n prints
+  // `file:content`, a bare -n on one file prints `line:content`, and -h/--no-filename drops
+  // the filename, so in all those cases the second field is the content itself. -Z/-0 null
+  // output replaces the colon layout entirely, and -z null-data lets a match span newlines.
+  // Context lines (-A/-B/-C) use different separators and pass through cut unchanged.
+  if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && !scope.nullData && scope.files.length
     && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
-    && (name === 'rg' ? (scope.fn || scope.files.length > 1) : (scope.line && (scope.recursive || scope.fn)))) return true;
+    && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.recursive || scope.fn)))) return true;
   if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
     || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options

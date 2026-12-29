@@ -114,13 +114,16 @@ If all sources empty: suggest `/next --deep` or propose new features.
 ## Autonomous auto-pick (CEO / l4-l6 idle transitions)
 
 When a depth-0 brain picks the next item WITHOUT the user (CEO mode idle
-transition), the pick is a proxy decision and goes through
+transition), the pick is a proxy decision. Fleet open tickets are the primary
+source, ranked P0, then P1, then oldest — the same order as Phase 1. Only when
+fleet returns no open tickets does the pick fall back to
 [`scripts/next-pick.js`](../../scripts/next-pick.js): `parse` extracts
 machine-readable candidate rows from the resolved `<backlog>`, `pick` ranks them
 deterministically from a materialized record (user class-weights outrank every
 system signal) and appends the pick + record to the
 decision ledger for the round-end report. Interactive `/next` keeps this skill's
-judgment flow — the script is the autonomous path's deterministic subset.
+judgment flow — the script is the autonomous path's deterministic subset, behind
+the fleet source.
 A row's `age_days` comes from its `Since` date (`parse --today YYYY-MM-DD` fixes the reference day).
 
 Backlog `Effort` values are `XS`–`XL` with an optional `!`/`急` urgent suffix; the retired values `Fix`/`H` are rejected. Migrate a backlog with `node scripts/migrate-backlog-entries.js --rename-effort --apply`.

@@ -365,7 +365,7 @@ so the supply is real, but the authorization must be mechanical).
 
 ### Dispatching the foreman (the P0-verified mechanism)
 
-Depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (the resolver resolves the foreman's engine), not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool. Do not record an `agentId`, do not create `.claude/worktrees/agent-<id>`, and do not `TaskStop` that id — the hetero command is the dispatch.
+Depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (resolver prints the command; caller runs it next) (the resolver prints the dispatch-hetero.sh command; the caller then runs it — `--emit-command` alone dispatches nothing) (the resolver resolves the foreman's engine), not the Claude `Agent` tool and not `Role: worker` on that tool. The 2026-06-22 P0 spike recorded a native `Agent` path (`Agent(run_in_background: true, isolation: "worktree", subagent_type: "general-purpose", model: "opus", prompt: <foreman brief>)`); `claude-worker-agent-block` now denies that spawn. Do not put the foreman on the Claude Agent tool. Do not record an `agentId`, do not create `.claude/worktrees/agent-<id>`, and do not `TaskStop` that id — the hetero command is the dispatch.
 
 #### Visibility & control surface — NOT uniform across the three dispatch kinds
 

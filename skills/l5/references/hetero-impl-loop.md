@@ -327,7 +327,7 @@ directory is shared). Fetch the hands' branches into the main checkout only afte
 Full recipe, brief template and receipts: `evidence/2026-09-18-parallel-kimi-foremen/`.
 
 **Foremen via hetero dispatch (measured 2026-09-19, v2.36.71: six units, 15 hand commits, ~3 h wall incl. two sweep-driven fixture rounds; spawn path updated off the Claude Agent tool).**
-Same clone-per-unit shape, but depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (工頭引擎由 resolver 解析、實作手走 `implementer_ladder: auto`), not a Claude `Agent` subagent and not `dispatch-foreman.sh`
+Same clone-per-unit shape, but depth-0 opens the foreman with `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>` (resolver prints the command; caller runs it next) (the resolver prints the dispatch-hetero.sh command; the caller then runs it — `--emit-command` alone dispatches nothing) (工頭引擎由 resolver 解析、實作手走 `implementer_ladder: auto`), not a Claude `Agent` subagent and not `dispatch-foreman.sh`
 (kimi-only). What the brief must then carry: the hand dispatch runs with the Bash tool's `run_in_background: true` (a 40-min
 foreground call hits the tool timeout) waited on with `fleet watch` with `timeout_s` bound to the fleet task, started in the SAME turn,
 and the foreman ends its turn — on any wake it checks `rc=` in the dispatch stderr, else waits once more via

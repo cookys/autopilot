@@ -42,7 +42,7 @@ This rail proves resource disposition only and never computes task
 
 ## Foreman dispatch topology
 
-工頭派工走 `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`（這是起工頭用的命令，工頭引擎由 resolver 解析；工頭派的實作手一律走 `implementer_ladder: auto`，見 front-door § Default dispatch topology），不要用 Claude Agent 的 `model:` 繼承 depth-0 的 `[1m]`／Fable。
+工頭派工走 `bash scripts/resolve-dispatch.sh --role foreman --emit-command --prompt-file <brief>`（印出 dispatch-hetero.sh 命令後再執行；--emit-command 本身不派工）（resolver 印出 dispatch-hetero.sh 命令，呼叫者再執行該命令；--emit-command 本身不派工）（這是起工頭用的命令，工頭引擎由 resolver 解析；工頭派的實作手一律走 `implementer_ladder: auto`，見 front-door § Default dispatch topology），不要用 Claude Agent 的 `model:` 繼承 depth-0 的 `[1m]`／Fable。
 
 ## Foreman wake incident note (2026-09-02 PEACE)
 

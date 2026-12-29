@@ -8190,3 +8190,58 @@ test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-
   allowed(call('Bash', { command: "cat list.txt | python3 -c 'import sys; print(len(sys.stdin.read()))'" }, {}, dir));
   allowed(call('Bash', { command: 'cat list.txt | bash -n' }, {}, dir));
 });
+
+test('homeread1: document TEXT mentioning the config dir is not a read path', () => {
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread1-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old sentence mentioning ~/.claude/settings.json\n');
+  fs.writeFileSync(path.join(dir, 'docs', 'pm.md'),
+    'read ~/.claude/settings.json only with a card\n- [link](https://example.com/x) > never write into ~/.claude/\nnode and python mentioned\n');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  // control
+  denied(run(`cat ${cfg}`));
+  denied(run(`head -5 ${cfg}`));
+  denied(run(`f=${cfg}; cat "$f"`));
+  denied(run(`grep -n 'node' ${cfg} 2>/dev/null`));
+  // A: text-replacement heredoc, script file, and argv carriers
+  const openBody = "p = 'docs/a.md'\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - <<'PY'\n${openBody}PY`));
+  fs.writeFileSync(path.join(dir, 'fix.py'), openBody);
+  allowed(run('python3 fix.py'));
+  const argvBody = "import sys\n" +
+    "p = sys.argv[1]\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - docs/a.md <<'PY'\n${argvBody}PY`));
+  const pathlibBody = "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'x'))\n";
+  fs.writeFileSync(path.join(dir, 'fixpath.py'), pathlibBody);
+  allowed(run('python3 fixpath.py'));
+  allowed(run(`python3 - <<'PY'\n${pathlibBody}PY`));
+  // B: read-only commands over a document whose content mentions the config dir
+  allowed(run("grep -n 'node' docs/pm.md 2>/dev/null"));
+  allowed(run("grep -oE '<https?://[^>]*(node|python)[^>]*>' docs/pm.md"));
+  // Stay denied
+  fs.writeFileSync(path.join(dir, 'bad.py'),
+    "import os\np = '~/.claude/settings.json'\ns = open(os.path.expanduser(p)).read()\ns = s.replace('a', 'b')\nprint(s)\n");
+  denied(run('python3 bad.py'));
+  fs.writeFileSync(path.join(dir, 'cfg-target.py'),
+    "p = '~/.claude/settings.json'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 cfg-target.py'));
+  fs.symlinkSync(cfg, path.join(dir, 'docs', 'link.md'));
+  fs.writeFileSync(path.join(dir, 'link-target.py'),
+    "p = 'docs/link.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 link-target.py'));
+  fs.writeFileSync(path.join(dir, 'extra.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nt = open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 extra.py'));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  fs.writeFileSync(path.join(dir, 'docs', 'x.py'), `open('${cfg}').read()\n`);
+  denied(run('bash docs/x.sh 2>/dev/null'));
+  denied(run('python3 docs/x.py 2>/dev/null'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash'));
+});

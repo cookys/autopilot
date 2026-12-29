@@ -3161,6 +3161,220 @@ except Exception:
     good = False
 sys.exit(0 if good else 1)
 `;
+const TEXT_REPLACEMENT_CHECKER = String.raw`import ast, json, sys
+
+paths = []
+bindings = {}
+FORBIDDEN = {'open', 'print', 'Path', 'sys'}
+
+def is_str(n):
+    return isinstance(n, ast.Constant) and type(n.value) is str
+
+def is_int(n):
+    return isinstance(n, ast.Constant) and type(n.value) is int
+
+def str_operand(n):
+    if is_str(n):
+        return True
+    return isinstance(n, ast.Name) and bindings.get(n.id, (None,))[0] == 'lit'
+
+def argv_operand(n):
+    if (isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and n.value.attr == 'argv'
+            and isinstance(n.value.value, ast.Name) and n.value.value.id == 'sys'
+            and is_int(n.slice) and n.slice.value >= 1):
+        return {'argv': n.slice.value}
+    return None
+
+def path_operand(n):
+    if is_str(n):
+        return {'lit': n.value}
+    if isinstance(n, ast.Name):
+        b = bindings.get(n.id)
+        if b and b[0] == 'lit':
+            return {'lit': b[1]}
+        if b and b[0] in ('pathlib', 'argv'):
+            return dict(b[1])
+    return argv_operand(n)
+
+def record(n):
+    op = path_operand(n)
+    if op is None:
+        return None
+    paths.append(op)
+    return op
+
+def check_replace_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'replace'):
+        return False
+    recv = n.func.value
+    if not (isinstance(recv, ast.Name) and bindings.get(recv.id, (None,))[0] == 'content'):
+        return False
+    if not (2 <= len(n.args) <= 3) or n.keywords:
+        return False
+    if not str_operand(n.args[0]) or not str_operand(n.args[1]):
+        return False
+    return len(n.args) == 2 or is_int(n.args[2])
+
+def check_open_call(n, want_mode):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'open'):
+        return False
+    if want_mode:
+        if len(n.args) != 2 or n.keywords or not is_str(n.args[1]) or n.args[1].value != 'w':
+            return False
+    else:
+        if len(n.args) != 1:
+            return False
+        for k in n.keywords:
+            if k.arg != 'encoding' or not is_str(k.value):
+                return False
+    return record(n.args[0]) is not None
+
+def check_read_text_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'read_text'):
+        return False
+    if not (isinstance(n.func.value, ast.Name) and bindings.get(n.func.value.id, (None,))[0] == 'pathlib'):
+        return False
+    return not n.keywords or (len(n.keywords) == 1 and n.keywords[0].arg == 'encoding' and is_str(n.keywords[0].value))
+
+def write_chain_ok(n):
+    while isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'replace':
+        if not (2 <= len(n.args) <= 3) or n.keywords or not str_operand(n.args[0]) or not str_operand(n.args[1]):
+            return False
+        if len(n.args) == 3 and not is_int(n.args[2]):
+            return False
+        n = n.func.value
+    if isinstance(n, ast.Name):
+        return bindings.get(n.id, (None,))[0] == 'content'
+    return check_read_text_call(n)
+
+try:
+    tree = ast.parse(sys.stdin.read())
+    ok = True
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            if not (len(stmt.names) == 1 and stmt.names[0].name == 'sys' and stmt.names[0].asname is None):
+                ok = False; break
+        elif isinstance(stmt, ast.ImportFrom):
+            if not (stmt.module == 'pathlib' and stmt.level == 0 and len(stmt.names) == 1
+                    and stmt.names[0].name == 'Path' and stmt.names[0].asname is None):
+                ok = False; break
+        elif isinstance(stmt, ast.Assign):
+            if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name) or stmt.targets[0].id in FORBIDDEN:
+                ok = False; break
+            name = stmt.targets[0].id
+            v = stmt.value
+            if is_str(v):
+                if name in bindings: ok = False; break
+                bindings[name] = ('lit', v.value)
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == 'Path'
+                    and len(v.args) == 1 and is_str(v.args[0]) and not v.keywords):
+                if name in bindings: ok = False; break
+                op = {'lit': v.args[0].value}; paths.append(op)
+                bindings[name] = ('pathlib', op)
+            elif argv_operand(v) is not None:
+                if name in bindings: ok = False; break
+                op = argv_operand(v); paths.append(op)
+                bindings[name] = ('argv', op)
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read'
+                    and check_open_call(v.func.value, False)):
+                if name in bindings: ok = False; break
+                bindings[name] = ('content',)
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read_text' and check_read_text_call(v):
+                if name in bindings: ok = False; break
+                bindings[name] = ('content',)
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'replace' and check_replace_call(v):
+                recv = v.func.value.id
+                if name in bindings and not (name == recv and bindings.get(name, (None,))[0] == 'content'):
+                    ok = False; break
+                bindings[name] = ('content',)
+            else:
+                ok = False; break
+        elif isinstance(stmt, ast.Assert):
+            t = stmt.test
+            if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.In) and len(t.comparators) == 1:
+                if not (str_operand(t.left) and isinstance(t.comparators[0], ast.Name)
+                        and bindings.get(t.comparators[0].id, (None,))[0] == 'content'):
+                    ok = False; break
+            elif (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and len(t.comparators) == 1
+                    and isinstance(t.left, ast.Call) and isinstance(t.left.func, ast.Attribute) and t.left.func.attr == 'count'
+                    and isinstance(t.left.func.value, ast.Name) and bindings.get(t.left.func.value.id, (None,))[0] == 'content'
+                    and len(t.left.args) == 1 and not t.left.keywords and str_operand(t.left.args[0]) and is_int(t.comparators[0])):
+                pass
+            else:
+                ok = False; break
+        elif isinstance(stmt, ast.Expr):
+            v = stmt.value
+            if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == 'print':
+                if not (len(v.args) == 1 and is_str(v.args[0]) and not v.keywords):
+                    ok = False; break
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'write' and check_open_call(v.func.value, True):
+                if not (len(v.args) == 1 and isinstance(v.args[0], ast.Name)
+                        and bindings.get(v.args[0].id, (None,))[0] == 'content' and not v.keywords):
+                    ok = False; break
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'write_text'
+                    and isinstance(v.func.value, ast.Name) and bindings.get(v.func.value.id, (None,))[0] == 'pathlib'
+                    and len(v.args) == 1 and not v.keywords and write_chain_ok(v.args[0])):
+                pass
+            else:
+                ok = False; break
+        else:
+            ok = False; break
+except Exception:
+    ok = False
+if not ok:
+    sys.exit(1)
+print(json.dumps(paths))
+`;
+const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
+const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
+const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
+function runTextReplacementChecker(body) {
+  try {
+    const { spawnSync } = require('node:child_process');
+    const r = spawnSync('python3', ['-I', '-S', '-c', TEXT_REPLACEMENT_CHECKER], { input: body, timeout: 1000 });
+    if (r.status !== 0 || !r.stdout) return null;
+    const paths = JSON.parse(String(r.stdout));
+    return Array.isArray(paths) ? paths : null;
+  } catch { return null; }
+}
+function textReplacementPathsOk(paths, args, cwd, here, importDir) {
+  if (!Array.isArray(paths)) return false;
+  let names;
+  try { names = fs.readdirSync(importDir); } catch { return false; }
+  if (names.some((n) => n === 'pathlib' || n === 'pathlib.py' || n === 'sys.py' || n.startsWith('pathlib.'))) return false;
+  for (const op of paths) {
+    let raw;
+    if (op && typeof op.lit === 'string') raw = op.lit;
+    else if (op && Number.isInteger(op.argv) && op.argv >= 1) raw = args[op.argv - 1];
+    else return false;
+    if (typeof raw !== 'string' || raw.startsWith('~') || raw.includes('$')) return false;
+    if (targetDecision(raw, here, { write: true })) return false;
+    const resolved = realOrLexical(expand(raw, cwd), cwd);
+    if (isUnresolvedPath(resolved) || targetDecision(resolved, here, { write: true, resolved: true })) return false;
+  }
+  return true;
+}
+function textReplacementAccepted(command, cwd, here) {
+  if (typeof commandRedefined === 'function' && commandRedefined('python3')) return false;
+  const cmd = String(command || '');
+  const hm = TEXT_REPLACEMENT_HEREDOC_RE.exec(cmd);
+  if (hm) {
+    const args = hm[1] ? hm[1].trim().split(/\s+/) : [];
+    const body = hm[4];
+    if (body.split('\n').some((l) => l === hm[3])) return false;
+    const paths = runTextReplacementChecker(body);
+    return paths !== null && textReplacementPathsOk(paths, args, cwd, here, cwd);
+  }
+  const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(cmd);
+  if (!sm) return false;
+  const scriptPath = path.resolve(cwd, sm[1]);
+  if (targetDecision(sm[1], here, { write: true })) return false;
+  let body;
+  try { body = fs.readFileSync(scriptPath, 'utf8'); } catch { return false; }
+  const args = sm[2] ? sm[2].trim().split(/\s+/) : [];
+  const paths = runTextReplacementChecker(body);
+  return paths !== null && textReplacementPathsOk(paths, args, cwd, here, path.dirname(scriptPath));
+}
 function stdinDataHeredoc(command, cwd, here) {
   const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
   if (!m) return false;
@@ -4291,6 +4505,7 @@ function ownTranscriptData(segment, here) {
 }
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
   const cwd = here.cwd || process.cwd();
+  if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
   const leadWrap = LEAD_WRAP_RE.test(segment);
   const shells = new Set([...SHELLS, 'dash']);
@@ -4393,11 +4608,19 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
     return true;
   });
+  const segAt = String(fullCommand || '').indexOf(segment);
+  const pipeNext = segAt >= 0 ? /^\s*\|\s*([^\s|;&]+)/.exec(String(fullCommand).slice(segAt + segment.length)) : null;
+  const pipedOn = Boolean(pipeNext && (SHELLS.has(path.basename(pipeNext[1])) || INTERPRETERS.has(path.basename(pipeNext[1])) || pipeNext[1] === 'source' || pipeNext[1] === '.'));
+  const readSafeSegment = !pipedOn && HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) &&
+    !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
-    const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
+    // A literal read-only first word with no substitution, process substitution or lead wrap
+    // names its files as data even when the pattern itself contains an interpreter name or a
+    // redirect character: skip both file-content judging loops below.
+    const readerOnly = readSafeSegment;
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
-    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
+    if (!readSafeSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
       if (hit) {
@@ -4412,6 +4635,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
+  if (readSafeSegment) return null;
   if (!here.scriptSeen) here.scriptSeen = new Map();
   for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);
@@ -4986,7 +5210,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const here = { ...payload, cwd };
     const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
     if (misuse) return misuse;
-    if (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment)) {
+    const replacementAccepted = depth === 0 && textReplacementAccepted(command, cwd, here);
+    if (!replacementAccepted && (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment))) {
       const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins);
       if (hit) return hit;
     }
@@ -5025,7 +5250,16 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // 與「程式來自 stdin」的消費者（stdinProgram：裸 bash／python3、-、直譯器旗標；有 -c／
         // -e 本體或腳本參數時管線是該程式的資料，bash -n 不執行）；生產者含變數／萬用字元或
         // 本席對話檔時不認（opaque 與 ownTranscriptMisuse 照舊處理）。
-        const pw = si > 0 ? words(segments[si - 1]) : [];
+        const pwRaw = si > 0 ? words(segments[si - 1]) : [];
+        // A redirect on the producer (`cat f 2>/dev/null | bash`) does not change what is
+        // piped: drop redirect operators and their targets before the single-file shape test.
+        const pw = [];
+        for (let pi = 0; pi < pwRaw.length; pi++) {
+          const w = pwRaw[pi];
+          if (/^\d*[<>]{1,2}$/.test(w)) { pi++; continue; }
+          if (/^\d*[<>]{1,2}\S+$/.test(w)) continue;
+          pw.push(w);
+        }
         if (si > 0 && parts[si - 1].sep === '|' && stdinProgram(cmd, ws.slice(1))
             && ['cat', 'head', 'tail'].includes(path.basename(pw[0] || ''))
             && pw.length === 2 && !/^[<>-]/.test(pw[1]) && !/[$`\\*?[\]]/.test(pw[1])) {
@@ -5044,14 +5278,14 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
-    if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
+    if (!replacementAccepted && consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
       const hit = textWriteDecision(text, here, { outerText: true }); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;
     if (depth < 3) {
-      const script = casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) || (depth === 0 && stdinDataHeredoc(command, cwd, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const script = replacementAccepted || casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) || (depth === 0 && stdinDataHeredoc(command, cwd, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;

@@ -3262,7 +3262,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
       const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
-      const showBox = v74Open && height >= V74_FRAME_MIN && !decideDock
+      const showBox = v74Open && height >= V74_FRAME_MIN && !(decideDock && panePage === 'decide')
       const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
       const firstOpenCard = decideCards !== null && decideCards.length > 0

@@ -2016,17 +2016,19 @@ function firstPreconditionPolicyReason(seatReviews) {
 //   - an exhausted seat that died on anything other than a precondition (that failure is
 //     not author-side fixable), including a seat carrying a salvaged payload or a salvage
 //     conflict, since that payload is review output already in hand;
-//   - any seat that produced review content. Review content is findings, not a bare
-//     verdict: a seat that answered READY with an empty findings array contributed nothing
-//     worth preserving, so the logical id is still unspent and the round stays resumable.
-//     A seat whose findings are non-empty has spent it, and the artifact must stay terminal.
+//   - any seat that completed a review. A non-exhausted seat is a completedReview
+//     (its verdict is published in reviewer_verdicts), even when it answered READY
+//     with an empty findings array or no findings array at all — the verdict itself
+//     is review content, so the logical id is spent and the round stays terminal.
 function isResumablePreconditionPanel(seatReviews) {
   for (const seat of seatReviews) {
     if (seat.exhausted) {
       if (seat.attempts.length === 0) return false;
       if (!seat.attempts.every((record) => record.transport_status === 'precondition_failed')) return false;
       if (seat.unratified || seat.unratified_conflict) return false;
-    } else if (Array.isArray(seat.findings) && seat.findings.length > 0) {
+    } else {
+      // Non-exhausted seats are completedReviews: a verdict was produced and
+      // published, so the logical id is spent even with zero findings.
       return false;
     }
   }

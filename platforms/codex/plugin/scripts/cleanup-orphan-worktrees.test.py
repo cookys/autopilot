@@ -22,7 +22,7 @@ def git(repo, *args):
 
 class TestSecretPatterns(unittest.TestCase):
     def test_secret_names_hit(self):
-        for name in [".env", ".env.local", "id_rsa", "x.pem",
+        for name in [".env", ".env.dev", "id_rsa", "x.pem",
                      ".credentials.json", "sub/.env", "keys/id_ed25519"]:
             self.assertIsNotNone(mod.SECRET_NAME.search(name), name)
 

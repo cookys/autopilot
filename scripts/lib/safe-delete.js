@@ -3087,7 +3087,7 @@ function recheckRegisteredAfterDelay(wt, registeredItem, judgment0, allowLocalRe
   return { head: judgment0.head, branch };
 }
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, registeredItem } = {}) {
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, registeredItem, registrationCheck } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3239,6 +3239,22 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     if (exclude.error) return { ...judgment0, removed: false, error: exclude.error };
     let outcome;
     try {
+      // Registered-list only: the delays above can outlive the
+      // registration deadline. Revalidate it here, with no further wait
+      // between this check and the removal, or an expired registration
+      // would still authorize the deletion.
+      if (typeof registrationCheck === 'function') {
+        let reg;
+        try { reg = registrationCheck(); } catch { reg = { ok: false }; }
+        if (!reg || reg.ok !== true) {
+          return {
+            ...judgment0,
+            deletable: false,
+            reasons: dedupeReasons([...judgment0.reasons, 'registration_invalid']),
+            removed: false,
+          };
+        }
+      }
       // Final fast cwd re-scan, ahead of the mount check: between the full
       // scans and here a process can still walk into the target. A cwd at
       // or inside the target keeps it; an unreadable process table stays
@@ -3850,6 +3866,7 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
               expect: { head: item.head, branch: null, markerSha256: null },
               registeredMode: true,
               registeredItem: { ...item, repo: itemRepo },
+              registrationCheck: () => verifyRegistration({ task, msgId: registration, listSha256 }),
             });
             row.deletable = d.deletable;
             row.reasons = d.reasons;

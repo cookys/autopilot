@@ -618,10 +618,11 @@ test('registration dying mid-batch: the rest of the batch is not deleted', (t) =
   }));
   const { file, sha16 } = writeList(fx.base, entries);
   const now = Date.now();
-  // approvals ask #1 (batch start) and #2 (before delete 1) are valid; from #3
-  // on the registration reads EXPIRED.
+  // approvals ask #1 (batch start) and #2 (before delete 1) are valid, and
+  // #3 is deleteWorktree's final revalidation right before removal; from
+  // #4 on the registration reads EXPIRED.
   installFleet(fx.base, {
-    validCalls: 2,
+    validCalls: 3,
     rows: [approvalRow({ sha16, atMs: now - 60_000, deadlineMs: now + 24 * 3600 * 1000 })],
     expiredRows: [approvalRow({ sha16, atMs: now - 3 * 24 * 3600 * 1000, deadlineMs: now - 2 * 24 * 3600 * 1000 })],
   });

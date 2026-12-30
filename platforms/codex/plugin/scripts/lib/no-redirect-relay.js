@@ -14,10 +14,15 @@
 // WHICH backend answered. A local gateway can name a stand-in behind the requested
 // model, and the response header x-backend is the only trustworthy signal (served_model
 // comes from the executor's own transcript and cannot be trusted). One line per
-// upstream response: "x_backend <value>" when the header was present, "x_backend
-// missing" when it was not. Only that header value is written — never a key, never an
-// authorization header, never a body. Absent the flag the relay behaves exactly as
-// before, so existing callers are unchanged.
+// INFERENCE response (POST .../messages): "x_backend <value>" when the header was
+// present, "x_backend missing" when it was not. Only that header value is written —
+// never a key, never an authorization header, never a body. Auxiliary requests the CLI
+// makes around the call (GET /v1/models, POST .../messages/count_tokens, health) are
+// not routed to a model backend, so the gateway does not stamp x-backend on them;
+// recording their missing header as evidence would poison every dispatch that made
+// one (Fleet-Task 01MB240NK9SYNX67G9RV28281Y: real backends qwen4-35-a3b_A /
+// glimmer-cuda were recorded, yet x_backend_missing refused both reviews).
+// Absent the flag the relay behaves exactly as before, so existing callers are unchanged.
 
 const fs = require('node:fs');
 const http = require('node:http');
@@ -50,8 +55,20 @@ function sanitizeBackendValue(raw) {
   return clean || '';
 }
 
-function recordBackend(backendPath, responseHeaders) {
-  if (!backendPath) return;
+// Only a model-answering request can be served by a stand-in, so only it is
+// evidence about which backend answered. POST .../messages is the inference call;
+// .../messages/count_tokens is a token estimate, and listings/health checks never
+// touch a backend — none of them carries x-backend, and none of them may write a
+// "missing" line that disqualifies the inference responses around them.
+function isInferenceRequest(req) {
+  if (!req || req.method !== 'POST' || typeof req.url !== 'string') return false;
+  let pathname;
+  try { pathname = new URL(req.url, 'http://127.0.0.1').pathname; } catch { return false; }
+  return pathname.endsWith('/messages') && !pathname.endsWith('/messages/count_tokens');
+}
+
+function recordBackend(backendPath, req, responseHeaders) {
+  if (!backendPath || !isInferenceRequest(req)) return;
   const value = sanitizeBackendValue(responseHeaders && responseHeaders['x-backend']);
   // One line per response so a caller can see disagreement between requests.
   const line = value ? `x_backend ${value}\n` : 'x_backend missing\n';
@@ -162,7 +179,7 @@ async function main() {
           }
           return;
         }
-        recordBackend(backendPath, response.headers);
+        recordBackend(backendPath, req, response.headers);
         res.writeHead(status, response.headers);
         res.flushHeaders();
         response.pipe(res);

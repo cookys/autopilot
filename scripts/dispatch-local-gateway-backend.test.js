@@ -52,7 +52,7 @@ function startGateway(mode) {
     req.on('end', () => {
       const i = n++;
       seen.push({ url: req.url, auth: req.headers.authorization || '' });
-      const m = typeof mode === 'function' ? mode(i) : mode;
+      const m = typeof mode === 'function' ? mode(i, req) : mode;
       res.writeHead(200, Object.assign({ 'content-type': 'application/json' }, headersFor(m)));
       res.end('{"ok":true}');
     });
@@ -85,11 +85,11 @@ function startRelay(upstream, backendFile, stateFile) {
   });
 }
 
-function hit(url) {
+function hit(url, path = '/v1/messages') {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = http.request({
-      hostname: u.hostname, port: u.port, path: '/v1/messages', method: 'POST',
+      hostname: u.hostname, port: u.port, path, method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${BEARER}` },
     }, (res) => { res.resume(); res.on('end', resolve); });
     req.on('error', reject);
@@ -228,6 +228,35 @@ test('the relay records which backend answered, and never a key', async () => {
       await gw.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('auxiliary requests without x-backend do not poison the inference record', async () => {
+  // Fleet-Task 01MB240NK9SYNX67G9RV28281Y: the CLI makes model-listing and
+  // count_tokens calls around the inference request. The gateway does not stamp
+  // x-backend on those (they touch no backend), so the relay must not record
+  // their missing header — otherwise every dispatch that made one read
+  // x_backend_missing even though the inference response named a real backend.
+  const gw = await startGateway((_i, req) => (
+    req.url.includes('count_tokens') || req.url.includes('/models') ? 'noheader' : 'real'
+  ));
+  const dir = tmpDir('xbackend-aux-');
+  const backendFile = path.join(dir, 'backend');
+  const stateFile = path.join(dir, 'state');
+  const { child, url } = await startRelay(`http://127.0.0.1:${gw.port}`, backendFile, stateFile);
+  try {
+    await hit(url, '/v1/models');
+    await hit(url, '/v1/messages/count_tokens');
+    await hit(url, '/v1/messages');
+    const record = fs.readFileSync(backendFile, 'utf8');
+    assert.equal(record, `x_backend ${REAL}\n`, `only the inference response is recorded: ${JSON.stringify(record)}`);
+    const verdict = decide(backendFile);
+    assert.equal(verdict.valid, true, `auxiliary missing headers must not invalidate: ${JSON.stringify(verdict)}`);
+    assert.equal(verdict.xBackend, REAL);
+  } finally {
+    child.kill('SIGTERM');
+    await gw.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

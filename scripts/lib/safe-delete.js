@@ -3054,7 +3054,40 @@ function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) 
   };
 }
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, skipRecheckDelay } = {}) {
+// Registered-list counterpart of recheckMergeAfterDelay: after the gap,
+// re-verify only the registered legs the first judgment proved — live HEAD,
+// attached-branch tip, and containment on the registered remote branch.
+// A full re-judgment here would spend the root-query two-ask protocol
+// preDeleteRecheck still needs; cleanliness/use stay with it.
+function recheckRegisteredAfterDelay(wt, registeredItem, judgment0, allowLocalRemote) {
+  if (!registeredItem || !judgment0.head) return null;
+  const headRun = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (headRun.status !== 0 || !headRun.stdout || headRun.stdout !== judgment0.head) {
+    return { keep: { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false } };
+  }
+  const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = branchRun.status === 0 && branchRun.stdout ? normalizeBranch(branchRun.stdout) : null;
+  if (branch) {
+    const tip = classifiedRefProbe(registeredItem.repo, `refs/heads/${branch}`);
+    if (tip.state !== 'ok' || tip.sha !== registeredItem.head) {
+      return { keep: { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false } };
+    }
+  }
+  const remote = registeredRemoteLeg({
+    repo: registeredItem.repo,
+    remote: registeredItem.remote,
+    remoteBranch: registeredItem.remote_branch,
+    head: registeredItem.head,
+    remoteRepo: registeredItem.remote_repo,
+    allowLocalRemote: allowLocalRemote === true,
+  });
+  if (!remote.ok) {
+    return { keep: { ...judgment0, deletable: false, reasons: ['not_on_registered_branch'], removed: false } };
+  }
+  return { head: judgment0.head, branch };
+}
+
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, registeredItem } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3168,29 +3201,33 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // and keeps the target.
     // Gap between the judgment above and the pre-delete re-check below:
     // seconds, not milliseconds, so a state change can surface there.
-    // Registered-list callers re-judge the registered remote leg across
-    // their own delay first and pass skipRecheckDelay.
-    if (!skipRecheckDelay) {
-      awaitRecheckDelay(freshCtx);
-      // Re-check the merge leg on fresh remote evidence after the gap: the
-      // first judgment cached the trunk, and a trunk moved or force-pushed
-      // during the delay must keep the tree. Cleanliness, lock and use are
-      // re-checked exclusively by preDeleteRecheck below.
-      if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
-      if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
-      const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
-      if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
-      // Identity (branch / marker) was checked before the delay; a branch
-      // switch at the same commit during the gap must also keep the tree.
-      if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
-        return {
-          ...judgment0,
-          deletable: false,
-          reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
-          removed: false,
-          error: 'identity_changed',
-        };
-      }
+    // Registered-list callers also re-judge the registered remote leg
+    // across their own delay before calling here; the gap below is still
+    // paid, so the locked judgment and preDeleteRecheck are never
+    // back-to-back, and the registered legs are re-verified after it.
+    awaitRecheckDelay(freshCtx);
+    // Re-check the merge leg on fresh remote evidence after the gap: the
+    // first judgment cached the trunk, and a trunk moved or force-pushed
+    // during the delay must keep the tree. Cleanliness, lock and use are
+    // re-checked exclusively by preDeleteRecheck below.
+    if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+    if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
+    const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
+    if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
+    // Identity (branch / marker) was checked before the delay; a branch
+    // switch at the same commit during the gap must also keep the tree.
+    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
+      return {
+        ...judgment0,
+        deletable: false,
+        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
+        removed: false,
+        error: 'identity_changed',
+      };
+    }
+    if (registeredItem) {
+      const regRecheck = recheckRegisteredAfterDelay(wt, registeredItem, judgment0, c.allowLocalRemote);
+      if (regRecheck && regRecheck.keep) return { ...regRecheck.keep, removed: false };
     }
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
@@ -3775,8 +3812,8 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
         } else {
           // Seconds-scale gap, then re-judge the registered remote leg: a
           // remote branch force-pushed away during the delay must keep the
-          // tree. deleteWorktree is then called with skipRecheckDelay so
-          // the gap is not paid twice.
+          // tree. deleteWorktree pays its own gap as well, and re-verifies
+          // the registered legs after it.
           awaitRecheckDelay(ctx);
           const j2 = judgeRegisteredWorktree({ item: { ...item, repo: itemRepo }, ctx });
           if (!j2.deletable) {
@@ -3812,7 +3849,7 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
               ctx,
               expect: { head: item.head, branch: null, markerSha256: null },
               registeredMode: true,
-              skipRecheckDelay: true,
+              registeredItem: { ...item, repo: itemRepo },
             });
             row.deletable = d.deletable;
             row.reasons = d.reasons;

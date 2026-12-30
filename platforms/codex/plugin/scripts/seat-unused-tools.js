@@ -19,8 +19,8 @@
 //          [--settings FILE] [--json] [--apply [--account-base DIR]]
 //   --apply  把未用項寫進 --settings（預設不寫）：deny 加 `mcp__<server>__*`、
 //            skillOverrides 加 `<name>: "off"`；保留其他鍵，原子寫入（tmp+rename），
-//            重跑冪等。拒寫 --account-base 指定的目錄（未指定時用
-//            $CLAUDE_CONFIG_DIR），exit 2。只給專案 settings.local.json 用。
+//            重跑冪等。拒寫所有 --account-base 與 $CLAUDE_CONFIG_DIR
+//            指定的目錄，兩者皆未設時也拒寫（exit 2）。只給專案 settings.local.json 用。
 // Default output: 一席一列 TSV：seat \t unused_mcp(逗號) \t unused_skills(逗號)。
 //   --json: {seat, days, cutoff, used_mcp, used_skills, unused_mcp, unused_skills}
 // Exit: 0 ok；2 參數錯 / 必要路徑不存在 / 拒寫帳號層設定。
@@ -47,12 +47,12 @@ const HELP = `Usage:
   --settings        專案 settings 檔（讀 mcpServers 鍵與已停用項；--apply 才寫）
   --json            JSON 輸出
   --apply           把未用項寫進 --settings（冪等，只寫 settings.local.json）
-  --account-base DIR  --apply 拒寫此帳號目錄及其子目錄（以最後指定為準）。
-                      預設用 CLAUDE_CONFIG_DIR，兩者皆未設時不檢查帳號目錄。
+  --account-base DIR  --apply 拒寫此帳號目錄及其子目錄（可重複指定）。
+                      同時保護 CLAUDE_CONFIG_DIR，兩者皆未設時拒寫。
 `;
 
 function parseArgs(argv) {
-  const a = { days: 7, now: null, json: false, apply: false };
+  const a = { days: 7, now: null, json: false, apply: false, accountBases: [] };
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
     const need = () => {
@@ -69,8 +69,11 @@ function parseArgs(argv) {
     else if (arg === '--skills-dir') a.skillsDir = need();
     else if (arg === '--mcp-servers') a.mcpServers = need().split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--settings') a.settings = need();
-    else if (arg === '--account-base') a.accountBase = need();
-    else if (arg === '--json') a.json = true;
+    else if (arg === '--account-base') {
+      const base = need();
+      if (!base.trim()) throw new Error('--account-base requires a nonblank directory');
+      a.accountBases.push(base);
+    } else if (arg === '--json') a.json = true;
     else if (arg === '--apply') a.apply = true;
     else if (arg === '--help' || arg === '-h') a.help = true;
     else throw new Error(`unknown argument: ${arg}`);
@@ -219,12 +222,9 @@ function realPathOr(p) {
 
 function isAccountConfigPath(file, opts = {}) {
   const { home = null, configDir = process.env.CLAUDE_CONFIG_DIR, accountBases } = opts;
-  const bases = accountBases ? accountBases.map(realPathOr) : [];
-  if (!accountBases) {
-    if (home) {
-      bases.push(realPathOr(path.join(home, CONFIG_NAME)), realPathOr(path.join(home, CONFIG_NAME + '-profiles')));
-    }
-    if (configDir) bases.push(realPathOr(configDir));
+  const bases = [...(accountBases ?? []), configDir].filter(dir => dir?.trim()).map(realPathOr);
+  if (home?.trim()) {
+    bases.push(realPathOr(path.join(home, CONFIG_NAME)), realPathOr(path.join(home, CONFIG_NAME + '-profiles')));
   }
   if (!bases.length) return false;
   // 檢查解析後檔案路徑與其父目錄：檔案本身是 symlink 時，rename 會在
@@ -270,6 +270,9 @@ function applySettings(file, result, opts = {}) {
 async function main(argv) {
   const args = parseArgs(argv);
   if (args.help) { process.stdout.write(HELP); return 0; }
+  if (args.apply && !args.accountBases.length && !process.env.CLAUDE_CONFIG_DIR?.trim()) {
+    throw new Error('--apply requires --account-base or CLAUDE_CONFIG_DIR');
+  }
   if (!fs.existsSync(args.transcriptsDir)) throw new Error(`transcripts-dir not found: ${args.transcriptsDir}`);
   if (args.skillsDir && !fs.existsSync(args.skillsDir)) throw new Error(`skills-dir not found: ${args.skillsDir}`);
   const nowMs = args.now ? Date.parse(args.now) : Date.now();
@@ -292,7 +295,7 @@ async function main(argv) {
   });
 
   if (args.apply) applySettings(args.settings, result, {
-    accountBases: args.accountBase ? [args.accountBase] : undefined,
+    accountBases: args.accountBases,
   });
 
   const { unusedMcp, unusedSkills } = result;

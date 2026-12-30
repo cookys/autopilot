@@ -12,9 +12,11 @@ const SCRIPT = path.join(__dirname, '../seat-unused-tools.js');
 const { bareSkillName, mcpServerFromToolName, applyToSettingsObject, disabledFromSettings, isAccountConfigPath } =
   require('../seat-unused-tools');
 
-function run(args, env) {
+function run(args, overrides = {}) {
+  const env = { ...process.env, ...overrides };
+  if (env.CLAUDE_CONFIG_DIR === undefined) delete env.CLAUDE_CONFIG_DIR;
   try {
-    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 15000, env: env ? { ...process.env, ...env } : process.env }) };
+    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 15000, env }) };
   } catch (err) {
     return { rc: err.status ?? 1, out: (err.stdout || '') + (err.stderr || '') };
   }
@@ -87,7 +89,7 @@ test('--apply writes deny + skillOverrides off, preserves other keys, idempotent
   fs.writeFileSync(settings, JSON.stringify({ env: { K: 'v' }, permissions: { deny: ['Bash'] }, skillOverrides: { keep: 'off' } }, null, 2));
   const args = ['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
     '--mcp-servers', 'fleet,unused-one', '--settings', settings,
-    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply'];
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--account-base', path.join(root, 'account'), '--apply'];
   assert.equal(run(args).rc, 0);
   const first = fs.readFileSync(settings, 'utf8');
   assert.equal(run(args).rc, 0);
@@ -111,19 +113,86 @@ test('--apply refuses account-layer config paths', () => {
   assert.equal(isAccountConfigPath(path.join(os.tmpdir(), 'proj', 'settings.local.json'), { home: fakeHome }), false);
 });
 
-test('--account-base protects only the last specified directory', () => {
+test('account settings remain readable without --apply', () => {
+  const { root, transcripts } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  const original = '{"mcpServers":{"example":{}}}';
+  fs.writeFileSync(settings, original);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--settings', settings, '--json'],
+    { CLAUDE_CONFIG_DIR: root });
+  assert.equal(r.rc, 0, r.out);
+  assert.deepEqual(JSON.parse(r.out).unused_mcp, ['example']);
+  assert.equal(fs.readFileSync(settings, 'utf8'), original);
+});
+
+test('--apply requires a nonblank account directory', () => {
+  const { root, transcripts } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  const args = ['--seat', 's', '--transcripts-dir', transcripts, '--settings', settings, '--apply'];
+  for (const configDir of [undefined, '', '   ']) {
+    const r = run(args, { CLAUDE_CONFIG_DIR: configDir });
+    assert.equal(r.rc, 2);
+    assert.match(r.out, /--account-base.*CLAUDE_CONFIG_DIR/);
+    assert.equal(fs.existsSync(settings), false);
+  }
+});
+
+test('--account-base rejects blank values even with a config directory', () => {
+  const { root, transcripts } = mkFixture();
+  for (const value of ['', '   ']) {
+    const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--account-base', value],
+      { CLAUDE_CONFIG_DIR: root });
+    assert.equal(r.rc, 2);
+    assert.match(r.out, /--account-base/);
+  }
+});
+
+test('--account-base blocks a symlink to an account but permits project writes', () => {
+  const { root, transcripts } = mkFixture();
+  const base = path.join(root, 'account');
+  const alias = path.join(root, 'alias');
+  fs.mkdirSync(base);
+  fs.symlinkSync(base, alias);
+  const args = ['--seat', 's', '--transcripts-dir', transcripts, '--apply', '--account-base', base,
+    '--mcp-servers', 'example', '--settings'];
+  const env = { CLAUDE_CONFIG_DIR: undefined };
+  const blocked = run([...args, path.join(alias, 'settings.local.json')], env);
+  assert.equal(blocked.rc, 2);
+  assert.match(blocked.out, /refusing to write account-layer config/);
+  assert.equal(fs.existsSync(path.join(base, 'settings.local.json')), false);
+  const project = path.join(root, 'settings.local.json');
+  const allowed = run([...args, project], env);
+  assert.equal(allowed.rc, 0, allowed.out);
+  assert.deepEqual(JSON.parse(fs.readFileSync(project, 'utf8')).permissions.deny, ['mcp__example__*']);
+});
+
+test('--apply protects every --account-base and CLAUDE_CONFIG_DIR', () => {
+  const { root, transcripts } = mkFixture();
+  const bases = ['first', 'second', 'config'].map(name => path.join(root, name));
+  for (const base of bases) {
+    const target = path.join(base, 'sub', 'settings.local.json');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--apply', '--settings', target,
+      '--account-base', bases[0], '--account-base', bases[1]], { CLAUDE_CONFIG_DIR: bases[2] });
+    assert.equal(r.rc, 2, base);
+    assert.match(r.out, /refusing to write account-layer config/);
+    assert.equal(fs.existsSync(target), false);
+  }
+});
+
+test('isAccountConfigPath combines explicit bases, configDir and home and ignores blanks', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-base-'));
   const base = path.join(root, 'account');
-  const outside = path.join(root, 'account-other');
-  const target = path.join(base, 'settings.local.json');
-  const opts = { accountBases: [base], configDir: outside };
-  assert.equal(isAccountConfigPath(target, opts), true);
-  assert.equal(isAccountConfigPath(path.join(outside, 'settings.local.json'), opts), false);
-  const r = run(['--seat', 's', '--transcripts-dir', root, '--apply', '--settings', target,
-    '--account-base', outside, '--account-base', base], { CLAUDE_CONFIG_DIR: outside });
-  assert.equal(r.rc, 2);
-  assert.match(r.out, /refusing to write account-layer config/);
-  assert.equal(fs.existsSync(target), false);
+  const configDir = path.join(root, 'config');
+  const opts = { accountBases: [base], configDir, home: root };
+  for (const dir of [base, configDir, path.join(root, '.claude'), path.join(root, '.claude-profiles')]) {
+    assert.equal(isAccountConfigPath(path.join(dir, 'settings.local.json'), opts), true, dir);
+  }
+  assert.equal(isAccountConfigPath(configDir, { accountBases: [], configDir }), true);
+  assert.equal(isAccountConfigPath(path.join(root, 'account-other'), opts), false);
+  for (const blank of ['', '   ']) {
+    assert.equal(isAccountConfigPath(path.resolve(blank), { accountBases: [blank], configDir: blank }), false);
+  }
 });
 
 test('without explicit home, HOME does not add account bases', (t) => {
@@ -193,7 +262,7 @@ test('--apply preserves existing file mode and refuses symlinked account path', 
   fs.chmodSync(settings, 0o600);
   const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
     '--mcp-servers', 'unused-one', '--settings', settings,
-    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply']);
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--account-base', path.join(root, 'account'), '--apply']);
   assert.equal(r.rc, 0, r.out);
   assert.equal(fs.statSync(settings).mode & 0o777, 0o600);
 
@@ -240,7 +309,7 @@ test('server names containing __, symlinked skill dirs, --apply initializes miss
   const settings = path.join(root, 'settings.local.json'); // intentionally missing
   const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
     '--mcp-servers', 'data__warehouse,other', '--settings', settings,
-    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply', '--json']);
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--account-base', path.join(root, 'account'), '--apply', '--json']);
   assert.equal(r.rc, 0, r.out);
   const j = JSON.parse(r.out);
   assert.deepEqual(j.used_mcp, ['data__warehouse', 'fleet', 'grok']);

@@ -28,8 +28,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { familyOfEngine } = require('./stage-write');
-const { BARRED_FAMILIES, localEndpoints, originAllowlisted, repoAllowlistSlugs } = require('./cn-model-dispatch-gate');
+const { BARRED_FAMILIES, localEndpoints, originAllowlisted, repoAllowlistSlugs, normalizeOriginSlug, repoRootOf } = require('./cn-model-dispatch-gate');
 const routingTable = require('./routing-table');
 const modelPool = require('./model-pool');
 const publishedLocal = require('./published-local');
@@ -293,6 +294,45 @@ function isInCodePublishedLocalModel(endpoint, model) {
     && publishedLocal.isInCodePublishedLocalModel(endpoint, model, { env: process.env });
 }
 
+// Fleet-Task 01MB3TWCEW9TEJ1AP7HBEJM5F5 (v21): a barred-family model (e.g. local
+// DeepSeek-V4.1-Flash) is released on a private/infra lane only when ALL hold:
+// the model is rostered on an in-code local endpoint, every address source for
+// that endpoint is a private (RFC1918) IP literal, and the work is fleet code
+// (lane fleet/autopilot/hangar, or a repo whose origin slug is one of those).
+// The endpoint NAME alone never releases: llmgw pointing at a public/loopback
+// address, or the same name on a PM/private repo, stays refused.
+const FLEET_CODE_LANES = new Set(['fleet', 'autopilot', 'hangar', 'fleet--claude', 'autopilot--claude']);
+const FLEET_CODE_SLUGS = new Set(['cookys/fleet', 'cookys/autopilot', 'cookys/hangar']);
+
+function isRosteredLocalModelOnPrivateAddress(endpoint, name) {
+  const ep = String(endpoint || '').trim();
+  const needle = String(name || '').trim().toLowerCase();
+  if (!ep || !needle || !publishedLocal.isInCodeLocalEndpoint(ep)) return false;
+  const roster = require('./local-sandbox-roster');
+  const hit = roster.find(roster.load(), ep);
+  if (!hit || !Array.isArray(hit.rec.models) || !hit.rec.models.some((m) => String(m).trim().toLowerCase() === needle)) return false;
+  const sources = [];
+  const override = publishedLocal.hostOverrideUrl(ep, process.env);
+  if (override && typeof override.url === 'string' && override.url.trim()) sources.push(override.url.trim());
+  const resolved = publishedLocal.resolveEndpointAddress(ep, process.env);
+  if (typeof resolved === 'string' && resolved.trim()) sources.push(resolved.trim());
+  if (!sources.length) return false;
+  return sources.every((raw) => {
+    const parsed = publishedLocal.parseBaseUrl(raw);
+    return parsed && publishedLocal.classifyHost(parsed.host) === 'private';
+  });
+}
+
+function fleetCodeRepo(repoDir) {
+  const root = repoDir ? repoRootOf(repoDir) : '';
+  if (!root) return false;
+  try {
+    const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8', timeout: 5000 });
+    if (r.status !== 0 || !r.stdout) return false;
+    return FLEET_CODE_SLUGS.has(normalizeOriginSlug(String(r.stdout).trim()));
+  } catch { return false; }
+}
+
 function privateNameOk(name, endpoint) {
   if (privateFamilyOk(famOf(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name, name)) {
     return true;
@@ -359,7 +399,7 @@ function privateLaneScopeNote() {
   return `exception scope: repo origin ${slugs.length ? slugs.join(', ') : '(none listed)'} only, families ${fams.length ? fams.join(', ') : '(none)'}, code-only`;
 }
 
-function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, repoCodeException }, policy, lanesMap) {
+function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, repoCodeException, localFleetCodeException }, policy, lanesMap) {
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
@@ -419,7 +459,10 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
     }
     for (const n of names) {
       const fam = famOf(n);
-      if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
+      // DeepSeek alone goes through the endpoint judgment above (rostered model
+      // on a private-address in-code endpoint, fleet code only); other barred
+      // families keep the pre-existing local-endpoint-name release.
+      if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam) && fam !== 'deepseek') || (fam === 'deepseek' && (localFleetCodeException === true || FLEET_CODE_LANES.has(String(lane || '').trim().toLowerCase())) && isRosteredLocalModelOnPrivateAddress(endpoint, n))) continue;
       if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
       if (repoCodeOk && laneFams.includes(fam)) continue;
       // A published local endpoint (shared judgment) makes an unknown-family
@@ -806,7 +849,8 @@ function main(argv) {
     // a different signal the exception does not override. Without --repo-dir (a --lane-only
     // call) it never fires.
     const repoCodeException = Boolean(repoDir) && repoBlocked && originAllowlisted(repoDir);
-    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner, repoCodeException }, loadPolicy(), loadLanes());
+    const localFleetCodeException = Boolean(repoDir) && repoBlocked && fleetCodeRepo(repoDir);
+    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner, repoCodeException, localFleetCodeException }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;

@@ -1,0 +1,13 @@
+# lab global hook — transcript / agent-session markers (POSIX ERE, case-insensitive).
+# Not exempted by .lab-hook-allow; only a repo's .lab-transcript-allow path globs can exempt files.
+# A field name alone (a key list, an index, a fake value in code) is not a transcript. A marker counts
+# when the line is a JSON record, or the value next to it looks like a real one. `[+]?` is the diff prefix.
+^[+]?[[:space:]]*(\[[[:space:]]*)?\{.*"(sessionId|parentUuid|aggregated_output)"[[:space:]]*:
+^[+]?[[:space:]]*(\[[[:space:]]*)?\{.*:[[:space:]]*"(thread\.started|item\.completed|command_execution)"
+"(sessionId)"[[:space:]]*:[[:space:]]*"([a-z]{2,10}_[0-9a-z]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-z]{24,})
+"(parentUuid)"[[:space:]]*:[[:space:]]*(null|"[0-9a-f]{8}-[0-9a-f]{4}-)
+"type"[[:space:]]*:[[:space:]]*"(thread\.started|item\.completed|command_execution)"
+"(aggregated_output)"[[:space:]]*:
+\\?"session_id\\?"[[:space:]]*:[[:space:]]*\\?"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+# tool_use_id only with a real id value (toolu_ + base62): a hand-written test dict ("tool_use_id": "x") is not a transcript
+\\?"tool_use_id\\?"[[:space:]]*:[[:space:]]*\\?"toolu_[0-9a-z]{12}

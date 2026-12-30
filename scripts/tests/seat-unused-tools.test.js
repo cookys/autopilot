@@ -177,7 +177,10 @@ test('--apply preserves existing file mode and refuses symlinked account path', 
   fs.symlinkSync(path.join(fakeHome, '.claude'), alias);
   const prev = process.env.HOME;
   process.env.HOME = fakeHome;
-  try { assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true); }
+  try {
+    assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true);
+    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude-profiles', 'work', 'settings.local.json')), true);
+  }
   finally { process.env.HOME = prev; }
 });
 

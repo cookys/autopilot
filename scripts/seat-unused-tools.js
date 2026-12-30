@@ -207,7 +207,7 @@ function realPathOr(p) {
 
 function isAccountConfigPath(file) {
   const resolved = realPathOr(file);
-  const bases = [realPathOr(path.join(os.homedir(), CONFIG_NAME))];
+  const bases = [realPathOr(path.join(os.homedir(), CONFIG_NAME)), realPathOr(path.join(os.homedir(), CONFIG_NAME + '-profiles'))];
   if (process.env.CLAUDE_CONFIG_DIR) bases.push(realPathOr(process.env.CLAUDE_CONFIG_DIR));
   return bases.some((b) => resolved === b || resolved.startsWith(b + path.sep));
 }
@@ -236,7 +236,7 @@ function applySettings(file, result) {
   const current = loadSettings(file);
   const next = applyToSettingsObject(current, result);
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   // 保留原檔權限位元（0600 含憑證的 settings 不可因 umask 變 0644）。
   try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch { /* new file: keep default */ }
   fs.renameSync(tmp, file);

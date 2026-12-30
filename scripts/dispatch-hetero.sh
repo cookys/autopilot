@@ -19692,11 +19692,29 @@ worker_env_build() {
     case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
     case "$_var" in FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue ;; esac
     case "$_var" in AUTOPILOT_LOCAL_MODEL_ALLOW) continue ;; esac
+    # GIT_* identity is resolved per variable below (snapshot first for author,
+    # caller for committer); the generic loop must not forward an empty one.
+    case "$_var" in GIT_AUTHOR_NAME|GIT_AUTHOR_EMAIL|GIT_COMMITTER_NAME|GIT_COMMITTER_EMAIL) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")
     fi
   done
+
+  # Commit identity: each of the four variables is judged on its own resolved
+  # value. Author falls back to the pre-run snapshot; committer never inherits
+  # the author/snapshot. Only a non-empty resolved value is exported — an
+  # absent one is left to git's existing fallback (wrapper -c user.*), never
+  # exported as an empty string (git: fatal: empty ident name).
+  local _id_author_name="${GIT_AUTHOR_NAME:-${IDENTITY_SNAP_NAME:-}}"
+  local _id_author_email="${GIT_AUTHOR_EMAIL:-${IDENTITY_SNAP_EMAIL:-}}"
+  local _id_committer_name="${GIT_COMMITTER_NAME:-}"
+  local _id_committer_email="${GIT_COMMITTER_EMAIL:-}"
+  [ -n "$_id_author_name" ] && WORKER_ENV_ARGS+=("GIT_AUTHOR_NAME=$_id_author_name")
+  [ -n "$_id_author_email" ] && WORKER_ENV_ARGS+=("GIT_AUTHOR_EMAIL=$_id_author_email")
+  [ -n "$_id_committer_name" ] && WORKER_ENV_ARGS+=("GIT_COMMITTER_NAME=$_id_committer_name")
+  [ -n "$_id_committer_email" ] && WORKER_ENV_ARGS+=("GIT_COMMITTER_EMAIL=$_id_committer_email")
+  unset _id_author_name _id_author_email _id_committer_name _id_committer_email
 
   # Rail-constructed child session and git push/fetch boundary vars (never inherited blindly).
   if [ -n "${CHILD_SESSION_PARENT:-}" ]; then

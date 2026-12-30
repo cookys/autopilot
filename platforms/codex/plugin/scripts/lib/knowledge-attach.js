@@ -161,7 +161,7 @@ function isNoHitParagraph(text) {
 // dropped from the end; a lone over-long entry is cut to fit and marked with "…".
 function formatLookup(text) {
   const lines = text.split("\n");
-  const head = [];
+  let head = [];
   for (const line of lines) {
     if (/^#{1,6}\s/.test(line)) head.push(line);
     else break;
@@ -176,11 +176,20 @@ function formatLookup(text) {
   }
   entries = entries.slice(0, MAX_ENTRIES);
   const build = (ents) => [...head, ...ents, SOURCE_LINE].join("\n") + "\n";
+  // The heading counts against the cap too: shrink it first (head alone over cap
+  // must not leave entries[0] dereferenced on an empty list, nor overflow).
+  if (build([]).length > MAX_ATTACH_CHARS) {
+    const allowed = Math.max(0, MAX_ATTACH_CHARS - SOURCE_LINE.length - 2); // separators + trailing \n
+    const headText = head.join("\n");
+    head = headText.length > allowed
+      ? [allowed > 1 ? headText.slice(0, allowed - 1) + "…" : headText.slice(0, allowed)]
+      : head;
+  }
   while (entries.length > 1 && build(entries).length > MAX_ATTACH_CHARS) entries.pop();
-  if (build(entries).length > MAX_ATTACH_CHARS) {
+  if (entries.length && build(entries).length > MAX_ATTACH_CHARS) {
     const overhead = build([]).length; // head + source line, no entries
     const room = Math.max(0, MAX_ATTACH_CHARS - overhead - 2); // -1 separator, -1 for "…"
-    entries = [entries[0].slice(0, room) + "…"];
+    entries = room >= 1 ? [entries[0].slice(0, room) + "…"] : [];
   }
   return build(entries);
 }
@@ -278,9 +287,10 @@ function main() {
       if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
       if (run.status !== 0) return finish("error");
       if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
-      const lookupText = formatLookup(fs.readFileSync(capFile, "utf8"));
+      const rawText = fs.readFileSync(capFile, "utf8");
+      if (!rawText.trim()) return finish("empty"); // empty stdout: no source line, no injection
+      const lookupText = formatLookup(rawText);
       if (isNoHitParagraph(lookupText)) return finish("empty");
-      if (lookupText.trim().length === 0) return finish("empty");
 
       const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
       const rules = scanLookupOutput(out, lookupText);

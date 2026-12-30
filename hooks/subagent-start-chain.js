@@ -40,9 +40,11 @@ const MEMBERS = [
 // target repo's own fleet-library lookup (scripts/knowledge-lookup.py, via the shared
 // scripts/lib/knowledge-attach.js — the same function dispatch-hetero.sh uses) and, on a
 // hit, deliver the trimmed result (≤3 entries, ≤600 chars, with source) as
-// additionalContext. The SubagentStart payload carries no prompt, so the query is the
-// last Agent/Task tool_use prompt in the parent transcript; without a repo or a prompt
-// nothing is delivered. It never blocks the start: every failure still exits 0 with no
+// additionalContext. The SubagentStart payload carries no prompt and no tool_use id, so
+// the query is bound only when the last assistant message in the parent transcript
+// contains exactly ONE Agent/Task tool_use — parallel dispatches put several in one
+// message, and picking the last would attach the wrong agent's lookup. Ambiguous (or
+// absent) prompts deliver nothing. It never blocks the start: every failure still exits 0 with no
 // stdout, and the outcome (including the distinct absent reason and no_repo/no_prompt)
 // is appended to <state>/knowledge-lookup.jsonl. Unlike the other members it runs
 // in-process here (both load and CLI paths): its own child processes (git rev-parse and
@@ -65,7 +67,12 @@ function knowledgeRecord(payload, repo, outcome) {
   } catch { /* recording is best effort; the start must never block on it */ }
 }
 
-function lastAgentPrompt(transcriptPath) {
+// The prompt bound to the starting agent, or null when it cannot be identified
+// unambiguously. The payload has no tool_use id, so only a last assistant message
+// with exactly one Agent/Task tool_use names this agent's prompt; a parallel batch
+// (several tool_uses in that message) is ambiguous — return null rather than bind
+// the last one and leak a sibling agent's lookup into this start.
+function findAgentPrompt(transcriptPath) {
   try {
     const size = fs.statSync(transcriptPath).size;
     const fd = fs.openSync(transcriptPath, 'r');
@@ -73,22 +80,30 @@ function lastAgentPrompt(transcriptPath) {
       const len = Math.min(size, KNOWLEDGE_TRANSCRIPT_TAIL);
       const buf = Buffer.alloc(len);
       fs.readSync(fd, buf, 0, len, size - len);
-      let prompt = null;
+      let prompts = null;
       for (const line of buf.toString('utf8').split('\n')) {
         if (!line.includes('"Agent"') && !line.includes('"Task"')) continue;
         let row;
         try { row = JSON.parse(line); } catch { continue; }
-        const content = row && row.message && Array.isArray(row.message.content) ? row.message.content : [];
+        if (!row || row.type !== 'assistant') continue;
+        const content = row.message && Array.isArray(row.message.content) ? row.message.content : [];
+        const found = [];
         for (const block of content) {
           if (block && block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')
             && block.input && typeof block.input.prompt === 'string' && block.input.prompt.trim()) {
-            prompt = block.input.prompt;
+            found.push(block.input.prompt);
           }
         }
+        if (found.length) prompts = found; // last dispatching assistant message wins
       }
-      return prompt;
+      if (!prompts) return { prompt: null, ambiguous: false };
+      return prompts.length === 1 ? { prompt: prompts[0], ambiguous: false } : { prompt: null, ambiguous: true };
     } finally { fs.closeSync(fd); }
-  } catch { return null; }
+  } catch { return { prompt: null, ambiguous: false }; }
+}
+
+function lastAgentPrompt(transcriptPath) {
+  return findAgentPrompt(transcriptPath).prompt;
 }
 
 function runKnowledgeStart(text, opts) {
@@ -108,9 +123,9 @@ function runKnowledgeStart(text, opts) {
     knowledgeRecord(payload, null, { result: 'skipped', reason: 'no_repo', bytes: 0, ms: 0 });
     return empty;
   }
-  const prompt = lastAgentPrompt(payload.transcript_path);
+  const { prompt, ambiguous } = findAgentPrompt(payload.transcript_path);
   if (!prompt) {
-    knowledgeRecord(payload, repo, { result: 'skipped', reason: 'no_prompt', bytes: 0, ms: 0 });
+    knowledgeRecord(payload, repo, { result: 'skipped', reason: ambiguous ? 'ambiguous_prompt' : 'no_prompt', bytes: 0, ms: 0 });
     return empty;
   }
   const os = require('os');
@@ -227,7 +242,7 @@ function runSubagentStart(stdin, load, memberStems, opts) {
   return { code: 0, out: Buffer.concat(out), err: Buffer.concat(err) };
 }
 
-module.exports = { runSubagentStart, MEMBERS, runKnowledgeStart };
+module.exports = { runSubagentStart, MEMBERS, runKnowledgeStart, lastAgentPrompt, findAgentPrompt };
 
 if (require.main === module) {
   const { out, err } = runSubagentStart(readStdin(), undefined, process.argv.slice(2));

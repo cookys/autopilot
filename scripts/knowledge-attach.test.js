@@ -501,6 +501,30 @@ test('formatLookup_caps_three_entries_600_chars_with_source', () => {
   assert.equal(paras, '第一段。\n第二段。\n第三段。\n來源：scripts/knowledge-lookup.py\n');
 });
 
+test('formatLookup_long_heading_counts_against_cap_and_empty_entries_do_not_throw', () => {
+  const { formatLookup } = require(TOOL);
+  // Heading alone over the cap, with an entry: total still ≤600, source last.
+  const withEntry = formatLookup('## ' + 'x'.repeat(700) + '\n- 一\n');
+  assert.ok(withEntry.length <= 600, `total ${withEntry.length} <= 600`);
+  assert.ok(withEntry.endsWith('來源：scripts/knowledge-lookup.py\n'));
+  // Heading only (no entries): must not throw on entries[0], must stay ≤600.
+  const headingOnly = formatLookup('## ' + 'y'.repeat(700) + '\n');
+  assert.ok(headingOnly.length <= 600, `total ${headingOnly.length} <= 600`);
+  assert.ok(headingOnly.endsWith('來源：scripts/knowledge-lookup.py\n'));
+  // Empty input: no throw.
+  assert.doesNotThrow(() => formatLookup(''));
+});
+
+test('empty_lookup_output_is_empty_not_attached_with_source_only', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("  \\n")\n');
+  const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const parsed = parseResult(runTool(repo, brief, out));
+  assert.equal(parsed.result, 'empty');
+  assert.equal(fs.existsSync(out), false, 'no --out written on empty stdout');
+});
+
 test('hit_attaches_trimmed_with_source', () => {
   const repo = mkrepo();
   writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- 一\\n- 二\\n- 三\\n- 四\\n- 五\\n")\n');

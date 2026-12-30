@@ -92,12 +92,24 @@ def fresh_liveness(proc_root="/proc"):
     procs: [(pid, realpath(cwd), cmdline)]; fd_map: pid -> (cmd, [realpath]).
     Enumerates ALL descriptors (no cap). Raises RuntimeError if /proc
     cannot be enumerated, so callers treat it as 'cannot confirm safe'.
-    Per-pid races (process exited) are skipped.
+
+    Liveness contract: only a process/descriptor confirmed to have
+    disappeared is skipped. If a pid's cwd/cmdline read or fd listing
+    fails but the pid directory still exists (e.g. PermissionError for
+    another user's process), or an individual fd readlink fails for any
+    reason other than FileNotFoundError (fd already closed), the scan
+    is incomplete and RuntimeError is raised so callers keep the
+    worktree. A FileNotFoundError on an individual fd skips just that
+    descriptor; disappearance of the pid directory itself skips the pid.
     """
     try:
         pids = os.listdir(proc_root)
     except Exception as e:
         raise RuntimeError(f"cannot enumerate {proc_root}: {e}") from e
+
+    def pid_still_there(pid):
+        return os.path.lexists(f"{proc_root}/{pid}")
+
     procs, fd_map = [], {}
     for pid in pids:
         if not pid.isdigit() or int(pid) == os.getpid():
@@ -105,22 +117,29 @@ def fresh_liveness(proc_root="/proc"):
         try:
             cwd = os.readlink(f"{proc_root}/{pid}/cwd")
             cmd = Path(f"{proc_root}/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="ignore")
-        except Exception:
-            continue
-        procs.append((int(pid), os.path.realpath(cwd), cmd))
+        except Exception as e:
+            if not pid_still_there(pid):
+                continue  # confirmed gone between enumeration and read
+            raise RuntimeError(f"incomplete liveness scan: pid {pid} still present but cwd/cmdline unreadable: {e}") from e
         try:
-            tgts = []
-            for fd in os.listdir(f"{proc_root}/{pid}/fd"):
-                try:
-                    t = os.readlink(f"{proc_root}/{pid}/fd/{fd}")
-                except Exception:
-                    continue
-                if t.startswith("/"):
-                    tgts.append(os.path.realpath(t))
-            if tgts:
-                fd_map[int(pid)] = (cmd, tgts)
-        except Exception:
-            continue
+            fds = os.listdir(f"{proc_root}/{pid}/fd")
+        except Exception as e:
+            if not pid_still_there(pid):
+                continue  # confirmed gone between enumeration and fd listing
+            raise RuntimeError(f"incomplete liveness scan: pid {pid} still present but fd directory unreadable: {e}") from e
+        tgts = []
+        for fd in fds:
+            try:
+                t = os.readlink(f"{proc_root}/{pid}/fd/{fd}")
+            except FileNotFoundError:
+                continue  # fd already closed
+            except Exception as e:
+                raise RuntimeError(f"incomplete liveness scan: pid {pid} fd {fd} unreadable: {e}") from e
+            if t.startswith("/"):
+                tgts.append(os.path.realpath(t))
+        procs.append((int(pid), os.path.realpath(cwd), cmd))
+        if tgts:
+            fd_map[int(pid)] = (cmd, tgts)
     return procs, fd_map
 
 

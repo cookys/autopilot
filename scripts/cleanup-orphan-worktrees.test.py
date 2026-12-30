@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location(
@@ -137,6 +138,93 @@ class TestFreshLiveness(unittest.TestCase):
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)
+
+    @staticmethod
+    def _make_fake_pid(proc_root, pid, cwd_target, fd_targets=()):
+        pid_dir = Path(proc_root) / str(pid)
+        (pid_dir / "fd").mkdir(parents=True)
+        os.symlink(cwd_target, pid_dir / "cwd")
+        (pid_dir / "cmdline").write_bytes(b"fake-cmd\x00")
+        for i, target in enumerate(fd_targets):
+            os.symlink(target, pid_dir / "fd" / str(i))
+        return pid_dir
+
+    def test_fake_proc_normal(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            work = Path(d) / "work"
+            work.mkdir()
+            held = Path(d) / "held.txt"
+            held.write_text("x")
+            self._make_fake_pid(proc_root, 4242, work, [held])
+            procs, fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertEqual([(4242, os.path.realpath(str(work)), "fake-cmd")], procs)
+            self.assertEqual({4242: ("fake-cmd", [os.path.realpath(str(held))])}, fd_map)
+            self.assertTrue(mod.in_use(str(work), procs, fd_map))
+
+    def test_fake_proc_cwd_unreadable_pid_present_raises(self):
+        # cwd is a plain directory: os.readlink fails, pid dir still exists.
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            pid_dir = Path(proc_root) / "4242"
+            pid_dir.mkdir(parents=True)
+            (pid_dir / "cwd").mkdir()
+            (pid_dir / "cmdline").write_bytes(b"fake-cmd\x00")
+            with self.assertRaises(RuntimeError):
+                mod.fresh_liveness(str(proc_root))
+
+    def test_fake_proc_fd_dir_missing_pid_present_raises(self):
+        # No fd/ directory, but pid dir still exists: disappearance not
+        # confirmed, so the scan must raise rather than silently skip.
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            pid_dir = Path(proc_root) / "4242"
+            pid_dir.mkdir(parents=True)
+            os.symlink(d, pid_dir / "cwd")
+            (pid_dir / "cmdline").write_bytes(b"fake-cmd\x00")
+            with self.assertRaises(RuntimeError):
+                mod.fresh_liveness(str(proc_root))
+
+    def test_fake_proc_fd_readlink_permission_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            self._make_fake_pid(proc_root, 4242, d, [d])
+            real_readlink = os.readlink
+            def fake_readlink(p):
+                if "/fd/" in str(p):
+                    raise PermissionError("denied")
+                return real_readlink(p)
+            with mock.patch.object(os, "readlink", side_effect=fake_readlink):
+                with self.assertRaises(RuntimeError):
+                    mod.fresh_liveness(str(proc_root))
+
+    def test_fake_proc_fd_readlink_not_found_skips_fd(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            self._make_fake_pid(proc_root, 4242, d, [d])
+            real_readlink = os.readlink
+            def fake_readlink(p):
+                if "/fd/" in str(p):
+                    raise FileNotFoundError("fd closed")
+                return real_readlink(p)
+            with mock.patch.object(os, "readlink", side_effect=fake_readlink):
+                procs, fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertEqual(1, len(procs))
+            self.assertEqual({}, fd_map)
+
+    def test_fake_proc_pid_disappears_skipped(self):
+        # Simulate a pid vanishing between enumeration and read by
+        # injecting FileNotFoundError on readlink plus lexists -> False
+        # (pid directory gone); must skip without raising.
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            self._make_fake_pid(proc_root, 4242, d)
+            with mock.patch.object(os, "readlink",
+                                   side_effect=FileNotFoundError("gone")), \
+                 mock.patch.object(os.path, "lexists", return_value=False):
+                procs, fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertEqual([], procs)
+            self.assertEqual({}, fd_map)
 
     def test_fresh_liveness_cwd_hit(self):
         with tempfile.TemporaryDirectory() as d:

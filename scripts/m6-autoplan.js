@@ -27,8 +27,8 @@
 //     pm_ruling_msg (never fabricated by this script).
 //   - Implementer families are derived from dispatch manifests only (never --impl-engine
 //     or plan self-claims); a code commit without an implementer manifest only
-//     warns (no_impl_manifest) and impl_family falls back to the family derived
-//     from the review JSON (an underivable review-JSON family still blocks).
+//     warns (no_impl_manifest) and impl_family stays 'unknown' (never borrowed
+//     from the reviewer family; an underivable review-JSON family still blocks).
 //     A reviewer manifest (same runner/model/read_sha/log_path/verdict) is required and
 //     the reviewer family must differ from every implementer family.
 //   - Plan scope accepts exact repo-relative file paths only (no trailing '/', globs, '..', abs paths).
@@ -828,9 +828,9 @@ function runReceipt(flags, counterPath) {
   }
   if (!codeCommits.length) {
     // No implementer manifest to attribute: warn and continue (PM ruling
-    // 01MB45ZRDN3CM84Y7Z7XDV6Z7F). impl_family falls back to the family
-    // derived from the review JSON above (already blocked if underivable).
-    process.stderr.write(`m6-autoplan receipt: warning: no_impl_manifest: branch has no code commit with an implementer manifest; continuing with impl_family derived from review json (${reviewerFamily})\n`);
+    // 01MB45ZRDN3CM84Y7Z7XDV6Z7F). impl_family stays 'unknown': the
+    // reviewer family never stands in for the implementer family.
+    process.stderr.write(`m6-autoplan receipt: warning: no_impl_manifest: branch has no code commit with an implementer manifest; continuing with impl_family unknown\n`);
   }
   // Only manifests for this branch's code commits are in scope: unrelated
   // historical manifests in a shared runs dir must not abort the receipt.
@@ -846,17 +846,18 @@ function runReceipt(flags, counterPath) {
   const missingImpl = codeCommits.filter((sha) => !commitFam.has(sha.toLowerCase()));
   if (missingImpl.length) {
     // Missing implementer manifest no longer blocks: warn and continue.
-    // Known manifest families still count; with none, impl_family falls
-    // back to the family derived from the review JSON (already blocked
-    // above if that derivation is underivable — never fabricate one).
-    process.stderr.write(`m6-autoplan receipt: warning: no_impl_manifest: code commit(s) without implementer manifest: ${missingImpl.join(', ')}; continuing with impl_family derived from review json (${reviewerFamily})\n`);
+    // Known manifest families still count; with none, impl_family stays
+    // 'unknown' (never borrowed from the reviewer family).
+    process.stderr.write(`m6-autoplan receipt: warning: no_impl_manifest: code commit(s) without implementer manifest: ${missingImpl.join(', ')}; continuing with impl_family unknown\n`);
   }
   implFamilies = [...new Set(codeCommits.flatMap((sha) => [...(commitFam.get(sha.toLowerCase()) || [])]))];
   if (implFamilies.length) {
     implFamily = implFamilies.length === 1 ? implFamilies[0] : implFamilies.join(',');
-  } else if (missingImpl.length || !codeCommits.length) {
-    implFamily = reviewerFamily;
   }
+  // No implementer families derived: implFamily stays 'unknown'. The
+  // same-family check below only runs on known implFamilies, so an
+  // unknown implementer is warned, never attributed to the reviewer.
+
   // Reviewer manifest: same runner/model/read_sha/log_path/verdict as review JSON.
   if (typeof rv.raw_log !== 'string' || !rv.raw_log.trim()) {
     return stop(2, 'no_review_manifest', 'review json lacks raw_log to match a reviewer manifest');

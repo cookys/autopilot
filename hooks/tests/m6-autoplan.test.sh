@@ -622,6 +622,7 @@ mk_review_only "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_X4.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX4" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x4 --review-json "$REV_X4" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x4.txt" 2>"$TEST_TMP/x4.err")"
 assert_eq "$?" "0" "X4: no impl manifest warns and generates receipt (err=$(cat "$TEST_TMP/x4.err"))"
 assert_contains "$(cat "$TEST_TMP/x4.err")" "no_impl_manifest" "X4: warning names no_impl_manifest"
+assert_eq "$(jget "$OUT" impl_family)" "unknown" "X4: impl_family stays unknown, never borrowed from reviewer"
 assert_eq "$(jget "$OUT" m6)" "generated" "X4: m6=generated"
 # X5: no reviewer manifest -> block
 RX5="$TEST_TMP/repo-x5"; setup_x "$RX5" x5 codex

@@ -188,6 +188,41 @@ test('live_service checks the queue row and task show separately (empty row fiel
   assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '' }), ctx).reason, 'live_service')
 })
 
+// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) --------------------------------
+// Recognised by the SAME non-auto-dispatch judgment as live_service (one call, no second
+// check), and the reason names WHICH class matched. Each class has one hit and one
+// similar-but-pickable control.
+const HUMAN_CTX = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }
+
+test('human_only: the three classes refuse and each names itself on detail', () => {
+  const clock = eligibilityVerdict(row({ refill_ok: true, body: '把顯示卡時脈降回預設' }), HUMAN_CTX)
+  assert.equal(clock.reason, 'human_only')
+  assert.equal(clock.detail, 'display_or_clock')
+  const del = eligibilityVerdict(row({ refill_ok: true, body: '合併後刪分支並收工作樹' }), HUMAN_CTX)
+  assert.equal(del.reason, 'human_only')
+  assert.equal(del.detail, 'branch_or_worktree_delete')
+  const off = eligibilityVerdict(row({ refill_ok: true, title: 'hetero offload 派工失敗重試' }), HUMAN_CTX)
+  assert.equal(off.reason, 'human_only')
+  assert.equal(off.detail, 'hetero_offload_title')
+})
+
+test('human_only: the similar-but-pickable controls stay eligible', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '修時脈顯示的錯字' }), HUMAN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '讀回分支是否存在後寫回' }), HUMAN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '修 hetero offload 標題的錯字' }), HUMAN_CTX).ok, true)
+})
+
+test('human_only: live_service still wins, and an empty row field cannot hide the show body', () => {
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: '改顯示卡時脈' }) } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '' }), ctx).reason, 'human_only')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '重啟後改顯示卡時脈' }), ctx).reason, 'live_service')
+})
+
+test('formatSkipLine names the human-only kind', () => {
+  assert.equal(formatSkipLine('01A', { ok: false, reason: 'human_only', detail: 'display_or_clock' }),
+    'refill: skip task=01A reason=human_only kind=display_or_clock')
+})
+
 test('manual bypasses opt-in, approvals and live_service', () => {
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }),
     { ...CTX, manual: true, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true)

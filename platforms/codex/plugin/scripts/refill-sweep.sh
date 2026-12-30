@@ -84,6 +84,15 @@
 # gateway is idle (01MATKAC9X5G9PBB9PMWDXQ44C). Board unreadable -> the
 # digest census total is the fail-closed fallback.
 # A dry run prints measured running, up to three candidates and rejection reasons.
+# The merged hand-in reminder (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): a ticket the merged-check
+# calls merged while its status has not ended gets ONE `fleet task comment` naming the merge commit
+# and the receipt conditions still missing (the [land] registration, the live pin, the Used:
+# evidence). Memory is `<state>/refill-sweep-handint-reminders.tsv`, one `<ticket-id><TAB><sha>` line
+# per pair ever reminded — a repeat round with the same commit stays quiet, a NEW commit reminds
+# again. --dry-run posts nothing and writes no ledger row; it names who would be reminded on stderr
+# (`handin reminder listed (dry run, not posted)`) and carries them on the seat row's new
+# `handin_reminders` array (`{id, seat, commits}`), additive to the row's existing keys. An
+# unreadable ticket is never reminded.
 #
 # TEST SEAMS (env):
 #   REFILL_SWEEP_REFILL_SH   the dispatch script (default <repo>/scripts/dispatch-refill.sh);
@@ -2094,14 +2103,150 @@ seat_queue_rows() {
 # rc 0 clear, anything else (git failed, wedged index, the timeout's 124) is undecidable. The
 # timeout is load-bearing for the same reason it is there: a wedged git would otherwise hang the
 # sweep holding the single-instance lock until the timer's next run also loses.
-merged_verdict() { # <id> -> merged | undecidable | clear
-  local rc=0
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || rc=$?
+# The ticket's OWN record rides along (`--task-show -`, Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): a
+# merge whose commit was registered only in the progress text reads as merged here too, instead of
+# staying "not done" and getting dispatched again. The read is task_show_cached's — one per ticket
+# per sweep, already warm from the queue eligibility pass — and an unreadable show supplies no
+# evidence, so the answer degrades to the trailer grep alone.
+# Sets nothing global: the caller runs this in a command substitution, so a variable set in here
+# would die with the subshell. stdout is `<verdict><TAB><commits-csv>` (commits empty unless the
+# verdict is merged) and the caller splits it.
+merged_verdict() { # <id> -> merged<TAB>commits | clear<TAB> | undecidable<TAB>
+  local rc=0 out="" show="" show_rc=0 commits=""
+  show="$(task_show_cached "$1")" || show_rc=$?
+  if [ "$show_rc" -eq 0 ] && [ -n "$show" ]; then
+    out="$(printf '%s' "$show" | timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --task-show - --json 2>/dev/null)" || rc=$?
+  else
+    out="$(timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json 2>/dev/null)" || rc=$?
+  fi
+  if [ "$rc" -eq 3 ]; then
+    commits="$(printf '%s' "$out" | node -e '
+      let s = ""; process.stdin.on("data", (d) => s += d); process.stdin.on("end", () => {
+        try { const j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
+          if (j && Array.isArray(j.commits)) process.stdout.write(j.commits.join(",")); } catch {}
+      });' 2>/dev/null)" || commits=""
+  fi
   case "$rc" in
-    3) printf 'merged' ;;
-    0) printf 'clear' ;;
-    *) printf 'undecidable' ;;
+    3) printf 'merged\t%s' "$commits" ;;
+    0) printf 'clear\t' ;;
+    *) printf 'undecidable\t' ;;
   esac
+}
+
+# ---- the hand-in reminder (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) ------------------------------------------
+# A ticket the merged-check calls merged while its status has NOT ended is work the responsible
+# seat still owes: the merge landed, but nothing ever told anyone to hand it in. 2026-12-31: six
+# seats swept 33 such tickets and this sweep only recorded one `merged` reason each, so no seat
+# heard. One comment on the ticket now names the merge commit and the receipt conditions still
+# missing (the three cells finish-triage.js verifies: the [land] merge registration, the live pin,
+# the Used: evidence).
+#   · one comment per (ticket, merge commit) EVER: the ledger below is the memory, so a repeat
+#     round sees the pair and stays quiet. A NEW merge commit is new work and reminds again.
+#   · --dry-run posts NOTHING and writes no ledger row: it only lists who would be reminded.
+#   · an unreadable ticket is never reminded (no state, no text, no claim) — silence, not a guess.
+HANDIN_LEDGER="$state_dir/refill-sweep-handint-reminders.tsv"
+HANDIN_REMINDERS="[]"
+HANDIN_REMIND_NODE='
+const fs = require("fs");
+const raw = fs.readFileSync(process.argv[1], "utf8");
+const seat = process.argv[3], commits = process.argv[4];
+const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
+if (a === -1 || b <= a) process.exit(0);
+let j; try { j = JSON.parse(raw.slice(a, b + 1)); } catch { process.exit(0); }
+const task = j && j.task && typeof j.task === "object" ? j.task : j;
+if (!task || typeof task !== "object") process.exit(0);
+// A ticket whose status already ended is not owed a hand-in. The show spells the state `state`
+// on a flat row and `status` on a nested one; either ending here silences the reminder.
+const ended = ["done", "cancelled", "canceled", "failed", "result_reported"];
+if (ended.includes(String(task.state || "")) || ended.includes(String(task.status || ""))) process.exit(0);
+const parts = [];
+if (Array.isArray(task.comments)) {
+  for (const c of task.comments) {
+    if (!c || typeof c !== "object") continue;
+    const t = c.text ?? c.content ?? c.message;
+    if (typeof t === "string") parts.push(t);
+  }
+}
+if (typeof task.progress === "string") parts.push(task.progress);
+// An earlier reminder names the missing conditions; it is not evidence for them.
+const text = parts.join("\n").split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n");
+const missing = [];
+if (!(typeof task.merge_sha === "string" && task.merge_sha.trim())) missing.push("[land] 合併提交登記");
+if (!/Pinned:[ \t]*\S|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");
+if (!/^\s*Used:[ \t]*\S/m.test(text)) missing.push("Used: 使用證據");
+const who = seat ? `請負責席 ${seat} 交件` : "請負責席交件";
+process.stdout.write(`[refill] 已合併待交件：合併提交 ${commits}；還缺收件條件：${missing.length ? missing.join("、") : "無"}。${who}。`);'
+handin_ledger_has() { # <id> <sha> -> 0 when this pair was already reminded
+  [ -n "$HANDIN_LEDGER" ] && [ -f "$HANDIN_LEDGER" ] || return 1
+  grep -Fqx -- "$(printf '%s\t%s' "$1" "$2")" "$HANDIN_LEDGER" 2>/dev/null
+}
+handin_ledger_add() { # <id> <sha>
+  [ -n "$HANDIN_LEDGER" ] || return 0
+  mkdir -p "$(dirname "$HANDIN_LEDGER")" 2>/dev/null || return 0
+  printf '%s\t%s\n' "$1" "$2" >> "$HANDIN_LEDGER" 2>/dev/null || true
+}
+# One row per reminder this round gave (posted or only listed), carried on the seat's row.
+handin_note() { # <id> <seat> <commits-csv>
+  local file="" rc=0 next=""
+  file="$(refill_json_spill "handin-note-$1" "$HANDIN_REMINDERS")" || return 0
+  next="$(refill_node_retry node -e '
+    let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
+    if (!Array.isArray(arr)) arr = [];
+    arr.push({ id: process.argv[2], seat: process.argv[3], commits: process.argv[4] });
+    process.stdout.write(JSON.stringify(arr));' "$file" "$1" "$2" "$3")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    refill_record_node_fail seat "node handin note $1" "$rc"
+  else
+    HANDIN_REMINDERS="$next"
+  fi
+  return 0
+}
+# One reminder for one merged ticket: builds the comment text, posts it through `fleet task
+# comment`, and records every commit it named. A dry run builds and lists it but posts nothing.
+handin_remind() { # <id> <seat> <commits-csv>
+  local id="$1" seat="$2" commits="$3" sha="" text="" show="" show_rc=0 show_file="" node_rc=0 fresh=""
+  [ -n "$commits" ] || return 0
+  # Every commit of this ticket that was never reminded before; an empty set is a repeat round.
+  local oldifs="$IFS"
+  IFS=','
+  for sha in $commits; do
+    [ -n "$sha" ] || continue
+    handin_ledger_has "$id" "$sha" || fresh="${fresh:+$fresh,}$sha"
+  done
+  IFS="$oldifs"
+  [ -n "$fresh" ] || return 0
+  commits="$fresh"
+  show="$(task_show_cached "$id")" || show_rc=$?
+  if [ "$show_rc" -ne 0 ] || [ -z "$show" ]; then return 0; fi
+  # The ticket itself is the durable record: a reminder already on it counts even when the ledger was lost.
+  local told="" left=""
+  told="$(printf '%s' "$show" | grep -oE '已合併待交件：合併提交 [^；]*' || true)"
+  IFS=','
+  for sha in $commits; do case "$told" in *"$sha"*) ;; *) left="${left:+$left,}$sha" ;; esac; done
+  IFS="$oldifs"
+  [ -n "$left" ] || return 0
+  commits="$left"
+  show_file="$(refill_json_spill "handin-$id" "$show")" || show_file=""
+  [ -n "$show_file" ] || return 0
+  text="$(refill_node_retry node -e "$HANDIN_REMIND_NODE" "$show_file" "$id" "$seat" "$commits")" || node_rc=$?
+  if [ "$node_rc" -ne 0 ]; then
+    refill_record_node_fail seat "node handin $id" "$node_rc"
+    return 0
+  fi
+  [ -n "$text" ] || return 0
+  handin_note "$id" "$seat" "$commits"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "refill-sweep: handin reminder listed (dry run, not posted) task=$id seat=$seat commits=$commits" >&2
+    return 0
+  fi
+  if ! timeout 20 "$FLEET" task comment "$id" "$text" >/dev/null 2>&1; then
+    echo "refill-sweep: handin reminder failed to post task=$id seat=$seat" >&2
+    return 0
+  fi
+  IFS=','
+  for sha in $commits; do [ -n "$sha" ] && handin_ledger_add "$id" "$sha"; done
+  IFS="$oldifs"
+  return 0
 }
 
 # Read once per sweep; missing gateway data remains distinguishable from zero. A crashing or
@@ -2763,7 +2908,14 @@ sweep_seat() { # <member>
         fi
         continue
       fi
-      if [ "$notes" = "no_seat_map" ]; then m="clear"; else m="$(merged_verdict "$cid")"; fi
+      # The verdict and the merge commits travel on ONE line: this runs in a command
+      # substitution, so a global set inside merged_verdict would die with the subshell.
+      local mv="" mcommits=""
+      if [ "$notes" = "no_seat_map" ]; then m="clear"; mcommits=""; else
+        mv="$(merged_verdict "$cid")"; m="${mv%%$'\t'*}"; mcommits="${mv#*$'\t'}"
+        # No TAB travelled at all: the tail is the whole string, so drop it.
+        if [ "$mv" = "$m" ]; then mcommits=""; fi
+      fi
       if [ "$m" = "clear" ]; then
         startable=$((startable + 1))
         if [ "$startable" -le 3 ]; then
@@ -2791,8 +2943,14 @@ sweep_seat() { # <member>
         fi
         continue
       fi
-      [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
-      record_reason "$cid" "$reason"
+      if [ "$m" = "merged" ]; then
+        record_reason "$cid" "merged"
+        # Merged and still open is owed a hand-in: name the merge commit and the receipt
+        # conditions still missing on the ticket itself (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174).
+        handin_remind "$cid" "$seat" "$mcommits"
+        continue
+      fi
+      record_reason "$cid" "undecidable"
     done <<< "$queue_rows"
   fi
 
@@ -2913,12 +3071,15 @@ sweep_seat() { # <member>
   # flag valid even when that walk never did (empty queue).
   read_live_children
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable, slotsFallback] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable, slotsFallback, handin] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
       running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: childUnreadable === "1" ? null : Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
       running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: perSeat === "" ? null : Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
+      // The merged-and-still-open tickets this round reminded (posted, or only listed on a dry
+      // run): the row is the only place a dry run can say WHO would be reminded.
+      handin_reminders: JSON.parse(handin),
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
       ...(childUnreadable === "1" ? { live_child_unreadable: true } : {}),
@@ -2926,7 +3087,7 @@ sweep_seat() { # <member>
       // entry: notes non-empty is the start gate (review 01MATKAC9X5G9PBB9PMWDXQ44C).
       ...(slotsFallback === "1" ? { slots_unreadable_fallback: true } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" "$slots_fallback_diag" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" "$slots_fallback_diag" "$HANDIN_REMINDERS" \
     2>/dev/null
 }
 

@@ -1538,8 +1538,8 @@ live_running_run() { # <id>
 # asked. An in-flight check that is itself UNDECIDABLE (git failed/timed out —
 # in_flight_branch rc 2 — or the live-run scan unreadable) skips the candidate too:
 # fail closed, the same way a failed merged-check does.
-candidate_is_startable() { # <id>
-  local ib ibrc lr lrrc np
+candidate_is_startable() { # <id> [task-show json]
+  local ib ibrc lr lrrc np show="${2:-}"
   ib="$(in_flight_branch "$1")"; ibrc=$?
   if [ "$ibrc" -eq 0 ]; then
     echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
@@ -1569,8 +1569,13 @@ candidate_is_startable() { # <id>
   # The merged-check tail names its verdict too (01MATKAC9X5G9PBB9PMWDXQ44C): a merged
   # candidate (rc 3) is skipped as already_merged, any other non-clear rc (git failure,
   # usage, timeout) as merged_check_unreadable — the same fail-closed skip, now visible.
+  # A caller that already holds the ticket's `task show` passes it as $2 (the pinned path
+  # does): the merged-check then also reads the ticket's merge_sha field, so a registered merge
+  # whose commit carries no Fleet-Task trailer is not re-dispatched as "not done"
+  # (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174). No extra fleet call: the show is the caller's.
   local mc_rc=0
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || mc_rc=$?
+  # shellcheck disable=SC2086 — ${show:+…} is two words on purpose
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json ${show:+--task-show -} >/dev/null 2>&1 <<<"$show" || mc_rc=$?
   [ "$mc_rc" -eq 0 ] && return 0
   if [ "$mc_rc" -eq 3 ]; then
     echo "refill: skip task=$1 reason=already_merged" >&2
@@ -2352,7 +2357,9 @@ if [ -n "$TASK_PIN" ]; then
   if bd="$(branch_delivered_holds "$pick_id")"; then
     pinned_refusal "last auto-refill run ended branch_delivered ($bd); the branch is unreviewed and unmerged — land it via ticket-run --from-branch, not a fresh impl dispatch"
   fi
-  if ! candidate_is_startable "$pick_id"; then
+  # The pinned path already read this ticket's show above, so the merged-check sees the
+  # ticket's own record too (01MB427QRVKEHJ0GDN8M23Z174) at no extra fleet cost.
+  if ! candidate_is_startable "$pick_id" "$pinned_json"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
 else

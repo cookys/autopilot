@@ -19704,9 +19704,12 @@ _worker_env_file_write() {
   return 0
 }
 _worker_env_file_cleanup() {
-  if [ -n "${_WEF_DELETER_PID:-}" ]; then kill -KILL "${_WEF_DELETER_PID}" 2>/dev/null || true; wait "${_WEF_DELETER_PID}" 2>/dev/null || true; _WEF_DELETER_PID=""; fi
+  # Remove the credential file first: if SIGKILL lands mid-cleanup, the
+  # file is already gone; killing the deleter first would leave a window
+  # with neither responsible for deletion.
   [ -n "${WORKER_ENV_FILE:-}" ] && rm -f -- "$WORKER_ENV_FILE" || true
   WORKER_ENV_FILE=""
+  if [ -n "${_WEF_DELETER_PID:-}" ]; then kill -KILL "${_WEF_DELETER_PID}" 2>/dev/null || true; wait "${_WEF_DELETER_PID}" 2>/dev/null || true; _WEF_DELETER_PID=""; fi
 }
 # Detached deleter: survives a SIGKILL of this shell (traps cannot) and
 # removes the file as soon as the parent dies. PPID reparenting fires at
@@ -19736,7 +19739,7 @@ _worker_env_file_chain() { # signal-name: delete file, then run the saved handle
   fi
   _worker_env_file_is_ignored "$_saved" "$_sig" && return 0  # ignored: leave ignored
   _cmd="${_saved#*\'}"; _cmd="${_cmd%\'*}"
-  _cmd="${_cmd//\'\\\'\'/\'}"
+  _cmd=${_cmd//\'\\\'\'/\'} 
   [ -n "$_cmd" ] && eval "$_cmd"
 }
 _worker_env_file_arm_traps() {

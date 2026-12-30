@@ -23,6 +23,13 @@
  */
 const fd = require('./lib/fleet-decision');
 
+// BL-0423: the pane runs this under an 8 s process limit (mods/live/register.ts CLAIM_MS), but
+// fleet-decision.js defaults to a 10 s sleep between exit-9 retries — a dead courier would be
+// killed mid-retry and never report. The pane claim keeps the same bounded attempts, with a
+// short default delay so all of them fit inside its limit; an explicit AUTOPILOT_CLAIM_RETRY_MS
+// (tests, callers) still wins, and the CLI paths that call claim() directly keep the 10 s default.
+if (process.env.AUTOPILOT_CLAIM_RETRY_MS === undefined) process.env.AUTOPILOT_CLAIM_RETRY_MS = '1000';
+
 const REASON = {
   already_answered: 'already answered',
   unknown: 'unknown card',

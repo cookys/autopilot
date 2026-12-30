@@ -382,6 +382,29 @@ test('models outside role_pools are not selected', () => {
   const gated = spawnSync(process.execPath, ['-e', script], { env: baseEnv(box), encoding: 'utf8' });
   const cand = JSON.parse(gated.stdout);
   assert.deepEqual(cand.list.map((r) => r.id), ['glimmer-1.5'], 'unlisted-eng is not in role_pools.implementer and is not selected');
+  assert.ok(cand.skipped.some((s) => s.id === 'unlisted-eng' && s.why === 'not_in_role_pool'), 'the dropped row is loud in skipped, not silent');
+});
+
+test('a role_pools entry naming only an alias selects the row; unmatched entries are loud', () => {
+  const box = sandbox();
+  // Renamed engine: the published model is the new name, the pool still lists
+  // the old alias (the glm_local / qwen-local shape). Exact model matching
+  // used to drop the row silently.
+  const renamed = {
+    id: 'renamed-eng', model: 'new-name-1', state: 'ok', max_concurrency: 3, free: 0,
+    dispatch: { endpoint: 'renamed_ep', base_url: url(ip(10, 0, 0, 9), 9000), rank: 1, roles: ['implementer'], family: 'meta', aliases: ['old-alias'] },
+  };
+  const doc = baseDoc([renamed]);
+  doc.role_pools.implementer.local = [
+    { runner: 'cc-shim', model: 'old-alias', hint: 'listed by alias only' },
+    { runner: 'cc-shim', model: 'ghost-model', hint: 'no engine row serves this' },
+  ];
+  writeFleetStub(box, writeDoc(box, doc));
+  const script = `const mp=require(${JSON.stringify(MODEL_POOL_JS)});process.stdout.write(JSON.stringify(mp.dispatchCandidates('implementer',{env:process.env})))`;
+  const gated = spawnSync(process.execPath, ['-e', script], { env: baseEnv(box), encoding: 'utf8' });
+  const cand = JSON.parse(gated.stdout);
+  assert.deepEqual(cand.list.map((r) => r.id), ['renamed-eng'], 'alias-only pool entry selects the row');
+  assert.ok(cand.skipped.some((s) => s.id === 'ghost-model' && s.why === 'role_pool_entry_no_engine'), 'a pool entry with no engine is loud in skipped');
 });
 
 test('hub unreachable with a cache uses the cache; with neither, behavior matches the pre-pool baseline', () => {

@@ -3890,28 +3890,183 @@ function extractDispatchCopyTaskIds(dir, run, info) {
 function dispatchCopyStashIntegrated(dir, run) {
   const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/stash']);
   if (!locals.ok) return false;
-  if (!locals.out.split('\n').some(line => line.startsWith('refs/stash '))) return true;
+  const stashTipMatch = locals.out.split('\n').find(line => line.startsWith('refs/stash '))?.match(/^refs\/stash ([a-f0-9]+)$/);
+  if (!stashTipMatch) return true;
   const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin']);
   if (!refs.ok || refs.err) return false;
   const originOids = [...refs.out.matchAll(/^refs\/remotes\/origin\/\S+ ([a-f0-9]+)$/gm)].map(m => m[1]);
   if (!originOids.length) return false;
-  const stashLog = run(dir, ['log', '-g', '--format=%H', 'refs/stash']);
-  if (!stashLog.ok) return false;
-  const seen = new Set();
-  for (const line of stashLog.out.split('\n')) {
-    const tip = line.trim();
-    if (!/^[a-f0-9]+$/.test(tip) || seen.has(tip)) continue;
-    seen.add(tip);
-    if (originOids.includes(tip)) continue;
-    let covered = false;
+  const covered = (tip) => {
+    if (originOids.includes(tip)) return true;
     for (const oid of originOids) {
       const r = run(dir, ['merge-base', '--is-ancestor', tip, oid]);
-      if (r.ok) { covered = true; break; }
-      if (r.status !== 1) return false;
+      if (r.ok) return true;
+      if (r.status !== 1) return null; // unreadable, not merely uncovered
     }
-    if (!covered) return false;
+    return false;
+  };
+  // The current tip is checked even when a reflog entry list exists: an
+  // empty/unverifiable reflog must never fall through to true.
+  const tipCovered = covered(stashTipMatch[1]);
+  if (tipCovered !== true) return false;
+  const stashLog = run(dir, ['log', '-g', '--format=%H', 'refs/stash']);
+  if (!stashLog.ok) return false;
+  const seen = new Set([stashTipMatch[1]]);
+  let anyEntry = false;
+  for (const line of stashLog.out.split('\n')) {
+    const tip = line.trim();
+    if (!/^[a-f0-9]+$/.test(tip)) continue;
+    anyEntry = true;
+    if (seen.has(tip)) continue;
+    seen.add(tip);
+    const entryCovered = covered(tip);
+    if (entryCovered !== true) return false;
   }
+  // No reflog entries at all: earlier entries cannot be verified, fail closed.
+  return anyEntry;
+}
+
+// Single ref snapshot for the final recheck: every ref read (local branches,
+// refs/stash, HEAD, mainline OID, remote refs) happens here, once. All later
+// ancestry / age / extraction / stash verdicts use only these values, so a
+// side branch advancing mid-recheck cannot slip a task id past an ancestry
+// check that already ran against older refs. Any failed read returns null
+// (fail closed). Stash reflog entries carry their committer time so age can
+// also be judged from the snapshot alone.
+function captureDispatchCopySnapshot(dir, run) {
+  const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin']);
+  if (!refs.ok || refs.err) return null;
+  const remote = [...refs.out.matchAll(/^refs\/remotes\/origin\/(\S+) ([a-f0-9]+)$/gm)].map(m => [m[1], m[2]]);
+  if (!remote.length) return null;
+  const anchor = ['develop', 'main', 'master'].find(n => remote.some(([name]) => name === n));
+  if (!anchor) return null;
+  const head = run(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (!head.ok || !head.out.trim()) return null;
+  const headOid = head.out.trim();
+  if (!/^[a-f0-9]+$/.test(headOid)) return null;
+  const mainlineOid = remote.find(([name]) => name === anchor)[1];
+  const base = run(dir, ['merge-base', mainlineOid, headOid]);
+  if (!base.ok || !base.out.trim()) return null;
+  const mergeBase = base.out.trim();
+  if (!/^[a-f0-9]+$/.test(mergeBase)) return null;
+  const localsRes = run(dir, ['for-each-ref', '--format=%(refname) %(objectname) %(committerdate:unix)', 'refs/heads/', 'refs/stash']);
+  if (!localsRes.ok) return null;
+  const locals = new Map(); // refname -> { oid, stamp }
+  for (const line of localsRes.out.split('\n')) {
+    if (!line.trim()) continue;
+    const m = line.match(/^(refs\/(?:heads\/\S+|stash)) ([a-f0-9]+) (\d+)$/);
+    if (!m) return null;
+    const stamp = Number(m[3]);
+    if (!Number.isFinite(stamp) || stamp <= 0) return null;
+    locals.set(m[1], { oid: m[2], stamp });
+  }
+  const headStampRes = run(dir, ['log', '-1', '--format=%ct', headOid]);
+  if (!headStampRes.ok) return null;
+  const headStamp = Number(headStampRes.out.trim());
+  if (!Number.isFinite(headStamp) || headStamp <= 0) return null;
+  let stashEntries = null;
+  if (locals.has('refs/stash')) {
+    const stashLog = run(dir, ['log', '-g', '--format=%H %ct', 'refs/stash']);
+    if (!stashLog.ok) return null;
+    stashEntries = [];
+    for (const line of stashLog.out.split('\n')) {
+      if (!line.trim()) continue;
+      const m = line.match(/^([a-f0-9]+) (\d+)$/);
+      if (!m) return null;
+      const stamp = Number(m[2]);
+      if (!Number.isFinite(stamp) || stamp <= 0) return null;
+      stashEntries.push({ oid: m[1], stamp });
+    }
+  }
+  return {
+    anchor, mainlineOid,
+    remote, head: headOid, mergeBase, locals,
+    stashTip: locals.get('refs/stash')?.oid ?? null, stashEntries,
+    headStamp,
+  };
+}
+
+function dispatchCopySnapshotRefsEqual(a, b) {
+  if (!a || !b) return false;
+  if (a.anchor !== b.anchor || a.mainlineOid !== b.mainlineOid || a.head !== b.head || a.mergeBase !== b.mergeBase) return false;
+  if (a.remote.length !== b.remote.length || a.remote.some(([n, o], i) => b.remote[i][0] !== n || b.remote[i][1] !== o)) return false;
+  if (a.locals.size !== b.locals.size) return false;
+  for (const [name, v] of a.locals) if (b.locals.get(name)?.oid !== v.oid) return false;
   return true;
+}
+
+// Judge one snapshot against the git object graph only: ref names / OIDs come
+// from the snapshot, never from a fresh for-each-ref / rev-parse. When a
+// currentSnapshot is supplied, refs must be unchanged since capture or the
+// verdict fails closed. Returns { ok, reasons, task_ids }.
+function verifyDispatchCopySnapshot(dir, snapshot, run, {
+  minAgeHours = 24, nowMs = Date.now(), taskState = () => null, currentSnapshot = undefined,
+} = {}) {
+  const reasons = new Set();
+  if (!snapshot) return { ok: false, reasons: ['recheck_failed'], task_ids: [] };
+  if (currentSnapshot !== undefined && !dispatchCopySnapshotRefsEqual(snapshot, currentSnapshot)) {
+    return { ok: false, reasons: ['recheck_failed'], task_ids: [] };
+  }
+  const remoteOids = snapshot.remote.map(([, oid]) => oid);
+  const isAncestorOfRemote = (oid) => {
+    if (remoteOids.includes(oid)) return true;
+    for (const remoteOid of remoteOids) {
+      const r = run(dir, ['merge-base', '--is-ancestor', oid, remoteOid]);
+      if (r.ok) return true;
+      if (r.status !== 1) return null;
+    }
+    return false;
+  };
+  for (const oid of [snapshot.head, ...[...snapshot.locals.values()].map(v => v.oid)]) {
+    const covered = isAncestorOfRemote(oid);
+    if (covered !== true) { reasons.add('recheck_failed'); break; }
+  }
+  if (snapshot.stashTip !== null) {
+    // Empty/unverifiable reflog with a live stash ref: fail closed, and the
+    // tip itself must be integrated too.
+    if (!snapshot.stashEntries?.length) reasons.add('recheck_failed');
+    else {
+      const tipCovered = isAncestorOfRemote(snapshot.stashTip);
+      if (tipCovered !== true) reasons.add('recheck_failed');
+      else {
+        for (const { oid } of snapshot.stashEntries) {
+          if (oid === snapshot.stashTip) continue;
+          if (isAncestorOfRemote(oid) !== true) { reasons.add('recheck_failed'); break; }
+        }
+      }
+    }
+  }
+  // Age from snapshot stamps only.
+  const stamps = [snapshot.headStamp, ...[...snapshot.locals.values()].map(v => v.stamp),
+    ...(snapshot.stashEntries ?? []).map(e => e.stamp)];
+  const ageHours = (nowMs - Math.max(...stamps) * 1000) / 3600000;
+  if (ageHours < minAgeHours) reasons.add('recheck_failed');
+  // Task extraction from snapshot tips only; side-branch bases use the
+  // snapshot mainline OID, not a live origin/<anchor> lookup.
+  const targets = [['HEAD', snapshot.head, snapshot.mergeBase]];
+  for (const [name, { oid }] of snapshot.locals) {
+    if (name.startsWith('refs/heads/') && oid !== snapshot.head) targets.push([name, oid, null]);
+  }
+  const ids = [];
+  for (const [name, tip, knownBase] of targets) {
+    const base = knownBase ?? run(dir, ['merge-base', snapshot.mainlineOid, tip]);
+    if (!knownBase && (!base.ok || !base.out.trim())) { reasons.add('recheck_failed'); ids.length = 0; break; }
+    const log = run(dir, ['log', '--format=%B', `${knownBase ?? base.out.trim()}..${tip}`]);
+    if (!log.ok) { reasons.add('recheck_failed'); ids.length = 0; break; }
+    for (const m of log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)) {
+      if (!ids.includes(m[1])) ids.push(m[1]);
+    }
+  }
+  if (!reasons.size && !ids.length) reasons.add('recheck_failed');
+  if (ids.length) {
+    for (const taskId of ids) {
+      let state;
+      try { state = taskState(taskId); } catch { state = undefined; }
+      if (typeof state !== 'string' || !state.trim()) reasons.add('recheck_failed');
+      else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
+    }
+  }
+  return { ok: !reasons.size, reasons: [...reasons], task_ids: ids };
 }
 
 function judgeDispatchCopy(dir, {
@@ -3962,25 +4117,21 @@ function judgeDispatchCopy(dir, {
   } catch { reasons.add('age_unknown'); }
   if (!reasons.size) {
     try {
-      const second = dispatchMainline(dir, run);
+      // Final recheck on one ref snapshot: capture once, then ancestry, age,
+      // task extraction and stash all judge that snapshot (no live ref reads
+      // between checks). A fresh capture afterwards only guards that refs did
+      // not move during the snapshot checks; any movement fails closed.
       const clean = cleanStatus(dir);
-      if (second.reason || second.oid !== first.oid || second.head !== first.head || !clean.clean) {
-        reasons.add('recheck_failed');
-      } else {
-        // Repeat the full task-extraction pass: a side branch may have gained
-        // a Fleet-Task (and been pushed) since the initial judge.
-        const secondIds = extractDispatchCopyTaskIds(dir, run, second);
-        if (secondIds === null) reasons.add('recheck_failed');
+      if (!clean.clean) reasons.add('recheck_failed');
+      else {
+        const snapshot = captureDispatchCopySnapshot(dir, run);
+        if (!snapshot) reasons.add('recheck_failed');
         else {
-          for (const taskId of secondIds) {
-            let state;
-            try { state = taskState(taskId); } catch { state = undefined; }
-            if (typeof state !== 'string' || !state.trim()) reasons.add('recheck_failed');
-            else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
-          }
+          const current = captureDispatchCopySnapshot(dir, run);
+          const verdict = verifyDispatchCopySnapshot(dir, snapshot, run,
+            { minAgeHours, nowMs, taskState, currentSnapshot: current });
+          for (const r of verdict.reasons) reasons.add(r);
         }
-        // Re-verify every stash reflog entry is still integrated.
-        if (!dispatchCopyStashIntegrated(dir, run)) reasons.add('recheck_failed');
       }
     } catch { reasons.add('recheck_failed'); }
   }
@@ -4450,6 +4601,7 @@ function main() {
 
 module.exports = {
   judgeDispatchCopy, dispatchCopyAgeMs, extractDispatchCopyTaskIds, dispatchCopyStashIntegrated, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
+  captureDispatchCopySnapshot, verifyDispatchCopySnapshot, dispatchCopySnapshotRefsEqual,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
 // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper

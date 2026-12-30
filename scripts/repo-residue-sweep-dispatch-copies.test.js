@@ -400,6 +400,41 @@ test('side branch with open Fleet-Task keeps clone even when HEAD task is termin
   assert.ok(row.task_ids.includes(sideId));
 });
 
+test('snapshot verify rejects a stale snapshot when refs moved after capture', (t) => {
+  const run = (d, a) => {
+    const r = spawnSync('git', ['-C', d, '--no-replace-objects', ...a], { encoding: 'utf8' });
+    return { ok: r.status === 0, out: r.stdout || '', err: r.stderr || '', status: r.status };
+  };
+  const f = fixture(t);
+  git(f.dir, ['branch', 'side']);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/side']);
+  const stale = sweep.captureDispatchCopySnapshot(f.dir, run);
+  assert.ok(stale, 'snapshot capture must succeed');
+  // Side branch advances (unpushed) after the snapshot was taken.
+  git(f.dir, ['checkout', 'side']);
+  git(f.dir, ['commit', '--allow-empty', '-m', `late side\n\nFleet-Task: ${id}`]);
+  git(f.dir, ['checkout', 'develop']);
+  const current = sweep.captureDispatchCopySnapshot(f.dir, run);
+  assert.ok(current);
+  assert.equal(sweep.dispatchCopySnapshotRefsEqual(stale, current), false);
+  const verdict = sweep.verifyDispatchCopySnapshot(f.dir, stale, run,
+    { minAgeHours: 0, taskState: () => 'done', currentSnapshot: current });
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.reasons.includes('recheck_failed'), JSON.stringify(verdict));
+});
+
+test('stash ref with empty reflog is not integrated', () => {
+  const ok = (out) => ({ ok: true, out, err: '', status: 0 });
+  const run = (dir, args) => {
+    if (args[0] === 'for-each-ref' && args.includes('refs/stash')) return ok('refs/stash abcdef0123456789abcdef0123456789abcdef01\n');
+    if (args[0] === 'for-each-ref') return ok('refs/remotes/origin/develop 1111111111111111111111111111111111111111\n');
+    if (args[0] === 'log') return ok(''); // reflog empty, tip never verified
+    if (args[0] === 'merge-base') return { ok: false, out: '', err: '', status: 1 };
+    throw new Error('unexpected git call: ' + args.join(' '));
+  };
+  assert.equal(sweep.dispatchCopyStashIntegrated('/x', run), false);
+});
+
 test('dispatchCopyAgeMs returns unknown when a required git read fails', () => {
   const ok = (out) => ({ ok: true, out, err: '', status: 0 });
   const fail = { ok: false, out: '', err: 'boom', status: 128 };

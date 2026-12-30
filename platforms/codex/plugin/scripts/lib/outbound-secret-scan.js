@@ -32,21 +32,21 @@
  *      start with a digit.
  *   3. hostnames ending .lan/.local/.internal — not ~/.local/ or $HOME/.local/ paths (no
  *      label before the dot), not an attribute call (`ident` preceded by a dot and followed
- *      by `(`). The `.local` suffix only: in a CODE file (extension .js .cjs .mjs .jsx
+ *      by `(`). All three suffixes alike: in a CODE file (extension .js .cjs .mjs .jsx
  *      .ts .tsx .py .c .h .cc .cpp .cxx .hpp .rs .java .kt .swift .cs .go) a bare
- *      `ident.local` OUTSIDE strings and comments is property access (`doc.local === 1`),
+ *      `ident.lan` / `ident.local` / `ident.internal` OUTSIDE strings and comments is
+ *      property access (`doc.local === 1`, `cfg.lan`, `obj.internal = 1`),
  *      not a host — string/comment context comes from a small per-language lexical mask
  *      (every undetermined case keeps blocking). In the JS/TS family the division-vs-regex
  *      guess is gone: a line carrying any `/` that belongs to neither a `//` comment,
  *      `/*` nor a star-slash close (a division or a regex boundary, never guessed — the
- *      whole line is read as characters) keeps the `.local` exemption off for the whole
+ *      whole line is read as characters) keeps the exemption off for the whole
  *      line, and such a line that also carries a backtick or `/*` (a multi-line
  *      construct may swallow what follows) keeps it off for every later line of the
  *      file — or of a diff's file section (prefer over-blocking; no parser). Config/doc files (.json .yaml
  *      .toml .md ...), unknown kinds, and — in a git diff — a hunk whose `+++ b/path`
  *      header names no code file (or no header at all; the leading +, - or space of a
- *      content line is not code) keep blocking. `.lan`, `.internal` and the host-name
- *      list are untouched.
+ *      content line is not code) keep blocking. The host-name list (kind 4) is untouched.
  *   4. whole-word names (case-insensitive) from $AUTOPILOT_OUTBOUND_HOST_NAMES: a file outside
  *      version control, one name per line, `#` comments. A word boundary is any character
  *      that is not an ASCII letter or digit, on either side of the name (no minimum length).
@@ -209,7 +209,8 @@ function isDocRangeV4(host) {
 
 function escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-// The .local exemption needs to know per line whether a match is BARE code (property
+// The suffix exemption (all three of .lan/.local/.internal alike) needs to know per line
+// whether a match is BARE code (property
 // access) or string/comment material. The scanner has no parser, so this is a
 // conservative heuristic: the exemption applies only when (a) the file kind is a known
 // code language by extension and (b) the match sits outside a string literal or comment
@@ -221,7 +222,7 @@ function escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 // code file — keeps blocking.
 const HF_LANGS = {
   // The JS/TS family's regex literals are not recognized lexically: a line carrying a
-  // bare `/` (a division or a regex boundary) keeps the .local exemption off for the
+  // bare `/` (a division or a regex boundary) keeps the suffix exemption off for the
   // whole line (hfLineSlashed in makeHfContext), so the mask never guesses.
   js: { quotes: ['"', "'", '`'], line: ['//'], block: true },
   py: { quotes: ['"', "'"], line: ['#'], block: false },
@@ -245,7 +246,7 @@ function hfLangForName(name) {
  * no longer
  * guesses which (the previous expression-start heuristic read `/` after `)` or `]` as
  * division and let the quote in /"/ open a phantom string that un-hid the hostname):
- * any such line keeps the `.local` exemption off for the whole line. The check is on
+ * any such line keeps the suffix exemption off for the whole line. The check is on
  * the whole line's characters — no string awareness (prefer over-blocking). */
 function hfLineSlashed(line) {
   for (let i = 0; i < line.length; i++) {
@@ -260,7 +261,7 @@ function hfLineSlashed(line) {
 /** Per-line lexical context for ONE line: `{mask}`. `mask[k]` is true at every
  * position of `content` inside a string literal or a comment, per the language family.
  * Regex literals are NOT recognized lexically: in the JS/TS family a line carrying a
- * bare `/` keeps the `.local` exemption off for the whole line instead (makeHfContext's
+ * bare `/` keeps the suffix exemption off for the whole line instead (makeHfContext's
  * hfLineSlashed rule — no division-vs-regex guess). `state` carries an open block
  * comment / multi-line string across lines; every uncertainty stays on the blocking
  * side (protected = the match still counts). */
@@ -323,13 +324,13 @@ function hfProtectedMask(content, lang, state) {
 }
 
 /** Per-line host-fact context for ONE input (the text being scanned): which language
- * family governs the .local exemption on each line. Plain input: the file's own extension
+ * family governs the suffix exemption on each line. Plain input: the file's own extension
  * decides once (sourceName). A git/unified diff: the `+++ b/path` header decides per file
  * section — the section is undetermined (blocking) until a `+++` follows a `---` — and the
  * leading +, - or space of a content line is stripped before the lexical mask. In the
  * JS/TS family a content line carrying a bare `/` (not part of `//`, `/*` or a
  * star-slash close) keeps
- * the .local exemption off for the whole line (localOff), and one that also carries a
+ * the suffix exemption off for the whole line (localOff), and one that also carries a
  * backtick or `/*` (a multi-line construct may swallow what follows) keeps it off for
  * every later line of the section (state.killed; prefer over-blocking, no parser). */
 function makeHfContext(lines, sourceName) {
@@ -387,11 +388,11 @@ function makeHfContext(lines, sourceName) {
 }
 
 /** Kinds 1-3 on one line: ordered, deduplicated candidate tokens.
- * ctx (from makeHfContext) carries the line's code context: only the `.local` suffix is
- * exempt, and only when the line is bare code (outside strings and comments) of a known
- * code file — and, in the JS/TS family, the line is not bare-`/`-slashed and no earlier
- * slashed line carried a backtick or `/*` (ctx.localOff — over-block, no division guess).
- * `.lan`/`.internal`, the other kinds and the host-name list are unaffected. */
+ * ctx (from makeHfContext) carries the line's code context: all three suffixes
+ * (.lan/.local/.internal) are exempt alike, and only when the line is bare code (outside
+ * strings and comments) of a known code file — and, in the JS/TS family, the line is not
+ * bare-`/`-slashed and no earlier slashed line carried a backtick or `/*` (ctx.localOff —
+ * over-block, no division guess). The other kinds and the host-name list are unaffected. */
 function hostFactCandidates(line, ctx) {
   const out = [];
   const push = (s) => { if (s && !out.includes(s)) out.push(s); };
@@ -429,14 +430,15 @@ function hostFactCandidates(line, ctx) {
     if (targetPath || sshWindows.some((w) => w.includes(m[0]))) push(m[0]);
   }
   for (const m of (ctx ? ctx.content : line).matchAll(RE_HOST_SUFFIX)) {
-    // Only `.local` is context-exempt: a bare-code match in a known code file is property
-    // access. Strings and comments (mask true) and every non-code context keep blocking;
-    // in the JS/TS family a line with a bare `/` — a division or a regex boundary, the
-    // mask cannot prove which — or a line after such a line that carried a backtick or
-    // `/*` (ctx.localOff) keeps the exemption off too: over-block, never guess.
+    // All three suffixes are context-exempt alike: a bare-code match in a known code file
+    // is property access (`cfg.internal`, `obj.lan`, `doc.local`), not a host. Strings and
+    // comments (mask true) and every non-code context keep blocking; in the JS/TS family a
+    // line with a bare `/` — a division or a regex boundary, the mask cannot prove which —
+    // or a line after such a line that carried a backtick or `/*` (ctx.localOff) keeps the
+    // exemption off too: over-block, never guess.
     if (ctx && ctx.codeLang) {
       const suffix = m[0].slice(m[0].lastIndexOf('.') + 1);
-      if (/^local$/i.test(suffix) && !ctx.localOff && !ctx.mask[m.index]) continue;
+      if (/^(?:lan|local|internal)$/i.test(suffix) && !ctx.localOff && !ctx.mask[m.index]) continue;
     }
     push(m[0]);
   }
@@ -474,7 +476,7 @@ function hostNameListCandidates(line, names, strict) {
 }
 
 /** Scan decoded text. Returns [{line, category, token}] (token is for allowlisting only).
- * sourceName (the file being scanned) only feeds the host-fact .local code-context; without
+ * sourceName (the file being scanned) only feeds the host-fact suffix code-context; without
  * hostFacts the scan is identical with or without it. */
 function scanText(text, allow = new Set(), hostFacts = null, sourceName = '') {
   const hits = [];

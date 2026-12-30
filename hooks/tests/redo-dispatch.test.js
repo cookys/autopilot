@@ -55,6 +55,21 @@ test('any non-committed or non-string status is recorded once', t => {
     const attempts=JSON.parse(r.stdout).attempts; assert.equal(attempts.length,1,raw); assert.notEqual(attempts[0].status,'committed',raw);
   }
 });
+// Negative control: fleet_task_preflight's refusal JSON ({status:"refused",
+// reason:"already_merged", hint, merged_commit}) must surface already_merged, not the
+// generic status, and full_reason must carry the hint instead of exit-time stderr noise.
+test('already_merged refusal records already_merged and the hint, not refused/stderr noise', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); console.error('digest-lock: could not verify holder of digest:${id}; leaving lock untouched'); console.log(JSON.stringify({status:'refused',reason:'already_merged',fleet_task:'${id}',hint:'已合併／已上線，請讀回；同單後續修正請加 --allow-merged',merged_commit:'26662842bdf'})); process.exit(3);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts.length,1);
+  assert.equal(attempts[0].status,'refused');
+  assert.equal(attempts[0].reason,'already_merged');
+  assert.match(attempts[0].full_reason,/^already_merged — 已合併/);
+  assert.ok(!attempts[0].full_reason.includes('digest-lock'), `full_reason must not fall back to stderr noise: ${attempts[0].full_reason}`);
+});
+
 test('non-JSON subprocess failure is recorded once', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const r=run({...env,CRASH:'1'}); assert.equal(r.status,0,r.stderr);

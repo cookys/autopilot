@@ -2801,7 +2801,11 @@ async function fillOnce($: EngineInterface, text: string): Promise<void> {
   if (!out.isFilled) { refused(out.refusal ?? '-'); return }
   lastFill = fresh ? text : null
   // judged on the box as it is now: a letter typed during the fill also pushes the head off the first line
-  if (headBelow(await $.prompt.read().then(d => d.text, () => draft + '\n' + text))) $.ui.toast(tr('shell.fill_after_draft'))
+  const box = await $.prompt.read().then(d => d.text, () => null)
+  if (headBelow(box ?? draft + '\n' + text)) $.ui.toast(tr('shell.fill_after_draft'))
+  // reading and writing the box are two calls: say so when a key landed between them and something is gone or runs into the card line.
+  // Known limit: a key that a 'replace' wiped leaves no trace in the box, so that one cannot be seen here.
+  else if (box !== null && ((!fresh && !box.startsWith(draft)) || !('\n' + box).includes('\n' + body))) $.ui.toast(tr('shell.fill_changed'))
 }
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {

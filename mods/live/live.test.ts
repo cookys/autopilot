@@ -8305,9 +8305,9 @@ for (const surface of SURFACES) {
     const fills: { text: string; mode: unknown }[] = []
     const submits: string[] = []
     const { toasts } = shellWorld(on, extra)
-    const box: { text: string | null; typed: string } = { text: '', typed: '' } // null: the box cannot be read; typed: keys that land between the read and the fill
+    const box: { text: string | null; typed: string; onFill?: (t: string) => string } = { text: '', typed: '' } // null: the box cannot be read; typed: keys that land between the read and the fill
     on('prompt.read', () => { if (box.text === null) throw new Error('no box'); return { value: { text: box.text, cursor: 0 } } })
-    on('prompt.fill', ($$: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); box.text = e.mode === 'append' ? (box.text ?? '') + box.typed + e.text : e.text; return { isFilled: true } })
+    on('prompt.fill', ($$: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); box.text = e.mode === 'append' ? (box.text ?? '') + box.typed + e.text : e.text; if (box.onFill) box.text = box.onFill(box.text!); return { isFilled: true } })
     on('prompt.submit', ($$: any, e: any) => { submits.push(e.text); return { text: e.text } })
     return { fills, submits, box, toasts }
   }
@@ -8394,6 +8394,17 @@ for (const surface of SURFACES) {
     await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
     expect(w.box.text).toBe('q' + OPT_FILL)
     expect(w.toasts.join()).toContain('不會關卡')
+  })
+  test('bandinput: a draft that lost text during the fill is reported, a clean fill is not (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
+    expect(w.toasts.join()).not.toContain('送出前請先看一眼')
+    w.box.text = '[待決回覆]\nd-00000000｜x → y｜補充：mine'
+    w.box.onFill = t => t.replace('mine', '')
+    await drawShell($, 160, ['fill'], 40)
+    expect(w.toasts.join()).toContain('送出前請先看一眼')
   })
   test('bandinput: two presses at once put the reply in the box once (' + surface + ')', async ($, on) => {
     const w = fillWorld(on)

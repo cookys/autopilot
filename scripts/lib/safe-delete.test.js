@@ -5268,11 +5268,9 @@ test('residued2 C: DISPATCH_JUNK_DIRS is the dispatcher names minus .scratch/ an
   // junk-exclude file, but safe-delete no longer honors those two (59f1976e80):
   // anything under them counts as dirt. 74c2a6e636 moved the names from a single
   // printf line into `for pattern in ...` and added .tmp/, __pycache__/ and
-  // .pytest_cache/ so caches stay out of wrapper commits; like the first two
-  // they are commit excludes, not safe-delete exemptions. The shipped constant
-  // is the dispatcher's names with those non-honored excludes dropped.
-  const commitOnlyExcludes = ['.scratch/', '.local/state/', '.tmp/', '__pycache__/', '.pytest_cache/'];
-  const honored = quoted.filter((name) => !commitOnlyExcludes.includes(name));
+  // .pytest_cache/; those three ARE honored junk, so the shipped constant is
+  // the dispatcher's names with exactly the first two dropped.
+  const honored = quoted.filter((name) => name !== '.scratch/' && name !== '.local/state/');
   assert.deepEqual([...SD.DISPATCH_JUNK_DIRS].sort(), honored.sort(),
     'the constant is the dispatcher names minus .scratch/ and .local/state/');
 });

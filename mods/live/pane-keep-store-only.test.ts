@@ -1,5 +1,6 @@
 // mods/live/pane-keep-store-only.test.ts — Fleet 01M8X2KS5Q: a draft on a card that exists only in the card store survives a snapshot refresh and a startup.
 import { test, expect, mock } from 'claude-code/testing'
+import { mountSurface, hotkeyOn } from './dock-twin.testkit'
 
 const walk = (n: any): any[] => (!n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(walk) : [n, ...walk(n.children)])
 const text = (n: any): string => (typeof n === 'string' ? n : Array.isArray(n) ? n.map(text).join('') : n?.props?.width === 0 || n?.props?.height === 0 ? '' : text(n?.children ?? []))
@@ -15,7 +16,7 @@ const card = (id: string) => ({
   },
 })
 
-async function host($: any, on: any, maxRows = 34) {
+async function host($: any, on: any, maxRows = 34, where: 'box' | 'dock' = 'box') {
   const hold = { on: false, hits: 0, release: [] as (() => void)[] }
   const root = '/fixture/keep-state'
   const seen: string[] = []
@@ -88,21 +89,25 @@ async function host($: any, on: any, maxRows = 34) {
   let band: any
   const draw = async () => {
     if (band) await band.unmount()
-    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows }, viewport: { columns: 209, rows: 50, isFullscreen: true } })
+    band = await mountSurface($, { dock: where === 'dock', cols: where === 'dock' ? 209 : 199, maxRows, rows: 50 })
     return await band.drawn()
   }
   const settle = async () => { await clock.advance(50) }
   const key = async (letter: string) => {
     const tree = await draw()
-    const button = walk(tree).find(n => n.type === 'Button' && n.props?.hotkey === letter)
+    const button = await hotkeyOn(band, letter)
     expect(button !== undefined, 'registered hotkey ' + letter).toBe(true)
     await band.press({ key: button.props.key })
     await settle()
     return await draw()
   }
   const openCard = async (needle = 'store-only') => {
-    const tree = await draw()
+    let tree = await draw()
     const row = walk(tree).find(n => n.type === 'Button' && /^card:/.test(String(n.props?.key)) && text(n).includes(needle))
+    // the Pane's list rows are not Buttons: the person walks up to the card with k
+    for (let i = 0; where === 'dock' && i < ids.length + 1 && !new RegExp('‣\\s*\\d+\\.[^‣]*' + needle).test(text(await band.drawn())); i++) await key('k')
+    if (where === 'dock') tree = await draw()
+    if (row === undefined && where === 'dock') { expect(new RegExp('‣\\s*\\d+\\.[^‣]*' + needle).test(text(tree)), 'the cursor is on ' + needle + ': ' + text(tree)).toBe(true); return tree }
     expect(row !== undefined, 'card row ' + needle).toBe(true)
     await band.press({ key: row.props.key })
     await settle()
@@ -129,9 +134,14 @@ async function host($: any, on: any, maxRows = 34) {
 }
 
 
+// 01MB34RQ: each test runs twice: the band box (199 columns, below the dock width) and the right-side Pane (209 columns)
+const tag = (w: 'box' | 'dock') => (w === 'dock' ? ' (dock)' : ' (box 199)')
+for (const where of ['box', 'dock'] as const) {
+
+
 for (const heldTick of [false, true]) {
-  test('probe: draft on a store-only card, draw ' + (heldTick ? 'during an in-flight refresh' : 'idle (control)'), async ($, on) => {
-    const h = await host($, on)
+  test('probe: draft on a store-only card, draw ' + (heldTick ? 'during an in-flight refresh' : 'idle (control)') + tag(where), async ($, on) => {
+    const h = await host($, on, undefined, where)
     await h.tick(); await h.tick()
     await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
     await h.openCard()
@@ -154,8 +164,8 @@ for (const heldTick of [false, true]) {
   })
 }
 
-test('keep-state: startup before the card store has loaded keeps the draft of a store-only card', async ($, on) => {
-  const h = await host($, on)
+test('keep-state: startup before the card store has loaded keeps the draft of a store-only card' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
   await h.openCard()
@@ -175,8 +185,8 @@ test('keep-state: startup before the card store has loaded keeps the draft of a 
   await h.close()
 })
 
-test('pointer read fails transiently: draft on a store-only card survives after recovery', async ($, on) => {
-  const h = await host($, on)
+test('pointer read fails transiently: draft on a store-only card survives after recovery' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
   await h.openCard()
@@ -195,8 +205,8 @@ test('pointer read fails transiently: draft on a store-only card survives after 
   await h.close()
 })
 
-test('common dir unreadable: draft on a store-only card survives after recovery', async ($, on) => {
-  const h = await host($, on)
+test('common dir unreadable: draft on a store-only card survives after recovery' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   // Null scope identity forces commonDirAt. The store file's repo_identity is still accepted.
   const runs = '/fixture/live/runs/0123456789abcdef--root-1.json'
   const env = JSON.parse(h.files[runs])
@@ -220,8 +230,8 @@ test('common dir unreadable: draft on a store-only card survives after recovery'
   await h.close()
 })
 
-test('absent decisions directory counts as read: the draft of a vanished store-only card is dropped', async ($, on) => {
-  const h = await host($, on)
+test('absent decisions directory counts as read: the draft of a vanished store-only card is dropped' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
   await h.openCard()
@@ -245,7 +255,7 @@ const faults: [string, (h: any) => () => void][] = [
 ]
 for (const [name, fault] of faults) {
   test(name + ': draft on a store-only card survives after recovery', async ($, on) => {
-    const h = await host($, on)
+    const h = await host($, on, undefined, where)
     await h.tick(); await h.tick()
     await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
     await h.openCard()
@@ -263,8 +273,8 @@ for (const [name, fault] of faults) {
   })
 }
 
-test('linked worktree: the HEAD probe under a .git file (ENOTDIR) is absent, so the store is still found', async ($, on) => {
-  const h = await host($, on)
+test('linked worktree: the HEAD probe under a .git file (ENOTDIR) is absent, so the store is still found' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   const root = '/fixture/keep-state'
   const runs = '/fixture/live/runs/0123456789abcdef--root-1.json'
   const env = JSON.parse(h.files[runs])
@@ -282,8 +292,8 @@ test('linked worktree: the HEAD probe under a .git file (ENOTDIR) is absent, so 
   await h.close()
 })
 
-test('malformed .git file: draft on a store-only card survives after recovery', async ($, on) => {
-  const h = await host($, on)
+test('malformed .git file: draft on a store-only card survives after recovery' + tag(where), async ($, on) => {
+  const h = await host($, on, undefined, where)
   const root = '/fixture/keep-state'
   // Null scope identity forces commonDirAt; the marker names no repo_root, so there is no fallback.
   const runs = '/fixture/live/runs/0123456789abcdef--root-1.json'
@@ -307,3 +317,4 @@ test('malformed .git file: draft on a store-only card survives after recovery', 
   expect(await h.noteValue(), 'draft after recovery').toBe('store draft')
   await h.close()
 })
+}

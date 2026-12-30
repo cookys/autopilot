@@ -70,11 +70,13 @@ export type LiveFleetSummary = {
 // keeps the quota mirror and its `forge-stats.panel` current. 0 until the shell was first drawn.
 
 // `live_pane_open`: 1 when the person last left the pane open, else 0 (mods/live/register.ts PANE_OPEN).
+// `live_prompt_draft_stash`: prompt text and cursor parked while the wide pane holds the keyboard (mods/live/register.ts PROMPT_DRAFT_STASH).
 // `v74_nav`: the 待決 card cursor / picks / notes the v7.4 pane restores (mods/live/register.ts V74_NAV).
+export type LivePromptDraftStash = { text: string; cursor: number }
 export type LiveV74Nav = { cursor: number; picks: Record<string, number>; notes: Record<string, string>; noteMode: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
-    autopilot: { decide: LiveDecideState; steps: Shaped<LiveStep[]>; fleet: LiveFleetSummary; panel_open_at_ms: number; live_pane_open: number; v74_nav: LiveV74Nav }
+    autopilot: { decide: LiveDecideState; steps: Shaped<LiveStep[]>; fleet: LiveFleetSummary; panel_open_at_ms: number; live_pane_open: number; live_prompt_draft_stash: LivePromptDraftStash | null; v74_nav: LiveV74Nav }
   }
 }

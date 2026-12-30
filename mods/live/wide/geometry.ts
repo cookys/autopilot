@@ -3,7 +3,6 @@
 
 export const WIDE_MIN_COLS = 200 // enter W at this width (209x49 is the measured case)
 export const WIDE_MIN_ROWS = 17 // the band's height at 209x49 (the host's floor(rows/2) includes the prompt)
-export const DECIDE_DOCK_MAX_ROWS = 17 // band rows below this go to the decide dock (the box at <17 rows only has the list layer); at 17 rows or more the band box stays
 export const WIDE_HYSTERESIS_COLS = 4 // once in W, leave only at WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS (196) or less: 197 stays W, 196 leaves
 
 export const BAND_ROWS = 17
@@ -34,11 +33,10 @@ export function decideDockNext(wasDock: boolean, cols: number): boolean {
   return wasDock ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
 }
 
-// Decide dock gate: rows < DECIDE_DOCK_MAX_ROWS (17) and wide enough. Rows 10..16 dock
-// only on tall terminals (viewportRows >= 40); rows < 10 dock on any terminal. An
-// unknown viewportRows (no viewport in the event) does not block the 10..16 band.
+// Decide dock gate: wide enough, and a tall terminal once the band has 10 rows or more (viewport >= 40; an unknown
+// viewport does not block). rows < 10 dock on any terminal. The band's row count never stops the dock: at 209x51 it
+// is 20 and the panel still belongs in the right-side Pane.
 export function decideDockFor(wasDock: boolean, cols: number, rows: number, viewportRows?: number): boolean {
-  if (!(rows < DECIDE_DOCK_MAX_ROWS)) return false
   if (rows >= 10 && viewportRows !== undefined && viewportRows < 40) return false
   return decideDockNext(wasDock, cols)
 }

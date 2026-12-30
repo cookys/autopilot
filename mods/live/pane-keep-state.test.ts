@@ -1,6 +1,7 @@
 // mods/live/pane-keep-state.test.ts — Fleet 01M8X2KS5Q: the operator's tab, 待決 card cursor, unsent note text and scroll position
 // survive a plugin reload, a session restart, a new decision card and a repaint. Run through `bash mods/live/run-tests.sh`.
 import { test, expect, mock } from 'claude-code/testing'
+import { mountSurface, hotkeyOn, cardPos } from './dock-twin.testkit'
 
 const walk = (n: any): any[] => (!n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(walk) : [n, ...walk(n.children)])
 const text = (n: any): string => (typeof n === 'string' ? n : Array.isArray(n) ? n.map(text).join('') : n?.props?.width === 0 || n?.props?.height === 0 ? '' : text(n?.children ?? []))
@@ -23,7 +24,7 @@ const ASKS_JSON = JSON.stringify([
 ])
 const NAV_KEY = 'live.nav:/fixture/keep-state'
 
-async function host($: any, on: any, maxRows = 34, asksJson: string | null = null) {
+async function host($: any, on: any, maxRows = 34, asksJson: string | null = null, where: Where = 'wide') {
   const root = '/fixture/keep-state'
   const store = new Map<string, unknown>()
   const ids = ['keep-1', 'keep-2', 'keep-3']
@@ -66,10 +67,11 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   await $.command.run({ command: 'live-pane', args: '' })
 
   let band: any
-  let cols = 209
+  const wide = where === 'box' ? 199 : 209
+  let cols = wide
   const draw = async () => {
     if (band) await band.unmount()
-    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: cols, maxRows }, viewport: { columns: cols, rows: 50, isFullscreen: true } })
+    band = await mountSurface($, { dock: where === 'dock', cols, maxRows, rows: 50 })
     return await band.drawn()
   }
   const resize = async (columns: number) => { cols = columns; return await draw() }
@@ -84,7 +86,7 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   }
   const key = async (letter: string) => {
     const tree = await draw()
-    const button = walk(tree).find(n => n.type === 'Button' && n.props?.hotkey === letter)
+    const button = await hotkeyOn(band, letter)
     expect(button !== undefined, 'registered hotkey ' + letter).toBe(true)
     await band.press({ key: button.props.key })
     await settle()
@@ -107,6 +109,8 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   const noteValue = async () => walk(await draw()).find(n => n.type === 'Input' && n.props?.key === 'v74-note')?.props.value
   const title = async () => text(walk(await draw()).find(n => n.props?.key === 'v74-top'))
   const shown = async () => text(await draw())
+  // the page showing: the box names it in its top border; the Pane's decide page starts with the card count
+  const onDecide = async () => (where === 'dock' ? /^待決\s+第/.test(await shown()) : /^╭─ 待決/.test(await title()))
   const drop = async () => { if (band) await band.unmount(); band = undefined }
   const tick = async (ms = 5000) => { await clock.advance(ms); await settle() }
   // a reload re-runs startLive with no session.end (register.ts ensureLiveStart). The test file's own import of register is another module instance, so
@@ -116,37 +120,47 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { ids, store, mounted, gate, draw, resize, key, openCursor, type, noteValue, title, shown, tick, reload, restart, close }
+  return { onDecide, wide, ids, store, mounted, gate, draw, resize, key, openCursor, type, noteValue, title, shown, tick, reload, restart, close }
 }
+
+// 01MB34RQ: each of these runs twice: the band box (199 columns, below the dock width) and the right-side Pane (209 columns)
+const TWINS = ['box', 'dock'] as const
+type Where = 'box' | 'dock' | 'wide'
+const tag = (w: Where) => (w === 'dock' ? ' (dock)' : ' (box 199)')
 
 // tab 2 (待決, not 'now'), cursor on card 3
 async function onCard3(h: Awaited<ReturnType<typeof host>>) {
   await h.key('2')
   await h.key('j')
   await h.key('j')
-  expect(await h.shown()).toContain('卡 #03 / 3')
+  expect(cardPos(await h.shown())).toBe('卡 #03 / 3')
 }
 
-test('keep-state: reload keeps the tab and the cursor on card 3', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: reload keeps the tab and the cursor on card 3' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.reload()
-  expect(await h.title()).toMatch(/^╭─ 待決/)
-  expect(await h.shown()).toContain('卡 #03 / 3')
+  expect(await h.onDecide(), await h.shown()).toBe(true)
+  expect(cardPos(await h.shown())).toBe('卡 #03 / 3')
   await h.close()
 })
+}
 
-test('keep-state: session restart keeps the tab and the cursor on card 3', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: session restart keeps the tab and the cursor on card 3' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.restart()
-  expect(await h.title()).toMatch(/^╭─ 待決/)
-  expect(await h.shown()).toContain('卡 #03 / 3')
+  expect(await h.onDecide(), await h.shown()).toBe(true)
+  expect(cardPos(await h.shown())).toBe('卡 #03 / 3')
   await h.close()
 })
+}
 
-test('keep-state: reload keeps unsent note text', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: reload keeps unsent note text' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.key('m')
   await h.type('half typed')
@@ -155,6 +169,7 @@ test('keep-state: reload keeps unsent note text', async ($, on) => {
   expect(await h.noteValue()).toBe('half typed')
   await h.close()
 })
+}
 
 test('keep-state: reload keeps the scroll position of a cut page', async ($, on) => {
   const h = await host($, on, 9)
@@ -168,31 +183,36 @@ test('keep-state: reload keeps the scroll position of a cut page', async ($, on)
   await h.close()
 })
 
-test('keep-state: a card inserted before the cursor does not move it off its card', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: a card inserted before the cursor does not move it off its card' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   h.ids.unshift('keep-0')
   await h.tick(31_000)
   await h.tick()
   const after = await h.shown()
-  expect(after).toContain('卡 #04 / 4')
+  expect(cardPos(after)).toBe('卡 #04 / 4')
   expect(after).toContain('Question for keep-3?')
   await h.close()
 })
+}
 
-test('keep-state: cards inserted while reloading do not move the cursor off its card', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: cards inserted while reloading do not move the cursor off its card' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.tick()
   h.ids.unshift('keep-0')
   await h.tick(31_000)
   await h.reload()
-  expect(await h.shown()).toContain('卡 #04 / 4')
+  expect(cardPos(await h.shown())).toBe('卡 #04 / 4')
   await h.close()
 })
+}
 
-test('keep-state: a new card keeps the tab and unsent text', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: a new card keeps the tab and unsent text' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.key('m')
   await h.type('half typed')
@@ -200,13 +220,15 @@ test('keep-state: a new card keeps the tab and unsent text', async ($, on) => {
   h.ids.push('keep-4')
   await h.tick(31_000)
   await h.tick()
-  expect(await h.title()).toMatch(/^╭─ 待決/)
+  expect(await h.onDecide(), await h.shown()).toBe(true)
   expect(await h.noteValue()).toBe('half typed')
   await h.close()
 })
+}
 
-test('keep-state: changing width both ways keeps the note input and its text', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: changing width both ways keeps the note input and its text' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await h.key('2')
   await h.openCursor()
   await h.key('m')
@@ -214,23 +236,26 @@ test('keep-state: changing width both ways keeps the note input and its text', a
   expect(await h.noteValue(), 'typed before resize').toBe('虛構附註文字')
   await h.resize(75)
   expect(await h.noteValue(), 'narrow keeps the note input and text').toBe('虛構附註文字')
-  await h.resize(209)
+  await h.resize(h.wide)
   expect(await h.noteValue(), 'wide again keeps the note input and text').toBe('虛構附註文字')
   await h.close()
 })
+}
 
-test('keep-state: repaints keep tab, cursor and unsent text', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: repaints keep tab, cursor and unsent text' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   await h.key('m')
   await h.type('half typed')
   expect(await h.noteValue(), 'typed').toBe('half typed')
   for (let i = 0; i < 6; i++) { await h.tick(); await h.draw() }
-  expect(await h.title()).toMatch(/^╭─ 待決/)
+  expect(await h.onDecide(), await h.shown()).toBe(true)
   expect(await h.noteValue()).toBe('half typed')
-  expect(await h.shown()).toContain('卡 #03 / 3')
+  expect(cardPos(await h.shown())).toBe('卡 #03 / 3')
   await h.close()
 })
+}
 
 test('keep-state: repaints keep the scroll position', async ($, on) => {
   const h = await host($, on, 9)
@@ -262,16 +287,19 @@ const noDraft = async (h: Awaited<ReturnType<typeof host>>) => {
   expect(shown).not.toContain('only for keep-2')
 }
 
-test('keep-state: a draft whose card was answered elsewhere does not move to the neighbour', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: a draft whose card was answered elsewhere does not move to the neighbour' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await typingOnCard2(h)
   await answerElsewhere(h)
   await noDraft(h)
   await h.close()
 })
+}
 
-test('keep-state: a draft whose card was answered before a reload does not move to the neighbour', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: a draft whose card was answered before a reload does not move to the neighbour' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await typingOnCard2(h)
   await h.tick()
   h.ids.splice(h.ids.indexOf('keep-2'), 1)
@@ -280,9 +308,11 @@ test('keep-state: a draft whose card was answered before a reload does not move 
   await noDraft(h)
   await h.close()
 })
+}
 
-test('keep-state: previous before the repaint that shows an inserted card stays where it went', async ($, on) => {
-  const h = await host($, on)
+for (const where of TWINS) {
+test('keep-state: previous before the repaint that shows an inserted card stays where it went' + tag(where), async ($, on) => {
+  const h = await host($, on, 34, null, where)
   await onCard3(h)
   const band = await h.mounted()
   const prev = walk(await band.drawn()).find(n => n.type === 'Button' && n.props?.hotkey === 'k')
@@ -296,10 +326,11 @@ test('keep-state: previous before the repaint that shows an inserted card stays 
   await h.tick(50)
   h.gate.held = false
   const shown = await h.shown()
-  expect(shown.match(/卡 #\d+ \/ \d+/)?.[0]).toBe('卡 #03 / 4')
+  expect(cardPos(shown)).toBe('卡 #03 / 4')
   expect(shown).toContain('Question for keep-2?')
   await h.close()
 })
+}
 
 // ---- Fleet 01M9X56WY2: the 待決/我問 tabs of the two-column 待決 (>= 160 columns; 209 here). Red if the tab row, the t switch or the
 // live.nav tab field is reverted. ----

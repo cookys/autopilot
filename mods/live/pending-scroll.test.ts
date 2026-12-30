@@ -61,8 +61,10 @@ test('pending scroll: the real Pane draws the queue and binds p/n, m and unchang
       button.props.onPress()
       expect(pressed.pop(), key).toEqual(routeKey(key, keyState))
     }
-    for (const key of ['p', 'n', 'v', 's']) expect(buttons.some(b => b.props.hotkey === key), key).toBe(false)
-    expect(labels).toContain(locale === 'zh-TW' ? 'Enter 送出' : 'Enter send')
+    for (const key of ['p', 'n', 'v']) expect(buttons.some(b => b.props.hotkey === key), key).toBe(false)
+    // 01MB34RQ: the host Pane cannot count on Enter reaching the send row, so it binds s (keys.ts: the same submit) and its hint names s
+    expect(buttons.filter(b => b.props.hotkey === 's').length, 's').toBe(1)
+    expect(labels).toContain(locale === 'zh-TW' ? 's 送出' : 's send')
     expect(labels).not.toContain('p/n')
   }
 })
@@ -131,4 +133,30 @@ test('pending scroll: a long question, background and option details reach the l
   expect(applyScroll(pendingScroll.detail, { by: 1, contentRows: 10000 })).toBe(false)
   expect(applyScroll(pendingScroll.detail, { by: -10000, contentRows: 10000 })).toBe(true)
   expect(pendingScroll.detail.offset).toBe(0)
+})
+
+// 01MB34RQ: after a send the cursor sits on the sent card, which draws no option Button. A card letter with no Button in the
+// docked Pane is typed into the prompt box by the host and takes the keyboard with it, so every a-e must stay bound there.
+test('pending scroll: every card letter stays bound in the docked Pane on a sent card and past the last option', () => {
+  const draw = (nav, list) => {
+    const c = ctx()
+    const pressed: any[] = []
+    const tree = Pane(el, null, 'decide', () => {}, c.t, 120, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, { pages: PAGES, pageId: 'decide', console: null, nowMs: 0, rows: 40, v74: { ...c.v74, decide: list }, decide: nav, pendingScroll: windows(), onKey: k => pressed.push(k) })
+    return { buttons: nodes(tree).filter(n => n.type === 'Button'), pressed }
+  }
+  const two = [{ ...cards[0], options: [{ ...cards[0].options[0], label: 'Alpha' }, { ...cards[0].options[0], label: 'Beta' }] }]
+  for (const [name, nav] of [['sent', { ...NO_NAV, sent: { [two[0].id]: 0 } }], ['open', { ...NO_NAV }]] as const) {
+    const { buttons, pressed } = draw(nav, two)
+    for (const key of ['a', 'b', 'c', 'd', 'e']) {
+      const found = buttons.filter(b => b.props.hotkey === key)
+      expect(found.length, name + ' ' + key).toBe(1)
+      if (name === 'sent' || key > 'b') {
+        found[0].props.onPress()
+        expect(pressed.pop(), name + ' ' + key).toEqual(key === 'd' ? { kind: 'pick', index: 3 } : routeKey(key, keyState))
+      }
+    }
+  }
+  // a letter pressed on a sent card changes no pick
+  const sent = { ...NO_NAV, sent: { [two[0].id]: 0 } }
+  for (const key of ['a', 'b']) expect(decideReduce(sent, routeKey(key, keyState), ctx({ v74: { ...ctx().v74, decide: two } }), 0).nav.picks).toEqual({})
 })

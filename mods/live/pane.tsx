@@ -170,7 +170,7 @@ const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick'
 // o acts on the focused (▸) row: quota shows / hides that pool's seats. decide has no o (a-e pick there); now has no focused row yet, so o is not bound there
 const OPEN_KEY: Record<string, KeyAction> = { o: { kind: 'open' } }
 const ASK_KEYS: Record<string, KeyAction> = { j: { kind: 'ask_move', by: 1 }, k: { kind: 'ask_move', by: -1 } }
-const pageKeys = (id: string): Record<string, KeyAction> =>
+export const pageKeys = (id: string): Record<string, KeyAction> =>
   (id === 'decide' ? { ...COMMON_KEYS, ...DECIDE_KEYS } : id === 'ask' ? { ...COMMON_KEYS, ...ASK_KEYS } : id === 'todo' ? { ...COMMON_KEYS, ...CARD_KEYS } : id === 'fleet' ? {} : id === 'quota' ? { ...COMMON_KEYS, ...OPEN_KEY } : id === 'review' ? { ...COMMON_KEYS, a: { kind: 'kreview', verdict: 'approved' }, x: { kind: 'kreview', verdict: 'rejected' } } : COMMON_KEYS) // v7.4 S8: the 艦隊 page is a plain list with no action rows, so it binds nothing (no fold, no see, no fill)
 // every hotkey a framed page binds (f on fleet / quota is the page's own fill action): a visible `[x]` key hint must be one of these (frame.test.ts)
 export const pageHotkeys = (id: string): string[] => [...Object.keys(pageKeys(id)), ...(id === 'quota' ? ['f'] : [])]
@@ -339,7 +339,23 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
       // draws no [u] hint Button, so the key was handed to the prompt and the answer went out.
       ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0], ['u', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
-    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...scrollHot] : null}</Box>
+    // 01MB34RQ: the dock's send key. A letter with no Button in the Pane is typed into the prompt box, so s - the key the
+    // person sends with (keys.ts: the same submit as Enter) - needs its own; it takes the send row's path and its guards.
+    const docked = i === rows.length - 1 && !typing && !box && Button !== undefined && frame.pendingScroll !== undefined && frame.v74 !== undefined
+    const sendHot = docked && page.id === 'decide' && !used.has('s')
+      ? [<Box key={'hk:s'} width={0} height={0} overflow="hidden"><Button key={'pn:s' + ep} plain hotkey="s" onPress={() => press('submit')}>s</Button></Box>]
+      : []
+    // 01MB34RQ: the hint names w for folding the panel; without a Button here the letter went into the prompt box
+    const foldHot = docked && !used.has('w')
+      ? [<Box key={'hk:w'} width={0} height={0} overflow="hidden"><Button key={'pn:w' + ep} plain hotkey="w" onPress={() => frame.onKey?.({ kind: 'toggle_expand' })}>w</Button></Box>]
+      : []
+    // 01MB34RQ: a sent or counting-down card draws no option Button (nor does a letter past its last option), and the host types an
+    // unbound letter into the prompt box, taking the keyboard with it. The boxed frame binds these on its bottom border; so does the dock.
+    // Only where the card list is drawn: with no list read (decide null) the page is the "see the band" pointer and binds no card letter (W3).
+    const cardHot = docked && page.id === 'decide' && frame.v74?.decide !== null
+      ? (['a', 'b', 'c', 'd', 'e'] as const).filter(l => !used.has(l)).map(l => <Box key={'ck:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l} onPress={() => frame.onKey?.(keys[l])}>{l}</Button></Box>)
+      : []
+    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...cardHot, ...scrollHot] : null}</Box>
   }
   if (!box) return <Box {...(epoch > 0 ? { key: 'frame:' + epoch } : {})} flexDirection="column" height={frame.rows}>{rows.map(drawRow)}</Box>
   const rule = GLYPHS.structure.rule

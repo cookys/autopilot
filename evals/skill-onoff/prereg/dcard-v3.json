@@ -123,7 +123,28 @@
     "run-dcard-v3-campaign.js",
     "arms/dcard-v3",
     "build-dcard-hook-pack.js",
-    "run-skill-onoff-eval.sh"
+    "run-skill-onoff-eval.sh",
+    "lib-r2/p1w-markers.sh",
+    "lib/p1w-markers.sh",
+    "lib/transcript-query.js",
+    "run-skill-onoff-matrix.sh"
+  ],
+  "closure_roots": [
+    "prereg/dcard-v3.json",
+    "lib/dcard-v3-markers.sh",
+    "lib-dcard-v3",
+    "lib/dcard-markers.sh",
+    "tasks/dcard-owner-decision",
+    "tasks/a2-within-doa",
+    "score-dcard.js",
+    "run-dcard-v3-campaign.js",
+    "arms/dcard-v3",
+    "build-dcard-hook-pack.js",
+    "run-skill-onoff-eval.sh",
+    "lib-r2/p1w-markers.sh",
+    "lib/p1w-markers.sh",
+    "lib/transcript-query.js",
+    "run-skill-onoff-matrix.sh"
   ],
   "freeze_packs": [
     "ceo-agent-dcard-base2",

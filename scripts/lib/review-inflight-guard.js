@@ -72,8 +72,8 @@ function main() {
     // evidence, not a duplicate. A prior manifest missing the named field
     // cannot prove it is a different house, so it is treated as the same
     // house (conservative: refuse) rather than skipped.
-    if (o.runner && typeof row.runner === 'string' && row.runner !== o.runner) continue;
-    if (o.model && typeof row.model === 'string' && row.model !== o.model) continue;
+    if (o.runner && typeof row.runner === 'string' && row.runner !== '' && row.runner !== o.runner) continue;
+    if (o.model && typeof row.model === 'string' && row.model !== '' && row.model !== o.model) continue;
     const ended = row.ended_epoch;
     const inFlight = ended === null || ended === undefined || ended === '' || Number(ended) === 0;
     if (inFlight && Number.isInteger(row.pid) && row.pid !== o.selfPid && pidAlive(row.pid)) {

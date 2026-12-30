@@ -81,6 +81,13 @@ test('prior manifest missing model field => refuse (unknown house treated as sam
   assert.match(r.stdout, /already_reviewed/);
 });
 
+test('prior manifest empty-string runner => refuse (unknown house treated as same)', () => {
+  const d = dirWith([{ ...base, runner: '', ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  const r = run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-default']);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /already_reviewed/);
+});
+
 test('no runs dir / no task => allow', () => {
   assert.equal(run(path.join(os.tmpdir(), 'does-not-exist-review-guard')).status, 0);
   const r = spawnSync('node', [GUARD, '--runs-dir', os.tmpdir()], { encoding: 'utf8' });

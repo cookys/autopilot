@@ -99,7 +99,7 @@ function inside(parent, child) {
 }
 function pathFollowedBy(s, idx) {
   if (idx >= s.length) return true;
-  return ['/', ' ', '\t', '"', "'", ':', '\0'].includes(s[idx]);
+  return ['/', ' ', '\t', '"', "'", ':', '\0', '\n', '\r'].includes(s[idx]);
 }
 function containsPathFollowed(text, p) {
   let at = text.indexOf(p);
@@ -377,7 +377,8 @@ function checkRemoteContainment(cand, remote) {
     if (!refs) return { ok: false, reason: 'unknown:refs' };
     const tips = new Set([head]);
     for (const ref of refs) {
-      if (ref.refname.startsWith('refs/remotes/')) continue;
+      // Remote-tracking refs are included: a tip the live remote no longer
+      // has (branch deleted/reset) must keep the clone, not be skipped.
       if (ref.type !== 'commit' && !remoteInfo.shas.has(ref.sha)) return { ok: false, reason: 'unpushed' };
       tips.add(ref.sha);
     }
@@ -575,13 +576,28 @@ function checkInUse(cand) {
     if (uid === null) continue;
     let st;
     try { st = fs.statSync(`/proc/${pid}`); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (e.code === 'EACCES' || e.code === 'EPERM') { /* fall through to comm check */ } else continue; }
-    if (st && st.uid !== uid) continue;
     const unreadable = (err) => err.code === 'EACCES' || err.code === 'EPERM';
     const probeLink = (name) => {
       try { const target = fs.readlinkSync(`/proc/${pid}/${name}`); if (inside(cand.path, target)) return 'inuse'; }
       catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') return null; if (unreadable(e)) return 'unreadable'; }
       return null;
     };
+    if (st && st.uid !== uid) {
+      // Other user's process: cmdline alone is not enough — its cwd may sit
+      // inside the candidate, so probe cwd/root/exe instead of skipping
+      // on uid mismatch. Kernel threads (ppid 2 / empty cmdline) and
+      // init-supervised daemons (ppid 1) are infrastructure. An unreadable
+      // cwd cannot be distinguished from the host's other-user daemons and
+      // watchers (journalctl -f, ...), so it does not fail the whole run
+      // closed; a readable cwd inside the candidate still blocks.
+      const statTxt = readTextOrNull(`/proc/${pid}/stat`);
+      const ppid = statTxt ? Number(statTxt.slice(statTxt.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (pid === 1 || ppid === 1 || ppid === 2 || cmdBytes.length === 0) continue;
+      for (const name of ['cwd', 'root', 'exe']) {
+        if (probeLink(name) === 'inuse') return { ok: false, reason: 'in-use' };
+      }
+      continue;
+    }
     for (const name of ['cwd', 'root', 'exe']) {
       const res = probeLink(name);
       if (res === 'inuse') return { ok: false, reason: 'in-use' };
@@ -626,9 +642,21 @@ function checkInUse(cand) {
       try { entries = fs.readdirSync(sysDir, { withFileTypes: true }); }
       catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; entries = []; }
       for (const ent of entries) {
-        if (!ent.isFile()) continue;
-        const txt = readTextOrNull(path.join(sysDir, ent.name));
-        if (txt === null) return { ok: false, reason: 'unknown:systemd' };
+        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+        let txt;
+        if (ent.isSymbolicLink()) {
+          let target;
+          try { target = fs.readlinkSync(path.join(sysDir, ent.name)); }
+          catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; continue; }
+          // A symlinked unit still references the path via its target file;
+          // an unreadable/missing target fails closed.
+          const targetPath = path.isAbsolute(target) ? target : path.resolve(sysDir, target);
+          txt = readTextOrNull(targetPath);
+          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
+        } else {
+          txt = readTextOrNull(path.join(sysDir, ent.name));
+          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
+        }
         if (containsPathFollowed(txt, cand.path)) return { ok: false, reason: 'in-use' };
       }
     }
@@ -700,8 +728,10 @@ function collectBorrowAndRefs(roots, candidates) {
         }
         continue;
       }
-      if (ent.name === '.git' || SKIP_DIRS.has(ent.name) || ent.name.startsWith('.claude-')) continue;
-      if (ent.name === '.claude') { if (isDir(path.join(p, 'worktrees'))) visit(path.join(p, 'worktrees')); continue; }
+      // Borrower scan must see every directory, including ones discovery
+      // skips (node_modules, .codex, ...): a repo hiding there can still
+      // borrow objects from a candidate. Symlinks are recorded, never followed.
+      if (ent.name === '.git') continue;
       visit(p);
     }
   };
@@ -826,11 +856,21 @@ function main() {
         if (fresh.scanErrors.length) break;
         ctx.borrowScan = fresh;
       }
-      // Every gate runs again right before this item is removed.
+      // Every gate runs again right before this item is removed. The
+      // remote check must be live: drop the first-pass ls-remote cache
+      // so a remote that moved since the scan is seen fresh.
+      lsRemoteCache.clear();
       const again = evaluate(res, ctx);
       if (again.verdict !== 'delete' || again.head !== res.head) { failed++; continue; }
       const bytes = duBytes(res.path);
       if (bytes === null) { failed++; continue; }
+      // Audit first: the per-item record must actually be appended before
+      // anything is removed. A failed append keeps the item untouched.
+      if (opts.audit) {
+        try {
+          appendJsonl(opts.audit, { ts: new Date().toISOString(), path: res.path, type: res.type, head: res.head, remote: res.remote, bytes });
+        } catch { auditBlocked = true; failed++; break; }
+      }
       try {
         if (res.type === 'worktree') {
           const r = runGit(['worktree', 'remove', '--', res.path], res.mainRepo, 300000);
@@ -839,11 +879,6 @@ function main() {
           fs.rmSync(res.path, { recursive: true, force: false });
         }
       } catch { failed++; continue; }
-      if (opts.audit) {
-        try {
-          appendJsonl(opts.audit, { ts: new Date().toISOString(), path: res.path, type: res.type, head: res.head, remote: res.remote, bytes });
-        } catch { auditBlocked = true; failed++; break; }
-      }
       deleted++; freedBytes += bytes;
     }
   }

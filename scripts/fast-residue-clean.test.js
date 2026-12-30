@@ -55,20 +55,20 @@ function clone(base, name) {
   return dest;
 }
 
-function runClean(base, extra = []) {
+function runClean(base, extra = [], envExtra = {}) {
   const r = spawnSync(process.execPath, [
     SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0', ...extra,
-  ], { encoding: 'utf8', timeout: 120000 });
+  ], { encoding: 'utf8', timeout: 120000, env: { ...process.env, ...envExtra } });
   if (process.env.FRC_DEBUG && r.stderr) process.stderr.write(r.stderr);
   assert.equal(r.status, 0, `fast-residue-clean failed: ${r.stderr}`);
   const lines = r.stdout.trim().split('\n');
   return { summary: JSON.parse(lines[lines.length - 1]), raw: r.stdout };
 }
 
-function runCleanDelete(base, extra = []) {
+function runCleanDelete(base, extra = [], envExtra = {}) {
   const audit = path.join(base.base, 'audit.jsonl');
   const listOut = path.join(base.base, 'list.jsonl');
-  const { summary, raw } = runClean(base, ['--delete', '--audit', audit, '--list-out', listOut, ...extra]);
+  const { summary, raw } = runClean(base, ['--delete', '--audit', audit, '--list-out', listOut, ...extra], envExtra);
   const list = fs.existsSync(listOut) ? fs.readFileSync(listOut, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { summary, raw, audit, list };
 }
@@ -271,6 +271,103 @@ test('--only limits deletion to the listed paths', (t) => {
   assert.equal(summary.deleted, 1);
   assert.equal(fs.existsSync(a), false);
   assert.equal(fs.existsSync(b), true);
+});
+
+// --- review FIX-THEN-SHIP regressions (codex terra review-1798618993-1139535-3cf9) ---
+
+test('audit append failure before delete keeps the clone (audit to /dev/full)', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const audit = path.join(base.base, 'audit.jsonl');
+  fs.symlinkSync('/dev/full', audit); // open('a') succeeds, append fails with ENOSPC
+  const { summary } = runCleanDelete(base);
+  assert.equal(fs.existsSync(c), true, 'clone must survive when its audit record cannot be written');
+  assert.equal(summary.deleted, 0);
+});
+
+test('borrower inside node_modules keeps the victim (skipped-dir borrow scan)', (t) => {
+  const base = makeBase(t);
+  const victim = clone(base, 'victim');
+  const borrower = path.join(base.scanRoot, 'node_modules', 'pkgrepo');
+  fs.mkdirSync(path.dirname(borrower), { recursive: true });
+  git(['clone', base.remote, borrower], base.base);
+  fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\n');
+  const { summary, list } = runCleanDelete(base);
+  assert.equal(fs.existsSync(victim), true, 'victim borrowed by a node_modules repo must survive');
+  assert.equal(list.find((e) => e.path === victim).reason, 'borrowed');
+  assert.equal(summary.deleted, 0);
+});
+
+test('remote-tracking tip missing from live remote keeps the clone', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1'); // HEAD = initial commit
+  git(['config', 'core.logAllRefUpdates', 'false'], c);
+  commitFile(base.seed, 'b.txt', 'second\n', 'second commit');
+  git(['push', 'origin', 'main'], base.seed);
+  git(['fetch', 'origin'], c); // origin/main now at second commit, HEAD stays initial
+  fs.rmSync(path.join(c, '.git', 'logs'), { recursive: true, force: true }); // isolate from reflog catch
+  git(['reset', '--hard', 'HEAD~1'], base.seed);
+  git(['push', '--force', 'origin', 'main'], base.seed); // live remote no longer has second commit
+  const { list } = runCleanDelete(base);
+  assert.equal(fs.existsSync(c), true, 'clone with a remote-tracking tip absent from the live remote must survive');
+  assert.equal(list.find((e) => e.path === c).reason, 'unpushed');
+});
+
+test('systemd unit symlink pointing at a file referencing the path keeps the clone', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const home = path.join(base.base, 'fake-home');
+  const sysDir = path.join(home, '.config', 'systemd', 'user');
+  fs.mkdirSync(sysDir, { recursive: true });
+  const target = path.join(base.base, 'real-unit.service');
+  fs.writeFileSync(target, `[Service]\nExecStart=/bin/true ${c}\n`);
+  fs.symlinkSync(target, path.join(sysDir, 'victim.service'));
+  const { list } = runCleanDelete(base, [], { HOME: home });
+  assert.equal(fs.existsSync(c), true, 'clone referenced via a systemd unit symlink target must survive');
+  assert.equal(list.find((e) => e.path === c).reason, 'in-use');
+});
+
+test('systemd unit symlink with unreadable target keeps the clone as unknown', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const home = path.join(base.base, 'fake-home');
+  const sysDir = path.join(home, '.config', 'systemd', 'user');
+  fs.mkdirSync(sysDir, { recursive: true });
+  fs.symlinkSync(path.join(base.base, 'gone.service'), path.join(sysDir, 'broken.service'));
+  const { list } = runCleanDelete(base, [], { HOME: home });
+  assert.equal(fs.existsSync(c), true);
+  assert.equal(list.find((e) => e.path === c).reason, 'unknown:systemd');
+});
+
+test('remote state changed after first pass is re-checked live before delete', (t) => {
+  const base = makeBase(t);
+  commitFile(base.seed, 'b.txt', 'second\n', 'second commit');
+  git(['push', 'origin', 'main'], base.seed);
+  const c = clone(base, 'clone1'); // HEAD = second commit, on the live remote
+  // Watcher: as soon as list-out appears (first pass done), move the live
+  // remote back so the clone's HEAD is no longer on the remote.
+  const watcher = spawn(process.execPath, ['-e', `
+    const fs = require('fs'); const { spawnSync } = require('child_process');
+    const listOut = process.argv[1]; const seed = process.argv[2]; const remote = process.argv[3];
+    const git = (args, cwd) => spawnSync('git', ['-c','user.email=test@example.invalid','-c','user.name=Test', ...args], { cwd, encoding: 'utf8' });
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(listOut)) {
+        const initial = git(['rev-parse', 'HEAD~1'], seed).stdout.trim();
+        git(['--git-dir', remote, 'update-ref', 'refs/heads/main', initial], seed);
+        process.exit(0);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    }
+    process.exit(1);
+  `, path.join(base.base, 'list.jsonl'), base.seed, base.remote], { stdio: 'ignore' });
+  try {
+    const { list } = runCleanDelete(base);
+    const entry = list.find((e) => e.path === c);
+    // First-pass list may still say delete; the pre-delete re-check must keep it.
+    assert.equal(fs.existsSync(c), true, 'clone must survive when the live remote moved after the first pass');
+    assert.ok(entry, 'list entry present');
+  } finally { watcher.kill('SIGKILL'); }
 });
 
 test('broken alternates elsewhere do not block the run', (t) => {

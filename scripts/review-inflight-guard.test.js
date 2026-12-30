@@ -19,10 +19,10 @@ function dirWith(rows) {
   rows.forEach((r, i) => fs.writeFileSync(path.join(d, `review-${i}.manifest.json`), JSON.stringify(r)));
   return d;
 }
-function run(d, head = HEAD, task = TASK) {
-  return spawnSync('node', [GUARD, '--runs-dir', d, '--fleet-task', task, '--head', head, '--self-pid', String(process.pid), '--self-run-id', 'self'], { encoding: 'utf8' });
+function run(d, head = HEAD, task = TASK, extra = []) {
+  return spawnSync('node', [GUARD, '--runs-dir', d, '--fleet-task', task, '--head', head, '--self-pid', String(process.pid), '--self-run-id', 'self', ...extra], { encoding: 'utf8' });
 }
-const base = { role: 'reviewer', fleet_task: TASK, head: HEAD, run_id: 'other', pid: 999999 };
+const base = { role: 'reviewer', fleet_task: TASK, head: HEAD, run_id: 'other', pid: 999999, runner: 'agy', model: 'agy-default' };
 
 test('negative control: same task+head, live pid, ended_epoch null => refuse', () => {
   const child = require('node:child_process').spawn('sleep', ['30']);
@@ -59,6 +59,43 @@ test('new head after fix => allow', () => {
 test('other task same head => allow', () => {
   const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed' }]);
   assert.equal(run(d, HEAD, '01MB2836SB2DA7K4PZH9HFE3HG').status, 0);
+});
+
+test('different house reviewed same head => allow (second-house evidence)', () => {
+  const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  assert.equal(run(d, HEAD, TASK, ['--runner', 'codex', '--model', 'gpt-6.1-terra']).status, 0);
+});
+
+test('same house reviewed same head => refuse', () => {
+  const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  const r = run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-default']);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /already_reviewed/);
+});
+
+test('prior manifest missing runner field => refuse (unknown house treated as same)', () => {
+  const { runner: _drop, ...noRunner } = base;
+  const d = dirWith([{ ...noRunner, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  const r = run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-default']);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /already_reviewed/);
+});
+
+test('same runner different model => allow (house is runner+model)', () => {
+  const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  assert.equal(run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-other']).status, 0);
+});
+
+test('different runner same model => allow', () => {
+  const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  assert.equal(run(d, HEAD, TASK, ['--runner', 'codex', '--model', 'agy-default']).status, 0);
+});
+
+test('prior manifest empty-string runner => refuse (unknown house treated as same)', () => {
+  const d = dirWith([{ ...base, runner: '', ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+  const r = run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-default']);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /already_reviewed/);
 });
 
 test('no runs dir / no task => allow', () => {

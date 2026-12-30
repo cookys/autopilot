@@ -569,7 +569,7 @@ else
   fail "static: the capped setsid wraps (background + foreground) are missing or not gated on the cap"
 fi
 # (3) unit names unique per path and per dispatch ($$)
-check_unit_names() { grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"' "$1" >/dev/null && grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"' "$1" >/dev/null; }
+check_unit_names() { grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-bg-$$.scope"' "$1" >/dev/null && grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-fg-$$.scope"' "$1" >/dev/null; }
 if check_unit_names "$RW_BODY"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 else
@@ -626,5 +626,34 @@ else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 fi
 rm -f "$RW_BODY" "$TEST_TMP/nocap-strip.txt" "$TEST_TMP/wrap-strip.txt" "$TEST_TMP/unit-strip.txt" "$TEST_TMP/read-strip.txt" "$TEST_TMP/boundary-strip.txt"
+
+# ── 10. memcap follow-up (01MAMZ6M6HPM97Y6FGMZVQ1KW1): leading-zero cap,
+#    systemd unit-name sanitization, OOM-count propagation ───────────────────
+res="$(args_of 01 '-')"
+assert_contains "$res" "-p MemoryMax=1G" "env=01 → normalized to MemoryMax=1G"
+assert_not_contains "$res" "MemoryMax=01G" "env=01 → no MemoryMax=01G (invalid JSON number)"
+
+# all four unit names sanitize both / and @
+assert_eq "$(grep -c -F 'hetero-${BRANCH//[\/@]/-}' "$H")" "4" "unit names: all four use hetero-\${BRANCH//[\\/@]/-}"
+assert_eq "$(grep -c -F 'hetero-${BRANCH//\//-}' "$H" || true)" "0" "unit names: no hetero-\${BRANCH//\\//-} remains"
+
+# OOM read + JSON-field propagation in foreman / codex-transport / author
+check_oom_read() { grep -q 'scope_memory_read_oom_kills' "$1"; }
+check_json_fields() { grep -q 'scope_memory_json_fields' "$1"; }
+for f in "$REPO_ROOT/scripts/dispatch-foreman.sh" "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh"; do
+  if check_oom_read "$f"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); else fail "OOM read missing in $f"; fi
+done
+for f in "$REPO_ROOT/scripts/dispatch-author.sh" "$REPO_ROOT/scripts/dispatch-foreman.sh"; do
+  if check_json_fields "$f"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); else fail "scope_memory_json_fields missing in $f"; fi
+done
+# negative controls: stripping the call line from a copy turns the check red
+sed -e '/scope_memory_read_oom_kills/d' "$REPO_ROOT/scripts/dispatch-foreman.sh" > "$TEST_TMP/oom-strip-foreman.sh"
+if check_oom_read "$TEST_TMP/oom-strip-foreman.sh"; then fail "negative control: stripped foreman OOM read still passes"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); fi
+sed -e '/scope_memory_read_oom_kills/d' "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" > "$TEST_TMP/oom-strip-transport.sh"
+if check_oom_read "$TEST_TMP/oom-strip-transport.sh"; then fail "negative control: stripped transport OOM read still passes"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); fi
+sed -e '/scope_memory_json_fields/d' "$REPO_ROOT/scripts/dispatch-author.sh" > "$TEST_TMP/json-strip-author.sh"
+if check_json_fields "$TEST_TMP/json-strip-author.sh"; then fail "negative control: stripped author json_fields still passes"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); fi
+sed -e '/scope_memory_json_fields/d' "$REPO_ROOT/scripts/dispatch-foreman.sh" > "$TEST_TMP/json-strip-foreman.sh"
+if check_json_fields "$TEST_TMP/json-strip-foreman.sh"; then fail "negative control: stripped foreman json_fields still passes"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)); fi
 
 finalize_test

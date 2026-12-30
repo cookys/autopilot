@@ -20188,7 +20188,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
         # bus — on the seats this fix targets (no bus variables) those would
         # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
         # on the unchanged session path; the unit name only feeds the oom read.
-        SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
+        SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-bg-$$.scope"
         setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
       else
         setsid env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
@@ -20211,7 +20211,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_CGROUP" -eq 1 ]; then
-    SCOPE_UNIT="hetero-${BRANCH//\//-}-$$.scope"
+    SCOPE_UNIT="hetero-${BRANCH//[\/@]/-}-$$.scope"
     CONTAINMENT="cgroup"
     # Isolate the systemd-run job so its pgid can be a safe fallback if
     # systemctl --user kill fails (must not share the dispatcher group).
@@ -20254,7 +20254,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     if [ "${#_mem_args[@]}" -gt 0 ]; then
       scope_memory_wrap_prepare _oom_countfile _oom_shell
       # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
-      SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
+      SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-fg-$$.scope"
       setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
     else
       setsid --wait env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
@@ -24920,7 +24920,7 @@ if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${
   MANIFEST_CONTAINMENT="setsid-detached"
 elif [ "$HAVE_CGROUP" -eq 1 ]; then
   MANIFEST_CONTAINMENT="cgroup"
-  MANIFEST_SCOPE_UNIT="hetero-${BRANCH//\//-}-$$.scope"
+  MANIFEST_SCOPE_UNIT="hetero-${BRANCH//[\/@]/-}-$$.scope"
 elif [ "$HAVE_SETSID" -eq 1 ]; then
   MANIFEST_CONTAINMENT="setsid"
 else

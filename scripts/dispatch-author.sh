@@ -801,6 +801,10 @@ emit_result() {
   if [ -n "${AUTHOR_USAGE_JSON:-}" ]; then
     _au_usage=", \"usage\": ${AUTHOR_USAGE_JSON}"
   fi
+  if [ -n "${CODEX_OOM_KILLS:-}" ] && declare -F scope_memory_json_fields >/dev/null 2>&1; then
+    WORKER_OOM_KILLS="$CODEX_OOM_KILLS"
+    extra_fields="${extra_fields-}$(scope_memory_json_fields)"
+  fi
   _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
     "$raw_log_json" "$error_json" "$(json_escape "$SELECTION_SOURCE")" "$selection_path_json" \
@@ -2141,6 +2145,7 @@ _acct_forward() { kill -TERM "$_ACCT_CHILD" 2>/dev/null; wait "$_ACCT_CHILD" 2>/
 RUNNER_EXIT=0
 CODEX_TRANSPORT=0
 CODEX_DEADLINE_HIT=0
+CODEX_OOM_KILLS=""
 CODEX_INCOMPLETE_TREE=0
 CODEX_SESSION_ID=""
 CODEX_RUN_DIR=""

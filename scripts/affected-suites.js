@@ -81,7 +81,9 @@
 // --entry-timeout) then `rc=0 <path>` and counts green; its record entry has `flaky_under_parallel: true`,
 // `pool_rc` and, for a pool timeout, `pool_timed_out: true`. A second non-zero makes the RERUN final: its output,
 // rc (124 when it timed out, listed in the summary's timeout list), record entry and --attribute input; the pool rc
-// is not shown. Works with --entry-timeout, --attribute and --record.
+// is not shown. Works with --entry-timeout, --attribute and --record. A serial-listed entry that exits
+// non-zero is likewise re-run once, immediately and alone (BL-0392), with the same marker, final-rerun
+// and record rules; a green serial entry is unchanged.
 // Captured output: when an entry's process exits, its pipes get a 300 ms grace to drain; output a background
 // grandchild writes later than that is cut off (the entry's group is then killed). Durations writes are
 // serialised between affected-suites instances by <tsv>.lock (10 s cap, then a warning and no write); run.sh
@@ -2019,7 +2021,25 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
         finalize(rel, again, null);
       }
     }
-    for (const rel of [...serialList, ...doc.extra_runners]) {
+    // BL-0392: a red serial-listed suite is rerun once, alone, the same way as a pool
+    // failure (still nothing else running): green alone = flaky-under-parallel; still
+    // red = the rerun is final. The marker keeps the "in pool" shape suite-baseline
+    // uses for serial suites, so record/parsers need no second form.
+    for (const rel of serialList) {
+      const r = await exec(rel, 1, false);
+      if (r.rc === 0) { emit(rel, r); finalize(rel, r, null); continue; }
+      const again = await exec(rel, 1, false);
+      if (again.rc === 0) {
+        emitChunks(again.chunks);
+        process.stdout.write(`flaky-under-parallel: ${rel} (${r.timedOut ? 'timeout' : `rc=${r.rc}`} in pool)\n`);
+        process.stdout.write(`rc=0 ${rel}\n`);
+        finalize(rel, again, { pool_rc: r.rc, pool_timed_out: r.timedOut, pool_lingering: !!r.lingering });
+      } else {
+        emit(rel, again);
+        finalize(rel, again, null);
+      }
+    }
+    for (const rel of doc.extra_runners) {
       const r = await exec(rel, 1, false);
       emit(rel, r);
       finalize(rel, r, null);

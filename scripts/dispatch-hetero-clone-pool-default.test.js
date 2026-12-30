@@ -45,12 +45,16 @@ function makeFarm() {
   fs.copyFileSync(HETERO, path.join(dir, 'dispatch-hetero.sh'));
   fs.copyFileSync(path.join(SCRIPTS, 'lib', 'git-env-sanitize.sh'), path.join(dir, 'lib', 'git-env-sanitize.sh'));
   const stubLog = path.join(dir, 'stub.log');
+  const stubEnvLog = path.join(dir, 'stub-env.log');
   fs.writeFileSync(path.join(dir, 'clone-pool.js'), `#!/usr/bin/env node
 const fs = require('fs');
 fs.writeFileSync(process.env.CLONE_POOL_STUB_LOG, JSON.stringify(process.argv.slice(2)));
+const env = {};
+for (const k of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_NAMESPACE']) if (k in process.env) env[k] = process.env[k];
+fs.writeFileSync(process.env.CLONE_POOL_STUB_ENV_LOG, JSON.stringify(env));
 process.exit(${STUB_EXIT});
 `);
-  return { dir, home, stubLog };
+  return { dir, home, stubLog, stubEnvLog };
 }
 
 function validConfig(dir, overrides = {}) {
@@ -67,6 +71,7 @@ function runFarm(farm, args, extraEnv = {}) {
     HOME: farm.home,
     TMPDIR: '/tmp',
     CLONE_POOL_STUB_LOG: farm.stubLog,
+    CLONE_POOL_STUB_ENV_LOG: farm.stubEnvLog,
     AUTOPILOT_CLONE_POOL_HELD: '',
     AUTOPILOT_CLONE_POOL_OFF: '',
     CLONE: '',
@@ -166,6 +171,71 @@ test('(e) AUTOPILOT_CLONE_POOL_OFF=1 disables re-exec even with a valid config',
   });
   assert.strictEqual(stubCalled(farm), null, 'stub must not be called');
   assert.strictEqual(res.status, 2, `${res.stdout}\n${res.stderr}`);
+});
+
+function stubEnvCalled(farm) {
+  return fs.existsSync(farm.stubEnvLog) ? JSON.parse(fs.readFileSync(farm.stubEnvLog, 'utf8')) : null;
+}
+
+// Run the HELD block then dump the clone-pool markers, so tests can verify
+// the held run consumes (clears) HELD/CLONE instead of passing them on.
+function heldState(clone, args, extraEnv = {}) {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const start = src.indexOf('if [ "${AUTOPILOT_CLONE_POOL_HELD:-}" = "1" ]');
+  const end = src.indexOf('elif [ -n "${AUTOPILOT_CLONE_POOL_CONFIG:-}" ]', start);
+  assert.ok(start >= 0 && end > start, 'HELD append block not found');
+  const script = `AUTOPILOT_CLONE_POOL_HELD=1; CLONE=${JSON.stringify(clone)};\n${src.slice(start, end)}fi\n`
+    + `printf 'HELD=%s\\nCLONE=%s\\nCONFIG=%s\\nNAME=%s\\n' "\${AUTOPILOT_CLONE_POOL_HELD+set}" "\${CLONE+set}" "\${AUTOPILOT_CLONE_POOL_CONFIG+set}" "\${AUTOPILOT_CLONE_POOL_NAME+set}"\n`
+    + `printf '<%s>\\n' "$@"`;
+  const res = cp.spawnSync('bash', ['-c', script, 'bash', ...args], {
+    encoding: 'utf8', env: { ...process.env, ...extraEnv },
+  });
+  assert.strictEqual(res.status, 0, res.stderr);
+  const lines = res.stdout.replace(/\n$/, '').split('\n');
+  const state = {};
+  for (const l of lines) { const m = l.match(/^([A-Z]+)=(.+)$/); if (m) state[m[1]] = m[2]; }
+  const argv = lines.slice(4).map((l) => l.slice(1, -1));
+  return { state, argv };
+}
+
+test('(f) inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR/GIT_NAMESPACE are sanitized before clone-pool acquire', () => {
+  const farm = makeFarm();
+  const cfg = validConfig(farm.dir);
+  const res = runFarm(farm, ['--branch', 'feat/x'], {
+    AUTOPILOT_CLONE_POOL_CONFIG: cfg,
+    AUTOPILOT_CLONE_POOL_NAME: 'job',
+    GIT_DIR: '/launching/repo/.git',
+    GIT_WORK_TREE: '/launching/repo',
+    GIT_INDEX_FILE: '/launching/repo/.git/index',
+    GIT_COMMON_DIR: '/launching/repo/.git',
+    GIT_NAMESPACE: 'launching',
+  });
+  assert.strictEqual(res.status, STUB_EXIT, `${res.stdout}\n${res.stderr}`);
+  assert.deepStrictEqual(stubCalled(farm), [
+    'acquire', '--config', cfg, '--name', 'job', '--',
+    path.join(farm.dir, 'dispatch-hetero.sh'), '--branch', 'feat/x',
+  ]);
+  assert.deepStrictEqual(stubEnvCalled(farm), {}, 'acquire must see no repo-selecting GIT_* vars');
+});
+
+test('(g) HELD run clears AUTOPILOT_CLONE_POOL_HELD and CLONE after consuming them; CONFIG/NAME stay for a nested acquire', () => {
+  const { state, argv } = heldState('/pool/job-1', ['--branch', 'feat/x'], {
+    AUTOPILOT_CLONE_POOL_CONFIG: '/cfg.json', AUTOPILOT_CLONE_POOL_NAME: 'job',
+  });
+  assert.deepStrictEqual(argv, ['--branch', 'feat/x', '--repo-root', '/pool/job-1']);
+  assert.strictEqual(state.HELD, undefined, 'HELD must be unset so descendants re-acquire');
+  assert.strictEqual(state.CLONE, undefined, 'CLONE must be unset so descendants do not share this clone');
+  assert.strictEqual(state.CONFIG, 'set');
+  assert.strictEqual(state.NAME, 'set');
+});
+
+test('(h) HELD run with explicit --repo-root also clears HELD/CLONE', () => {
+  const { state, argv } = heldState('/pool/job-1', ['--repo-root', '/caller'], {
+    AUTOPILOT_CLONE_POOL_CONFIG: '/cfg.json', AUTOPILOT_CLONE_POOL_NAME: 'job',
+  });
+  assert.deepStrictEqual(argv, ['--repo-root', '/caller']);
+  assert.strictEqual(state.HELD, undefined);
+  assert.strictEqual(state.CLONE, undefined);
 });
 
 test('USAGE documents the three clone-pool env vars', () => {

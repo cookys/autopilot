@@ -14,7 +14,7 @@ const { parseArgs, buildComparison, DEFAULT_EXCLUDES } = require(CLI);
 
 const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'slimfirst-'));
 const write = (dir, name, rows) => { const p = path.join(dir, name); fs.writeFileSync(p, rows.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n'); return p; };
-const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: Object.assign({}, process.env, { HOME: mk() }) });
+const run = (args, opts) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: (opts && opts.cwd) || process.cwd(), env: Object.assign({}, process.env, { HOME: mk() }) });
 const CUT = '2026-12-30T17:38:00Z';
 const CUT_SEC = Math.floor(Date.parse(CUT) / 1000);
 
@@ -160,6 +160,54 @@ test('--out writes the table to the named file, stdout stays empty', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout, '');
   assert.match(fs.readFileSync(outPath, 'utf8'), /^ns\/c\/a\tmain\t5\t缺\t1\t0$/m);
+});
+
+test('cross-ledger dedup: same run_id and ts in two ledgers counts once, later file wins', () => {
+  const d = mk();
+  const a = write(d, 'dispatch-usage-202611.jsonl', [
+    ledgerRow('dup1', 'ns/c/a', 'grok', CUT_SEC - 10, [{ input_tokens: 100, cached_input_tokens: 1, output_tokens: 1 }]),
+  ]);
+  const b = write(d, 'dispatch-usage-202612.jsonl', [
+    ledgerRow('dup1', 'ns/c/a', 'grok', CUT_SEC - 10, [{ input_tokens: 200, cached_input_tokens: 1, output_tokens: 1 }]),
+  ]);
+  const r = run(['--cutoff', CUT, '--ledger', a, '--ledger', b]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^ns\/c\/a\timplementer\t200\t缺\t1\t0$/m);
+  assert.match(r.stdout, /^# seats=1 both=0 before_only=1 after_only=0 excluded=0 skipped=0$/m);
+  // reversed order: the file read last still wins
+  const r2 = run(['--cutoff', CUT, '--ledger', b, '--ledger', a]);
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  assert.match(r2.stdout, /^ns\/c\/a\timplementer\t100\t缺\t1\t0$/m);
+});
+
+test('--out naming an input file exits non-zero and leaves the input untouched', () => {
+  const d = mk();
+  const f = write(d, 'dispatch-usage-202612.jsonl', [
+    ledgerRow('o1', 'ns/c/a', 'grok', CUT_SEC - 10, [{ input_tokens: 10, cached_input_tokens: 1, output_tokens: 1 }]),
+  ]);
+  const before = fs.readFileSync(f, 'utf8');
+  const r = run(['--cutoff', CUT, '--ledger', f, '--out', f]);
+  assert.notStrictEqual(r.status, 0);
+  assert.ok(r.stderr.includes('--out'));
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), before);
+  // relative-path spelling of the same file is refused too
+  const rel = run(['--cutoff', CUT, '--ledger', path.basename(f), '--out', path.basename(f)], { cwd: d });
+  assert.notStrictEqual(rel.status, 0);
+  assert.ok(rel.stderr.includes('--out'));
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), before);
+});
+
+test('--out naming a symlink to an input file is refused, target untouched', () => {
+  const d = mk();
+  const f = write(d, 'samples.jsonl', [{ seat: 'ns/c/a', role: 'main', ts: CUT_SEC - 1, input_tokens: 5 }]);
+  const before = fs.readFileSync(f, 'utf8');
+  const link = path.join(d, 'alias.jsonl');
+  fs.symlinkSync(f, link);
+  const r = run(['--cutoff', CUT, '--first-round', f, '--out', link]);
+  assert.notStrictEqual(r.status, 0);
+  assert.ok(r.stderr.includes('--out'));
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), before);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
 });
 
 test('exports: parseArgs and buildComparison are pure', () => {

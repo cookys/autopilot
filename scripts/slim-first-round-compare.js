@@ -14,8 +14,11 @@
 //       claude-family runners (claude-native, claude, cc-shim, claude-code) are
 //       input_tokens + cached_input_tokens; every other runner counts
 //       input_tokens only (cached_input_tokens when input_tokens is absent).
-//       Rows of the same run_id are last-row-wins. Seat is the row's seat,
-//       falling back to requester.member; a row without either is skipped.
+//       Rows of the same run_id are last-row-wins across all --ledger inputs.
+//       Seat is the row's seat, falling back to requester.member; a row
+//       without either is skipped. --out naming (through a symlink alias)
+//       any input path is refused before writing, so a report can never
+//       overwrite its own inputs.
 //   (b) --first-round files: numbers-only JSONL samples, one per line, produced
 //       locally by a probe such as scripts/measure-session-usage.js (usage fields
 //       only). Fields: seat, role (main | implementer), ts or started_at (epoch
@@ -46,6 +49,7 @@
 // Node >= 20.10, built-ins only.
 
 const fs = require('fs');
+const path = require('path');
 
 const DEFAULT_EXCLUDES = ['mnemos', 'phone-lab', 'openclaw-ops', 'alfred', '城之戰', 'revival.3d', 'twgameproject'];
 const CACHE_ADDITIVE = new Set(['claude-native', 'claude', 'cc-shim', 'claude-code']);
@@ -136,10 +140,10 @@ function readLines(file) {
   return text.split('\n');
 }
 
-// Returns {samples, skipped}. Ledger rows are deduped last-row-wins by run_id
-// before sampling; every deduped row that yields no sample counts as skipped.
-function collectLedger(file) {
-  const byRun = new Map();
+// Parse one ledger file into the shared byRun map (last row wins by run_id).
+// Returns the number of bad lines skipped. Normalization happens only after
+// every --ledger file has been read, so the map is shared across inputs.
+function readLedgerRows(file, byRun) {
   let skipped = 0;
   for (const line of readLines(file)) {
     if (!line.trim()) continue;
@@ -148,12 +152,36 @@ function collectLedger(file) {
     if (!row || typeof row !== 'object' || typeof row.run_id !== 'string') { skipped += 1; continue; }
     byRun.set(row.run_id, row);
   }
+  return skipped;
+}
+
+function samplesFromByRun(byRun) {
   const samples = [];
+  let skipped = 0;
   for (const row of byRun.values()) {
     const s = ledgerSample(row);
     if (s) samples.push(s); else skipped += 1;
   }
   return { samples, skipped };
+}
+
+// Returns {samples, skipped}. Rows are deduped last-row-wins by run_id
+// before sampling; every deduped row that yields no sample counts as skipped.
+function collectLedger(file) {
+  const byRun = new Map();
+  const badLines = readLedgerRows(file, byRun);
+  const { samples, skipped } = samplesFromByRun(byRun);
+  return { samples, skipped: badLines + skipped };
+}
+
+// All --ledger files share one run_id map: the last row for a run_id across
+// every input wins, and the run is counted once.
+function collectLedgers(files) {
+  const byRun = new Map();
+  let badLines = 0;
+  for (const f of files) badLines += readLedgerRows(f, byRun);
+  const { samples, skipped } = samplesFromByRun(byRun);
+  return { samples, skipped: badLines + skipped };
 }
 
 function collectFirstRound(file) {
@@ -206,13 +234,34 @@ function renderTable(rows, summary) {
   return L.join('\n') + '\n';
 }
 
+// Canonical identity for path comparison: realpath when the path exists
+// (resolves symlink aliases), else the realpath of its parent + basename.
+function resolveCompare(p) {
+  try { return fs.realpathSync(p); } catch { /* fall through */ }
+  try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch { /* fall through */ }
+  return path.resolve(p);
+}
+
+// Returns the input path that --out would clobber, or null. Compared by
+// realpath so a symlink alias of an input file counts as the same path.
+function outClobbersInput(args) {
+  if (!args.out) return null;
+  const outKey = resolveCompare(args.out);
+  for (const f of [...args.ledgers, ...args.firstRounds]) {
+    if (resolveCompare(f) === outKey) return f;
+  }
+  return null;
+}
+
 function main(argv) {
   let args;
   try { args = parseArgs(argv); } catch (e) { process.stderr.write(`slim-first-round-compare: ${e.message}\n`); return 2; }
+  const clobbered = outClobbersInput(args);
+  if (clobbered) { process.stderr.write(`slim-first-round-compare: --out resolves to input file ${clobbered}; refusing to overwrite input\n`); return 2; }
   const samples = [];
   let skipped = 0;
   try {
-    for (const f of args.ledgers) { const r = collectLedger(f); samples.push(...r.samples); skipped += r.skipped; }
+    if (args.ledgers.length) { const r = collectLedgers(args.ledgers); samples.push(...r.samples); skipped += r.skipped; }
     for (const f of args.firstRounds) { const r = collectFirstRound(f); samples.push(...r.samples); skipped += r.skipped; }
   } catch (e) { process.stderr.write(`slim-first-round-compare: ${e.message}\n`); return 2; }
   const { rows, summary } = buildComparison(samples, args.cutoffSec, args.excludes);
@@ -226,4 +275,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { DEFAULT_EXCLUDES, parseArgs, parseTs, ledgerSample, sampleFromObject, collectLedger, collectFirstRound, buildComparison, renderTable, main };
+module.exports = { DEFAULT_EXCLUDES, parseArgs, parseTs, ledgerSample, sampleFromObject, collectLedger, collectLedgers, collectFirstRound, buildComparison, renderTable, main };

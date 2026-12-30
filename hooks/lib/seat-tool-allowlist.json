@@ -1,5 +1,6 @@
 // hangar bin/ 的 seat-* 工具與 llmpg-tree-stage.sh、ops-keys.sh，由 hangar 維護，更新時跟 hangar 換版同步。
 // 來源：hangar bin/ 的 seat-*.sh，加上沒有 .sh 尾碼的 seat-launch。
+// pinned：只認 hangar 已發布版的內容（主檔與它載入的檔，sha256）；hangar 改這些檔時要一起更新這裡（PM 01MB29CG97G02P4TV0D8AETQSR）。
 {
   "tools": [
     "llmpg-tree-stage.sh",
@@ -50,5 +51,12 @@
     "seat-switch",
     "seat-temp.sh",
     "seat-tools-sync.sh"
-  ]
+  ],
+  "pinned": {
+    "global-rules-deploy.sh": {
+      "global-rules-deploy.sh": "d34c941c6d044ee789e6bbb649942bdb1cf9dbb70342713f8da321aed8a8b28a",
+      "lib/scratch.sh": "12d1f161f67301fa7f8e1044db2cb136b1d218eb0aede87280557d9204b91187",
+      "lib/published-source.sh": "b8ad25912e22a697dfdb370cec78c02e4923294fc504abcb13d9ef0ed3e5c7c6"
+    }
+  }
 }

@@ -4301,7 +4301,11 @@ test('wide globs that expand into the config directory are denied', () => {
     ]) denied(bash(command));
     const once = bash(`cat ${seat}/alias/settings.json`);
     const twice = bash(`cat ${seat}/alias/settings.json ${seat}/alias/settings.json`);
-    assert.deepStrictEqual(twice, once);
+    // 01MB2472W6: the deny tag now quotes the segment text, so twice/once reasons
+    // differ in the quoted segment; both still deny on the same path.
+    assert.equal(once?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(twice?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(twice.hookSpecificOutput.permissionDecisionReason, /alias\/settings\.json/);
     const onceOk = bash(`cat ${seat}/notes/a.txt`);
     const twiceOk = bash(`cat ${seat}/notes/a.txt ${seat}/notes/a.txt`);
     assert.deepStrictEqual(twiceOk, onceOk);
@@ -6867,9 +6871,12 @@ test('leadstar: mutations — dropping either fix turns its group red', () => {
   // 拿掉第 1 點（裸萬用字元只在 cmdDotglob 才算對到）：放行組要紅
   const noStarRelax = mutant("    if (seg === '*' || seg === '**') {\n      if (cfgVar) return true;", '    if (false) {\n      if (cfgVar) return true;');
   for (const c of allowCases) denied(leadstarRun(c, noStarRelax));
-  // 拿掉第 2 點（設定目錄賦值名單）：第一組擋題要紅
+  // 拿掉第 2 點（設定目錄賦值名單）：第一組擋題要紅。01MB2472W6 起字面變數代入
+  // 已另擋 $HOME/.claude 等字面指派，改用只靠 cfgDirVars 的 $CLAUDE_CONFIG_DIR 案例。
   const noVarList = mutant('const cfgVar = Boolean(leadingVar) && (leadingVar === \'CLAUDE_CONFIG_DIR\' || cfgDirVars.has(leadingVar));', 'const cfgVar = false;');
-  for (const c of denyCases) allowed(leadstarRun(c, noVarList));
+  for (const c of denyCases) denied(leadstarRun(c));
+  denied(leadstarRun('D=$CLAUDE_CONFIG_DIR; ls $D/*'));
+  allowed(leadstarRun('D=$CLAUDE_CONFIG_DIR; ls $D/*', noVarList));
 });
 
 test('leadstar: the word "for" does not hide later assignments', () => {
@@ -8680,4 +8687,88 @@ test('homeread2 round 6: an inherited PYTHONPATH keeps the old judgment', () => 
   } finally {
     if (before !== undefined) process.env.PYTHONPATH = before;
   }
+});
+
+test('stdin-program-data: python3 - heredoc reading a data operand is not a script read (01MAKR2MQWD241R4T6S3KGD50Q)', () => {
+  const w = path.join(cwd, 'stdin-data'); fs.mkdirSync(w, { recursive: true });
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const data = path.join(w, 'list.txt');
+  fs.writeFileSync(data, `cat ${cfg}\nopen('${cfg}')\n`);
+  const body = "import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])\n";
+  allowed(call('Bash', { command: `python3 - ${data} <<'PY'\n${body}PY` }));
+  // Unquoted heredoc delimiters expand before the program runs: never exempted.
+  denied(call('Bash', { command: `python3 - ${data} <<PY\n${body}PY` }));
+  // A later input redirection overrides the heredoc as stdin: never exempted.
+  denied(call('Bash', { command: `python3 - ${data} <<'PY' < ${data}\n${body}PY` }));
+  // `-` as a -W option value is not the stdin program; the script operand is judged.
+  denied(call('Bash', { command: `python3 -W - ${data} <<'PY'\n# comment only\nPY` }));
+  // `<<'PY'X` has delimiter PYX, not PY: the quoted prefix must not classify the body.
+  denied(call('Bash', { command: `python3 - ${data} <<'PY'X\nimport sys\nPY = open(sys.argv[1]).read()\nPY\nexec(PY)\nPYX` }));
+  // Dynamic program: the data operand may be executed, so its content is still judged.
+  denied(call('Bash', { command: `python3 - ${data} <<'PY'\nimport sys; exec(open(sys.argv[1]).read())\nPY` }));
+  denied(call('Bash', { command: `python3 - ${data} <<'PY'\nimport sys; eval(sys.argv[1])\nPY` }));
+  // The config file itself as the operand is still a direct read.
+  denied(call('Bash', { command: `python3 - ${cfg} <<'PY'\n${body}PY` }));
+});
+
+test('stdin-program-data: bash - heredoc stays judged (shell operands are not exempted)', () => {
+  const w = path.join(cwd, 'stdin-shell'); fs.mkdirSync(w, { recursive: true });
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const data = path.join(w, 'list.txt');
+  fs.writeFileSync(data, `cat ${cfg}\nopen('${cfg}')\n`);
+  denied(call('Bash', { command: `bash - ${data} <<'SH'\nhead -1 "$1"\nSH` }));
+  denied(call('Bash', { command: `bash - ${data} <<'SH'\nsource "$1"\nSH` }));
+});
+
+test('stdin-program-data: execution-shaped bodies are not read-only (01MAKR2MQWD241R4T6S3KGD50Q)', () => {
+  const w = path.join(cwd, 'stdin-exec'); fs.mkdirSync(w, { recursive: true });
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const data = path.join(w, 'list.txt');
+  fs.writeFileSync(data, `cat ${cfg}\nopen('${cfg}')\n`);
+  denied(call('Bash', { command: `python3 - ${data} <<'PY'\nimport os\nfor l in open(sys.argv[1]):\n    print(os.system(l))\nPY` }));
+  denied(call('Bash', { command: `python3 - ${data} <<'PY'\nimport os\nfor l in open(sys.argv[1], opener=__import__):\n    print(l)\nPY` }));
+  // A second, executing heredoc in the same command defeats a read-only first body.
+  denied(call('Bash', { command: `python3 - ${data} <<'A' <<'B'\n# comment only\nimport sys; exec(open(sys.argv[1]).read())\nA\nB` }));
+  // A heredoc in a different segment does not exempt this segment's operand.
+  denied(call('Bash', { command: `python3 - ${data} < /dev/null; cat <<'PY'\n# comment only\nPY` }));
+  // Two stdin commands on one line: the second segment gets the second body.
+  denied(call('Bash', { command: `python3 - ${data} <<'A'; python3 - ${data} <<'B'\n# comment only\nimport sys; exec(open(sys.argv[1]).read())\nA\nB` }));
+});
+
+test('stdin-program-data: quoted fake heredoc opener does not misattribute the body (01MAKR2MQWD241R4T6S3KGD50Q)', () => {
+  const w = path.join(cwd, 'stdin-fake-opener'); fs.mkdirSync(w, { recursive: true });
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const data = path.join(w, 'list.txt');
+  fs.writeFileSync(data, `cat ${cfg}\nopen('${cfg}')\n`);
+  // The quoted `<<'FAKE'` is an argument, not an opener: the PY body below
+  // executes the data operand, so the operand must stay judged.
+  denied(call('Bash', { command: `echo "<<'FAKE'"; python3 - ${data} <<'PY'\nimport sys; exec(open(sys.argv[1]).read())\nFAKE\n# comment\nPY` }));
+  // A quoted `<<` with no real heredoc at all: no effective stdin program.
+  denied(call('Bash', { command: `echo "<<'PY'"; python3 - ${data}` }));
+  // A preceding unquoted heredoc queues a body first: its contents must not
+  // be mistaken for this segment's quoted heredoc body.
+  denied(call('Bash', { command: `cat <<UNQ; python3 - ${data} <<'PY'\n# comment\nPY\nUNQ\nimport sys; exec(open(sys.argv[1]).read())\nPY` }));
+  // A delimiter outside identifier syntax (A-B) still queues a body first.
+  denied(call('Bash', { command: `python3 - ${data} <<'A-B' <<'PY'\n# comment\nPY\nA-B\nimport sys; exec(open(sys.argv[1]).read())\nPY` }));
+  // A backslash-escaped delimiter (<<\FAKE) still queues a body first.
+  denied(call('Bash', { command: `cat <<\\FAKE; python3 - ${data} <<'PY'\n# comment\nPY\nFAKE\nimport sys; exec(open(sys.argv[1]).read())\nPY` }));
+  // A delimiter built from adjacent quoted and unquoted parts (<<'A'B) queues AB first.
+  denied(call('Bash', { command: `cat <<'A'B; python3 - ${data} <<'PY'\n# comment\nPY\nAB\nimport sys; exec(open(sys.argv[1]).read())\nPY` }));
+  // A heredoc on a non-stdin descriptor is not the interpreter's program.
+  denied(call('Bash', { command: `base64 -d payload | python3 - ${data} 3<<'PY'\n# comment only\nPY` }));
+  // A backslash before an ordinary character inside a double-quoted delimiter
+  // stays in the delimiter: <<\"P\Y\" terminates on P\Y, not on PY.
+  denied(call('Bash', { command: `python3 - ${data} <<"P\\\\Y"\nimport sys\nPY = open(sys.argv[1]).read()\nPY\nexec(PY)\nP\\\\Y` }));
+});
+
+test('pipe-feeds-shell: cat data | bash judges the piped file as a program (01MAKR2MQWD241R4T6S3KGD50Q)', () => {
+  const w = path.join(cwd, 'pipe-shell'); fs.mkdirSync(w, { recursive: true });
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const data = path.join(w, 'list.txt');
+  fs.writeFileSync(data, `cat ${cfg}\n`);
+  const clean = path.join(w, 'clean.txt'); fs.writeFileSync(clean, 'echo hello\n');
+  denied(call('Bash', { command: `cat ${data} | bash` }));
+  allowed(call('Bash', { command: `cat ${clean} | bash` }));
+  // With -c the pipe is data for that program, not the program itself.
+  allowed(call('Bash', { command: `cat ${data} | python3 -c 'import sys; print(sys.stdin.read())'` }));
 });

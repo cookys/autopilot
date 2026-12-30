@@ -11,6 +11,10 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 // copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
 const path = require('node:path');
+let collectLiteralVars, substituteLiteralVars, resetLiteralVarBudget;
+try { ({ collectLiteralVars, substituteLiteralVars, resetLiteralVarBudget } = require('./lib/shell-literal-vars')); }
+catch { collectLiteralVars = () => new Map(); substituteLiteralVars = (t) => [String(t ?? '')]; resetLiteralVarBudget = () => {}; }
+let currentLiteralVars = null;
 const deniedTrigger = new Map();
 // 被拒時「整個自己的專案目錄被交給直譯器」的目錄（guardmsg4b，01MAHJ9DHE0ZHNA2NJV09P8M1R）：
 // 只換 deny 訊息裡的那一句話，不改判定。handle() 每輪清掉。
@@ -23,7 +27,9 @@ const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const SCRIPT_SCAN_BYTES = 256 * 1024;
 // Hangar bin seat tools (hooks/lib/seat-tool-allowlist.json). Executing one of these from
 // */hangar/bin/<name> does not deny on what the script body might read. The command line itself is still judged.
+// `pinned` tools are exempt only while the script and every file it sources still have the published sha256.
 let seatToolNames = null;
+let pinnedTools = {};
 function seatToolAllowlist() {
   if (seatToolNames) return seatToolNames;
   seatToolNames = new Set();
@@ -31,6 +37,7 @@ function seatToolAllowlist() {
     const raw = fs.readFileSync(path.join(__dirname, 'lib', 'seat-tool-allowlist.json'), 'utf8');
     const json = JSON.parse(raw.replace(/^(?:\/\/[^\n]*\n)+/, ''));
     for (const name of json.tools || []) seatToolNames.add(String(name));
+    pinnedTools = json.pinned || {};
   } catch { /* missing list: no exemption */ }
   return seatToolNames;
 }
@@ -40,6 +47,35 @@ function hangarBinSeatTool(resolved) {
   if (!seatToolAllowlist().has(base)) return false;
   const binDir = path.dirname(resolved);
   return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
+}
+// A pinned tool is exempt only when the whole command is one plain call of it: [cd DIR &&] [bash] TOOL ARGS [2>&1]
+// [| head/tail]. No assignment, wrapper, expansion, glob, redirect or second command fits that shape, so nothing
+// can swap the tool, a lib it sources or its environment between this hash check and the run. The tool finds its
+// libs beside the path it was called by, so that path and every pinned file must be the real ones, not links.
+// Only the body scan is skipped: the arguments are judged like any other command's.
+const PIN_WORD = '[A-Za-z0-9_./:@%+,=~-]+';
+const PIN_ARG = `(?:${PIN_WORD}|"${PIN_WORD}"|'${PIN_WORD}')`;
+const PINNED_CALL_RE = new RegExp(`^[ \\t]*(cd[ \\t]+${PIN_ARG}[ \\t]*&&[ \\t]*)?(?:bash[ \\t]+)?([A-Za-z0-9_./~-]+)(?:[ \\t]+${PIN_ARG})*(?:[ \\t]+2>&1)?(?:[ \\t]*\\|[ \\t]*(?:head|tail)(?:[ \\t]+-[0-9n]+)?(?:[ \\t]+[0-9]+)?)?[ \\t]*\\n?$`);
+function pinnedSeatTool(resolved, command, cwd) {
+  if (!resolved || isUnresolvedPath(resolved)) return false;
+  seatToolAllowlist();
+  const base = path.basename(resolved);
+  const pins = Object.hasOwn(pinnedTools, base) ? pinnedTools[base] : null;
+  const call = pins && PINNED_CALL_RE.exec(String(command));
+  if (!call || !Object.hasOwn(pins, base) || (call[1] && !/^[/~]/.test(call[2]))) return false;
+  const binDir = path.dirname(resolved);
+  if (path.basename(binDir) !== 'bin' || path.basename(path.dirname(binDir)) !== 'hangar') return false;
+  // Compared as written, never normalised: the kernel follows a link before `..`, and a name without a slash is
+  // looked up in PATH, so either could run another file than the one hashed here.
+  const word = expandHomeVars(call[2]);
+  if (!word.includes('/') || (word[0] === '/' ? word : `${cwd}/${word.replace(/^\.\//, '')}`) !== resolved) return false;
+  if (Object.keys(process.env).some((k) => /^(?:BASH_ENV$|BASH_FUNC_|GRD_|LD_)/.test(k))) return false;
+  try {
+    return Object.entries(pins).every(([rel, sha]) => {
+      const file = path.join(binDir, rel);
+      return fs.realpathSync(file) === file && require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex') === sha;
+    });
+  } catch { return false; }
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
@@ -2142,11 +2178,13 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
       // that kind is not the seat home the exemption serves.) Judged on the existing protection
       // list through the existing configRoot and cachedStat, without new path matching.
       inCfgDir: (p) => Boolean(configRoot(p, homes, cfgDirs)),
+      // 01MB2472W6: an account home counts even when its default config dir is absent or a dangling link
+      // (a recursive read of `~/.tmux*` on such a seat was denied). A homes root is excluded: it holds homes.
       cfgStrictParent: (p) => cfgDirs.some((cfg) => {
         if (path.dirname(cfg) !== p) return false;
         const st = cachedStat(cfg);
         return Boolean(st && st.isDirectory());
-      }),
+      }) || (homes.includes(p) && !homes.some((h) => h.startsWith(`${p}/`))),
       // 01MAKP7V4X40WFAHKSXPHECZT1: the protected names a following pattern segment could hit.
       cfgNamesAt: makeCfgNamesAt(cfgDirs),
     };
@@ -2492,14 +2530,19 @@ function resolveHomeOverride(rawVal, cwd) {
   const val = rawVal.startsWith('~') ? expandHomeVars(rawVal) : rawVal;
   if (!path.isAbsolute(val)) return null;
   const resolved = realOrLexical(val, cwd);
-  return isUnresolvedPath(resolved) ? null : resolved;
+  if (isUnresolvedPath(resolved)) return null;
+  // A home that does not exist on disk cannot be judged as outside the protected homes.
+  try { if (!fs.statSync(resolved).isDirectory()) return null; } catch { return null; }
+  return resolved;
 }
 function unwrapCommand(ws, depth = 0) {
   let i = 0;
   let homeOverride = null;
+  let cfgCleared = null; // null: untouched, true: removed or emptied, false: set to a value
   const recordAssign = (tok) => {
     const eq = tok.indexOf('=');
     if (tok.slice(0, eq) === 'HOME') homeOverride = tok.slice(eq + 1);
+    if (tok.slice(0, eq) === 'CLAUDE_CONFIG_DIR') cfgCleared = tok.slice(eq + 1) === '';
   };
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
   let cmd = path.basename(ws[i] || '');
@@ -2509,10 +2552,10 @@ function unwrapCommand(ws, depth = 0) {
       while (i < ws.length && ws[i].startsWith('-')) {
         const opt = ws[i++];
         if (opt === '--') break;
-        if (opt === '-i' || opt === '--ignore-environment' || opt === '-') homeOverride = null;
-        else if (opt === '-u' || opt === '--unset') { if (ws[i] === 'HOME') homeOverride = null; i++; }
-        else if (opt.startsWith('--unset=')) { if (opt.slice(8) === 'HOME') homeOverride = null; }
-        else if (opt.startsWith('-u') && opt.length > 2) { if (opt.slice(2) === 'HOME') homeOverride = null; }
+        if (opt === '-i' || opt === '--ignore-environment' || opt === '-') { homeOverride = null; cfgCleared = true; }
+        else if (opt === '-u' || opt === '--unset') { if (ws[i] === 'HOME') homeOverride = null; if (ws[i] === 'CLAUDE_CONFIG_DIR') cfgCleared = true; i++; }
+        else if (opt.startsWith('--unset=')) { if (opt.slice(8) === 'HOME') homeOverride = null; if (opt.slice(8) === 'CLAUDE_CONFIG_DIR') cfgCleared = true; }
+        else if (opt.startsWith('-u') && opt.length > 2) { if (opt.slice(2) === 'HOME') homeOverride = null; if (opt.slice(2) === 'CLAUDE_CONFIG_DIR') cfgCleared = true; }
         else if (opt === '-C' || opt === '--chdir') i++;
       }
       while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
@@ -2537,7 +2580,7 @@ function unwrapCommand(ws, depth = 0) {
     while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
     cmd = path.basename(ws[i] || '');
   }
-  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i, homeOverride };
+  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i, homeOverride, cfgCleared };
 }
 const HOME_EXPR_RE = /\b(?:process\.env\.HOME|homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
 const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
@@ -4691,7 +4734,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   for (let i = 0; i < cands.length; i++) {
     if (isShell(cands[i], i)) continue;
     const p = expand(cands[i], cwd);
-    const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
+    const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !(depth === 0 && pinnedSeatTool(p, fullCommand, cwd)) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd, fullCommand, runnerPins));
   const viaVar = literalVarScript(segment, fullCommand, cwd);
@@ -5309,6 +5352,71 @@ function fdExecHit(ws, payload, cwd, homes) {
   return hit;
 }
 
+// Values known at each segment. A straight-line command (no control flow, grouping or here-doc) that assigns a
+// name again gets per-segment values, so a replaced value no longer counts; anything else keeps every value seen.
+// Without a loop, function or trap nothing runs twice or later than written, so a name first assigned in a later
+// segment is still unset in this one.
+const FLOW_WORD_RE = /^(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function|!)(?:\s|$)/;
+const ASSIGN_ONLY_RE = /^(?:(?:export|readonly|declare|typeset)\s+)?(?:[A-Za-z_]\w*=(?:"[^"`]*"|'[^']*'|[^\s"'`\\])*(?:\s+|$))+$/;
+// `NAME=value command`: the value reaches that command only. 'run' when the command may itself run shell text that
+// reads it, 'plain' when it cannot, null when the assignment stays (no command word, a redirect, export, a value
+// this pattern does not read).
+const TEMP_ASSIGN_RE = /^\s*(?:(?:do|then|else|\{)\s+)*(?:[A-Za-z_]\w*=(?:"[^"`]*"|'[^']*'|[^\s"'`\\()])*\s+)+(\S+)/;
+function tempAssignKind(segment) {
+  const word = TEMP_ASSIGN_RE.exec(segment)?.[1];
+  if (!word || /^(?:\d*[<>&]|#|[A-Za-z_]\w*\+?=|(?:export|readonly|declare|typeset|local)$)/.test(word)) return null;
+  return !/^[A-Za-z][\w-]*$/.test(word) || SHELLS.has(word)
+    || /^(?:eval|source|env|command|builtin|exec|sudo|nohup|timeout|nice|xargs|time|setsid|stdbuf)$/.test(word) ? 'run' : 'plain';
+}
+function literalVarsBySegment(command, parts, given, inherited) {
+  const repeats = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap|eval)\s|\(\s*\)/.test(command);
+  const temp = given.map((s) => (repeats ? null : tempAssignKind(s)));
+  const lasting = literalVarsLasting(command, parts, given, given.map((s, i) => (temp[i] ? '' : s)), inherited, repeats);
+  return (i) => (temp[i] === 'run' ? collectLiteralVars([given[i]], lasting(i)) : lasting(i));
+}
+function literalVarsLasting(command, parts, given, segments, inherited, repeats) {
+  const all = collectLiteralVars(segments, inherited);
+  const first = new Map();
+  segments.forEach((s, i) => { for (const m of s.matchAll(/([A-Za-z_]\w*)\+?=/g)) if (!first.has(m[1])) first.set(m[1], i); });
+  const every = repeats ? () => all : (i) => {
+    const later = [...given[i].matchAll(/\$\{?!?([A-Za-z_]\w*)/g)].map((m) => m[1]).filter((n) => first.get(n) > i && !inherited?.has(n));
+    if (!later.length) return all;
+    const vars = new Map(all);
+    for (const n of later) vars.delete(n);
+    return vars;
+  };
+  if (segments.length > 200 || /<</.test(command) || given.some((s) => FLOW_WORD_RE.test(s)) || /[(){}]/.test(command.replace(/\$\{[^{}]*\}/g, ''))) return every;
+  const names = segments.flatMap((s) => (ASSIGN_ONLY_RE.test(s) ? [...s.matchAll(/(?:^|\s)([A-Za-z_]\w*)=/g)].map((m) => m[1]) : []));
+  if (new Set(names).size === names.length && !names.some((n) => inherited?.has(n))) return every;
+  const opAfter = (i) => { const op = command.slice(parts[i].end, parts[i].end + 2); return op === '&&' ? op : parts[i].sep; };
+  const at = []; let running = inherited || new Map(); let sure = false;
+  for (let i = 0; i < segments.length; i++) {
+    const prev = i ? opAfter(i - 1) : ';';
+    const next = opAfter(i);
+    sure = ASSIGN_ONLY_RE.test(segments[i]) && (prev === ';' || prev === '\n' || (prev === '&&' && (sure))) && ['', ';', '\n', '&&'].includes(next);
+    if (segments[i].includes('=')) running = collectLiteralVars([segments[i]], running, { replace: sure });
+    at.push(running);
+  }
+  return (i) => at[i];
+}
+// 01MB2472W6: re-judge an arg after literal-variable substitution. Only ever adds a
+// denial, and only when the ordinary judgment missed it and the arg still has a `$`.
+function literalVarSubHit(arg, payload, cwd, homes, opts) {
+  if (!currentLiteralVars || !currentLiteralVars.size || !String(arg).includes('$')) return null;
+  for (const sub of substituteLiteralVars(String(arg), currentLiteralVars)) {
+    if (sub === arg || sub.includes('UNKNOWN')) continue;
+    if (/\$(?!\{?HOME\b)/.test(sub)) continue;
+    for (const variant of expandArgVariants(sub)) {
+      const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
+      const target = globWord
+        ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
+        : targetDecision(variant, { ...payload, cwd }, opts);
+      if (target) { if (!deniedTrigger.has(target)) deniedTrigger.set(target, arg); return target; }
+    }
+  }
+  return null;
+}
+
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
   // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
@@ -5450,8 +5558,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // and a harmless `--dry-run` was denied. A segment is composed when its own text carries a pipe,
   // substitution or process substitution, or when the operator after it feeds its stdout on (`|`, `&&`, `||`).
   const composedAt = parts.map((p) => (p.sep === '|' || p.sep === '&') || stdoutComposed(p.text));
+  const prevLiteralVars = currentLiteralVars;
+  if (depth === 0) resetLiteralVarBudget();
+  const literalVarsAt = literalVarsBySegment(command, parts, segments, prevLiteralVars);
+  try {
   for (let si = 0; si < segments.length; si++) {
     const segment = segments[si];
+    currentLiteralVars = literalVarsAt(si);
     // This command's OWN composition. `forceComposed` marks a substitution body whose output another command
     // reads; the recursion hands that body as the whole text, so it rides on its single segment there. It must
     // NOT spread to sibling segments of a larger command — that is the same whole-text mistake as testing the
@@ -5516,11 +5629,14 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
       if (['<', '>', '>>', '>|', '&>', '&>>', '1>', '1>>', '2>', '2>>', '<<<'].includes(token) && ws[i + 1]) {
-        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<', hooksRead: HOOKS_READ_SAFE.has(cmd) });
+        const write = token !== '<' && token !== '<<<';
+        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) });
         if (target) return target;
+        const subHit = literalVarSubHit(ws[i + 1], { ...payload, cwd }, cwd, homes, { write, hooksRead: HOOKS_READ_SAFE.has(cmd), deadline });
+        if (subHit) return subHit;
       } else if (/^(?:&>>?|\d*>[>|]?|\d*<).+/.test(token)) {
         const m = token.match(/^(?:&>>?|\d*>[>|]?|\d*<)(.+)$/);
-        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>'), hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; }
+        if (m) { const write = token.includes('>'); const target = targetDecision(m[1], { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; const subHit = literalVarSubHit(m[1], { ...payload, cwd }, cwd, homes, { write, hooksRead: HOOKS_READ_SAFE.has(cmd), deadline }); if (subHit) return subHit; }
       }
     }
     if (depth < 3 && SHELLS.has(cmd)) {
@@ -5639,6 +5755,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
+      if (scriptPath && depth === 0 && pinnedSeatTool(scriptPath, command, cwd)) {
+        // Neither a shell's operands nor an unlisted command's are judged further down: judge them here.
+        for (const a of ws.slice(1)) {
+          const t = targetDecision(a.replace(/^--?[\w-]+=/, ''), here); if (t) return t;
+        }
+        skipBodyScan = true;
+      }
       if (scriptPath && depth === 0 && command === payload.tool_input?.command) {
         skipBodyScan ||= registeredCounter(command, scriptPath, here, pins);
       }
@@ -5668,6 +5791,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const isPyScript = !isShellScript && !isJsScript
           && (/^python3?(?:\.\d+)?$/.test(cmd) || /^#!\s*\S*(?:env(?:\s+-\S+)*\s+)?python3?(?:\.\d+)?(?:\s|$)/.test(text));
         const childHome = pinnedEnvPrefixed ? null : !isShellScript && parsed.homeOverride !== null
+          && (parsed.cfgCleared ?? !process.env.CLAUDE_CONFIG_DIR)
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         // redirectScriptDecision may just have judged this same script with the same cwd and dotglob state: same key, same rule
@@ -5745,13 +5869,14 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const contentAction = args.some((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a));
         const patterns = [];
         let pendingPattern = false;
+        let pendingNegated = false;
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
-          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) {
+          if (pendingPattern) { const negated = pendingNegated; pendingPattern = false; pendingNegated = false; if (!a.startsWith('-')) {
             // An unquoted glob operand is expanded by the shell in the current directory before find runs;
             // judge it as a path word, not as a find pattern filter.
             if (rawHasUnquotedGlob(rawFindArgs && rawFindArgs[i])) pathArgs.push(a);
-            else patterns.push(a);
+            else if (!negated) patterns.push(a);
             continue;
           } }
           if (a === '-D') { i++; continue; }
@@ -5774,6 +5899,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             const eq = a.indexOf('=');
             if (eq >= 0) continue;   // `-name=pat` form: the value is part of the option token
             pendingPattern = true;
+            pendingNegated = args[i - 1] === '-not' || args[i - 1] === '!';
             continue;
           }
           if (!a.startsWith('-') && !['!', '(', ')', ';', '+'].includes(a)) pathArgs.push(a);
@@ -5811,6 +5937,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             : targetDecision(variant, { ...payload, cwd }, opts);
           if (target) { if (!deniedTrigger.has(target)) deniedTrigger.set(target, arg); return target; }
         }
+        const subHit = literalVarSubHit(arg, { ...payload, cwd }, cwd, homes, opts);
+        if (subHit) return subHit;
       }
     }
     if (recursive && !excluded) {
@@ -5828,6 +5956,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
   }
+  } finally { currentLiteralVars = prevLiteralVars; }
   return null;
 }
 // Plain document writes: a command made ONLY of the lines below runs no text it writes, so a quoted here-doc body
@@ -6137,7 +6266,11 @@ function denyPresentation(payload, hit, rule) {
   const tagParts = [`規則 ${rule}`];
   if (payload.tool_name === 'Bash') {
     const seg = commandSegmentOf(String((payload.tool_input || {}).command || ''), shown || fileWord);
-    if (seg) tagParts.push(`第 ${seg} 段`);
+    if (seg) {
+      const segText = splitCommandsWithSeps(String((payload.tool_input || {}).command || ''))[seg - 1]?.text || '';
+      let redact = (s) => s; try { redact = require('./_shared/secret-patterns.js').redactOutput; } catch { /* copied-alone guard: fall back to raw segment text */ }
+      tagParts.push(`第 ${seg} 段：${redact(segText).replace(/\r?\n/g, ' ').slice(0, 100)}`);
+    }
   }
   return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown, trigger, hitSha: shown ? pathText : (trigger ? trigger.file : 'file-content') };
 }
@@ -6257,6 +6390,7 @@ function rejudgePoolNote(command, payload) {
 function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
+  currentLiteralVars = null;
   cfgDirVars.clear();
   literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear();
   lstatByPath.clear();

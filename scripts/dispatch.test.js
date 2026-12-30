@@ -38,10 +38,13 @@ function fixture(t, statuses = ['committed']) {
   const rail = path.join(root, 'rail.sh');
   fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\nn=$(wc -l < "$CALLS")\nstatus=$(sed -n "\${n}p" "$STATUSES")\nif [ "$status" = sleep ]; then sleep 5; fi\nprintf '{"status":"%s","error":"test reason","tip_verify":{"status":"pass"}}\\n' "$status"\n`);
   fs.writeFileSync(path.join(root, 'statuses'), statuses.join('\n') + '\n');
-  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, 'state'), DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50' };
+  const review = path.join(root, 'review.sh');
+  fs.writeFileSync(review, `#!/bin/bash\necho "$*" >> "$REVIEW_CALLS"\nexit "\${REVIEW_EXIT:-0}"\n`);
+  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, 'state'), DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50', DISPATCH_ENTRY_REVIEW: review, REVIEW_CALLS: path.join(root, 'review-calls') };
   const run = (...args) => spawnSync(process.execPath, [entry, id, brief, 'S', '--repo', root, '--base', 'HEAD', ...args], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
   const calls = () => fs.existsSync(env.CALLS) ? fs.readFileSync(env.CALLS, 'utf8').trim().split('\n') : [];
-  return { root, brief, run, calls, env };
+  const reviewCalls = () => fs.existsSync(env.REVIEW_CALLS) ? fs.readFileSync(env.REVIEW_CALLS, 'utf8').trim().split('\n') : [];
+  return { root, brief, run, calls, reviewCalls, env };
 }
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
 test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
@@ -254,4 +257,41 @@ test('dispatch entry sets AUTOPILOT_ENTRY_AUTO_PUBLISH=1 for the rail', t => {
   assert.equal(calls.length, 2, `expected one flag line and one arg line\n${calls.join('\n')}`);
   assert.ok(calls[0] === 'AUTOPILOT_ENTRY_AUTO_PUBLISH=1', `the rail must be spawned with the flag set to 1, saw: ${calls[0]}`);
   assert.ok(!calls[1].includes('--publish-branch'), `the entry must not pass --publish-branch\n${calls[1]}`);
+test('committed with passing tip_verify chains review once with branch and fleet-task', t => {
+  const f = fixture(t, ['committed']);
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  assert.match(f.reviewCalls()[0], /--from-branch lane\/case/);
+  assert.match(f.reviewCalls()[0], new RegExp(`--fleet-task ${id}`));
+  assert.match(f.reviewCalls()[0], /--branch lane\/case/);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'ok');
+  assert.equal(summary.review.exit, 0);
+});
+test('review stub exit 1 records failed, prints next line, dispatch still exits 0', t => {
+  const f = fixture(t, ['committed']);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--name', 'case'], { cwd: f.root, env: { ...f.env, REVIEW_EXIT: '1' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'failed');
+  assert.equal(summary.review.exit, 1);
+  assert.match(r.stdout, /下一步（審查）：bash .*--branch '?lane\/case'?/);
+});
+test('DISPATCH_ENTRY_CHAIN_REVIEW=off skips review and prints next line', t => {
+  const f = fixture(t, ['committed']);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--name', 'case'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_CHAIN_REVIEW: 'off' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 0);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'skipped');
+  assert.equal(summary.review.exit, null);
+  assert.match(r.stdout, /下一步（審查）：bash .*--branch '?lane\/case'?/);
+});
+test('verify_failed does not chain review', t => {
+  const f = fixture(t, ['verify_failed']);
+  const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 0);
 });

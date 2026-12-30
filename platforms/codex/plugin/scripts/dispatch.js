@@ -216,7 +216,20 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
-async function dispatch(o, repo, base, text, engines, redFile) {
+function chainReview(o, repo, base, usedBranch, briefPath, last) {
+  const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
+  const command = `bash ${reviewScript} --brief ${briefPath} --fleet-task ${o.id} --branch ${usedBranch} --repo-root ${repo} --base ${base} --from-branch ${usedBranch}`;
+  if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
+  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000 });
+  if (p.error) return { status: 'failed', exit: null, command };
+  return { status: p.status === 0 ? 'ok' : 'failed', exit: p.status, command };
+}
+function reviewNextLine(o, repo, base, usedBranch, briefPath, last) {
+  const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
+  console.log(`下一步（審查）：bash ${reviewScript} --brief ${briefPath} --fleet-task ${o.id} --branch ${usedBranch} --repo-root ${repo} --base ${base} --from-branch ${usedBranch}`);
+  console.log(`審查對象：分支 ${usedBranch}，tip ${last.result?.commit || '（tip 未知）'}`);
+}
+async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
@@ -264,11 +277,20 @@ async function dispatch(o, repo, base, text, engines, redFile) {
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
+<<<<<<< HEAD
   // The rail reports a commit that never reached origin as publish_unpublished (the auto-push
   // path keeps status=committed, so the summary line alone would hide it).
   const publishUnpublished = last.result?.publish_unpublished === true;
   if (publishUnpublished) console.log(`警告：有提交未推（分支 ${usedBranch}）— 見單上留言`);
   console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}) }));
+=======
+  let review;
+  if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
+    review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
+    if (review.status !== 'ok') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+  }
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(review ? { review } : {}) }));
+>>>>>>> 1b36a615064 (dispatch-hetero(cc-shim): edits on lane/chain-review-01MB3HP4)
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
@@ -317,6 +339,6 @@ async function main() {
     console.log(`主 checkout 有未提交變更（${dirtyPaths} 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工`);
     if (process.env.AUTOPILOT_CLONE_POOL_CONFIG && process.env.AUTOPILOT_CLONE_POOL_NAME) console.log('clone-pool 已啟用（AUTOPILOT_CLONE_POOL_CONFIG＋AUTOPILOT_CLONE_POOL_NAME 皆設定）：派工借用固定副本');
   }
-  return dispatch(o, repo, base, text, engines, redFile);
+  return dispatch(o, repo, base, text, engines, redFile, path.resolve(o.brief));
 }
 main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

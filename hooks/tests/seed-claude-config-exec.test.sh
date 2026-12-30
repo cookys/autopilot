@@ -436,4 +436,28 @@ assert_eq "$(left)" "1" "o: --exec refusal leaves only the pre-existing sibling"
 assert_file_exists "$PARENT/claude-config-sibling/.credentials.json" "o: --exec refusal does not touch the sibling dir"
 rm -rf "$PARENT"/claude-config-*
 
+# p. --hard-seconds bounds the child's lifetime in --exec: a 30 s child with a
+# 1 s budget is stopped by the wrapper itself (exit 124, dir removed), not left
+# to run past the deadline.
+export CLAUDE_CONFIG_DIR="$REAL"
+reset_parent
+_p_start="$(date +%s)"
+node "$SCRIPT" --parent "$PARENT" --hard-seconds 1 --exec -- sleep 30 >/dev/null 2>"$TEST_TMP/p.err"
+_p_rc=$?
+_p_elapsed=$(( $(date +%s) - _p_start ))
+assert_eq "$_p_rc" "124" "p: --exec exits 124 at the --hard-seconds deadline"
+assert_eq "$(left)" "0" "p: seeded dir removed at the deadline"
+if [ "$_p_elapsed" -gt 10 ]; then fail "p: deadline enforcement took ${_p_elapsed}s (budget 1s)"; fi
+
+# q. the token reaches the child only via the inherited environment: the
+# wrapper's own command line (what ps shows) must not carry it, and neither
+# may the child's argv.
+reset_parent
+_Q_SEEN="$TEST_TMP/q-seen"
+rm -f "$_Q_SEEN"
+CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --parent "$PARENT" --exec -- bash -c 'tr "\0" " " < "/proc/$PPID/cmdline" > "$1"; printf "\n%s\n" "$*" >> "$1"' _ "$_Q_SEEN" >/dev/null 2>&1
+assert_eq "$?" "0" "q: --exec child exits 0"
+assert_eq "$(grep -c fake-token-for-test "$_Q_SEEN" || true)" "0" "q: wrapper/child command lines do not carry the token"
+assert_eq "$(left)" "0" "q: no claude-config-* dir left"
+
 finalize_test

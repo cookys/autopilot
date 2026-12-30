@@ -19714,12 +19714,14 @@ _worker_env_file_cleanup() {
 # would keep succeeding). Normally the loader child deletes the file
 # itself and cleanup() kills this subshell.
 _worker_env_file_start_deleter() {
-  local _parent=$$ _file="$WORKER_ENV_FILE"
-  ( while [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" = "$_parent" ]; do sleep 0.2; done; rm -f -- "$_file" ) </dev/null >/dev/null 2>&1 &
+  local _parent="${BASHPID:-$$}" _file="$WORKER_ENV_FILE"
+  # sh -c so $$ inside is the deleter's own PID (in a ( ) subshell $$ is
+  # the parent's, which would delete the file immediately).
+  sh -c 'while [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d " ")" = "$1" ]; do sleep 0.2; done; rm -f -- "$2"' _ "$_parent" "$_file" </dev/null >/dev/null 2>&1 &
   _WEF_DELETER_PID=$!
 }
-_worker_env_file_is_ignored() { # $1=saved trap -p line, $2=signal: strict match only
-  [ "$1" = "trap -- '' $2" ]
+_worker_env_file_is_ignored() { # $1=saved trap -p line, $2=signal: strict match only (trap -p uses SIG prefix)
+  [ "$1" = "trap -- '' $2" ] || [ "$1" = "trap -- '' SIG$2" ]
 }
 _worker_env_file_chain() { # signal-name: delete file, then run the saved handler
   local _sig="$1" _saved="" _cmd=""

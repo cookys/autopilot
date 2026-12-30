@@ -174,17 +174,56 @@ kill -TERM $$`);
 
 test('armed TERM chains handler containing embedded quotes', () => {
   const { h } = harness(FILES[0], `
-trap 'printf %s aborted > "$(dirname "$0")/trapped2"; exit 143' TERM
+trap 'printf %s aborted > "$WEF_TEST_TP"; exit 143' TERM
 WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
 _worker_env_file_write || exit 10
 _worker_env_file_arm_traps
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
-  const dir = path.dirname(h), tp = path.join(dir, 'trapped2');
+  const tp = path.join(os.tmpdir(), 'wef-trapped-' + process.pid);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), WEF_TEST_TP: tp } });
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(tp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
   assert.ok(fs.existsSync(tp), 'quoted handler must run');
   assert.strictEqual(fs.readFileSync(tp, 'utf8'), 'aborted');
+  child.unref();
+});
+
+test('deleter does not delete env file while parent is alive', () => {
+  const { h } = harness(FILES[0], `
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+sleep 1.2
+printf done > "$(dirname "$0")/survived"`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h), fp = path.join(dir, 'filepath');
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(fp));
+  const envFile = fs.readFileSync(fp, 'utf8').trim();
+  assert.ok(fs.existsSync(envFile), 'deleter must not delete while parent alive');
+  const d2 = Date.now() + 5000;
+  while (!fs.existsSync(path.join(dir, 'survived')) && Date.now() < d2) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(path.join(dir, 'survived')));
+  assert.strictEqual(fs.existsSync(envFile), false, 'cleanup deletes at exit');
+  child.unref();
+});
+
+test('ignored TERM stays ignored after arming', () => {
+  const { h } = harness(FILES[0], `
+trap '' TERM
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+kill -TERM $$
+printf alive > "$(dirname "$0")/alive"`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h);
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(path.join(dir, 'alive')) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(path.join(dir, 'alive')), 'SIGTERM must stay ignored');
   child.unref();
 });

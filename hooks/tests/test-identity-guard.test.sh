@@ -597,5 +597,56 @@ git -C "$P3T" update-ref refs/remotes/origin/main "$C0T"
 OUT="$(p3_run_pre_push "$P3T" origin "$TIPT" "$C0T" 2>&1)"; EX=$?
 assert_eq "$EX" "1" "P3 landing(d): bad commit only on unrelated remote refused (existing ref)"
 
+# --- P4: dispatch-sandbox identity marker (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E) ---
+# The dispatch rail marks each worker worktree's OWN git dir with `autopilot-dispatch-sandbox`
+# (scripts/dispatch-hetero.sh: dispatch_sandbox_marker_write); the identity gate honours that
+# regular-file marker as a commit-identity exemption, because a dispatch worktree shares the
+# main repo's common dir and the config/TMPDIR exemption never reaches it. Fixture reuses the
+# p3_seed_hooks repo shape. RED sequence: the marker allows the snapshot-identity commit in a
+# worktree (P4-A), the same commit without the marker is refused (P4-B), and a symlinked
+# marker never exempts (P4-C).
+DSI_EMAIL='cookys@local'
+DSI="$TEST_TMP/p4-sandbox-marker"
+p3_init_repo "$DSI"
+printf 'd0\n' > "$DSI/f.txt"
+p3_try_commit "$DSI" -m dsi-base
+DSI_WT="$TEST_TMP/p4-sandbox-wt"
+git -C "$DSI" worktree add -q "$DSI_WT" -b dsi-sandbox-branch
+DSI_GITDIR="$(git -C "$DSI_WT" rev-parse --absolute-git-dir)"
+DSI_MARKER="$DSI_GITDIR/autopilot-dispatch-sandbox"
+
+# P4-A positive: the rail-written marker exempts the test-identity commit in the worktree.
+# (The env prefixes ride on p3_try_commit, like the P3 cases: a prefix on `git add -A` alone
+# would never reach `git commit`.)
+printf 'dispatch-hetero\n' > "$DSI_MARKER"
+printf 'd1\n' > "$DSI_WT/f.txt"
+OUT="$(GIT_AUTHOR_EMAIL="$DSI_EMAIL" GIT_AUTHOR_NAME=w \
+  GIT_COMMITTER_EMAIL="$P3_OWNER_EMAIL" GIT_COMMITTER_NAME=o \
+  p3_try_commit "$DSI_WT" -m dsi-marker-ok 2>&1)"; EX=$?
+assert_eq "$EX" "0" "P4-A: dispatch-sandbox marker exempts the test-identity commit in the worktree"
+echo "P4-A marker-positive: dispatch-sandbox marker exempts the test-identity commit (rc=$EX)"
+
+# P4-B negative control: same identity, same worktree, marker removed -> refused.
+rm -f "$DSI_MARKER"
+printf 'd2\n' > "$DSI_WT/f.txt"
+OUT="$(GIT_AUTHOR_EMAIL="$DSI_EMAIL" GIT_AUTHOR_NAME=w \
+  GIT_COMMITTER_EMAIL="$P3_OWNER_EMAIL" GIT_COMMITTER_NAME=o \
+  p3_try_commit "$DSI_WT" -m dsi-marker-off 2>&1)"; EX=$?
+assert_eq "$EX" "1" "P4-B: marker removed — the same test-identity commit is refused"
+assert_contains "$OUT" "test-identity-gate" "P4-B: refusal names test-identity-gate"
+echo "P4-B marker-removed: the same test-identity commit is refused without the marker (rc=$EX)"
+
+# P4-C negative control: a symlinked marker is never honoured.
+DSI_LINK_TARGET="$TEST_TMP/p4-marker-target"
+printf 'dispatch-hetero\n' > "$DSI_LINK_TARGET"
+ln -s "$DSI_LINK_TARGET" "$DSI_MARKER"
+printf 'd3\n' > "$DSI_WT/f.txt"
+OUT="$(GIT_AUTHOR_EMAIL="$DSI_EMAIL" GIT_AUTHOR_NAME=w \
+  GIT_COMMITTER_EMAIL="$P3_OWNER_EMAIL" GIT_COMMITTER_NAME=o \
+  p3_try_commit "$DSI_WT" -m dsi-marker-symlink 2>&1)"; EX=$?
+assert_eq "$EX" "1" "P4-C: a symlinked marker never exempts the test-identity commit"
+echo "P4-C marker-symlink: a symlinked marker never exempts (rc=$EX)"
+rm -f "$DSI_MARKER" "$DSI_LINK_TARGET"
+
 finalize_test
 

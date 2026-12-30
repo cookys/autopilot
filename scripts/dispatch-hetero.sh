@@ -7474,6 +7474,13 @@ run_target_precommit() {
     tree_loaded=1
     git_dir="$(git -C "$tmp" rev-parse --absolute-git-dir 2>/dev/null)"
     index_path="$(git -C "$tmp" rev-parse --path-format=absolute --git-path index 2>/dev/null)"
+    # Sandbox identity marker before the hook runs (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E):
+    # the target repo's test-identity gate exempts a worktree whose git dir carries the
+    # rail's marker. Best-effort; skipped when the helper is not defined in this context
+    # (the detached child re-declares only the carried names via its declare -f list).
+    if declare -F dispatch_sandbox_marker_write >/dev/null 2>&1; then
+      dispatch_sandbox_marker_write "$tmp" || true
+    fi
     timeout --signal=TERM --kill-after=2 "${timeout_s}s" env GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp" GIT_INDEX_FILE="$index_path" \
       bash -c 'cd "$1" && exec "$2"' bash "$tmp" "$hook" </dev/null >>"$out" 2>&1 || rc=$?
   fi
@@ -17813,6 +17820,30 @@ MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerpr
 MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 build_hands_git_env
 
+# dispatch_sandbox_marker_write <worktree>: best-effort marker for the test-identity gate's
+# dispatch-sandbox exemption (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E). The gate
+# (.githooks/lib/test-identity-gate.sh) honours a regular file `autopilot-dispatch-sandbox`
+# in the worktree's OWN git dir (`git rev-parse --absolute-git-dir`) as exempt from the
+# commit-identity check: the rail's workers commit under the snapshot identity
+# (IDENTITY_SNAP_*), which the identity rule judges a test identity, and a dispatch worktree
+# shares the main repo's common dir, so the config/TMPDIR exemption never reaches it.
+# Never fails the dispatch: every failure path prints a NOTE and returns 0. No cleanup
+# needed — `git worktree remove` takes the per-worktree git dir (marker included) with it.
+dispatch_sandbox_marker_write() { # <worktree>
+  local wt="${1-}" gd marker
+  [ -n "$wt" ] || return 0
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+  if [ -z "$gd" ]; then
+    printf 'dispatch-hetero: NOTE: cannot resolve the git dir of %s; sandbox identity marker not written\n' "$wt" >&2
+    return 0
+  fi
+  marker="$gd/autopilot-dispatch-sandbox"
+  if ! printf 'dispatch-hetero\n' > "$marker" 2>/dev/null; then
+    printf 'dispatch-hetero: NOTE: cannot write the sandbox identity marker %s; continuing without it\n' "$marker" >&2
+  fi
+  return 0
+}
+
 if [ "$WORKTREE_REUSED" -eq 0 ]; then _dispatch_sweep_inflight; fi
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
@@ -18101,6 +18132,11 @@ elif [ "$WORKTREE_REUSED" -eq 0 ]; then
     fi
   fi
 fi
+# Sandbox identity marker (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): the worktree exists now
+# (fresh add or --reuse-worktree attach) and the worker has not started — write the
+# test-identity gate's exemption marker into the worktree's git dir. Best-effort: a write
+# failure must never fail the dispatch.
+dispatch_sandbox_marker_write "$WT" || true
 # Git stores sparse settings in the linked worktree's config; verify that its
 # worktreeConfig upgrade did not change the caller's effective setting.
 # --reuse-worktree keeps the retained worktree's existing sparse state (never reconfigure it).

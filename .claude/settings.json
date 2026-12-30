@@ -22,6 +22,9 @@
     "dataviz": "off",
     "update-config": "off",
     "keybindings-help": "off",
-    "fewer-permission-prompts": "off"
+    "fewer-permission-prompts": "off",
+    "loop": "off",
+    "run": "off",
+    "init": "off"
   }
 }

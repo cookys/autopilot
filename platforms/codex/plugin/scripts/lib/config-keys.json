@@ -6344,6 +6344,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": 2000,
+      "readers": [
+        "scripts/lib/safe-delete.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Milliseconds between safe-delete's first judgment and the pre-delete re-judge on delete paths; integer >= 0, 0 disables the wait. Tests set 0; production default 2000."
+    },
+    {
       "name": "AUTOPILOT_SETTLE_MS",
       "kind": "env",
       "audience": "internal",

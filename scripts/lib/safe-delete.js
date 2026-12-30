@@ -220,7 +220,37 @@ function createContext(opts = {}) {
     remoteCache: new Map(),
     defaultBranchCache: new Map(),
     junkCache: new Map(),
+    // Test seam: injected re-check delay (called with the resolved ms).
+    // Production default waits DEFAULT_RECHECK_DELAY_MS between the first
+    // judgment and the pre-delete re-check; see awaitRecheckDelay.
+    recheckDelay: typeof opts.recheckDelay === 'function' ? opts.recheckDelay : null,
   };
+}
+
+// Seconds-scale gap between the first judgment and the pre-delete
+// re-judgment on delete paths only, so a state change (dirty file, new
+// process, moved tip) has time to become visible to the second query.
+// Judge-only paths never call this. Default 2000ms; override with
+// AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS (integer >= 0; 0 disables).
+const DEFAULT_RECHECK_DELAY_MS = 2000;
+
+function recheckDelayMs(env = process.env) {
+  const raw = env && env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  // Strict decimal only: Number(' ') === 0 would silently disable the gap,
+  // and '0x10'/'1e3' are not the documented integer contract.
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return DEFAULT_RECHECK_DELAY_MS;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_RECHECK_DELAY_MS;
+}
+
+function awaitRecheckDelay(ctx, env = process.env) {
+  const ms = recheckDelayMs(env);
+  if (ctx && typeof ctx.recheckDelay === 'function') {
+    ctx.recheckDelay(ms);
+    return ms;
+  }
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return ms;
 }
 
 function normalizeCtx(ctx) {
@@ -236,6 +266,7 @@ function normalizeCtx(ctx) {
   if (!(ctx.defaultBranchCache instanceof Map)) ctx.defaultBranchCache = new Map();
   if (!(ctx.junkCache instanceof Map)) ctx.junkCache = new Map();
   if (!Object.prototype.hasOwnProperty.call(ctx, 'procSnapshot')) ctx.procSnapshot = null;
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'recheckDelay')) ctx.recheckDelay = null;
   return ctx;
 }
 
@@ -2973,7 +3004,90 @@ function pinDetachedHead(owner, wt, judgment) {
 // worktree whose commit is not an ancestor of the remote mainline is judged
 // not_merged and kept — listed only, never deleted.
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode } = {}) {
+// Post-delay merge re-check for deleteWorktree: re-run the remote-trunk
+// merge leg for the FIRST judgment's tips on cleared caches, so a trunk
+// moved or force-pushed during the delay keeps the tree. It deliberately
+// does not re-read HEAD, branch, cleanliness, use or root queries — those
+// are re-checked by preDeleteRecheck, and judging them here would mask
+// that guard (and its mutant proofs). Returns a fresh {head, branch} for
+// the caller's identity re-check, or {keep} when the merge leg fails.
+function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {
+  if (registeredMode || !judgment0.head) return null;
+  const tips = [judgment0.head];
+  if (judgment0.branch) {
+    const tipProbe = classifiedRefProbe(owner, `refs/heads/${judgment0.branch}`);
+    if (tipProbe.state === 'ok') tips.push(tipProbe.sha);
+    else if (tipProbe.state === 'missing') {
+      return { keep: { ...judgment0, deletable: false, reasons: ['git_metadata_missing'], removed: false } };
+    } else {
+      return { keep: { ...judgment0, deletable: false, reasons: ['status_unknown'], removed: false } };
+    }
+  }
+  const originState = repoOriginState(owner);
+  if (originState === 'unknown') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['merge_unknown'], removed: false } };
+  }
+  if (originState === 'no') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['no_remote_backup'], removed: false } };
+  }
+  const merge = checkMerged(owner, tips, freshCtx);
+  if (merge.status === 'not_merged') {
+    return {
+      keep: {
+        ...judgment0,
+        deletable: false,
+        reasons: ['not_merged'],
+        unmerged: merge.unmerged || emptyUnmerged(),
+        removed: false,
+      },
+    };
+  }
+  if (merge.status !== 'merged') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['merge_unknown'], removed: false } };
+  }
+  // Fresh HEAD/branch for the identity re-check only (no judgment here).
+  const headRun = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  return {
+    head: headRun.status === 0 && headRun.stdout ? headRun.stdout : judgment0.head,
+    branch: branchRun.status === 0 && branchRun.stdout ? normalizeBranch(branchRun.stdout) : judgment0.branch,
+  };
+}
+
+// Registered-list counterpart of recheckMergeAfterDelay: after the gap,
+// re-verify only the registered legs the first judgment proved — live HEAD,
+// attached-branch tip, and containment on the registered remote branch.
+// A full re-judgment here would spend the root-query two-ask protocol
+// preDeleteRecheck still needs; cleanliness/use stay with it.
+function recheckRegisteredAfterDelay(wt, registeredItem, judgment0, allowLocalRemote) {
+  if (!registeredItem || !judgment0.head) return null;
+  const headRun = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (headRun.status !== 0 || !headRun.stdout || headRun.stdout !== judgment0.head) {
+    return { keep: { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false } };
+  }
+  const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = branchRun.status === 0 && branchRun.stdout ? normalizeBranch(branchRun.stdout) : null;
+  if (branch) {
+    const tip = classifiedRefProbe(registeredItem.repo, `refs/heads/${branch}`);
+    if (tip.state !== 'ok' || tip.sha !== registeredItem.head) {
+      return { keep: { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false } };
+    }
+  }
+  const remote = registeredRemoteLeg({
+    repo: registeredItem.repo,
+    remote: registeredItem.remote,
+    remoteBranch: registeredItem.remote_branch,
+    head: registeredItem.head,
+    remoteRepo: registeredItem.remote_repo,
+    allowLocalRemote: allowLocalRemote === true,
+  });
+  if (!remote.ok) {
+    return { keep: { ...judgment0, deletable: false, reasons: ['not_on_registered_branch'], removed: false } };
+  }
+  return { head: judgment0.head, branch };
+}
+
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, registeredItem, registrationCheck } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -2982,6 +3096,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
     removeTimeoutMs: c.removeTimeoutMs,
+    recheckDelay: c.recheckDelay || null,
   });
   if (!worktreePath || typeof worktreePath !== 'string') {
     return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode }), removed: false };
@@ -3051,25 +3166,25 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // sdgap1-1225 #1: the shared rule's own merge verdict is final — the caller's
     // integration-ref verdict is no longer adopted even for a repo with no
     // origin; a no-origin repo keeps with no_remote_backup inside the judgment.
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
+    const judgment0 = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     // The merge leg is the rule's OWN final verdict, never the caller's: not_merged and
     // merge_unknown keep the tree even when the caller (repo-residue-sweep's release
     // condition) already judged the tip against a pinned remote mainline. The caller's
     // verdict is the first gate, not a bypass — a tip that moved or a trunk that moved
     // since the scan is caught here, under the lifetime lock, right before the removal.
-    if (!judgment.deletable) return { ...judgment, removed: false };
-    if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
-      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+    if (!judgment0.deletable) return { ...judgment0, removed: false };
+    if (headAtEntrySha && judgment0.head && judgment0.head !== headAtEntrySha) {
+      return { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false };
     }
-    if (expect && typeof expect.head === 'string' && expect.head && judgment.head && judgment.head !== expect.head
+    if (expect && typeof expect.head === 'string' && expect.head && judgment0.head && judgment0.head !== expect.head
         && expect.branch == null && expect.markerSha256 == null && /^0{40,64}$/.test(expect.head) === false) {
-      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+      return { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false };
     }
-    if (expectedIdentityMismatch(expect, judgment, wt)) {
+    if (expectedIdentityMismatch(expect, judgment0, wt)) {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
         removed: false,
         error: 'identity_changed',
       };
@@ -3084,16 +3199,62 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // first snapshot — or that re-appears on a reused pid — cannot be
     // proven the process the first snapshot saw, so it stays unknown
     // and keeps the target.
-    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
+    // Gap between the judgment above and the pre-delete re-check below:
+    // seconds, not milliseconds, so a state change can surface there.
+    // Registered-list callers also re-judge the registered remote leg
+    // across their own delay before calling here; the gap below is still
+    // paid, so the locked judgment and preDeleteRecheck are never
+    // back-to-back, and the registered legs are re-verified after it.
+    awaitRecheckDelay(freshCtx);
+    // Re-check the merge leg on fresh remote evidence after the gap: the
+    // first judgment cached the trunk, and a trunk moved or force-pushed
+    // during the delay must keep the tree. Cleanliness, lock and use are
+    // re-checked exclusively by preDeleteRecheck below.
+    if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+    if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
+    const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
+    if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
+    // Identity (branch / marker) was checked before the delay; a branch
+    // switch at the same commit during the gap must also keep the tree.
+    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
+      return {
+        ...judgment0,
+        deletable: false,
+        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
+        removed: false,
+        error: 'identity_changed',
+      };
+    }
+    if (registeredItem) {
+      const regRecheck = recheckRegisteredAfterDelay(wt, registeredItem, judgment0, c.allowLocalRemote);
+      if (regRecheck && regRecheck.keep) return { ...regRecheck.keep, removed: false };
+    }
+    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
     if (gitDirRun.status !== 0 || !gitDirRun.stdout) {
-      return { ...judgment, removed: false, error: 'exclude_unavailable' };
+      return { ...judgment0, removed: false, error: 'exclude_unavailable' };
     }
     const exclude = writeRemoveExcludes(gitDirRun.stdout, wt, freshCtx);
-    if (exclude.error) return { ...judgment, removed: false, error: exclude.error };
+    if (exclude.error) return { ...judgment0, removed: false, error: exclude.error };
     let outcome;
     try {
+      // Registered-list only: the delays above can outlive the
+      // registration deadline. Revalidate it here, with no further wait
+      // between this check and the removal, or an expired registration
+      // would still authorize the deletion.
+      if (typeof registrationCheck === 'function') {
+        let reg;
+        try { reg = registrationCheck(); } catch { reg = { ok: false }; }
+        if (!reg || reg.ok !== true) {
+          return {
+            ...judgment0,
+            deletable: false,
+            reasons: dedupeReasons([...judgment0.reasons, 'registration_invalid']),
+            removed: false,
+          };
+        }
+      }
       // Final fast cwd re-scan, ahead of the mount check: between the full
       // scans and here a process can still walk into the target. A cwd at
       // or inside the target keeps it; an unreadable process table stays
@@ -3103,10 +3264,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);
       if (cwdInside !== false) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
           reasons: dedupeReasons([
-            ...judgment.reasons,
+            ...judgment0.reasons,
             ...(cwdInside === true ? ['in_use'] : []),
             ...(cwdInside === null ? ['use_unknown'] : []),
           ]),
@@ -3120,10 +3281,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       const mountInside = ownMountInsideTarget(freshCtx.procRoot, wt);
       if (mountInside === true || mountInside === null) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
           reasons: dedupeReasons([
-            ...judgment.reasons,
+            ...judgment0.reasons,
             ...(mountInside === true ? ['in_use'] : []),
             ...(mountInside === null ? ['use_unknown'] : []),
           ]),
@@ -3132,12 +3293,12 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       }
       // Pin a detached or non-tip HEAD under a create-only archive ref
       // before anything is removed; a pin failure keeps the worktree.
-      const pin = pinDetachedHead(owner, wt, judgment);
+      const pin = pinDetachedHead(owner, wt, judgment0);
       if (pin.error) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
-          reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+          reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
           removed: false,
           error: `archive_pin_failed:${pin.error}`,
         };
@@ -3146,7 +3307,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     } finally {
       try { fs.unlinkSync(exclude.file); } catch { /* removed with admin dir or already gone */ }
     }
-    if (outcome.state === 'removed') return { ...judgment, removed: true };
+    if (outcome.state === 'removed') return { ...judgment0, removed: true };
     // From here on the removal has STARTED: git may already have deleted
     // tracked files or dropped its own registration even when it exits
     // nonzero or is killed on the timeout. A remaining directory must
@@ -3156,10 +3317,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     })();
     if (outcome.state === 'unknown') {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
         reasons: dedupeReasons([
-          ...judgment.reasons,
+          ...judgment0.reasons,
           'use_unknown',
           ...(dirRemains ? ['partial_removal'] : []),
         ]),
@@ -3170,15 +3331,15 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     }
     if (dirRemains) {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'partial_removal']),
+        reasons: dedupeReasons([...judgment0.reasons, 'partial_removal']),
         removed: false,
         partialPath: wt,
         error: outcome.stderr || outcome.stdout || 'worktree_remove_failed',
       };
     }
-    return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
+    return { ...judgment0, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
   } finally {
     held.release();
   }
@@ -3192,6 +3353,7 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
     rootQueryResults: c.rootQueryResults || null,
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
+    recheckDelay: c.recheckDelay || null,
   });
   // sdgap1-1225 #1: the caller's merge verdict is no longer adopted — the shared
   // rule's remote-mainline legs decide, and a repo with no origin keeps with
@@ -3200,11 +3362,21 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   const expectTip = expect && typeof expect === 'object' && !Array.isArray(expect)
     ? expect.tip
     : undefined;
-  const judgment = judgeBranch({
+  let judgment = judgeBranch({
     repo: repoArg,
     branch: branchArg,
     ctx: freshCtx,
   });
+  if (!judgment.deletable) return { ...judgment, removed: false };
+  // Seconds-scale gap, then re-judge: a tip that moved during the gap
+  // (e.g. an unmerged commit landed) must keep the branch.
+  awaitRecheckDelay(freshCtx);
+  // The second judgment must re-read the remote: the first judgment cached
+  // the trunk (remoteCache/defaultBranchCache), and a trunk moved or
+  // force-pushed during the delay must not be judged on stale evidence.
+  if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+  if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
+  judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   // residued6-1224 #6: bind the deletion to the tip the caller scanned. A
   // judgment tip that differs from it keeps the branch (tip_changed), and the
@@ -3654,6 +3826,17 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
           row.deletable = false;
           row.reasons = j.reasons;
         } else {
+          // Seconds-scale gap, then re-judge the registered remote leg: a
+          // remote branch force-pushed away during the delay must keep the
+          // tree. deleteWorktree pays its own gap as well, and re-verifies
+          // the registered legs after it.
+          awaitRecheckDelay(ctx);
+          const j2 = judgeRegisteredWorktree({ item: { ...item, repo: itemRepo }, ctx });
+          if (!j2.deletable) {
+            row.deletable = false;
+            row.reasons = j2.reasons;
+          } else {
+          const j = j2;
           // Record-first: an intent row carrying the pre-delete head must land
           // before deleteWorktree; no readable head or no writable record
           // keeps the tree and reports removal_record_failed.
@@ -3682,6 +3865,8 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
               ctx,
               expect: { head: item.head, branch: null, markerSha256: null },
               registeredMode: true,
+              registeredItem: { ...item, repo: itemRepo },
+              registrationCheck: () => verifyRegistration({ task, msgId: registration, listSha256 }),
             });
             row.deletable = d.deletable;
             row.reasons = d.reasons;
@@ -3714,6 +3899,7 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
                 registration,
               });
             }
+          }
           }
         }
       }
@@ -3983,6 +4169,9 @@ function suggestArchiveRefDelete(repo, ref, oldValue) {
 
 module.exports = {
   SCHEMA,
+  DEFAULT_RECHECK_DELAY_MS,
+  recheckDelayMs,
+  awaitRecheckDelay,
   REASON_CODES,
   DISPATCH_JUNK_DIRS,
   createContext,

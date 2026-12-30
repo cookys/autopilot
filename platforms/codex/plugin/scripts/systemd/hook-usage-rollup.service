@@ -10,5 +10,6 @@ Type=oneshot
 UnsetEnvironment=AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 StandardInput=null
 ExecStart=/usr/bin/env bash @REPO_PATH@/scripts/dispatch-usage-push.sh --roll-only
-ExecStart=-/usr/bin/env node @REPO_PATH@/scripts/usage-metrics-push.js
+# Own limit below TimeoutStartSec: the leading - ignores an exit code, not a unit timeout.
+ExecStart=-/usr/bin/env timeout 60 node @REPO_PATH@/scripts/usage-metrics-push.js
 TimeoutStartSec=120

@@ -16,20 +16,30 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 GITCFG="${TMP_ROOT}/gitconfig"; : > "$GITCFG"
 export GIT_CONFIG_GLOBAL="$GITCFG" GIT_CONFIG_SYSTEM="$GITCFG"
 export HOME="${TMP_ROOT}/home"; mkdir -p "$HOME"
+unset AUTOPILOT_DISABLE_PUBLISH_BRANCH
 
-# Extract the guard family + the push choke point verbatim from the source.
-GUARD_EXTRACT="${TMP_ROOT}/guard-fns.sh"
-awk '/^publish_public_dest_host\(\)/{f=1} f{print} f&&/^\}$/&&prev~/return 0/{exit} {prev=$0}' "$SRC" > "$GUARD_EXTRACT"
+# Extract each guard function individually: from its ^<fn>() line to just before
+# the next top-level function definition (the guard embeds a node heredoc whose
+# bare `}` lines make a ^}-anchored range truncate it).
+GUARD_EXTRACT="${TMP_ROOT}/guard-fns.sh"; : > "$GUARD_EXTRACT"
+for _fn in publish_public_dest_host publish_public_ssh_hostname publish_public_norm_host publish_public_dest_repo publish_public_guard; do
+  _start="$(grep -n "^${_fn}() {" "$SRC" | head -1 | cut -d: -f1)"
+  _next="$(awk -v s="$_start" 'NR>s && /^[a-z_][a-z0-9_]*\(\) \{/ {print NR; exit}' "$SRC")"
+  [ -n "$_start" ] && [ -n "$_next" ] || { echo "FAIL: cannot bound $_fn"; exit 1; }
+  sed -n "${_start},$((_next - 1))p" "$SRC" >> "$GUARD_EXTRACT"
+done
 CHOK_E="${TMP_ROOT}/chokepoint-fn.sh"
 awk '/^publish_candidate_branch\(\)/{f=1} f{print} f&&/^\}$/{exit}' "$SRC" > "$CHOK_E"
 [ -s "$GUARD_EXTRACT" ] && [ -s "$CHOK_E" ] || { echo "FAIL: extraction empty"; exit 1; }
+bash -n "$GUARD_EXTRACT" && bash -n "$CHOK_E" || { echo "FAIL: extraction syntax"; exit 1; }
+bash -c 'source "$1"; for f in publish_public_dest_host publish_public_ssh_hostname publish_public_norm_host publish_public_dest_repo publish_public_guard; do declare -F "$f" >/dev/null || { echo "missing $f"; exit 1; }; done' _ "$GUARD_EXTRACT" || { echo "FAIL: guard extraction incomplete"; exit 1; }
 
 R="${TMP_ROOT}/repo"; git init -q "$R"
 git -C "$R" config user.name t; git -C "$R" config user.email t@t.t
 printf 'x\n' > "$R/x"; git -C "$R" add x; git -C "$R" commit -qm init
 SHA="$(git -C "$R" rev-parse HEAD)"
-# Public destination: ssh alias resolving (via ssh -G) to github.com, never contacted.
-git -C "$R" remote add origin git@github-autopilot:cookys/autopilot.git
+# Public destination: explicit github.com (hermetic — no ssh alias / home config).
+git -C "$R" remote add origin https://github.com/example/public-repo.git
 # Private local destination for the kill-switch case (host is a path, not github.com).
 git init -q --bare "${TMP_ROOT}/private.git"
 git -C "$R" remote add private "${TMP_ROOT}/private.git"
@@ -55,6 +65,11 @@ check "github.com destination refused" 1 "$rc" "publish_public_refused" "$out"
 out="$(cd "$R" && AUTOPILOT_DISABLE_PUBLISH_BRANCH=1 SELF_DIR="$REPO_ROOT/scripts" REPO_ROOT="$R" BRANCH="lane/test" \
   bash -c 'base_repo_git() { git -C "$REPO_ROOT" "$@"; }; source "$1"; source "$2"; publish_candidate_branch private "$3"' _ "$GUARD_EXTRACT" "$CHOK_E" "$SHA" 2>&1)"; rc=$?
 check "kill switch refuses local destination" 1 "$rc" "AUTOPILOT_DISABLE_PUBLISH_BRANCH" "$out"
+
+# 2b. Kill switch matching is case-insensitive (TRUE also refuses).
+out="$(cd "$R" && AUTOPILOT_DISABLE_PUBLISH_BRANCH=TRUE SELF_DIR="$REPO_ROOT/scripts" REPO_ROOT="$R" BRANCH="lane/test" \
+  bash -c 'base_repo_git() { git -C "$REPO_ROOT" "$@"; }; source "$1"; source "$2"; publish_candidate_branch private "$3"' _ "$GUARD_EXTRACT" "$CHOK_E" "$SHA" 2>&1)"; rc=$?
+check "kill switch TRUE refuses local destination" 1 "$rc" "AUTOPILOT_DISABLE_PUBLISH_BRANCH" "$out"
 
 # 3. Guard function missing -> fail closed, no push.
 out="$(cd "$R" && SELF_DIR="$REPO_ROOT/scripts" REPO_ROOT="$R" BRANCH="lane/test" \

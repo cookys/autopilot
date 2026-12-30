@@ -2984,6 +2984,25 @@ test('publish public guard: an internal (public) repo is refused on the control 
   assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
 });
 
+test('publish kill switch: AUTOPILOT_DISABLE_PUBLISH_BRANCH refuses on the control rail before any task', { timeout: 90000 }, () => {
+  const dir = mk('pubks-ctl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  // Private registry: only the kill switch can refuse this publication.
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'private');
+  env.AUTOPILOT_DISABLE_PUBLISH_BRANCH = '1';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubks-ctl', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `kill switch must refuse\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_branch_disabled', combined);
+  assert.match(parsed.error || '', /AUTOPILOT_DISABLE_PUBLISH_BRANCH/, `refusal must name the switch\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch with kill switch set\n${calls}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `kill switch must never push\n${combined}`);
+});
+
 test('publish public guard: an internal (public) repo is refused on the local rail before the worktree', { timeout: 90000 }, () => {
   const dir = mk('pubrefuse-local-');
   const fx = setupFixture(dir, { target: null, executor: 'ok', preReceiveCount: true });

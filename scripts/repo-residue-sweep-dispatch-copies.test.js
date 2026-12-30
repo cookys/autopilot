@@ -331,6 +331,39 @@ test('age follows newest commit, not top-level directory mtime', (t) => {
   assert.deepEqual(row.reasons, ['too_recent']);
 });
 
+test('recent commit reachable only through a local tag makes clone too recent', (t) => {
+  const f = fixture(t);
+  f.gitAt(f.dir, new Date(Date.parse(now) - 3600000).toISOString(), 'commit', '--allow-empty', '-m', `fresh\n\nFleet-Task: ${id}`);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
+  git(f.dir, ['tag', 'recent-tag']);
+  git(f.dir, ['checkout', 'develop']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.age_hours, 1);
+  assert.ok(row.reasons.includes('too_recent'), JSON.stringify(row.reasons));
+});
+
+test('dispatchCopyAgeMs returns unknown when a required git read fails', () => {
+  const ok = (out) => ({ ok: true, out, err: '', status: 0 });
+  const fail = { ok: false, out: '', err: 'boom', status: 128 };
+  const runFor = (overrides) => (dir, args) => {
+    if (args[0] === 'for-each-ref') return overrides.refs ?? ok('refs/heads/develop 1111111111111111111111111111111111111111\n');
+    if (args[0] === 'log') return overrides.log ?? ok('1000');
+    return fail;
+  };
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({})), 1000 * 1000);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: fail })), null);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ log: fail })), null);
+  // A stash reflog entry is a required read too: tip time alone is not enough.
+  const withStash = (overrides) => (dir, args) => {
+    if (args[0] === 'for-each-ref') return overrides.refs ?? ok('refs/stash 2222222222222222222222222222222222222222\n');
+    if (args[0] === 'log' && args.includes('-g')) return overrides.stash ?? ok('3000\n');
+    if (args[0] === 'log') return overrides.log ?? ok('1000');
+    return fail;
+  };
+  assert.equal(sweep.dispatchCopyAgeMs('/x', withStash({})), 3000 * 1000);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', withStash({ stash: fail })), null);
+});
+
 test('--root and --copy are scanned as a union', (t) => {
   const f = fixture(t);
   const otherRoot = path.join(f.root, 'seat-tmp', 'other-seat');

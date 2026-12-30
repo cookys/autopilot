@@ -3777,7 +3777,7 @@ function dispatchMainline(dir, run) {
   for (const line of locals.out.split('\n')) {
     const m = line.match(/^(\S+) ([a-f0-9]+)$/);
     if (!m) continue;
-    const [, tip] = m;
+    const [, ref, tip] = m;
     if (originOids.has(tip)) continue;
     let covered = false;
     for (const [, oid] of all) {
@@ -3785,7 +3785,27 @@ function dispatchMainline(dir, run) {
       if (r.ok) { covered = true; break; }
       if (r.status !== 1) return { reason: 'git_unreadable' };
     }
-    if (!covered) return { reason: m[1] === 'refs/stash' ? 'unpushed_stash' : 'unpushed_branch', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+    if (!covered) return { reason: ref === 'refs/stash' ? 'unpushed_stash' : 'unpushed_branch', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+  }
+  // Earlier stash entries live only in the refs/stash reflog; the tip is not
+  // necessarily an ancestor of (or containing) them, so check every entry.
+  if (locals.out.split('\n').some(line => line.startsWith('refs/stash '))) {
+    const stashLog = run(dir, ['log', '-g', '--format=%H', 'refs/stash']);
+    if (!stashLog.ok) return { reason: 'git_unreadable' };
+    const seen = new Set();
+    for (const line of stashLog.out.split('\n')) {
+      const tip = line.trim();
+      if (!/^[a-f0-9]+$/.test(tip) || seen.has(tip)) continue;
+      seen.add(tip);
+      if (originOids.has(tip)) continue;
+      let covered = false;
+      for (const [, oid] of all) {
+        const r = run(dir, ['merge-base', '--is-ancestor', tip, oid]);
+        if (r.ok) { covered = true; break; }
+        if (r.status !== 1) return { reason: 'git_unreadable' };
+      }
+      if (!covered) return { reason: 'unpushed_stash', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+    }
   }
   return { mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
 }
@@ -3805,14 +3825,42 @@ function fetchTaskStatesBatch() {
   } catch { return new Map(); }
 }
 
-// Newest committer time over HEAD and every local branch / stash tip:
-// committing or pushing updates this, the top-level directory mtime does not.
+// Newest committer time over HEAD and every local ref (branches, stash,
+// tags, remotes): committing or pushing updates this, the top-level
+// directory mtime does not. Fail closed: if any required read fails, the
+// age is unknown (null) rather than reported from whichever read succeeded.
 function dispatchCopyAgeMs(dir, run) {
+  const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+  if (!refs.ok) return null;
   const stamps = [];
-  const refs = run(dir, ['for-each-ref', '--format=%(committerdate:unix)', 'refs/heads/', 'refs/stash']);
-  if (refs.ok) for (const line of refs.out.split('\n')) { const n = Number(line.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  for (const line of refs.out.split('\n')) {
+    if (!line.trim()) continue;
+    const m = line.match(/^(\S+) ([a-f0-9]+)$/);
+    if (!m) return null;
+    const r = run(dir, ['log', '-1', '--format=%ct', m[2]]);
+    if (!r.ok) return null;
+    const n = Number(r.out.trim());
+    if (!Number.isFinite(n) || n <= 0) return null;
+    stamps.push(n * 1000);
+  }
   const head = run(dir, ['log', '-1', '--format=%ct', 'HEAD']);
-  if (head.ok) { const n = Number(head.out.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  if (!head.ok) return null;
+  const hn = Number(head.out.trim());
+  if (!Number.isFinite(hn) || hn <= 0) return null;
+  stamps.push(hn * 1000);
+  // Stash reflog entries are not covered by the refs/stash tip read above;
+  // any entry unreadable makes the age unknown, and the newest entry time
+  // (not only the tip's) bounds the age.
+  if (refs.out.split('\n').some(line => line.startsWith('refs/stash '))) {
+    const stashLog = run(dir, ['log', '-g', '--format=%ct', 'refs/stash']);
+    if (!stashLog.ok) return null;
+    for (const line of stashLog.out.split('\n')) {
+      if (!line.trim()) continue;
+      const n = Number(line.trim());
+      if (!Number.isFinite(n) || n <= 0) return null;
+      stamps.push(n * 1000);
+    }
+  }
   return stamps.length ? Math.max(...stamps) : null;
 }
 
@@ -3829,10 +3877,31 @@ function judgeDispatchCopy(dir, {
     if (first.reason) reasons.add(first.reason);
     if (!first.mergeBase && !first.reason) reasons.add('git_unreadable');
     else if (first.mergeBase) {
-      const log = run(dir, ['log', '--format=%B', `${first.mergeBase}..HEAD`]);
-      if (!log.ok) reasons.add('git_unreadable');
+      // Extract from merge-base..tip for every local branch (checked-out and
+      // side branches alike), plus HEAD itself for detached HEADs.
+      const targets = [['HEAD', first.head]];
+      const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/']);
+      if (!locals.ok) reasons.add('git_unreadable');
       else {
-        row.task_ids = [...new Set([...log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)].map(m => m[1]))];
+        for (const line of locals.out.split('\n')) {
+          const m = line.match(/^(refs\/heads\/\S+) ([a-f0-9]+)$/);
+          if (m && m[2] !== first.head) targets.push([m[1], m[2]]);
+        }
+      }
+      const ids = [];
+      if (!reasons.has('git_unreadable')) {
+        for (const [name, tip] of targets) {
+          const base = name === 'HEAD' ? { ok: true, out: first.mergeBase } : run(dir, ['merge-base', `origin/${first.mainline}`, tip]);
+          if (!base.ok || !base.out.trim()) { reasons.add('git_unreadable'); break; }
+          const log = run(dir, ['log', '--format=%B', `${base.out.trim()}..${tip}`]);
+          if (!log.ok) { reasons.add('git_unreadable'); break; }
+          for (const m of log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)) {
+            if (!ids.includes(m[1])) ids.push(m[1]);
+          }
+        }
+      }
+      if (!reasons.has('git_unreadable')) {
+        row.task_ids = ids;
         if (!row.task_ids.length) reasons.add('task_id_unknown');
         for (const id of row.task_ids) {
           let state;
@@ -4333,7 +4402,7 @@ function main() {
 }
 
 module.exports = {
-  judgeDispatchCopy, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
+  judgeDispatchCopy, dispatchCopyAgeMs, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
 // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper

@@ -3777,7 +3777,7 @@ function dispatchMainline(dir, run) {
   for (const line of locals.out.split('\n')) {
     const m = line.match(/^(\S+) ([a-f0-9]+)$/);
     if (!m) continue;
-    const [, tip] = m;
+    const [, ref, tip] = m;
     if (originOids.has(tip)) continue;
     let covered = false;
     for (const [, oid] of all) {
@@ -3785,7 +3785,7 @@ function dispatchMainline(dir, run) {
       if (r.ok) { covered = true; break; }
       if (r.status !== 1) return { reason: 'git_unreadable' };
     }
-    if (!covered) return { reason: m[1] === 'refs/stash' ? 'unpushed_stash' : 'unpushed_branch', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+    if (!covered) return { reason: ref === 'refs/stash' ? 'unpushed_stash' : 'unpushed_branch', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
   }
   return { mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
 }
@@ -3805,14 +3805,29 @@ function fetchTaskStatesBatch() {
   } catch { return new Map(); }
 }
 
-// Newest committer time over HEAD and every local branch / stash tip:
-// committing or pushing updates this, the top-level directory mtime does not.
+// Newest committer time over HEAD and every local ref (branches, stash,
+// tags, remotes): committing or pushing updates this, the top-level
+// directory mtime does not. Fail closed: if any required read fails, the
+// age is unknown (null) rather than reported from whichever read succeeded.
 function dispatchCopyAgeMs(dir, run) {
+  const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+  if (!refs.ok) return null;
   const stamps = [];
-  const refs = run(dir, ['for-each-ref', '--format=%(committerdate:unix)', 'refs/heads/', 'refs/stash']);
-  if (refs.ok) for (const line of refs.out.split('\n')) { const n = Number(line.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  for (const line of refs.out.split('\n')) {
+    if (!line.trim()) continue;
+    const m = line.match(/^(\S+) ([a-f0-9]+)$/);
+    if (!m) return null;
+    const r = run(dir, ['log', '-1', '--format=%ct', m[2]]);
+    if (!r.ok) return null;
+    const n = Number(r.out.trim());
+    if (!Number.isFinite(n) || n <= 0) return null;
+    stamps.push(n * 1000);
+  }
   const head = run(dir, ['log', '-1', '--format=%ct', 'HEAD']);
-  if (head.ok) { const n = Number(head.out.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  if (!head.ok) return null;
+  const hn = Number(head.out.trim());
+  if (!Number.isFinite(hn) || hn <= 0) return null;
+  stamps.push(hn * 1000);
   return stamps.length ? Math.max(...stamps) : null;
 }
 
@@ -4333,7 +4348,7 @@ function main() {
 }
 
 module.exports = {
-  judgeDispatchCopy, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
+  judgeDispatchCopy, dispatchCopyAgeMs, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
 // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper

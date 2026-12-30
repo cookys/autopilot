@@ -232,6 +232,32 @@ test('a new unpushed ref after the first pass fails the ancestry recheck', (t) =
   assert.deepEqual(row.reasons, ['recheck_failed']);
 });
 
+test('side branch gaining an open Fleet-Task (pushed) before final recheck blocks delete', (t) => {
+  const f = fixture(t);
+  const sideId = '01MB36S142ZEXH61RE5Q1BS99G';
+  git(f.dir, ['branch', 'side']);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/side']);
+  let mutated = false;
+  const row = sweep.judgeDispatchCopy(f.dir, {
+    minAgeHours: 0, inUse: () => ({ busy: false }),
+    cleanStatus: () => ({ clean: true }),
+    taskState(taskId) {
+      if (taskId === sideId) return 'running';
+      if (!mutated) {
+        mutated = true;
+        git(f.dir, ['checkout', 'side']);
+        git(f.dir, ['commit', '--allow-empty', '-m', `late side work\n\nFleet-Task: ${sideId}`]);
+        git(f.dir, ['push', 'origin', 'HEAD:refs/heads/side']);
+        git(f.dir, ['checkout', 'develop']);
+      }
+      return 'done';
+    },
+  });
+  assert.equal(mutated, true);
+  assert.notEqual(row.decision, 'delete');
+  assert.ok(row.reasons.includes('task_open') || row.reasons.includes('recheck_failed'), JSON.stringify(row.reasons));
+});
+
 test('unreadable index keeps clone and makes worktree unverifiable', (t) => {
   const { dir, root, json, report } = fixture(t);
   const wt = path.join(root, 'linked');

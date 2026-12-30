@@ -3861,6 +3861,59 @@ function dispatchCopyAgeMs(dir, run) {
   return stamps.length ? Math.max(...stamps) : null;
 }
 
+// Extract Fleet-Task ids from merge-base..tip for HEAD plus every local
+// branch tip. Returns the id list, or null on any failed read (fail closed).
+function extractDispatchCopyTaskIds(dir, run, info) {
+  if (!info || !info.mergeBase || !info.mainline) return null;
+  const targets = [['HEAD', info.head]];
+  const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/']);
+  if (!locals.ok) return null;
+  for (const line of locals.out.split('\n')) {
+    const m = line.match(/^(refs\/heads\/\S+) ([a-f0-9]+)$/);
+    if (m && m[2] !== info.head) targets.push([m[1], m[2]]);
+  }
+  const ids = [];
+  for (const [name, tip] of targets) {
+    const base = name === 'HEAD' ? { ok: true, out: info.mergeBase } : run(dir, ['merge-base', `origin/${info.mainline}`, tip]);
+    if (!base.ok || !base.out.trim()) return null;
+    const log = run(dir, ['log', '--format=%B', `${base.out.trim()}..${tip}`]);
+    if (!log.ok) return null;
+    for (const m of log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)) {
+      if (!ids.includes(m[1])) ids.push(m[1]);
+    }
+  }
+  return ids;
+}
+
+// Every stash reflog entry (not just the current tip) must be an ancestor of
+// some origin ref. Returns false on any failed read (fail closed).
+function dispatchCopyStashIntegrated(dir, run) {
+  const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/stash']);
+  if (!locals.ok) return false;
+  if (!locals.out.split('\n').some(line => line.startsWith('refs/stash '))) return true;
+  const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin']);
+  if (!refs.ok || refs.err) return false;
+  const originOids = [...refs.out.matchAll(/^refs\/remotes\/origin\/\S+ ([a-f0-9]+)$/gm)].map(m => m[1]);
+  if (!originOids.length) return false;
+  const stashLog = run(dir, ['log', '-g', '--format=%H', 'refs/stash']);
+  if (!stashLog.ok) return false;
+  const seen = new Set();
+  for (const line of stashLog.out.split('\n')) {
+    const tip = line.trim();
+    if (!/^[a-f0-9]+$/.test(tip) || seen.has(tip)) continue;
+    seen.add(tip);
+    if (originOids.includes(tip)) continue;
+    let covered = false;
+    for (const oid of originOids) {
+      const r = run(dir, ['merge-base', '--is-ancestor', tip, oid]);
+      if (r.ok) { covered = true; break; }
+      if (r.status !== 1) return false;
+    }
+    if (!covered) return false;
+  }
+  return true;
+}
+
 function judgeDispatchCopy(dir, {
   git: run = dispatchGit, taskState = () => null, inUse = busyNow, nowMs = Date.now(),
   minAgeHours = 24, cleanStatus = autoCleanStatus,
@@ -3874,29 +3927,9 @@ function judgeDispatchCopy(dir, {
     if (first.reason) reasons.add(first.reason);
     if (!first.mergeBase && !first.reason) reasons.add('git_unreadable');
     else if (first.mergeBase) {
-      // Extract from merge-base..tip for every local branch (checked-out and
-      // side branches alike), plus HEAD itself for detached HEADs.
-      const targets = [['HEAD', first.head]];
-      const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/']);
-      if (!locals.ok) reasons.add('git_unreadable');
-      else {
-        for (const line of locals.out.split('\n')) {
-          const m = line.match(/^(refs\/heads\/\S+) ([a-f0-9]+)$/);
-          if (m && m[2] !== first.head) targets.push([m[1], m[2]]);
-        }
-      }
-      const ids = [];
-      if (!reasons.has('git_unreadable')) {
-        for (const [name, tip] of targets) {
-          const base = name === 'HEAD' ? { ok: true, out: first.mergeBase } : run(dir, ['merge-base', `origin/${first.mainline}`, tip]);
-          if (!base.ok || !base.out.trim()) { reasons.add('git_unreadable'); break; }
-          const log = run(dir, ['log', '--format=%B', `${base.out.trim()}..${tip}`]);
-          if (!log.ok) { reasons.add('git_unreadable'); break; }
-          for (const m of log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)) {
-            if (!ids.includes(m[1])) ids.push(m[1]);
-          }
-        }
-      }
+      const extracted = extractDispatchCopyTaskIds(dir, run, first);
+      if (extracted === null) reasons.add('git_unreadable');
+      const ids = extracted ?? [];
       if (!reasons.has('git_unreadable')) {
         row.task_ids = ids;
         if (!row.task_ids.length) reasons.add('task_id_unknown');
@@ -3931,7 +3964,24 @@ function judgeDispatchCopy(dir, {
     try {
       const second = dispatchMainline(dir, run);
       const clean = cleanStatus(dir);
-      if (second.reason || second.oid !== first.oid || second.head !== first.head || !clean.clean) reasons.add('recheck_failed');
+      if (second.reason || second.oid !== first.oid || second.head !== first.head || !clean.clean) {
+        reasons.add('recheck_failed');
+      } else {
+        // Repeat the full task-extraction pass: a side branch may have gained
+        // a Fleet-Task (and been pushed) since the initial judge.
+        const secondIds = extractDispatchCopyTaskIds(dir, run, second);
+        if (secondIds === null) reasons.add('recheck_failed');
+        else {
+          for (const taskId of secondIds) {
+            let state;
+            try { state = taskState(taskId); } catch { state = undefined; }
+            if (typeof state !== 'string' || !state.trim()) reasons.add('recheck_failed');
+            else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
+          }
+        }
+        // Re-verify every stash reflog entry is still integrated.
+        if (!dispatchCopyStashIntegrated(dir, run)) reasons.add('recheck_failed');
+      }
     } catch { reasons.add('recheck_failed'); }
   }
   row.reasons = [...reasons];
@@ -4399,7 +4449,7 @@ function main() {
 }
 
 module.exports = {
-  judgeDispatchCopy, dispatchCopyAgeMs, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
+  judgeDispatchCopy, dispatchCopyAgeMs, extractDispatchCopyTaskIds, dispatchCopyStashIntegrated, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
 // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper

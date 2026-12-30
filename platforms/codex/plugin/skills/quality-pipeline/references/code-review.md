@@ -1,6 +1,8 @@
 # Code Review (All Sizes, Mandatory)
 
-**Every commit/merge requires code review. No exceptions.**
+Repo-first: if the repo's own CLAUDE.md specifies review tiers, follow that; otherwise use the default below.
+
+**Every commit/merge requires code review.**
 
 ## Fix-First Classification (C++ Safe)
 

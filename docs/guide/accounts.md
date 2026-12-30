@@ -41,7 +41,7 @@ It never runs `setup-token` itself and never prints a token or e-mail. Re-runnin
 
 ## Ground rules
 
-- **A token lives in one place only**: a file `~/.config/autopilot/accounts/<alias>/token` with mode `0600`. Never put it in a command line (argv), a log, a chat message, a commit or an environment variable you export by hand. If it ever shows up in one of those, treat it as leaked: revoke it in the Claude account settings and redo step O3.
+- **A token lives in one place only**: a file `~/.config/autopilot/accounts/<alias>/token` with mode `0600`. Never put it in a command line (argv), a log, a chat message, a commit or an environment variable you export by hand. If it ever shows up in one of those, treat it as leaked: revoke it in the Claude account settings and redo step O3. This hand-placed token file is a transitional practice: the target design in fleet `docs/architecture.md` (token storage section) is that no hand-placed token files remain on the host. Remove the hand-placed file once fleet seat startup is managed by the fleet launcher's credential handling.
 - **Fail closed.** With a registry present, a broken file (wrong mode, symlink, a stray `.credentials.json`) stops the call before anything is spawned; the account layer never quietly falls back to the login of the shell you are in.
 - **Run every command yourself.** `claude setup-token` below is for you to run in your own terminal. Do not ask an agent to run it.
 - Placeholders: `<A>` is your first alias, `<B>` the second (lowercase letters, digits and `-`, at most 24 characters; not shaped like `acct-` or `codex-` followed by 8 hex digits). Paths use `~`. Run the `node scripts/...` commands from the autopilot repository root.

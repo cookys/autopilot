@@ -10,12 +10,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const TOOL = path.join(__dirname, 'lib', 'knowledge-attach.js');
 const MARKER = '<!-- knowledge-lookup -->';
 
 function mkrepo() {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-'));
+  const repo = mkTestTmp('knowledge-attach-');
   execFileSync('git', ['init', '-q'], { cwd: repo });
   return repo;
 }
@@ -23,7 +24,7 @@ function mkrepo() {
 // A fake python3 that leaves a marker when it runs, so "absent" cases can prove
 // python was never spawned. Injected by prefixing its dir to PATH.
 function fakePythonDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-py-'));
+  const dir = mkTestTmp('knowledge-attach-py-');
   const marker = path.join(dir, 'marker');
   fs.writeFileSync(path.join(dir, 'python3'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
   return { dir, marker };
@@ -418,7 +419,7 @@ test('not_attached_leaves_no_temp', () => {
   }
 
   // Non-attach (engine not allowed): the call reaps the caller-created temp — nothing behind.
-  const noTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-tmp-'));
+  const noTempDir = mkTestTmp('knowledge-attach-tmp-');
   const noAttachFile = path.join(noTempDir, 'prompt.md');
   fs.writeFileSync(noAttachFile, '');
   const denied = attachCall(0, noAttachFile);
@@ -431,7 +432,7 @@ test('not_attached_leaves_no_temp', () => {
   assert.equal(fs.existsSync(noAttachFile), false, 'a non-attach leaves no temp behind');
 
   // Attached: the temp survives the call — it IS the prompt the engine reads.
-  const yesTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-tmp-'));
+  const yesTempDir = mkTestTmp('knowledge-attach-tmp-');
   const attachFile = path.join(yesTempDir, 'prompt.md');
   fs.writeFileSync(attachFile, '');
   const attached = attachCall(1, attachFile);

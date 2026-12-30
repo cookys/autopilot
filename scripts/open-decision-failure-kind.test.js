@@ -19,7 +19,8 @@ test('the 未送達 line prints the kind for each', () => {
 
 test('redeliver --classify counts parked cards by kind and sends nothing', () => {
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const cp = require('node:child_process');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odfk-'));
+  const { mkTestTmp } = require('./lib/test-tmp');
+  const dir = mkTestTmp('odfk-');
   cp.spawnSync('git', ['init', '-q', dir]);
   const od = path.join(__dirname, 'open-decision.js');
   const env = { ...process.env, HOME: dir, AUTOPILOT_STATE_DIR: path.join(dir, 'state'), FLEET_BIN: '/nonexistent/fleet' };
@@ -33,7 +34,8 @@ function strayPair() {
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const cp = require('node:child_process');
   const { scopeFromCwd } = require('../src/status/project-key');
   const { scopeKeyOf, commonDirOf } = require('../src/status/scope-key');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odfk-stray-'));
+  const { mkTestTmp } = require('./lib/test-tmp');
+  const root = mkTestTmp('odfk-stray-');
   const markerRepo = path.join(root, 'marker');
   const cwdRepo = path.join(root, 'cwd');
   fs.mkdirSync(markerRepo);

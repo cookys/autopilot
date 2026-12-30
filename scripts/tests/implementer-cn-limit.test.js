@@ -6,11 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('../lib/test-tmp');
 const root = path.resolve(__dirname, '../..');
 const ID = '01MB00GJ5G8D285VQTNG9QSSMZ';
 
 function repoWith(slug) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-limit-repo-'));
+  const dir = mkTestTmp('cn-limit-repo-');
   const git = (...a) => assert.equal(spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).status, 0, a.join(' '));
   git('init', '-q');
   fs.writeFileSync(path.join(dir, 'a.js'), '\n');
@@ -21,7 +22,7 @@ function repoWith(slug) {
   return dir;
 }
 function hermetic() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-limit-home-'));
+  const home = mkTestTmp('cn-limit-home-');
   return { ...process.env, HOME: home, AUTOPILOT_HOME: home, XDG_STATE_HOME: home, AUTOPILOT_FLEET_BIN: '/nonexistent',
     DISPATCH_ENTRY_PROBE: 'off', AUTOPILOT_LOCAL_FIRST: '0', AUTOPILOT_FLEET_QUOTA_JSON_FILE: path.join(home, 'none.json'),
     KIMI_BIN: process.execPath, CLAUDE_BIN: process.execPath };

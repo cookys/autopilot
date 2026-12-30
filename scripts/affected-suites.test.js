@@ -1938,11 +1938,11 @@ test('BL-0434 a pass and a whole-run skip: the skip is not counted as failed or 
   } finally { r.cleanup(); }
 });
 
-test('BL-0434 negative control: no ^SKIP [ line means no skip report and exit 0', () => {
+test('BL-0434 negative control: no SKIP marker means no skip report and exit 0', () => {
   const r = makeRepo({
     ...LAYOUT,
     'hooks/tests/plain.test.sh': VAC_SH("printf '%s\\n' 'PASS: real assertion'\nexit 0\n"),
-    'hooks/tests/word.test.sh': VAC_SH("printf '%s\\n' 'SKIP: no bracket' '  SKIP [indented] not at column 0'\nexit 0\n"),
+    'hooks/tests/word.test.sh': VAC_SH("printf '%s\\n' 'SKIPPED: not a marker' '  SKIPPER indented is not a marker'\nexit 0\n"),
   });
   try {
     for (const rel of ['hooks/tests/plain.test.sh', 'hooks/tests/word.test.sh']) {
@@ -1951,6 +1951,59 @@ test('BL-0434 negative control: no ^SKIP [ line means no skip report and exit 0'
       assert.match(ran.stdout, /summary: 1 run, 0 failed\n/);
       assert.doesNotMatch(ran.stdout, /skipped:|unverified/);
     }
+  } finally { r.cleanup(); }
+});
+
+test('BL-0434 indented SKIP [ line counts: a whole-run skip behind whitespace is unverified, not a pass', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'hooks/tests/indented.test.sh': VAC_SH("printf '%s\\n' '  SKIP [indented] VACUOUS RUN'\nexit 0\n"),
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'hooks/tests/indented.test.sh']);
+    assert.strictEqual(ran.status, 1, `indented whole-run skip must not be green:\n${ran.stdout}`);
+    assert.match(ran.stdout, /summary: 1 run, 0 failed, 1 skipped: hooks\/tests\/indented\.test\.sh, 1 unverified: hooks\/tests\/indented\.test\.sh\n/);
+    assert.match(ran.stdout, /skipped: hooks\/tests\/indented\.test\.sh: SKIP \[indented\] VACUOUS RUN\n/);
+  } finally { r.cleanup(); }
+});
+
+test('BL-0434 SKIP without brackets counts, and node --test reporter lines do not hide a whole-file skip', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'scripts/indented-skip.test.js': "'use strict';\nprocess.stdout.write('  SKIP indented-skip.test.js: sandbox unavailable on this host\\n');\n",
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'scripts/indented-skip.test.js']);
+    assert.strictEqual(ran.status, 1, `whole-file skip under node --test must not be green:\n${ran.stdout}${ran.stderr}`);
+    assert.match(ran.stdout, /1 unverified: scripts\/indented-skip\.test\.js/);
+    assert.match(ran.stdout, /skipped: scripts\/indented-skip\.test\.js: SKIP indented-skip\.test\.js: sandbox unavailable on this host\n/);
+  } finally { r.cleanup(); }
+});
+
+test('BL-0434 TAP-prefixed # SKIP counts, and TAP reporter noise does not hide a whole-run skip', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'hooks/tests/tap.test.sh': VAC_SH("printf '%s\\n' 'TAP version 13' '# Subtest: tap' 'ok 1 - tap' '# tests 1' '# pass 1' '# fail 0' '#   SKIP [tap] VACUOUS RUN'\nexit 0\n"),
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'hooks/tests/tap.test.sh']);
+    assert.strictEqual(ran.status, 1, `TAP-prefixed whole-run skip must not be green:\n${ran.stdout}${ran.stderr}`);
+    assert.match(ran.stdout, /summary: 1 run, 0 failed, 1 skipped: hooks\/tests\/tap\.test\.sh, 1 unverified: hooks\/tests\/tap\.test\.sh\n/);
+    assert.match(ran.stdout, /skipped: hooks\/tests\/tap\.test\.sh: #   SKIP \[tap\] VACUOUS RUN\n/);
+  } finally { r.cleanup(); }
+});
+
+test('BL-0434 TAP-prefixed # SKIP beside other substantive output is reported but not unverified', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'hooks/tests/tap-part.test.sh': VAC_SH("printf '%s\\n' '#   SKIP [tap-part] one case' 'PASS: asserted'\nexit 0\n"),
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'hooks/tests/tap-part.test.sh']);
+    assert.strictEqual(ran.status, 0, ran.stdout + ran.stderr);
+    assert.match(ran.stdout, /summary: 1 run, 0 failed, 1 skipped: hooks\/tests\/tap-part\.test\.sh\n/);
+    assert.match(ran.stdout, /skipped: hooks\/tests\/tap-part\.test\.sh: #   SKIP \[tap-part\] one case\n/);
+    assert.doesNotMatch(ran.stdout, /unverified/);
   } finally { r.cleanup(); }
 });
 

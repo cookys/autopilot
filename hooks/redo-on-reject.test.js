@@ -170,7 +170,7 @@ test('negative control: reverting to marker+id scanning re-triggers ordinary cha
   // match through the pending.push line) with the pre-fix unanchored marker+id body scan.
   // Anchors are the hook's own literal lines; a miss fails loudly.
   const from = "      const envelope = /^<channel\\b([^>]*)>([\\s\\S]*)<\\/channel>$/.exec(text.trim());";
-  const endAnchor = "      if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }";
+  const endAnchor = "      if (!seen.has(redoKey)) { seen.add(redoKey); pending.push({ task, marker: 'reopen_notice' }); }";
   assert.ok(src.includes(from), 'envelope anchor not found in hook source');
   assert.ok(src.includes(endAnchor), 'pending.push anchor not found in hook source');
   const start = src.indexOf(from);
@@ -615,5 +615,241 @@ test('first stop ignores a rejection from two hours ago', () => {
     const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env, encoding: 'utf8' });
     assert.equal(result.status, 0);
     assert.equal(fs.existsSync(f.calls), false);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// --- 01MAPPK3: auto-continue on dispatch failure and review FIX-THEN-SHIP ---
+
+test('a verify_failed dispatch line with a ULID triggers dispatch_failed with --trigger', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    // A dispatch result line (not a channel envelope): failure status + fleet_task ULID.
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed' }) + '\n');
+    run();
+    assert.equal(count(), 1, 'dispatch_failed did not dispatch');
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes(task));
+    assert.ok(args.includes('--trigger'), 'no --trigger passed');
+    assert.equal(args[args.indexOf('--trigger') + 1], 'dispatch_failed');
+    const rows = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].marker, 'dispatch_failed');
+    assert.equal(rows[0].trigger, 'dispatch_failed');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('PM 01MB204Z item 3: env rejects never trigger dispatch_failed; test verify_failed does', () => {
+  // 環境退件（target_precommit_failed / boundary_rejected / precondition_failed）與
+  // verify_failed 帶環境原因者：不觸發。無環境 token 的 verify_failed（測試失敗）照常觸發。
+  const envStatuses = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed'];
+  for (const status of envStatuses) {
+    const f = fixture();
+    try {
+      fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status, fleet_task: task, output: 'dispatch result' }) + '\n');
+      f.run();
+      assert.equal(f.count(), 0, `env reject ${status} triggered dispatch_failed`);
+    } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  }
+  // verify_failed + 環境原因 token：環境 token 優先，不觸發。參數化全部七個 token
+  // （審查 FIX-THEN-SHIP：只測三個 status 會漏掉清單其餘 token 的迴歸）。
+  for (const token of ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable']) {
+    const f = fixture();
+    try {
+      fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: `verification stopped: ${token}` }) + '\n');
+      f.run();
+      assert.equal(f.count(), 0, `verify_failed carrying env token ${token} triggered dispatch_failed`);
+    } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  }
+  // JSON escape 寫法的環境 token（_）解碼後仍排除（審查 FIX-THEN-SHIP）。
+  const escaped = fixture();
+  try {
+    fs.appendFileSync(escaped.transcript, `{"timestamp":"${new Date().toISOString()}","type":"result","status":"verify_failed","fleet_task":"${task}","output":"target\\u005fprecommit\\u005ffailed"}\n`);
+    escaped.run();
+    assert.equal(escaped.count(), 0, 'JSON-escaped env token triggered dispatch_failed');
+  } finally { fs.rmSync(escaped.dir, { recursive: true, force: true }); }
+  // 測試失敗：verify_failed 無環境 token 觸發（與既有 verify_failed 測試互補，鎖住分流兩邊）。
+  const testFail = fixture();
+  try {
+    fs.appendFileSync(testFail.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed: 2 failing' }) + '\n');
+    testFail.run();
+    assert.equal(testFail.count(), 1, 'test-failure verify_failed did not trigger');
+  } finally { fs.rmSync(testFail.dir, { recursive: true, force: true }); }
+});
+
+test('negative control: dropping the env-reject list re-triggers the three env rejects', () => {
+  // 反向對照：把 ENV_REJECT_REASONS 清空的副本必須派三種環境退件，證明判據真的在擋。
+  const src = fs.readFileSync(hook, 'utf8');
+  const mutated = src.replace(/const ENV_REJECT_REASONS = \[[^\]]*\];/, 'const ENV_REJECT_REASONS = [];');
+  assert.notEqual(mutated, src, 'ENV_REJECT_REASONS list was not found to revert');
+  const copy = path.join(path.dirname(hook), `.redo-on-reject-envneg-${process.pid}.js`);
+  fs.writeFileSync(copy, mutated);
+  try {
+    for (const status of ['target_precommit_failed', 'boundary_rejected', 'precondition_failed']) {
+      const f = fixture();
+      try {
+        fs.appendFileSync(f.transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status, fleet_task: task, output: 'dispatch result' }) + '\n');
+        const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: f.env, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        assert.equal(f.count(), 1, `reverted copy did not dispatch on env reject ${status}: test cannot discriminate`);
+      } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+    }
+  } finally { fs.rmSync(copy, { force: true }); }
+});
+
+test('a FIX-THEN-SHIP channel line with a ULID triggers review_fix', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">REVIEW: FIX-THEN-SHIP ${task} 請修正後重送</channel>` } }) + '\n');
+    run();
+    assert.equal(count(), 1, 'review_fix did not dispatch');
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes(task));
+    assert.equal(args[args.indexOf('--trigger') + 1], 'review_fix');
+    const rows = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].marker, 'review_fix');
+    assert.equal(rows[0].trigger, 'review_fix');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// Negative control: the dispatch_failed detector requires a ULID on the same line; a bare
+// verify_failed with no ticket id must not dispatch anything.
+test('a verify_failed line without a ULID does not trigger', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', output: 'tests failed with no ticket id' }) + '\n');
+    run();
+    assert.equal(count(), 0, 'a verify_failed without a ULID dispatched');
+    assert.equal(fs.existsSync(path.join(f.dir, 'redo-on-reject-audit.jsonl')), false, 'audit written without a trigger');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('the off switch disables the new triggers too', () => {
+  const f = fixture();
+  try {
+    const { transcript, count, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task }) + '\n');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">FIX-THEN-SHIP ${task}</channel>` } }) + '\n');
+    const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-off-new-'));
+    try {
+      const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env: { ...f.env, AUTOPILOT_STATE_DIR: offDir, AUTOPILOT_REDO_ON_REJECT: 'off' }, encoding: 'utf8' });
+      assert.equal(r.status, 0);
+      assert.equal(count(), 0, 'the off switch dispatched a new trigger');
+      assert.equal(fs.existsSync(path.join(offDir, 'redo-on-reject-audit.jsonl')), false, 'the off switch wrote an audit row');
+    } finally { fs.rmSync(offDir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// --- 01MAPPK3 review fixes (fix-then-ship round) ---
+
+// Item 3: the raw-line dispatch_failed detector runs BEFORE the channel rows' JSON parse, so
+// on the FIRST scan it must apply the same timestamp gate as the channel rows. Red before the
+// fix: a two-hour-old verify_failed line dispatched on the first scan.
+test('first scan: dispatch_failed honours the first-window timestamp gate', () => {
+  const f = fixture();
+  try {
+    const { transcript, count, env, dir } = f;
+    const row = (msAgo) => JSON.stringify({ timestamp: new Date(Date.now() - msAgo).toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'failure' }) + '\n';
+    // Each leg is a TRUE first scan: a fresh state dir per run (the fixture's own dir already
+    // carries an offset after the first run).
+    const firstScanCount = (line, tag) => {
+      fs.writeFileSync(transcript, line);
+      fs.rmSync(f.calls, { force: true });
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), `redo-fs-${tag}-`));
+      try {
+        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir }), env: { ...env, AUTOPILOT_STATE_DIR: d }, encoding: 'utf8' });
+        assert.equal(r.status, 0);
+        return count();
+      } finally { fs.rmSync(d, { recursive: true, force: true }); }
+    };
+    // A stale line (outside the default 900 s window) does not trigger on the first scan.
+    assert.equal(firstScanCount(row(7200000), 'stale'), 0, 'a stale verify_failed dispatched on the first scan');
+    // An in-window line still triggers (the gate did not over-block).
+    assert.equal(firstScanCount(row(1000), 'fresh'), 1, 'an in-window verify_failed did not dispatch on the first scan');
+    // A non-JSON line carrying the failure shape never triggers on the first scan.
+    assert.equal(firstScanCount(`garbage {"status": "verify_failed", "fleet_task": "${task}"}\n`, 'junk'), 0, 'a non-JSON line triggered on the first scan');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// Item 1: the triggering text rides to the redo dispatch as a context file (the brief's
+// 觸發內容 section), written under the state dir with mode 0600.
+test('dispatch_failed passes --context-file holding the trigger line', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls, dir } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'tests failed: expected green' }) + '\n');
+    run();
+    assert.equal(count(), 1);
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes('--context-file'), 'dispatch_failed carried no --context-file');
+    const ctxFile = args[args.indexOf('--context-file') + 1];
+    assert.ok(path.isAbsolute(ctxFile), `context file path is not absolute: ${ctxFile}`);
+    assert.ok(ctxFile.startsWith(path.join(dir, 'redo-trigger-context')), `context file outside the state dir: ${ctxFile}`);
+    assert.equal(fs.statSync(ctxFile).mode & 0o777, 0o600, 'context file mode is not 0600');
+    const text = fs.readFileSync(ctxFile, 'utf8');
+    assert.ok(text.includes('verify_failed'), `context lacks the status: ${text}`);
+    assert.ok(text.includes('tests failed: expected green'), `context lacks the output: ${text}`);
+    assert.ok(text.includes(task), `context lacks the ticket id: ${text}`);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('review_fix passes --context-file holding the channel body; reopen passes none', () => {
+  const f = fixture();
+  try {
+    const { transcript, run, count, calls } = f;
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet">REVIEW: FIX-THEN-SHIP ${task} 請把測試補回來</channel>` } }) + '\n');
+    run();
+    assert.equal(count(), 1);
+    const args = JSON.parse(fs.readFileSync(calls, 'utf8').trim().split('\n')[0]);
+    assert.ok(args.includes('--context-file'), 'review_fix carried no --context-file');
+    const text = fs.readFileSync(args[args.indexOf('--context-file') + 1], 'utf8');
+    assert.ok(text.includes('FIX-THEN-SHIP') && text.includes('請把測試補回來'), `context lacks the review body: ${text}`);
+    assert.ok(!text.includes('<channel'), `context is the whole envelope, not the body: ${text}`);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+  // A reopen notice keeps the original shape: no context file, no context dir.
+  const g = fixture();
+  try {
+    fs.appendFileSync(g.transcript, noticeRow(task));
+    g.run();
+    assert.equal(g.count(), 1);
+    const args = JSON.parse(fs.readFileSync(g.calls, 'utf8').trim().split('\n')[0]);
+    assert.equal(args.includes('--context-file'), false, 'reopen dispatch gained a --context-file');
+    assert.equal(fs.existsSync(path.join(g.dir, 'redo-trigger-context')), false, 'reopen created a context dir');
+  } finally { fs.rmSync(g.dir, { recursive: true, force: true }); }
+});
+
+test('context-write failure blocks dispatch, writes no stamp, and stays retryable', () => {
+  const f = fixture();
+  try {
+    const { transcript, dir, count } = f;
+    // Make the context dir unwritable by turning it into a file: mkdir/write throws.
+    fs.writeFileSync(path.join(dir, 'redo-trigger-context'), 'not a directory');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'x' }) + '\n');
+    f.run();
+    assert.equal(count(), 0, 'redo-dispatch spawned despite the context-write failure');
+    assert.equal(fs.readdirSync(dir).filter(x => x.endsWith('.stamp')).length, 0, 'a stamp was written');
+    const audit = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.ok(audit.some(a => a.reason === 'context-write-failed' && a.task === task && a.marker === 'dispatch_failed'), JSON.stringify(audit));
+    for (const x of fs.readdirSync(dir).filter(x => x.endsWith('.skipped'))) {
+      assert.ok(!fs.readFileSync(path.join(dir, x), 'utf8').includes(`${task}:dispatch_failed`), `skipped file ${x} contains the key`);
+    }
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a failed spawn leaves no context file behind', () => {
+  const f = fixture();
+  try {
+    const { transcript, dir } = f;
+    fs.writeFileSync(f.redo, 'process.exit(1);\n');
+    fs.appendFileSync(transcript, JSON.stringify({ timestamp: new Date().toISOString(), type: 'result', status: 'verify_failed', fleet_task: task, output: 'x' }) + '\n');
+    f.run();
+    const ctxDir = path.join(dir, 'redo-trigger-context');
+    const left = fs.existsSync(ctxDir) ? fs.readdirSync(ctxDir) : [];
+    assert.deepEqual(left, [], 'a context file survived a failed spawn');
+    const audit = fs.readFileSync(path.join(dir, 'redo-on-reject-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(audit[0].reason, 'redo-dispatch-failed');
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });

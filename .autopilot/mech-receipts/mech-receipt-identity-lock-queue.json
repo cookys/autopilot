@@ -1,0 +1,37 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-identity-lock-queue.md@0cfb3cf62f03b59d27a082c57b77da3a6113fbf1#identity-lock-queue",
+  "plan_base_sha": "0cfb3cf62f03b59d27a082c57b77da3a6113fbf1",
+  "trio_artifact": "trio-identity-lock-queue.json",
+  "pm_ruling": "01MB2027D4XTGG62VAS8WZ1RAM",
+  "note": "PM ruling 01MB2027D4XTGG62VAS8WZ1RAM: one single-seat SHIP-AS-IS review (of 466b4f55ac38a0aa7f8b769c5ea99f0d23bb80f7) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "identity-lock-queue",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "466b4f55ac38a0aa7f8b769c5ea99f0d23bb80f7",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "head_sha": "466b4f55ac38a0aa7f8b769c5ea99f0d23bb80f7"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "76af0564fa1fe3bbb23934db3de9cd037520e3d4",
+      "after": "55f93b71198cee31227a26c59402a46bd416fb47"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "625de0c8186f4eea93878725dd55f1299b764294",
+      "after": "aee1ef05b3037e95c62c2d7ada849659b8e19fd3"
+    }
+  ]
+}

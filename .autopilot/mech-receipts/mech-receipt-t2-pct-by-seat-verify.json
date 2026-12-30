@@ -1,0 +1,38 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-t2-pct-by-seat-verify.md@8f3a13a8bf66919cc50ac7cb8afb2ad070216985#t2-pct-by-seat-verify",
+  "plan_base_sha": "8f3a13a8bf66919cc50ac7cb8afb2ad070216985",
+  "trio_artifact": "trio-t2-pct-by-seat-verify.json",
+  "impl_review": {
+    "reviewer": "autopilot--claude 工頭",
+    "verdict": "implements",
+    "mechanism_id": "t2-pct-by-seat-verify",
+    "source_verdict": "任務 01MB11SHSSQ9JVTKN1QJVKE63K 工頭缺項核到留言；尖端 e8176d33a0e fix(test) t2-autocompact 沙箱隔離宿主 autoCompactWindow",
+    "review_verbatim": {
+      "note": "任務 01MB11SHSSQ9JVTKN1QJVKE63K 工頭缺項核到留言；尖端 e8176d33a0e fix(test) t2-autocompact 沙箱隔離宿主 autoCompactWindow",
+      "fleet_task": "01MB11SHSSQ9JVTKN1QJVKE63K"
+    }
+  },
+  "files": [
+    {
+      "path": "hooks/context-budget-lib.js",
+      "mode": "100644",
+      "before": "b67e04722847c2bfe0fccd09bfb1470cf8140417",
+      "after": "69b32a49b8fd2660bff997553dd329be3ec98113",
+      "status": "M"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "68c63a323d5d0502a539402338dc25f5d9cac245",
+      "after": "b036bf118c9fdce1209126c79eba020733dced73",
+      "status": "M"
+    },
+    {
+      "path": "scripts/lib/config-path.js",
+      "mode": "100644",
+      "before": "9ee3864c623f9fb45839023fd900bbda8669d145",
+      "after": "6b46b2c0909ab49356919660b70a4455851eb182",
+      "status": "M"
+    }
+  ]
+}

@@ -20,13 +20,12 @@ construction) and never name what the task will create (a new command, flag, fil
 | "This unit has low ROI, skip it" | STOP — does it affect the final goal? |
 | "We can do this later" | STOP — any hidden dependencies? |
 | "Project is basically done" | STOP — has the final goal been achieved? |
-| "User probably just wants..." | STOP — ask and confirm directly |
+| "User probably just wants..." | Go back to the wording on the fleet task; if it is not written there, pick the most reasonable reading and record it on the fleet task |
 
 <a id="background-wait-rule-rationale"></a>
 ## Background Wait Rule — rationale
 
-A turn must NEVER end waiting only on a background-task notification: Claude Code delivers subagent completion
-notifications best-effort and drops them in practice (2026-09-02: 29 of 63 never arrived).
+A turn must NEVER end waiting only on a background-task notification: Claude Code delivers subagent completion notifications best-effort and drops them in practice (2026-09-02: 29 of 63 never arrived). Wait with `fleet watch` with `timeout_s`; a background completion notification may also be used, but it can be dropped, so always pair it with a `fleet watch` that has a timeout. Completion is a receipt that passes its validator, not a file's existence.
 
 <a id="completeness-principle"></a>
 ## Completeness Principle
@@ -55,12 +54,12 @@ choose complete, for tests, error handling, edge cases, docs and features alike.
 | Raising the size for a risky change | Risk raises review strength, not size |
 | Ask "continue?" after a unit | Proceed directly to the next unit |
 | Re-sizing on context continuation | Use the marker's size; only the E1 bump moves it |
-| Skipping the skill-routing or finish parent TaskCreate "because I remember" | The task IS the forcing function — memory is what keeps failing |
+| Skipping skill routing or finish-flow "because I remember" | Load required skills via the Skill tool and run finish-flow; record the result on the fleet task |
 | Reading a skill file instead of invoking it | Read ≠ invoke: the Skill tool loads it and records the decision |
-| Unit tasks without `blockedBy=[Skill routing]` | The dependency is the mechanical enforcement |
+| Skipping skill routing before units | Load required skills via the Skill tool first, record on the fleet task |
 | Enumerating units before the Scope Completeness Audit | The audit decides which units exist |
-| Inlining finish-flow steps or batching its sub-tasks | Invoke finish-flow; each sub-task is its own TaskCreate |
-| Scope expansion without Board approval | Doubled estimate or new subsystem = Board decision, never CEO-tactical |
+| Inlining finish-flow steps | Invoke finish-flow; write one result on the fleet task |
+| Scope expansion handled silently | Report one line on the fleet task and continue; stop only for a Goal change, beyond-grant work, or a tier-2 op |
 | Defer work that affects the final goal | Never defer goal-critical items |
 | Force knowledge extraction when nothing happened | Skip — do not force it |
 | Auto-execute context reduction without confirmation | List the operations with numbered choices |

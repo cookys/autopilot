@@ -90,15 +90,27 @@ function roleOf(brief) {
 }
 
 // Last 40-hex commit sha in the subagent's final assistant text, else '-'.
+// Only the tail can hold the final assistant line, so read the last 1 MiB
+// instead of the whole transcript (hook-cpu): identical when the file fits,
+// and the first partial line of a tail window is never judged.
+const LAST_SHA_TAIL_BYTES = 1024 * 1024;
 function lastShaOf(file) {
   try {
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes('"assistant"')) continue;
-      const found = lines[i].match(/\b[0-9a-f]{40}\b/g);
-      if (found) return found[found.length - 1];
-      break;
-    }
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(0, size - LAST_SHA_TAIL_BYTES);
+      const buf = Buffer.alloc(size - start);
+      if (buf.length) fs.readSync(fd, buf, 0, buf.length, start);
+      const lines = buf.toString('utf8').split('\n');
+      if (start > 0) lines.shift(); // partial line: its head lies before the window
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"assistant"')) continue;
+        const found = lines[i].match(/\b[0-9a-f]{40}\b/g);
+        if (found) return found[found.length - 1];
+        break;
+      }
+    } finally { fs.closeSync(fd); }
   } catch { /* none */ }
   return '-';
 }

@@ -105,7 +105,7 @@ function normMode(raw, where, warnings) {
 function normPerModel(raw, warnings) {
   if (raw === undefined || raw === null) return [];
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    warnings.push('context_budget per_model is not an object of "<model glob>": { t1, t2 }, so it is ignored');
+    warnings.push('context_budget per_model is not an object of "<model glob>": { t1, t2, window, autoCompactWindow }, so it is ignored');
     return [];
   }
   const out = [];
@@ -116,15 +116,19 @@ function normPerModel(raw, warnings) {
     }
     const e = { pattern };
     for (const [k, v] of Object.entries(entry)) {
-      if (k !== 't1' && k !== 't2') {
-        warnings.push(`context_budget per_model "${pattern}" key "${k}" is not t1|t2, so it is ignored`);
+      if (k !== 't1' && k !== 't2' && k !== 'window' && k !== 'autoCompactWindow') {
+        warnings.push(`context_budget per_model "${pattern}" key "${k}" is not t1|t2|window|autoCompactWindow, so it is ignored`);
       } else if (!Number.isInteger(v) || v <= 0) {
         warnings.push(`context_budget per_model "${pattern}" ${k} ${JSON.stringify(v)} is not a positive integer, so it is ignored`);
       } else {
         e[k] = v;
       }
     }
-    if (e.t1 !== undefined || e.t2 !== undefined) out.push(e);
+    if (e.window !== undefined && e.autoCompactWindow !== undefined && e.autoCompactWindow > e.window) {
+      warnings.push(`context_budget per_model "${pattern}" autoCompactWindow ${e.autoCompactWindow} exceeds window ${e.window}, so autoCompactWindow is ignored`);
+      delete e.autoCompactWindow;
+    }
+    if (e.t1 !== undefined || e.t2 !== undefined || e.window !== undefined || e.autoCompactWindow !== undefined) out.push(e);
   }
   return out;
 }
@@ -158,6 +162,19 @@ function applyPerModel(cfg, modelId) {
   return out;
 }
 
+// The matching per_model entry's window/autoCompactWindow (same longest-literal glob match as
+// applyPerModel), or null when no entry matches or carries either key. autoCompactWindow above
+// window is dropped defensively (normPerModel already warns and drops it at parse time).
+function perModelWindow(cfg, modelId) {
+  const m = cfg ? matchPerModel(cfg.perModel, modelId) : null;
+  if (!m || (m.window === undefined && m.autoCompactWindow === undefined)) return null;
+  const out = {};
+  if (Number.isInteger(m.window) && m.window > 0) out.window = m.window;
+  if (Number.isInteger(m.autoCompactWindow) && m.autoCompactWindow > 0
+    && !(out.window !== undefined && m.autoCompactWindow > out.window)) out.autoCompactWindow = m.autoCompactWindow;
+  return Object.keys(out).length ? out : null;
+}
+
 // Positive integer token count, else null (junk, 0, negatives, fractions are ignored). The one
 // parse of the context_budget.window / AUTOPILOT_CONTEXT_WINDOW override: hooks/context-budget.js
 // (the judgment's known window) and the SessionStart budget warning must read it the same way.
@@ -171,7 +188,7 @@ function normWindowOverride(raw) {
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
-  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], boundaryClearMin: 100_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
+  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], boundaryClearMin: 100_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
   try {
     const user = JSON.parse(fs.readFileSync(configPath({ env, home: o.home }), 'utf8'));
     const cb = user && user.context_budget;
@@ -198,10 +215,6 @@ function readContextBudget(opts) {
       if (cb.t2_ratio !== undefined) {
         if (Number.isFinite(cb.t2_ratio) && cb.t2_ratio > 0 && cb.t2_ratio <= 1) cfg.t2Ratio = cb.t2_ratio;
         else cfg.warnings.push(`context_budget t2_ratio ${JSON.stringify(cb.t2_ratio)} is not a number in (0, 1], so it is ignored`);
-      }
-      if (typeof cb.t2_hard_block === 'boolean') cfg.t2HardBlock = cb.t2_hard_block;
-      else if (cb.t2_hard_block !== undefined && typeof cb.t2_hard_block !== 'boolean') {
-        cfg.warnings.push(`context_budget t2_hard_block ${JSON.stringify(cb.t2_hard_block)} is not boolean, so it is ignored`);
       }
       if (cb.live_write === false) cfg.liveWrite = false;
       if (typeof cb.auto_restart === 'boolean') cfg.autoRestart = cb.auto_restart;
@@ -250,4 +263,4 @@ function readContextBudget(opts) {
   return o.model ? applyPerModel(cfg, o.model) : cfg;
 }
 
-module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp, normWindowOverride };
+module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, perModelWindow, globToRegExp, normWindowOverride };

@@ -327,7 +327,7 @@ function writeSeatHandoff(input) {
   const spawnHandoff = (seat, role) => {
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'),
       '--seat', seat, '--role', role, '--trigger', 'precompact',
-      '--session-id', input.session_id || '', '--cwd', input.cwd || process.cwd()], { encoding: 'utf8', timeout: 20000 });
+      '--session-id', input.session_id || '', '--transcript-path', input.transcript_path || '', '--cwd', input.cwd || process.cwd()], { encoding: 'utf8', timeout: 20000 });
     if (r.status !== 0) process.stderr.write(`[state-checkpoint] seat handoff not written: ${String((r.error && r.error.code) || r.stderr).trim().slice(0, 200)}\n`);
   };
   try {

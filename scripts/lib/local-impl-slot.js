@@ -949,6 +949,13 @@ async function decide(opts = {}) {
     const fallback = await chooseEndpoint(env, endpoints, { qwen_local: info }, cfg);
     // Leaving local: keep every published candidate's failure next to this flow's own.
     if (!fallback.choose && poolMiss) return { ...fallback, detail: `${poolMiss};${fallback.detail}` };
+    // The published candidates' skip reasons stay on the record even when the
+    // in-code fallback wins — the same convention the published path applies
+    // on success (a preferred seat that is itself full/unavailable must not
+    // lose its skip note just because a later candidate answered).
+    if (poolMiss) {
+      return { ...fallback, skipped: fallback.skipped ? `${fallback.skipped};${poolMiss}` : poolMiss };
+    }
     return fallback;
   }
   const slot = await acquireLocalSlot({ env, cfg, endpoint: info, families: opts.families });
@@ -1241,7 +1248,8 @@ const SWITCH_CHAIN_DEFAULTS = Object.freeze({
 function switchChainForSize(size, table) {
   const big = ['M', 'L', 'XL'].includes(String(size || '').toUpperCase());
   const configured = table && table.local_first && table.local_first.switch_order;
-  const list = big ? (configured && configured.M) : (configured && configured.S);
+  const key = normalizeSize(size) || 'S';
+  const list = configured && (configured[key] || (big ? configured.M : configured.S));
   const clean = Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : [];
   return clean.length ? clean : SWITCH_CHAIN_DEFAULTS[big ? 'M' : 'S'];
 }

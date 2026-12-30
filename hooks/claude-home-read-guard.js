@@ -5,6 +5,8 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 // PreToolUse Claude default-config boundary. Card exceptions (never enabled by default):
 // d-522f32f4 / d-7436a800: read this seat's own project's session files; writes only in its memory/.
 // d-d031e0de: AUTOPILOT_CLAUDE_HOME_EXCEPTION=usage permits own-home projects/**/*.jsonl reads only.
+// PM 01MB1SYP: the fixed shape `node scripts/measure-session-usage.js [path]` (cwd-relative) is always
+// allowed — the script prints model/timestamp/token counts only, never session content.
 // d-4b987a63: AUTOPILOT_CLAUDE_HOME_EXCEPTION=updater permits own-home plugins/** and settings.json.
 // copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
@@ -496,9 +498,13 @@ function protectedHomesRaw() {
 function protectedConfigDirs(homes) {
   const dirs = new Set();
   for (const h of homes) {
-    const lex = path.join(h, '.claude');
-    dirs.add(lex);
-    dirs.add(realOrLexical(lex));
+    // PM 01MB1TWK: ~/.claude-pools holds per-account config dirs (settings and login
+    // files); it is protected exactly like ~/.claude.
+    for (const name of ['.claude', '.claude-pools']) {
+      const lex = path.join(h, name);
+      dirs.add(lex);
+      dirs.add(realOrLexical(lex));
+    }
   }
   // a1-config-prefix: CLAUDE_CONFIG_DIR is a real config prefix only when it resolves
   // onto one of the HOME/.claude roots above. A non-default profile path stays outside
@@ -534,10 +540,12 @@ function configRoot(p, homes, cfgDirs = null) {
     return undefined;
   }
   for (const h of homes) {
-    const lex = path.join(h, '.claude');
-    if (p === lex || p.startsWith(lex + path.sep)) return h;
-    const real = realOrLexical(lex);
-    if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
+    for (const name of ['.claude', '.claude-pools']) {
+      const lex = path.join(h, name);
+      if (p === lex || p.startsWith(lex + path.sep)) return h;
+      const real = realOrLexical(lex);
+      if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
+    }
   }
   return undefined;
 }
@@ -677,7 +685,14 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     const rel = path.relative(defaultOwn, p);
     if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
   } else {
-    // Keep the existing lexical scope. Resolved aliases cover session files only.
+    // Credential-named files are never allowed through this exception (pools accounts
+    // hold login files beside their projects/ tree).
+    if (p.split(path.sep).some((seg) => CRED_NAME.test(seg))) return false;
+    // Anchor the own-project allowlist at a FIXED lexical path beneath the seat's resolved config dir:
+    // never re-resolve ownRoot, because a symlink planted at projects/<ownHash> would otherwise
+    // redirect the allowlist to another project or profile. p arrives already realpath-resolved, so a
+    // symlink at the anchor can only move the target outside this fixed prefix — which then fails the
+    // prefix check and is denied.
     const ownLex = path.join(seatConfigDir(), 'projects', path.basename(ownRoot));
     if (isOwnProject(p, ownLex)) return true;
     if (ownRoot !== ownLex && isOwnProject(p, ownRoot) && p.endsWith('.jsonl') && cachedStat(p)?.isFile()) return true;
@@ -1232,6 +1247,9 @@ function procStatusCommand(command) {
 // 只認命令名的放寬都要先問它：名字被蓋掉，就不知道實際跑什麼，照沒有放寬時判。'*' 是有載入檔讀不到。
 let redefinedNames = new Set();
 function noteRedefinitions(command) {
+  // Pre-filter (hook-cpu): every rule below needs one of these shapes; a plain
+  // command cannot redefine a name, so skip the three regex passes entirely.
+  if (!/\(\)|\bfunction\b|\balias\b|BASH_ALIASES|\bhash\s+-\w*p\b/.test(String(command || ''))) return;
   const src = command.replace(/\\\n/g, '').replace(/['"\\]/g, '');
   for (const m of src.matchAll(/(?:^|[^\w.$-])([A-Za-z_][\w-]*)\s*\(\s*\)/g)) redefinedNames.add(m[1]);
   for (const m of src.matchAll(/\bfunction\s+([\w-]+)/g)) redefinedNames.add(m[1]);
@@ -1544,6 +1562,8 @@ function stdoutComposed(command) {
 // Quotes, escapes and comments follow the same rules as splitCommandsWithSeps; an unterminated group has
 // no closer and yields no span.
 function composedGroupSpans(src) {
+  // Pre-filter (hook-cpu): groups only open on `{` or `(`.
+  if (!/[{(]/.test(String(src || ''))) return [];
   const groups = [];
   const stack = [];
   let quote = ''; let escaped = false;
@@ -4900,6 +4920,8 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   }
   return true;
 }
+// sha256 of scripts/measure-session-usage.js; update in the same commit as any change to it.
+const MEASURE_USAGE_SCRIPT_SHA256 = '40b4888a2e90f99a14d7ba591279b2865dbb61125d928212175db39560ffcb04';
 // Update the pin in the same commit as the registered counter.
 const COUNTER_PINS = Object.freeze({
   'seat-ctx': 'f3ee35cad073c99844dcca746a16579784c02ff95f119f439112a6dbec635f4a',
@@ -5288,6 +5310,27 @@ function fdExecHit(ws, payload, cwd, homes) {
 }
 
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
+  // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
+  // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
+  // the script prints model/timestamp/token counts only. Any widened variant (a flag such as
+  // --dump/--text, a quoted/glob/metacharacter argument, extra commands) is denied outright.
+  if (depth === 0) {
+    let rules = null;
+    try { rules = require('../scripts/lib/bash-launch-rules.js'); } catch { /* staged copy without scripts/lib: fail closed below */ }
+    if (!rules) {
+      if (/^node\s+scripts\/measure-session-usage\.js(?:\s|$)/.test(String(command || '')))
+        return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+    } else if (rules.isMeasureUsageInvocation(command)) {
+      // Pin the trusted script by content hash (same pattern as COUNTER_PINS): a different
+      // regular file sitting at the cwd-relative path must not inherit the exception.
+      const scriptPath = path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+      try {
+        if (fs.lstatSync(scriptPath).isFile()
+          && require('node:crypto').createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex') === MEASURE_USAGE_SCRIPT_SHA256) return null;
+      } catch { /* fall through to deny */ }
+      return scriptPath;
+    } else if (rules.isMeasureUsageAttempt(command)) return path.join(payload.cwd || process.cwd(), 'scripts', 'measure-session-usage.js');
+  }
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
   // calls spread this payload, so the stamp survives every depth.
@@ -5304,23 +5347,28 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // reads the call's output. Collected BEFORE the substitution pass: a `$(fn)` body is judged as its own
   // text and carries no definition, so the depth-0 latch (fnDefsAtDepth0) must already be set when the
   // pass recurses into it.
-  const fnDefs = shellFunctionDefs(command);
+  // Pre-filter (hook-cpu): definitions only exist as `name()` or `function name`.
+  const fnDefs = /\(\)|\bfunction\s+[A-Za-z_]/.test(String(command || '')) ? shellFunctionDefs(command) : new Map();
   if (depth === 0) fnDefsAtDepth0 = fnDefs;
   // Which substitutions are FUNCTION CALLS (`$(fn)`, a bare defined name): the body is re-judged from the
   // definition with the capture's own composition (an assignment capture stays uncomposed, a `cat $(fn)`
   // is composed), never through the forced-composed pass below (grok review fn-consumer-skips-pattern,
   // 01MA2PNGPK87CS0JBGD2CXVKJ3).
   const fnCallSubs = new Map();
+  // Pre-filter (hook-cpu): no substitution opener, no substitutions to collect.
   const briefs = briefBodies(command);
-  const subs = commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
-    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b)));
+  const subs = /`|\$\(|<\(|>\(/.test(String(command || '')) ? commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
+    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b))) : [];
   if (fnDefs.size) for (const sub of subs) {
     const name = sub.text.trim();
     if (fnDefs.has(name)) fnCallSubs.set(sub, name);
   }
   if (depth < 4) {
+    // Pre-filter (hook-cpu): substitutions need `$(`, a backtick or `<(`/`>(`; without
+    // one the whole pass is a no-op. `subs` is still computed above only when needed.
+    const hasSub = /`|\$\(|<\(|>\(/.test(String(command || ''));
     // Commands inside $(...), backticks and <(...) run with their stdout consumed by the outer command: judged with composed=true.
-    for (const sub of subs) {
+    for (const sub of hasSub ? subs : []) {
       if (fnCallSubs.has(sub)) {
         // A fn-call substitution: judge the BODY, composed exactly when the capture site consumes it.
         // `cat $(fn)` consumes (composed); an assignment capture `cwds="$(fn)"` stores and does not
@@ -5357,7 +5405,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const hit = bashDecision(sub.text, payload, depth + 1, deadline, true);
       if (hit) return hit;
     }
-    for (const body of heredocBodies(command)) {
+    for (const body of /<</.test(String(command || '')) ? heredocBodies(command) : []) {
       const brief = briefs.some(([a, b]) => String(command).slice(a, b).trim() === body.trim());
       for (const sub of commandSubstitutions(body)) {
         if (brief && body[sub.start] === '`' && isDocMention(sub.text)) continue;
@@ -6110,6 +6158,90 @@ function deny(p, extra = '', tag = '', ownDir = false) {
     `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；${ownNote} [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra + tag } };
 }
+// PM 01MB1T1PHHJ7GW1DW3ZN5Y72JT: a script staged with Write/Edit and run later must be judged
+// by what it reads at execution time, not by how it was written. Only script-shaped content
+// (interpreter/shell shebang, or a .py/.js/.mjs/.cjs/.sh/.bash/.rb/.pl destination) is scanned,
+// with the same judgment Bash applies to a script body; prose that merely mentions a config-dir
+// path is not scanned (01MAZZ81 false-block fix stays). Non-script content returns null.
+// Reconstruct the file content an Edit/MultiEdit would leave on disk, so the
+// resulting script is judged whole rather than as a replacement fragment.
+// Returns null when the pre-image cannot be read or an old_string is absent.
+function resultingEditContent(dest, input) {
+  let text;
+  try { text = fs.readFileSync(dest, 'utf8'); } catch { return null; }
+  if (text.length > 1024 * 1024) return null;
+  const edits = Array.isArray(input.edits) ? input.edits
+    : typeof input.old_string === 'string' ? [{ old_string: input.old_string, new_string: input.new_string, replace_all: input.replace_all }] : null;
+  if (!edits || !edits.length) return null;
+  for (const e of edits) {
+    if (typeof e.old_string !== 'string' || typeof e.new_string !== 'string' || !text.includes(e.old_string)) return null;
+    text = e.replace_all ? text.split(e.old_string).join(e.new_string) : text.replace(e.old_string, e.new_string);
+  }
+  return text;
+}
+function writtenScriptHit(input, payload) {
+  const dest = input.file_path || input.notebook_path;
+  if (!dest) return null;
+  const content = typeof input.content === 'string' ? input.content
+    : resultingEditContent(dest, input);
+  if (!content) {
+    // Edit/MultiEdit whose pre-image cannot be reconstructed: judge the supplied
+    // fragments with the read pass forced, so a fragment that only swaps in a
+    // protected path inside an existing open() call is still caught.
+    if (!Array.isArray(input.edits) && typeof input.new_string !== 'string') return null;
+    const fragments = Array.isArray(input.edits)
+      ? input.edits.map((e) => e.new_string).filter((s) => typeof s === 'string')
+      : [input.new_string];
+    const ext = path.extname(String(dest)).toLowerCase();
+    if (!['.py', '.js', '.mjs', '.cjs', '.sh', '.bash', '.rb', '.pl'].includes(ext)) return null;
+    for (const frag of fragments) {
+      const hit = textWriteDecision(frag, payload, {
+        jsComments: ['.js', '.mjs', '.cjs'].includes(ext),
+        pyComments: ext === '.py', reads: true,
+      }) || textWriteDecision(frag, payload, {
+        jsComments: ['.js', '.mjs', '.cjs'].includes(ext), pyComments: ext === '.py',
+      });
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const shebang = /^#!\s*(\S.*)?$/.exec(content.split('\n', 1)[0])?.[1] || '';
+  // Interpreter after an optional `env` launcher (#!/usr/bin/env [-S] [-flag val] bash).
+  const sbWords = shebang.split(/\s+/).filter(Boolean);
+  if (sbWords.length && path.basename(sbWords[0]) === 'env') {
+    sbWords.shift();
+    while (sbWords.length && sbWords[0].startsWith('-')) {
+      sbWords.shift();
+      if (/^-[S]+$/.test(sbWords[0] || '')) continue;
+      if (/^-(?:u|C|S|i)$/.test(sbWords[0] || '') && sbWords[1]) sbWords.shift();
+    }
+  }
+  const sbInterp = sbWords.length ? path.basename(sbWords[0]) : '';
+  const ext = path.extname(String(dest)).toLowerCase();
+  let lang = null;
+  if (/^(?:ba|z)?sh$|^dash$/.test(sbInterp) || ['.sh', '.bash'].includes(ext)) lang = 'shell';
+  else if (sbInterp === 'node' || ['.js', '.mjs', '.cjs'].includes(ext)) lang = 'js';
+  else if (/^python3?(?:\.\d+)?$/.test(sbInterp) || ext === '.py') lang = 'py';
+  else if (sbInterp === 'ruby' || ext === '.rb') lang = 'ruby';
+  else if (sbInterp === 'perl' || ext === '.pl') lang = 'perl';
+  if (!lang) {
+    // No shebang or script extension: a reader staged as plain text (e.g. /tmp/reader.txt)
+    // can still be run with an interpreter later. When the content carries an open/list
+    // call, judge it as an interpreter body regardless of filename; mere path mentions
+    // without such a call stay unexamined (01MAZZ81).
+    if (!OPEN_BODY_HINT.test(content)) return null;
+    if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
+    return textWriteDecision(content, payload, { reads: true });
+  }
+  if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
+  if (lang === 'shell') return bashDecision(content, payload, 1, Date.now() + GLOB_EXPAND_TIMEOUT_MS);
+  const jsComments = lang === 'js';
+  const pyComments = lang === 'py';
+  // Interpreter bodies: the write pass (WRITE_HINT) plus, only when an open/list call is
+  // present, the read pass — the same two passes Bash applies to an interpreter script body.
+  return textWriteDecision(content, payload, { jsComments, pyComments })
+    || (OPEN_BODY_HINT.test(content) && textWriteDecision(content, payload, { jsComments, pyComments, reads: true }));
+}
 // Text that is only written into a file is not an access: take the note again from what is left, using the
 // same two strippers the verdict above uses. A stripped text that is denied keeps the earlier note.
 function rejudgePoolNote(command, payload) {
@@ -6165,7 +6297,10 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
     hit = targetDecision(input.file_path, payload);
     if (hit && typeof input.file_path === 'string' && expand(input.file_path, payload.cwd || process.cwd()) === driftMdPath() && driftGrantUsed()) hit = null;
   }
-  else if (['Edit','Write','MultiEdit','NotebookEdit'].includes(name)) hit = targetDecision(input.file_path || input.notebook_path, payload, { write: true });
+  else if (['Edit','Write','MultiEdit','NotebookEdit'].includes(name)) {
+    hit = targetDecision(input.file_path || input.notebook_path, payload, { write: true });
+    if (!hit) hit = writtenScriptHit(input, payload);
+  }
   else if (name === 'Grep' || name === 'Glob') {
     const root = expand(input.path || payload.cwd || '.', payload.cwd || process.cwd());
     hit = targetDecision(root, payload);

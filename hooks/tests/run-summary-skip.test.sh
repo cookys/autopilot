@@ -6,7 +6,8 @@
 # to print only "ALL TESTS PASSED", so the vacuous run was invisible there. The runner is
 # exercised from a scratch tree (its REPO_ROOT derives from its own path) holding fake suites.
 # Cases: serial pool, parallel pool, serial tail, stderr-only SKIP, a suite that leaves a
-# background process behind (collection must not stall run.sh), and a no-SKIP negative control.
+# background process behind (collection must not stall run.sh), a bwrap SKIP (fails the
+# batch, not a pass), and a no-SKIP negative control.
 . "$(dirname "$0")/lib.sh"
 
 RUN_SRC="$REPO_ROOT/hooks/tests/run.sh"
@@ -53,6 +54,11 @@ mk_suite fake-vacuous.test.sh 'printf "SKIP [fake-err] VACUOUS RUN\n" >&2; exit 
 run_mode fake-
 assert_contains "$SUMMARY" "SKIP [fake-err]" "serial: a SKIP printed on stderr is collected"
 
+# Case 4b: a TAP-prefixed `#   SKIP` (node --test prefixes stdout with `# `) is collected too.
+mk_suite fake-vacuous.test.sh 'printf "#   SKIP [fake-tap] VACUOUS RUN\n"; exit 0'
+run_mode fake-
+assert_contains "$SUMMARY" "SKIP [fake-tap]" "serial: a TAP-prefixed SKIP is collected"
+
 # Case 4: the serial tail (serial-only files named in run.sh's case list, run after the pool).
 rm_suites
 mk_suite sync-all.test.sh "$VAC"
@@ -95,6 +101,17 @@ ELAPSED=$((SECONDS - T0))
 assert_eq "$RC" "0" "linger: run.sh exits 0"
 [ "$ELAPSED" -lt 15 ]
 assert_eq "$?" "0" "linger: a leftover background process does not stall run.sh (took ${ELAPSED}s)"
+
+# Case 7: a bwrap SKIP is "not executed", not a pass — even though the suite
+# exits 0, run.sh must fail the batch. (red076/fix2, red058fix, red038g,
+# red190h, red097, red098/fix2, red102fix2: bwrap-unusable hosts reported
+# sandbox suites green.) A non-bwrap SKIP above stays exit 0.
+rm_suites
+mk_suite fake-bwrap.test.sh 'printf "SKIP [fake] bwrap cannot create a namespace on this host (not a pass)\n"; exit 0'
+run_mode fake-bwrap
+assert_eq "$RC" "1" "bwrap SKIP: run.sh exits 1 (not executed is not a pass)"
+assert_contains "$SUMMARY" "fake-bwrap.test.sh: SKIP [fake]" "bwrap SKIP: Summary names the SKIPped suite"
+assert_contains "$OUT" "BWRAP SKIP (not executed, not a pass)" "bwrap SKIP: failure is labelled as not executed"
 
 # Negative control: no SKIP line => no warning block.
 rm_suites

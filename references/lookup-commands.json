@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "categories": ["用量", "等待", "找單"],
+  "categories": ["用量", "等待", "找單", "派工", "審查", "合併", "清工作樹", "跑測試", "換版"],
   "entries": [
     {
       "category": "用量",
@@ -150,6 +150,117 @@
       "command": "fleet recent --grep 'TEXT'",
       "sees": "在近期訊息裡找含該文字的（把 'TEXT' 換成要找的文字）",
       "keywords": ["找單", "recent", "grep", "訊息", "message", "壓縮", "compact", "找回", "文字"]
+    },
+    {
+      "category": "派工",
+      "want": "派一件工出去（本機引擎，照順序 fallback）",
+      "command": "node scripts/dispatch.js 'TASK_ID' 'BRIEF_FILE' 'SIZE'",
+      "sees": "把 'TASK_ID' 換成單號、'BRIEF_FILE' 換成任務書檔案路徑、'SIZE' 換成 XS/S/S_compile/M/L/XL 之一；選填 --engine（引擎名）、--repo（目錄）、--base（基底 ref）、--name（分支短名）、--check（只跑開工前檢查，不派）",
+      "keywords": ["派工", "dispatch", "派出", "派單", "引擎", "engine", "任務書", "brief", "大小", "size", "本機"],
+      "file": "scripts/dispatch.js"
+    },
+    {
+      "category": "派工",
+      "want": "查某角色派工會用到的引擎順序（model/mode/agent）",
+      "command": "scripts/resolve-dispatch.sh --role 'ROLE'",
+      "sees": "印 JSON {model, mode, agent, source}；把 'ROLE' 換成 reviewer／planner／implementer／manager／ar-analyst／trio 之一；加 --tree 看整個順序表",
+      "keywords": ["派工", "dispatch", "引擎", "engine", "順序", "order", "角色", "role", "resolve", "routing"],
+      "file": "scripts/resolve-dispatch.sh"
+    },
+    {
+      "category": "審查",
+      "want": "派一個唯讀審查席看 diff（異質面板，產 VERDICT）",
+      "command": "scripts/dispatch-review.sh --runner 'RUNNER' --model 'MODEL_NAME' --diff-file 'DIFF_FILE'",
+      "sees": "把 'RUNNER' 換成 runner 名（codex／agy／grok 等）、'MODEL_NAME' 換成模型名、'DIFF_FILE' 換成 diff 檔路徑；可加 --spec-file（任務書基線）；runner 與 model 省略時由 pace-select 依額度選席",
+      "keywords": ["審查", "review", "reviewer", "diff", "面板", "panel", "verdict", "唯讀", "派審"],
+      "file": "scripts/dispatch-review.sh"
+    },
+    {
+      "category": "審查",
+      "want": "派一個寫作席產文件（測試計畫、規格、風險文件）",
+      "command": "scripts/dispatch-author.sh --runner 'RUNNER' --model 'MODEL_NAME' --prompt-file 'PROMPT_FILE'",
+      "sees": "把 'RUNNER' 換成 runner 名、'MODEL_NAME' 換成模型名、'PROMPT_FILE' 換成提示檔路徑；審查用 dispatch-review.sh，寫作才用這支",
+      "keywords": ["審查", "review", "author", "寫作", "作者", "prompt", "文件", "spec", "測試計畫"],
+      "file": "scripts/dispatch-author.sh"
+    },
+    {
+      "category": "合併",
+      "want": "把審過 SHIP 的分支合併落地（跑關卡、推送）",
+      "command": "node scripts/land-branch.js --branch 'BRANCH_REF' --review-json 'REVIEW_JSON' --fleet-task 'TASK_ID' --body-file 'BODY_FILE' --review-generation 'GENERATION'",
+      "sees": "把 'BRANCH_REF' 換成分支、'REVIEW_JSON' 換成審查結果檔、'TASK_ID' 換成單號、'BODY_FILE' 換成合併訊息檔、'GENERATION' 換成審查世代數；status landed 才算成，未綠會被擋",
+      "keywords": ["合併", "merge", "land", "落地", "ship", "分支", "branch", "審查合併"],
+      "file": "scripts/land-branch.js"
+    },
+    {
+      "category": "合併",
+      "want": "刪掉已合併的遠端分支（沒合併會拒絕）",
+      "command": "node scripts/prune-merged-branch.js --repo 'REPO_DIR' --branch 'BRANCH_NAME'",
+      "sees": "把 'REPO_DIR' 換成 repo 目錄、'BRANCH_NAME' 換成分支名；加 --dry-run 只看不刪；未合併的分支保留並拒絕，main／master／develop 等保護名跳過",
+      "keywords": ["合併", "merge", "刪分支", "prune", "分支", "branch", "遠端", "remote", "清理"],
+      "file": "scripts/prune-merged-branch.js"
+    },
+    {
+      "category": "清工作樹",
+      "want": "掃 repo 裡的工作樹／分支殘留（只分類不刪）",
+      "command": "node scripts/repo-residue-sweep.js scan --repo 'REPO_DIR'",
+      "sees": "把 'REPO_DIR' 換成 repo 目錄；分類工作樹與孤兒目錄，刪除前先用這支看；加 --json 出機器可讀結果",
+      "keywords": ["清工作樹", "殘留", "residue", "worktree", "工作樹", "掃描", "scan", "分類", "孤兒"],
+      "file": "scripts/repo-residue-sweep.js"
+    },
+    {
+      "category": "清工作樹",
+      "want": "清掉掃描確認過的工作樹殘留（會刪除）",
+      "command": "node scripts/repo-residue-sweep.js reap --repo 'REPO_DIR' --yes",
+      "sees": "先跑 scan 確認再開刪除；把 'REPO_DIR' 換成 repo 目錄；--yes 必要；未合併的工作樹保留，needs_human 的印出可貼指令",
+      "keywords": ["清工作樹", "殘留", "residue", "worktree", "刪除", "reap", "清理", "cleanup"],
+      "file": "scripts/repo-residue-sweep.js"
+    },
+    {
+      "category": "清工作樹",
+      "want": "清派工（campaign）開出來的工作樹",
+      "command": "scripts/reap-dispatch-worktrees.sh scan --repo 'REPO_DIR' --root-run-id 'RUN_ID'",
+      "sees": "把 'REPO_DIR' 換成 repo 目錄、'RUN_ID' 換成 campaign 工作樹根 id；scan 只分類不刪，reap 形式要 --yes",
+      "keywords": ["清工作樹", "worktree", "工作樹", "派工", "dispatch", "campaign", "reap", "清理"],
+      "file": "scripts/reap-dispatch-worktrees.sh"
+    },
+    {
+      "category": "跑測試",
+      "want": "跑受這次改動影響的測試（合併前關卡）",
+      "command": "node scripts/affected-suites.js --base develop --fast --run",
+      "sees": "選出 diff 影響到的測試檔並跑；repo CLAUDE.md Pre-merge 關卡用它；上限 5 分鐘，exit 5 表示該拆單",
+      "keywords": ["跑測試", "測試", "test", "suite", "affected", "影響", "合併前", "pre-merge", "關卡"],
+      "file": "scripts/affected-suites.js"
+    },
+    {
+      "category": "跑測試",
+      "want": "合併後每個 release train 跑一次全套",
+      "command": "scripts/post-merge-suite.sh --merged 'MERGED_SHA' --base 'BASE_SHA' --notify 'FLEET_ADDRESS'",
+      "sees": "把 'MERGED_SHA' 換成合併 commit、'BASE_SHA' 換成基底 commit、'FLEET_ADDRESS' 換成通知席位址；背景跑、不推不改；加 --once 去重",
+      "keywords": ["跑測試", "測試", "test", "suite", "post-merge", "合併後", "release", "全套", "班車"],
+      "file": "scripts/post-merge-suite.sh"
+    },
+    {
+      "category": "換版",
+      "want": "出版前檢查版本文件一致性",
+      "command": "scripts/preflight-release.sh",
+      "sees": "檢查版本號、CHANGELOG、鏡像檔、INDEX 是否互相一致；全過才出包，每項失敗印一行 ✗",
+      "keywords": ["換版", "release", "出版", "版本", "version", "preflight", "檢查", "出包"],
+      "file": "scripts/preflight-release.sh"
+    },
+    {
+      "category": "換版",
+      "want": "調版：一次更新所有版本檔與計數片段",
+      "command": "node scripts/sync-version.js --version 'VERSION' --hook-count 'HOOK_COUNT' --skill-count 'SKILL_COUNT' --opt-in-count 'OPT_IN_COUNT' --disabled-count 'DISABLED_COUNT'",
+      "sees": "把 'VERSION' 換成新版本號，'HOOK_COUNT'、'SKILL_COUNT'、'OPT_IN_COUNT'、'DISABLED_COUNT' 換成 check-hook-inventory.js 導出的計數；加 --dry-run 只看不寫；只查版本檔漂移用 --check",
+      "keywords": ["換版", "版本", "version", "調版", "sync", "出版", "release"],
+      "file": "scripts/sync-version.js"
+    },
+    {
+      "category": "換版",
+      "want": "把新版釘到機隊各席（canary 先行）",
+      "command": "ap-pin-fleet",
+      "sees": "hangar 工具（不在本 repo），換版流程見 fleet-usage／how-we-work；先 canary 一台再全面換",
+      "keywords": ["換版", "release", "釘版", "pin", "canary", "部署", "deploy", "fleet", "上線"]
     }
   ]
 }

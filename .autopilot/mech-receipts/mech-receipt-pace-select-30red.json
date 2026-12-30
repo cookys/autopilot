@@ -1,0 +1,31 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-pace-select-30red.md@408e90b300982ed6f36eb688d5f07da2d8ba6fc5#pace-select-30red",
+  "plan_base_sha": "408e90b300982ed6f36eb688d5f07da2d8ba6fc5",
+  "trio_artifact": "trio-pace-select-30red.json",
+  "impl_review": {
+    "reviewer": "codex gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "pace-select-30red",
+    "source_verdict": "任務 01MB09JY42ZZRE2ZEQY4WTJM4V 留言：B2 兩家審查（codex terra / glimmer）pace-select；尖端 70d62fbe 係 30 紅修復（底版對照留言）",
+    "review_verbatim": {
+      "note": "任務 01MB09JY42ZZRE2ZEQY4WTJM4V 留言：B2 兩家審查（codex terra / glimmer）pace-select；尖端 70d62fbe 係 30 紅修復（底版對照留言）",
+      "fleet_task": "01MB09JY42ZZRE2ZEQY4WTJM4V"
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "669ce3c42ed298724e6974424d4bf3a82c161ab3",
+      "after": "e814ebfc2a6f364a4d1fbad32be849f72aa22b32",
+      "status": "M"
+    },
+    {
+      "path": "scripts/pace-select.js",
+      "mode": "100644",
+      "before": "125e3418d05ef0380e142bea1e011eabebb563ec",
+      "after": "444f9269e270de049051bca94e2ece78fde9e221",
+      "status": "M"
+    }
+  ]
+}

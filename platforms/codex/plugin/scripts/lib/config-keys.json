@@ -484,22 +484,7 @@
       "relates": [
         "context_budget.t2"
       ],
-      "summary": "Seats that get the PM-style hard land gate (e.g. {\"pm\": 35}); the percentage no longer sets T2, which follows t2_ratio x compaction point."
-    },
-    {
-      "name": "context_budget.t2_hard_block",
-      "kind": "config_key",
-      "audience": "user",
-      "type": "boolean",
-      "default": false,
-      "readers": [
-        "scripts/lib/config-path.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "context_budget.t2"
-      ],
-      "summary": "When true, context-land-gate keeps blocking Stop after T2 with no block cap for seats listed in t2_pct_by_seat (the PM seat by default) until the handoff is written; default false caps Stop blocks at 2."
+      "summary": "Per-seat T2 percentage of the effective compaction point (e.g. {\"pm\": 23}); takes precedence over t2_ratio for that seat, with the same cap as t2_ratio. Seats not listed use t2_ratio."
     },
     {
       "name": "context_budget.soft_trigger",
@@ -544,7 +529,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "context_budget.t2_hard_block"
+        "context_budget.auto_restart"
       ],
       "summary": "When true, context-land-gate asks the courier for a fresh seat restart once a valid handoff note has landed (10 min cooldown; never when the gate gave up)."
     },
@@ -5001,6 +4986,19 @@
       "note": "=0 disables the C5 --head-sha pin worktree (the review falls back to the caller cwd, no read_sha). Used by hooks/tests/dispatch-review-head-sha-lock.test.sh as its negative-control seam."
     },
     {
+      "name": "AUTOPILOT_REVIEW_INFLIGHT_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "=0 disables the same task+head anti-redispatch guard (lib/review-inflight-guard.js) in dispatch-review.sh; test seam only."
+    },
+    {
       "name": "AUTOPILOT_HETERO_PIN_ORIGIN",
       "kind": "env",
       "audience": "internal",
@@ -6467,18 +6465,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_SUGGEST_COMPACT_STDIN",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/suggest-compact.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES",
       "kind": "env",
       "audience": "internal",
@@ -6917,14 +6903,13 @@
         "hooks/_shared/advisory-sink.js",
         "hooks/context-budget.js",
         "hooks/cost-tracker.js",
-        "hooks/suggest-compact.js",
         "hooks/version-drift-check.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "advisory_bridge.mode"
       ],
-      "summary": "inject or sink for all four advisory hooks at once."
+      "summary": "inject or sink for all three advisory hooks at once."
     },
     {
       "name": "AUTOPILOT_ADVISORY_BRIDGE_<HOOK>",
@@ -6937,14 +6922,13 @@
         "hooks/_shared/advisory-sink.js",
         "hooks/context-budget.js",
         "hooks/cost-tracker.js",
-        "hooks/suggest-compact.js",
         "hooks/version-drift-check.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "advisory_bridge.<hook>"
       ],
-      "summary": "inject or sink for one hook; <HOOK> is COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET or SUGGEST_COMPACT. Beats the global variable."
+      "summary": "inject or sink for one hook; <HOOK> is COST_TRACKER, VERSION_DRIFT or CONTEXT_BUDGET. Beats the global variable."
     },
     {
       "name": "AUTOPILOT_ADVISORY_DEDUPE",
@@ -8865,19 +8849,6 @@
       "summary": "Fleet address (namespace/courier/member, e.g. example/host-a/pm--claude) that receives the card open/close notice. No default: unset or empty sends nothing; \"off\" or \"none\" also sends nothing."
     },
     {
-      "name": "PM_CONSTRAINTS_FILE",
-      "kind": "env",
-      "audience": "user",
-      "group": "ui",
-      "default": null,
-      "readers": [
-        "scripts/open-decision.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Path of the PM constraints file. open-decision.js open --category identity reads the C-442faf8d block (allow_scope, allow_reversible, allow_signals) and refuses with exit 7 a card whose --scope, --reversible and --signals all match it. Unset, unreadable or keys missing: no refusal (fail open, warning on stderr)."
-    },
-    {
       "name": "AUTOPILOT_CARD_MIRROR_DIR",
       "kind": "env",
       "audience": "internal",
@@ -8970,19 +8941,6 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"enforce\" to arm strike-based requalification; otherwise strikes are only recorded."
-    },
-    {
-      "name": "AUTOPILOT_SUGGEST_COMPACT",
-      "kind": "env",
-      "audience": "user",
-      "group": "context",
-      "default": "on",
-      "readers": [
-        "hooks/suggest-compact.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"false\" to turn off the tool-call-count compaction nudge (suggest-compact hook)."
     },
     {
       "name": "AUTOPILOT_SESSION_POLL_WARN",
@@ -10727,6 +10685,19 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Explicit percentage override for disks smaller than 500 GiB; otherwise the guard uses the configured floor and per-lane estimate."
+    },
+    {
+      "name": "AUTOPILOT_WORKTREE_WAIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "60",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds dispatch-hetero waits for a branch checked out in another worktree before dying; once free it attaches without -b. 0 = die immediately with the original git error."
     },
     {
       "name": "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN",
@@ -13058,6 +13029,19 @@
       "summary": "Set to 1 to allow the kimi backend for the foreman dispatch (foreman is grok 4.7 low by rule; kimi is selectable only under the fleet/autopilot gate exception)."
     },
     {
+      "name": "AUTOPILOT_IMPLEMENTER_SKIP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/implementer-order.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Comma-separated implementer seat keys skipped by the caller after startup failure."
+    },
+    {
       "name": "AUTOPILOT_FOREMAN_SKIP",
       "kind": "env",
       "audience": "internal",
@@ -13069,19 +13053,6 @@
       "doc": null,
       "relates": [],
       "note": "Comma-separated list of foreman routes the role=foreman rung loop skips (e.g. a retired rung); each route is matched as ,<route>,."
-    },
-    {
-      "name": "AUTOPILOT_GATE_EXEC_TOOLS_TSV",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/seat-test-direct-log.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Overrides the gate-exec tools tsv path (/etc/hangar/gate-exec-tools.tsv) that seat-test-direct-log.js reads; the file's mere presence is the hook's only activation signal."
     },
     {
       "name": "AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S",
@@ -13352,6 +13323,19 @@
       "note": "Test seam pinning the post-merge-suite deadline countdown to spent (0); any other value is ignored so a positive pin cannot escape is_cap with a 137 before the deadline."
     },
     {
+      "name": "AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "300",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Wall-clock seconds dispatch-hetero re-acquires a held digest:<ticket> fleet lock before refusing with lane_busy (exit 75). 0 = single attempt, immediate refusal."
+    },
+    {
       "name": "AUTOPILOT_TICKET_LOCK_DIR",
       "kind": "env",
       "audience": "internal",
@@ -13380,6 +13364,19 @@
         "AUTOPILOT_TICKET_LOCK_DIR"
       ],
       "note": "Path of the per-ticket flock file, exported by the main dispatch-hetero process and read by its detached wrapper so both ends serialize on the same lock."
+    },
+    {
+      "name": "AUTOPILOT_TICKET_LOCK_WAIT_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "120",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Wall-clock seconds dispatch-hetero re-probes the per-ticket flock before refusing with lane_busy (exit 75). 0 = single probe, immediate refusal."
     },
     {
       "name": "AUTOPILOT_TICKET_RUN_NO_COMMENT",
@@ -13988,6 +13985,25 @@
         "AUTOPILOT_REVIEWER_BOOK_BIN"
       ],
       "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
+    },
+    {
+      "name": "expiry_window",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "needle": "expiry_window",
+      "default": "weekly",
+      "readers": [
+        "scripts/pace-select.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "type": "enum",
+      "allowed": [
+        "weekly",
+        "five_hour"
+      ],
+      "note": "Per-subscription expiry window in routing-table.json#pace.paid_subscriptions: \"five_hour\" caps the subscription at three picks per 5-hour window; anything else keeps the weekly behaviour."
     }
   ]
 }

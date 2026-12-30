@@ -608,7 +608,8 @@ function main(argv) {
   }
 
   const pools = loadPools();
-  const roles = loadRoles();
+  // Same override the pace-select CLI honors.
+  const roles = loadRoles(process.env.AUTOPILOT_PACE_ROLES || undefined);
   // Old-engine mapping over every pool source: noncq-pools.json, the scarce routing-table
   // pools (codex A/B, deepseek-flash, glm-go) and the implementer engines (the local seats).
   const allPools = { ...(roles && typeof roles.pools === 'object' ? roles.pools : {}), ...pools };
@@ -945,6 +946,7 @@ function main(argv) {
           // route5b point 8: the repo is the row's own (seat/record derived) — the
           // selector's cwd-based judgment is bypassed with the per-row verdict.
           cnRepoBarred: repoClass.allowed.length === 0,
+          cnLimitChecked: true,
           paidSubs,
           ...(excludeList.length > 0 ? { exclude: excludeList } : {}),
         });

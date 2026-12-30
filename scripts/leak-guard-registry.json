@@ -690,6 +690,26 @@
    "path": "scripts/lib/data-class-policy.test.js",
    "category": "email",
    "reason": "CN gate test: an unrecognized git@ origin URL is the subject under test (private lane, exception-only pass)"
+  },
+  {
+   "path": "scripts/cleanup-orphan-worktrees.py",
+   "category": "email",
+   "reason": "docstring fixture: git@example.invalid is the RFC 2606 reserved-domain example for SCP-style remote exclusion"
+  },
+  {
+   "path": "scripts/cleanup-orphan-worktrees.test.py",
+   "category": "email",
+   "reason": "test fixture: git@example.invalid reserved-domain example for SCP-style remote exclusion"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/cleanup-orphan-worktrees.py",
+   "category": "email",
+   "reason": "codex mirror of scripts/cleanup-orphan-worktrees.py"
+  },
+  {
+   "path": "platforms/codex/plugin/scripts/cleanup-orphan-worktrees.test.py",
+   "category": "email",
+   "reason": "codex mirror of scripts/cleanup-orphan-worktrees.test.py"
   }
  ]
 }

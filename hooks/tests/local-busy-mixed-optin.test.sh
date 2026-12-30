@@ -2,7 +2,6 @@
 # local_busy_fallback: a mixed candidate detail must not reach the cloud step without the opt-in.
 . "$(dirname "$0")/lib.sh"
 CALLS="$TEST_TMP/cloud.calls"
-FAILS=0
 
 # reach <dispatch-hetero.sh> <allow 0|1> <detail>: prints how often the cloud-candidate step ran.
 reach() {
@@ -23,7 +22,7 @@ check() {
   local f got
   for f in "$REPO_ROOT/scripts/dispatch-hetero.sh" "$REPO_ROOT/platforms/codex/plugin/scripts/dispatch-hetero.sh"; do
     got="$(reach "$f" "$2" "$3")"
-    [ "$got" = "$1" ] || { echo "FAIL ${f#"$REPO_ROOT"/} allow=$2 detail=$3 cloud=$got want=$1"; FAILS=$((FAILS + 1)); }
+    [ "$got" = "$1" ] || fail "${f#"$REPO_ROOT"/} allow=$2 detail=$3 cloud=$got want=$1"
   done
 }
 
@@ -58,5 +57,4 @@ check 0 0 "glm=lease_429;qwen=$DEAD"
 # opt-in still works
 check 1 1 "$DEAD"
 
-[ "$FAILS" = 0 ] || exit 1
-echo PASS
+finalize_test

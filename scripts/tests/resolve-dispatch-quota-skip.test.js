@@ -259,13 +259,7 @@ test('within validity the foreman seat is the temp-order Sonnet 5.5', () => {
 test('the shipped role-order-temp.json keeps its contract shape', () => {
   const doc = JSON.parse(fs.readFileSync(SHIPPED_TEMP_ORDER, 'utf8'));
   assert.equal(doc.schema, 1);
-  const entry = doc.entries.find((e) => e.role === 'foreman');
-  assert.ok(entry, 'foreman entry present');
-  assert.equal(entry.seat.model, 'claude-sonnet-5-5');
-  assert.equal(entry.seat.runner, 'claude-native');
-  assert.equal(entry.on_unavailable, 'stop');
-  assert.ok(entry.until, 'until present');
-  assert.ok(entry.source, 'source present');
+  assert.deepEqual(doc.entries, []);
 });
 
 test('after the until instant the original ladder is restored (grok rung, effort low)', () => {

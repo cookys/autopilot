@@ -948,96 +948,131 @@
    "file": "scripts/pm-plugin-source.sh",
    "match": "vhome=\"$(mktemp -d \"$stage_root/pm-validate-home.XXXXXX\")\"",
    "reason": "Isolated HOME for claude plugin validate; cleanup() (trap EXIT, installed earlier) rm -rf's \"$vhome\", and the script also rm -rf's it before leaving the validate block."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "elif [ -n \"${TMPDIR:-}\" ]; then",
-    "reason": "Selects the private /tmp parent from the inherited TMPDIR; allocates nothing (the mktemp below uses the registered autopilot-iso-tmp-* prefix)."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "_iso_parent=\"$TMPDIR\"",
-    "reason": "Private /tmp parent assignment only; allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "_iso_marker_file=\"$(mktemp \"$_iso_tmp/.autopilot-iso-marker-XXXXXX\"",
-    "reason": "Marker file allocated inside the registered autopilot-iso-tmp-* directory, which the EXIT trap (_iso_cleanup) removes wholesale; the .autopilot-iso-marker-* name is a child of that registered dir."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "if [ -n \"${TMPDIR:-}\" ]; then",
-    "reason": "TMPDIR presence test before the /tmp-subpath / outside-/tmp handling; reads the inherited value only, allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "case \"$TMPDIR\" in",
-    "reason": "Classifies the inherited TMPDIR (under /tmp vs elsewhere) for the namespace mount; allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "mkdir -p \"$_iso_tmp${TMPDIR#/tmp}\"",
-    "reason": "Recreates the inherited TMPDIR subpath inside the registered autopilot-iso-tmp-* private /tmp; allocates nothing in the temp root."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "cannot recreate TMPDIR %s inside the private /tmp",
-    "reason": "Failure message naming the inherited TMPDIR; allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "_iso_outside_tmpdir=\"$TMPDIR\"",
-    "reason": "Records the inherited TMPDIR outside /tmp so bwrap mounts an empty tmpfs there; allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "--setenv AUTOPILOT_ISO_MARKER \"/tmp/${_iso_marker_file##*/}\"",
-    "reason": "Namespace env string naming the marker's mount point inside the bound private /tmp; a path literal, not an allocation."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "_iso_args+=(--setenv TMPDIR \"$TMPDIR\")",
-    "reason": "Passes the inherited TMPDIR value through unchanged into the namespace; allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "[ -n \"${TMPDIR:-}\" ] || return 1",
-    "reason": "TMPDIR validation probe; reads the inherited value only, allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "[ \"$TMPDIR\" = \"/\" ] && return 0",
-    "reason": "TMPDIR validation rejects the root; reads the inherited value only, allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "[ -z \"${TMPDIR//",
-    "reason": "TMPDIR validation rejects a slash-only path; reads the inherited value only, allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "local _rest=\"$TMPDIR\" _seg",
-    "reason": "TMPDIR validation scans path segments; reads the inherited value only, allocates nothing."
-   },
-   {
-    "file": "scripts/isolated-run.sh",
-    "match": "\"${TMPDIR:-}\" >&2",
-    "reason": "TMPDIR validation failure message; allocates nothing."
-   },
-   {
-    "file": "src/engine/autopilot-engine.js",
-    "match": "sharedLocalSandboxWorktreeParent(os.tmpdir())",
-    "reason": "This line only passes the candidate temp directory to scripts/lib/local-sandbox-parent.js and configures nothing itself; the directory prefix autopilot-local-sbx-* is already registered in scripts/lib/tmp-residue-registry.json."
-   },
-   {
-    "file": "scripts/lib/safe-delete.js",
-    "match": "path.resolve(os.tmpdir())",
-    "reason": "removeOwnScratch only compares a caller-supplied directory's parent with the system temp root before deleting it; it allocates no temp path itself."
-   },
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "elif [ -n \"${TMPDIR:-}\" ]; then",
+   "reason": "Selects the private /tmp parent from the inherited TMPDIR; allocates nothing (the mktemp below uses the registered autopilot-iso-tmp-* prefix)."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "_iso_parent=\"$TMPDIR\"",
+   "reason": "Private /tmp parent assignment only; allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "_iso_marker_file=\"$(mktemp \"$_iso_tmp/.autopilot-iso-marker-XXXXXX\"",
+   "reason": "Marker file allocated inside the registered autopilot-iso-tmp-* directory, which the EXIT trap (_iso_cleanup) removes wholesale; the .autopilot-iso-marker-* name is a child of that registered dir."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "if [ -n \"${TMPDIR:-}\" ]; then",
+   "reason": "TMPDIR presence test before the /tmp-subpath / outside-/tmp handling; reads the inherited value only, allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "case \"$TMPDIR\" in",
+   "reason": "Classifies the inherited TMPDIR (under /tmp vs elsewhere) for the namespace mount; allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "mkdir -p \"$_iso_tmp${TMPDIR#/tmp}\"",
+   "reason": "Recreates the inherited TMPDIR subpath inside the registered autopilot-iso-tmp-* private /tmp; allocates nothing in the temp root."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "cannot recreate TMPDIR %s inside the private /tmp",
+   "reason": "Failure message naming the inherited TMPDIR; allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "_iso_outside_tmpdir=\"$TMPDIR\"",
+   "reason": "Records the inherited TMPDIR outside /tmp so bwrap mounts an empty tmpfs there; allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "--setenv AUTOPILOT_ISO_MARKER \"/tmp/${_iso_marker_file##*/}\"",
+   "reason": "Namespace env string naming the marker's mount point inside the bound private /tmp; a path literal, not an allocation."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "_iso_args+=(--setenv TMPDIR \"$TMPDIR\")",
+   "reason": "Passes the inherited TMPDIR value through unchanged into the namespace; allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "[ -n \"${TMPDIR:-}\" ] || return 1",
+   "reason": "TMPDIR validation probe; reads the inherited value only, allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "[ \"$TMPDIR\" = \"/\" ] && return 0",
+   "reason": "TMPDIR validation rejects the root; reads the inherited value only, allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "[ -z \"${TMPDIR//",
+   "reason": "TMPDIR validation rejects a slash-only path; reads the inherited value only, allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "local _rest=\"$TMPDIR\" _seg",
+   "reason": "TMPDIR validation scans path segments; reads the inherited value only, allocates nothing."
+  },
+  {
+   "file": "scripts/isolated-run.sh",
+   "match": "\"${TMPDIR:-}\" >&2",
+   "reason": "TMPDIR validation failure message; allocates nothing."
+  },
+  {
+   "file": "src/engine/autopilot-engine.js",
+   "match": "sharedLocalSandboxWorktreeParent(os.tmpdir())",
+   "reason": "This line only passes the candidate temp directory to scripts/lib/local-sandbox-parent.js and configures nothing itself; the directory prefix autopilot-local-sbx-* is already registered in scripts/lib/tmp-residue-registry.json."
+  },
+  {
+   "file": "scripts/lib/safe-delete.js",
+   "match": "path.resolve(os.tmpdir())",
+   "reason": "removeOwnScratch only compares a caller-supplied directory's parent with the system temp root before deleting it; it allocates no temp path itself."
+  },
   {
    "file": "scripts/send-review.js",
    "match": "send-review-",
    "reason": "The review output directory is the result: its path is printed for the caller to read verdict JSON and logs, so it is kept on purpose."
+  },
+  {
+   "file": "scripts/cleanup-orphan-worktrees.py",
+   "match": "os.environ.get(\"TMPDIR\") and path.startswith",
+   "reason": "Read-only source classification of an existing worktree path; allocates nothing."
+  },
+  {
+   "file": "scripts/cleanup-orphan-worktrees.py",
+   "match": "os.path.join(tmpdir, \"01MB2027\")",
+   "reason": "Protection prefix only: worktrees under $TMPDIR/01MB2027 belong to a live foreman run and must be kept; allocates nothing."
+  },
+  {
+   "file": "scripts/cleanup-orphan-worktrees.py",
+   "match": "protected: $TMPDIR/01MB2027",
+   "reason": "Keep-report reason string for the protected live-foreman prefix; allocates nothing."
+  },
+  {
+   "file": "scripts/cleanup-orphan-worktrees.py",
+   "match": "never delete main checkout, $TMPDIR/01MB2027/**",
+   "reason": "Docstring describing the protection rule; allocates nothing."
+  },
+  {
+   "file": "scripts/cleanup-orphan-worktrees.py",
+   "match": "filled with $TMPDIR/01MB2027",
+   "reason": "Comment describing the protection list; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "const dir = fs.mkdtempSync(path.join(base || os.tmpdir(), prefix));",
+   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT and SIGTERM (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+  },
+  {
+   "file": "scripts/repo-residue-sweep.js",
+   "match": "const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();",
+   "reason": "Picks the directory that the tmp sweep lists; it allocates nothing."
   }
-  ]
+ ]
 }

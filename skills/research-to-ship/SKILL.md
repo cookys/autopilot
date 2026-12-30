@@ -10,7 +10,7 @@ description: >
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer human-gated pipelines over full autonomy).
 
-A **pinned** chain that fixes the *sequence* and the *human gates*; the real work is delegated to
+A **pinned** chain that fixes the *sequence*; the real work is delegated to
 existing autopilot skills. It exists because that exact sequence (best-practice research → plan →
 **bounded** plan-readiness gate → project → dev-flow) is a recurring ritual worth one command instead
 of re-typing each time.
@@ -22,23 +22,19 @@ of re-typing each time.
 The objective/topic is whatever the user passed after the command. If it is empty, ask for it in one
 line before starting. Derive a kebab-case `<slug>` from it for the plan/project filenames.
 
-## The pipeline (Phase 0 optional, then 5 phases, a human gate between each)
+## The pipeline (Phase 0 optional, then 5 phases, run continuously)
 
-Run the phases in order. At each **gate**, use `AskUserQuestion` and do not proceed until the user
-approves — this is what keeps the flow participatory (the opposite of `ceo-agent`'s full autonomy).
+Run the phases in order, continuously. Open a decision card only to create a project or spend
+money; otherwise proceed without waiting for approval.
 
 ### Phase 0 — (optional) discover the design  · delegate → `autopilot:brainstorm`
 **Only when the topic starts fuzzy — the *options don't exist yet***. If the user hands a vague need
 ("not sure how to approach X / 還沒想清楚"), run `autopilot:brainstorm` first: Socratic exploration →
-2-3 approaches → a design spec the user approves. Then carry the chosen approach into Phase 1. **Skip
+2-3 approaches → a design spec. Only when the user explicitly says to discuss first does the spec wait for explicit approval; otherwise record the chosen approach and proceed. Then carry the chosen approach into Phase 1. **Skip
 Phase 0 when the topic is already a clear question** (most invocations) — go straight to Phase 1.
-**Gate** (only if Phase 0 ran): "design approved — research best-practice for it?"
-
 ### Phase 1 — Research best-practice  · delegate → `autopilot:survey`
 Invoke `autopilot:survey` on the topic for external best-practice (dual researcher + skeptic). If the
 topic needs deep, multi-source, fact-checked synthesis, use `deep-research` instead.
-**Gate**: present the synthesized findings → "research enough to plan, or dig deeper / redirect?"
-
 ### Phase 2 — Write the plan  · follow [`references/plan-template.md`](../../references/plan-template.md)
 Author a concrete plan to `<plans_dir>/<YYYY-MM-DD>-<slug>.md` — `plans_dir` from
 `scripts/resolve-project-paths.sh --target "$(git rev-parse --show-toplevel)"`, never a literal
@@ -49,8 +45,6 @@ open questions only the user can answer. Run the template's self-review (scope c
 scan / dependency map) before the gate. Use the **real current date** from the environment — never invent.
 Register it (plan-template.md Step 0: paste `check-plan-graduation.js --register-template <stem>`'s row
 into the INDEX from `bash scripts/resolve-project-paths.sh --field index`) — Phase 3's plan review refuses an unregistered plan.
-**Gate**: "plan good to send to review, or revise first?"
-
 ### Phase 3 — Bounded plan readiness  · delegate → `autopilot:hetero-review` (PINNED)
 
 Invoke `autopilot:hetero-review` with the plan file path (this is the plan loop), which internally
@@ -72,15 +66,14 @@ the repo/ticket/session tuple does not reset the review.
   each blocker candidate before the smallest bounded repair may authorize generation 2.
 - Nonblocking, rejected, deferred, and out-of-rubric findings are backlog candidates, not hidden
   plan mutations.
-- READY or non-blocking CONDITIONAL is terminal and goes to the human gate.
+- READY or non-blocking CONDITIONAL is terminal and proceeds to Phase 4, where a decision card is opened before creating the project.
 - Generation 2 with any admitted blocker is terminal STOP. Split, spike, accept risk, or reset scope
   with the user; never run generation 3.
 - Reviewer prose cannot schedule another pass. The durable repo+ticket controller state owns the
   cap, 120-minute clock, frozen rubric/manifest and 1.25×/1.50× growth rails. Transport exhaustion
   has no semantic verdict and can never be reported as STOP.
 
-**Gate**: "bounded review is READY/CONDITIONAL — expand into a tracked project, or stop?" A STOP
-instead asks the user to choose split/spike/risk/scope reset.
+A STOP: split, spike, accept risk, or reset scope — never run generation 3.
 
 ### Phase 4 — Expand into a tracked project  · delegate → `autopilot:project-lifecycle`
 Bootstrap the project the dev-flow way, using the resolved `projects_dir` and `index` (same
@@ -97,19 +90,18 @@ condition to drive it to green hands-off (Claude Code only — see `ceo-agent` "
 degrades to manual re-prompting elsewhere).
 
 ## Boundaries
-- **Pins sequence + gates only** — it never reimplements the skills it calls. If a phase's skill is
+- **Pins sequence only** — it never reimplements the skills it calls. If a phase's skill is
   unavailable (e.g. `superpowers` not installed and a chain points there), fall back to the autopilot
   primary per `.claude/dispatch-config.md`.
 - **vs `ceo-agent`**: ceo-agent = full delegation, the CEO decides each gate within its authority;
-  research-to-ship = participatory, **you** approve every gate. Reach for ceo-agent when you want it
-  to decide; reach here when you want the rigor but keep the wheel.
+  research-to-ship runs continuously; a decision card is opened only to create a project or spend
+  money. Reach for ceo-agent when you want full delegation; reach here when you want the rigor.
 - **vs `dev-flow`**: dev-flow starts at "we know what to build". research-to-ship is for when you
   start at a *topic* and want best-practice + a reviewed plan in front of the build.
 - **Portability**: every phase is skill delegation that works on any agent autopilot runs on; only the
   optional `/goal` in Phase 5 is Claude-Code-specific and degrades cleanly.
 
 ## Don't
-- Don't skip a gate to "save a step" — the gates are the point.
 - Don't bypass `dispatch-plan-review.js` with direct model commands or a hand-counted loop.
 - Don't turn reviewer suggestions outside the frozen rubric into current-plan blockers.
 - Don't invent the date or a merge SHA; read them from the environment / git.

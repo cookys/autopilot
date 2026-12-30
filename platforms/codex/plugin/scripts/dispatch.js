@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const config = require('./lib/dispatch-config');
+const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
@@ -98,11 +99,11 @@ function hasFile(text, repo, base) {
   return false;
 }
 function resolveEngine(name) {
-  if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } return { name, runner, model }; }
+  if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const row = routing.implementerEngine(name);
   if (row) return { name, runner: row.local ? 'local' : row.runner, model: row.model, endpoint: row.endpoint, local: row.local };
   for (const [endpoint, row] of Object.entries(endpoints)) {
-    if ([...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
+    if ([endpoint, ...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
   }
   if (name.startsWith('gpt-')) return { name, runner: 'codex', model: name };
   throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
@@ -112,9 +113,10 @@ function engineNames(o, repo) {
   const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
   const ctx = { seat, repo: repoName, poolDoc };
   const get = key => config.effectiveItem(key, ctx)?.value;
-  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`) || get('engine_by_size.M') || [];
+  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`);
+  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(o.size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
-  if (names.length < 3) names.push('codex:gpt-6.1-terra');
+  names.push(...require('./lib/implementer-order').orderedSeats().map(s => `${s.runner}:${s.model}`));
   // --engine picks who goes first; the table still backs it up when it is down.
   return o.engine ? [o.engine, ...names] : names;
 }
@@ -168,7 +170,9 @@ function fingerprint(wt) {
 }
 async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
-  if (engine.local) args.push('--sandbox', 'bwrap', '--endpoint', engine.endpoint);
+  if (engine.local) args.push('--sandbox', 'bwrap');
+  if (engine.endpoint) args.push('--endpoint', engine.endpoint);
+  if (engine.effort) args.push('--effort', engine.effort);
   args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   const fd = fs.openSync(log, 'w');
@@ -217,11 +221,13 @@ async function dispatch(o, repo, base, text, engines, redFile) {
   const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
   let last, usedBranch = branch;
-  for (let i = 0; i < Math.min(3, engines.length); i++) {
+  let counted = 0;
+  for (let i = 0; i < Math.min(8, engines.length) && counted < 3; i++) {
     usedBranch = branch + (i ? `-r${i + 1}` : '');
     const logFile = path.join(dir, `attempt-${i + 1}.log`);
     last = await attempt(engines[i], o, repo, base, usedBranch, prompt, logFile, `${name}-${i + 1}`);
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
+    if (last.status !== 'engine_unavailable') counted++;
     if (last.status === 'verify_failed') {
       const entry = { engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() };
       let fresh;
@@ -262,7 +268,7 @@ async function main() {
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
-  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);

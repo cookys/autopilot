@@ -26,13 +26,13 @@
 // minus the rc lines as not finished (after the marker, suite output must not extend the list; a
 // log without the marker is read as if every scheduled line counted).
 // Both streams are piped (a serial run writes each chunk through as it arrives). A line matching
-// ^SKIP \[ (hooks/tests/run.sh collect_skips: both streams, unique, sorted) is reported. The summary
+// A SKIP line (any indent; hooks/tests/run.sh collect_skips: both streams, unique, sorted) is reported. The summary
 // stays `summary: N run, M failed` when no such line was printed (a timeout list still follows
 // `failed` as before). Otherwise it appends `, K skipped: <paths>` and, when every non-empty line of
 // an rc-0 suite is such a line, `, U unverified: <paths>`, then `skipped: <path>: <line>` before any
 // budget, attribution or record line. A whole-run skip is unverified: not a pass and not a failure
 // count, and the run exits 1. A SKIP line beside other output is named and the suite's own rc still
-// decides. An rc other than 0 is a failure only (not also listed as skipped). With no SKIP [ line the
+// decides. An rc other than 0 is a failure only (not also listed as skipped). With no SKIP line the
 // summary text is unchanged. A pipe a suite leaves open is drained for 300 ms after exit, then cut off.
 //
 // --record writes one plain JSON run record after --run finishes (every entry has run, whatever
@@ -73,7 +73,7 @@
 // corrupt the next entry, so it must not pass silently) and the record row carries `lingering_group: true`. A process
 // that left the group with setsid is outside any group and is NOT tracked (an escape, not a failure).
 // AUTOPILOT_TEST_TIMING_FACTOR defaults to N for pool entries and 1 for the serial part (a value already in the environment wins). Output is buffered per
-// entry and printed whole, followed by its `rc=N <path>`; the summary line is unchanged when no suite printed a SKIP [ line, and a
+// entry and printed whole, followed by its `rc=N <path>`; the summary line is unchanged when no suite printed a SKIP line, and a
 // `slowest: <path> <s>s, ...` line (top 10) is printed last, after any `attribution:` and `record:` lines
 // (so a consumer that reads the summary-then-record sequence sees the same order as without --jobs).
 // A pool entry that exits non-zero is re-run once, alone, after the pool drains: rc 0 prints
@@ -1397,7 +1397,17 @@ function killGroup(pid, sig) { try { process.kill(-pid, sig); } catch { /* ESRCH
 // How long a --jobs entry's process group may outlive the entry after SIGKILL (AFFECTED_SUITES_GROUP_WAIT_MS, default 5000).
 function groupWaitMs() { const n = Number(process.env.AFFECTED_SUITES_GROUP_WAIT_MS); return Number.isFinite(n) && n >= 0 && process.env.AFFECTED_SUITES_GROUP_WAIT_MS !== undefined ? n : 5000; }
 
-// BL-0434. Same line as hooks/tests/run.sh collect_skips (`grep -a '^SKIP \['` on both streams).
+// BL-0434. Same marker as hooks/tests/run.sh collect_skips, widened: a SKIP
+// counts at any indent and as `SKIP [name]`, `SKIP name:` or `SKIP: ...`.
+// A line-start-only `^SKIP \[` scan missed indented and bracketless skips
+// (the four engine-qualify / foreman suites emit those), so a suite that
+// ran nothing still read as a green pass. Node's TAP reporter also prefixes
+// suite stdout with `# `, so a skip arrives as `#   SKIP ...`: the optional
+// `#` prefix must count too, or a whole-run TAP skip reads as a pass.
+const SKIP_LINE_RE = /^\s*(?:#\s*)?SKIP(?:\s*\[|\s|:)/u;
+// node --test reporter noise around a suite's own stdout: it proves the
+// runner ran, not that any check asserted, so it must not defeat wholeSkip.
+const REPORTER_NOISE_RE = /^(?:[✔✖ℹ]\s|TAP version|# (?:Subtest|tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|Subtest)|ok \d|not ok \d|1\.\.\d)/u;
 function outputText(chunks) {
   return (chunks || []).map(([, b]) => (Buffer.isBuffer(b) ? b : Buffer.from(b)).toString('utf8')).join('');
 }
@@ -1405,15 +1415,15 @@ function skipLinesOf(chunks) {
   const seen = new Set();
   const lines = [];
   for (const raw of outputText(chunks).split('\n')) {
-    const line = raw.replace(/\r$/, '');
-    if (/^SKIP \[/.test(line) && !seen.has(line)) { seen.add(line); lines.push(line); }
+    const line = raw.replace(/\r$/, '').trim();
+    if (SKIP_LINE_RE.test(line) && !seen.has(line)) { seen.add(line); lines.push(line); }
   }
   lines.sort();
   return lines;
 }
 function wholeSkip(chunks) {
-  const lines = outputText(chunks).split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '');
-  return lines.length > 0 && lines.every((l) => /^SKIP \[/.test(l));
+  const lines = outputText(chunks).split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '' && !REPORTER_NOISE_RE.test(l.trim()));
+  return lines.length > 0 && lines.every((l) => SKIP_LINE_RE.test(l));
 }
 function classifySkip(rel, chunks, rc) {
   if (rc !== 0) return null;
@@ -1439,7 +1449,7 @@ function writeSkipSummary(n, failed, timedOut, infos) {
 }
 
 // Resolves {rc, timedOut, chunks}. With timeoutSecs the entry runs in its own process group; on expiry the
-// group gets TERM, then KILL 5s later, and rc is 124. stdout and stderr are always piped so a SKIP [ line
+// group gets TERM, then KILL 5s later, and rc is 124. stdout and stderr are always piped so a SKIP line
 // is visible. Without opts.capture each chunk is written through at once and the rc line is printed here.
 // 'close' finishes a normal suite; 'exit' plus 300 ms finishes one whose pipe a leftover process keeps open.
 function runEntry(root, rel, timeoutSecs, group, opts) {

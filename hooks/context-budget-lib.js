@@ -2,7 +2,7 @@
 //
 // WHY split: wrapper (context-budget.js) owns process IO (stdin, state file,
 // stderr, exit codes); this lib is the testable core — matching the
-// suggest-compact-lib / transcript-reader-lib convention.
+// transcript-reader-lib convention.
 //
 // Signal: the last assistant `message.usage` row in the depth-0 transcript.
 // context ≈ input + cache_read + cache_creation (RAW total, not cost-weighted:
@@ -64,6 +64,13 @@ function inferWindowTokens(observedMax, windows = KNOWN_WINDOWS) {
   return windows[windows.length - 1];
 }
 
+/** Window priority: a live statusline reading, then a configured (per-model) window, then inference. */
+function resolveWindowTokens({ observedMax, configuredWindow, liveWindow } = {}) {
+  if (Number.isFinite(liveWindow) && liveWindow > 0) return liveWindow;
+  if (Number.isFinite(configuredWindow) && configuredWindow > 0) return configuredWindow;
+  return inferWindowTokens(observedMax);
+}
+
 /**
  * Tiers for an INFERRED window. Defaults (t1=100k, t2=150k) are absolute and NEVER scale up:
  * cost is turns x context regardless of window size, so a 1M window must not push T2 to 750k.
@@ -110,11 +117,14 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
   // model window. Env AUTOPILOT_CONTEXT_BUDGET_T2 still wins; with no known window the configured t2 applies as before.
   const point = Number.isFinite(window) && window > 0
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
-  // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite t2Ratio
+  const perSeatPct = (typeof seat === 'string' && seat !== '' && cfg.t2PctBySeat && typeof cfg.t2PctBySeat === 'object')
+    ? cfg.t2PctBySeat[String(seat).toLowerCase()] : undefined;
+  const effectiveRatio = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100 ? perSeatPct / 100 : cfg.t2Ratio;
+  // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite effectiveRatio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
-  const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(cfg.t2Ratio);
+  const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(effectiveRatio);
   let t2 = formulaT2
-    ? Math.round(point * cfg.t2Ratio)
+    ? Math.round(point * effectiveRatio)
     : (cfg.explicitT2 ? cfg.t2 : Math.round(cfg.t2 * ratio));
   if (formulaT2) {
     const { AUTOCOMPACT_BUFFER_TOKENS } = require('../scripts/lib/compaction-handoff.js');
@@ -125,7 +135,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // A 1M model whose auto-compact point is 200k would otherwise land at the 200k absolute (150k),
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
-      t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * cfg.t2Ratio) : cap;
+      t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * effectiveRatio) : cap;
     } else if (cap > 0 && point > BASE_WINDOW && point < window) {
       // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
       // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
@@ -145,7 +155,7 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     // A model window above 200k, when the cap binds, uses round((point - 33k) * t2Ratio) (1M + autoCompactWindow 200k: T2 141950), still under T3.
     t3: cfg.explicitT3 ? cfg.t3 : (Number.isFinite(window) && window > 0
       ? Math.max(Math.round(window * T3_WINDOW_RATIO),
-        (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(cfg.t2Ratio)) ? Math.round(point * T3_POINT_RATIO) : 0)
+        (window > BASE_WINDOW && point !== null && !cfg.envT2 && Number.isFinite(effectiveRatio)) ? Math.round(point * T3_POINT_RATIO) : 0)
       : 0),
     inferredWindow: window,
     compactionPoint: formulaT2 ? point : null,
@@ -344,7 +354,9 @@ function budgetDecision(state, cfg) {
       ? '(window set by AUTOPILOT_CONTEXT_WINDOW / context_budget.window)'
     : cfg.windowSource === 'session-window'
       ? '(this session\'s window, read from the statusline earlier)'
-      : 'inferred from observed usage';
+      : cfg.windowSource === 'per-model'
+        ? '(window set by context_budget.per_model)'
+        : 'inferred from observed usage';
   // The percentage uses the same window the T2 threshold came from: the auto-compact window when it is below the model's.
   // T3 has its own, model-window threshold and keeps the model window.
   const isT3 = cfg.t3 > 0 && cfg.t3 > (cfg.t2 || 0) && cfg.seat !== 'resident' && contextTokens >= cfg.t3;
@@ -463,6 +475,7 @@ module.exports = {
   T3_WINDOW_RATIO,
   usageOf,
   inferWindowTokens,
+  resolveWindowTokens,
   scaleTiers,
   tiersForKnownWindow,
   unreachableT2Warning,

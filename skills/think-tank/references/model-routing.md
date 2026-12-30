@@ -27,15 +27,17 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 
 ## Default Routing Table
 
+Implementer default selection follows `scripts/lib/routing-table.json` (`local_first` and `implementer_order`).
+
 Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-table.json` (`roles`) and are mirrored into the generated role table below; drift in either direction fails `scripts/check-routing-table-drift.js`. CP dispatch defaults (plan 2026-12-04): the `Escalation: <signal>` requirement for engines above the row's default was deleted 2026-12-19 (lane h07) — the table below still records which signals escalated to which engines, but no hook denies without it.
 
 <!-- BEGIN GENERATED DEFAULT ROUTING TABLE -->
 | Role | Model | Mode | Rationale |
 |------|-------|------|-----------|
 | **planner** | sonnet | plan |  |
-| **reviewer** | gemini-4-neon-high | plan |  |
+| **reviewer** | gpt-6.1-terra | plan |  |
 | **debugger** | opus | plan |  |
-| **implementer** | qwen4-a3b | default |  |
+| **implementer** | glimmer-1.5 | default |  |
 | **foreman** | gpt-6.1-terra | default |  |
 | **deep-reasoner** | opus | plan |  |
 | **fast-worker** | sonnet | default |  |
@@ -52,7 +54,7 @@ Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-t
 | architecture | astra or neon (external pool, two proposals) | both proposals miss compatibility/rollback, or the change crosses >=3 modules, permissions, or a data migration -> fable | keep the existing interface -> sonnet | inference n=3 |
 | plan review | sonnet, one round, with a counterexample | a blocking dispute remains after one round -> fable, at most 2 rounds | missing field -> script; GLM barred | partial |
 | solution search / research | non-private: neon; private or transcript: sonnet | two rounds with no usable conclusion -> fable, read-only | one known source -> local excerpt | inference n=2 |
-| implementation | foreman 用 gpt-6.1-terra medium（grok 額度用完，12-13 PM 裁定）、實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
+| implementation | foreman 依序 grok 4.7 low → cursor 的 grok → gpt-6.1-terra → sonnet 5.6，前一家額度用完或起不來換下一家；不需要機隊工具的工頭先派 grok / cursor grok / terra 裡有額度的，要機隊工具或跨席協調才開 Claude；實作者用本機引擎 | the same acceptance test fails twice -> astra; do not escalate to fable | fixed substitution -> script | GLM pass rate recorded; difficulty not aligned |
 | code review | sonnet, sha and file list locked | permissions, safety gate, data migration, live pin, or >300 lines -> fable | formatting -> lint; GLM barred | partial |
 | debug | sonnet | two root-cause hypotheses both reproduced and rejected -> astra, then fable | known error code -> local compare | inference n=2 |
 | test writing | local GLM (spec locked) | reviewer catches a false green -> sonnet | same-shape boundary -> parameterized generator | inference |
@@ -161,7 +163,7 @@ Based on benchmark (2026-04-13, 90 runs, 10 real cases, 6 providers):
 
 ```bash
 scripts/resolve-dispatch.sh --role implementer --tree
-# {"model":"qwen4-a3b","mode":"default","agent":"","runner":"cc-shim","endpoint":"qwen4_35b_local","sandbox":"bwrap","table":"tree","source":"default"}
+# {"model":"glimmer-1.5","mode":"default","agent":"","runner":"local","endpoint":"llmgw","sandbox":"bwrap","fallback":{"model":"gpt-6.1-terra","runner":"codex","effort":"medium"},"table":"tree","source":"default"}
 scripts/resolve-dispatch.sh --role manager --tree
 # MANAGER_NOT_DISPATCHABLE (exit 3) — Amendment 11 enforced at the tool layer
 ```
@@ -178,7 +180,7 @@ so routing economy is auditable, not assumed.
 | **Fable escalation triggers** | — | ONLY: top-fork adjudication, panel-dissent arbitration, DOA setting/changes, Board interface. Everything else never reaches Fable |
 | **Sub-orchestrator** (depth 1) | opus/sonnet-class | Absorbs sub-decisions; DOA-bounded |
 | **Planner / researcher** | sonnet-class | Existing routing default unchanged (see Default Routing Table above) |
-| **Implementer** | grok-4.7 low | Unset engine (legacy and --tree). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
+| **Implementer** | glimmer-1.5 (local llmgw) | Unset engine (legacy and --tree). Size order (local_first.size_model_order): S qwen4-a3b, M glimmer-1.5, L GLM-5.3-Flash; when no local endpoint answers the implementer retreats to gpt-6.1-terra (codex). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
 | **QC panel judges** | flash/haiku-class, cross-family | PoLL evidence: panels of small judges beat a single large judge at ~1/7 cost — cheap judges are the design, not a compromise |
 | **Synthesizer** | deterministic script + haiku-class pass | Merge is mechanical; judgment already happened upstream |
 

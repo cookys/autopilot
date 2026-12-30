@@ -605,9 +605,10 @@ test('parallel: the old registration argv (with log-error and intent-capture) gi
     exit_code: 1,
   });
   const OLD_LIST = ['intent-capture', 'audit-log', 'log-error', 'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact', 'suggest-compact', 'pm-output-cap'];
+  const TOMBSTONED = (s) => s === 'log-error' || s === 'intent-capture' || s === 'suggest-compact';
   const oldEnv = parEnv(); const newEnv = parEnv();
   const withTomb = runNew(OLD_LIST, payload(1), oldEnv.env);
-  const withoutTomb = runNew(OLD_LIST.filter((s) => s !== 'log-error' && s !== 'intent-capture'), payload(1), newEnv.env);
+  const withoutTomb = runNew(OLD_LIST.filter((s) => !TOMBSTONED(s)), payload(1), newEnv.env);
   assert.strictEqual(withTomb.status, withoutTomb.status, `exit: ${withTomb.stderr}`);
   assert.strictEqual(withTomb.stdout.toString(), withoutTomb.stdout.toString(), 'stdout bytes');
   assert.doesNotMatch(withTomb.stderr, /unknown member/);
@@ -744,8 +745,8 @@ test('parallel: delayed output (pending timer / async I/O after load) is not los
 
 // A chain script member (the observers are the pre-existing runHook chain) must hold no async or exit-listener code.
 const ASYNC_RE = /\b(setTimeout|setInterval|setImmediate|nextTick|queueMicrotask)\s*\(|\basync\b|\bawait\b|\.then\(|new Promise|(?<![.\w])(spawn|exec|execFile|fork)\(|fs\.promises|process\.(on|once|prependListener)\(/;
-function asyncHits(stem) {
-  const seen = new Set(); const todo = [path.join(HOOKS, `${stem}.js`)]; const hits = [];
+function asyncHits(stem, root = HOOKS) {
+  const seen = new Set(); const todo = [path.join(root, `${stem}.js`)]; const hits = [];
   while (todo.length) {
     const f = todo.pop();
     if (seen.has(f) || f.endsWith(path.join('_shared', 'hook-log.js'))) continue; // its exit listener records stats
@@ -754,6 +755,11 @@ function asyncHits(stem) {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
       if (ASYNC_RE.test(line)) hits.push(`${path.basename(f)}: ${line.trim()}`);
       for (const m of line.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+        // Scan every require that may execute, indented (conditional/lazy) sites
+        // included: an indented require still loads its module when its branch
+        // runs, so skipping it let async code behind it pass as synchronous.
+        // Libraries with async code on paths a member never takes are judged
+        // behaviourally instead — those members are in FOLDED_MEMBERS below.
         const t = require.resolve(path.resolve(path.dirname(f), m[1]));
         if (t.endsWith('.js')) todo.push(t);
       }
@@ -762,16 +768,39 @@ function asyncHits(stem) {
   return hits;
 }
 
+test('parallel: asyncHits follows indented (conditional) requires, not only column-0 ones', () => {
+  // red009 regression: an indented require was skipped, so async code in the
+  // lazily-loaded helper was invisible and the member looked synchronous.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-async-hits-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'entry.js'), "if (flag) {\n  require('./helper.js');\n}\n");
+    fs.writeFileSync(path.join(dir, 'helper.js'), 'setTimeout(() => {}, 1);\n');
+    const hits = asyncHits('entry', dir);
+    assert.ok(hits.some((h) => h.startsWith('helper.js:')), `indented require followed: ${JSON.stringify(hits)}`);
+    fs.writeFileSync(path.join(dir, 'clean.js'), "if (flag) {\n  require('./pure.js');\n}\n");
+    fs.writeFileSync(path.join(dir, 'pure.js'), 'module.exports = 1;\n');
+    assert.deepStrictEqual(asyncHits('clean', dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parallel: every chain script member is synchronous; the others keep their own registration', () => {
   // FOLDED_MEMBERS require libraries that hold async code on paths they do not take, so the closure scan cannot
   // judge them: their own file is scanned here, their behaviour in post-tool-chain-fold.test.js.
+  // LAZY_ASYNC_MEMBERS are the same shape, reached only through indented (conditional) requires:
+  // asyncHits now follows those, so their closure hits are libraries whose async code is on
+  // paths the member does not take (detached outbox drainer / runs-watch spawns). Their own
+  // file is scanned here; a new async hit in their own file still fails this test.
+  const LAZY_ASYNC_MEMBERS = ['opt-in-multiplexer', 'suggest-compact', 'pm-output-cap'];
   const { FOLDED_MEMBERS } = require(LIB);
-  const chained = PARALLEL_MEMBERS.filter((s) => !OBSERVERS.includes(s) && !FOLDED_MEMBERS.includes(s));
+  const chained = PARALLEL_MEMBERS.filter((s) => !OBSERVERS.includes(s) && !FOLDED_MEMBERS.includes(s) && !LAZY_ASYNC_MEMBERS.includes(s));
   for (const stem of chained) assert.deepStrictEqual(asyncHits(stem), [], stem);
   const own = (stem) => fs.readFileSync(path.join(HOOKS, `${stem}.js`), 'utf8').split('\n')
     .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && ASYNC_RE.test(l)).map((l) => l.trim());
   assert.deepStrictEqual(own('lease-progress-emit'), []);
   assert.deepStrictEqual(own('context-budget'), ["process.on('exit', releaseLock);"]);
+  for (const stem of LAZY_ASYNC_MEMBERS) assert.deepStrictEqual(own(stem), [], `${stem} own file is synchronous`);
   for (const stem of STANDALONE) assert.ok(!PARALLEL_MEMBERS.includes(stem), `${stem} is not chained`);
   assert.ok(asyncHits('context-budget').length, 'negative control: the scan sees an exit listener');
 });

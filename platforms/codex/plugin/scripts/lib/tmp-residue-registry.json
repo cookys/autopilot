@@ -10,6 +10,13 @@
     "reason": "Per-run work files of the worktree reaper; removed by its EXIT trap."
   },
   {
+    "pattern": "base-preflight-*",
+    "kind": "scratch",
+    "owner": "scripts/lib/base-preflight.js",
+    "retention_days": 1,
+    "reason": "Per-run mkdtemp dir holding a detached worktree at the dispatch base; removed by the script's finally (worktree remove + rmSync)."
+  },
+  {
    "pattern": "autopilot-tpc-diff-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

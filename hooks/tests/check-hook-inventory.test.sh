@@ -206,7 +206,7 @@ chain_mutate() { restore "hooks/hooks.json"; sed -i "$1" "$SBX/hooks/hooks.json"
 # The chain registration runs through the wrapper (`sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain
 # --parallel ...`); unwrapHookCommand turns it into the node form before parseChainCommand reads it. The member-less
 # mutation drops the mode flag and every member from the wrapped command (the parser reports it directly).
-chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel audit-log failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit|fleet-hook-run.sh post-tool-chain|'
+chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel audit-log failure-escalation opt-in-multiplexer secret-output-redact pm-output-cap context-budget lease-progress-emit|fleet-hook-run.sh post-tool-chain|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a wrapper command naming no members fails --check"
 assert_contains "$OUT" "names no members" "chain: the member-less chain is named"
 chain_mutate 's|post-tool-chain --parallel audit-log failure-escalation|post-tool-chain --parallel failure-escalation audit-log|'

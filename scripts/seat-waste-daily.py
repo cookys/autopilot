@@ -5,7 +5,7 @@
 （fleet--claude、fleet-glm--claude、autopilot--claude），量四項指標，超過門檻開改善單。
 席址前綴不寫死在 repo（主機名是 leak-guard 的 host 類別，寫死會被 pre-commit 擋）：
 依優先 --seats 給的完整席址 ＞ --seat-prefix ＞ $AUTOPILOT_SEAT_PREFIX ＞
-`fleet seats --json` 掃描出的前綴 ＞ 只有席名（usage 鍵末段對得上就算）。
+`fleet seats --quota --json` 掃描出的前綴 ＞ 只有席名（usage 鍵末段對得上就算）。
 
 用法：
   python3 scripts/seat-waste-daily.py [--dry-run | --live] [--fixture-dir DIR]
@@ -14,7 +14,10 @@
 
 模式：
   --dry-run（預設）  只量測、列表、印「擬開」的單，不開任何單、不送任何 fleet 寫入。
-  --live             真的開單：`fleet task create <標題> --to <受派席>`（內文走 stdin）。
+  --live             真的開單：`fleet dispatch <受派席> --size S --priority P2
+                     --parent 01MAX8W9379E3BY42XWMKYMGNG
+                     --dedupe-key seat-waste:<指標>:<席或 fleet> <標題>\\n\\n<內文>`
+                     （正文是位置參數，不走 stdin）。
                      --live 與 --fixture-dir 互斥：fixture 重放不是 live 證據，拒絕（結束碼 2）；
                      空字串路徑仍算有給選項（is not None），一樣拒（結束碼 2），不得溜進 live。
 
@@ -22,7 +25,8 @@
   * `fleet usage --seat <席址> --json`，不成功再試 `fleet usage --account all --seat <席址> --json`
     （兩型都照 task 文字與 references/lookup-commands.json；本機沒有 fleet 可跑 --help 確認，
     故執行期兩型都試，都失敗算該來源讀不到）。
-  * `fleet seats --json`（先取：席址沒釘住時，席址前綴由這份回傳掃描出來）
+  * `fleet seats --quota --json`（先取：席址沒釘住時，席址前綴由這份回傳掃描出來；
+    指標 2 的空路以 children_active／children_running 皆 0 判定）
   * `fleet tasks --json`
   fleet 程式：AUTOPILOT_FLEET_BIN 覆寫，否則 `fleet`（repo 既有慣例）。每次呼叫有逾時
   （--timeout，預設 12 秒；五個來源最壞 60 秒，一輪跑一次在一分鐘內）。
@@ -49,8 +53,12 @@
      fallback，負數不得扣掉總量讓占比破 100%）；累加用已驗證整數（浮點溢位不進來）。
      明確彙總列（帶 call_count 等計數欄位或 aggregate 標記的 session 級總量）不當單次呼叫；
      過濾後沒有個別呼叫剩下時算「量不到」。
+     live 路徑改逐席讀 session jsonl 的 assistant usage 逐則量測（見
+     metric1_from_session_jsonl；不 fallback 到 usage payload 混口徑）；
+     fixture 路徑仍走 usage payload（metric1_for_seat）。
   2. 可開工單數對本機引擎空路數（門檻 可派單 ≥5 且 空路 ≥2，且 30 分鐘內沒有新派工）：
-     可派單＝非終態、無 waiting_on、非執行中；空路＝seats 列中 state 可讀且 idle、
+     可派單＝非終態、無 waiting_on、非執行中；空路＝quota 列 children_active 與
+     children_running 皆為可讀整數且皆 0（欄位缺失或非整數時回落 state idle 判定）；
      引擎欄位無法判別或非雲端（cloud/remote/hosted/api/saas 字樣）者照列；
      新派工＝任一執行中單或明確忙碌（affirmative busy/running 狀態）的席
      （parent 與巢狀 lanes 列都看，含 seat activity 時間戳別名）在 30 分鐘內有可讀活動時間；
@@ -117,10 +125,11 @@ M3_STALE_SECS = 2 * 3600           # 指標 3 門檻：>2 小時沒人動
 M4_REPEAT_MIN = 3                  # 指標 4 門檻：同席同查詢 ≥3 次
 M4_WINDOW_SECS = 3600              # 指標 4：1 小時視窗
 MAX_TICKETS_PER_DAY = 3
+PARENT_TASK_ID = '01MAX8W9379E3BY42XWMKYMGNG'  # seat-waste 系列父單
 DEFAULT_TIMEOUT_SECS = 12
 
 FLEET_TASKS_ARGV = ('tasks', '--json')
-FLEET_SEATS_ARGV = ('seats', '--json')
+FLEET_SEATS_ARGV = ('seats', '--quota', '--json')
 # 兩型都試：task 文字給的是第一型；lookup-commands.json 登記的是第二型。
 FLEET_USAGE_ARGV_SHAPES = (
     ('usage', '--seat', '{seat}', '--json'),
@@ -441,9 +450,10 @@ def seat_prefix_of(addr):
 
 
 def scan_seat_prefix(seats_payload):
-    """掃描 `fleet seats --json` 的列：parent 列與巢狀 lanes 列同時看；每列的席址
+    """掃描 `fleet seats --quota --json` 的列：parent 列與巢狀 lanes 列同時看；每列的席址
     identifier 候選逐一試（'seat' 對不上就接著試 'name'…），末段席名對得上
-    SEAT_NAMES 且帶前綴（qualified address），就取該席址的前綴。主機名不寫死在
+    SEAT_NAMES 且帶前綴（qualified address），就取該席址的前綴；quota 形狀列
+    用 member（末段在 SEAT_NAMES）取 courier 當前綴。主機名不寫死在
     repo，所以預設前綴 execution 時從 CLI 回傳的席址取。
     掃不到（來源讀不到、沒有對得上的席、席址沒斜線）回 None。"""
     for row in row_list(seats_payload, ROW_LIST_KEYS) or []:
@@ -452,6 +462,16 @@ def scan_seat_prefix(seats_payload):
         for target in targets:
             if not isinstance(target, dict):
                 continue
+            member = target.get('member')
+            courier = target.get('courier')
+            if (isinstance(member, str) and member.strip()
+                    and member.strip().rsplit('/', 1)[-1] in SEAT_NAMES
+                    and isinstance(courier, str) and courier.strip()):
+                if courier.strip().rsplit('/', 1)[-1] in SEAT_NAMES:
+                    prefix = seat_prefix_of(courier.strip())
+                    if prefix:
+                        return prefix
+                return courier.strip()
             for key in SEAT_ID_KEYS:
                 v = target.get(key)
                 if not isinstance(v, str):
@@ -470,7 +490,7 @@ def resolve_seat_addrs(explicit, pinned_prefix, seats_payload):
     """席址的來源，依優先：
       1. --seats 給的完整席址（原樣用，不加前綴）
       2. 釘住的前綴（--seat-prefix ＞ $AUTOPILOT_SEAT_PREFIX）＋ SEAT_NAMES
-      3. `fleet seats --json` 掃描出的前綴（scan_seat_prefix）＋ SEAT_NAMES
+      3. `fleet seats --quota --json` 掃描出的前綴（scan_seat_prefix）＋ SEAT_NAMES
       4. 只有席名：usage 鍵末段對得上就算（match_usage_payload）；live 讀不到就印「量不到」
     四層都不寫死主機名；第 4 層只影響指標 1，不影響指標 2／3／4。"""
     if explicit:
@@ -805,6 +825,127 @@ def metric1(usage_map, seat_addrs, status_map=None):
     return results, findings
 
 
+def _session_int(value):
+    """session jsonl usage 欄位只收真整數（bool／浮點／字串皆不可讀）。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def metric1_from_session_jsonl(path, why=None):
+    """從 session jsonl 逐行量指標 1：只收 type=='assistant' 且 message.usage
+    可讀的列；token＝input_tokens＋cache_read_input_tokens＋
+    cache_creation_input_tokens（任一缺失／非整數／負數 → 該列 unreadable，不進
+    分子分母）；message.id 去重（同一 id 只算一次；無 id 的列跳過計 unreadable）。
+    >200000 計 big。讀不到檔／無可讀列 → share=None 並寫 reason，不印 0。"""
+    out = {'share': None, 'big_tokens': None, 'total_tokens': None,
+           'big_calls': 0, 'calls': 0, 'unknown_calls': 0, 'aggregate_rows': 0,
+           'reason': why}
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            lines = handle.readlines()
+    except OSError as exc:
+        out['reason'] = f'session 檔讀不到：{one_line(exc)}'
+        return out
+    seen_ids = set()
+    big_sum = 0
+    all_sum = 0
+    readable = 0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get('type') != 'assistant':
+            continue
+        message = rec.get('message')
+        if not isinstance(message, dict):
+            out['unknown_calls'] += 1
+            continue
+        msg_id = message.get('id')
+        if not isinstance(msg_id, str) or not msg_id.strip():
+            out['unknown_calls'] += 1   # 無 id：跳過計 unreadable
+            continue
+        if msg_id in seen_ids:
+            continue   # 重複 message id：只算一次
+        seen_ids.add(msg_id)
+        out['calls'] += 1
+        usage = message.get('usage')
+        if not isinstance(usage, dict):
+            out['unknown_calls'] += 1
+            continue
+        total = 0
+        ok = True
+        for k in ('input_tokens', 'cache_read_input_tokens',
+                  'cache_creation_input_tokens'):
+            v = _session_int(usage.get(k))
+            if v is None or v < 0:
+                ok = False
+                break
+            total += v
+        if not ok:
+            out['unknown_calls'] += 1
+            continue
+        readable += 1
+        all_sum += total
+        if total > BIG_CALL_TOKENS:
+            big_sum += total
+            out['big_calls'] += 1
+    out['big_tokens'] = big_sum
+    out['total_tokens'] = all_sum
+    if readable == 0:
+        out['reason'] = 'session 檔無可讀 assistant usage 列'
+        return out
+    if all_sum <= 0:
+        out['reason'] = 'session token 總量為 0，算不出占比'
+        return out
+    out['share'] = big_sum / all_sum
+    out['reason'] = None
+    return out
+
+
+def metric1_live(seat_addrs, timeout_secs):
+    """live 指標 1：逐席 `fleet seat config show <席> --json` 取
+    live.config_dir／live.session_id、registered.cwd，find_session_file 找檔後
+    逐行量 session jsonl。讀不到 session 檔／無可讀列 → reason 寫明、share=None，
+    不 fallback 到 usage payload。回傳 (results, findings)，形狀同 metric1。"""
+    results = {}
+    findings = []
+    for addr in seat_addrs:
+        payload, why = run_fleet(('seat', 'config', 'show', addr, '--json'),
+                                 timeout_secs)
+        if not isinstance(payload, dict):
+            res = {'share': None, 'big_tokens': None, 'total_tokens': None,
+                   'big_calls': 0, 'calls': 0, 'unknown_calls': 0,
+                   'aggregate_rows': 0,
+                   'reason': f'session 檔讀不到：seat config show 讀不到（{why or "輸出格式不符"}）'}
+            results[addr] = res
+            continue
+        live = payload.get('live') if isinstance(payload.get('live'), dict) else {}
+        registered = (payload.get('registered')
+                      if isinstance(payload.get('registered'), dict) else {})
+        path = find_session_file(live.get('config_dir'), live.get('session_id'),
+                                 registered.get('cwd'))
+        if path is None:
+            res = {'share': None, 'big_tokens': None, 'total_tokens': None,
+                   'big_calls': 0, 'calls': 0, 'unknown_calls': 0,
+                   'aggregate_rows': 0,
+                   'reason': 'session 檔讀不到：找不到 session 檔'}
+            results[addr] = res
+            continue
+        res = metric1_from_session_jsonl(path)
+        results[addr] = res
+        if res['share'] is not None and res['share'] > M1_SHARE_LIMIT:
+            findings.append({
+                'metric': 1, 'seat': addr, 'share': res['share'],
+                'big_calls': res['big_calls'], 'calls': res['calls'],
+                'big_tokens': res['big_tokens'],
+                'total_tokens': res['total_tokens'],
+            })
+    return results, findings
+
+
 # --- 指標 2：可派單 × 空路 --------------------------------------------------------
 
 def seat_rows(payload, list_keys=ROW_LIST_KEYS):
@@ -855,6 +996,23 @@ def lane_idle_local(row):
     return (True, True)
 
 
+def quota_children_idle(row):
+    """quota 列空路判定：children_active 與 children_running 皆為可讀整數時，
+    兩者皆 0 → (True, True) 空路；任一 >0 → (False, None) 非空路；欄位缺失
+    或非整數 → (None, None) 回落舊 state/idle 判定（lane_idle_local）。"""
+    if not isinstance(row, dict):
+        return (None, None)
+    active = row.get('children_active')
+    running = row.get('children_running')
+    if isinstance(active, bool) or isinstance(running, bool):
+        return (None, None)
+    if not isinstance(active, int) or not isinstance(running, int):
+        return (None, None)
+    if active == 0 and running == 0:
+        return (True, True)
+    return (False, None)
+
+
 def metric2(tasks_payload, tasks_why, seats_payload, seats_why, now_ms):
     out = {
         'dispatchable': None, 'dispatchable_reason': None,
@@ -880,22 +1038,41 @@ def metric2(tasks_payload, tasks_why, seats_payload, seats_why, now_ms):
         idle = 0
         engine_unreadable = 0
         state_seen = 0
+        quota_unreadable = 0
+        quota_decided = 0
         for row in lane_rows:
             nested = row.get('lanes') if isinstance(row.get('lanes'), list) else None
             targets = nested if nested else [row]
             for target in targets:
                 if state_of(target) is not None:
                     state_seen += 1
+                q_idle, q_local = quota_children_idle(target)
+                if q_idle is not None:
+                    quota_decided += 1
+                    if q_idle:
+                        idle += 1
+                    continue   # children_* 判定優先，不再走 state 判定
                 is_lane, local = lane_idle_local(target)
                 if is_lane:
                     idle += 1
                     if local is None:
                         engine_unreadable += 1
-        if lane_rows and state_seen == 0:
+                elif isinstance(target, dict) and state_of(target) not in IDLE_STATES:
+                    # children_* 缺失或非整數、state 讀不到或非 idle：兩種判定都判不了
+                    quota_unreadable += 1
+        if lane_rows and state_seen == 0 and quota_unreadable == 0 and not quota_decided:
             out['idle_lanes_reason'] = 'seats 列讀不到 state 欄位'
+        elif lane_rows and quota_unreadable and state_seen == 0 and not quota_decided:
+            # children_* 與 state 都判不了：量不到，寫原因，不報 0
+            out['idle_lanes_reason'] = (
+                f'{quota_unreadable} 列 children_* 與 state 都讀不到，判不了空路')
+            out['lanes_engine_unreadable'] = engine_unreadable + quota_unreadable
         else:
             out['idle_lanes'] = idle
-            out['lanes_engine_unreadable'] = engine_unreadable
+            out['lanes_engine_unreadable'] = engine_unreadable + quota_unreadable
+            if quota_unreadable:
+                out['idle_lanes_reason'] = (
+                    f'{quota_unreadable} 列 children_* 與 state 都讀不到，判不了空路')
 
     # 30 分鐘內有沒有新派工：執行中單或忙碌席的可讀活動時間。
     # 活動時間先用 now_ms 濾掉未來時間戳再選最新 eligible，未來欄位不得遮蔽過去證據。
@@ -1000,6 +1177,23 @@ def metric3(tasks_payload, tasks_why, now_ms):
     out['no_time_rows'] = no_time
     out['fired'] = len(stale) >= 1
     return out
+
+
+def confirm_metric3(m3, timeout_secs, now_ms):
+    """live 指標 3 雙讀覆核：再呼叫一次 `fleet tasks --json` 算 m3_confirm，
+    只有第一次與第二次都 fired（第二次 stale >= 1）才 confirmed。第二次讀不到
+    payload 或 stale 為 None 時 confirm_fired=False、confirmed=False（不 crash）。
+    回傳含 confirm_stale／confirm_fired／confirm_reason／confirmed 的 dict 併入 m3。"""
+    payload, why = run_fleet(FLEET_TASKS_ARGV, timeout_secs)
+    second = metric3(payload, why, now_ms)
+    confirm_fired = bool(second['fired'] and second['stale'] is not None
+                         and second['stale'] >= 1)
+    return {
+        'confirm_stale': second['stale'],
+        'confirm_fired': confirm_fired,
+        'confirm_reason': second['reason'],
+        'confirmed': bool(m3['fired'] and confirm_fired),
+    }
 
 
 # --- 指標 4：同席短時間重複查同一件事 ----------------------------------------------
@@ -1218,26 +1412,54 @@ def ticket_body(finding, provenance, now_ms, date):
     return '\n'.join(lines) + '\n'
 
 
-def create_ticket(title, seat, body, timeout_secs):
-    """`fleet task create <標題> --to <席>`，內文走 stdin；回 (task_id, 原因, ambiguous)。
-    ambiguous=True＝結果不明：逾時（回應遺失，單可能已建）或回應成功但輸出裡沒有
-    可辨識單號——後續建立須停止，直到 task readback 對帳；rc≠0 與本機 spawn 失敗
-    是明確未建（ambiguous=False）。"""
-    argv = [fleet_bin(), 'task', 'create', title, '--to', seat]
+def create_ticket(title, seat, body, timeout_secs, metric, dedupe_seat=None):
+    """`fleet dispatch <seat> --size S --priority P2 --parent <PARENT_TASK_ID>
+    --dedupe-key seat-waste:<metric>:<dedupe_seat or fleet> <title>\\n\\n<body>`，正文是
+    位置參數、不走 stdin；回 (task_id, 原因, ambiguous, deduped)。
+    ambiguous=True＝結果不明：逾時（回應遺失，單可能已建）、本機 spawn 失敗
+    （OSError：fleet 程式無法啟動，結果不明）或回應成功但輸出裡沒有
+    可辨識單號——後續建立須停止，直到 readback 對帳；rc≠0
+    是明確未建（ambiguous=False）。deduped=True＝dedupe-key 命中既有非終止任務：
+    正文變成該任務的 comment、不另開（回 (既有單號 or None, None, False, True)）。
+    dedupe_seat 預設：指標 1／4 用 finding 席（seat），指標 2／3 機隊級用 'fleet'。"""
+    if dedupe_seat is None:
+        dedupe_seat = seat if metric in (1, 4) else 'fleet'
+    dedupe_key = f'seat-waste:{metric}:{dedupe_seat}'
+    argv = [fleet_bin(), 'dispatch', seat, '--size', 'S', '--priority', 'P2',
+            '--parent', PARENT_TASK_ID, '--dedupe-key', dedupe_key,
+            f'{title}\n\n{body}']
     try:
-        proc = subprocess.run(argv, input=body, capture_output=True, text=True,
-                              timeout=timeout_secs)
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout_secs, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
-        return (None, one_line(exc), True)   # 逾時：單可能已建 → 結果不明
+        return (None, one_line(exc), True, False)   # 逾時：單可能已建 → 結果不明
     except OSError as exc:
-        return (None, f'{fleet_bin()}: {one_line(exc)}', False)   # 本機 spawn 失敗：明確未建
+        return (None, f'{fleet_bin()}: {one_line(exc)}', True, False)  # spawn 失敗：結果不明
     if proc.returncode != 0:
-        return (None, f'fleet task create 結束碼 {proc.returncode}：{one_line(proc.stderr)[:160]}',
-                False)
-    match = re.search(r'\b[0-9A-Z]{26}\b', proc.stdout or '')
+        return (None, f'fleet dispatch 結束碼 {proc.returncode}：{one_line(proc.stderr)[:160]}',
+                False, False)
+    out = proc.stdout or ''
+    # 先試 JSON：取 deduped 布林與 task_id（容忍多空白）；解析失敗才退回文字搜尋。
+    try:
+        parsed = json.loads(out)
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        json_task_id = parsed.get('task_id')
+        if not isinstance(json_task_id, str) or not re.fullmatch(r'[0-9A-Z]{26}', json_task_id):
+            json_task_id = None
+        if parsed.get('deduped') is True:
+            return (json_task_id, None, False, True)
+        if json_task_id is not None:
+            return (json_task_id, None, False, False)
+        return (None, f'開單輸出裡沒有單號：{one_line(out)[:120]}', True, False)
+    deduped = 'deduped' in out
+    match = re.search(r'\b[0-9A-Z]{26}\b', out)
+    if deduped:
+        return (match.group(0) if match else None, None, False, True)
     if not match:
-        return (None, f'開單輸出裡沒有單號：{one_line(proc.stdout)[:120]}', True)  # 成功但無 ID：結果不明
-    return (match.group(0), None, False)
+        return (None, f'開單輸出裡沒有單號：{one_line(out)[:120]}', True, False)
+    return (match.group(0), None, False, False)
 
 
 # --- 主流程 ---------------------------------------------------------------------
@@ -1365,12 +1587,23 @@ def main(argv=None):
         now_ms = time.time() * 1000.0
     date = local_date(now_ms)
 
-    # 指標 1～4。
-    m1_results, m1_findings = metric1(sources['usage'], seat_addrs,
-                                      sources.get('usage_status'))
+    # 指標 1～4。live 指標 1 逐席讀 session jsonl（不走 usage payload）；
+    # fixture 路徑仍用 usage payload。
+    if args.fixture_dir is not None:
+        m1_results, m1_findings = metric1(sources['usage'], seat_addrs,
+                                          sources.get('usage_status'))
+    else:
+        m1_results, m1_findings = metric1_live(seat_addrs, args.timeout)
     m2 = metric2(sources['tasks'], sources['tasks_why'], sources['seats'],
                  sources['seats_why'], now_ms)
     m3 = metric3(sources['tasks'], sources['tasks_why'], now_ms)
+    m3.update(confirm_stale=None, confirm_fired=None, confirm_reason=None,
+              confirmed=None)
+    if args.fixture_dir is None:
+        # live 雙讀覆核：單次讀數不穩，連續兩次都超過門檻才開單。
+        m3.update(confirm_metric3(m3, args.timeout, now_ms))
+        if not m3['confirmed']:
+            m3['fired'] = False
     m4 = metric4(sources['tasks'], sources['tasks_why'], now_ms)
 
     findings = collect_findings(m1_findings, m2, m3, m4, date)
@@ -1456,9 +1689,16 @@ def main(argv=None):
         if dry_run:
             would_open.append(entry)
         else:
-            task_id, why, ambiguous = create_ticket(title, recipient,
-                                                    ticket_body(finding, provenance, now_ms, date),
-                                                    args.timeout)
+            task_id, why, ambiguous, deduped = create_ticket(
+                title, recipient,
+                ticket_body(finding, provenance, now_ms, date),
+                args.timeout, metric=finding['metric'],
+                dedupe_seat=finding['seat'] or 'fleet')
+            if deduped:
+                skipped.append({'title': title, 'reason': 'dedup-dispatch'})
+                opened_titles.add(title)
+                opened_pairs.add(pair)
+                continue
             if task_id is None:
                 unresolved_creates += 1   # 沒拿到 ID 都算消耗上限，不看是否解析成功
                 if ambiguous:
@@ -1515,7 +1755,9 @@ def main(argv=None):
             'm1': {addr: {k: v for k, v in res.items()} for addr, res in m1_results.items()},
             'm2': m2,
             'm3': {'stale': m3['stale'], 'no_time_rows': m3['no_time_rows'],
-                   'rows': m3['rows']},
+                   'rows': m3['rows'],
+                   'confirm_stale': m3.get('confirm_stale'),
+                   'confirm_fired': m3.get('confirm_fired')},
             'm4': {'groups': m4['groups'], 'unparsable_rows': m4['unparsable_rows']},
         },
         'findings': [{'metric': f['metric'], 'seat': f['seat'], 'title': f['title']}
@@ -1590,6 +1832,15 @@ def main(argv=None):
           f'空路≥{M2_IDLE_LANES_MIN}）{m2_fired}')
     if m3['stale'] is None:
         print(f'指標3 超過兩小時沒人動：{UNREADABLE}（{m3["reason"]}）')
+    elif args.fixture_dir is None:
+        note = f'，另有 {m3["no_time_rows"]} 筆無時間欄位未計入' if m3['no_time_rows'] else ''
+        if m3.get('confirm_stale') is None:
+            suffix = '／量不到（覆核讀不到，門檻 >2 小時）'
+        elif m3['confirmed']:
+            suffix = f'／{m3["confirm_stale"]} 張（覆核，門檻 >2 小時） → 觸發'
+        else:
+            suffix = f'／{m3["confirm_stale"]} 張（覆核未達門檻，門檻 >2 小時）'
+        print(f'指標3 超過兩小時沒人動：{m3["stale"]} 張（首次）{suffix}{note}')
     else:
         note = f'，另有 {m3["no_time_rows"]} 筆無時間欄位未計入' if m3['no_time_rows'] else ''
         print(f'指標3 超過兩小時沒人動：{m3["stale"]} 張（門檻 >2 小時{note}）'
@@ -1613,8 +1864,11 @@ def main(argv=None):
     if dry_run:
         print(f'dry-run：未開單；擬開 {len(would_open)} 張')
         for entry in would_open:
-            print(f'  擬開 fleet task create {json.dumps(entry["title"], ensure_ascii=False)} '
-                  f'--to {entry["to"]}')
+            dedupe_seat = entry['seat'] or 'fleet'
+            print(f'  擬開 fleet dispatch {json.dumps(entry["to"], ensure_ascii=False)} '
+                  f'--size S --priority P2 --parent {PARENT_TASK_ID} '
+                  f'--dedupe-key seat-waste:{entry["metric"]}:{dedupe_seat} '
+                  f'{json.dumps(entry["title"], ensure_ascii=False)}')
     else:
         print(f'live：新開 {len(newly)} 張')
         for entry in newly:

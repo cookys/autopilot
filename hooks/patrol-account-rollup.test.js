@@ -15,7 +15,6 @@ function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'patrol-acct-'));
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), FLEET_ADDRESS: PM, AUTOPILOT_FLEET_ADDRESS: PM };
   for (const k of ['AUTOPILOT_PATROL_NOTICES', 'AUTOPILOT_PATROL_ROLLUP_STATE', 'AUTOPILOT_PATROL_ROLLUP_MS', 'AUTOPILOT_SEAT_CAP_CHILD']) delete env[k];
-  env.PM_CONSTRAINTS_FILE = '';
   const notices = path.join(home, 'state', 'autopilot', 'patrol-notices.jsonl');
   return { home, env, notices };
 }

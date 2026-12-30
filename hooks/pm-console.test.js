@@ -2,7 +2,7 @@
 process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.
-process.env.AUTOPILOT_HOOK_LOG = process.env.AUTOPILOT_HOOK_LOG || 'off';
+process.env.AUTOPILOT_HOOK_LOG = 'off';  // force off: never inherit a caller's real log path; tests that need one pass it via envExtra
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

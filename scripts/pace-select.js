@@ -187,6 +187,7 @@ const USAGE_TEXT = [
   '  --exclude k1,k2 Comma-separated engine keys to exclude',
   '  --scope S       Work scope; a cn_gate (Chinese-family restricted) seat is a candidate only with --scope mechanical',
   '  --now ISO       Clock for availability windows and seam-day dates (default: now)',
+  '  --cn-limit-checked  Caller has already run the CN code-only limit check (e.g. via dispatch-hetero.sh); skip the built-in cn_code_only gate (default: gate on)',
   '  --json          Emit JSON output (default)',
   '',
 ].join('\n');
@@ -578,6 +579,37 @@ function readingStatusRank(r) {
   return Number(r.status === 'stale_recent');
 }
 
+// Same strict confirmed_at rule as run-approval.js validConfirmedAt: strict
+// ISO 8601, a real calendar date, not in the future (checked against `nowMs`).
+function validConfirmedAt(v, nowMs) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(v);
+  if (!m) return false;
+  const [y, mo, d, h, mi, se] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || h > 23 || mi > 59 || se > 59) return false;
+  const cal = new Date(Date.UTC(y, mo - 1, d));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d) return false;
+  const tz = m[7];
+  if (tz !== 'Z' && (Number(tz.slice(1, 3)) > 23 || Number(tz.slice(4, 6)) > 59)) return false;
+  const t = Date.parse(v);
+  return !Number.isNaN(t) && t <= nowMs;
+}
+
+// Owner confirmation for the claude-native implementer fallback: <HOME>/.autopilot/config.json,
+// implementer_claude_native.confirmed_at. Same path rule as run-approval.js
+// cnativeConfigPath — AUTOPILOT_CONFIG_FILE overrides are ignored here on
+// purpose, so a caller cannot point the gate at a self-made confirmed config.
+function claudeNativeConfirmedFromConfig(env, nowMs) {
+  try {
+    const file = path.join(resolveHome(env), '.autopilot', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const v = cfg && cfg.implementer_claude_native && cfg.implementer_claude_native.confirmed_at;
+    return validConfirmedAt(v, nowMs);
+  } catch {
+    return false;
+  }
+}
+
 function selectEngine({
   pace,
   pools,
@@ -601,6 +633,8 @@ function selectEngine({
   // cloud_cn engine, false clears them — and the cwd-based resolution below never runs.
   // null (the default) keeps the existing cwd judgment for live callers, unchanged.
   cnRepoBarred: cnRepoBarredHint = null,
+  cnLimitChecked = false,
+  claudeNativeConfirmed,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -960,6 +994,12 @@ function selectEngine({
     if (!blocked && entry.cloud_cn === true) {
       if (cnRepoBarred === null) cnRepoBarred = gameRepoGate.cloudCnBarred(cwd, resolvedRoles);
       if (cnRepoBarred) blocked = 'game_repo_cn_barred';
+    }
+    if (!cnLimitChecked && role === 'implementer' && !blocked) {
+      const { cnLimitReason, isCodeBrief } = require('./lib/cn-limit');
+      let code = false;
+      for (const f of Array.isArray(files) ? files : []) { try { if (isCodeBrief(fs.readFileSync(f, 'utf8'))) { code = true; break; } } catch {} }
+      if (cnLimitReason({ runner: entry.runner, model: entry.model, endpoint: entry.endpoint }, { cwd: cwd || process.cwd(), code })) blocked = 'cn_code_only';
     }
     if (excludeFamily && excludeFamily.split(',').map(f => f.trim()).includes(gate.family)) blocked = 'same_family';
     if (blocked) {
@@ -1386,6 +1426,51 @@ function selectEngine({
   }
 
   if (known.length === 0) {
+    // claude-native fallback (implementer only — resolve-dispatch-topology keeps
+    // it out of every other role's ladder): only when no known candidate and no
+    // qualified candidate exists, and only behind the owner's confirmed_at.
+    // Unconfirmed stays the existing engine:null return, with the refusal
+    // recorded in filtered.
+    if (role === 'implementer' && candidates.length === 0) {
+      // claude-native's family is 'claude' (engineFamilyOf: runner starts with
+      // 'claude'); 'anthropic' names the same family, and 'claude-native' the
+      // fallback engine itself — any of them in excludeFamily bars the fallback.
+      const excludedFamilies = excludeFamily ? excludeFamily.split(',').map((f) => f.trim()) : [];
+      if (excludedFamilies.includes('claude') || excludedFamilies.includes('anthropic')
+        || excludedFamilies.includes('claude-native')) {
+        filteredList.push({ engine: 'claude-native', reason: 'excluded_family' });
+        process.stderr.write('pace-select: filtered claude-native (excluded_family)\n');
+      } else if (excluded.has('claude-native')) {
+        filteredList.push({ engine: 'claude-native', reason: 'excluded' });
+        process.stderr.write('pace-select: filtered claude-native (excluded)\n');
+      } else {
+      const confirmed = typeof claudeNativeConfirmed === 'boolean'
+        ? claudeNativeConfirmed
+        : claudeNativeConfirmedFromConfig(resolvedEnv, Date.now());
+      if (confirmed) {
+        const fallbackModel = runnerDefaultModel('claude-native', role)
+          || resolvedRoles.role_models?.[role]?.['claude-native']
+          || 'claude-sonnet-5-6';
+        return {
+          engine: 'claude-native',
+          runner: 'claude-native',
+          model: fallbackModel,
+          used_pct: null,
+          reset_at: null,
+          reason: 'claude_native_fallback',
+          low_keys: [],
+          filtered: filteredList,
+          stopped: stoppedList,
+          role,
+          qualified_source: resolvedQualifiedSource,
+          pace_generated_at: paceGeneratedAt,
+          candidates: [...candidates, { engine: 'claude-native', reason: 'claude_native_fallback' }],
+        };
+      }
+      filteredList.push({ engine: 'claude-native', reason: 'claude_native_unconfirmed' });
+      process.stderr.write('pace-select: filtered claude-native (claude_native_unconfirmed)\n');
+      }
+    }
     return {
       engine: null,
       reason: overCeiling.size ? 'over_ceiling' : 'pace_unknown',
@@ -1414,12 +1499,33 @@ function selectEngine({
       && h.paidFreeSlot === undefined && h.cannotExhaust === undefined;
     const aUnknown = isUnknown(a);
     const bUnknown = isUnknown(b);
-    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
+    if (legacyRoute && aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (legacyRoute) {
       const aL = legacyRank.get(a.key);
       const bL = legacyRank.get(b.key);
       if (aL !== bL) return aL - bL;
     }
+    if (role === 'implementer' && !legacyRoute && Array.isArray(resolvedRoles.implementer_tiers) && resolvedRoles.implementer_tiers.length) {
+      const tiers = resolvedRoles.implementer_tiers;
+      const locate = key => {
+        for (let i = 0; i < tiers.length; i++) {
+          const j = (tiers[i].seats || []).findIndex(s => s.key === key);
+          if (j >= 0) return [i, j];
+        }
+        return [Infinity, Infinity];
+      };
+      const [ai, aj] = locate(a.key), [bi, bj] = locate(b.key);
+      if (ai !== bi) return ai - bi;
+      if (Number.isFinite(ai)) {
+        if (tiers[ai].pick === 'most_remaining') {
+          const au = finiteNum(a.reading.used_pct) ?? Infinity;
+          const bu = finiteNum(b.reading.used_pct) ?? Infinity;
+          if (au !== bu) return au - bu;
+        }
+        if (aj !== bj) return aj - bj;
+      }
+    }
+    if (aUnknown !== bUnknown) return aUnknown ? 1 : -1;
     if (rawTargets.length > 0) {
       const aT = targetRank(a.key);
       const bT = targetRank(b.key);
@@ -1590,6 +1696,7 @@ function parseArgs(argv) {
     exclude: [],
     scope: null,
     now: null,
+    cnLimitChecked: false,
     json: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -1608,6 +1715,10 @@ function parseArgs(argv) {
     }
     if (a === '--json') {
       out.json = true;
+      continue;
+    }
+    if (a === '--cn-limit-checked') {
+      out.cnLimitChecked = true;
       continue;
     }
     if (a === '--role' || a === '--pace' || a === '--qualified' || a === '--exclude' || a === '--scope' || a === '--now') {
@@ -1822,6 +1933,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         qualifiedSource,
         scope: flags.scope,
         now: nowDate,
+        cnLimitChecked: flags.cnLimitChecked,
         env,
         dispatchCheap,
       });
@@ -1851,6 +1963,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
       qualifiedSource,
       scope: flags.scope,
       now: nowDate,
+      cnLimitChecked: flags.cnLimitChecked,
       env,
       dispatchCheap,
     });

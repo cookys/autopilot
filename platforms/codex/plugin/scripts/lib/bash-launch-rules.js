@@ -957,7 +957,7 @@ function grepScope(name, args, git = false) {
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
       continue;
     }
-    if (/^-\d+$/.test(a)) continue;
+    if (/^-\d+$/.test(a)) { out.context = true; continue; }
     if (a === '-') return null;
     for (let k = 1; k < a.length; k += 1) {
       const ch = a[k];
@@ -1106,6 +1106,16 @@ function phraseBranchesOk(pattern) {
   }
   return branches.every((b) => b.length > 0 && !/[.*+?()[\]{}^$\\\n\r`]/.test(b) && phraseBeyondKey(b));
 }
+// A phrase match proves nothing about the range searched, so the early return needs the
+// range itself to be source-only: non-recursive over proven source files (unknown kind
+// accepted, as in isSourceFile with mustExist=false), or a recursive walk limited by
+// --include/-g/-t to source and reading source. Unrestricted recursive operands fall
+// through to the grepReadsSource check below.
+function phraseScopeSafe(scope, kind) {
+  if (!scope.files.length) return false;
+  if (!scope.recursive) return scope.files.every((f) => isSourcePath(f) && (kind(f) === 'file' || kind(f) === 'tracked' || kind(f) === null));
+  return scope.scopes.length > 0 && scope.scopes.every(Boolean) && grepReadsSource(scope, kind);
+}
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
@@ -1139,7 +1149,7 @@ function searchIsSafe(name, args, ctx) {
     || namedHit || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if ((feed === 'none' || feed === 'clean') && !scope.invert && !scope.context && !scope.nullData && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
-    && scope.patterns.every((p) => phraseBranchesOk(p))) return true;
+    && scope.patterns.every((p) => phraseBranchesOk(p)) && phraseScopeSafe(scope, ctx.kind || unknownKind)) return true;
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
 }
@@ -1384,8 +1394,14 @@ function readsOwnOutput(segs, re = SOURCE_EXT_RE) {
 }
 // Does any command of this call name a credential file (operand, redirection, download source, inline program text)?
 // Search patterns and the directory of a cd are not files. The -c body and $(…) are segments of their own.
+// Substrings every secretPath() trigger carries (credential/secret names, key/token
+// suffixes, .env, auth.json, .netrc, .pgpass, my.cnf, config_main.php, dbdef.h,
+// *.service.d/, id_*). A command with none of them cannot name a credential file,
+// so namesCredentialFile() skips its segment parse entirely.
+const CREDENTIAL_SUBSTRING_RE = /\.env|credentials?|secrets?|password|passwd|token|auth\.json|\.netrc|\.pgpass|my\.cnf|config_main\.php|dbdef\.h|\.service\.d|id_[A-Za-z0-9_-]|\.(?:pem|key|token)\b/i;
 function namesCredentialFile(cmd) {
   const raw = typeof cmd === 'string' ? cmd : '';
+  if (!CREDENTIAL_SUBSTRING_RE.test(raw)) return false;
   const parse = (t) => expandSegments(rewriteProcSubst(executableText(t)));
   const top = parse(raw);
   const segs = [...top, ...runHeredocBodies(raw, top).flatMap(parse)];
@@ -2178,8 +2194,14 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
   settle(first.frames[0]);
   return { hits, state: anyPicks(first.frames[0].out) };
 }
+// Fast-path pre-filter for detectSecretPrint: every detection path needs a path-like
+// token (/, ~, $ expansion, backtick, heredoc), a reader/env/walk head, or a
+// credential-named operand. A command with none of those cannot print a secret,
+// so secretText() (segment expansion + per-segment position work) is skipped.
+const SECRET_FASTPATH_RE = /[/~$`]|<<|\b(?:env|printenv|set|export|bash|sh|zsh|dash|git|cat|less|more|head|tail|bat|sed|awk|grep|egrep|rg|ugrep|find|docker|kubectl|systemctl|tmux|xargs|parallel|read|mapfile|readarray|strings|xxd|od|jq|python|python3|node|perl|ruby|fd|rg)\b|\.env|credentials?|secrets?|password|passwd|token|auth\.json|\.netrc|\.pgpass|my\.cnf|config_main\.php|dbdef\.h|\.service\.d|id_[A-Za-z0-9_-]|\.(?:pem|key|token)\b/i;
 function detectSecretPrint(cmd, opts) {
   try {
+    if (typeof cmd !== 'string' || !SECRET_FASTPATH_RE.test(cmd)) return null;
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     secretKeyWalkDeny = false;
     trackedCodeCache.clear();
@@ -2198,10 +2220,32 @@ function detectSecretPrint(cmd, opts) {
   }
 }
 
+// Measure-session-usage fixed shape (PM 01MB1SYP, cards d-522f32f4 / d-d031e0de):
+// the ONE Bash shape allowed to read a session file: `node scripts/measure-session-usage.js`
+// with zero or one bare path argument, relative to the caller's cwd. The script itself
+// only ever prints model/timestamp/token counts. No flags, no quotes, no globs,
+// no metacharacters, no extra commands: anything wider is not this shape.
+const MEASURE_USAGE_ARG_RE = /^\/?[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)*$/;
+function isMeasureUsageInvocation(command) {
+  if (typeof command !== 'string' || /[\r\n]/.test(command)) return false;
+  const parts = command.trim().split(/\s+/);
+  if (parts.length < 2 || parts.length > 3) return false;
+  if (parts[0] !== 'node' || parts[1] !== 'scripts/measure-session-usage.js') return false;
+  if (parts.length === 3 && !MEASURE_USAGE_ARG_RE.test(parts[2])) return false;
+  return true;
+}
+function isMeasureUsageAttempt(command) {
+  if (typeof command !== 'string') return false;
+  const parts = command.trim().split(/\s+/);
+  return parts.length >= 2 && parts[0] === 'node' && parts[1] === 'scripts/measure-session-usage.js';
+}
+
 module.exports = {
   detectSecretPrint,
   findSubstitutions,
   commandPosition,
   segments,
   expandSegments,
+  isMeasureUsageInvocation,
+  isMeasureUsageAttempt,
 };

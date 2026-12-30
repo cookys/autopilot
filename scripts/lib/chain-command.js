@@ -98,9 +98,6 @@ function parseChainCommand(cmd) {
 // hooks/dirty-protected-paths.js (01M9V94HT5PSXH5PH9X1P428SF): it execs the .js with the
 // original stdin on every path it cannot prove silent, so the line unwraps to the same
 // node command and still counts as the hook.
-// `sh <p>hooks/pm-intake-a.sh` is the pure-sh PM-seat prefilter in front of
-// hooks/pm-intake-a.js: it execs the .js with the original stdin unless the seat is
-// not PM, so the line unwraps to the same node command and still counts as the hook.
 // A Stop/SubagentStop sh wiring may carry an inline missing-file let-through in front
 // (01MAKP7V4X40WFAHKSXPHECZT1): `f=<p>/hooks/<stem>.sh;[ -f "$f" ]|| { …; exit 0; }; exec sh "$f" [args]`.
 // The check lives in the command string itself (the wrapper may be missing too), so the
@@ -124,8 +121,6 @@ function unwrapHookCommand(cmd) {
   if (ps) return `${ps[1]}node ${ps[2].replace('hooks/per-turn-gate-subagent.sh', 'hooks/per-turn-gate.js')}${ps[3]}`;
   const dt = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/dirty-protected-paths\.sh"|(?:[^\s"]*\/)?hooks\/dirty-protected-paths\.sh)([\s\S]*)$/);
   if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
-  const pi = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/pm-intake-a\.sh"|(?:[^\s"]*\/)?hooks\/pm-intake-a\.sh)([\s\S]*)$/);
-  if (pi) return `${pi[1]}node ${pi[2].replace('hooks/pm-intake-a.sh', 'hooks/pm-intake-a.js')}${pi[3]}`;
   // `sh <p>hooks/opt-in-multiplexer-stop.sh` is the pure-sh gate in front of
   // `hooks/opt-in-multiplexer.js Stop` (01MA6CR59EE13MR5XBR6A7CWF4): it starts the
   // multiplexer with the original stdin whenever the Stop table is not provably idle, so

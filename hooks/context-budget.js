@@ -7,8 +7,8 @@
  * splitting at thresholds. Born of the 2026-07-14 transcript study: 96%+ of
  * all tokens were cache_read on ever-growing depth-0 sessions (1.12B-token
  * single session worst case) — context cost ≈ length × remaining messages,
- * quadratic in session length. suggest-compact counts tool calls (a proxy);
- * this hook reads the actual curve.
+ * quadratic in session length. The removed suggest-compact hook counted tool
+ * calls (a proxy); this hook reads the actual curve.
  *
  * Tiers (defaults; override via ~/.autopilot/config.json context_budget
  * {t1,t2,step,mode} (t1 is parse cadence only) or env AUTOPILOT_CONTEXT_BUDGET_T1/T2/STEP/MODE):
@@ -92,7 +92,7 @@
 'use strict';
 
 const fs = require('fs');
-const { readContextBudget, applyPerModel, normWindowOverride } = require('../scripts/lib/config-path.js');
+const { readContextBudget, applyPerModel, normWindowOverride, perModelWindow } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
   lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
@@ -253,24 +253,42 @@ function loadState(file) {
 }
 
 // The seat's autoCompactWindow (env / settings, via scripts/lib/autocompact-window.js), read once per session and kept
-// in the state file: 0 = none set. T2 is a share of this compaction point, or of the model window when none is set.
+// in the state file: value 0 = none set. Returns { value, source, scope } from resolve() so callers can tell an
+// env or per-model value (which wins) from a settings default (which a per-model config may override).
+// T2 is a share of this compaction point, or of the model window when none is set.
 function acwOf(st, payload) {
   const model = st.knownModel || null;
-  if (!Number.isFinite(st.knownAcw) || (st.knownAcwModel || null) !== model) {
-    let v = 0;
+  if (!st.knownAcwResolved || (st.knownAcwModel || null) !== model) {
+    let v = 0, source = null, scope = null;
     try {
       const aw = require('../scripts/lib/autocompact-window.js');
       const cwd = (payload && typeof payload.cwd === 'string' && payload.cwd) || process.cwd();
       const r = aw.resolve({ projectDir: process.env.CLAUDE_PROJECT_DIR || cwd, model: aw.canonicalModel(model) });
-      if (r && Number.isFinite(r.configured) && r.configured > 0) v = r.configured;
+      if (r && Number.isFinite(r.configured) && r.configured > 0) { v = r.configured; source = r.source || null; scope = r.scope || null; }
     } catch { /* unreadable settings: no autoCompactWindow */ }
     st.knownAcw = v;
+    st.knownAcwSource = source;
+    st.knownAcwScope = scope;
+    st.knownAcwResolved = true;
     st.knownAcwModel = model;
   }
-  return st.knownAcw;
+  return { value: st.knownAcw, source: st.knownAcwSource || null, scope: st.knownAcwScope || null };
 }
 
-// A tier's step throttle restarts when context falls back under that tier's threshold
+// Single ACW precedence rule, used by BOTH the live/statusline path and the
+// inference path's knownAcw(): a per-model autoCompactWindow wins only when
+// resolve() returned no value or a settings 'default'; env and model-specific
+// resolve() values always win. The per-model entry is consulted regardless of
+// whether it also carries a window. Returns the effective ACW or undefined.
+function effectiveAcw(cfg, model, acwRes) {
+  const pm = perModelWindow(cfg, model);
+  const pmAcw = pm && Number.isFinite(pm.autoCompactWindow) ? pm.autoCompactWindow : undefined;
+  const v = acwRes && Number.isFinite(acwRes.value) ? acwRes.value : 0;
+  if (pmAcw !== undefined && (!(v > 0) || acwRes.scope === 'default')) return pmAcw;
+  return v > 0 ? v : undefined;
+}
+
+
 // (compaction / clear): the next climb past it is a NEW cycle and must remind at once.
 function resetBelowTiers(st, contextTokens, cfg) {
   if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); clearNagTier(st, 't2'); }
@@ -546,7 +564,7 @@ function liveTotalOf(cw, window) {
 
     let payload = {};
     // fd 0, not '/dev/stdin': the device path throws ENXIO under piped spawns
-    // (#6305 — the same trap documented in suggest-compact.js).
+    // (#6305 — the same trap that broke the removed suggest-compact hook).
     try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { /* fail-open */ }
     // Depth-0 only: subagent fires carry agent_id (SPIKE-1) and would read the
     // PARENT transcript anyway — a T2 exit-2 there would inject the handoff
@@ -624,7 +642,7 @@ function liveTotalOf(cw, window) {
       // is at least as fresh, so it is trusted directly).
       if (liveMain.model && typeof liveMain.model.id === 'string') st.knownModel = liveMain.model.id;
       cfg = applyModelTiers(st, cfg);
-      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, acwOf(st, payload));
+      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, effectiveAcw(cfg, st.knownModel, acwOf(st, payload)));
       warnOnce(st, unreachableT2Warning(cfg, liveWindow));
       // v2.36.22: a session's context window never changes, so remember it. The live
       // file is written by the statusline, which stops ticking while the session waits
@@ -685,13 +703,28 @@ function liveTotalOf(cw, window) {
       }
       cfg = applyModelTiers(st, cfg);
       // No statusline window: an explicit override (env AUTOPILOT_CONTEXT_WINDOW / context_budget.window) is a KNOWN window.
+      // With no statusline/remembered/override window, the per-model window for st.knownModel is one too (never
+      // written to st.knownWindow, so a model switch re-derives it); its autoCompactWindow is the acw fallback.
       const statusWindow = Number.isFinite(st.knownWindow) && st.knownWindow > 0 ? st.knownWindow : null;
       const overrideWindow = statusWindow === null && Number.isFinite(cfg.windowOverride) ? cfg.windowOverride : null;
       const rememberedWindow = statusWindow !== null ? statusWindow : overrideWindow;
-      if (rememberedWindow !== null) warnOnce(st, unreachableT2Warning(cfg, rememberedWindow));
-      const effCfg = rememberedWindow !== null
-        ? tiersForKnownWindow(cfg, rememberedWindow, fleetSeat, acwOf(st, payload))
-        : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+      const pmWin = rememberedWindow === null ? perModelWindow(cfg, st.knownModel) : null;
+      const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
+      const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
+      const knownAcw = () => effectiveAcw(cfg, st.knownModel, acwOf(st, payload));
+      // Inferred window + a known compaction point: tiers follow the ACW (as on the
+      // known-window path, tiersForKnownWindow clamps acw to the window); only with
+      // no ACW anywhere does the 200K-calibrated scaleTiers default apply.
+      const inferredTiers = () => {
+        const acw = knownAcw();
+        return Number.isFinite(acw)
+          ? tiersForKnownWindow(cfg, inferWindowTokens(st.observedMax), fleetSeat, acw)
+          : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+      };
+      if (knownWindow !== null) warnOnce(st, unreachableT2Warning(cfg, knownWindow));
+      const effCfg = knownWindow !== null
+        ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())
+        : inferredTiers();
 
       // Cheap path below T1: parse only every Nth call. Once T1 territory has
       // been seen, parse every call (a burst can overshoot fast).
@@ -704,14 +737,14 @@ function liveTotalOf(cw, window) {
           // Ratchet: observing N tokens proves the window is > N. Monotonic, so
           // auto-compaction (which lowers current context) cannot walk it back.
           st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, tokens);
-          const liveCfg = rememberedWindow !== null
-            ? tiersForKnownWindow(cfg, rememberedWindow, fleetSeat, acwOf(st, payload))
-            : scaleTiers(cfg, inferWindowTokens(st.observedMax));
+          const liveCfg = knownWindow !== null
+            ? tiersForKnownWindow(cfg, knownWindow, fleetSeat, knownAcw())
+            : inferredTiers();
           resetBelowTiers(st, tokens, liveCfg);
           noteSoft(st, tokens, cfg);
           const inferredDecisionCfg = withHard(
-            rememberedWindow !== null
-              ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: overrideWindow !== null ? 'override' : 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
+            knownWindow !== null
+              ? { ...liveCfg, handoffPath, storeSeat: seatStore, windowSource: overrideWindow !== null ? 'override' : pmWindow !== null ? 'per-model' : 'session-window', autocompactWindow: autocompactForT2(tokens, liveCfg.t2, payload, st.knownModel) }
               // Unknown window: no live file, nothing remembered, and observedMax < 200K (200K and
               // 1M are indistinguishable). A user-explicit T2 keeps today's directive behaviour.
               : { ...liveCfg, handoffPath, storeSeat: seatStore, windowUnknown: !cfg.explicitT2 && st.observedMax < BASE_WINDOW },

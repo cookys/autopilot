@@ -757,11 +757,10 @@ if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ "$pttool" = Bash ] 
     case $ptpayload in *"$1"*) return 0 ;; esac
     return 1
   }
-  ptkeep_seat=1 ptkeep_poll=1 ptkeep_task=1
+  ptkeep_poll=1 ptkeep_task=1
   case $ptpayload in
     *\\*|*\'*) : ;;
     *)
-      pthas bats || pthas cargo || pthas npm || pthas yarn || ptkeep_seat=
       pthas sleep || ptkeep_poll=
       if [ -n "$ptkeep_poll" ]; then
         pthas while || pthas until || ptkeep_poll=
@@ -775,8 +774,6 @@ if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ "$pttool" = Bash ] 
     arg=$1
     shift
     case $arg in
-      seat-test-direct-log)
-        if [ -n "$ptkeep_seat" ]; then set -- "$@" "$arg"; else ptdropped=1; fi ;;
       session-poll-warn)
         if [ -n "$ptkeep_poll" ]; then set -- "$@" "$arg"; else ptdropped=1; fi ;;
       fleet-task-now)

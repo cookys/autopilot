@@ -56,6 +56,9 @@ const blocked = [
   'cat "$HOME/.claude-pools/fakepool/.credentials.json"', `cat ${alias}`, `cat ${token}`, `cat ${other}`,
   `cat ${linkedPool}/.credentials.json`, `F=${login}; cat "$F"`, `ls ${project} && cat ${login}`,
   `cat ${poolAlias}/.cred*`, `cat > ${project}/doc.md <<'E'\nnote\nE\ncat ${login}`, `bash <<'E'\ncat ${login}\nE`,
+  // PM 01MB1TWK (develop): ~/.claude-pools is protected exactly like ~/.claude,
+  // and listing ~/.claude/ is denied, so listing a pool or the pools parent is denied too.
+  `ls ${pool}`, `ls -la ${home}/.claude-pools`,
 ];
 blocked.forEach((command, i) => {
   test(`poolcred deny ${i + 1}`, () => {
@@ -76,7 +79,7 @@ test('poolcred deny file tools', () => {
 });
 
 const allowed = [
-  `cat ${project}/a.txt`, `head -n 1 ${project}/a.txt`, `ls ${pool}`, `ls -la ${home}/.claude-pools`,
+  `cat ${project}/a.txt`, `head -n 1 ${project}/a.txt`,
   `cat ${project}/.credentials.json`, `grep -rn 'credentials.json' ${project}`, `rg -n 'oauth-token' ${project}`,
   `grep -rn credentials ${project} | head`, `find ${project} -name '.credentials.json'`, `cat ${project}/*`,
   'git status', `echo 'the login file is .credentials.json' > ${project}/note.txt`,

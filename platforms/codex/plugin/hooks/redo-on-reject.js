@@ -44,6 +44,21 @@ function switchedOff() {
 const TASK_ID = '[0-9A-HJKMNP-TV-Z]{26}';
 const REOPEN_MSG_ID = new RegExp(`^reopen-(${TASK_ID})-\\d+$`, 'i');
 const REOPEN_HEADER = new RegExp(`^\\s*\\[fleet task (${TASK_ID})\\] reopened by the requester:`);
+// Each pending item carries a marker; the marker maps to the redo-dispatch --trigger value. The
+// reopen notice marker is 'reopen_notice' but its trigger word is 'reopen'; the two new markers
+// (dispatch_failed, review_fix) are their own trigger values.
+const triggerFor = marker => marker === 'reopen_notice' ? 'reopen' : marker;
+// PM 裁定 01MB204Z1MDRS8SY0G2RV6A6YK item 3: 環境退件不可觸發自動重派 — 身分修復前
+// 重做只會把同一個環境錯誤重做三次。退件原因字串清單寫死在此：任何一行帶上這些
+// token 一律不觸發 dispatch_failed（含 status=verify_failed 但 output 帶環境原因者，
+// 環境 token 優先於 verify_failed）。verify_failed 本身是 dispatch-hetero 的測試／驗證
+// 失敗終態（環境變體另有 verify_env_error/verify_inconclusive），故只剩無環境 token
+// 的 verify_failed 才算測試失敗而觸發。boundary_rejected / precondition_failed
+// status 行同理排除（原本就不匹配，但明列鎖死）。
+const ENV_REJECT_REASONS = ['target_precommit_failed', 'boundary_rejected', 'precondition_failed', 'verify_env_error', 'verify_inconclusive', 'verify_timeout', 'engine_unavailable'];
+const hasEnvReject = text => ENV_REJECT_REASONS.some(r => text.includes(r));
+// JSON escape 寫法（_ 等）解碼後再比對，否則 escape 過的環境 token 繞過閘門。
+const decodeJsonEscapes = text => text.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 
 function run() {
   if (switchedOff()) return;
@@ -61,6 +76,32 @@ function run() {
   const pending = [];
   const seen = new Set();
   const scan = scanTranscriptLines(payload.transcript_path, firstScan ? 0 : readScanOffset(offset), line => {
+    // dispatch_failed: a dispatch result line (not a channel envelope) carrying a failure status
+    // and a ticket ULID, scanned on the raw line before the channel filter. The fleet_task field
+    // is preferred; else the first ULID on the line. No ticket id, no trigger. This detector runs
+    // BEFORE the channel rows' JSON parse, so on the FIRST scan it applies the same timestamp
+    // gate as those rows (01MAPPK3 review item 3): a line that is not JSON, carries no
+    // parseable timestamp, or predates the cutoff is skipped. Later scans keep the raw shape.
+    // PM 01MB204Z item 3 分流：只剩無環境 token 的 verify_failed（測試失敗）觸發；
+    // target_precommit_failed / boundary_rejected / precondition_failed 等環境退件
+    // （含 verify_failed 行帶環境原因）一律不觸發，見 ENV_REJECT_REASONS。
+    if (/"status"\s*:\s*"(?:verify_failed|target_precommit_failed|boundary_rejected|precondition_failed)"/.test(decodeJsonEscapes(line)) && !hasEnvReject(decodeJsonEscapes(line))) {
+      let fresh = !firstScan;
+      if (firstScan) {
+        let row = null; try { row = JSON.parse(line); } catch { row = null; }
+        fresh = !!row && typeof row.timestamp === 'string' && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) >= cutoff;
+      }
+      if (fresh) {
+        const ft = line.match(/"fleet_task"\s*:\s*"([0-9A-HJKMNP-TV-Z]{26})"/i);
+        const found = ft ? ft[1] : (line.match(/[0-9A-HJKMNP-TV-Z]{26}/i) || [])[0];
+        if (found) {
+          const task = found.toUpperCase();
+          const key = `${task}:dispatch_failed`;
+          // The triggering line's text (bounded) rides to the redo dispatch as the context file.
+          if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'dispatch_failed', text: line.slice(0, 2000) }); }
+        }
+      }
+    }
     if (!line.includes('channel')) return;
     let row; try { row = JSON.parse(line); } catch { return; }
     // 已知限制（PM 裁定 01M9SAGMRT）：首次掃描略過沒有 timestamp 的列；真實 transcript 的 user／queued_command 列都帶 timestamp。
@@ -78,6 +119,17 @@ function run() {
       if (!envelope) continue;
       if (/<channel\b|<\/channel>/.test(envelope[2])) continue;
       const block = envelope;
+      // review_fix: a channel message whose text carries a FIX-THEN-SHIP verdict and a ticket
+      // ULID. No source requirement — the verdict may arrive from any reviewer channel. The
+      // channel body (bounded) rides to the redo dispatch as the context file.
+      if (block[2].includes('FIX-THEN-SHIP')) {
+        const m = block[2].match(/[0-9A-HJKMNP-TV-Z]{26}/i);
+        if (m) {
+          const task = m[0].toUpperCase();
+          const key = `${task}:review_fix`;
+          if (!seen.has(key)) { seen.add(key); pending.push({ task, marker: 'review_fix', text: block[2].slice(0, 2000) }); }
+        }
+      }
       if (!/\bsource=["']fleet["']/.test(block[1])) continue;
       const msgId = (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[1] || (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[2] || '';
       const tagMatch = msgId.match(REOPEN_MSG_ID);
@@ -87,19 +139,21 @@ function run() {
       // under a different message id is not a notice.
       if (!header || header[1].toUpperCase() !== tagMatch[1].toUpperCase()) continue;
       const task = tagMatch[1].toUpperCase();
-      if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }
+      const redoKey = `${task}:reopen_notice`;
+      if (!seen.has(redoKey)) { seen.add(redoKey); pending.push({ task, marker: 'reopen_notice' }); }
     }
   });
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   let processed = 0;
   let remaining = false;
+  let contextWriteFailed = false;
   const skip = (item, reason) => {
-    skipped.add(item.task);
+    skipped.add(`${item.task}:${item.marker}`);
     fs.writeFileSync(skippedPath, JSON.stringify([...skipped]), { mode: 0o600 });
-    if (reason) fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, marker: item.marker, reason }) + '\n', { mode: 0o600 });
+    if (reason) fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, marker: item.marker, trigger: triggerFor(item.marker), reason }) + '\n', { mode: 0o600 });
   };
   for (const item of pending) {
-    if (skipped.has(item.task)) continue;
+    if (skipped.has(`${item.task}:${item.marker}`)) continue;
     const stamp = path.join(state, `redo-on-reject-${seatHash}-${item.task}.stamp`);
     try { if (Date.now() - fs.statSync(stamp).mtimeMs < 600000) continue; } catch {}
     if (processed >= 1) { remaining = true; break; }
@@ -150,14 +204,35 @@ function run() {
       if (depState !== 'done') { depHold = depState === null ? `dep-unreadable:${depId}` : `dep-not-done:${depId}:${depState}`; break; }
     }
     if (depHold) { skip(item, depHold); continue; }
-    const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), '--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--detach'], { encoding: 'utf8', timeout: 2000 });
-    if (dispatch.status !== 0) { skip(item, 'redo-dispatch-failed'); continue; }
+    // The triggering text rides to the redo dispatch as a context file (redo-dispatch puts it
+    // in the brief's 觸發內容 section). reopen keeps the original shape: no context file.
+    // A failed spawn leaves no residue: the file goes with it; the detached child deletes it
+    // when the dispatch run ends.
+    let contextFile = null;
+    if (item.marker !== 'reopen_notice' && item.text) {
+      const ctxDir = path.join(state, 'redo-trigger-context');
+      try {
+        fs.mkdirSync(ctxDir, { recursive: true, mode: 0o700 });
+        contextFile = path.join(ctxDir, `${item.task}-${item.marker}-${Date.now()}.txt`);
+        fs.writeFileSync(contextFile, item.text, { mode: 0o600 });
+      } catch {
+        // Fail closed: no dispatch, no stamp, and do not mark skipped — audit only, so the
+        // next scan retries. reopen_notice has no context file and is unaffected.
+        contextWriteFailed = true;
+        try { fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, marker: item.marker, trigger: triggerFor(item.marker), reason: 'context-write-failed' }) + '\n', { mode: 0o600 }); } catch {}
+        continue;
+      }
+    }
+    const dispatchArgs = ['--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--trigger', triggerFor(item.marker), '--detach'];
+    if (contextFile) dispatchArgs.push('--context-file', contextFile);
+    const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), ...dispatchArgs], { encoding: 'utf8', timeout: 2000 });
+    if (dispatch.status !== 0) { if (contextFile) { try { fs.unlinkSync(contextFile); } catch {} } skip(item, 'redo-dispatch-failed'); continue; }
     skip(item);
     fs.writeFileSync(stamp, `${Date.now()}\n`, { mode: 0o600 });
     let pid = null; try { const out = dispatch.stdout; pid = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).pid ?? null; } catch {}
-    fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, pid, marker: item.marker }) + '\n', { mode: 0o600 });
+    fs.appendFileSync(path.join(state, 'redo-on-reject-audit.jsonl'), JSON.stringify({ time: new Date().toISOString(), task: item.task, pid, marker: item.marker, trigger: triggerFor(item.marker) }) + '\n', { mode: 0o600 });
   }
-  if (!remaining) {
+  if (!remaining && !contextWriteFailed) {
     writeScanOffset(offset, scan.nextOffset);
     try { fs.unlinkSync(skippedPath); } catch {}
   }

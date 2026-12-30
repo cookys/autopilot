@@ -40,7 +40,7 @@ Unit (frequent, per build) > E2E (per feature) > Stress (pre-release, rare)
 
 ## Baseline Principle
 
-**Run tests BEFORE and AFTER changes. New failures = your regression.**
+**Run only affected tests, BEFORE and AFTER changes; don't re-run already-green suites. New failures = your regression.**
 
 If baseline is not green: record pre-existing failures, fix if in your area, document if unrelated, never add new failures on top.
 
@@ -50,12 +50,12 @@ If baseline is not green: record pre-existing failures, fix if in your area, doc
 
 ```
 Tests fail?
-+-- Stop implementation immediately
++-- Run affected tests only
 +-- Investigate root cause:
 |   +-- Test bug?                    -> fix the test
 |   +-- Code bug (your changes)?    -> fix the code
 |   +-- Pre-existing?               -> verify with git stash + re-run
-+-- Fix and re-run until all pass
++-- Fix and re-run affected tests until they pass
 +-- Report: count, names, root cause classification, resolution
 ```
 

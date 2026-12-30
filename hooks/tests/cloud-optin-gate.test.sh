@@ -35,7 +35,6 @@ printf 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n' > "$TEST_TM
 printf 'which way\n' > "$TEST_TMP/q.txt"
 
 : >> "$ENGINE_SCORECARD_DIR/scorecard.jsonl"
-FAILS=0
 # run <tag> <expect: none|some> <env-assignments> <script> <args...>
 run() {
   local tag="$1" want="$2" extra="$3" script="$4"; shift 4
@@ -49,9 +48,9 @@ run() {
     + $(cat "$cap/cloud-fallbacks.jsonl" 2>/dev/null | grep -c .) ))
   echo "$tag rc=$rc cloud_signals=$n"
   if [ "$want" = none ]; then
-    { [ "$n" = 0 ] && [ "$rc" != 0 ]; } || { echo "  FAIL $tag: want rc!=0 and no cloud signal"; tail -c 600 "$TEST_TMP/$tag.err"; FAILS=$((FAILS+1)); }
+    { [ "$n" = 0 ] && [ "$rc" != 0 ]; } || { fail "$tag: want rc!=0 and no cloud signal"; tail -c 600 "$TEST_TMP/$tag.err"; }
   else
-    [ "$n" != 0 ] || { echo "  FAIL $tag: opt-in must still retreat to the cloud"; tail -c 900 "$TEST_TMP/$tag.err"; FAILS=$((FAILS+1)); }
+    [ "$n" != 0 ] || { fail "$tag: opt-in must still retreat to the cloud"; tail -c 900 "$TEST_TMP/$tag.err"; }
   fi
 }
 
@@ -64,6 +63,4 @@ run consult-deny none "" dispatch-consult.sh "${CONSULT[@]}"
 run consult-env some AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 dispatch-consult.sh "${CONSULT[@]}"
 run consult-flag some "" dispatch-consult.sh "${CONSULT[@]}" --allow-cloud-fallback
 
-[ "$FAILS" = 0 ] || fail "$FAILS case(s) let an unreachable local engine reach the cloud (or blocked the opt-in)"
-[ "$FAILS" = 0 ] || exit 1
-echo PASS
+finalize_test

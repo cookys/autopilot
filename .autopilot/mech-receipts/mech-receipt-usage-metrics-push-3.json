@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-usage-metrics-push-3.md@de0c639839bc136771f7bd4e2765ace5715ca255#usage-metrics-push-3",
+  "plan_base_sha": "de0c639839bc136771f7bd4e2765ace5715ca255",
+  "trio_artifact": "trio-usage-metrics-push-3.json",
+  "pm_ruling": "01MB24PRQ1YX1SF10QCYGMB4X5",
+  "note": "PM ruling 01MB24PRQ1YX1SF10QCYGMB4X5: one single-seat SHIP-AS-IS review (of 5e678196c4c916e290d997032fa0ee9c3ad818ce) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "usage-metrics-push-3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5e678196c4c916e290d997032fa0ee9c3ad818ce",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/usage-metrics-push.js:241-249 and its platforms/codex/plugin mirror (rule=total merge and rule=unspecified zero-out), scripts/systemd/hook-usage-rollup.service:13-15 and its platforms/codex/plugin mirror (timeout 60 below TimeoutStartSec=120 with leading -), scripts/usage-metrics-push.test.js:145-150,416-427, and scripts/dispatch-usage-push.test.js:268-274; evidence=collect() folds byRule.get(TOTAL_RULE) into the total row while skipping TOTAL_RULE in the per-rule loop (no duplicate key), emits rule=unspecified denies=0 only when denied > 0 && blocked > 0 && !byRule.has(UNSPECIFIED_RULE) (avoiding duplicate unspecified keys while clearing prior fallback values), ExecStart uses /usr/bin/env timeout 60 with leading - so timeouts exit non-zero and are ignored before TimeoutStartSec=120, both plugin mirrors have identical git blobs, and reported sandbox test suites pass (usage-metrics-push 20/20, dispatch-usage-push 14/14, hook-usage-rollup 32/32, mirror sync check); conclusion=all three spec fixes are correctly implemented, tested, and mirrored on develop with no remaining in-scope MUST-FIX defect",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-yVtCSQ",
+      "error": null,
+      "usage": {
+        "total_tokens": 9439,
+        "input_tokens": 5569,
+        "output_tokens": 3870,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e3e0e7b93370f8014517e6863b2e600cbdb71a2cf39ab991364cccb4da7ea518",
+      "head_sha": "5e678196c4c916e290d997032fa0ee9c3ad818ce",
+      "read_sha": "5e678196c4c916e290d997032fa0ee9c3ad818ce",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/systemd/hook-usage-rollup.service",
+      "mode": "100644",
+      "before": "efdccd97a56c6c99a49535834cba89a272366536",
+      "after": "2ce5f92f7733f708b552a5ba5edb0df2770757cc"
+    },
+    {
+      "path": "scripts/usage-metrics-push.js",
+      "mode": "100644",
+      "before": "3510fd1381bea3139170278cb36b409f57e28e0a",
+      "after": "c1a11617e2f44d669bc9b5ba20b2d7ee809ef61b"
+    }
+  ]
+}

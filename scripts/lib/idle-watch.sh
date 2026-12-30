@@ -199,10 +199,39 @@ seat_leader_alive() {
   return 0
 }
 
-# Signal only the forked leader when its recorded identity still matches.
+# Kill the recorded seat leader AND its whole process group, but only while the
+# group is proven to be the seat's own: CHILD_PGID was recorded at fork, and a
+# pgid is never reassigned while live members remain, so CHILD_PGID == CHILD
+# (job control isolated the leader into its own group) means `kill -- -$CHILD`
+# can only reach seat members — never the watcher, `timeout`, or a stranger.
+# Without that proof (job control unavailable, pgid unrecorded) only the
+# identity-verified leader pid is signalled. A gone/zombie/reused leader
+# signals nothing except the proven group (a pgid stays the seat's while a
+# grandchild left behind keeps it alive). Group containment matters under
+# bwrap --unshare-pid: the leader is the outer bwrap, whose death alone does
+# not reliably tear the namespace down once the rail backgrounds `timeout`;
+# the group kill takes the namespace init and its descendants with it.
 kill_seat() {
-  seat_leader_alive || return 1
-  kill -KILL "$CHILD" 2>/dev/null
+  local state
+  seat_leader_alive; state=$?
+  case "$state" in
+    0)
+      [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
+      kill -KILL "$CHILD" 2>/dev/null
+      ;;
+    2)
+      # Identity unreadable: fail closed — attempt the proven group and the
+      # leader anyway (an unreadable stat is not proof of pid reuse).
+      [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
+      kill -KILL "$CHILD" 2>/dev/null
+      ;;
+    *)
+      # Gone / zombie / reused pid: the recorded seat is dead. Signal NOTHING
+      # except the proven group, which is still the seat's while members live.
+      [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
+      ;;
+  esac
+  return 0
 }
 
 # Clock. bash >= 5 has EPOCHREALTIME (microseconds). Older bash only has whole-second SECONDS, whose
@@ -251,4 +280,9 @@ while kill -0 "$CHILD" 2>/dev/null; do
 done
 wait "$CHILD"
 rc=$?
+# The seat's own process has exited; whatever it left in its (proven) group — a
+# stalled grandchild — goes too. Only while CHILD_PGID == CHILD proves the
+# group is still the seat's; without that proof the group may be the watcher's
+# own and is never group-killed.
+[ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
 exit "$rc"

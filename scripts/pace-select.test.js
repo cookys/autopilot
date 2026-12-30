@@ -2161,7 +2161,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'glm', 'agy']);
     fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

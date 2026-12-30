@@ -984,3 +984,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-30 | [guard-pool-memory-1230](../plans/2026-12-30-guard-pool-memory-1230.md) | active | — | [plan](../plans/2026-12-30-guard-pool-memory-1230.md) |
 | 2026-12-31 | [refill-sweep-msg-1231](../plans/2026-12-31-refill-sweep-msg-1231.md) | active | — | [plan](../plans/2026-12-31-refill-sweep-msg-1231.md) |
 | 2026-12-31 | [refill-not-started-1231](../plans/2026-12-31-refill-not-started-1231.md) | active | — | [plan](../plans/2026-12-31-refill-not-started-1231.md) |
+| 2026-12-31 | [auto-8m23z174](../plans/2026-12-31-auto-8m23z174.md) | active | — | [plan](../plans/2026-12-31-auto-8m23z174.md) |

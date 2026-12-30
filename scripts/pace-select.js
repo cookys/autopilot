@@ -1133,8 +1133,14 @@ function selectEngine({
     // concurrent cap (route6 point 4) — plus, judged against every admission below,
     // the 5-hour guard and the MiniMax weekly pace window (route5b points 1 and 2).
     const paidSub = paidSubs.engines.get(entry.key);
+    // Paid subscriptions are small-work engines (Fleet-Task 01MB3F41ZC13C0WNHN7XPHD1HY):
+    // XS/S/S_compile/M only. Kimi's last-7-day failures were timeouts on L tasks, so
+    // L/XL never takes the free-slot tier (a normal quota reading can still pick it).
+    const paidSize = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim().toUpperCase();
+    const paidSizeBarred = paidSize === 'L' || paidSize === 'XL';
     if (
       paidSub
+      && !paidSizeBarred
       && !overCeiling.has(entry.key)
       && !paidSubs.refusals.has(paidSub)
       && paidSubs.caps.has(paidSub)

@@ -1802,13 +1802,13 @@ assert_contains "$(cat "$HANDIN_DIR/h1.err")" "commits=$HANDIN_SHORT" 'H-2: the 
 # H-3: a dry run posts NOTHING and writes no ledger row.
 assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-3: dry-run posts no comment'
 assert_file_absent "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv" 'H-3: dry-run writes no ledger row'
-# H-4: the comment itself names the merge commit, the three receipt cells still missing, the seat.
+# H-4: the comment itself names the merge commit, the receipt cells still missing, the seat.
 out="$(handin_run --json 2>"$HANDIN_DIR/h4.err")"; handin_rc=$?
 assert_eq "$handin_rc" '0' 'H-4: non-dry-run exits 0'
 assert_eq "$(handin_comments)" '1' 'H-4: exactly one comment posted for one merge commit'
 body="$(cat "$HANDIN_DIR/comments")"
 assert_contains "$body" "$HANDIN_SHORT" 'H-4: the comment names the merge commit'
-assert_contains "$body" '[land] 合併提交登記' 'H-4: the comment names the missing [land] registration'
+assert_not_contains "$body" '[land] 合併提交登記' 'H-4: a filled merge_sha is not listed as a missing registration'
 assert_contains "$body" 'Pinned:' 'H-4: the comment names the missing live pin'
 assert_contains "$body" 'Used:' 'H-4: the comment names the missing Used: evidence'
 assert_contains "$body" 'ns/box/alpha' 'H-4: the comment names the responsible seat'
@@ -1843,6 +1843,7 @@ handin_show "$HANDIN_TICKET" 'Pinned:\nUsed:'
 out="$(handin_run --json 2>/dev/null)"
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b2: an empty Pinned: is still missing'
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Used: 使用證據' 'H-6b2: an empty Used: is still missing'
+assert_contains "$(cat "$HANDIN_DIR/comments")" '[land] 合併提交登記' 'H-6b2: a trailer-only merge still lists the missing registration'
 # H-6b3: an earlier reminder that lists the missing pin is not itself pin evidence.
 rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_TICKET" '[refill] 已合併待交件：合併提交 0000000；還缺收件條件：Pinned:/Pin: not-needed 上線讀回。'

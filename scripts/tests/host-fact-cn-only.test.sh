@@ -32,7 +32,7 @@ decide() { # $1=script $2=RUNNER $3=MODEL $4=ENDPOINT -> "flags|logline"
 }
 
 check() { # $1=script $2=runner $3=model $4=endpoint $5=want_flags $6=want_log $7=name
-  local got; got="$(decide "$1" "$2" "$3" "$4")"
+  local got; if ! got="$(decide "$1" "$2" "$3" "$4")"; then fail "$7 decide/extract failed"; return; fi
   local flags="${got%%|*}"
   assert_eq "$5" "$flags" "$7 flags"
   case "$got" in *"$6"*) pass "$7 log" ;; *) fail "$7 log (no [$6] in: $got)" ;; esac

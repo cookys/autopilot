@@ -1653,6 +1653,8 @@ case "\$1 \$2" in
       01MATKAC9X5G9PBB9PMWDXQ44E) printf '{"task":{"title":"ok","body":"ok","refill_ok":false}}\n' ;;
       01MATKAC9X5G9PBB9PMWDXQ44F) printf '{"assignee":{"member":"alpha"},"task":{"title":"ok","body":"ok","assignee":{"member":"alpha"}}}\n' ;;
       01MATKAC9X5G9PBB9PMWDXQ44G) printf '{"title":"不要自動開","task":{"title":"ok","body":"ok"}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44H) printf '{"title":"ok","done_when_items":[{"text":"cmd true =~ ok"}],"task":{}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44J) printf '{"title":"ok","done_when_items":[{"text":"cmd true =~ ok"}],"task":null}\n' ;;
       *) printf '{"task":{"title":"ok","body":"ok"}}\n' ;;
     esac ;;
   'tasks --assignee') cat "$MATKAC_DIR/queue" ;;
@@ -1703,4 +1705,14 @@ printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44G","state":"open","title":"
 out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
 assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-8: outer-layer 不要自動開 refuses an opted-in ticket'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44G'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-8: outer-deny ticket is not a candidate'; fi
+# matkac-9: an empty `task` shell (`{}` / `null`) with other outer fields is still
+# an unreadable show - an unmarked ticket must not fall back to the queue row.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44H","state":"open","title":"empty task shell","priority":"P1"}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"show_unreadable"' 'matkac-9: {"task":{}} shell with outer fields is unreadable'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44H'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-9: empty-task-shell ticket is not a candidate'; fi
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44J","state":"open","title":"null task shell","priority":"P1"}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"show_unreadable"' 'matkac-9: {"task":null} shell with outer fields is unreadable'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44J'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-9: null-task-shell ticket is not a candidate'; fi
 finalize_test

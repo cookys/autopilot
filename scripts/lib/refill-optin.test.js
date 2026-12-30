@@ -159,6 +159,9 @@ test('matkac-1: unreadable / empty show refuses the default (fail-closed)', () =
   assert.equal(defaultRefillEligible(cmd, undefined, 'ok'), false, 'show missing must refuse')
   assert.equal(defaultRefillEligible(cmd, {}, 'ok'), false, 'empty show object must refuse')
   assert.equal(defaultRefillEligible(cmd, { task: {} }, 'ok'), false, 'empty nested task must refuse')
+  // `task` shell with other outer fields still means the show was not read.
+  assert.equal(defaultRefillEligible(cmd, { title: 'ok', done_when_items: [{ text: 'cmd true =~ ok' }], task: {} }, 'ok'), false, 'empty task shell with outer fields must refuse')
+  assert.equal(defaultRefillEligible(cmd, { title: 'ok', done_when_items: [{ text: 'cmd true =~ ok' }], task: null }, 'ok'), false, 'null task shell with outer fields must refuse')
 })
 
 test('matkac-3: content-layer refill_ok:false in the show row denies', () => {

@@ -534,6 +534,37 @@ else
   fail "pub: declined terminal line + reason on the task"
 fi
 
+# (pub2) same, but the repo host carries a trailing DNS root dot (github.com.)
+# — the normalized host must still refuse (codex terra FIX-THEN-SHIP).
+STATE_PUB2="$(new_state pub2)"
+PAYLOAD_PUB2="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub2",
+  branch: "feat/offload-pub2",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com.:example/autopilot.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB2" "$PAYLOAD_PUB2"
+run_intake "$REPO_KNOWN" "$STATE_PUB2" "$STATE_PUB2/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'publish_branch is refused' "$STATE_PUB2/comments.jsonl"; then
+  pass "pub2: trailing-dot github.com. host also declines"
+else
+  fail "pub2: trailing-dot github.com. host also declines (rc=$RC)"
+fi
+check_not "pub2: rail stub NOT executed (negative control)" test -f "$STATE_PUB2/rail-args.txt"
+
 # ================= (b) wrong kind: declined, rail NOT executed (negative control) =
 STATE_B="$(new_state b)"
 PAYLOAD_B="$(node -e '

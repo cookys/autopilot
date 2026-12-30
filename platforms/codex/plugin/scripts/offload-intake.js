@@ -644,12 +644,12 @@ function repoUrlHost(url) {
     const rest = raw.slice(raw.indexOf('://') + 3);
     const authority = rest.split('/')[0] || '';
     const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0];
-    return host.toLowerCase();
+    return host.toLowerCase().replace(/\.$/, '');
   }
   const colon = raw.indexOf(':');
   const slash = raw.indexOf('/');
   if (colon >= 0 && (slash < 0 || colon < slash)) {
-    return raw.slice(0, colon).slice(raw.lastIndexOf('@') + 1).toLowerCase();
+    return raw.slice(0, colon).slice(raw.lastIndexOf('@') + 1).toLowerCase().replace(/\.$/, '');
   }
   return '';
 }

@@ -1,9 +1,12 @@
 'use strict';
 // SessionStart FLEET_TMUX stash (hooks/session-start.js): when the seat's Bash
 // carries TMUX, park the socket under FLEET_TMUX and unset TMUX for the rest of
-// the session — but only after a behavioural probe proves this fleet honours
-// FLEET_TMUX (`fleet whoami` with and without TMUX answers the same address,
-// and a third run with neither answers a different one).
+// the session — but only after a version probe proves the fleet can read
+// `hub release-sha` (exit 0, JSON stdout, 40-hex `.sha`): that read exists only
+// on the release whose `signing_tmux()` reads TMUX first and falls back to
+// FLEET_TMUX. `fleet whoami` is no longer evidence — its identity comes from
+// the session and never reads TMUX, so it answered the same seat in every env
+// and proved nothing about FLEET_TMUX.
 // All fleet calls go through a fake `fleet` in a temp PATH; no real tmux/fleet.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -14,35 +17,74 @@ const { spawnSync } = require('child_process');
 
 const HOOK = path.join(__dirname, 'session-start.js');
 const ADDR = 'ns/courier/seat--claude';
+// A 40-hex sha in the exact shape `fleet hub release-sha --json` reports.
+const RELEASE_SHA = '0123456789abcdef'.repeat(3).slice(0, 40);
+const STASH_LINES = `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`;
 
 function fakeFleetBody(mode) {
+  if (mode === 'fail') return '#!/bin/sh\nexit 1\n';
+  if (mode === 'timeout') return '#!/bin/sh\nexec sleep 10\n';
   const prefix = mode === 'address-prefix' ? 'address: ' : '';
+  // whoami identity behaviour per mode. The hook no longer probes whoami (its
+  // identity comes from the session and never reads TMUX), but the fixture
+  // keeps realistic identity behaviour so the same-address regression guard
+  // below is meaningful: a whoami-based probe would block exactly there.
+  let whoami;
   switch (mode) {
-    case 'fail': return '#!/bin/sh\nexit 1\n';
-    case 'timeout': return '#!/bin/sh\nexec sleep 10\n';
-    case 'new':
-    case 'address-prefix':
-      // Honours FLEET_TMUX: same seat address with TMUX or with FLEET_TMUX.
-      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${prefix}${ADDR}\\n'; exit 0; fi\nprintf 'ns/courier/fleet-cli\\n'\n`;
     case 'old':
       // Only reads TMUX: without it the seat identity is lost.
-      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nprintf 'ns/courier/fleet-cli\\n'\n`;
+      whoami = `if [ -n "\${TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nprintf 'ns/courier/fleet-cli\\n'\n`;
+      break;
     case 'address-only':
+    case 'same-address':
       // Resolves the seat from FLEET_ADDRESS and never looks at the tmux
-      // variables, so it answers the same seat with TMUX, with FLEET_TMUX, and
-      // with neither. The with/without comparison therefore agrees while
-      // proving nothing: only the control probe exposes that.
-      return `#!/bin/sh\nprintf '%s\\n' "\${FLEET_ADDRESS:-ns/courier/fleet-cli}"\n`;
-    case 'control-error':
-      // Honours FLEET_TMUX, but the control (neither TMUX nor FLEET_TMUX)
-      // errors instead of resolving to a different seat. A failed control
-      // proves nothing, so it must block the stash.
-      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nexit 1\n`;
-    case 'control-timeout':
-      // Same, but the control hangs until the probe timeout kills it.
-      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nexec sleep 10\n`;
-    default: throw new Error(`unknown fake fleet mode: ${mode}`);
+      // variables, so it answers the same seat with TMUX, with FLEET_TMUX,
+      // and with neither.
+      whoami = `printf '%s\\n' "\${FLEET_ADDRESS:-ns/courier/fleet-cli}"\n`;
+      break;
+    default:
+      // Honours FLEET_TMUX: same seat address with TMUX or with FLEET_TMUX.
+      whoami = `if [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${prefix}${ADDR}\\n'; exit 0; fi\nprintf 'ns/courier/fleet-cli\\n'\n`;
   }
+  // `hub release-sha --json` behaviour per mode: the version probe the hook
+  // actually runs.
+  let release;
+  switch (mode) {
+    case 'new':
+    case 'address-prefix':
+    case 'same-address':
+      release = `printf '{"sha":"${RELEASE_SHA}"}\\n'\n`;
+      break;
+    case 'old':
+      // Old courier: no release-sha read on this version.
+      release = `printf 'fleet: no release-sha read on this courier\\n' >&2\nexit 1\n`;
+      break;
+    case 'release-error':
+      release = `exit 1\n`;
+      break;
+    case 'release-timeout':
+      release = `exec sleep 10\n`;
+      break;
+    default:
+      release = `exit 1\n`;
+  }
+  return [
+    '#!/bin/sh',
+    'case "$1" in',
+    '  whoami)',
+    `    ${whoami.replace(/\n$/, '')}`,
+    '    ;;',
+    '  hub)',
+    `    if [ "$2" = "release-sha" ]; then`,
+    `        ${release.replace(/\n$/, '')}`,
+    '    fi',
+    '    ;;',
+    '  *)',
+    '    exit 1',
+    '    ;;',
+    'esac',
+    'exit 0',
+  ].join('\n');
 }
 
 function fixture(mode) {
@@ -81,17 +123,32 @@ function run(f, overrides = {}, payload = {}) {
   return fs.readFileSync(f.envFile, 'utf8');
 }
 
-test('new fleet: writes FLEET_TMUX export, stash marker, and unset TMUX, leaves TMUX_PANE/TMUX_TMPDIR alone', () => {
+test('new fleet (release-sha answers a 40-hex sha): writes FLEET_TMUX export, stash marker, and unset TMUX, leaves TMUX_PANE/TMUX_TMPDIR alone', () => {
   const f = fixture('new');
   try {
-    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`);
+    assert.strictEqual(run(f), STASH_LINES);
   } finally { f.cleanup(); }
 });
 
-test('address: prefix in fleet whoami output still probes equal', () => {
+test('address: prefix in fleet whoami output (still answered, never probed): release-sha success still stashes', () => {
   const f = fixture('address-prefix');
   try {
-    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`);
+    assert.strictEqual(run(f), STASH_LINES);
+  } finally { f.cleanup(); }
+});
+
+// REGRESSION GUARD for the probe switch: this fleet resolves whoami from the
+// session address and never reads TMUX, so it answers the same seat with
+// TMUX, with FLEET_TMUX, and with neither. The old three-whoami probe blocked
+// exactly here (control resolving to the same seat proves nothing), leaving a
+// seat on the new fleet unable to reach the shared fleet-seatops terminal.
+// The version probe does not care about the whoami answer: a readable
+// release-sha means this fleet's signing_tmux() honours FLEET_TMUX, so the
+// stash still rides. An old (whoami-probing) implementation is red on this test.
+test('whoami answers the same seat with TMUX, FLEET_TMUX, and neither: release-sha success still stashes', () => {
+  const f = fixture('same-address');
+  try {
+    assert.strictEqual(run(f), STASH_LINES);
   } finally { f.cleanup(); }
 });
 
@@ -106,33 +163,29 @@ test('no TMUX_TMPDIR at stash time: FLEET_TMUX_STASH_TMPDIR is written empty', (
   } finally { f.cleanup(); }
 });
 
-test('old fleet (address differs without TMUX): writes nothing', () => {
+test('old fleet (no release-sha read): writes nothing', () => {
   const f = fixture('old');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }
 });
 
-// Negative control for the probe: equal whoami output alone does not prove the
-// fleet honours FLEET_TMUX. With neither TMUX nor FLEET_TMUX the fake still
-// answers the same seat, so the comparison is vacuous — unsetting TMUX would
-// break the fleet operations that read it. The control probe must block it.
-test('whoami answers the same seat with neither TMUX nor FLEET_TMUX: control probe blocks the stash', () => {
+test('whoami answers the same seat everywhere but release-sha fails: writes nothing', () => {
   const f = fixture('address-only');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }
 });
 
-test('control probe errors: writes nothing (a failed control proves no tmux dependence)', () => {
-  const f = fixture('control-error');
+test('release-sha probe errors: writes nothing (a failed version probe proves nothing)', () => {
+  const f = fixture('release-error');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }
 });
 
-test('control probe times out: writes nothing (a timed-out control proves no tmux dependence)', () => {
-  const f = fixture('control-timeout');
+test('release-sha probe times out: writes nothing (a timed-out version probe proves nothing)', () => {
+  const f = fixture('release-timeout');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }
@@ -180,7 +233,7 @@ test('FLEET_TMUX already set: does not overwrite', () => {
   } finally { f.cleanup(); }
 });
 
-test('not a fleet seat: writes nothing even when the probe would agree', () => {
+test('not a fleet seat: writes nothing even when the probe would pass', () => {
   const f = fixture('new');
   try {
     assert.strictEqual(run(f, {
@@ -202,6 +255,6 @@ test('TMUX value is shell-quoted on the export line', () => {
 
 test('shellQuote quotes single quotes', () => {
   const { shellQuote } = require('./session-start.js');
-  assert.strictEqual(shellQuote('/sock,1,0'), `'/sock,1,0'`);
+  assert.strictEqual(shellQuote('/sock,123,0'), `'/sock,123,0'`);
   assert.strictEqual(shellQuote(`a'b`), `'a'\\''b'`);
 });

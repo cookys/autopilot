@@ -3,9 +3,12 @@
 // sparse_fp_stable_accept (scripts/lib/sparse-worktree.sh) — the retry-once judge for
 // the post-sparse-setup main-checkout fingerprint comparison shared by
 // dispatch-hetero.sh and dispatch-foreman.sh (Fleet-Task 01MB34Q1TBM2AMESSFGDS80A5H
-// item 2). Contrast test: a fingerprint that changed once then stabilized is accepted
-// (the fresh reading becomes the new baseline); one that keeps changing is rejected
-// (rc 1) so the rails fail closed with their own _wt_lock_fail / die_precondition.
+// item 2). Contrast test: a fingerprint that drifts off the original baseline and stays
+// there is REJECTED (rc 1) even when the second reading agrees with the first — a stable
+// but changed non-cfg/D component is a real checkout change, and re-baselining onto it
+// would mask it. Only a reading that comes back to the ORIGINAL baseline is accepted (a
+// transient move that reversed); anything still moving is rejected so the rails fail
+// closed with their own _wt_lock_fail / die_precondition.
 // The ONLY relaxation is comparing with `^P cfg ` and `^D ` lines stripped; every
 // other component stays byte-exact. Fixtures only: a stubbed fingerprint function,
 // no git, no network, no live state.
@@ -50,11 +53,27 @@ test('cfg/D-only delta accepts — the one allowed relaxation', () => {
   assert.doesNotMatch(out, /SENTINEL/, 'a stripped match must not re-measure');
 });
 
-test('changes once then stabilizes: the fresh reading is accepted as the new baseline', () => {
+test('stable but changed: rejected — the original baseline boundary is not moved', () => {
+  // An outside writer moved P idx during sparse setup and then stopped. The fresh
+  // reading matches the first one (nothing is still moving), but BOTH differ from the
+  // original baseline in a non-cfg/D component: the checkout really changed, so the
+  // helper must refuse instead of re-baselining onto the changed state.
   const before = 'P head abc\nP idx 1';
-  const stable = 'P head abc\nP idx 2\nD touched.txt'; // first re-measure differs…
-  const out = judge(before, stable, stable);            // …the second equals it → accept the second
-  assert.equal(out, `ACCEPT\n${stable}\n`);
+  const stable = 'P head abc\nP idx 2\nD touched.txt';
+  const out = judge(before, stable, stable);
+  assert.match(out, /^REJECT rc=1/);
+});
+
+test('transient move that reverses: accepted, printing the fresh reading', () => {
+  // The drift came BACK to the original baseline, so the boundary is intact. The fresh
+  // reading is not byte-identical to _before (its cfg line moved) but matches it once
+  // `^P cfg `/`^D ` lines are stripped, and it differs from both inputs — proving the
+  // accepted output is the fresh reading itself, not either side.
+  const before = 'P head abc\nP idx 1';
+  const drifted = 'P head abc\nP idx 2';
+  const fresh = 'P cfg core.sparseCheckout=true extra\nP head abc\nP idx 1';
+  const out = judge(before, drifted, fresh);
+  assert.equal(out, `ACCEPT\n${fresh}\n`);
 });
 
 test('keeps changing: rejected so the caller fails closed', () => {

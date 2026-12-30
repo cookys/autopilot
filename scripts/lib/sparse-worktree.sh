@@ -42,12 +42,14 @@
 #       component stays byte-exact.
 #       - stripped(after) == stripped(before): accept <after_parts> unchanged, rc 0.
 #       - otherwise re-measure ONCE with <measure_cmd> (default
-#         `MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint`): when the fresh
-#         reading equals the first reading stripped, the change is stable (an outside
-#         writer touched the checkout once and stopped) — accept the FRESH reading as
-#         the new baseline, rc 0.
-#       - otherwise (keeps changing) or the re-measure fails: rc 1, nothing printed;
-#         the caller runs its own failure path (_wt_lock_fail / die_precondition).
+#         `MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint`) and compare the FRESH
+#         reading with the ORIGINAL <before_parts> stripped: only a reading back at the
+#         original baseline (a transient move that reversed) is accepted, printing the
+#         fresh parts, rc 0.
+#       - otherwise — a reading that stabilized on a CHANGED value (an outside writer
+#         moved the checkout and stopped; taking it would re-baseline onto the change),
+#         one still moving, or a failing re-measure: rc 1, nothing printed; the caller
+#         runs its own failure path (_wt_lock_fail / die_precondition).
 #       On rc 0 the caller re-baselines MAIN_CHECKOUT_BEFORE_PARTS / MAIN_CHECKOUT_BEFORE
 #       from the printed parts. Test: scripts/lib/sparse-worktree-fp-stable.test.js.
 
@@ -162,17 +164,21 @@ sparse_worktree_disable_inherited() { # <wt> <label> [<config_repo>] → full ch
 # sed so the helper, the rails and the test compare the same way.
 _sparse_fp_stripped() { printf '%s\n' "$1" | sed '/^P cfg /d; /^D /d'; }
 
-sparse_fp_stable_accept() { # <before_parts> <after_parts> [<measure_cmd>] → accepted parts on stdout; rc 1 when keeps changing
+sparse_fp_stable_accept() { # <before_parts> <after_parts> [<measure_cmd>] → accepted parts on stdout; rc 1 when the boundary moved
   local _before="$1" _after="$2" _measure="${3:-MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint}"
   local _fresh
   if [ "$(_sparse_fp_stripped "$_before")" = "$(_sparse_fp_stripped "$_after")" ]; then
     printf '%s\n' "$_after"
     return 0
   fi
-  # First reading differs: re-measure once. A second reading equal to the first means
-  # the change has stabilized (one write, then quiet) — that reading becomes the new
-  # baseline. Still changing (or the re-measure itself fails): rc 1, caller fails closed.
+  # First reading differs: re-measure ONCE. The retry only answers "did the checkout come
+  # back?": the fresh reading must match the ORIGINAL baseline stripped, i.e. any non-cfg/D
+  # component is where this dispatch started. A reading that merely agrees with the first
+  # one while both differ from the baseline is a stable CHANGE, not a stable checkout —
+  # accepting it would re-baseline onto a checkout another process moved during sparse
+  # setup. Stable-but-changed, still moving, or a failing re-measure: rc 1, nothing
+  # printed; the caller fails closed (_wt_lock_fail / die_precondition).
   _fresh="$(eval "$_measure")" || return 1
-  [ "$(_sparse_fp_stripped "$_fresh")" = "$(_sparse_fp_stripped "$_after")" ] || return 1
+  [ "$(_sparse_fp_stripped "$_fresh")" = "$(_sparse_fp_stripped "$_before")" ] || return 1
   printf '%s\n' "$_fresh"
 }

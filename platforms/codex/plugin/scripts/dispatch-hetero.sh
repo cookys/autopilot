@@ -10684,6 +10684,25 @@ _fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
   fi
 }
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+  # Unreachable is not busy: without the opt-in, a local seat that cannot be reached ends the run.
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ] && [ "${1:-}" = "no_free_slot" ]; then
+    # Not-configured and busy (lease_429/409) segments are not "unreachable": only when some
+    # candidate segment shows another failure is the opt-in required.
+    case "${2:-}" in
+      *health_probe_failed*|*lease_query_failed*)
+        local _d="${2#health_probe_failed:}" _seg _segs=() _real=0
+        IFS=';' read -r -a _segs <<< "$_d"
+        for _seg in "${_segs[@]}"; do
+          case "${_seg#*=}" in ''|endpoint_not_ready|lease_query_failed:unconfigured|lease_429|lease_409) ;; *) _real=1 ;; esac
+        done
+        if [ "$_real" = 1 ]; then
+          printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "$1"
+          printf '%s\n' "${LOCAL_FALLBACK_JSON:-$1}"
+          record_task_fail_line "engine_unavailable" "" "local unreachable; cloud fallback not allowed"
+          exit 1
+        fi ;;
+    esac
+  fi
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
@@ -10752,7 +10771,7 @@ process.stdout.write(JSON.stringify({
   fallback: { from: "local@" + fromModel + "#" + fromEndpoint, to: toRung, reason: reason },
   probe: null,
   skipped,
-}));
+  }));
 ' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung" "${_fb_skipped[@]}")" || FELL_BACK_JSON=""
   if [ -z "$FELL_BACK_JSON" ]; then
     printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_sel_runner" "$_fb_sel_model" "$_reason"

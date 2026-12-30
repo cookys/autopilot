@@ -365,6 +365,7 @@ DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
 NO_ENGINE_SWITCH=0 # --no-engine-switch: never run the one-shot no-verdict-frame engine switch
 RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; ENDPOINT_SUPPLIED=0; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
+ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
 QODER_CONFIG_DIR=""     # --qoder-config-dir; forwarded as --config-dir only when set
 REVIEW_USAGE_JSON="null"
@@ -430,6 +431,7 @@ while [[ $# -gt 0 ]]; do
     --fleet-task) { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; } || { echo "--fleet-task requires a 26-char Crockford base32 task id" >&2; exit 2; }; FLEET_TASK_ARG="$2"; shift 2 ;;
     --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
     --no-engine-switch) NO_ENGINE_SWITCH=1; shift ;;
+    --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -1917,7 +1919,7 @@ process.stdout.write(row.map(clean).join("|"));
         fi
         _rv_apply=1
       fi
-      if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" ]]; then
+      if [[ "$_rv_apply" -eq 1 && "$_rv_pol" == "cloud-fallback" && "$ALLOW_CLOUD_FALLBACK" == "1" ]]; then
         endpoint_preprobe "$ENDPOINT" "$MODEL" pin
         if [[ -n "$PROBE_JSON" ]]; then
           SERVED_BY="$ENDPOINT"
@@ -2638,6 +2640,7 @@ no_frame_engine_switch() {
   [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 1      # never chain after a retreat
   [ -n "${FALLBACK_LOG_ROW:-}" ] && return 1                       # the pre-probe retreat already spent the one switch
   [ "${NO_ENGINE_SWITCH:-0}" = "1" ] && return 1                   # caller opted out
+  { [ "$RUNNER" = "local" ] || [ "$RUNNER" = "cc-shim" ]; } && [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ] && return 1
   [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && return 1          # blind discovery never switches
   [ -n "${REVIEW_SUPPLIER_LANE:-}" ] && return 1                   # exam lane (resolved lane)
   [ "${AUTOPILOT_AGY_POOL_RENAME:-}" = "off" ] && return 1         # exam/qualification marker

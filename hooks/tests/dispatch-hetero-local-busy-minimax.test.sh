@@ -403,6 +403,12 @@ assert_eq "$CASE_EXIT" 0 'ctx-over: oversized local context still dispatches via
   || fail 'ctx-over: the existing local_ctx_over record is kept'
 
 # (5) trigger mapping: an unavailable local engine (endpoint not ready) reports engine_unavailable.
+# 01MATJ43: a configured local engine that cannot be reached is not busy. Without the opt-in the run fails and no cloud runner starts.
+run_case unreachable-deny \
+  LBM_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"health_probe_failed:loopback=unreachable","local_lease":{"status":null},"local_slots":{"free":0}}'
+[ "$CASE_EXIT" != 0 ] || fail 'unreachable-deny: an unreachable local seat must fail without the opt-in'
+case "$CASE_OUT" in *'engine_unavailable: local/'*) ;; *) fail 'unreachable-deny: stdout states engine_unavailable' ;; esac
+lbm_calls_absent grok 'unreachable-deny'
 run_case engine-unavailable \
   LBM_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"endpoint_not_ready","local_lease":{"status":null},"local_slots":{"free":0}}'
 assert_eq "$CASE_EXIT" 0 'engine-unavailable: busy local engine redispatch exits 0'

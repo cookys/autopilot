@@ -814,6 +814,34 @@ const CODE_DIRS = new Set(['bin', 'src', 'lib', 'scripts', 'hooks', 'test', 'tes
 const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|md|rst|tsv|bats)';
 const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
 const SECRET_STEM_RE = new RegExp(`^(?:secrets?|credentials?)\\.${SOURCE_EXT}$`, 'i');
+const WIRING_DIRS = new Set(['hooks', 'scripts']);
+const CONFIGISH_RE = /conf|cfg|setting|secret|cred|passw|token|key|env|auth|login|account|local|prod|deploy|database|(?:^|[_.-])db|define|const|param|service|firebase|user/i;
+// Repo-relative path of a tracked .php / .json that is program code or code wiring, not settings or credentials.
+function codeShape(rel) {
+  const parts = rel.split('/');
+  if (parts.some((p) => p === '')) return false;
+  const base = parts.pop();
+  if ([...parts, base].some((p) => p.startsWith('.')) || namesSecret(rel)) return false;
+  const m = /^(.+)\.(php|json)$/i.exec(base);
+  if (!m || CONFIGISH_RE.test(m[1]) || parts.some((p) => CONFIGISH_RE.test(p))) return false;
+  return m[2].toLowerCase() === 'php' ? parts.some((p) => CODE_DIRS.has(p)) : WIRING_DIRS.has(parts[parts.length - 1]);
+}
+const trackedCodeCache = new Map();
+let trackedCodeBudget = 40;
+function trackedCode(abs) {
+  const base = path.basename(abs);
+  if (!/\.(?:php|json)$/i.test(base)) return false;
+  if (trackedCodeCache.has(abs)) return trackedCodeCache.get(abs);
+  if (trackedCodeBudget <= 0) return false;
+  trackedCodeBudget -= 1;
+  let result = false;
+  try {
+    const out = require('child_process').execFileSync('git', ['-c', 'core.fsmonitor=false', '--literal-pathspecs', '-C', path.dirname(abs), 'ls-files', '--full-name', '--error-unmatch', '--', base], { encoding: 'utf8', timeout: 500, stdio: ['ignore', 'pipe', 'ignore'] });
+    result = codeShape(out.replace(/\n$/, ''));
+  } catch { result = false; }
+  trackedCodeCache.set(abs, result);
+  return result;
+}
 const SECRET_MESSAGE = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。';
 // guardmsg4b (01MAHJ9DHE0ZHNA2NJV09P8M1R): ONE extra sentence, appended to SECRET_MESSAGE only
 // when the denied command is a recursive key-name search over the WHOLE current directory.
@@ -925,6 +953,7 @@ function grepScope(name, args, git = false) {
       else if (['after-context', 'before-context', 'context'].includes(long)) out.context = true;
       else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
       else if (long === 'fixed-strings') fixed = true;
+      else if (long === 'invert-match') out.invert = true;
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
       continue;
     }
@@ -949,6 +978,7 @@ function grepScope(name, args, git = false) {
       else if (ch === 'o') out.only = true;
       else if (ch === 'F') fixed = true;
       else if (!rg && !git && /[rR]/.test(ch)) out.recursive = true;
+      else if (ch === 'v') out.invert = true;
       else if (!bools.includes(ch)) return null;
     }
   }
@@ -967,10 +997,10 @@ function isSourceFile(word, kind, mustExist = false) {
 // Every place this grep reads is source: named files (a walk needs them proved to be files, not directories named x.js),
 // or a walk that --include / -g / -t limits to source.
 function grepReadsSource(scope, kind) {
-  if (scope.files.length && scope.files.every((f) => isSourceFile(f, kind, scope.recursive))) return true;
+  if (scope.files.length && scope.files.every((f) => isSourceFile(f, kind, scope.recursive) || kind(f) === 'tracked')) return true;
   return scope.recursive && scope.scopes.length > 0 && scope.scopes.every(Boolean)
-    && scope.files.every((f) => (isSourcePath(f) && kind(f) !== 'other')
-      || (kind(f) !== 'file' && kind(f) !== 'other' && !/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
+    && scope.files.every((f) => (isSourcePath(f) && kind(f) !== 'other' && kind(f) !== 'tracked')
+      || (kind(f) !== 'file' && kind(f) !== 'other' && kind(f) !== 'tracked' && !/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
 }
 // Downstream proof that a grep's output is cut to file:line before it reaches the transcript:
 // `cut -d: -f1,2` / `-f1` or `awk -F: '{print $1":"$2}'` (head/tail in between do not undo it).
@@ -1090,6 +1120,11 @@ function phraseScopeSafe(scope, kind) {
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
+  const rewrittenHit = (ctx.rewritten && ctx.rewritten());
+  const namedHit = (ctx.named && ctx.named());
+  // grep -v on a pipe prints a subset of what arrives; the stage that produces it is judged on its own.
+  if (scope && scope.invert && !scope.only && !scope.unread && !scope.recursive && !scope.files.length && !ctx.git
+    && feed !== 'none' && feed !== 'xargs' && !rewrittenHit && !namedHit) return true;
   // Cut to file:line downstream: the content never reaches the transcript, whatever the pattern or input.
   // Only a grep over named operands whose output is PROVEN file:line can be field-cut safely:
   // -n (line) together with a recursive walk or -H (filename). rg prints line numbers only on a
@@ -1110,8 +1145,8 @@ function searchIsSafe(name, args, ctx) {
   if (ctx.trimmed && scope && !scope.only && !scope.unread && !scope.context && !scope.noFn && !scope.noLine && !scope.nullOut && !scope.nullData && scope.files.length
     && scope.files.every((f) => !/[$`*?[\]<>\n]/.test(f)) && !scope.files.some(namesSecret) && !(ctx.rewritten && ctx.rewritten()) && feed !== 'xargs'
     && (name === 'rg' ? (scope.line && (scope.fn || scope.files.length > 1)) : (scope.line && (scope.fn || (scope.recursive && walkProvesFn))))) return true;
-  if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
-    || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
+  if (!scope || scope.only || scope.unread || rewrittenHit
+    || namedHit || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if ((feed === 'none' || feed === 'clean') && !scope.invert && !scope.context && !scope.nullData && scope.patterns.some((p) => SECRET_GREP_NAME.test(p))
     && scope.patterns.every((p) => phraseBranchesOk(p)) && phraseScopeSafe(scope, ctx.kind || unknownKind)) return true;
@@ -1157,7 +1192,7 @@ function lsRemoteStage(args) {
   return 'source';
 }
 // git output that carries names, messages or tracked source; a named data or credential file is not that.
-function gitStage(args) {
+function gitStage(args, kind = unknownKind) {
   let i = 0;
   for (; i < args.length && args[i].startsWith('-'); i += 1) {
     if (args[i] === '-c') { if (!/^(?:color\.|core\.quotepath)/i.test(args[i += 1] || '')) return null; }
@@ -1186,7 +1221,7 @@ function gitStage(args) {
       continue;
     }
     const blob = /^[^:]*:([\s\S]+)$/.exec(a);
-    if (blob) { if (!isSourcePath(blob[1])) return null; blobs += 1; continue; }
+    if (blob) { if (!isSourcePath(blob[1]) && !(kind.ownWrites && !kind.ownWrites() && codeShape(blob[1]))) return null; blobs += 1; continue; }
     if (namesSecret(a) || DATA_PATH_RE.test(a)) return null;
     if (paths && !isSourcePath(a) && path.posix.basename(a).includes('.') && !/^\.{1,2}\/?$/.test(a)) return null;
   }
@@ -1202,7 +1237,7 @@ function pipeStage(segText, kind = unknownKind) {
   if (/\//.test(head || '') && !/^(?:\/usr(?:\/local)?)?\/bin\/[^/]+$/.test(head)) return null; // some other program of that name
   if (name === 'ls') return 'source';
   if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
-  if (name === 'git') return gitStage(rest);
+  if (name === 'git') return gitStage(rest, kind);
   // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else. Closed form:
   // every word must be exactly one of the listed options (its value glued on, or a following word) or one of the
   // two stderr sinks. A file operand, `--`, any unlisted option (sort -o / --out=, wc --files0-from, cut
@@ -1267,6 +1302,11 @@ function pipeStage(segText, kind = unknownKind) {
     if (name === 'awk' ? /^-[Fv]/.test(a) : /^(?:head|tail)$/.test(name) && /^-[nc]$/.test(a)) { if (a.length === 2) i += 1; continue; }
     return null;
   }
+  if (name === 'sed' && !files.length && words.length === 1
+    && rest.every((a) => !a.startsWith('-') || a === '-E' || a === '-r')
+    && rest.every((a) => !REDIR_RE.test(a) || a === '2>&1' || a === '2>/dev/null')
+    && /^s([^A-Za-z0-9\s\\])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gIip0-9]*$/.test(words[0])
+    && tokens(segText).every((t) => !wordExpands(t.raw))) return 'filter';
   if (name === 'sed') { // print, delete, quit and line-number commands only: r, e and s///e reach other data
     const addr = '(?:\\d+|\\$|/(?:[^/\\\\]|\\\\.)*/)';
     if (!quiet || !new RegExp(`^(?:${addr}(?:,[+~]?${addr})?!?[pqd=][;\\s]*)+$`).test(words.shift() || '')) return null;
@@ -1320,20 +1360,24 @@ function segmentCwd(segs, i, base) {
 }
 function operandKind(segs, i, base) {
   let cwd;
-  return (word) => {
+  const kind = (word) => {
     if (/[$`*?[{~]/.test(word)) return null;
     if (cwd === undefined) cwd = segmentCwd(segs, i, base);
     if (!path.isAbsolute(word) && !cwd) return null;
     try {
       const abs = path.resolve(cwd || '/', word);
+      const real = fs.realpathSync(abs);
       if (fs.statSync(abs).isDirectory()) return 'dir';
-      return isSourcePath(path.basename(fs.realpathSync(abs))) ? 'file' : 'other';
+      if (isSourcePath(path.basename(real))) return 'file';
+      return !readsOwnOutput(segs, /\.(?:json|php)$/i) && trackedCode(real) ? 'tracked' : 'other';
     } catch { return null; }
   };
+  kind.ownWrites = () => readsOwnOutput(segs, /\.(?:json|php)$/i);
+  return kind;
 }
 // Does this call itself fill a file that another of its commands then reads (`my-tool > a.md; grep … a.md`, `cp x a.md`)?
 const COPY_CMDS = new Set(['cp', 'mv', 'ln', 'tee', 'dd', 'install', 'rsync', 'scp', 'curl', 'wget']);
-function readsOwnOutput(segs) {
+function readsOwnOutput(segs, re = SOURCE_EXT_RE) {
   const norm = (w) => path.posix.basename(w.replace(/^of=/, '')); // a cd in between changes the path, not the name
   const written = [];
   const read = segs.map((s) => {
@@ -1342,7 +1386,7 @@ function readsOwnOutput(segs) {
     return words.map(({ op, w }, k) => {
       const redirect = op && /^(?:\d+|&)?>/.test(w);
       const target = redirect ? (op.target ? (words[k + 1] || { w: '' }).w : w.replace(/^[\d&]*>+[|&]?/, '')) : copies ? w : '';
-      if (target && SOURCE_EXT_RE.test(target)) written.push({ s, target: norm(target) });
+      if (target && re.test(target)) written.push({ s, target: norm(target) });
       return norm(w.replace(/^[\d&]*<+/, ''));
     });
   });
@@ -2160,6 +2204,8 @@ function detectSecretPrint(cmd, opts) {
     if (typeof cmd !== 'string' || !SECRET_FASTPATH_RE.test(cmd)) return null;
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     secretKeyWalkDeny = false;
+    trackedCodeCache.clear();
+    trackedCodeBudget = 40;
     const hit = secretText(cmd, 0, cwd);
     if (hit === -1) return null;
     // Name the triggering segment (1-based, by shell segment) so the rewrite targets one stage,

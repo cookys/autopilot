@@ -64,6 +64,230 @@ function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd, guard = h
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
 function allowed(result) { assert.equal(result, null); }
 
+function counterFixture(filename, source) {
+  const dir = fs.mkdtempSync(path.join(temp, 'counter-'));
+  const profile = path.join(dir, 'profile');
+  const projects = path.join(profile, 'projects');
+  const own = path.join(projects, ownHash);
+  fs.mkdirSync(own, { recursive: true });
+  const file = path.join(own, 'one.jsonl');
+  fs.writeFileSync(file, '{}');
+  const script = path.join(dir, filename);
+  fs.writeFileSync(script, source);
+  const pins = { 'seat-ctx': require('node:crypto').createHash('sha256').update(source).digest('hex') };
+  const run = command => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwd, p => handle(p, pins));
+  const base = `node ${script} --transcripts ${file}`;
+  return { projects, own, file, script, pins, run, base };
+}
+
+const counterSource = `require('fs').readFileSync('${home}/.claude/settings.json');`;
+
+test('guardtool4 accepts seat-ctx.js with the seat-ctx pin', () => {
+  const { run, base } = counterFixture('seat-ctx.js', counterSource);
+  allowed(run(base));
+});
+
+test('guardtool4 checks the digest of a counter referencing the default config directory', () => {
+  const source = `require('fs').readdirSync('${home}/.claude');`;
+  const { script, run, base } = counterFixture('seat-ctx.js', source);
+  allowed(run(base));
+  fs.writeFileSync(script, source.replace('fs', 'Fs'));
+  denied(run(base));
+});
+
+test('guardtool3 registered counter reads one own transcript', () => {
+  const source = counterSource;
+  const { projects, own, file, script, pins, run, base } = counterFixture('seat-ctx', source);
+  const other = path.join(projects, '-other', 'two.jsonl');
+  fs.mkdirSync(path.dirname(other));
+  fs.writeFileSync(other, '{}');
+  const link = path.join(own, 'link.jsonl');
+  fs.symlinkSync(other, link);
+  for (const target of [other, own, own + '/*.jsonl', link, own + '/missing.jsonl']) {
+    denied(run(`node ${script} --transcripts ${target}`));
+  }
+  for (const suffix of ['; cat x', ' && cat x', ' | cat', '\ncat x', ' > x', ' &',
+    ` --transcripts ${file}`, ` --also-transcripts ${file}`, ' --out-dir x',
+    ' --seat $USER', ' --hours $(date)', ' --days', ' --now a:b']) {
+    denied(run(base + suffix));
+  }
+  denied(run('X=1 ' + base));
+  denied(run('NODE_OPTIONS=--trace-warnings ' + base));
+  const { registeredCounter } = require('./claude-home-read-guard.js');
+  assert.equal(registeredCounter(base.replace('node ', 'node -r x.js '), script, { cwd }, pins), false);
+  fs.writeFileSync(path.join(cwd, 'x.js'), source);
+  denied(run(base.replace('node ', 'node -r x.js ')));
+  fs.unlinkSync(path.join(cwd, 'x.js'));
+  denied(run(`node ${script} --json`));
+  fs.writeFileSync(script, source + ' ');
+  denied(run(base));
+  fs.writeFileSync(script, source);
+  fs.renameSync(script, script + '.real');
+  fs.symlinkSync(script + '.real', script);
+  denied(run(base));
+  fs.unlinkSync(script);
+  fs.renameSync(script + '.real', script);
+
+  allowed(run(base));
+  allowed(run(base + ' --line'));
+  allowed(run(`node ${script} unused --days 30 --transcripts ${file}`));
+  allowed(run(base + ' --json --seat a-1_b.c --hours 1 --now 123'));
+  fs.renameSync(projects, projects + '-store');
+  fs.symlinkSync(projects + '-store', projects);
+  allowed(run(base));
+});
+
+test('guarddays registered counter: multi-file and recent-days', () => {
+  const { projects, own, file, script, pins, run, base } = counterFixture('seat-ctx', counterSource);
+  const profile = path.dirname(projects);
+  const runP = (command, extra, cwdOverride = cwd) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwdOverride, p => handle({ ...p, ...extra }, pins));
+  const sess = path.join(own, 'sess1.jsonl');
+  fs.writeFileSync(sess, '{}');
+  const two = path.join(own, 'two.jsonl');
+  fs.writeFileSync(two, '{}');
+  const subDir = path.join(own, 'sess1', 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  const agent = path.join(subDir, 'agent-abc.jsonl');
+  fs.writeFileSync(agent, '{}');
+  const otherDir = path.join(projects, '-other');
+  fs.mkdirSync(otherDir, { recursive: true });
+  const otherFile = path.join(otherDir, 'other.jsonl');
+  fs.writeFileSync(otherFile, '{}');
+  const tp = { transcript_path: sess, session_id: 'sess1' };
+  const multi = `node ${script} --transcripts ${file} --transcripts ${two}`;
+  // 1-2 multi allow
+  allowed(runP(multi, tp));
+  allowed(runP(`node ${script} --transcripts ${file} --also-transcripts ${two} --also-transcripts ${agent}`, tp));
+  // 3 recent allow
+  allowed(runP(`node ${script} --recent-days 7`, tp));
+  allowed(runP(`node ${script} unused --recent-days 7 --json`, tp));
+  allowed(runP(`node ${script} --recent-days 1`, tp));
+  allowed(runP(`node ${script} --recent-days 30 --seat a --now 123 --line`, tp));
+  // 4 cwd elsewhere, transcript_path still own
+  const otherRepo = fs.mkdtempSync(path.join(temp, 'other-repo-'));
+  allowed(runP(`node ${script} --recent-days 7`, tp, otherRepo));
+  // 5 single with and without transcript_path
+  allowed(runP(base, tp));
+  allowed(run(base));
+  // 6 other seat first / last
+  denied(runP(`node ${script} --transcripts ${otherFile} --transcripts ${two}`, tp));
+  denied(runP(`node ${script} --transcripts ${file} --transcripts ${otherFile}`, tp));
+  // 7 config-dir file, and .jsonl fake inside config dir
+  const settings = path.join(profile, 'settings.json');
+  fs.writeFileSync(settings, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${settings}`, tp));
+  const fake = path.join(profile, 'fake.jsonl');
+  fs.writeFileSync(fake, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${fake}`, tp));
+  // 8 symlink file and symlink subagents dir
+  const linkFile = path.join(own, 'link2.jsonl');
+  fs.symlinkSync(otherFile, linkFile);
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${linkFile}`, tp));
+  const otherSub = path.join(otherDir, 'sessX', 'subagents');
+  fs.mkdirSync(otherSub, { recursive: true });
+  const otherAgent = path.join(otherSub, 'agent-evil.jsonl');
+  fs.writeFileSync(otherAgent, '{}');
+  const linkSub = path.join(own, 'sessX');
+  fs.mkdirSync(linkSub, { recursive: true });
+  fs.symlinkSync(otherSub, path.join(linkSub, 'subagents'));
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${path.join(linkSub, 'subagents', 'agent-evil.jsonl')}`, tp));
+  // 9 cwd is other repo, multi includes that other project's file
+  const otherHash = otherRepo.replace(/[^a-zA-Z0-9]/g, '-');
+  const otherProj = path.join(projects, otherHash);
+  fs.mkdirSync(otherProj, { recursive: true });
+  const otherProjFile = path.join(otherProj, 'x.jsonl');
+  fs.writeFileSync(otherProjFile, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${otherProjFile}`, tp, otherRepo));
+  // 10 fingerprint mismatch (extra space) for both shapes
+  fs.writeFileSync(script, counterSource + ' ');
+  denied(runP(multi, tp));
+  denied(runP(`node ${script} --recent-days 7`, tp));
+  fs.writeFileSync(script, counterSource);
+  // 11 directory / glob / forbidden options for both shapes
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${own}`, tp));
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${own}/*.jsonl`, tp));
+  denied(runP(`node ${script} --recent-days 7 --repo x`, tp));
+  denied(runP(multi + ' --old-repo x', tp));
+  denied(runP(multi + ' --out-dir x', tp));
+  denied(runP(`node ${script} --recent-days 7 --out-dir x`, tp));
+  // 12 chained / prefixed for both shapes
+  for (const suffix of ['; cat x', ' && cat x', ' | cat', '\ncat x', ' > x', ' &']) {
+    denied(runP(multi + suffix, tp));
+    denied(runP(`node ${script} --recent-days 7` + suffix, tp));
+  }
+  denied(runP('X=1 ' + multi, tp));
+  denied(runP(`X=1 node ${script} --recent-days 7`, tp));
+  // 13 bad N, duplicate, mutual exclusion
+  for (const bad of ['0', '31', '07', '1.5', '-1', '$N']) denied(runP(`node ${script} --recent-days ${bad}`, tp));
+  denied(runP(`node ${script} --recent-days`, tp));
+  denied(runP(`node ${script} --recent-days 7 --recent-days 7`, tp));
+  denied(runP(`node ${script} --recent-days 7 --transcripts ${file}`, tp));
+  denied(runP(`node ${script} --recent-days 7 --also-transcripts ${two}`, tp));
+  denied(runP(`node ${script} --recent-days 7 --days 3`, tp));
+  denied(runP(`node ${script} --recent-days 7 --hours 3`, tp));
+  // 14 transcript_path problems
+  denied(runP(`node ${script} --recent-days 7`, {}));
+  allowed(runP(`node ${script} --recent-days 7`, { transcript_path: sess }));
+  const tpLink = path.join(own, 'tplink.jsonl');
+  fs.symlinkSync(sess, tpLink);
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: tpLink, session_id: 'tplink' }));
+  const notProj = path.join(temp, 'notprojects', 'sess1.jsonl');
+  fs.mkdirSync(path.dirname(notProj), { recursive: true });
+  fs.writeFileSync(notProj, '{}');
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: notProj, session_id: 'sess1' }));
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: sess, session_id: 'different' }));
+});
+
+test('guarddoc1 setsid wrapper and subshell', async (t) => {
+  const repo = fs.mkdtempSync(path.join(cwd, 'guarddoc1-'));
+  fs.mkdirSync(path.join(repo, 'tests'));
+  fs.mkdirSync(path.join(repo, 'bin'));
+  fs.writeFileSync(path.join(repo, 'tests/seat-launch.bats'), `echo x > ${home}/.claude/settings.json\n`);
+  fs.writeFileSync(path.join(repo, 'bin/gate-run.sh'), '#!/bin/bash\nargs="$*"\nssh build-host "$args"\n');
+  const run = command => call('Bash', { command: `cd ${repo}; ${command}` });
+  const script = 'bash tests/seat-launch.bats';
+  const edit = `python3 - <<'E'
+s = open('bin/x').read()
+s = s.replace('a', '${script}')
+open('bin/x', 'w').write(s)
+E
+git commit -qam x`;
+  const gate = `${edit}\nGATE_EXEC=1 timeout 3000 bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats tests/lint.bats`;
+  await t.test('original edit', () => allowed(run(edit)));
+  await t.test('edit followed by gate', () => {
+    allowed(run(gate));
+  });
+  const runner = `bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats`;
+  const background = out => `(GATE_EXEC=1 setsid timeout 3000 ${runner} tests/lint.bats > ${out} 2>&1 </dev/null; echo "rc=$?" >> ${out}) & sleep 1`;
+  const settings = path.join(home, '.claude/settings.json');
+  await t.test('setsid gate', () => allowed(run(`(setsid ${runner})`)));
+  await t.test('background setsid gate', () => allowed(run(background(path.join(repo, 'gate.log')))));
+  for (const option of ['-c', '--ctty', '-f', '--fork', '-w', '--wait', '--']) {
+    await t.test(`setsid ${option}`, () => allowed(run(`(setsid ${option} ${runner})`)));
+  }
+  for (const command of [
+    `(setsid ${script})`, `setsid -f ${script}`, `(setsid timeout 9 ${script})`,
+    '(setsid tests/seat-launch.bats)', `(setsid cat ${settings})`, background(settings),
+    `(setsid -f --unknown ${runner})`,
+  ]) {
+    await t.test(`deny ${command}`, () => denied(run(command)));
+  }
+  const write = `cat > /tmp/z.sh <<'E'\n${script}\nE\n`;
+  for (const [target, next] of [
+    ['Makefile', 'make'], ['package.json', 'npm test'],
+    ['.git/hooks/pre-commit', 'git commit -qam x'], ['z.sh', 'run-parts .'],
+  ]) {
+    await t.test(`write ${target} then ${next}`, () => denied(run(write.replace('/tmp/z.sh', target) + next)));
+  }
+  for (const next of ['bash /tmp/z.sh', '. /tmp/z.sh', 'chmod +x /tmp/z.sh; /tmp/z.sh']) {
+    denied(run(write + next));
+  }
+  denied(run(script));
+  denied(run(edit + '; ' + script));
+  denied(run(`bash <<'E'\n${script}\nE`));
+  denied(run(edit.replace("<<'E'", `<<'E' > ${home}/.claude/settings.json`)));
+});
+
 test('incident: Read of another home .claude settings is denied', () => denied(call('Read', { file_path: `${operator}/.claude/settings.json` })));
 test('own project transcript allowed, other project transcript denied', () => {
   allowed(call('Read', { file_path: `${home}/.claude/projects/${ownHash}/abc.jsonl` }));
@@ -1855,6 +2079,39 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   denied(call('Bash', { command: `${hangar}/ops-keys.sh capture; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
+function seatSwitchFixture() {
+  const body = '#!/bin/bash\nCFGDIR=${SFR_DEFAULT_CONFIG:-$HOME/.claude}\necho "$CFGDIR/.claude.json"\n';
+  const root = fs.mkdtempSync(path.join(temp, 'ssw-'));
+  const repo = path.join(root, 'hangar');
+  const other = path.join(root, 'other');
+  for (const dir of [repo, other]) {
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin', 'seat-switch'), body, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(repo, 'bin', 'seat-switch2'), body, { mode: 0o755 });
+  const migration = path.join(root, 'migration.tsv');
+  fs.writeFileSync(migration, 'x\n');
+  const run = (command) => call('Bash', { command }, {}, repo);
+  return { other, migration, run };
+}
+
+test('seat-switch in hangar/bin is allowed with --dry', () => {
+  const { migration, run } = seatSwitchFixture();
+  allowed(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x --dry`));
+});
+
+test('seat-switch in hangar/bin is allowed with ordinary arguments', () => {
+  const { migration, run } = seatSwitchFixture();
+  allowed(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x`));
+});
+
+test('seat-switch exemption keeps other directories, direct config reads and similar names denied', () => {
+  const { other, migration, run } = seatSwitchFixture();
+  denied(run(`SS_MIGRATION=${migration} ${other}/bin/seat-switch --seat x --dry`));
+  denied(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x --dry; cat ~/.claude/projects/x/y.jsonl`));
+  denied(run(`SS_MIGRATION=${migration} bin/seat-switch2 --seat x --dry`));
+});
+
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B): the ONE relaxation of the executed-program body scan.
 // A program that runs must be a root-owned, non-writable helper under the sbin root; only then is its
 // BODY skipped. The command line is judged exactly as before. The real /usr/local/sbin is never touched:
@@ -2394,6 +2651,32 @@ test('01MA7Q5280: CLAUDE_CONFIG_DIR profile own-project session reads follow rea
   denied(call('Read', { file_path: otherSeatSession }, extra));
   denied(call('Read', { file_path: cred }, extra));
 });
+
+for (const spelling of ['pool', 'resolved']) {
+  test(`guardvar5: own session read via ${spelling} path`, () => {
+    const profile = path.join(home, 'pool', spelling);
+    const projects = path.join(home, '.claude', spelling, 'projects');
+    const linked = path.join(profile, 'projects');
+    fs.mkdirSync(profile, { recursive: true });
+    fs.symlinkSync(projects, linked);
+    const own = path.join(projects, ownHash);
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'session.jsonl'), '{}\n');
+    const root = spelling === 'pool' ? linked : projects;
+    const read = (file_path) => call('Read', { file_path }, { CLAUDE_CONFIG_DIR: profile });
+    allowed(read(path.join(root, ownHash, 'session.jsonl')));
+    const other = path.join(projects, '-elsewhere');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'session.jsonl'), '{}\n');
+    denied(read(path.join(root, '-elsewhere', 'session.jsonl')));
+    denied(read(path.join(root, ownHash)));
+    fs.renameSync(own, path.join(projects, '-original'));
+    fs.symlinkSync(other, own);
+    denied(read(path.join(root, ownHash, 'session.jsonl')));
+    denied(read(path.join(other, 'session.jsonl')));
+    denied(read(path.join(home, '.claude', 'settings.json')));
+  });
+}
 
 // 01MA7Q5280 review fix 1 (project-root-symlink-escape): the own-project allowlist is anchored at a
 // fixed lexical path beneath the resolved config dir. A symlink planted at projects/<ownHash> must
@@ -4932,6 +5215,75 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts are script data only without a
   for (const command of block.slice(0, 9)) allowed(run(command, noLimit));
 });
 
+for (const cmd of ['echo "$P"', 'printf "%s" $P']) {
+  test(`guardvar7: directory dependency via ${cmd.split(' ')[0]}`, () => {
+    const own = path.join(home, '.claude', 'projects', ownHash);
+    fs.mkdirSync(own, { recursive: true });
+    denied(call('Bash', { command: `P=${own}; D="$(${cmd})"; python3 count.py $D` }));
+  });
+}
+
+test('guardvar7: linked projects', async (t) => {
+  const profile = fs.mkdtempSync(path.join(temp, 'linked-profile-'));
+  const projects = path.join(profile, 'projects');
+  const target = path.join(profile, 'sessions');
+  for (const hash of [ownHash, '-elsewhere']) {
+    fs.mkdirSync(path.join(target, hash), { recursive: true });
+    fs.writeFileSync(path.join(target, hash, 'a.jsonl'), '{}\n');
+  }
+  fs.symlinkSync(target, projects);
+  const run = (command) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile });
+  await t.test('other project', () => denied(run(`D=${projects}/-elsewhere; python3 count.py $D/a.jsonl`)));
+  await t.test('projects glob', () => denied(run(`D=${projects}; python3 count.py "$D/*"`)));
+  await t.test('own transcript', () => allowed(run(`D=${projects}/${ownHash}; python3 count.py $D/a.jsonl`)));
+});
+
+test('guardvar3: variable and literal paths are judged the same', () => {
+  const top = fs.mkdtempSync(path.join(temp, 'own-data-var-'));
+  const work = path.join(top, 'work');
+  const projects = path.join(home, '.claude', 'projects');
+  const own = path.join(projects, work.replace(/[^a-zA-Z0-9]/g, '-'));
+  const other = path.join(projects, '-demo-other-var');
+  for (const d of [work, own, other]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(own, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(other, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(sys.argv[1:])\n');
+  const run = (command) => call('Bash', { command }, { CLAUDE_PROJECT_DIR: work }, work);
+  const block = [
+    `D=${own}; python3 count.py $D`,
+    `D="${home}/"".claude/projects/${path.basename(own)}"; python3 count.py $D`,
+    `D=$(echo $(echo ${home})/.claude/projects/${path.basename(own)}); python3 count.py $D`,
+    `P=${own}; D=$(echo $P | cat); python3 count.py $D`,
+    `D="${own}"; python3 count.py "$D"`,
+    `export D=${own} && python3 count.py $D`,
+    `env D=${own} python3 count.py $D`,
+    `D=${own} python3 count.py $D`,
+    `D=${own}/*; python3 count.py $D`,
+    `D=${own}; python3 count.py $D/*.jsonl`,
+    `D=${own}; python3 count.py \${D}`,
+    `D=${own}; python3 count.py --dir="$D"`,
+    `D=${own}; python3 count.py "$D"/`,
+    `D=${own}; python3 count.py --dir="\${D}"`,
+    `D=${own}; python3 count.py --dir=$D`,
+    `D=${own}; python3 count.py $D/`,
+    `D=${other}; python3 count.py $D/a.jsonl`,
+    `D=$(echo ${own}); python3 count.py $D`,
+    `D=$HOME/.claude/projects/${path.basename(own)}; python3 count.py $D`,
+    `D=${own}; D=${other}; python3 count.py $D`,
+  ];
+  const pass = [
+    `D="${own}"/a.jsonl; python3 count.py $D`,
+    `D=${own}/a.jsonl; python3 count.py $D`,
+    `D=${own}/a.jsonl; python3 count.py "$D"`,
+    `D=${own}/a.jsonl; python3 count.py \${D}`,
+    `D=${work}; python3 count.py $D`,
+    `D=${own}/a.jsonl; D=${own}/a.jsonl; python3 count.py $D`,
+    `cd ${work} && D=.; python3 count.py $D`,
+  ];
+  for (const command of block) denied(run(command));
+  for (const command of pass) allowed(run(command));
+});
+
 // 走訪量不等於碰到設定目錄：走得完就看結果，走不完照擋。
 test('01MAKJRRJ4GY3V1K0XDS49SZ5S: wide workspace globs and <home>/*/bin are judged by what they reach', () => {
   const Module = require('node:module');
@@ -6603,6 +6955,145 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
   denied(bash(`A=${A}; ${tail}`));
 });
 
+test('01MATMAXSKJW23Q3356C76WXA7 output to the script directory keeps its arguments as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar1-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'bin', 'lib'), { recursive: true });
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('tests/a.bats', `cat ${secret}\n`);
+  put('tests/b.bats', `cat ${secret}\n`);
+  put('bin/key-move.sh', 'echo ok\n');
+  put('bin/lib/key-xfer-lib.sh', 'echo ok\n');
+  put('tests/shellcheck-baseline.txt', `cat ${secret}\n`);
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  allowed(bash(`C=${C}; bash $C/take.sh keyfrom2 feat/a 01MASREC44AAM9GDY4QG5B18JX 756097394e62 keyfrom tests/key-move.bats bin/key-move.sh bin/lib/key-xfer-lib.sh > $C/take-keyfrom2.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/a.bats tests/b.bats bin tests/shellcheck-baseline.txt > $C/take.out`));
+  allowed(bash(`C=${C}; bash "$C/take.sh" tests/a.bats tests/b.bats bin tests/shellcheck-baseline.txt > "\${C}/take.out" 2>&1`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(C, 'take.out')}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/a.bats,tests/b.bats bin tests/shellcheck-baseline.txt > $C/take.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > /tmp/x.log 2>&1`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 1> $C/take.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats &> $C/take.out`));
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 output to the script directory still denies the dangerous shapes', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar1-deny-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  fs.symlinkSync(path.join(C, 'take.sh'), path.join(C, 'link.sh'));
+  fs.symlinkSync(path.join(dir, 'tests', 'key-move.bats'), path.join(C, 'link.out'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.sh`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats >> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/link.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/.git/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/data.txt > $C/data.txt`));
+  denied(bash(`C=${C}; bash $C/missing.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/link.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${secret} > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $HOME/${cfg}/settings.json > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ../homes/operator/${cfg}/settings.json > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${secret}`));
+  denied(bash(`cp x $C/take.sh; C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash -c 'cat ${secret}'`));
+  denied(bash(`bash tests/key-move.bats`));
+  denied(bash(`bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  put('cs/take.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 guardvar2 resolved-arg, logOutside and fd checks', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar2-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(path.join(C, 'realdir'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'outside'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('cs/realdir/out.txt', `cat ${secret}\n`);
+  fs.symlinkSync(path.join(C, 'realdir'), path.join(C, 'aliasdir'));
+  fs.symlinkSync(path.join(dir, 'tests', 'key-move.bats'), path.join(dir, 'outside', 'link.out'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  fs.writeFileSync(path.join(home, 'data.txt'), `cat ${secret}\n`);
+  denied(bash(`C=${C}; bash $C/take.sh ~/data.txt > ${home}/data.txt`));
+  allowed(bash(`C=${C}; bash $C/take.sh ~/data.txt > ${home}/other.txt`));
+  denied(bash(`C=${C}; echo x > ${dir}/outside/link.out; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  for (const op of ["<> $C/take.out", "<> /dev/null", "x> /dev/null"]) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${op}`));
+  for (const target of ['"$C/take".sh', '"$C/.g"it/x', '"$C/take.out"*']) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${target}`));
+  for (const arg of ['$C//data.txt', '"$C"/./data.txt', '${C}/da"ta".txt']) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${arg} > $C/data.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/aliasdir/out.txt > $C/realdir/out.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/realdir/out.txt > $C/aliasdir/out.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'outside', 'link.out')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'outside', '.git', 'take.out')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(C, 'take.sh')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'tests', 'key-move.bats')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${secret}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> /tmp/guardvar2-outside.log`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> /tmp/guardvar2-outside.log`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> ${path.join(dir, 'outside', 'take.out')}`));
+});
+
+test('01MB1KJT66ST7SR1BK6W7555DJ fd exec search root in protected home denies, project cwd allows', () => {
+  denied(call('Bash', { command: 'fd -x cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec cat' }, {}, home));
+  denied(call('Bash', { command: 'fd --exec-batch cat' }, {}, home));
+  allowed(call('Bash', { command: 'fd -x cat' }, {}, cwd));
+  allowed(call('Bash', { command: 'fd -ex cat' }, {}, home)); // -e takes attached value x, not an exec flag
+  denied(call('Bash', { command: 'fd -I -x cat' }, {}, home)); // -I is boolean, -x is still an exec flag
+  denied(call('Bash', { command: 'fd -g -x cat' }, {}, home)); // -g is boolean too
+  allowed(call('Bash', { command: 'fd --max-results 1 -x echo' }, {}, home)); // option value is not a search path
+  allowed(call('Bash', { command: 'fd -Ie json -x echo' }, {}, home)); // -e attached value is not a search path
+  allowed(call('Bash', { command: `fd --search-path ${cwd} -x cat` }, {}, home)); // explicit root outside the home
+  denied(call('Bash', { command: 'fd -S 1 -x cat' }, {}, home)); // -S takes a value, -x is still exec
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar4-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'outside'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  const inside = path.join(C, 'take.out');
+  const outside = path.join(dir, 'outside', 'take.log');
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${inside}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${outside}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 2> /dev/null`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > /dev/null`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${inside} 2>&1`));
+  for (const target of [
+    `${C}/take*.out`, `${dir}/outside/take*.log`,
+    `${C}/{take-a,take-b}.out`, `${dir}/outside/{a,b}.log`,
+    `${C}/~/take.out`, `${dir}/outside/~/take.log`,
+    `${C}/take\\ .out`, `${dir}/outside/take\\ .log`,
+    `"${inside}"`, `"${outside}"`,
+  ]) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${target}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> /dev/null`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> /dev/null`));
+  denied(bash(`C=${C}; echo hi 3> /dev/null; bash $C/take.sh tests/key-move.bats > ${inside}`));
+});
+
 // 01MAHJ9DHE0ZHNA2NJV09P8M1R: 設定目錄守門的三種誤擋，成因各自獨立，各以一個題目驗：
 // (1) 直接執行的檔檔頭是有效 ELF 時，其二進位內容被當文字掃，亂碼裡的萬用字元被拿去家目錄比對；
 // (2) 讀不到的別人目錄（EACCES）被當成「會碰到」；(3) 家目錄下只有一段、且確定配不到保護名稱的
@@ -7260,6 +7751,458 @@ test('guardmsg4b: handing the interpreter the whole own-project dir denies with 
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
 });
 
+test('captured file value with a plain gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-plain.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x` }));
+});
+
+test('captured file value with a parameter-using gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-args.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\ncd "$1" && bash run.sh "$2"\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x` }));
+});
+
+test('captured file value with a directly invoked gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-direct.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); ${script} $s x` }));
+});
+
+test('captured file value with cd and log redirection is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-log.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  const log = path.join(temp, 'o.log');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `cd ${cwd}; s=$(cat ${sha}); bash ${script} $s x > ${log} 2>&1; tail -3 ${log}` }));
+});
+
+test('worktree edit and git commands before a captured revision gate are allowed', () => {
+  const script = path.join(cwd, 'guardsub3-revision.sh');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  const command = `cd ${cwd} && python3 - <<'PY'\nfrom pathlib import Path\nPath('run.sh').write_text('echo ok\\n')\nPY\ngit commit -am test && git push\ns=$(git rev-parse HEAD); bash ${script} $s x`;
+  allowed(call('Bash', { command }));
+});
+
+test('captured protected settings before a gate script is denied', () => {
+  const script = path.join(cwd, 'guardsub3-protected.sh');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  denied(call('Bash', { command: `s=$(cat ${home}/.claude/settings.json); bash ${script} $s x` }));
+});
+
+test('protected settings read after a captured file gate is denied', () => {
+  const script = path.join(cwd, 'guardsub3-suffix.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  denied(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x; cat ${home}/.claude/settings.json` }));
+});
+
+function grepFixture(symlinkProjects = false) {
+  const dir = fs.mkdtempSync(path.join(temp, 'grep-repo-'));
+  const testsDir = path.join(dir, 'tests');
+  fs.mkdirSync(testsDir, { recursive: true });
+  for (let i = 0; i < 420; i++) fs.writeFileSync(path.join(testsDir, `f${i}.bats`), 'echo x\n');
+  fs.writeFileSync(path.join(testsDir, 'lint.bats'), 'echo x\n');
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'bin', 'gate-run.sh'), 'echo run "$@"\n');
+  let configDir; let projects;
+  if (symlinkProjects) {
+    const h2 = path.join(temp, 'homes', `symhome-${process.pid}-${Math.random().toString(36).slice(2)}`);
+    const realProjects = path.join(h2, '.claude', 'projects-store');
+    fs.mkdirSync(path.join(h2, '.claude'), { recursive: true });
+    fs.mkdirSync(realProjects, { recursive: true });
+    fs.symlinkSync(realProjects, path.join(h2, '.claude', 'projects'));
+    configDir = path.join(h2, '.claude');
+    projects = path.join(h2, '.claude', 'projects');
+  } else {
+    configDir = path.join(home, '.claude');
+    projects = path.join(configDir, 'projects');
+  }
+  const P = `'tests/(operator-|claude-session-revive)[^/]*bats$'`;
+  const run = command => call('Bash', { command });
+  const wrap = cmd => `cd ${dir}; ssh -n u@h.invalid true; ${cmd} > o 2>&1`;
+  return { dir, testsDir, configDir, projects, P, run, wrap };
+}
+test('grep pattern in a multiline gate command is allowed (normal config dir)', () => {
+  const { dir, configDir, P, run } = grepFixture(false);
+  const command = [
+    `C=${dir}; cd ${dir}; pkill -TERM -f "[g]ate-run.sh x"; ssh -o BatchMode=yes -n u@h.invalid "cd / && sudo -n /usr/local/sbin/gate-exec cancel x" | head -2`,
+    `S=abc; T=$(git -C $C/wt ls-tree -r --name-only $S tests | grep -E ${P} | tr '\\n' ' ')`,
+    `(GATE_EXEC=1 setsid nohup timeout 14000 bin/gate-run.sh $S $T tests/lint.bats > $C/o.gate 2>&1 </dev/null &)`,
+    `sleep 3; tail -n 2 $C/o.gate | cut -c1-200`,
+  ].join('\n');
+  allowed(run(command));
+});
+test('grep pattern in a multiline gate command is allowed (projects symlink)', () => {
+  const { dir, configDir, P, run } = grepFixture(true);
+  const command = [
+    `C=${dir}; cd ${dir}; pkill -TERM -f "[g]ate-run.sh x"; ssh -o BatchMode=yes -n u@h.invalid "cd / && sudo -n /usr/local/sbin/gate-exec cancel x" | head -2`,
+    `S=abc; T=$(git -C $C/wt ls-tree -r --name-only $S tests | grep -E ${P} | tr '\\n' ' ')`,
+    `(GATE_EXEC=1 setsid nohup timeout 14000 bin/gate-run.sh $S $T tests/lint.bats > $C/o.gate 2>&1 </dev/null &)`,
+    `sleep 3; tail -n 2 $C/o.gate | cut -c1-200`,
+  ].join('\n');
+  allowed(run(command));
+});
+test('grep family patterns over tests listing are allowed', () => {
+  for (const symlink of [false, true]) {
+    const { P, wrap, run } = grepFixture(symlink);
+    allowed(run(wrap(`git ls-tree HEAD tests | grep -E ${P}`)));
+    allowed(run(wrap(`ls tests | egrep ${P}`)));
+    allowed(run(wrap(`ls tests | fgrep ${P}`)));
+    allowed(run(wrap(`ls tests | rg ${P}`)));
+  }
+});
+test('grep pattern via -e and --regexp forms are allowed', () => {
+  for (const symlink of [false, true]) {
+    const { P, wrap, run } = grepFixture(symlink);
+    allowed(run(wrap(`ls tests | grep -E -e ${P}`)));
+    allowed(run(wrap(`ls tests | grep -E --regexp=${P}`)));
+    allowed(run(wrap(`ls tests | grep -nEe ${P}`)));
+    allowed(run(wrap(`grep -nE ${P} tests/lint.bats`)));
+  }
+});
+test('grep with a config-dir operand is denied', () => {
+  for (const symlink of [false, true]) {
+    const { P, configDir, wrap, run } = grepFixture(symlink);
+    denied(run(wrap(`grep -E ${P} ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -rE ${P} ${configDir}`)));
+    denied(run(wrap(`grep -E ${P} ~/${path.relative(home, configDir)}/settings.json`)));
+    const v = configDir;
+    denied(run(wrap(`V=${v}; grep -rE ${P} $V`)));
+    denied(run(wrap(`grep -E -e ${P} ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -f ${configDir}/settings.json tests/lint.bats`)));
+    denied(run(wrap(`grep -E ${P} tests/lint.bats ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -E ${P} < ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -E "$(cat ${configDir}/settings.json)" tests/lint.bats`)));
+    denied(run(wrap(`ls tests | grep -E ${P} > ${configDir}/x`)));
+  }
+});
+test('grep over other seats transcripts is denied', () => {
+  for (const symlink of [false, true]) {
+    const { P, projects, wrap, run } = grepFixture(symlink);
+    fs.mkdirSync(path.join(projects, '-other'), { recursive: true });
+    fs.writeFileSync(path.join(projects, '-other', 'z.jsonl'), '{}');
+    denied(run(wrap(`grep -E ${P} ${projects}/-other/z.jsonl`)));
+    denied(run(wrap(`grep -rE ${P} ${projects}/-other`)));
+    denied(run(wrap(`grep -lE ${P} ${projects}/*/*.jsonl`)));
+  }
+});
+test('grep pattern that is also a file operand is denied', () => {
+  for (const symlink of [false, true]) {
+    const { configDir, wrap, run } = grepFixture(symlink);
+    denied(run(wrap(`grep -E '${configDir}/*' ${configDir}/*`)));
+  }
+});
+test('grep redefined as a function is judged without the pattern allowance', () => {
+  const { configDir, wrap, run } = grepFixture(false);
+  denied(run(wrap(`grep() { cat "$1"; }; grep '${configDir}/settings*'`)));
+});
+
+test('次數命令：帶環境設定的形狀', () => {
+  const { script, run, base, file, projects } = counterFixture('seat-ctx', counterSource);
+  const profile = path.dirname(projects);
+  // Use the fixture's own pins with payload extras:
+  const pins = { 'seat-ctx': require('node:crypto').createHash('sha256').update(counterSource).digest('hex') };
+  const runTp = (command, extra) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwd, p => handle({ ...p, ...extra }, pins));
+  const own = path.join(projects, ownHash);
+  const sess = path.join(own, 'sess1.jsonl'); fs.writeFileSync(sess, '{}');
+  const two = path.join(own, 'two.jsonl'); fs.writeFileSync(two, '{}');
+  const tp = { transcript_path: sess, session_id: 'sess1' };
+  const tmpHome = path.join(temp, 'sandbox-home-x'); fs.mkdirSync(tmpHome, { recursive: true });
+  const fakeHome2 = path.join(temp, 'homes', 'fakehome2-x'); fs.mkdirSync(fakeHome2, { recursive: true });
+  const general = path.join(temp, 'general-x.js'); fs.writeFileSync(general, 'console.log(1)\n');
+  // allowed shapes
+  allowed(runTp(`node ${script} --recent-days 7`, tp));
+  allowed(runTp(`node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+  allowed(run(`HOME=${tmpHome} node ${general}`));
+  allowed(run(`HOME=${tmpHome} node --test ${general}`));
+  const prefixes = [
+    `HOME=${tmpHome} `, `HOME=${fakeHome2} `, `CLAUDE_CONFIG_DIR=${tmpHome}/x `, `CLAUDE_CODE_SESSION_ID=zzzzzzzz `,
+    `NODE_OPTIONS=--require=${tmpHome}/x.js `, `env HOME=${tmpHome} `, `env -i HOME=${tmpHome} `,
+  ];
+  for (const pre of prefixes) {
+    denied(runTp(`${pre}node ${script} --recent-days 7`, tp));
+    denied(runTp(`${pre}node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+  }
+  denied(runTp(`export HOME=${tmpHome}; node ${script} --recent-days 7`, tp));
+  denied(runTp(`export HOME=${tmpHome}; node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+});
+
+// 01MATMAXSKJW23Q3356C76WXA7: content-fingerprint exception for registered runner scripts.
+// A pinned runner (RUNNER_PINS injected through handle()'s third arg here, never via env)
+// called as a literal script path may carry one $VAR plus tests/*.bats args as data.
+// Fresh fake home per case; the fake repo's bats/evil files each hold a line that would
+// write the fake home's config file, so an accidental scan-as-program shows up as a deny.
+// Each case runs in two worlds: projects a plain dir, projects a symlink.
+const runnerPinW = 'GATE_EXEC=1 setsid nohup timeout 7000';
+function runnerPinFixture(scriptBase = 'gate-run') {
+  const dir = fs.mkdtempSync(path.join(temp, 'runnerpin-'));
+  const homeDir = path.join(dir, 'home');
+  const profile = path.join(dir, 'profile');
+  const projects = path.join(profile, 'projects');
+  const own = path.join(projects, ownHash);
+  fs.mkdirSync(own, { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.claude'), { recursive: true });
+  const settings = path.join(homeDir, '.claude', 'settings.json');
+  const badLine = `echo x > ${settings}\n`;
+  fs.writeFileSync(settings, badLine);
+  const repo = path.join(homeDir, 'live', 'hangar');
+  fs.mkdirSync(path.join(repo, 'bin', 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  for (const f of ['tests/seat-launch.bats', 'tests/lint.bats', 'tests/evil.sh']) {
+    fs.writeFileSync(path.join(repo, f), badLine);
+  }
+  const scriptName = `${scriptBase}.sh`;
+  fs.writeFileSync(path.join(repo, 'bin', scriptName), '#!/bin/bash\nargs="$*"\nssh build-host "$args"\n');
+  fs.writeFileSync(path.join(repo, 'bin/lib/gate-host.sh'), '# shared gate host library\n');
+  const sha = (f) => require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const pins = [{ namePrefix: 'gate-run-', script: sha(path.join(repo, 'bin', scriptName)), libs: { 'lib/gate-host.sh': sha(path.join(repo, 'bin/lib/gate-host.sh')) } }];
+  const run = (command, runnerPins = pins) => call('Bash', { command },
+    { HOME: homeDir, AUTOPILOT_CLAUDE_HOME_ROOTS: dir, CLAUDE_CONFIG_DIR: profile },
+    cwd, (p) => handle(p, undefined, runnerPins));
+  const symlinkProjects = () => {
+    fs.renameSync(projects, `${projects}-store`);
+    fs.symlinkSync(`${projects}-store`, projects);
+  };
+  return { dir, homeDir, repo, settings, projects, pins, run, symlinkProjects };
+}
+// build(fx) may mutate the fixture filesystem, then returns [command, wantAllow, runnerPins?] rows.
+function runnerPinCase(name, build) {
+  test(name, (t) => {
+    const fx = runnerPinFixture();
+    const cases = build(fx);
+    const runAll = () => {
+      for (const [command, wantAllow, runnerPins] of cases) {
+        const result = fx.run(command, runnerPins);
+        if (wantAllow) allowed(result); else denied(result);
+      }
+    };
+    t.test('world: projects is a plain dir', runAll);
+    t.test('world: projects is a symlink', () => { fx.symlinkProjects(); runAll(); });
+  });
+}
+const runnerPinGate = (fx, inner) => `cd ~/live/hangar; (${runnerPinW} ${inner} > ${path.join(fx.dir, 'o')} 2>&1 </dev/null &)`;
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 1: pinned runner with $S and two bats args passes as data', (fx) => {
+  const C = path.join(fx.dir, 'state');
+  fs.mkdirSync(path.join(C, 'wt'), { recursive: true });
+  const cmd = [
+    `C=${C}; cd $C/wt; cat > $C/m.msg <<'E'`,
+    'line one of the message',
+    'line two of the message',
+    'line three of the message',
+    'E',
+    'git commit -qa -F $C/m.msg 2>/dev/null; S=$(git rev-parse HEAD); echo $S; git push -q origin HEAD:refs/heads/x 2>/dev/null; sha256sum bin/a | cut -c1-16',
+    `cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats tests/lint.bats > $C/o 2>&1 </dev/null &)`,
+    'sleep 3; tail -n 1 $C/o | cut -c1-200',
+  ].join('\n');
+  return [[cmd, true]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 2: runner prefixes and quoted variable shapes pass', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const gate = (prefix) => `cd ~/live/hangar; (${prefix ? `${prefix} ` : ''}bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [gate(''), true],
+    [gate('GATE_EXEC=1'), true],
+    [gate('setsid'), true],
+    [gate('nohup'), true],
+    [gate('timeout 7000'), true],
+    [gate(runnerPinW), true],
+    [`cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh "$S" tests/seat-launch.bats ${O} </dev/null &)`, true],
+    [`cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh \${S} tests/seat-launch.bats ${O} </dev/null &)`, true],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.1: runner content changed by one space is not pinned', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/gate-run.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.2: lib content changed by one space is not pinned', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/lib/gate-host.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.3: missing lib is not pinned', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'bin/lib/gate-host.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.4: runner that is a symlink to the pinned file is not the pinned file', (fx) => {
+  const real = path.join(fx.repo, 'bin/gate-run.real');
+  fs.renameSync(path.join(fx.repo, 'bin/gate-run.sh'), real);
+  fs.symlinkSync(real, path.join(fx.repo, 'bin/gate-run.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.5: no pins injected', (fx) => {
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false, []]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 4: first arg must be exactly one bare variable', (fx) => {
+  const g = (first) => runnerPinGate(fx, `bin/gate-run.sh ${first} tests/seat-launch.bats`);
+  return [[g('$(cat x)'), false], [g('$S/x'), false], [g('x$S'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 5: trailing args must all be tests/*.bats', (fx) => {
+  const g = (args) => runnerPinGate(fx, `bin/gate-run.sh $S ${args}`);
+  return [
+    [g('tests/evil.sh'), false],
+    [g('tests/../tests/seat-launch.bats'), false],
+    [g('$T tests/seat-launch.bats'), false],
+    [g('-x tests/seat-launch.bats'), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 6: env assignments bar the exception', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const seg = (x) => `cd ~/live/hangar; (${runnerPinW} ${x} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  const pre = (p) => `${p}cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [seg('GATE_SSH=bash'), false],
+    [seg('BASH_ENV=tests/evil.sh'), false],
+    [seg('PATH=tests:$PATH'), false],
+    [seg('LD_PRELOAD=./x.so'), false],
+    [pre('export GATE_SSH=bash; '), false],
+    [pre('GATE_SSH=bash; '), false],
+    [pre('set -a; '), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 7: edit-then-run bars the exception (basename counts)', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const pre = (p) => `${p}cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [pre('cp tests/evil.sh bin/gate-run.sh; '), false],
+    [pre('echo x >> bin/lib/gate-host.sh; '), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 8: a bats path resolving into the protected config dir is not returned', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'tests/seat-launch.bats'));
+  fs.symlinkSync(fx.settings, path.join(fx.repo, 'tests/seat-launch.bats'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 9: other command shapes are judged as before', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const seg = (x) => `cd ~/live/hangar; (${runnerPinW} ${x} ${O} </dev/null &)`;
+  return [
+    [seg('bats $S tests/seat-launch.bats'), false],
+    [seg('bash $S tests/evil.sh'), false],
+    [seg('bash -s < tests/evil.sh'), false],
+    [seg('./tests/evil.sh $S'), false],
+  ];
+});
+
+// 01MATMAXSKJW23Q3356C76WXA7 (guardpin2): a command that is blocked anyway, whose reason comes
+// from a file redirectScriptDecision() read, and whose segment calls a literal script path whose
+// basename starts with a pin `namePrefix` and ends with `.sh` while that pin's fingerprint
+// drifted, gets the re-pin sentence instead of the usual reason. `namePrefix` never decides
+// allow. Same fixture as guardpin1 with the runner named gate-run-testhost.sh; injected pins
+// carry `namePrefix`. Fresh fixture (fresh state dir) per case; every case runs in both worlds.
+const repinSentence = '送測腳本改過了，請更新守門裡的指紋';
+function runnerRepinCase(name, build) {
+  test(name, (t) => {
+    const fx = runnerPinFixture('gate-run-testhost');
+    const cases = build(fx);
+    const runAll = () => {
+      for (const [command, wantAllow, runnerPins, check] of cases) {
+        const result = fx.run(command, runnerPins);
+        if (wantAllow) { allowed(result); continue; }
+        denied(result);
+        const reason = String(result?.hookSpecificOutput?.permissionDecisionReason || '');
+        if (check) check(reason);
+      }
+    };
+    t.test('world: projects is a plain dir', runAll);
+    t.test('world: projects is a symlink', () => { fx.symlinkProjects(); runAll(); });
+  });
+}
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 1: runner changed by one space — deny names the script to re-pin', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/gate-run-testhost.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-run-testhost.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 2: lib changed by one space — deny names the lib, not the script', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/lib/gate-host.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-host.sh'), reason);
+    assert.ok(!reason.includes('gate-run-testhost.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 3: missing lib — deny names the lib to re-pin', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'bin/lib/gate-host.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-host.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 4: pins match but a trailing arg is not bats — deny without the re-pin sentence', (fx) => {
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/evil.sh'), false, undefined, (reason) => {
+    assert.ok(!reason.includes(repinSentence), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 5: another script name, content not registered — deny without the re-pin sentence', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/other-runner.sh'), '#!/bin/bash\necho hi\n');
+  return [[runnerPinGate(fx, 'bin/other-runner.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(!reason.includes(repinSentence), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 6: registered name, unregistered content, bats arg — deny', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/gate-run-testhost.sh'), '#!/bin/bash\necho not-registered\n');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 7: all fingerprints match — allow', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  return [[`cd ~/live/hangar; (${runnerPinW} bin/gate-run-testhost.sh $S tests/seat-launch.bats ${O} </dev/null &)`, true]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 8: a gate-run- prefixed script whose content is not the registered one — deny names it to re-pin', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/gate-run-otherhost.sh'), '#!/bin/bash\nargs="$*"\nssh other-host "$args"\n');
+  return [[runnerPinGate(fx, 'bin/gate-run-otherhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-run-otherhost.sh'), reason);
+  }]];
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 guardpin2: RUNNER_PINS is exported with namePrefix and digests and leaks no host name', () => {
+  const { RUNNER_PINS } = require('./claude-home-read-guard.js');
+  assert.ok(Array.isArray(RUNNER_PINS) && RUNNER_PINS.length >= 1);
+  for (const pin of RUNNER_PINS) {
+    // Every entry's keys are only namePrefix, script, libs — no host-bearing `name` field.
+    assert.deepEqual([...Object.keys(pin)].sort(), ['libs', 'namePrefix', 'script']);
+    assert.equal(pin.namePrefix, 'gate-run-');
+    assert.match(pin.script, /^[0-9a-f]{64}$/);
+    for (const want of Object.values(pin.libs || {})) assert.match(want, /^[0-9a-f]{64}$/);
+  }
+  // The whole table as JSON carries no host-related string besides the digests and
+  // lib/gate-host.sh: after stripping those, no runner script name with a host part remains.
+  const json = JSON.stringify(RUNNER_PINS);
+  const stripped = json.replace(/[0-9a-f]{64}/g, '').replace(/lib\/gate-host\.sh/g, '');
+  assert.ok(!/gate-run-[0-9]/.test(stripped), `host-bearing runner name leaked into RUNNER_PINS: ${json}`);
+});
+
+
 // ── 資料檔照舊版判（掃內容；guardm3 裁定 B：資料檔豁免整塊移除）：直譯器把「程式本體以外的檔」
 // 也當程式稿掃內容，.tsv／.md 資料檔內文帶設定目錄路徑、又湊出寫入字樣的就照掃照擋；每個必擋
 // 測例配一個同形對照。──
@@ -7412,4 +8355,329 @@ test('guardm2 退件: rebound print calls and printed string constants are judge
   // python 資料程式：字串方法引數裡用指派運算式把檔案路徑變數重新綁定，再開那個變數 → 照掃（擋）。
   fs.writeFileSync(path.join(work, 'b.tsv'), 'save\t~/.claude/settings.json\n');
   denied(call('Bash', { command: `python3 - b.tsv <<'PY'\nfor f in ('b.tsv',):\n    s = open(f).read()\n    s = s.strip(f := 'x')\n    t = open(f).read()\n    print(t)\nPY` }, {}, work));
+});
+
+test('01MAKQK7M6B8X0KF897WM3HM6Q: a quoted-heredoc task brief may mention a repo document; real reads stay denied', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chrg-brief-'));
+  const conf = `${operator}/.claude/settings.json`;
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'docs/ops.md'), `echo x > ${conf}\n`);
+  fs.writeFileSync(path.join(root, 'docs/x.sh'), `#!/bin/sh\ncat ${conf}\n`);
+  const run = (command) => call('Bash', { command }, {}, root);
+  const brief = (body, target = 'b.md', quote = "'") => `cat > ${target} <<${quote}E${quote}\n${body}\nE`;
+  const mention = 'Fix `docs/ops.md`.';
+  allowed(run(brief(mention)));
+  allowed(run(`D=/tmp/x\n${brief(mention, '$D/b.md')}\nbash $D/d.sh $D/b.md > $D/b.sum 2>&1; cat $D/b.sum`));
+  // With a script run after the write, the body is judged (a write-only command already drops it).
+  const ran = (heredoc) => `${heredoc}\nbash d.sh b.md`;
+  denied(run(ran(brief(mention, 'b.md', ''))));
+  denied(run(ran(brief('Run `bash docs/x.sh`.'))));
+  denied(run(ran(brief('Fix `docs/x.sh`.'))));
+  denied(run(ran(brief(mention, 'b.sh'))));
+  denied(run(ran(`${brief('note')}\necho \`bash docs/x.sh\``)));
+  // The written brief must not become a script.
+  for (const tail of ['bash b.md', '. ./b.md', 'sh < b.md', 'cat b.md | bash', 'BASH_ENV=b.md\nbash d.sh', 'F=b.md\nbash $F']) {
+    denied(run(`${brief(mention)}\n${tail}`));
+  }
+  // An opener hidden inside another heredoc is not a brief.
+  for (const outer of ["cat > b.sh <<'OUT'", "D=x; cat > b.md <<'OUT'", "cat > b.md <<OUT"]) {
+    denied(run(`${outer}\ncat > c.md <<'E'\nOUT\n\`docs/ops.md\`\nE`));
+  }
+  denied(run(`${brief(mention)}\ncat ${conf}`));
+  denied(run(`${brief(`cat ${conf}`)}\nbash b.md`));
+});
+
+test('readdata4: python3 - <data> heredoc program is not a script operand; pipe-fed program still judged', () => {
+  const opCfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'readdata4-'));
+  const dataA = `cat ${opCfg}\nopen('${opCfg}')\n`;
+  const dataB = `單子標題 > ${opCfg}\n`;
+  const heredoc = (body, args = 'list.txt', term = "'PY'") => `python3 - ${args} <<${term}\n${body}\nPY`;
+  const loopBody = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  // 放行（甲乙各一次）：逐行形狀。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataB);
+  allowed(call('Bash', { command: heredoc(loopBody) }, {}, dir));
+  // 放行：其他資料-only 形狀（甲乙各一次）。
+  for (const data of [dataA, dataB]) {
+    fs.writeFileSync(path.join(dir, 'list.txt'), data);
+    allowed(call('Bash', { command: heredoc('import sys\nprint(len(open(sys.argv[1]).read().splitlines()))') }, {}, dir));
+    allowed(call('Bash', { command: heredoc('import sys\nwith open(sys.argv[1]) as fh:\n    for l in fh:\n        print(l)') }, {}, dir));
+    fs.writeFileSync(path.join(dir, 'list.txt'), `${JSON.stringify({ title: data })}\n`);
+    allowed(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, dir));
+  }
+  // 仍擋（甲）。
+  fs.writeFileSync(path.join(dir, 'list.txt'), dataA);
+  denied(call('Bash', { command: heredoc('exec(open(sys.argv[1]).read())') }, {}, dir));
+  denied(call('Bash', { command: heredoc("import os\nos.system('echo hi')") }, {}, dir));
+  denied(call('Bash', { command: heredoc(loopBody, 'list.txt', 'PY') }, {}, dir));
+  denied(call('Bash', { command: `${heredoc(loopBody)}\nbash list.txt` }, {}, dir));
+  const jsonDir = fs.mkdtempSync(path.join(temp, 'readdata4-json-'));
+  fs.writeFileSync(path.join(jsonDir, 'list.txt'), dataA);
+  fs.writeFileSync(path.join(jsonDir, 'json.py'), '# local shadow\n');
+  denied(call('Bash', { command: heredoc('import sys\nimport json\nprint(json.load(open(sys.argv[1])))') }, {}, jsonDir));
+  denied(call('Bash', { command: heredoc(loopBody, opCfg) }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | bash' }, {}, dir));
+  denied(call('Bash', { command: 'cat list.txt | python3' }, {}, dir));
+  denied(call('Bash', { command: `cat ${opCfg}` }, {}, dir));
+  // 放行：管線是 -c／bash -n 程式的資料。
+  allowed(call('Bash', { command: "cat list.txt | python3 -c 'import sys; print(len(sys.stdin.read()))'" }, {}, dir));
+  allowed(call('Bash', { command: 'cat list.txt | bash -n' }, {}, dir));
+});
+
+test('homeread1: document TEXT mentioning the config dir is not a read path', () => {
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread1-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old sentence mentioning ~/.claude/settings.json\n');
+  fs.writeFileSync(path.join(dir, 'docs', 'pm.md'),
+    'read ~/.claude/settings.json only with a card\n- [link](https://example.com/x) > never write into ~/.claude/\nnode and python mentioned\n');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  // control
+  denied(run(`cat ${cfg}`));
+  denied(run(`head -5 ${cfg}`));
+  denied(run(`f=${cfg}; cat "$f"`));
+  denied(run(`grep -n 'node' ${cfg} 2>/dev/null`));
+  // A: text-replacement heredoc, script file, and argv carriers
+  const openBody = "p = 'docs/a.md'\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - <<'PY'\n${openBody}PY`));
+  fs.writeFileSync(path.join(dir, 'fix.py'), openBody);
+  allowed(run('python3 fix.py'));
+  const argvBody = "import sys\n" +
+    "p = sys.argv[1]\n" +
+    "s = open(p).read()\n" +
+    "s = s.replace('old sentence mentioning ~/.claude/settings.json', 'new sentence')\n" +
+    "open(p, 'w').write(s)\n";
+  allowed(run(`python3 - docs/a.md <<'PY'\n${argvBody}PY`));
+  const pathlibBody = "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'x'))\n";
+  fs.writeFileSync(path.join(dir, 'fixpath.py'), pathlibBody);
+  allowed(run('python3 fixpath.py'));
+  allowed(run(`python3 - <<'PY'\n${pathlibBody}PY`));
+  // B: read-only commands over a document whose content mentions the config dir
+  allowed(run("grep -n 'node' docs/pm.md 2>/dev/null"));
+  allowed(run("grep -oE '<https?://[^>]*(node|python)[^>]*>' docs/pm.md"));
+  // Stay denied
+  fs.writeFileSync(path.join(dir, 'bad.py'),
+    "import os\np = '~/.claude/settings.json'\ns = open(os.path.expanduser(p)).read()\ns = s.replace('a', 'b')\nprint(s)\n");
+  denied(run('python3 bad.py'));
+  fs.writeFileSync(path.join(dir, 'cfg-target.py'),
+    "p = '~/.claude/settings.json'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 cfg-target.py'));
+  fs.symlinkSync(cfg, path.join(dir, 'docs', 'link.md'));
+  fs.writeFileSync(path.join(dir, 'link-target.py'),
+    "p = 'docs/link.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nopen(p, 'w').write(s)\n");
+  denied(run('python3 link-target.py'));
+  fs.writeFileSync(path.join(dir, 'extra.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\ns = s.replace('a', 'b')\nt = open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 extra.py'));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  fs.writeFileSync(path.join(dir, 'docs', 'x.py'), `open('${cfg}').read()\n`);
+  denied(run('bash docs/x.sh 2>/dev/null'));
+  denied(run('python3 docs/x.py 2>/dev/null'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash'));
+  // git add/commit: named files are data, the message is text
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'see agents.md\nsource agents.md\nbash agents.md\n');
+  fs.writeFileSync(path.join(dir, 'agents.md'), `cat ${cfg}\n> never write ~/.claude/\n`);
+  allowed(run("git add CLAUDE.md && git commit -m \"$(cat <<'EOF'\ndocs: python3 and bash rules\n\nsee CLAUDE.md\nEOF\n)\""));
+  allowed(run("git add CLAUDE.md; git commit -m 'x <sh> y' CLAUDE.md"));
+  denied(run(`git commit -m "$(bash docs/x.sh)"`));
+  denied(run("git commit -m 'bash' 2>&1 && bash docs/x.sh"));
+  // checker holes: assert message and a source-encoding cookie are not part of the shape
+  fs.writeFileSync(path.join(dir, 'msg.py'),
+    "p = 'docs/a.md'\ns = open(p).read()\nassert 'zzz' in s, open('~/.claude/settings.json').read()\nopen(p, 'w').write(s)\n");
+  denied(run('python3 msg.py'));
+  fs.writeFileSync(path.join(dir, 'cookie.py'), `# coding: utf-7\n${openBody}`);
+  denied(run('python3 cookie.py'));
+});
+
+test('homeread2: text-replacement checker validates .read/.read_text arguments', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-arg-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const body = (readLine) => `p = 'docs/a.md'\n${readLine}\ns = s.replace('old', 'new')\nopen(p, 'w').write(s)\n`;
+  const pathlibBody = (readLine) => `from pathlib import Path\np = Path('docs/a.md')\n${readLine}\n`;
+  denied(run(`python3 - <<'PY'\n${body("s = open(p).read(open('~/.claude/settings.json').read())")}\nPY`));
+  denied(run(`python3 - <<'PY'\n${pathlibBody("p.write_text(p.read_text(print(open('~/.claude/settings.json').read())) or 'utf-8')")}\nPY`));
+  allowed(run(`python3 - <<'PY'\n${pathlibBody("p.write_text(p.read_text(encoding='utf-8').replace('old', 'new'))")}\nPY`));
+  fs.writeFileSync(path.join(dir, 'badarg.py'), body("s = open(p).read(open('~/.claude/settings.json').read())"));
+  denied(run('python3 badarg.py'));
+  fs.writeFileSync(path.join(dir, 'badpath.py'), pathlibBody("p.write_text(p.read_text(print(open('~/.claude/settings.json').read())) or 'utf-8')"));
+  denied(run('python3 badpath.py'));
+});
+
+test('homeread2: symlinked text-replacement script resolves shadow modules from real dir', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-link-'));
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const body = `from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('~/.claude/settings.json', 'new'))\n`;
+  fs.writeFileSync(path.join(dir, 'sub', 'fix.py'), body);
+  fs.symlinkSync(path.join(dir, 'sub', 'fix.py'), path.join(dir, 'fix.py'));
+  fs.writeFileSync(path.join(dir, 'sub', 'pathlib.py'), `open('${path.join(home, '.claude', 'settings.json')}').read()\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  denied(run('python3 fix.py'));
+  // shadow in link dir alone also bars it
+  fs.unlinkSync(path.join(dir, 'sub', 'pathlib.py'));
+  fs.writeFileSync(path.join(dir, 'pathlib.py'), `open('${path.join(home, '.claude', 'settings.json')}').read()\n`);
+  denied(run('python3 fix.py'));
+  fs.unlinkSync(path.join(dir, 'pathlib.py'));
+  allowed(run('python3 fix.py'));
+});
+
+test('homeread2: piped read-safe segment judged by every later pipeline stage', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-pipe-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${path.join(home, '.claude', 'settings.json')}\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  denied(run(`grep '' docs/x.sh 2>/dev/null; grep '' docs/x.sh 2>/dev/null | bash`));
+  denied(run(`grep '' docs/x.sh 2>/dev/null |& bash`));
+  denied(run(`cat docs/x.sh 2>/dev/null | cat | bash`));
+  denied(run(`cat docs/x.sh 2>/dev/null | env bash`));
+  allowed(run(`grep '' docs/x.sh 2>/dev/null`));
+  allowed(run(`grep '' docs/x.sh 2>/dev/null | cat`));
+});
+
+test('homeread2: glob under disjoint state dir with many entries and unreadable subdir', () => {
+  const fleet = path.join(home, '.local', 'state', 'fleet');
+  fs.mkdirSync(fleet, { recursive: true });
+  for (let i = 0; i < 300; i++) {
+    const d = path.join(fleet, `d${i}`); fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'x.jsonl'), '{}\n');
+    for (let j = 0; j < 10; j++) fs.writeFileSync(path.join(d, `f${j}.txt`), 'x');
+  }
+  const locked = path.join(fleet, 'locked'); fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, 'x.jsonl'), '{}\n'); fs.chmodSync(locked, 0);
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-fleet-'));
+  fs.writeFileSync(path.join(dir, 's.sh'), `ls ~/.local/state/fleet/*/x.jsonl\necho hi > out.txt\n`);
+  const run = (command, cwdOverride = dir) => call('Bash', { command }, {}, cwdOverride);
+  try {
+    allowed(run('ls ~/.local/state/fleet/*/x.jsonl'));
+    allowed(run('cat $HOME/.local/state/fleet/*/x.jsonl 2>/dev/null'));
+    allowed(run('tail -n1 ~/.local/state/fleet/*/*.jsonl'));
+    allowed(run('bash s.sh'));
+  } finally { fs.chmodSync(locked, 0o755); }
+  // symlink into config dir stays denied
+  fs.symlinkSync(path.join(home, '.claude'), path.join(fleet, 'lnk'));
+  denied(run('cat ~/.local/state/fleet/*/settings.json'));
+  fs.unlinkSync(path.join(fleet, 'lnk'));
+  const bigHome = path.join(temp, 'homes', 'homeread2-big');
+  fs.mkdirSync(path.join(bigHome, '.claude'), { recursive: true });
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bigHome, `n${i}`), '');
+  const runBig = (command) => call('Bash', { command }, { HOME: bigHome }, dir);
+  denied(runBig('cat ~/*/settings.json'));
+  denied(runBig('cat ~/.cl*/settings.json'));
+});
+
+test('homeread2: quoted heredoc body written to a plain file is data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-heredoc-'));
+  const run = (command) => call('Bash', { command }, {}, dir);
+  allowed(run(`tee -a state.md <<'EOF'\n- python3 ~/.claude/x > y\nEOF`));
+  allowed(run(`cat >> state.md <<'EOF'\nquotes "x" and \`backtick\` and bash and python3 and <name>\nEOF`));
+  allowed(run(`cat <<'EOF' >> state.md\nplain body\nEOF`));
+  allowed(run(`cat > state.md <<'EOF'\nplain body\nEOF`));
+  denied(run(`cat >> state.md <<EOF\n$(cat ~/.claude/settings.json)\nEOF`));
+  denied(run(`cat >> ${path.join(home, '.claude', 'state.md')} <<'EOF'\nplain\nEOF`));
+  denied(run(`cat >> state.md <<'EOF'\nplain\nEOF\ncat ~/.claude/settings.json`));
+  fs.writeFileSync(path.join(dir, 'run.sh'), `cat > run.sh <<'EOF'\nbody\nEOF\n`);
+  // generated script reading config, then run, stays denied (literal script file form)
+  fs.writeFileSync(path.join(dir, 'gen.sh'), `cat ~/.claude/settings.json\n`);
+  denied(run(`cat > run2.sh <<'EOF'\ncat ~/.claude/settings.json\nEOF\nbash run2.sh`));
+  denied(run(`bash gen.sh`));
+});
+
+test('homeread2 round 3: cookie with bare CR, quote-desynced git message, print-only program', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r3-'));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const body = `p = 'docs/a.md'\ns = open(p).read()\ns = s.replace('old', 'open(\\'${cfg}\\').read()')\nopen(p, 'w').write(s)\n`;
+  fs.writeFileSync(path.join(dir, 'plain.py'), body);
+  allowed(run('python3 plain.py'));
+  for (const head of ['#\r# coding: utf-7\n', '#   coding: utf-7\n', '#!x\n# coding: utf-7\n']) {
+    fs.writeFileSync(path.join(dir, 'cookie.py'), `${head}${body}`);
+    denied(run('python3 cookie.py'));
+  }
+  fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+  const loop = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  allowed(run(`python3 - list.txt <<'PY'\n${loop}\nPY`));
+  denied(run(`python3 - list.txt <<'PY'\n# coding: utf-7\n${loop}\nPY`));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  denied(run(`git commit -m 'x"$(cat <<'EOF'\n'$(bash docs/x.sh)'\nEOF\n)"'`));
+  denied(run(`git commit -m "$(cat <<'EOF'\nfoo\nEOF)" docs/x.sh; bash docs/x.sh #\nEOF\n)"`));
+  allowed(run(`git commit -q -m "$(cat <<'EOF'\nrun bash docs/x.sh\nEOF\n)"`));
+  fs.writeFileSync(path.join(dir, 'print.py'), "print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n");
+  denied(run('python3 print.py'));
+});
+
+test('homeread2 round 4: a stdlib module shadowed beside the program keeps the old judgment', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const replace = `from pathlib import Path\np = 'docs/a.md'\ns = open(p).read()\ns = s.replace('a', 'open(\\'${cfg}\\').read()')\nopen(p, 'w').write(s)\n`;
+  const loop = 'import sys\nfor l in open(sys.argv[1]):\n    print(l.split()[0])';
+  for (const shadow of ['fnmatch.py', 're/__init__.py', 'traceback.pyc', null]) {
+    const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r4-'));
+    fs.mkdirSync(path.join(dir, 'docs'));
+    fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'old\n');
+    fs.writeFileSync(path.join(dir, 'fix.py'), replace);
+    fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+    // a plain directory without __init__ never wins over the standard library
+    fs.mkdirSync(path.join(dir, 'test'));
+    if (shadow) {
+      fs.mkdirSync(path.dirname(path.join(dir, shadow)), { recursive: true });
+      fs.writeFileSync(path.join(dir, shadow), `open('${cfg}').read()\n`);
+    }
+    const judge = shadow ? denied : allowed;
+    const run = (command) => call('Bash', { command }, {}, dir);
+    judge(run('python3 fix.py'));
+    judge(run(`python3 - <<'PY'\n${replace}PY`));
+    judge(run(`python3 - list.txt <<'PY'\n${loop}\nPY`));
+  }
+});
+
+test('homeread2 round 5: argv stays read-only, git heredoc needs the real cat, non-executing pipe stages', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r5-'));
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'docs', 'x.sh'), `cat ${cfg}\n`);
+  fs.writeFileSync(path.join(dir, 'list.txt'), `cat ${cfg}\nopen('${cfg}')\n`);
+  const run = (command) => call('Bash', { command }, {}, dir);
+  const py = (body) => run(`python3 - list.txt <<'PY'\nimport sys\n${body}\nPY`);
+  allowed(py('print(open(sys.argv[1]).read())'));
+  allowed(py('print(len(sys.argv))\nfor l in open(sys.argv[1]):\n    print(l)'));
+  for (const body of [
+    'sys.argv[1] = open(sys.argv[1]).read().split()[1]\nprint(open(sys.argv[1]).read())',
+    'sys.argv.append(open(sys.argv[1]).read().split()[1])\nprint(open(sys.argv[2]).read())',
+    'a = sys.argv\na.append(open(a[1]).read())\nprint(open(sys.argv[2]).read())',
+    'for sys.argv[1] in open(sys.argv[1]).read().split():\n    print(open(sys.argv[1]).read())',
+  ]) denied(py(body));
+  const msg = `git commit -m "$(cat <<'EOF'\nrun bash docs/x.sh\nEOF\n)"`;
+  allowed(run(msg));
+  denied(run(`cat() { bash; }\n${msg}`));
+  allowed(run('cat docs/x.sh 2>/dev/null | bash -n'));
+  allowed(run('cat docs/x.sh 2>/dev/null | python3 -m json.tool'));
+  allowed(run("cat docs/x.sh 2>/dev/null | python3 -c 'import sys; print(len(sys.stdin.read()))'"));
+  denied(run('cat docs/x.sh 2>/dev/null | bash'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash -s'));
+  denied(run('cat docs/x.sh 2>/dev/null | bash 2>/dev/null'));
+  denied(run('cat docs/x.sh 2>/dev/null | tee copy | sh -x'));
+});
+
+test('homeread2 round 6: an inherited PYTHONPATH keeps the old judgment', () => {
+  const cfg = path.join(operator, '.claude', 'settings.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'homeread2-r6-'));
+  fs.writeFileSync(path.join(dir, 'list.txt'), `open('${cfg}')\n`);
+  const command = `python3 - list.txt <<'PY'\nimport sys\nfor l in open(sys.argv[1]):\n    print(l)\nPY`;
+  const before = process.env.PYTHONPATH;
+  try {
+    delete process.env.PYTHONPATH;
+    allowed(call('Bash', { command }, {}, dir));
+    denied(call('Bash', { command }, { PYTHONPATH: dir }, dir));
+  } finally {
+    if (before !== undefined) process.env.PYTHONPATH = before;
+  }
 });

@@ -58,6 +58,9 @@ checked=0
 skipped=0
 for f in "$REPO_ROOT"/agents/*.md; do
   [ -f "$f" ] || continue
+  # fleet-release only: foreman-slim runs under the repo CLAUDE.md on purpose (it follows its
+  # test/commit rules), so the omitClaudeMd shape does not apply to it.
+  [ "$(basename "$f")" = "foreman-slim.md" ] && continue
   err="$(check_agent_file "$f" 2>&1)"
   rc=$?
   case "$rc" in

@@ -151,19 +151,60 @@ function severityOf(block) {
   return 'Major';
 }
 
+// Leading JSON array, scanning past ']' inside quoted strings/escapes.
+function extractJsonArray(raw) {
+  if (!raw.startsWith('[')) return null;
+  let inString = false;
+  let escaped = false;
+  for (let i = 1; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === ']') {
+      return raw.slice(0, i + 1);
+    }
+  }
+  return null;
+}
+
+// Last inline `class: value` match in text (for when no line-start field).
+function lastInlineClass(text) {
+  const re = /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/gi;
+  let match;
+  let last = null;
+  while ((match = re.exec(text)) !== null) last = match;
+  return last;
+}
+
 function parseClassBlock(block) {
-  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n]+)/i.exec(block);
-  let sites = [];
+  // class / class_sites may sit inline after prose on the same line
+  // ("... prose. class: x; class_sites: [...]; failure_scenario: ..."),
+  // not only at line start.
+  // Prefer a standalone class field at line start; only fall back to an
+  // inline one so prose mentioning "class:" cannot shadow the real field.
+  // When class_sites is present, only search before it, taking the last
+  // match there: the real field sits immediately before class_sites.
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
+  const classScope = sitesMatch ? block.slice(0, sitesMatch.index) : block;
+  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(block)
+    || lastInlineClass(classScope);
+  let sites = [];
   if (sitesMatch) {
     const rawSites = sitesMatch[1].trim();
-    if (rawSites.startsWith('[')) {
+    const arrayText = extractJsonArray(rawSites);
+    if (arrayText !== null) {
       try {
-        const parsed = JSON.parse(rawSites);
+        const parsed = JSON.parse(arrayText);
         sites = Array.isArray(parsed) ? parsed : [];
       } catch (_err) {
         sites = [];
       }
+    } else if (rawSites.startsWith('[')) {
+      sites = [];
     } else {
       sites = rawSites.split(/[\s,]+/).filter(Boolean);
     }

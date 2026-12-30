@@ -641,3 +641,52 @@ test('claim prose ending in failure_scenario= is not a field line and stays MUST
   assert.equal(result.findings[0].demoted_to_note, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(result.findings[0], 'failure_scenario'), false);
 });
+
+// Inline class/class_sites on the same line as the prose (fleet--claude
+// review-1798608584-2800788-8637: valid review judged no_verdict).
+test('inline class and class_sites after prose on one line validate', () => {
+  const text = '🟠 [partial-evidence-lost] MUST-FIX A replay killed by the timeout keeps no evidence. class: incomplete-evidence; class_sites: ["deploy/mirror-min/replay.sh:40", "deploy/mirror-min/replay.sh:42"]; failure_scenario: a candidate times out before its receipt is written.';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].class, 'incomplete-evidence');
+  assert.deepEqual(result.findings[0].class_sites, ['deploy/mirror-min/replay.sh:40', 'deploy/mirror-min/replay.sh:42']);
+});
+
+test('inline class_sites with a bracket inside a quoted path parses whole', () => {
+  const text = '🟡 [quoted-closing-bracket] MUST-FIX example. class: truncated-json-array; class_sites: ["src/a]b.js:10"]; failure_scenario: valid JSON path truncated at inner bracket.';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(result.findings[0].class_sites, ['src/a]b.js:10']);
+});
+
+test('prose mentioning class: does not shadow the standalone class field', () => {
+  const text = [
+    '🟠 [prose-class-shadowing] MUST-FIX the claim says `the class: broken; crashes`',
+    'class: incorrect-crash',
+    'class_sites: a.js:1',
+    'failure_scenario: prose first match would pick broken.',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'incorrect-crash');
+});
+
+test('inline class immediately before class_sites wins over earlier prose class:', () => {
+  const text = '🟠 [inline-class-shadowed] MUST-FIX the class: old-value; was renamed. class: intended-value; class_sites: ["a.js:1"]';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'intended-value');
+});
+
+test('standalone class field after class_sites still validates', () => {
+  const text = [
+    '🟠 [class-field-order] MUST-FIX example.',
+    'class_sites: ["a.js:1"]',
+    'class: missing-check',
+    'failure_scenario: class field after sites.',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'missing-check');
+});

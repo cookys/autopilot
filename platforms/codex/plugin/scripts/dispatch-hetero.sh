@@ -10394,7 +10394,16 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       _digest_last_holder="$_digest_pre_holder"
     fi
     unset _digest_pre_holder _digest_pre_holder_rc
+    _digest_first=1
     while :; do
+      # Deadline first, acquire second (same rule as the ticket loop): a sleep
+      # that carried us past the deadline must not buy one more acquire RPC.
+      if [ "$_digest_first" -eq 0 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
+        echo "digest-lock: digest:${FLEET_TASK_RESOLVED} still held by ${_digest_last_holder:-unknown}; refusing to start (reason: digest_lock_held)" >&2
+        printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","reason":"digest_lock_held"}\n' "$FLEET_TASK_RESOLVED" "$_digest_last_holder"
+        exit 75
+      fi
+      _digest_first=0
       _digest_out="$(_fleet_run_nolock timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
       case "$_digest_out" in
         "acquired:"*)

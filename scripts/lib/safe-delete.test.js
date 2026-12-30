@@ -5261,13 +5261,15 @@ test('residued2 C: DISPATCH_JUNK_DIRS is the dispatcher names minus .scratch/ an
   const fnAt = rail.indexOf('_wt_junk_excludes_file()');
   assert.ok(fnAt > 0, 'dispatch-hetero.sh still has _wt_junk_excludes_file');
   const body = rail.slice(fnAt, fnAt + 2000);
-  const line = body.split('\n').find((l) => l.includes("printf '%s\\n'"));
-  assert.ok(line, 'the fixed-name printf line is there');
+  const line = body.split('\n').find((l) => l.trim().startsWith('for pattern in '));
+  assert.ok(line, 'the fixed-name for-pattern list line is there');
   const quoted = line.match(/'([^']+)'/g).map((s) => s.slice(1, -1)).filter((s) => s.endsWith('/'));
   // dispatch-hetero.sh still writes .scratch/ and .local/state/ into the
-  // junk-exclude file, but safe-delete no longer honors those two: anything
-  // under them counts as dirt. The shipped constant is therefore the
-  // dispatcher's names with exactly those two dropped.
+  // junk-exclude file, but safe-delete no longer honors those two (59f1976e80):
+  // anything under them counts as dirt. 74c2a6e636 moved the names from a single
+  // printf line into `for pattern in ...` and added .tmp/, __pycache__/ and
+  // .pytest_cache/; those three ARE honored junk, so the shipped constant is
+  // the dispatcher's names with exactly the first two dropped.
   const honored = quoted.filter((name) => name !== '.scratch/' && name !== '.local/state/');
   assert.deepEqual([...SD.DISPATCH_JUNK_DIRS].sort(), honored.sort(),
     'the constant is the dispatcher names minus .scratch/ and .local/state/');

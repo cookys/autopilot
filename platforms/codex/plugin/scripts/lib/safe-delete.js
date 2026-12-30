@@ -963,7 +963,7 @@ function checkMerged(repo, tips, ctx) {
 // global git excludesFile appended verbatim. Only the names the dispatcher
 // itself writes are junk; every other line in the file is a user ignore entry
 // and never reads as disposable build output.
-const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', 'node_modules/']);
+const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', 'node_modules/', '.tmp/', '__pycache__/', '.pytest_cache/']);
 const DISPATCH_JUNK_DIR_SET = new Set(DISPATCH_JUNK_DIRS);
 function customJunkPatterns(worktree) {
   const patterns = [];

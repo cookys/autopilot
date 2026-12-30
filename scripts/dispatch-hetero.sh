@@ -3607,6 +3607,63 @@ remove_own_worktree_after_release() {
   return 0
 }
 
+# preserve_committed_in_main_repo — Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79:
+# _dispatch_archive_remove writes refs/archive/dispatch/<run_id> into the tree's OWN
+# common dir; when the tree belongs to a throwaway clone, its commits die with the
+# clone and a committed-but-unpushed run was lost the moment the tree was removed
+# (01MAW5KD 17cdfd8cf7, 01MB00Q4 864e90cd4159). Called right before the tree is
+# removed, it proves the archived commit is readable in the MAIN repo. Main repo
+# resolution: REPO_ROOT (--repo-root), then MAIN_CHECKOUT, IDENTITY_REPO_ROOT,
+# CONSUMING_REPO_ROOT — the first that resolves a common dir; none resolvable is a
+# failure. When the main repo shares the tree's common dir it verifies in place
+# (the object is a commit and the archive ref — or refs/autopilot-preserved/<sha> —
+# resolves to the sha). When the common dirs differ it fetches ONLY the archive ref
+# from the tree's own path into a local refs/autopilot-preserved/<sha> of the main
+# repo (sync_branch_to_repo_root's fetch guard set, file transport only) and
+# verifies the fetch landed. Nothing is ever pushed to any remote. Fail-closed:
+# any failure sets _DISPATCH_REMOVE_REASON=commit_unreadable_in_main_repo and the
+# tree is KEPT, never removed.
+# $1 = worktree path  $2 = commit sha (the archive ref's tip)  $3 = archive ref  $4 = the tree's common dir
+preserve_committed_in_main_repo() {
+  local wt="$1" commit="$2" ref="$3" wt_common="$4"
+  local main="" main_common="" main_src="" wt_src="" resolved=""
+  # Clear the object-store env too: an inherited GIT_OBJECT_DIRECTORY /
+  # GIT_ALTERNATE_OBJECT_DIRECTORIES (e.g. pointing at the disposable tree's
+  # objects) would let fetch/verification "succeed" against objects outside
+  # the main repo's own store, then the tree removal would lose the commit.
+  local -a penv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
+  _DISPATCH_REMOVE_REASON=commit_unreadable_in_main_repo
+  [ -n "$commit" ] && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ -n "$wt_common" ] || return 1
+  for main in "${REPO_ROOT:-}" "${MAIN_CHECKOUT:-}" "${IDENTITY_REPO_ROOT:-}" "${CONSUMING_REPO_ROOT:-}"; do
+    [ -n "$main" ] || continue
+    main_common="$(_repo_root_common_git_dir "$main")" && break
+    main_common=""
+  done
+  [ -n "$main_common" ] || return 1
+  if [ "$main_common" = "$wt_common" ]; then
+    # Same object store: the archive ref already lives in the main repo.
+    [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+    resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "$ref^{commit}" 2>/dev/null)" || resolved=""
+    if [ "$resolved" != "$commit" ]; then
+      resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" || resolved=""
+    fi
+    [ "$resolved" = "$commit" ] || return 1
+    return 0
+  fi
+  # Separate clones: pull ONLY the archive ref into a local ref of the main repo.
+  main_src="$(cd "$main" 2>/dev/null && pwd -P)" || main_src="$main_common"
+  wt_src="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_src="$wt"
+  "${penv[@]}" \
+    GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+    git -C "$main" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+    fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+    "$wt_src" "$ref:refs/autopilot-preserved/${commit}" >/dev/null 2>&1 || return 1
+  [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+  [ "$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" = "$commit" ] || return 1
+  return 0
+}
+
 _dispatch_archive_remove() {
   local wt="$1" run_id="$2" head dirty common index tree commit ref
   _DISPATCH_REMOVE_REASON=archive_failed
@@ -3638,6 +3695,10 @@ _dispatch_archive_remove() {
   git -C "$wt" update-ref "$ref" "$commit" || return 1
   [ "$(git -C "$wt" rev-parse --verify "$ref" 2>/dev/null)" = "$commit" ] || return 1
   common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  # Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79: the archive ref lives in THIS tree's
+  # common dir; before the tree goes, prove the archived commit is readable in the
+  # main repo (a throwaway clone's commits die with the clone). Failure keeps it.
+  preserve_committed_in_main_repo "$wt" "$commit" "$ref" "$common" || return 1
   _DISPATCH_REMOVE_REASON=remove_failed
   git --git-dir="$common" worktree remove --force "$wt" || return 1
   WORKTREE_ARCHIVE_REF="$ref"
@@ -23903,7 +23964,7 @@ _emit_question_waiting_event() {
 _repo_root_common_git_dir() {
   local d="$1" g=""
   [ -n "$d" ] && [ -d "$d" ] || return 1
-  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
     git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
   [ -n "$g" ] || return 1
   case "$g" in
@@ -24639,7 +24700,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two

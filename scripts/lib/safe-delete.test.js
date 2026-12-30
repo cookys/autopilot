@@ -6017,3 +6017,59 @@ test('sdgap1 negative control: the forced-no mutant keeps against an unanswerabl
   assert.equal(br.removed, false, JSON.stringify(br));
   assert.ok(br.reasons.includes('no_remote_backup'), JSON.stringify(br));
 });
+
+// ---- 01MAW5KDN37R35MB6QM8S6RJ79: a branch whose tip object is not a readable commit ----
+// rev-parse can RESOLVE a ref whose tip object is not a commit (a ref updated to a
+// non-commit object, or an object the store can no longer read); the old rule then
+// judged on the resolved sha alone. judgeBranch now probes the object itself —
+// `cat-file -t` must answer "commit" — or keeps the branch with
+// commit_unreadable_in_main_repo. A normal commit branch is untouched by the new check.
+//
+// `git update-ref` refuses to point refs/heads/* at a non-commit object, so the
+// corruption is forged the way it actually happens in the wild: the loose ref FILE
+// is written directly (bypassing the ref-update guard), leaving a ref that
+// rev-parse resolves but whose object is not a commit.
+function forgeBlobTippedBranch(t, fx, branchName, label) {
+  const blobFile = path.join(fx.base, `${label}.txt`);
+  fs.writeFileSync(blobFile, `not a commit (${label})\n`);
+  const blobSha = git(fx.repo, ['hash-object', '-w', blobFile]);
+  const refDir = path.join(fx.repo, '.git', 'refs', 'heads', ...branchName.split('/').slice(0, -1));
+  fs.mkdirSync(refDir, { recursive: true });
+  fs.writeFileSync(path.join(refDir, branchName.split('/').at(-1)), `${blobSha}\n`);
+  return blobSha;
+}
+
+test('01MAW5KDN must-keep: a branch whose ref resolves but tip object is a blob is kept', (t) => {
+  const fx = fixture(t, 'unreadable-tip');
+  // Control: a real commit branch (merged into origin's develop) — the new check
+  // adds no reason to it and it stays deletable.
+  git(fx.repo, ['branch', 'feat/normal', 'develop']);
+  const normal = SD.judgeBranch({ repo: fx.repo, branch: 'feat/normal', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.ok(!normal.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(normal));
+  assert.equal(normal.deletable, true, JSON.stringify(normal));
+
+  // A blob in the object store, with a branch ref pointing at it: the ref resolves
+  // (probe state "ok", head = the blob sha) but `cat-file -t` answers "blob".
+  const blobSha = forgeBlobTippedBranch(t, fx, 'feat/blobtip', 'blobtip');
+
+  const j = SD.judgeBranch({ repo: fx.repo, branch: 'feat/blobtip', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(j));
+  assert.equal(j.head, blobSha, JSON.stringify(j));
+  // The ref itself still resolves: the judgment is about the OBJECT, not the ref.
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/blobtip']), blobSha);
+  assert.equal(git(fx.repo, ['cat-file', '-t', blobSha]), 'blob');
+  // The branch was kept: nothing was removed.
+  assert.ok(fs.existsSync(fx.repo));
+});
+
+// 01MAW5KDN negative control: deleteBranch goes through judgeBranch, so a blob-tipped
+// branch is NOT removed, even though its ref resolves cleanly.
+test('01MAW5KDN must-keep: deleteBranch refuses a blob-tipped branch with commit_unreadable_in_main_repo', (t) => {
+  const fx = fixture(t, 'unreadable-tip-del');
+  const blobSha = forgeBlobTippedBranch(t, fx, 'feat/blobtip-del', 'blobtip-del');
+  const res = SD.deleteBranch({ repo: fx.repo, branch: 'feat/blobtip-del', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(res));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/blobtip-del']), blobSha);
+});

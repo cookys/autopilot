@@ -432,3 +432,124 @@ test('--snippet and --json settings_snippet carry only unused items', () => {
   const j = run([...base, '--json']);
   assert.deepEqual(JSON.parse(j.out).settings_snippet, JSON.parse(s.out));
 });
+
+// stamp is derived from --now, so the first-choice backup name is predictable.
+const STAMP = '2026-12-30T12-00-00-000Z';
+
+function mkApplyFixture() {
+  const fx = mkFixture();
+  const settings = path.join(fx.root, 'settings.local.json');
+  const original = JSON.stringify({ env: { K: 'v' } }, null, 2) + '\n';
+  fs.writeFileSync(settings, original);
+  return { ...fx, settings, original };
+}
+
+function runApply(fx) {
+  const cp = spawnSync(process.execPath, [SCRIPT, '--seat', 's', '--transcripts-dir', fx.transcripts,
+    '--skills-dir', fx.skills, '--mcp-servers', 'unused-one', '--settings', fx.settings, '--days', '7',
+    '--now', '2026-12-30T12:00:00.000Z', '--account-base', path.join(fx.root, 'account'), '--apply'],
+    { encoding: 'utf8', timeout: 15000, env: { ...process.env, CLAUDE_CONFIG_DIR: undefined } });
+  return { rc: cp.status ?? 1, out: (cp.stdout || '') + (cp.stderr || '') };
+}
+
+function backupsIn(dir) {
+  return fs.readdirSync(dir).filter((n) => n.startsWith('settings.local.json.bak-')).map((n) => path.join(dir, n)).sort();
+}
+
+test('backup path collision: an existing backup or planted symlink is never overwritten', () => {
+  // (a) first-choice backup name already taken by a real file.
+  const a = mkApplyFixture();
+  const taken = `${a.settings}.bak-${STAMP}`;
+  fs.writeFileSync(taken, 'sentinel: do not clobber\n');
+  const ra = runApply(a);
+  assert.equal(ra.rc, 0, ra.out);
+  assert.equal(fs.readFileSync(taken, 'utf8'), 'sentinel: do not clobber\n', 'existing backup must not be overwritten');
+  const freshA = backupsIn(a.root).filter((p) => p !== taken);
+  assert.equal(freshA.length, 1, `retry must pick a unique name, saw: ${backupsIn(a.root).join(', ')}`);
+  assert.equal(fs.readFileSync(freshA[0], 'utf8'), a.original, 'the new backup holds the pre-apply bytes');
+  assert.ok(ra.out.includes(`restore: cp '${freshA[0]}' `), `restore command must name the backup actually written: ${ra.out}`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(a.settings, 'utf8')).permissions.deny, ['mcp__unused-one__*']);
+
+  // (b) first-choice backup name is a symlink: the link target must stay untouched.
+  const b = mkApplyFixture();
+  const victim = path.join(b.root, 'victim.txt');
+  fs.writeFileSync(victim, 'victim bytes\n');
+  const link = `${b.settings}.bak-${STAMP}`;
+  fs.symlinkSync(victim, link);
+  const rb = runApply(b);
+  assert.equal(rb.rc, 0, rb.out);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'victim bytes\n', 'symlink target must not be written through');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'the planted symlink must survive as a symlink');
+  const freshB = backupsIn(b.root).filter((p) => p !== link);
+  assert.equal(freshB.length, 1, `expected one real backup besides the symlink, saw: ${backupsIn(b.root).join(', ')}`);
+  assert.equal(fs.lstatSync(freshB[0]).isFile(), true);
+  assert.equal(fs.readFileSync(freshB[0], 'utf8'), b.original);
+});
+
+test('restore command shell-escapes both paths (single quote in a legal path)', () => {
+  const fx = mkApplyFixture();
+  const quotedDir = path.join(fx.root, "it's a dir");
+  fs.mkdirSync(quotedDir);
+  const settings = path.join(quotedDir, 'settings.local.json');
+  const original = JSON.stringify({ env: { K: 'v' } }, null, 2) + '\n';
+  fs.writeFileSync(settings, original);
+  const r = runApply({ ...fx, settings });
+  assert.equal(r.rc, 0, r.out);
+  const restoreLine = r.out.split('\n').find((l) => l.startsWith('restore: ')).slice('restore: '.length);
+  assert.ok(restoreLine.includes(`'\\''`), `single quotes must be escaped, got: ${restoreLine}`);
+  const backup = backupsIn(quotedDir)[0];
+  assert.ok(backup, 'backup must exist next to the settings file');
+  // The raw path contains a quote, so it appears in escaped form, not verbatim.
+  const esc = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
+  assert.ok(restoreLine.includes(esc(backup)), `restore command must name the escaped backup path: ${restoreLine}`);
+  assert.ok(restoreLine.includes(esc(settings)), `restore command must name the escaped target path: ${restoreLine}`);
+  // Run the printed command verbatim: it must restore the pre-apply bytes.
+  fs.writeFileSync(settings, '{"tampered":true}\n');
+  execFileSync('sh', ['-c', restoreLine], { encoding: 'utf8' });
+  assert.equal(fs.readFileSync(settings, 'utf8'), original);
+});
+
+test('unreadable keep-source aborts before --apply instead of counting as no reference', () => {
+  const { scanKeepSources } = require('../seat-unused-tools');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-unused-'));
+  const refs = path.join(root, 'refs');
+  fs.mkdirSync(refs);
+  const target = path.join(refs, 'rule.md');
+  fs.writeFileSync(target, '交接用 skills/gamma/\n');
+
+  // Deterministic fault injection (holds even for a uid that can read 0o000):
+  // make the read of this one file fail with EACCES; the scan must throw.
+  const realRead = fs.readFileSync;
+  fs.readFileSync = function patched(p, ...rest) {
+    if (String(p) === target) { const e = new Error(`synthetic eaccES: ${target}`); e.code = 'EACCES'; throw e; }
+    return realRead.call(fs, p, ...rest);
+  };
+  let thrown = null;
+  try {
+    scanKeepSources([refs], { mcpUniverse: new Set(['referenced']), skillUniverse: new Set(['gamma']) });
+  } catch (err) { thrown = err; } finally { fs.readFileSync = realRead; }
+  assert.ok(thrown, 'a failed keep-source read must throw, not be swallowed');
+  assert.match(thrown.message, /keep-source read failed/);
+  assert.ok(thrown.message.includes('rule.md'), `error must name the file: ${thrown.message}`);
+
+  // End to end: a genuinely unreadable file stops --apply with exit 2 and
+  // leaves settings and backups untouched. Skipped when uid can read 0o000.
+  const unreadable = path.join(refs, 'hook.js');
+  fs.writeFileSync(unreadable, '// calls mcp__referenced__ping\n');
+  fs.chmodSync(unreadable, 0o000);
+  let readable = true;
+  try { realRead.call(fs, unreadable, 'utf8'); } catch { readable = false; }
+  if (!readable) {
+    const fx = mkFixture();
+    const settings = path.join(fx.root, 'settings.local.json');
+    fs.writeFileSync(settings, '{}');
+    const r = run(['--seat', 's', '--transcripts-dir', fx.transcripts, '--skills-dir', fx.skills,
+      '--mcp-servers', 'fleet,referenced,unused-one', '--days', '7', '--now', '2026-12-30T12:00:00.000Z',
+      '--keep-source-dir', refs, '--settings', settings, '--account-base', path.join(fx.root, 'account'), '--apply']);
+    assert.equal(r.rc, 2, r.out);
+    assert.match(r.out, /keep-source read failed/);
+    assert.equal(fs.readFileSync(settings, 'utf8'), '{}', 'settings must not be written when the keep scan failed');
+    assert.deepEqual(backupsIn(fx.root), [], 'no backup may be created either');
+  }
+  fs.chmodSync(unreadable, 0o644);
+});

@@ -21,9 +21,11 @@
 //          [--apply [--account-base DIR]]
 //   --apply  把未用項寫進 --settings（預設不寫）：deny 加 `mcp__<server>__*`、
 //            skillOverrides 加 `<name>: "off"`；保留其他鍵，原子寫入（tmp+rename），
-//            重跑冪等。寫入前先備份舊檔到 <settings>.bak-<ISO>，並在 stderr
-//            印出還原指令 `cp '<backup>' '<settings>'`。拒寫所有 --account-base
-//            與 $CLAUDE_CONFIG_DIR 指定的目錄，兩者皆未設時也拒寫（exit 2）。
+//            重跑冪等。寫入前先備份舊檔到 <settings>.bak-<ISO>（獨佔建立 'wx'：
+//            不覆寫既有備份、不跟隨預先存在的 symlink，撞名換唯一名稱重試），
+//            並在 stderr 印出還原指令 `cp <backup> <settings>`（兩個路徑都
+//            shell-escape，含單引號的路徑也能直接貼回 shell 執行）。拒寫所有
+//            --account-base 與 $CLAUDE_CONFIG_DIR 指定的目錄，兩者皆未設時也拒寫（exit 2）。
 //            只給專案 settings.local.json 用。
 //   保留（kept，不列未用、不停用）：fleet/autopilot 的 MCP 必留；
 //            handoff/finish-flow/hetero-review（交接/收尾/審查）技能必留；
@@ -262,7 +264,8 @@ function computeUnused({ mcpUniverse, skillUniverse, usedMcp, usedSkills, disabl
 // 掃規則檔/鉤子程式/其他技能文字：MCP 以 `mcp__<name>__` 叫到；技能以
 // `skills/<name>`、`autopilot:<name>` 或 `Skill` 呼叫中的 <name> 叫到。
 // 回傳 { mcp: Map(name->來源相對路徑), skills: Map(name->來源) }，只掃文字檔、
-// 跳過 >1MiB 檔；不讀對話轉錄。
+// 跳過 >1MiB 檔；不讀對話轉錄。stat/讀檔失敗拋錯中止（fail-closed）：讀不到
+// 不等於沒有引用，當成「沒被叫到」會停用必要工具。
 function scanKeepSources(dirs, { mcpUniverse = new Set(), skillUniverse = new Set() } = {}) {
   const found = { mcp: new Map(), skills: new Map() };
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -271,9 +274,15 @@ function scanKeepSources(dirs, { mcpUniverse = new Set(), skillUniverse = new Se
   const TEXT_EXT = new Set(['.md', '.js', '.cjs', '.mjs', '.sh', '.json', '.txt']);
   const visit = (file, root) => {
     if (!TEXT_EXT.has(path.extname(file).toLowerCase())) return;
-    let text;
-    try { if (fs.statSync(file).size > 1024 * 1024) return; text = fs.readFileSync(file, 'utf8'); } catch { return; }
     const rel = path.relative(root, file);
+    // 讀不到 ≠ 沒有引用：stat/讀檔失敗一律報錯中止（scanKeepSources 在
+    // computeUnused 與 --apply 之前跑，拋錯就不會寫任何設定），只有
+    // 「太大不掃」是正常跳過。
+    let size;
+    try { size = fs.statSync(file).size; } catch (err) { throw new Error(`keep-source stat failed: ${rel}: ${err.message}`); }
+    if (size > 1024 * 1024) return;
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch (err) { throw new Error(`keep-source read failed: ${rel}: ${err.message}`); }
     for (const [n, re] of mcpRes) if (!found.mcp.has(n) && re.test(text)) found.mcp.set(n, rel);
     for (const [n, re] of skillRes) if (!found.skills.has(n) && re.test(text)) found.skills.set(n, rel);
   };
@@ -308,6 +317,30 @@ function buildSettingsSnippet({ unusedMcp = [], unusedSkills = [] }) {
   const skillOverrides = {};
   for (const s of [...unusedSkills].sort()) skillOverrides[s] = 'off';
   return { permissions: { deny }, skillOverrides };
+}
+
+// 印給 shell 的單一路徑：單引號包住，內部的 ' 用 '\'' 斷開再接回，
+// 含單引號的合法路徑也能被 sh -c 原樣吃下。
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+// 備份獨佔建立：'wx' 既不覆寫既有檔、也不跟隨預先存在的 symlink（含斷鏈），
+// 撞名（同毫秒重跑、他人先佔、預埋 symlink）就換唯一名稱重試。回傳實際建好的路徑。
+const BACKUP_ATTEMPTS = 10;
+
+function createBackupExclusive(src, base, attempts = BACKUP_ATTEMPTS) {
+  const data = fs.readFileSync(src);
+  for (let i = 0; i < attempts; i += 1) {
+    const candidate = i === 0 ? base : `${base}-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      fs.writeFileSync(candidate, data, { flag: 'wx', mode: 0o600 });
+      return candidate;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error(`cannot create an exclusive backup for ${src}: ${attempts} names taken`);
 }
 
 function realPathOr(p) {
@@ -363,14 +396,14 @@ function applySettings(file, result, opts = {}) {
   if (existed && JSON.stringify(current, null, 2) + '\n' === serializedNext) {
     return { changed: false, backup: null, restoreCommand: null };
   }
-  // 寫入前先備份舊檔（保留原權限），並回傳還原指令。
+  // 寫入前先備份舊檔（保留原權限），並回傳還原指令。備份獨佔建立，
+  // 不覆寫既有備份、不跟隨預先存在的 symlink；兩個路徑都 shell-escape。
   let backup = null; let restoreCommand = null;
   if (existed) {
     const stamp = new Date(opts.nowMs || Date.now()).toISOString().replace(/[:.]/g, '-');
-    backup = `${file}.bak-${stamp}`;
-    fs.copyFileSync(file, backup);
+    backup = createBackupExclusive(file, `${file}.bak-${stamp}`);
     try { fs.chmodSync(backup, fs.statSync(file).mode & 0o7777); } catch { /* keep copy mode */ }
-    restoreCommand = `cp '${backup}' '${file}'`;
+    restoreCommand = `cp ${shellQuote(backup)} ${shellQuote(file)}`;
   }
   // wx + 不可預測檔名：預先佈好的 tmp symlink / 檔案不能被截斷或跟隨。
   const tmp = `${file}.tmp-${crypto.randomBytes(8).toString('hex')}`;

@@ -16274,6 +16274,9 @@ else
   # gate the offload rail runs inside offload_validate_publish_destination before any
   # task is created, with the same reason code (publish_public_refused) in the text.
   if [ -n "${PUBLISH_BRANCH:-}" ]; then
+    case "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" in
+      1|true|on|yes) die_precondition "--publish-branch is refused: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; drop --publish-branch and the result comes back as a bundle" ;;
+    esac
     _ppg_reason="$(publish_public_guard "$PUBLISH_BRANCH")" || die_precondition "$_ppg_reason"
   fi
 fi
@@ -23997,6 +24000,23 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
     printf 'publish_candidate_branch: %s is not a configured remote in this checkout\n' "$remote"
     return 1
   fi
+  # Public-repo publication guard, RE-CHECKED at the push choke point (01MATMAXSK):
+  # the preflight gate (local rail) and offload_validate_publish_destination run
+  # BEFORE any work exists, but this helper is the single place a candidate branch
+  # can actually be pushed, from either closeout path or any future caller — a
+  # PUBLISH_BRANCH that somehow survived preflight must still not reach a public
+  # destination (github.com, or a data-class-internal repo such as autopilot /
+  # codeforge). Fail closed: an unavailable guard function refuses, never pushes.
+  # AUTOPILOT_DISABLE_PUBLISH_BRANCH=1 is the operator kill switch: every
+  # publication is refused regardless of destination, result returns as a bundle.
+  case "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" in
+    1|true|on|yes) printf 'publish_candidate_branch: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; publication refused, result returns as a bundle\n'; return 1 ;;
+  esac
+  if ! declare -F publish_public_guard >/dev/null 2>&1; then
+    printf 'publish_candidate_branch: publish_public_guard is unavailable; publication refused fail-closed\n'
+    return 1
+  fi
+  _ppg_reason="$(publish_public_guard "$remote")" || { printf '%s\n' "$_ppg_reason"; return 1; }
   # Cross-repo ancestry guard (2026-12-10 incident): before the push moves ANY ref on
   # the remote, the classified commit must share a common ancestor with the remote's
   # mainline — that remote's FETCHED tracking ref (develop/main or its default branch
@@ -24605,7 +24625,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch publish_public_guard publish_public_dest_host publish_public_dest_repo publish_public_ssh_hostname publish_public_norm_host heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

@@ -12941,6 +12941,19 @@
       "note": "Set to off to disable the throttled dispatch-board publish trigger entirely; used by tests and probes."
     },
     {
+      "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Kill switch (01MATMAXSK): 1/true/on/yes refuses every --publish-branch publication at preflight and at the publish_candidate_branch choke point; results return as bundles instead of being pushed."
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_LOG_DIR",
       "kind": "env",
       "audience": "internal",

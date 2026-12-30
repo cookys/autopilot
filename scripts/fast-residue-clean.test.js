@@ -10,6 +10,8 @@ const os = require('node:os');
 const { spawnSync, spawn } = require('node:child_process');
 
 const SCRIPT = path.join(__dirname, 'fast-residue-clean.js');
+// Unit-level seams of the script (see the require.main guard at its bottom).
+const { acquireLock, checkInUse, isProcVisibilityOk } = require(SCRIPT);
 
 function tmpRoot() {
   const scratch = path.join(__dirname, '..', '.scratch');
@@ -614,4 +616,108 @@ test('stale lock with a dead pid is reclaimed and deletion proceeds', (t) => {
   assert.equal(summary.deleted, 1, `stale lock must be reclaimable, got ${JSON.stringify(summary)}`);
   assert.equal(fs.existsSync(c), false, 'clone should be deleted after reclaiming the stale lock');
   assert.equal(fs.existsSync(audit + '.lock'), false, 'own lock is released at the end');
+});
+
+// 5. hidepid fail-open: a real /proc that hides pid 1 cannot be probed.
+// hidepid=2/invisible can hide every other user's pid, so a pid list without
+// pid 1 is not a complete list and must not be read as "nothing is using it".
+// FRC_PROC_ROOT fixtures never contain pid 1 and are exempt by construction.
+
+test('isProcVisibilityOk: real /proc missing pid 1 is not visible, fixture is', () => {
+  assert.equal(isProcVisibilityOk([2, 4242], true), false, 'hidepid hid pid 1: the pid list cannot be trusted');
+  assert.equal(isProcVisibilityOk([], true), false, 'an empty real /proc listing is also not trustworthy');
+  assert.equal(isProcVisibilityOk([1, 2, 4242], true), true, 'pid 1 present: the listing is whole');
+  assert.equal(isProcVisibilityOk([4242], false), true, 'FRC_PROC_ROOT fixture has no pid 1 by construction');
+});
+
+test('checkInUse fails closed when the real /proc listing has no pid 1', (t) => {
+  // No FRC_PROC_ROOT: checkInUse reads the real /proc. Stub the listing to the
+  // shape hidepid=2 leaves behind (no pid 1) and require a fail-closed verdict.
+  const savedProcRoot = process.env.FRC_PROC_ROOT;
+  delete process.env.FRC_PROC_ROOT;
+  t.after(() => {
+    if (savedProcRoot === undefined) delete process.env.FRC_PROC_ROOT;
+    else process.env.FRC_PROC_ROOT = savedProcRoot;
+  });
+  const realReaddir = fs.readdirSync;
+  fs.readdirSync = (p, ...rest) => (String(p) === '/proc' ? ['2', '4242', 'self'] : realReaddir(p, ...rest));
+  let res;
+  try { res = checkInUse({ path: path.join(os.tmpdir(), 'frc-not-here') }); }
+  finally { fs.readdirSync = realReaddir; }
+  assert.equal(res.ok, false, 'a pid list without pid 1 must not be read as "nothing is using it"');
+  assert.equal(res.reason, 'unknown:proc');
+});
+
+test('fixture pid list without pid 1 does not fail the run closed', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: process.getuid() } });
+  assert.ok(!fs.existsSync(path.join(fix.dir, '1')), 'the fixture must not contain pid 1');
+  fix.pid(4242, {
+    name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00',
+    cwd: fix.home, root: '/', exe: '/bin/sleep', fds: { 0: '/dev/null', 1: '/dev/null', 2: '/dev/null' },
+  });
+  const { summary } = runCleanDelete(base, [], fix.env, t);
+  assert.equal(summary.deleted, 1, `a pid-1-less fixture must still delete: ${JSON.stringify(summary)}`);
+  assert.equal(fs.existsSync(c), false, 'clean clone is deleted');
+});
+
+// 6. lock reclaim race: two racers that see the same dead pid must not both
+// end up holding the lock, and a lock that changed hands to a live holder
+// must never be deleted.
+
+const DEAD_PID = '2147483647'; // kill(pid, 0) -> ESRCH
+
+// acquireLock signals "held" with process.exit, which must not end the test
+// process: run fn with exit stubbed and stderr captured.
+function captureLockExit(fn) {
+  const realExit = process.exit;
+  const realWrite = process.stderr.write;
+  const sentinel = { exitCalled: true };
+  const msgs = [];
+  let code = null;
+  let result;
+  process.exit = (c) => { code = c; throw sentinel; };
+  process.stderr.write = (s) => { msgs.push(String(s)); return true; };
+  try { result = fn(); } catch (e) { if (e !== sentinel) throw e; }
+  finally { process.exit = realExit; process.stderr.write = realWrite; }
+  return { code, stderr: msgs.join(''), result };
+}
+
+test('acquireLock reclaims a stale lock and takes it with our own pid', (t) => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot(), 'fast-residue-clean-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const audit = path.join(dir, 'audit.jsonl');
+  const lockPath = audit + '.lock';
+  fs.writeFileSync(lockPath, DEAD_PID + '\n');
+  const r = captureLockExit(() => acquireLock(audit));
+  assert.equal(r.code, null, `a stale lock must be reclaimable: exit=${r.code} stderr=${r.stderr}`);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid), 'the lock must carry our pid');
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.reclaim.')), [], 'the stale lock file must be gone after reclaim');
+  r.result();
+  assert.equal(fs.existsSync(lockPath), false, 'release drops our own lock');
+});
+
+test('acquireLock does not delete a lock that changed to a live pid during reclaim', (t) => {
+  const dir = fs.mkdtempSync(path.join(tmpRoot(), 'fast-residue-clean-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const audit = path.join(dir, 'audit.jsonl');
+  const lockPath = audit + '.lock';
+  fs.writeFileSync(lockPath, DEAD_PID + '\n'); // the pid we judge dead
+  const livePid = String(process.pid);         // a competitor took over meanwhile
+  const realRename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    // The race window: the new holder rewrites the lock after our pid read but
+    // before our rename moves it, so the file we reclaim carries a live pid.
+    fs.writeFileSync(from, livePid);
+    return realRename(from, to);
+  };
+  try {
+    const r = captureLockExit(() => acquireLock(audit));
+    assert.equal(r.code, 1, `a lock that changed hands must be held, not deleted: exit=${r.code} stderr=${r.stderr}`);
+  } finally { fs.renameSync = realRename; }
+  const leftovers = fs.readdirSync(dir).filter((n) => n.includes('.reclaim.'));
+  assert.equal(leftovers.length, 1, 'the reclaimed file must survive, not be unlinked');
+  assert.equal(fs.readFileSync(path.join(dir, leftovers[0]), 'utf8'), livePid, 'the surviving lock keeps the competitor pid');
+  assert.equal(fs.existsSync(lockPath), false, 'the moved lock path is left free for a new holder');
 });

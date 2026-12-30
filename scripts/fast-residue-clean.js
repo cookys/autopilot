@@ -114,6 +114,15 @@ function duBytes(p) {
 }
 
 // ---------- lock ----------
+// After a stale lock has been renamed away, is it still ours to delete? The
+// holder may have handed the lock over between our pid read and the rename;
+// deleting a file that now carries a live pid would drop their lock.
+function reclaimedLockIsOurs(pidText) {
+  const pid = Number((pidText || '').trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; }
+}
+
 function acquireLock(auditPath) {
   if (!auditPath) return () => {};
   const lockPath = auditPath + '.lock';
@@ -143,7 +152,26 @@ function acquireLock(auditPath) {
       try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
       if (alive) { process.stderr.write(`fast-residue-clean: lock held by pid ${pid} (${lockPath})\n`); process.exit(1); }
       // pid parseable and confirmed dead (ESRCH): reclaim the stale lock.
-      try { fs.unlinkSync(lockPath); } catch { /* race: retry will surface */ }
+      // rename() succeeds for exactly one racer, so a competitor that saw the
+      // same dead pid cannot unlink the lock we create on the next attempt.
+      const reclaimPath = `${lockPath}.reclaim.${process.pid}.${Date.now()}`;
+      try {
+        fs.renameSync(lockPath, reclaimPath);
+      } catch {
+        // ENOENT: another racer reclaimed it first — next attempt re-opens.
+        // Any other error: we cannot reclaim, so fall through to the next
+        // attempt and fail closed rather than guess.
+        continue;
+      }
+      // Re-check the renamed file before removing it: it may have changed
+      // hands to a live holder during the race window. Only a file that still
+      // carries a dead pid is stale, and only that one is ours to delete.
+      if (reclaimedLockIsOurs(readTextOrNull(reclaimPath))) {
+        try { fs.unlinkSync(reclaimPath); } catch { /* race: retry will surface */ }
+      } else {
+        process.stderr.write(`fast-residue-clean: lock held, stale lock changed hands (${lockPath})\n`);
+        process.exit(1);
+      }
     }
   }
   process.stderr.write(`fast-residue-clean: could not acquire lock ${lockPath}\n`);
@@ -551,6 +579,14 @@ function checkDenylist(cand) {
 // user (the fixture dirs' real statSync uid is the test user). With neither
 // set the behavior is exactly the original: /proc and statSync().uid.
 function procRoot() { return process.env.FRC_PROC_ROOT || '/proc'; }
+// Can the pid list be trusted as complete? On a real /proc, pid 1 always
+// exists; if it is missing, hidepid=2/invisible is hiding other users' pids
+// and "no process matched" would be a guess, not an observation. Fixture
+// roots (FRC_PROC_ROOT) are built by tests without a pid 1 and are exempt.
+function isProcVisibilityOk(pids, isRealProc) {
+  if (!isRealProc) return true;
+  return pids.includes(1);
+}
 function procPid(pid) { return path.join(procRoot(), String(pid)); }
 function procFile(pid, name) { return path.join(procPid(pid), name); }
 function uidOf(pid, st) {
@@ -585,6 +621,9 @@ function checkInUse(cand) {
   let pids = [];
   try { pids = fs.readdirSync(procRoot()).filter((n) => /^\d+$/.test(n)).map(Number); }
   catch { return { ok: false, reason: 'unknown:proc' }; }
+  // hidepid: a real /proc listing without pid 1 cannot be trusted (see
+  // isProcVisibilityOk). Fail closed rather than delete on a partial list.
+  if (!isProcVisibilityOk(pids, procRoot() === '/proc')) return { ok: false, reason: 'unknown:proc' };
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const pid of pids) {
     if (pid === process.pid) continue;
@@ -956,4 +995,7 @@ function main() {
   process.exit(0);
 }
 
-main();
+// Running the script directly is unchanged: main() runs. Requiring it as a
+// module (node --test) exposes the helpers below without starting a run.
+if (require.main === module) main();
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk };

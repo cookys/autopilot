@@ -525,6 +525,16 @@ test('empty_lookup_output_is_empty_not_attached_with_source_only', () => {
   assert.equal(fs.existsSync(out), false, 'no --out written on empty stdout');
 });
 
+test('no_hit_prefix_then_second_paragraph_is_a_hit_not_empty', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("沒有找到完全匹配\\n\\n相關舊做法：先查再寫\\n")\n');
+  const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const parsed = parseResult(runTool(repo, brief, out));
+  assert.equal(parsed.result, 'attached');
+  assert.ok(fs.readFileSync(out, 'utf8').includes('相關舊做法'));
+});
+
 test('hit_attaches_trimmed_with_source', () => {
   const repo = mkrepo();
   writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- 一\\n- 二\\n- 三\\n- 四\\n- 五\\n")\n');

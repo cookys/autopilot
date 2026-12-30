@@ -289,8 +289,11 @@ function main() {
       if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
       const rawText = fs.readFileSync(capFile, "utf8");
       if (!rawText.trim()) return finish("empty"); // empty stdout: no source line, no injection
+      // Classify no-hit on the RAW text: formatLookup joins paragraphs and drops
+      // blank lines, which would turn a multi-paragraph hit (no-hit prefix + real
+      // knowledge) into a single paragraph misread as no-hit.
+      if (isNoHitParagraph(rawText)) return finish("empty");
       const lookupText = formatLookup(rawText);
-      if (isNoHitParagraph(lookupText)) return finish("empty");
 
       const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
       const rules = scanLookupOutput(out, lookupText);

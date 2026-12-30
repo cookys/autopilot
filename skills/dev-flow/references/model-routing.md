@@ -28,6 +28,7 @@ Claude subagent: `resolve-launch.sh` prints `{"launch":"hetero","runner":...,"ar
 ## Default Routing Table
 
 Implementer default selection follows `scripts/lib/routing-table.json` (`local_first` and `implementer_order`).
+When `local_first` is unavailable, the first cloud implementer is **agyclaude** (runner `agy`, model `claude-opus-5-5-medium`, `fleet.model-pool` v21; each agyclaude pool runs at most 2 tasks concurrently); only after that does selection fall to `implementer_order`'s `most_remaining` tier (`agy` `gemini-helium-low` / `codex` `gpt-6.1-terra`) and the later tiers.
 
 Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-table.json` (`roles`) and are mirrored into the generated role table below; drift in either direction fails `scripts/check-routing-table-drift.js`. CP dispatch defaults (plan 2026-12-04): the `Escalation: <signal>` requirement for engines above the row's default was deleted 2026-12-19 (lane h07) — the table below still records which signals escalated to which engines, but no hook denies without it.
 

@@ -519,23 +519,25 @@ function foreignParentFixture() {
   return { root, fast, mem };
 }
 
-test('ensureRailRunsDir: a fast root under a parent owned by another user falls back to the plain chain', () => {
+test('ensureRailRunsDir: a fast root under a parent owned by another user falls back to the home-private runs dir', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, path.join('/tmp', `autopilot-${ME}`, rp.RUNS_DIR_NAME), 'the fallback is the fast-root=off chain');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'), 'the fallback is the home-private runs dir, not the fast root');
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`), 'the fallback names why the fast candidate was refused');
   assert.ok(!mem.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the foreign parent');
+  // Worktrees still go to the fast root: the fallback touches only records/temp.
+  assert.strictEqual(rp.fastRootRaw(env), fast);
 });
 
-test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent falls back to /tmp', () => {
+test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent falls back to the home-private tmp', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, '/tmp', 'the fallback is the next candidate, like fast-root=off');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`));
 });
@@ -586,7 +588,7 @@ test('ensureRailRunsDir: a rail-assigned fast TMPDIR (marker set) still falls ba
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, path.join('/tmp', `autopilot-${ME}`, rp.RUNS_DIR_NAME), 'the fallback is the fast-root=off chain');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'), 'the fallback is the home-private runs dir');
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
@@ -595,7 +597,7 @@ test('ensureRailTmpdir: a rail-assigned fast TMPDIR (marker set) still falls bac
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, '/tmp');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
@@ -618,27 +620,29 @@ test('railRunsDir: a fast root under a parent owned by another user degrades wit
   void o;
 });
 
-test('railRunsDir: a writable symlink at <root>/tmp degrades to the plain chain (the writer refuses the leaf link)', () => {
+test('railRunsDir: a writable symlink at <root>/tmp degrades to the home-private runs dir (the writer refuses the leaf link)', () => {
   const { home, fast } = railFixture();
   const real = path.join(home, 'real-tmp');
   fs.mkdirSync(real, { mode: 0o700 });
   fs.symlinkSync(real, path.join(fast, 'tmp'));
-  const r = rp.railRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast });
-  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }), 'reader must not point at <root>/tmp through a link');
-  const w = rp.ensureRailRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast });
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const r = rp.railRunsDir(env);
+  assert.strictEqual(r, path.join(home, '.autopilot', 'dispatch-runs'));
+  const w = rp.ensureRailRunsDir(env);
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(w.path, r, 'reader and writer agree on the fallback');
   assert.strictEqual(w.fallback.from, path.join(fast, 'tmp'));
   assert.match(w.fallback.why, /symbolic link/);
 });
 
-test('railRunsDir: a foreign-owned writable fast root degrades to the plain chain, matching the writer refusal', () => {
+test('railRunsDir: a foreign-owned writable fast root degrades to the home-private runs dir, matching the writer refusal', () => {
   const { home, fast } = railFixture();
   const o = overlay({ [fast]: { uid: OTHER, mode: 0o40777 } });
-  const r = rp.railRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o.fs });
-  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }), 'reader must not point at <root>/tmp the writer refuses');
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const r = rp.railRunsDir(env, { fs: o.fs, home });
+  assert.strictEqual(r, path.join(home, '.autopilot', 'dispatch-runs'));
   assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), false, 'no mkdir under the refused root');
-  const w = rp.ensureRailRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o.fs });
+  const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(w.path, r, 'reader and writer agree on the fallback');
 });
@@ -650,7 +654,7 @@ test('railRunsDir: a foreign-owned writable fast root degrades to the plain chai
 test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades to the plain chain, like the writer', () => {
   const { root, home, fast } = railFixture();
   const o = overlay({ [root]: { uid: OTHER } }); // the fast root's parent reports foreign
-  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.railRunsDir(env, { fs: o.fs, home });
   const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
@@ -668,7 +672,7 @@ test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades t
 // (ensureRunsDir's <TMPDIR>/<RUNS_DIR_NAME>): a refused leaf there (an existing symbolic
 // link) under a usable fast tmp falls the writer back to the plain chain; the old reader
 // judged only <root>/tmp and returned the refused leaf.
-test('railRunsDir: a refused runs-directory leaf under a usable fast tmp degrades to the plain chain, like the writer', () => {
+test('railRunsDir: a refused runs-directory leaf under a usable fast tmp degrades to the home-private runs dir, like the writer', () => {
   const { home, fast } = railFixture();
   const real = path.join(home, 'real-runs');
   fs.mkdirSync(real, { mode: 0o700 });
@@ -705,4 +709,409 @@ test('rail-runs-dir CLI is print-only: --ensure exits 2 instead of ensuring the 
   const p = spawnSync(process.execPath, [cli, 'rail-runs-dir'], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent/runs' } });
   assert.strictEqual(p.status, 0);
   assert.strictEqual(p.stdout.trim(), '/nonexistent/runs');
+});
+
+// ---- 01MAXC1BQV50RAR62NZK2FKSQ0: foreign-owned fast root -> home-private records/temp ----
+test('home-private fallback: manifest is created under home when the fast parent is foreign-owned; fast root still reported for worktrees', () => {
+  const { fast } = railFixture();
+  const home = fixture(); // separate from the fast root's (foreign) parent
+  const o = overlay({ [path.dirname(fast)]: { uid: OTHER } });
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(w.path, path.join(home, '.autopilot', 'dispatch-runs'));
+  assert.strictEqual(modeOf(w.path), 0o700);
+  assert.strictEqual(rp.railRunsDir(env, { fs: o.fs, home }), w.path, 'reader agrees with writer');
+  assert.strictEqual(rp.fastRootRaw(env), fast, 'worktrees/sandbox still use the fast root');
+  assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), false, 'nothing created under the foreign parent');
+  const t = rp.ensureRailTmpdir(env, { fs: o.fs, home });
+  assert.strictEqual(t.ok, true, t.reason);
+  assert.strictEqual(t.path, path.join(home, '.autopilot', 'tmp'));
+});
+
+// A fake /proc tree the reaper reads through deps.procDir: `refs` maps a pid to what that
+// process holds: `cwd` / `root` as symlink targets, `fds` as { <n>: <target> } symlink
+// targets, and `mountinfo` / `cmdline` / `environ` / `unix` as raw kernel text (the unix
+// table is the pid's net/unix). The shapes are the real Linux /proc spellings, so a test that
+// passes here passes on a host's real /proc. No test depends on the host's real /proc, so the
+// fail-closed rule can be exercised on a host whose /proc is masked.
+function fakeProc(dir, refs) {
+  fs.mkdirSync(dir, { mode: 0o700 });
+  for (const [pid, ref] of Object.entries(refs)) {
+    const base = path.join(dir, pid);
+    fs.mkdirSync(base, { mode: 0o700 });
+    if (ref.cwd) fs.symlinkSync(ref.cwd, path.join(base, 'cwd'));
+    if (ref.root) fs.symlinkSync(ref.root, path.join(base, 'root'));
+    for (const [name, text] of Object.entries({ mountinfo: ref.mountinfo, cmdline: ref.cmdline, environ: ref.environ })) {
+      if (text !== undefined) fs.writeFileSync(path.join(base, name), text);
+    }
+    for (const [fd, target] of Object.entries(ref.fds || {})) {
+      fs.mkdirSync(path.join(base, 'fd'), { mode: 0o700 });
+      fs.symlinkSync(target, path.join(base, 'fd', fd));
+    }
+    if (ref.unix !== undefined) {
+      fs.mkdirSync(path.join(base, 'net'), { mode: 0o700 });
+      fs.writeFileSync(path.join(base, 'net', 'unix'), ref.unix);
+    }
+  }
+  return dir;
+}
+
+test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox dirs', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  const busy = path.join(root, 'dispatch-hetero-examseal-BUSY');
+  const foreign = path.join(root, 'dispatch-hetero-ocseal-FOREIGN');
+  const other = path.join(root, 'unrelated-XYZ');
+  for (const d of [stale, busy, foreign, other]) fs.mkdirSync(d, { mode: 0o700 });
+  const o = overlay({ [foreign]: { uid: OTHER } });
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: busy } });
+  const r = rp.reapStaleSandboxTmpdirs(root, { fs: o.fs, procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale]);
+  assert.strictEqual(fs.existsSync(stale), false);
+  assert.ok(fs.existsSync(busy) && fs.existsSync(foreign) && fs.existsSync(other), 'in-use, foreign, and non-matching dirs stay');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [busy, foreign].sort(), 'every kept candidate is named');
+});
+
+// ---- review round 2 MUST-FIX: active-sandbox-reaped ----
+// Liveness that cannot be read is NOT "nobody is using it": the sweep fails closed.
+test('reapStaleSandboxTmpdirs: /proc unreadable means unknown liveness — the directory is kept and the reason recorded', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: path.join(root, 'no-proc') }); // readdir throws ENOENT
+  assert.deepStrictEqual(r.removed, [], 'fail closed: nothing is removed');
+  assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
+  assert.strictEqual(r.skipped.length, 1);
+  assert.match(r.skipped[0].reason, /proc/i, r.skipped[0].reason);
+  // An empty /proc is just as much a verdict nobody can read: no process listed, no process ruled out.
+  const empty = fakeProc(path.join(root, 'proc-empty'), {});
+  const r2 = rp.reapStaleSandboxTmpdirs(root, { procDir: empty });
+  assert.deepStrictEqual(r2.removed, []);
+  assert.strictEqual(fs.existsSync(dir), true);
+  assert.match(r2.skipped[0].reason, /no process/i, r2.skipped[0].reason);
+  // With a readable /proc that lists a process, the very same directory IS reaped.
+  const seen = fakeProc(path.join(root, 'proc-seen'), { '4242': { cwd: root } });
+  const r3 = rp.reapStaleSandboxTmpdirs(root, { procDir: seen });
+  assert.deepStrictEqual(r3.removed, [dir]);
+});
+
+// ---- review round 3 MUST-FIX: proc-liveness-incomplete ----
+// (Round 2's descriptor case, kept with a possible fixture: an ordinary open file inside the
+// directory — the fd target is a real path the kernel resolves, not a socket spelling.)
+test('reapStaleSandboxTmpdirs: a live process holding a descriptor inside the directory keeps it even when its cwd is elsewhere', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-ocseal-BUSY');
+  const payload = path.join(busy, 'state', 'work.state');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(path.dirname(payload), { mode: 0o700 });
+  fs.writeFileSync(payload, '');
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root, fds: { 7: payload } } });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'a descriptor inside the directory is ownership, not just cwd');
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
+  assert.match(r.skipped[0].reason, /descriptor/, r.skipped[0].reason);
+});
+
+// A live bwrap arm stands with its cwd in the worktree and opens NO ordinary descriptor in its
+// scratch: it holds the scratch through the bind mount its namespace carries and through the
+// proxy socket it listens on. A cwd+fd-path scan sees neither and reaped the live directory.
+test('reapStaleSandboxTmpdirs: a live bwrap arm holding its scratch by bind mount and bound socket keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const busy2 = path.join(root, 'dispatch-hetero-ocseal-ARM2');
+  const worktree = path.join(root, 'worktree');
+  for (const d of [busy, busy2, worktree]) fs.mkdirSync(d, { mode: 0o700 });
+  const sock = path.join(busy2, 'proxy.sock');
+  fs.writeFileSync(sock, ''); // a bound socket leaves its path entry in the directory
+  // The arm: cwd is the worktree; its mount namespace bind-mounts its scratch (mountinfo
+  // field 4 is the mount root, field 5 the mount point — the ` - ` separator bounds fields
+  // 1..5, the optional fields 6.. follow it).
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 ${busy} ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  // The proxy: no mount of its own and no descriptor inside the scratch — it listens on the
+  // socket, whose fd carries only the inode; the bound path lives in its unix table.
+  const proxy = {
+    cwd: worktree,
+    fds: { 3: 'socket:[7331]' },
+    unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm, '4243': proxy });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'a bind mount and a bound socket are references, with no ordinary fd in the scratch');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [busy, busy2].sort(), 'both live directories are named');
+  assert.match(r.skipped.find((s) => s.path === busy).reason, /mount/, r.skipped.find((s) => s.path === busy).reason);
+  assert.match(r.skipped.find((s) => s.path === busy2).reason, /socket/, r.skipped.find((s) => s.path === busy2).reason);
+});
+
+// The negative of the same shape: a process whose mount and socket live OUTSIDE the candidate
+// holds nothing in it — references must name the candidate, not merely exist.
+test('reapStaleSandboxTmpdirs: an arm whose mount and socket live elsewhere does not hold a foreign candidate', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEAD');
+  const worktree = path.join(root, 'worktree');
+  const outside = path.join(root, 'outside');
+  for (const d of [stale, worktree, outside]) fs.mkdirSync(d, { mode: 0o700 });
+  const sock = path.join(outside, 'proxy.sock');
+  fs.writeFileSync(sock, '');
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 ${worktree} ${worktree} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+    fds: { 3: 'socket:[7331]' },
+    unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'a mount or socket outside the candidate is no reference to it');
+  assert.deepStrictEqual(r.skipped, []);
+});
+
+// The launcher's command line names the bind source and the arm's environment names its
+// scratch TMPDIR: both are text fields compared by spelling, raw or canonical.
+test('reapStaleSandboxTmpdirs: a directory spelled in a pid\'s cmdline or environ is referenced', () => {
+  const root = fixture();
+  const byCmd = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const byEnv = path.join(root, 'dispatch-hetero-sandbox-ENV1');
+  fs.mkdirSync(byCmd, { mode: 0o700 });
+  fs.mkdirSync(byEnv, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+    '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv}\0TERM=xterm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the directory spelled in cmdline or environ is referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd, byEnv].sort());
+  assert.match(r.skipped.find((s) => s.path === byCmd).reason, /command line/);
+  assert.match(r.skipped.find((s) => s.path === byEnv).reason, /environment/);
+});
+
+// ---- review round b9 MUST-FIX: named-all-hits ----
+// ONE text field can name MORE THAN ONE live sandbox candidate (a cmdline that binds two
+// scratch dirs, an environ that carries two): the old first-hit scan recorded only the first
+// and the sweep reaped the second, still live, directory from under its process.
+test('reapStaleSandboxTmpdirs: a cmdline that names two candidates keeps both, each named by the pid', () => {
+  const root = fixture();
+  const byCmd1 = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const byCmd2 = path.join(root, 'dispatch-hetero-sandbox-CMD2');
+  fs.mkdirSync(byCmd1, { mode: 0o700 });
+  fs.mkdirSync(byCmd2, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd1}\0${byCmd1}\0--bind\0${byCmd2}\0${byCmd2}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one cmdline are referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd1, byCmd2].sort());
+  for (const s of r.skipped) {
+    assert.match(s.reason, /4242/, s.reason);
+    assert.match(s.reason, /command line/, s.reason);
+  }
+});
+
+test('reapStaleSandboxTmpdirs: an environ that names two candidates keeps both, each named by the pid', () => {
+  const root = fixture();
+  const byEnv1 = path.join(root, 'dispatch-hetero-examseal-ENV1');
+  const byEnv2 = path.join(root, 'dispatch-hetero-examseal-ENV2');
+  fs.mkdirSync(byEnv1, { mode: 0o700 });
+  fs.mkdirSync(byEnv2, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv1}\0EXTRA=${byEnv2}\0TERM=xterm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one environ are referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byEnv1, byEnv2].sort());
+  for (const s of r.skipped) {
+    assert.match(s.reason, /4243/, s.reason);
+    assert.match(s.reason, /environment/, s.reason);
+  }
+});
+
+// The negative of the same shape: naming one candidate must not shield a sibling.
+test('reapStaleSandboxTmpdirs: a cmdline that names one candidate reaps the other unnamed one', () => {
+  const root = fixture();
+  const byCmd = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEAD');
+  fs.mkdirSync(byCmd, { mode: 0o700 });
+  fs.mkdirSync(stale, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'the candidate the cmdline does not spell is not referenced');
+  assert.strictEqual(fs.existsSync(byCmd), true);
+  assert.deepStrictEqual(r.skipped.map((s) => s.path), [byCmd]);
+  assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
+});
+
+// ---- review round 3 MUST-FIX: proc-self-masks-eperm ----
+// The reaper's own pid is always readable, so `inspected` is always >= 1 and a same-uid peer
+// whose cwd/fd an LSM or container policy hides (EACCES/EPERM) read as inspected-and-idle:
+// the sweep reaped the very directory the policy was hiding. A same-uid peer that cannot be
+// read fails closed; a root or foreign daemon that cannot be read is ignored.
+test('reapStaleSandboxTmpdirs: an EACCES same-uid peer fails closed even when the reaper\'s own pid is readable', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {});
+  const self = String(process.pid); // the reaper's own pid is always readable
+  fs.mkdirSync(path.join(proc, self), { mode: 0o700 });
+  fs.symlinkSync(root, path.join(proc, self, 'cwd'));
+  const peer = path.join(proc, '999999'); // a same-uid peer the policy hides
+  fs.mkdirSync(peer, { mode: 0o700 });
+  const denied = new Error(`EACCES: permission denied, readlink '${path.join(peer, 'cwd')}'`);
+  denied.code = 'EACCES';
+  const masked = Object.assign(Object.create(fs), {
+    readlinkSync: (p) => { if (p === path.join(peer, 'cwd')) throw denied; return fs.readlinkSync(p); },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'a masked same-uid peer is not "nobody is using it"');
+  assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
+  assert.strictEqual(r.skipped.length, 1);
+  assert.match(r.skipped[0].reason, /999999/, r.skipped[0].reason);
+  assert.match(r.skipped[0].reason, /liveness is unknown/, r.skipped[0].reason);
+});
+
+test('reapStaleSandboxTmpdirs: an EACCES foreign-uid daemon is ignored (not ours to read, rules nothing)', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root } });
+  const daemon = path.join(proc, '1');
+  fs.mkdirSync(daemon, { mode: 0o700 });
+  const denied = new Error(`EACCES: permission denied, readlink '${path.join(daemon, 'cwd')}'`);
+  denied.code = 'EACCES';
+  const o = overlay({ [daemon]: { uid: OTHER } }); // a foreign daemon: OTHER is never this process's uid, root or not
+  const masked = Object.assign(Object.create(o.fs), {
+    readlinkSync: (p) => { if (p === path.join(daemon, 'cwd')) throw denied; return o.fs.readlinkSync(p); },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  assert.deepStrictEqual(r.removed, [dir], 'a daemon we cannot read is ignored, not fail-closed');
+});
+
+// The candidate is spelled through a symlinked root while /proc answers the canonical path:
+// comparing the raw strings would read a live process as idle and reap its directory.
+test('reapStaleSandboxTmpdirs: a symlinked root spelling still matches the canonical /proc reference', () => {
+  const realRoot = fixture();
+  const dir = path.join(realRoot, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const aliasRoot = path.join(realRoot, 'alias-root');
+  fs.symlinkSync(realRoot, aliasRoot); // the same directory, spelled through a link
+  const proc = fakeProc(path.join(realRoot, 'proc'), { '4242': { cwd: dir } }); // kernel-resolved spelling
+  const r = rp.reapStaleSandboxTmpdirs(aliasRoot, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the live process keeps the directory however the root is spelled');
+  assert.strictEqual(fs.existsSync(dir), true);
+  assert.match(r.skipped[0].reason, /4242/);
+});
+
+// ---- review round b7 MUST-FIX: mount-root-device ----
+// The mount root (field 4) is the candidate's address INSIDE its filesystem, not a host
+// path: the host mounts the device at <root>, so the candidate <root>/dispatch-hetero-
+// sandbox-ARM1 sits at /dispatch-hetero-sandbox-ARM1 on that device; the arm's namespace
+// carries the very same directory at /scratch. Comparing the raw mount root with the host
+// path sees no overlap and reaped the live directory.
+test('reapStaleSandboxTmpdirs: a peer mount on the same device whose root is the candidate inside its filesystem keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    // No host path here names the candidate: only the device-relative address does.
+    mountinfo: `28 25 8:17 /dispatch-hetero-sandbox-ARM1 /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  // The reaper's own table (the host's namespace): device 8:17 mounted at <root> with
+  // mount root / — so the candidate is /dispatch-hetero-sandbox-ARM1 on that device.
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the host mount point and the sandbox mount point differ; the same device still holds the candidate');
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.match(r.skipped[0].reason, /mount root/, r.skipped[0].reason);
+});
+
+test('reapStaleSandboxTmpdirs: a mount root on another device is a different directory and is reaped', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEV2');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(stale, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 9:9 /dispatch-hetero-sandbox-DEV2 /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'the major:minor is part of the address: same root, other device, other directory');
+});
+
+test('reapStaleSandboxTmpdirs: a same-device mount root INSIDE the candidate keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 /dispatch-hetero-sandbox-ARM1/sub /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'holding a subdirectory of the candidate is holding the candidate');
+});
+
+// ---- review round b7 MUST-FIX: mount-point-fields ----
+// The mount point is field 5 ALONE; gluing field 6 (the options) on to it made the exact
+// path comparison miss the candidate. A candidate referenced only through the mount point
+// — the mount root naming an unrelated directory — is in use.
+test('reapStaleSandboxTmpdirs: a candidate referenced only by the mount point is kept when the mount root is unrelated', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 /unrelated-root ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the mount point alone names the candidate');
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.match(r.skipped[0].reason, /mount point/, r.skipped[0].reason);
+});
+
+// ---- review round 2 MUST-FIX: fallback-reader-mismatch ----
+// The reader must apply the WRITER's home-fallback judgment, including whether the directory
+// can be created at all. A read-only home makes the writer's mkdir fail and the writer falls
+// to the plain chain; a reader that judged by the private verdict alone ('create' — the
+// records directory does not exist yet) would keep naming a home path nothing was written to.
+test('home fallback: a home the writer cannot create in is named by neither side (the records directory does not exist yet)', () => {
+  const { fast } = railFixture();
+  const root = fixture();
+  const ro = path.join(root, 'readonly-home');
+  fs.mkdirSync(ro, { mode: 0o500 }); // readable and traversable, not writable
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { mode: 0o700 });
+  const o = overlay({ [path.dirname(fast)]: { uid: OTHER } }); // the fast root's parent is foreign: the writer refuses it
+  // The writer's mkdir under the read-only home fails. Injected through the fs so the case
+  // does not depend on the host running a non-root uid.
+  const denied = new Error(`EACCES: permission denied, mkdir '${ro}'`);
+  denied.code = 'EACCES';
+  const fsRo = Object.assign(Object.create(o.fs), {
+    mkdirSync: (p, opts) => { o.calls.mkdir.push(p); if (p.startsWith(ro)) throw denied; return o.fs.mkdirSync(p, opts); },
+  });
+  const env = { HOME: ro, AUTOPILOT_FAST_ROOT: fast, XDG_RUNTIME_DIR: xdg };
+  const w = rp.ensureRailRunsDir(env, { fs: fsRo, home: ro });
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.notStrictEqual(w.path, path.join(ro, '.autopilot', 'dispatch-runs'), 'the writer cannot use the home path');
+  assert.strictEqual(rp.railRunsDir(env, { fs: fsRo, home: ro }), w.path, 'reader and writer name the SAME directory');
+  assert.strictEqual(fs.existsSync(path.join(ro, '.autopilot')), false, 'nothing was created under the read-only home');
 });

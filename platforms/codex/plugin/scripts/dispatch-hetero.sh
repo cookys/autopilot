@@ -3096,6 +3096,10 @@ cleanup() {
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
+  # Stale sandbox scratch under /tmp (dispatch-hetero-{sandbox,ocseal,examseal}-*) left by
+  # runs whose TMPDIR later fell back home-private: sweep only this uid's real dirs with no
+  # process cwd inside. Best-effort, never fails EXIT.
+  [ -n "${SELF_DIR:-}" ] && node "$SELF_DIR/lib/runtime-paths.js" reap-stale-sandbox-tmpdirs /tmp >/dev/null 2>&1 || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true

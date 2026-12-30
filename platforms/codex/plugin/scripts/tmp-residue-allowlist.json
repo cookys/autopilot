@@ -1068,6 +1068,11 @@
    "file": "scripts/lib/test-tmp.js",
    "match": "const dir = fs.mkdtempSync(path.join(base || os.tmpdir(), prefix));",
    "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT and SIGTERM (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+  },
+  {
+   "file": "scripts/repo-residue-sweep.js",
+   "match": "const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();",
+   "reason": "Picks the directory that the tmp sweep lists; it allocates nothing."
   }
  ]
 }

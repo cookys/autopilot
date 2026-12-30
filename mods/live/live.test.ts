@@ -8387,7 +8387,9 @@ for (const surface of SURFACES) {
     const w = fillWorld(on)
     await start($, surface)
     await drawShell($, 160, ['opt:d-4290499d:1'], 40)
-    await Promise.all([drawShell($, 160, ['fill'], 40), drawShell($, 160, ['fill'], 40)])
+    const ui = await mountShell($, 160, 40, {}) // one screen, two presses: the engine refuses a second mount of the same shell
+    await Promise.all([ui.press({ key: 'fill' }), ui.press({ key: 'fill' })])
+    await ui.unmount()
     expect(w.fills.length).toBeGreaterThan(0)
     expect(w.box.text).toBe(OPT_FILL)
   })

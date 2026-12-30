@@ -6177,7 +6177,7 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
   if (hit) {
     const shown = denyPresentation(payload, hit, rule);
-    recordDenyRow(rule, shown, hit);
+    recordDenyRow(rule, shown, hit, payload);
     noteClass(pathClass(String(hit), protectedHomes()));
     // guardpin2: a drifted registered runner replaces only the reason sentence; the block code,
     // the fixed wording around it and the segment tag stay exactly as before.
@@ -6196,10 +6196,15 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
 // hit_sha, operator_dir); hit_sha is the fingerprint of what the deny named — for a
 // content hit that is the real trigger file, not a fixed literal. file/line ride along
 // only when a trigger file is known. Never throws; the verdict does not depend on it.
-function recordDenyRow(rule, shown, hit) {
+function recordDenyRow(rule, shown, hit, payload) {
   try {
     const gm = require('./lib/gate-mode.js');
     if (gm.gateMode('claude-home-read-guard') === 'off') return;
+    const input = (payload && payload.tool_input) || {};
+    const command = payload && payload.tool_name === 'Bash'
+      ? String(input.command || '')
+      : String(input.file_path || input.notebook_path || input.path || hit);
+    try { gm.recordDenyCommand('claude-home-read-guard', { rule, tool: payload ? payload.tool_name : '', command, cwd: (payload && payload.cwd) || '' }); } catch { /* local record only */ }
     const text = String(hit);
     const src = shown.fromContent ? text : String(shown.pathText);
     const operatorDir = !isUnresolvedPath(src) && /(^|\/)\.claude(\/|$)/.test(src);
@@ -6207,7 +6212,7 @@ function recordDenyRow(rule, shown, hit) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const row = {
       ts: new Date().toISOString(),
-      seat: (process.env.FLEET_ADDRESS || '').trim(),
+      seat: (() => { try { return require('./_shared/hook-log.js').seatFromEnv() || ''; } catch { return ''; } })(),
       gate: 'claude-home-read-guard',
       rule: String(rule || 'unknown'),
       hit_sha: require('node:crypto').createHash('sha256').update(String(shown.hitSha)).digest('hex').slice(0, 16),

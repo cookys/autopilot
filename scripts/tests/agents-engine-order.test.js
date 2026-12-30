@@ -60,16 +60,6 @@ const ALLOW = [
     pattern: 'order:grok..terra',
     reason: '不是選引擎：該行是負例，明令本檔「不列 grok/cursor/terra/sonnet 等具體模型名」，本身不選引擎也不指順序（順序只指 routing-table.json）。',
   },
-  {
-    file: 'skills/survey/SKILL.md',
-    pattern: 'source:model-routing-config.md',
-    reason: '不是選引擎：(c) 保留原文的路由指引——指示從專案設定檔讀預設，本檔未寫死任何引擎名或順序；本單 (b) 清單未含 survey。',
-  },
-  {
-    file: 'skills/survey/SKILL.md',
-    pattern: 'source:references/model-routing.md',
-    reason: '不是選引擎：(c) 保留原文，僅是「表單在哪」的指引，未寫死引擎名或順序；本單範圍只改 (b) 清單並加註明行。',
-  },
 ];
 
 // Body = file text after the YAML frontmatter (opening --- to the next ---).

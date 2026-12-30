@@ -24,6 +24,8 @@ description: >
 
 `log` 是必填的純字串陣列（3 到 5 條），卡片說明取第一條字串；寫給外行看的白話，不寫術語、單號或提交碼。`images` 也是純字串陣列（資料夾相對路徑，最多 4 個）——`log`、`images` 一律純字串陣列，不要寫成物件。欄位細節見 [references/publish.md](references/publish.md)。
 
+交件文字裡單獨一行的「給操作員看：<一句白話>」就是 `log` 的第一條，`images` 第一張當封面；沒有該行就照舊發、不擋交件，不拿標題硬湊。
+
 ## 流程
 
 1. 只有自製頁（試玩、3D、報表）才由席位自己放進 repo 的 `showcase/` 資料夾，照 [references/page-layout.md](references/page-layout.md) 排頁面（大螢幕優先、第一屏先講結果）；指令與欄位見 [references/publish.md](references/publish.md)。

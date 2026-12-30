@@ -439,8 +439,11 @@ test('(5) NEGATIVE CONTROL: an ancestry stub that always says "live" hands in th
   const mutant = path.join(fx.dir, `release-handin-mutant-${process.pid}.js`);
   assert.strictEqual(path.dirname(mutant), fx.dir, 'mutant must stay in the fixture');
   const src = fs.readFileSync(SCRIPT, 'utf8')
-    .replace(/require\(['"]\.\/lib\/(fleet-read|merged-status)\.js['"]\)/g, (_, name) =>
-      `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', `${name}.js`))})`)
+    // Every `./lib/<name>` require is repointed at the repo's own copy: the mutant runs from the
+    // fixture directory, so a relative require there would resolve against the fixture, not the repo.
+    // The extension is optional — the script requires git-env-sanitize both ways.
+    .replace(/require\(['"]\.\/lib\/([\w.-]+?)(\.js)?['"]\)/g, (_, name, ext) =>
+      `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', `${name}${ext || ''}`))})`)
     .replace('function ancestry(repo, sha, liveRef) {', 'function ancestry(repo, sha, liveRef) {\n  return \'live\';');
   assert.notStrictEqual(src, fs.readFileSync(SCRIPT, 'utf8'), 'the mutant patch did not apply');
   fs.writeFileSync(mutant, src);
@@ -623,6 +626,21 @@ test('a valid old pin cannot validate a malformed current pin on another line', 
   const out = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A, '--json'], fx.env);
   assert.strictEqual(out.status, 0, out.stderr);
   assert.strictEqual(JSON.parse(out.stdout).rows[0].action, 'candidate');
+});
+
+test('unit: handinText puts a valid 「給操作員看：」 line first and drops one that carries a ticket id', () => {
+  const mod = require('../release-handin.js');
+  // A valid line on the SECOND line of the rail's text: it leads the hand-in, the rest keeps order.
+  const moved = mod.handinText({ handin_text: 'Used: user tw/courier/member ev 2026-12-14\n給操作員看：頁面做好了，開網址就可以看' });
+  assert.strictEqual(moved.split('\n')[0], '給操作員看：頁面做好了，開網址就可以看', moved);
+  assert.strictEqual(moved.split('\n')[1], 'Used: user tw/courier/member ev 2026-12-14', moved);
+  // The same line carrying a 26-char ticket id: the line is gone, everything else still travels.
+  const dropped = mod.handinText({ handin_text: `Used: user tw/courier/member ev 2026-12-14\n給操作員看：單 ${TASK_LIVE_A} 已合併` });
+  assert.ok(!dropped.includes('給操作員看'), `the unreadable line must not travel: ${dropped}`);
+  assert.ok(!dropped.includes(TASK_LIVE_A), `the ticket id must not travel: ${dropped}`);
+  assert.ok(dropped.includes('Used: user tw/courier/member ev 2026-12-14'), dropped);
+  // No such line: the rail's text goes out unchanged.
+  assert.strictEqual(mod.handinText({ handin_text: 'Used: n/a nothing to show' }), 'Used: n/a nothing to show');
 });
 
 test('handin scratch logs are not tracked', () => {

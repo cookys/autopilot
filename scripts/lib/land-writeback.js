@@ -61,6 +61,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const landFields = require('./land-fields');
+const { applyOperatorLine } = require('./operator-line');
 
 function usage(stream) {
   stream.write(
@@ -233,7 +234,10 @@ function handInClose(taskId, merge, target, checks, git, repo) {
       `checks: ${checkLines}`,
       `Used: n/a 只改測試或文件，合併進 ${target} 即生效`,
     ].join('\n');
-    const result = spawnSync(fleetBin(), ['task', 'result', taskId, 'done', text], {
+    // The same 「給操作員看：」 normalization scripts/release-handin.js applies: this fixed text carries
+    // no such line, so this is a no-op today, and both hand-in paths stay on one rule if it ever does.
+    // lib/operator-line.js never throws and never blocks the hand-in.
+    const result = spawnSync(fleetBin(), ['task', 'result', taskId, 'done', applyOperatorLine(text)], {
       encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (result.error) return { ok: false, error: result.error.message };

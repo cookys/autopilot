@@ -81,6 +81,7 @@ const { gitEnvSanitize } = require('./lib/git-env-sanitize');
 if (require.main === module) gitEnvSanitize();
 const fleetRead = require('./lib/fleet-read.js');
 const mergedStatus = require('./lib/merged-status.js');
+const { applyOperatorLine } = require('./lib/operator-line');
 
 const GIT_TIMEOUT_MS = 15000;
 const WRITE_TIMEOUT_MS = 15000;
@@ -419,9 +420,14 @@ function missingItems(result) {
 }
 
 function handinText(result) {
-  const text = result && typeof result.handin_text === 'string' && result.handin_text.trim()
+  const raw = result && typeof result.handin_text === 'string' && result.handin_text.trim()
     ? result.handin_text.trim()
     : 'Used: n/a (readback 未給交件文字)';
+  // The 「給操作員看：」 line is normalized BEFORE the byte cap: the operator-facing sentence is the
+  // first thing a reader sees, so it must survive the cut, not be the part truncated off the end.
+  // lib/operator-line.js is the one rule both hand-in paths share; it never throws and never drops
+  // the hand-in (an unreadable line is deleted, every other line travels as written).
+  const text = applyOperatorLine(raw);
   const bytes = Buffer.byteLength(text);
   if (bytes <= MERGE_NOTE_MAX_BYTES) return text;
   return Buffer.from(text).subarray(0, MERGE_NOTE_MAX_BYTES).toString('utf8').replace(/�+$/, '');

@@ -1,0 +1,115 @@
+'use strict';
+
+// node --test scripts/lib/operator-line.test.js
+// Pure functions, no fixtures, no sandbox: operator-line.js reads nothing and writes nothing.
+
+const test = require('node:test');
+const assert = require('node:assert');
+
+const { PREFIX, extractOperatorLine, validateOperatorLine, applyOperatorLine } = require('./operator-line');
+
+test('(1) the line on line 2 is extracted; apply moves it to line 1 and keeps the rest in order', () => {
+  const text = '第一行結果\n給操作員看：頁面做好了，開網址就可以看\n第三行收尾';
+  assert.strictEqual(extractOperatorLine(text), '頁面做好了，開網址就可以看');
+  assert.strictEqual(applyOperatorLine(text), [
+    '給操作員看：頁面做好了，開網址就可以看',
+    '第一行結果',
+    '第三行收尾',
+  ].join('\n'));
+});
+
+test('(1b) surrounding whitespace is trimmed off the line and off the sentence', () => {
+  assert.strictEqual(extractOperatorLine('  給操作員看：  頁面做好了  '), '頁面做好了');
+  assert.strictEqual(applyOperatorLine('x\n\t給操作員看： 頁面做好了 \ny'), '給操作員看：頁面做好了\nx\ny');
+});
+
+test('(2) no such line -> null, and apply leaves the text byte-for-byte', () => {
+  const text = '第一行結果\nUsed: n/a 只改文件或測試';
+  assert.strictEqual(extractOperatorLine(text), null);
+  assert.strictEqual(applyOperatorLine(text), text);
+  assert.strictEqual(applyOperatorLine(''), '');
+  assert.strictEqual(applyOperatorLine(null), null === null ? null : null); // never throws
+});
+
+test('(2b) non-string input -> null, never throws', () => {
+  for (const value of [null, undefined, 0, 42, {}, [], true, () => {}]) {
+    assert.strictEqual(extractOperatorLine(value), null, `extract: ${String(value)}`);
+    assert.strictEqual(validateOperatorLine(value).ok, false, `validate: ${String(value)}`);
+    assert.strictEqual(applyOperatorLine(value), value === undefined ? value : value);
+  }
+  assert.strictEqual(applyOperatorLine(undefined), undefined);
+  assert.strictEqual(applyOperatorLine(42), 42);
+});
+
+test('(3) a 26-char ticket id in the line fails validation; apply drops only that line', () => {
+  const id = '01MB2ZD8DQSEMD3KMD8AR3V1C6';
+  const text = `第一行結果\n給操作員看：單 ${id} 已合併\n第三行收尾`;
+  assert.strictEqual(validateOperatorLine(`單 ${id} 已合併`).ok, false);
+  assert.match(validateOperatorLine(`單 ${id} 已合併`).reason, /單號/);
+  assert.strictEqual(applyOperatorLine(text), '第一行結果\n第三行收尾');
+});
+
+test('(4) a 7+ hex commit sha in the line fails validation', () => {
+  assert.strictEqual(validateOperatorLine('合併進 abc1234567890 已上線').ok, false);
+  assert.match(validateOperatorLine('合併進 abc1234567890 已上線').reason, /提交碼/);
+  assert.strictEqual(validateOperatorLine('合并進 0a1b2c3 已上線').ok, false);
+  // A bare word that only LOOKS hex-ish is not a sha: the token must stand alone.
+  assert.strictEqual(validateOperatorLine('xyz abc1234 不是提交碼').ok, false);
+  assert.strictEqual(validateOperatorLine('abcdef 六碼不算').ok, true);
+});
+
+test('(5) a program / file name in the line fails validation', () => {
+  for (const sentence of [
+    '改了 scripts/x.js 已上線',
+    '改了 docs/y.md',
+    '改了 SHOWCASE.json',
+    '改了 pages/index.html',
+    '跑了 `scripts/x.js` 這段',
+    '見 ./lib/operator-line.js',
+  ]) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+});
+
+test('(5b) a clean sentence passes', () => {
+  assert.deepStrictEqual(validateOperatorLine('頁面做好了，操作員開網址就可以看'), { ok: true });
+  assert.strictEqual(validateOperatorLine('').ok, false);
+  assert.match(validateOperatorLine('   ').reason, /空/);
+});
+
+test('(6) the half-width colon is accepted; an empty sentence counts as no line', () => {
+  assert.strictEqual(PREFIX, '給操作員看：');
+  assert.strictEqual(extractOperatorLine('第一行\n給操作員看: 頁面做好了'), '頁面做好了');
+  assert.strictEqual(applyOperatorLine('第一行\n給操作員看:頁面做好了'), '給操作員看：頁面做好了\n第一行');
+  // A leading empty line before the real sentence: the sentence lands first, the empty line stays.
+  assert.strictEqual(applyOperatorLine('\n給操作員看：頁面做好了\n第三行'), '給操作員看：頁面做好了\n\n第三行');
+  // Nothing after the colon -> the line does not exist at all, so nothing moves.
+  for (const tail of ['', '   ', '\t']) {
+    assert.strictEqual(extractOperatorLine(`給操作員看：${tail}`), null, JSON.stringify(tail));
+    assert.strictEqual(applyOperatorLine(`x\n給操作員看：${tail}`), `x\n給操作員看：${tail}`);
+  }
+});
+
+test('(7) a valid line already on line 1 is left exactly as written', () => {
+  const text = '給操作員看：頁面做好了，開網址就可以看\n第二行\n第三行';
+  assert.strictEqual(applyOperatorLine(text), text);
+});
+
+test('(8) apply never throws and never blocks a hand-in', () => {
+  const inputs = [
+    '給操作員看：' + 'x'.repeat(9000),
+    '給操作員看：\n'.repeat(50),
+    '給操作員看：a\r\nb',
+    'x\r\n給操作員看：句子\r\ny',
+    '給操作員看：句子',
+  ];
+  for (const text of inputs) {
+    let out;
+    assert.doesNotThrow(() => { out = applyOperatorLine(text); }, text.slice(0, 20));
+    assert.strictEqual(typeof out, 'string');
+  }
+  // A CRLF text keeps its own endings on the untouched lines.
+  assert.strictEqual(applyOperatorLine('a\r\n給操作員看：句子\r\nb'), '給操作員看：句子\r\na\r\nb');
+});

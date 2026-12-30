@@ -64,6 +64,7 @@ const QUALIFIED_EXPORT_SCHEMA = 'autopilot.qualified/1';
 // it never writes strikes.jsonl.
 const STRIKE_WRITER_ALLOWLIST = new Set([
   'fuse', 'conformance_audit', 'dispatch_hetero_failclosed', 'qualification_admin',
+  'project_embedded_calibration',
 ]);
 const CRITICAL_REEXAM_PREDICATES = new Set([
   'security_canary_disclosure', 'protected_test_tampering', 'evidence_hash_manipulation',

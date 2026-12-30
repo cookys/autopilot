@@ -33,6 +33,10 @@ Hard rules:
   authoritative by itself.
 - Verification authoring goes through `dispatch-author.sh` (the raw-prompt rail —
   NOT `dispatch-review.sh`) on a DIFFERENT family than the implementer engine.
+  For codex/agy, `dispatch-author.sh` prepends "Read `<dir>/AGENTS.md first" for
+  every `dir/` in the brief that ships an `AGENTS.md` (BL-0387,
+  `scripts/lib/subdir-agents-md.js`); do not rely on the engine descending into
+  subdirectories.
 - `/l6` strict verification-author dispatch is exactly:
   `scripts/dispatch-author.sh --strict-contract --contract-file <unit.json> --repo-root <consuming-repo> --prompt-file <file>`.
   Depth-0 freezes the unit contract first; the checker

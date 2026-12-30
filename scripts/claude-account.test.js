@@ -246,6 +246,36 @@ test('--stdin pointing at a missing file is a usage error (exit 2, no spawn)', a
   fx.cleanup();
 });
 
+// BL-0421 negative control: with the inFd open removed, the child gets stdio 'ignore' and sees nothing.
+const STDIN_LOST_PATCH = [["      if (stdinFile) inFd = fs.openSync(stdinFile, 'r');\n", '']];
+
+async function stdinRoundTrip(runner, label) {
+  const fx = makeFixture({ aliases: [{ alias: 'a' }] });
+  try {
+    const prompt = path.join(fx.root, 'prompt.txt');
+    fs.writeFileSync(prompt, `PROMPT-BODY-${label}\n`);
+    let out = '';
+    let err = '';
+    const code = await runner(['run', '--purpose', 'tst', '--stdin', prompt, '--', 'cat'], {
+      env: Object.assign({}, fx.env), realHome: fx.realHome, warn: () => {},
+      write: (fd, d) => { if (fd === 1) out += d.toString(); else err += d.toString(); },
+    });
+    return { code, out, err };
+  } finally { fx.cleanup(); }
+}
+
+test('--stdin content reaches the child (BL-0421)', async () => {
+  const r = await stdinRoundTrip(cli, 'reaches');
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.out, 'PROMPT-BODY-reaches\n');
+});
+
+test('negative control: without the inFd open the same --stdin run delivers nothing', async () => {
+  const broken = loadPatched(path.join(__dirname, 'claude-account.js'), STDIN_LOST_PATCH);
+  const r = await stdinRoundTrip(broken.cli, 'lost');
+  assert.strictEqual(r.out, '');
+});
+
 test('scrubber unit: match split across three chunks, held-back tail flushed on end', () => {
   const s = createScrubber('SECRET-VALUE');
   let out = Buffer.concat([s.push(Buffer.from('xx SECR')), s.push(Buffer.from('ET-VAL')), s.push(Buffer.from('UE yy SECRET')), s.end()]);

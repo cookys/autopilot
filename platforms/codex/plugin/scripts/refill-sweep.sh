@@ -2164,12 +2164,12 @@ if (Array.isArray(task.comments)) {
   for (const c of task.comments) {
     if (!c || typeof c !== "object") continue;
     const t = c.text ?? c.content ?? c.message;
-    // An earlier reminder names the missing conditions; it is not evidence for them.
-    if (typeof t === "string") parts.push(t.split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n"));
+    if (typeof t === "string") parts.push(t);
   }
 }
 if (typeof task.progress === "string") parts.push(task.progress);
-const text = parts.join("\n");
+// An earlier reminder names the missing conditions; it is not evidence for them.
+const text = parts.join("\n").split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n");
 const missing = [];
 if (!(typeof task.merge_sha === "string" && task.merge_sha.trim())) missing.push("[land] 合併提交登記");
 if (!/Pinned:[ \t]*\S|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");

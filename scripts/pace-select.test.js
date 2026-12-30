@@ -1138,6 +1138,32 @@ test('zai paid subscription (01MB3F41ZC13C0WNHN7XPHD1HY): glm free slot outranks
   assert.equal(atCap.candidates.find((c) => c.engine === 'glm').reason, 'subscription_at_cap');
 });
 
+test('paid subscriptions are small-work only (01MB3F41ZC13C0WNHN7XPHD1HY): L/XL never takes the free-slot tier', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  // S: minimax free slot outranks the reading (baseline paid behaviour).
+  const small = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'S' },
+  });
+  assert.equal(small.engine, 'minimax');
+  assert.equal(small.reason, 'paid_subscription_free_slot');
+  // L: the same free slot is barred; the reading wins (Kimi's timeouts were L tasks).
+  const large = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'L' },
+  });
+  assert.equal(large.engine, 'codex');
+  assert.notEqual(large.reason, 'paid_subscription_free_slot');
+  // Masking regression (codex FIX-THEN-SHIP): a small DISPATCH_SIZE must not hide
+  // an L TASK_SIZE — both variables are checked.
+  const masked = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'S', AUTOPILOT_TASK_SIZE: 'L' },
+  });
+  assert.equal(masked.engine, 'codex');
+  assert.notEqual(masked.reason, 'paid_subscription_free_slot');
+});
+
 test('five-hour-only reading: no weekly window walks the paid-sub rules; 100% unreset blocks the seat', () => {
   const nowMs = Date.parse('2026-12-20T10:00:00Z');
   // A kimi-style 0.01% five-hour reading with no weekly window: the paid-sub path picks it.

@@ -208,26 +208,24 @@ seat_leader_alive() {
 # identity-verified leader pid is signalled. When the leader is already gone
 # (rc1) or after `wait` (post-exit), the pgid alone is not enough: a fully
 # empty group can be reused, so the kill additionally requires a live group
-# member whose starttime is no later than the last moment the leader was
-# verified alive (LAST_ALIVE_TICKS) — such a member provably existed in the
-# seat's group while the leader lived. Group containment matters under
+# member (see group_still_seat). Group containment matters under
 # bwrap --unshare-pid: the leader is the outer bwrap, whose death alone does
 # not reliably tear the namespace down once the rail backgrounds `timeout`;
 # the group kill takes the namespace init and its descendants with it.
-# rc 0 when a live member of group $CHILD started no later than
-# LAST_ALIVE_TICKS (ticks since boot; /proc/stat btime converts wall clock).
+# rc 0 when group $CHILD still has a live member. A pgid is never reassigned
+# while any member of it lives, so seeing a member with pgid == CHILD proves
+# the group is still the seat's own (a reused pgid can only be assigned once
+# the group is completely empty). This is the post-leader-death proof; the
+# residual scan-to-signal gap is the same class as every pid-based reap.
 group_still_seat() {
-  [ "${CHILD_PGID:-}" = "$CHILD" ] && [ -n "${LAST_ALIVE_TICKS:-}" ] || return 1
-  local d line rest btime
-  btime="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)" || return 1
-  [ -n "$btime" ] || return 1
+  [ "${CHILD_PGID:-}" = "$CHILD" ] || return 1
+  local d line rest
   for d in /proc/[0-9]*; do
     [ -r "$d/stat" ] || continue
     IFS= read -r line < "$d/stat" 2>/dev/null || continue
     case "$line" in *") "*) rest="${line##*) }" ;; *) continue ;; esac
     set -- $rest
-    # $1 state, $2 ppid, $3 pgrp, $20 starttime (3rd/20th after last ')')
-    [ "${3:-}" = "$CHILD" ] && [ -n "${20:-}" ] && [ "$20" -le "$LAST_ALIVE_TICKS" ] && return 0
+    [ "${3:-}" = "$CHILD" ] && return 0
   done
   return 1
 }
@@ -300,19 +298,8 @@ exec 5>&-
 trap 'kill_seat; wait "$CHILD" 2>/dev/null; exit 143' TERM INT
 
 last="$(watch_size)"; now_us; since=$NOW
-# Ticks-since-boot of the most recent moment the leader was verified alive
-# (kill -0 success), for group_still_seat's reuse proof. btime converts the
-# EPOCHREALTIME wall clock; USER_HZ is 100 on Linux.
-_BOOT_BTIME="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)"
-record_alive_ticks() {
-  # NOW is an epoch wall clock only in precise mode; the whole-second fallback
-  # counts SECONDS since shell start, which cannot be converted to ticks.
-  [ "$WHOLE" = "0" ] && [ -n "${_BOOT_BTIME:-}" ] && LAST_ALIVE_TICKS=$(( (NOW / 1000000 - _BOOT_BTIME) * 100 ))
-}
-record_alive_ticks
 while kill -0 "$CHILD" 2>/dev/null; do
   sleep 0.25
-  now_us; record_alive_ticks
   cur="$(watch_size)"
   if [ "$cur" != "$last" ]; then last="$cur"; since=$NOW; continue; fi
   if idle_exceeded $((NOW - since)) "$idle" "$WHOLE" && kill -0 "$CHILD" 2>/dev/null; then

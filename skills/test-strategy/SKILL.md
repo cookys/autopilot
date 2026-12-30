@@ -6,6 +6,8 @@ description: >
   Not for: TDD loop (→ superpowers:TDD), bug debug (→ debug), quality gate (→ quality-pipeline).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # Test Strategy
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer test design over single-bug diagnosis).

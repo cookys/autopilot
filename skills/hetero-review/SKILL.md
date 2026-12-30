@@ -6,6 +6,8 @@ description: >
   Not for: implementation (→ /l4–/l6), opinions (→ consult), messaging peers (→ agent-call).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # Hetero Review — Multi-Family Verification Loops
 
 Thin router for heterogeneous multi-model review. Which rail: the intent table in [`references/hetero-dispatch.md`](../../references/hetero-dispatch.md). Claude 家族席由 chair 用 Agent 派，工頭只等檔。Verdicts are claims until depth-0 re-derives them (both loop references § Core Principle); receipt verdict tokens and severity vocabulary: `references/code-loop.md` § Freeze Predicate.

@@ -6,6 +6,8 @@ description: >
   Not for: mid-phase work, new work (→ dev-flow), authoring plans (→ references/plan-template.md).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # finish-flow — the `finish` node checklist
 
 **Purpose**: closing is multi-step. Work the checklist rows that apply to the session's size, in order, then

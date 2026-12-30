@@ -6,6 +6,8 @@ description: >
   Not for: one campaign's worktree lifecycle (→ hetero rails), uncommitted work salvage (→ preserve first).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # repo-hygiene — residue cleanup entry
 
 One repo, one entry: `scripts/repo-residue-sweep.js`. It classifies every linked

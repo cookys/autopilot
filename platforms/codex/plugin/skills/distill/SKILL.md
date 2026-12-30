@@ -6,6 +6,8 @@ description: >
   Not for: autopilot skills, planning (→ dev-flow), one-off facts (→ learn), git metrics (→ retro).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # distill — your recurring procedures → your personal skills
 
 autopilot ships this **distiller** (the factory). The skills it produces are **yours** (the products)

@@ -48,7 +48,7 @@ Each script encodes a step the pipeline previously asked the LLM to do by hand. 
 | [`scripts/check-dispatch-suppression.sh`](../../scripts/check-dispatch-suppression.sh) | Severity-coaching or "don't flag this" in any dispatch prompt (round 1 included) | Before a methodology-agent dispatch; exit 1 coaching, 0 clean |
 | [`scripts/diff-file-list.sh`](../../scripts/diff-file-list.sh) | Reviewer's "list every file I read" enumeration in Verified Clean | Reviewer prompt assembly |
 | [`scripts/diff-scope-report.sh`](../../scripts/diff-scope-report.sh) | v2 scope-creep filter: whitespace-only files, files not in message, comment-only hunks, quote-style swaps | Code Review step (Scope Creep Scan) |
-| [`scripts/resolve-dispatch.sh`](../../scripts/resolve-dispatch.sh) | Per-dispatch model/mode lookup against `model-routing-config.md` | Any subagent dispatch |
+| [`scripts/resolve-dispatch.sh`](../../scripts/resolve-dispatch.sh) | Per-dispatch model/mode lookup; the engine order is configured only in `scripts/lib/routing-table.json` | Any subagent dispatch |
 | [`scripts/check-holdout-coverage.sh`](../../scripts/check-holdout-coverage.sh) | Holdout gate: high-risk diffs (`classify-diff-risk.sh` adversarial_review) require a SHA-bound passing mutation/strength probe receipt; absent/malformed/stale/failed fail closed | After impl, before merge, when the risk classifier reports high — `check --range <base..head> --evidence-dir <dir>` (receipts via `run`) |
 | [`scripts/check-tip-verify-default.sh`](../../scripts/check-tip-verify-default.sh) | Whether each repo has a default tip-verify command under `## Test Command`; `--update-grace` drops OK repos from the grace list and never adds | When a grace-list repo gained a default test command; see [references/test-policy.md](references/test-policy.md) |
 | [`scripts/check-test-integrity.sh`](../../scripts/check-test-integrity.sh) | "Did the implementer game the tests?" — deleted / skipped / soloed / weakened existing tests, escaped fixtures/config (see [references/test-integrity-gate.md](references/test-integrity-gate.md)) | After impl, before merge — esp. delegated / `/l5` hetero dispatch |
@@ -123,7 +123,7 @@ Follow references/completeness-gate.md
 
 ### Code Review (always runs)
 
-**Model routing**: resolve via `scripts/resolve-dispatch.sh --role reviewer` — reads `.claude/model-routing-config.md` if present, else defaults from [references/model-routing.md](references/model-routing.md). Do not hardcode defaults in this file.
+**Model routing**: resolve via `scripts/resolve-dispatch.sh --role reviewer` (the resolver reads the project's routing override when one exists); the engine order is configured only in `scripts/lib/routing-table.json` — do not hardcode a routing table in this file.
 
 ```
 Follow references/code-review.md (dispatches per .claude/dispatch-config.md '## Code Review' chain; defaults to autopilot:reviewer when chain unset or no chain entry is dispatchable)

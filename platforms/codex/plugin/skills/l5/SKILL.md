@@ -44,6 +44,8 @@ Codex in this package does not provide `TaskCreate`, `TaskUpdate`, `TaskStop`, n
 branch/session, or a replacement graph. If an exact mapping is unavailable, stop with the existing
 precondition or abort receipt; do not invent another lifecycle authority.
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # /l5 — CEO autonomy, foreman + hetero implementer
 
 > Ladder: the foreman runs `scripts/probe-unknown.js` at every round end, inheriting the unknown-escalation ladder — details: `references/level5-detail.md` § Unknown-escalation ladder inheritance; `ceo-agent/references/depth0-control-loop.md` §6.

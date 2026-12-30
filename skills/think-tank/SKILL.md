@@ -87,7 +87,7 @@ Read codebase context relevant to the topic (architecture docs, domain skills, r
 
 ### Step 3: Parallel Dispatch
 
-**Model routing**: Read `.claude/model-routing-config.md` if it exists; otherwise use defaults from [references/model-routing.md](references/model-routing.md). Think-tank roles are consulted across three families per the PM engine table ([references/model-routing.md](../../references/model-routing.md)); resolve each role's engine from there, `mode: "plan"`.
+**Model routing**: resolve each role's engine via `scripts/resolve-dispatch.sh --role think-tank-role` (the resolver reads the project's routing override when one exists). Think-tank roles are consulted across three families per the engine order in `scripts/lib/routing-table.json` (`foreman_order` / `implementer_order`) — do not hardcode a routing table in this file. Use `mode: "plan"`.
 
 Spawn all roles simultaneously (6 or 3), each agent gets:
 - Role prompt (see [references/role-prompts.md](references/role-prompts.md))
@@ -97,7 +97,7 @@ Spawn all roles simultaneously (6 or 3), each agent gets:
 ```
 Agent({
   subagent_type: "<voltagent-type>",
-  model: "<engine from model-routing>",  // think-tank-role, three families per PM engine table
+  model: "<engine from scripts/resolve-dispatch.sh>",  // think-tank-role, three families per the routing-table.json engine order
   mode: "plan",              // analysis only — no implementation
   prompt: "<role-prompt> + <domain-context> + <topic>",
   run_in_background: true,

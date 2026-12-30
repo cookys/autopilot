@@ -6,6 +6,8 @@ description: >
   Not for: all-Claude (→ /l4), inline (→ /l3).
 ---
 
+> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
+
 # /l5 — CEO autonomy, foreman + hetero implementer
 
 > Ladder: the foreman runs `scripts/probe-unknown.js` at every round end, inheriting the unknown-escalation ladder — details: `references/level5-detail.md` § Unknown-escalation ladder inheritance; `ceo-agent/references/depth0-control-loop.md` §6.

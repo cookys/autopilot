@@ -180,8 +180,16 @@ test('--apply preserves existing file mode and refuses symlinked account path', 
   try {
     assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true);
     assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude-profiles', 'work', 'settings.local.json')), true);
+    // 帳號層的 symlink 指向專案外檔：父目錄仍在帳號層，要擋。
+    const outside = path.join(fakeHome, 'outside-settings.local.json');
+    fs.writeFileSync(outside, '{}');
+    fs.symlinkSync(outside, path.join(fakeHome, '.claude', 'link.local.json'));
+    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude', 'link.local.json')), true);
+    assert.equal(isAccountConfigPath(outside), false);
   }
   finally { process.env.HOME = prev; }
+  const { applySettings } = require('../seat-unused-tools');
+  assert.throws(() => applySettings(path.join(root, 'settings.json'), { unusedMcp: [], unusedSkills: [] }), /settings\.local\.json/);
 });
 
 test('line limit is in bytes: multi-byte line over 32MiB bytes is dropped', () => {

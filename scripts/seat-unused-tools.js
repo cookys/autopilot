@@ -28,6 +28,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 // Assembled from segments: the default config dir name must never appear as a
 // literal in source — the live guard scans for it.
@@ -206,10 +207,12 @@ function realPathOr(p) {
 }
 
 function isAccountConfigPath(file) {
-  const resolved = realPathOr(file);
   const bases = [realPathOr(path.join(os.homedir(), CONFIG_NAME)), realPathOr(path.join(os.homedir(), CONFIG_NAME + '-profiles'))];
   if (process.env.CLAUDE_CONFIG_DIR) bases.push(realPathOr(process.env.CLAUDE_CONFIG_DIR));
-  return bases.some((b) => resolved === b || resolved.startsWith(b + path.sep));
+  // 檢查解析後檔案路徑與其父目錄：檔案本身是 symlink 時，rename 會在
+  // 父目錄（帳號層）留下新檔，單看解析目標會漏。
+  const candidates = [realPathOr(file), path.join(realPathOr(path.dirname(file)), path.basename(file))];
+  return candidates.some((c) => bases.some((b) => c === b || c.startsWith(b + path.sep)));
 }
 
 // 回傳新物件；已停用的不重複加；輸入不被修改。
@@ -230,13 +233,17 @@ function applyToSettingsObject(settings, { unusedMcp, unusedSkills }) {
 }
 
 function applySettings(file, result) {
+  if (path.basename(file) !== 'settings.local.json') {
+    throw new Error(`--apply only writes settings.local.json: ${file}`);
+  }
   if (isAccountConfigPath(file)) {
     throw new Error(`refusing to write account-layer config: ${file}`);
   }
   const current = loadSettings(file);
   const next = applyToSettingsObject(current, result);
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  // wx + 不可預測檔名：預先佈好的 tmp symlink / 檔案不能被截斷或跟隨。
+  const tmp = `${file}.tmp-${crypto.randomBytes(8).toString('hex')}`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   // 保留原檔權限位元（0600 含憑證的 settings 不可因 umask 變 0644）。
   try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch { /* new file: keep default */ }
   fs.renameSync(tmp, file);

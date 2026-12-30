@@ -48,7 +48,11 @@ function load() {
   if (parsed.pace && parsed.implementer_order?.tiers) parsed.pace.implementer_tiers = parsed.implementer_order.tiers;
   if (parsed.pace && seats.length) {
     parsed.pace.priority ||= {};
-    parsed.pace.priority.implementer = seats.map(s => s.key);
+    // Dedupe (first occurrence wins): implementer_order tiers may list the same
+    // runner twice for different models (e.g. two kimi seats); the pace priority
+    // is a runner order, so each runner gets one rung. role_models below still
+    // sees every seat (last one wins, unchanged).
+    parsed.pace.priority.implementer = [...new Set(seats.map(s => s.key))];
     parsed.pace.role_models ||= {};
     parsed.pace.role_models.implementer ||= {};
     for (const seat of seats) parsed.pace.role_models.implementer[seat.key] = seat.model;

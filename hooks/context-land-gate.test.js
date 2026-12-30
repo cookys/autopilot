@@ -1226,6 +1226,34 @@ test('three Stops: prompt, prompt again, then machine handoff stored and clear p
   } finally { rm(t.sb); }
 });
 
+test('confirmed machine handoff does not silence a NEW fire of the same tier', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: t.sb.work });
+    spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'seed'], { cwd: t.sb.work });
+    fs.writeFileSync(path.join(t.sb.work, 'dirty.txt'), 'uncommitted\n');
+    t.state('refire');
+    assert.ok(prompts(stop(t.sb, 'refire', t.env)) >= 1, 'first Stop prompts');
+    assert.ok(prompts(stop(t.sb, 'refire', t.env)) >= 1, 'second Stop prompts again');
+    assert.strictEqual(prompts(stop(t.sb, 'refire', t.env)), 0, 'third Stop writes machine handoff');
+    assert.strictEqual(t.argv().length, 3, 'first handoff clears');
+    // Same tier fires again, newer than the confirmed note (context still over threshold).
+    const statePath = path.join(t.sb.stateDir, 'refire.json');
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    st.landFire.t2 = { at: Date.parse(st.machineHandoff.at) + 50, thr: 150000, blocks: 0 };
+    delete st.landFire.t2.done;
+    fs.writeFileSync(statePath, JSON.stringify(st));
+    const r = stop(t.sb, 'refire', t.env);
+    assert.strictEqual(prompts(r), 0, 're-fire third Stop rewrites machine handoff, no prompt');
+    const st2 = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    assert.strictEqual(st2.machineHandoff.ok, true, 'fresh handoff recorded');
+    assert.strictEqual(st2.machineHandoff.confirmed, true);
+    assert.strictEqual(st2.machineHandoff.attempts, 1, 'attempts restart for the new fire');
+    assert.ok(Date.parse(st2.machineHandoff.at) > Date.parse(st.machineHandoff.at), 'fresh note written for the new fire');
+    assert.strictEqual(t.argv().length, 3, 'clear stays deduplicated within the 10-min window');
+  } finally { rm(t.sb); }
+});
+
 test('three Stops without a fleet seat: machine handoff file written, fourth Stop silent', () => {
   const sb = sandbox();
   try {

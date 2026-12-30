@@ -603,16 +603,23 @@ function main() {
     // would leave the seat occupied. A failed write is retried at most MACHINE_MAX_ATTEMPTS
     // times in total; after that the existing clear path runs anyway (bounded, never stuck).
     const MACHINE_MAX_ATTEMPTS = 3;
-    const prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
+    let prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
     // ok alone is not done: only confirmed === true is done. A write whose same-Stop re-check did not
     // confirm — including legacy states written before the confirmed field existed — must keep
     // re-checking on later Stops, bounded by the same attempts cap.
-    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === true) return; // confirmed; landed path owns the clear
     function confirmMachineNote(seat) {
       invalidateGateMemo();
       const g2 = gateForSeat(seat);
       if (g2 && lib.noteCovers(st, g2, newestFireAt)) { gate = g2; landed = g2.path; return true; }
       return false;
+    }
+    // A confirmed attempt only silences later Stops while its note still covers the newest
+    // fire. A NEW fire after the confirmed note must re-prompt/re-hand-off, not stay silent
+    // forever (guard finding, codex FIX-THEN-SHIP on the restore): re-verify against
+    // newestFireAt; uncovered (or no seat to re-check) falls through to a fresh write.
+    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === true) {
+      if (prevAttempt.seat && confirmMachineNote(prevAttempt.seat)) return; // still covered; landed path owns the clear
+      prevAttempt = null;
     }
     if (prevAttempt && (prevAttempt.attempts || 0) >= MACHINE_MAX_ATTEMPTS) {
       st.machineHandoff = { ...prevAttempt, exhausted: true };

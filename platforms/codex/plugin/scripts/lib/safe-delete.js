@@ -236,9 +236,11 @@ const DEFAULT_RECHECK_DELAY_MS = 2000;
 
 function recheckDelayMs(env = process.env) {
   const raw = env && env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
-  if (raw === undefined || raw === '') return DEFAULT_RECHECK_DELAY_MS;
+  // Strict decimal only: Number(' ') === 0 would silently disable the gap,
+  // and '0x10'/'1e3' are not the documented integer contract.
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return DEFAULT_RECHECK_DELAY_MS;
   const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_RECHECK_DELAY_MS;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_RECHECK_DELAY_MS;
 }
 
 function awaitRecheckDelay(ctx, env = process.env) {

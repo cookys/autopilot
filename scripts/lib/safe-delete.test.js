@@ -649,6 +649,17 @@ test('CLI judge emits one autopilot.safe-delete/1 JSON and does not delete', (t)
   assert.equal(fs.existsSync(other), true);
 });
 
+test('recheckDelayMs parses strictly: whitespace and non-decimal values fall back to the default', () => {
+  assert.equal(SD.recheckDelayMs({}), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: ' ' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '0x10' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '1e3' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '-1' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '0' }), 0);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '37' }), 37);
+});
+
 test('deleteWorktree waits the default 2000ms between judge and pre-delete re-check', (t) => {
   delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
   t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });

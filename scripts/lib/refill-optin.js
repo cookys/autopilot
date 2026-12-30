@@ -111,17 +111,18 @@ function defaultRefillEligible(row, shown, listStatus) {
 }
 
 // Parse one refill-ok.tsv text. Returns { map: Map<id, 'yes'|'no'>, bad: boolean }.
-// A line is: <26-char id> TAB yes|no, extra columns ignored, `#` comments and
-// blank lines skipped. Any malformed line sets bad (the caller treats affected
+// A line is: <26-char id> <whitespace> yes|no (a tab or any run of spaces),
+// extra columns ignored, `#` comments and blank lines skipped, a leading UTF-8
+// BOM stripped. Any malformed line sets bad (the caller treats affected
 // tickets as unmarked and says so); a duplicate id with conflicting values
 // resolves to 'no' (a duplicate with the same value is fine).
 function parseRefillOkList(text) {
   const map = new Map()
   let bad = false
-  for (const raw of String(text || '').split(/\r?\n/)) {
+  for (const raw of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
-    const parts = line.split('\t')
+    const parts = line.split(/\s+/)
     if (parts.length < 2 || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(parts[0].trim())
       || !['yes', 'no'].includes(parts[1].trim())) {
       bad = true

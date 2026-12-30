@@ -579,6 +579,24 @@ class StandbyTest(unittest.TestCase):
         self.assertEqual(e.pending(), [])
         self.assertEqual(len(e.queue()), 1)
 
+    def test_reconcile_empties_pending_skips_harvest_and_queue_lock(self):
+        # 補登移除最後一列 pending 後不得繼續跑完整輪：不跑 harvest、不建 queue 鎖、不選件。
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        e.cfg["harvest_cmd"] = [sys.executable, "-c",
+                                "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('x')", str(e.d / "harvest.ran")]
+        e.write_cfg()
+        (e.d / "state.json").write_text(json.dumps(
+            {"placed": {}, "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0,
+             "notified": {}, "last_run": None,
+             "intents": [{"short": "j1", "engine": "a3b", "placed_at": "2026-12-30T00:00:00+00:00"}]}))
+        r = e.run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(e.state()["placed"]["j1"]["engine"], "a3b")
+        self.assertEqual(e.pending(), [])
+        self.assertFalse((e.d / "harvest.ran").exists())
+        self.assertFalse((e.d / "queue.lock").exists())
+        self.assertEqual(e.queue(), [])
+
     def test_bad_already_in_bad_flag_save_failure_keeps_pending(self):
         # 2: .bad 已存在分支旗標存失敗：保留 pending 列、回非零、不通知。
         e = self.env; e.brief("bad1")

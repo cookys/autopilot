@@ -291,13 +291,19 @@ def run_round(cfg, state, dry, state_path, lock_fd):
 
     # 崩潰補登：只以持久化意圖清單補登 placed（放件前已落盤），
     # 絕不以 queue 現有列推論擁有權。
+    pending_emptied_by_reconcile = False
     if not dry:
         state.setdefault("intents", [])
+        pending_before = read_lines(cfg["pending_path"]) if cfg.get("pending_path") else []
         try:
             reconcile_intents(state, state_path, pending_path=cfg.get("pending_path"))
         except OSError as e:
             errors.append({"cmd": "intent_reconcile", "rc": None, "error": str(e)})
             return finish(save=False)
+        # 補登可能已移除 pending 列；重讀後若有移除且已空，不得跑完整輪。
+        if pending_before and cfg.get("pending_path"):
+            pending_after = read_lines(cfg["pending_path"])
+            pending_emptied_by_reconcile = len(pending_after) < len(pending_before) and not pending_after
 
     def persist_flag(key):
         """通知去重旗標先落盤再通知；寫入失敗回 False，呼叫端不得通知/宣告成功。"""
@@ -359,6 +365,9 @@ def run_round(cfg, state, dry, state_path, lock_fd):
                 return 1
         print(json.dumps(log, ensure_ascii=False))
         return code
+
+    if pending_emptied_by_reconcile:
+        return finish()
 
     if cfg.get("stop_path") and os.path.exists(cfg["stop_path"]):
         return 0  # 什麼都不做

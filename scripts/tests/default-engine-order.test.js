@@ -34,6 +34,7 @@ test('raw table: third tier is grok, minimax, kimi (k3.2-flash first, kimi-for-c
     { key: 'minimax', runner: 'cc-shim', model: 'MiniMax-M4', endpoint: 'minimax' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/k3.2-flash', effort: 'low' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/kimi-for-coding', effort: 'low' },
+    { key: 'glm', runner: 'cc-shim', model: 'glm-5.3', endpoint: 'glm' },
   ]);
   assert.deepEqual(table.pace.priority.implementer, ['agyclaude', 'agy', 'codex', 'grok', 'minimax', 'kimi']);
   assert.equal(table.pace.role_models.implementer.agyclaude, 'claude-opus-5-5-medium');

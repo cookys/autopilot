@@ -32,7 +32,7 @@ test('cloud selection respects quota and skip order', () => {
 });
 
 test('local chains begin with the configured endpoint for each size', () => {
-  for (const [size, endpoint] of Object.entries({ S: 'qwen4_35b_local', M: 'llmgw', L: 'glm_local', S_compile: 'qwen_local' })) {
+  for (const [size, endpoint] of Object.entries({ S: 'qwen4_35b_local', M: 'qwen_local', L: 'llmgw', S_compile: 'qwen_local' })) {
     assert.equal(switchChainForSize(size, table)[0], endpoint);
   }
 });
@@ -75,7 +75,7 @@ test('skipping cloud seats reaches claude', () => {
 });
 test('switch chain respects size', () => {
   const table = routing.load();
-  for (const [size, expected] of Object.entries({ S: 'qwen4_35b_local', M: 'llmgw', L: 'glm_local', S_compile: 'qwen_local' })) assert.equal(switchChainForSize(size, table)[0], expected);
+  for (const [size, expected] of Object.entries({ S: 'qwen4_35b_local', M: 'qwen_local', L: 'llmgw', S_compile: 'qwen_local' })) assert.equal(switchChainForSize(size, table)[0], expected);
 });
 
 }

@@ -105,11 +105,12 @@ const FULL_REASON_LIMIT = 2000;
 function redactSecrets(text) {
   if (typeof text !== 'string' || !text) return text;
   return text
-    // A quoted key ({"Authorization":"Basic …"}) hides the colon behind the quote: mask the
-    // whole quoted key/value so the credential never persists or reaches the next brief
-    // (01MB34Q1 terra second review item 2). Prose containing "Authorization" without a
-    // following := and Bearer/Basic never matches.
-    .replace(/["']?Authorization["']?\s*[:=]\s*["']?(?:Bearer|Basic)\s+[^\s"',;]+/gi, 'Authorization: [REDACTED]')
+    // A quoted key ({"Authorization":"Basic …"} or {"Authorization":"secret-value"}) hides the
+    // colon behind the quote: mask the whole quoted key/value for ANY scheme, not only
+    // Bearer/Basic, so the credential never persists or reaches the next brief
+    // (01MB34Q1 terra reviews item 2 + third-round quoted-authorization-value). Prose
+    // containing "Authorization" without a following := never matches.
+    .replace(/["']?Authorization["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?[^\s"',;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\bAuthorization\s*[:=]\s*(?:Bearer\s+)?[^\s,;'"]+/gi, 'Authorization: [REDACTED]')
     .replace(/\bBearer\s+[^\s,;'"]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');

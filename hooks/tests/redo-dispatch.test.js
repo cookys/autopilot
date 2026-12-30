@@ -701,3 +701,27 @@ test('quoted Authorization Basic credential is redacted in full_reason and the s
   const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
   assert.ok(!logText.includes(cred),'the Basic credential is in the persisted completion record');
 });
+
+// Third-round quoted-authorization-value: a quoted Authorization with a non-Bearer/Basic
+// value must be redacted too, not only scheme-prefixed credentials.
+test('quoted Authorization with a plain value is redacted regardless of scheme', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='secret-value';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: {"Authorization":"${cred}"}`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the credential unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the Authorization value is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the Authorization value reached the second round brief');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(cred),'the Authorization value is in the persisted completion record');
+});

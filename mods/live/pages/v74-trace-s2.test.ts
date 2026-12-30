@@ -224,7 +224,8 @@ test('G04 (5): now, decide, dispatch, review, hygiene and fleet surface broken s
     v74: v74Of({ pm: null, pmFetchedMs: NOW - 12 * MIN, pmError: 'pm daemon down', ages: { now: NOW - 12 * MIN }, errors: { now: 'pm daemon down' } }),
   })
   const nowFail = v74BodyStatusRow(pageOf('now'), nowFailCtx)!
-  expect(nowFail.some(s => s.color === PALETTE.broken && s.text.includes('pm daemon down'))).toBe(true)
+  expect(nowFail.some(s => s.color === PALETTE.broken && s.text.includes('讀取失敗'))).toBe(true)
+  expect(segsText(nowFail)).not.toContain('pm daemon down')
   expect(segsText(nowFail)).toContain('12 分')
   expect(v74TitleSegs(pageOf('now'), nowFailCtx, { text: '現況' }).some(s => s.color === PALETTE.broken)).toBe(false)
 
@@ -250,7 +251,8 @@ test('G04 (5): now, decide, dispatch, review, hygiene and fleet surface broken s
   const fleetErr = v74BodyStatusRow(pageOf('fleet'), ctxOf({
     v74: v74Of({ fleetError: 'exit 1', ages: { fleet: NOW - 9 * MIN }, errors: { fleet: 'exit 1' } }),
   }))!
-  expect(fleetErr.some(s => s.color === PALETTE.broken && s.text.includes('exit 1'))).toBe(true)
+  expect(fleetErr.some(s => s.color === PALETTE.broken && s.text.includes('讀取失敗'))).toBe(true)
+  expect(segsText(fleetErr)).not.toContain('exit 1')
   expect(segsText(fleetErr)).toContain('9 分')
 
   const hygMissing = v74BodyStatusRow(pageOf('hygiene'), ctxOf({

@@ -18,6 +18,7 @@
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ALIAS_RE } = require('./lib/account-registry');
+const { tmuxEnv } = require('./lib/tmux-env');
 
 const ACCOUNT_CLI = path.join(__dirname, 'claude-account.js');
 const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
@@ -64,7 +65,7 @@ function main(argv, deps) {
   if (o.session) tmuxArgs.push('-t', o.session + ':');
   tmuxArgs.push(cmd);
   if (o.dryRun) { out(['tmux', ...tmuxArgs.slice(0, -1), cmd].join(' ')); return 0; }
-  const r = run('tmux', tmuxArgs, { stdio: 'ignore' });
+  const r = run('tmux', tmuxArgs, { stdio: 'ignore', env: tmuxEnv(process.env) });
   if (r.error || r.status !== 0) { err('tmux_failed'); return 5; }
   out(`reopened alias=${label} window=${o.session || 'current'}:${window}`);
   return 0;

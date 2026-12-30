@@ -64,6 +64,23 @@ test('invalid alias / usage exit 2 with no tmux call', () => {
   fx.cleanup();
 });
 
+// Mounted seat (tmux-env.sh hid the shared server): TMUX is unset and
+// TMUX_TMPDIR is the sandbox marked by FLEET_TMUX_SANDBOX. A bare tmux would
+// hit the empty sandbox (exit 5); the spawn must go through tmuxEnv so the
+// fake tmux sees the restored real server.
+test('mounted env: tmux spawn env restores TMUX from FLEET_TMUX via tmuxEnv', () => {
+  const { fx, cap } = setup();
+  try {
+    const env = { ...fx.env, FLEET_TMUX: '/real,1,0', FLEET_TMUX_SANDBOX: '/sb', TMUX_TMPDIR: '/sb', TMUX_PANE: '%1' };
+    delete env.TMUX;
+    const r = spawnSync(process.execPath, [TOOL, '--alias', 'spare', '--cwd', '/work/x', '--session', 's1'], { env, encoding: 'utf8', stdin: 'ignore' });
+    assert.strictEqual(r.status, 0, r.stderr);
+    const seen = JSON.parse(captured(cap).trim().split('\n')[0]);
+    assert.strictEqual(seen.env.TMUX, '/real,1,0');
+    assert.ok(!('TMUX_TMPDIR' in seen.env) || seen.env.TMUX_TMPDIR !== '/sb' || seen.env.FLEET_TMUX_TMPDIR, 'stale sandbox TMUX_TMPDIR must not leak without a FLEET_TMUX_TMPDIR');
+  } finally { fx.cleanup(); }
+});
+
 test('NEG N11: lane-reopen.js itself mutated to pass the token with new-window -e is caught by the real-path predicate', () => {
   const { fx, cap } = setup();
   // A copy of scripts/ whose lane-reopen.js hands the token to tmux via -e: the deliberately broken tool.

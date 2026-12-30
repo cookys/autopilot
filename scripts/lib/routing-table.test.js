@@ -118,6 +118,12 @@ test('explicit inkling2 is not substituted by the shared llmgw model override', 
   assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: shared }).model, 'glimmer-1.5');
   const flipped = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'inkling2' });
   assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: flipped }).model, 'glimmer-1.5');
+  // A gateway-served variant name (not another engine) is kept: the gateway
+  // may serve glimmer-1.5-q4 while the row names glimmer-1.5.
+  const variant = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5-q4' });
+  assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: variant }).model, 'glimmer-1.5-q4');
+  const variant2 = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_INKLING2_MODEL: 'inkling2-kv4' });
+  assert.equal(implementerEngine('inkling2', { role: 'implementer', explicit: true, env: variant2 }).model, 'inkling2-kv4');
   // inkling2 has its own override, independent of the shared llmgw one.
   const own = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_INKLING2_MODEL: 'inkling2', AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5' });
   assert.equal(implementerEngine('inkling2', { role: 'implementer', explicit: true, env: own }).model, 'inkling2');

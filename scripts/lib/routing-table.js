@@ -261,12 +261,18 @@ function implementerEngine(name, opts = {}) {
   // An explicit request names its model: a shared endpoint override (e.g.
   // AUTOPILOT_ENDPOINT_LLMGW_MODEL=glimmer-1.5 on llmgw) must not silently
   // substitute a different model for an explicitly named inkling2 (or vice
-  // versa). Accept the override only when it names this engine itself.
+  // versa). Reject the override only when it names ANOTHER registered engine
+  // (its entry name, key, model or alias); a variant name the gateway actually
+  // serves (e.g. glimmer-1.5-q4) names no other engine and is kept.
   if (opts.explicit && envModel) {
-    const selfNames = [matched.model, matched.key, ...(Array.isArray(matched.aliases) ? matched.aliases : [])]
-      .filter((x) => typeof x === 'string' && x.trim())
-      .map((x) => x.trim().toLowerCase());
-    if (!selfNames.includes(envModel.toLowerCase())) envModel = '';
+    const otherNames = new Set();
+    for (const [entryName, entry] of Object.entries(implementerEngines())) {
+      if (!entry || typeof entry !== 'object' || entry === matched) continue;
+      for (const x of [entryName, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]) {
+        if (typeof x === 'string' && x.trim()) otherNames.add(x.trim().toLowerCase());
+      }
+    }
+    if (otherNames.has(envModel.toLowerCase())) envModel = '';
   }
   const model = envModel || matched.model;
   const foremanEntry = role('foreman');

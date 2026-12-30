@@ -39,6 +39,10 @@ const CAMPAIGN_EVENTS = Object.freeze({
   TERMINAL_FOLLOW_UP: 'terminal_follow_up',
   TERMINAL_STOP: 'terminal_stop',
   RESUMED: 'resumed',
+  // Zero-effect precondition refusal after a mutation lease was acquired: the
+  // lease owner proves no mutation was attempted and returns the campaign to
+  // PREPARED with no live lease, so a reported admission release is truthful.
+  LEASE_RELEASED: 'lease_released',
 });
 // Hard-closed terminals: no further events (including RESUMED) without a new campaign.
 const TERMINAL_STATES = new Set([
@@ -275,6 +279,7 @@ const LEASE_BOUND_EVENTS = new Set([
   CAMPAIGN_EVENTS.MUTATION_FAILED,
   CAMPAIGN_EVENTS.BOUNDARY_REJECTED,
   CAMPAIGN_EVENTS.AWAITING_CONVERGENCE,
+  CAMPAIGN_EVENTS.LEASE_RELEASED,
 ]);
 const EVENT_KEYS = new Set([
   'schema_version',
@@ -350,6 +355,7 @@ const EVENT_PAYLOAD_KEYS = Object.freeze({
     'failure_receipt_digest',
     'possibly_effectful',
   ],
+  [CAMPAIGN_EVENTS.LEASE_RELEASED]: ['zero_effect', 'reason'],
   [CAMPAIGN_EVENTS.BOUNDARY_REJECTED]: [
     'reason',
     'boundary_reason',
@@ -1252,6 +1258,23 @@ function reduceCampaignState(currentState, event) {
     requireScopeCheck(event);
     next.live_lease = null;
     next.phase = CAMPAIGN_STATES.VERTICAL_VERIFICATION;
+  } else if (new Set([
+    CAMPAIGN_STATES.IMPLEMENTING,
+    CAMPAIGN_STATES.REPAIRING,
+  ]).has(currentState.phase)
+      && event.event_type === CAMPAIGN_EVENTS.LEASE_RELEASED) {
+    // Zero-effect only: a precondition refusal before any mutation attempt.
+    // Claiming zero effect for a possibly-effectful round is refused, so a
+    // real mutation can never be laundered through a lease release.
+    requireLease(currentState, event);
+    if (event.payload.zero_effect !== true
+        || typeof event.payload.reason !== 'string'
+        || event.payload.reason.trim() === '') {
+      fail('ZERO_EFFECT_LEASE_RELEASE_REQUIRED',
+        'lease release requires zero-effect proof and a reason');
+    }
+    next.live_lease = null;
+    next.phase = CAMPAIGN_STATES.PREPARED;
   } else if (new Set([
     CAMPAIGN_STATES.IMPLEMENTING,
     CAMPAIGN_STATES.REPAIRING,

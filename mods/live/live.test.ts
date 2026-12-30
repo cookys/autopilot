@@ -8383,6 +8383,14 @@ for (const surface of SURFACES) {
     expect(w.box.text).toBe('q' + OPT_FILL)
     expect(w.toasts.join()).toContain('不會關卡')
   })
+  test('bandinput: two presses at once put the reply in the box once (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, ['opt:d-4290499d:1'], 40)
+    await Promise.all([drawShell($, 160, ['fill'], 40), drawShell($, 160, ['fill'], 40)])
+    expect(w.fills.length).toBeGreaterThan(0)
+    expect(w.box.text).toBe(OPT_FILL)
+  })
   test('bandinput: an untouched fill gives way to the next one, a changed pick on a typed-in reply does not (' + surface + ')', async ($, on) => {
     const w = fillWorld(on)
     await start($, surface)

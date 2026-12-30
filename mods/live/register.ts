@@ -2764,7 +2764,12 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
 // reply head is the FIRST line (hooks/advisory-relay.js), so a reply added to a box that already is a reply adds its card line only, and one put under other words says so.
 // A box that still holds exactly the last fill has nothing of the owner's in it: the new text takes its place.
 let lastFill: string | null = null
-async function fillPrompt($: EngineInterface, text: string): Promise<void> {
+// One fill at a time: a second press reads the box only after the first one has written it.
+let fillTurn: Promise<void> = Promise.resolve()
+function fillPrompt($: EngineInterface, text: string): Promise<void> {
+  return (fillTurn = fillTurn.catch(() => {}).then(() => fillOnce($, text)))
+}
+async function fillOnce($: EngineInterface, text: string): Promise<void> {
   const draft = await $.prompt.read().then(d => d.text, () => null)
   const reply = text.startsWith(DECIDE_REPLY_HEAD + '\n')
   const refused = (why: string) => $.ui.toast(reply ? tr('shell.fill_refused', { why }) : tr('console.command.fill_refused'))

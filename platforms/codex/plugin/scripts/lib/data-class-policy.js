@@ -439,7 +439,12 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
     // repo's own lane judgment is what is being enforced and the origin is allowlisted; a
     // --lane-only call (no repo) leaves it unset and the exception inert. transcript and
     // hard-closed classes returned earlier.
-    const repoCodeOk = repoCodeException === true && info.data_class === 'private';
+    // Both fleet exceptions below (the repo-origin code exception and the
+    // DeepSeek endpoint exception) are code-only: a declared non-code data
+    // class (host facts, operator private data, ...) never uses them. An
+    // omitted --data-class defaults to code, as elsewhere in this gate.
+    const isCodeClass = !dataClass || String(dataClass).trim().toLowerCase() === 'code';
+    const repoCodeOk = repoCodeException === true && info.data_class === 'private' && isCodeClass;
     const laneFams = repoCodeOk ? privateLaneCodeFamilies() : [];
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
@@ -462,7 +467,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       // DeepSeek alone goes through the endpoint judgment above (rostered model
       // on a private-address in-code endpoint, fleet code only); other barred
       // families keep the pre-existing local-endpoint-name release.
-      if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam) && fam !== 'deepseek') || (fam === 'deepseek' && (localFleetCodeException === true || FLEET_CODE_LANES.has(String(lane || '').trim().toLowerCase())) && isRosteredLocalModelOnPrivateAddress(endpoint, n))) continue;
+      if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam) && fam !== 'deepseek') || (fam === 'deepseek' && isCodeClass && (localFleetCodeException === true || FLEET_CODE_LANES.has(String(lane || '').trim().toLowerCase())) && isRosteredLocalModelOnPrivateAddress(endpoint, n))) continue;
       if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
       if (repoCodeOk && laneFams.includes(fam)) continue;
       // A published local endpoint (shared judgment) makes an unknown-family

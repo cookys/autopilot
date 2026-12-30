@@ -90,6 +90,21 @@ test('data-class: cloud DeepSeek and endpoint-less DeepSeek stay refused', () =>
   assert.equal(bare.status, 3, 'DeepSeek without the llmgw endpoint must stay refused');
 });
 
+test('data-class: DeepSeek fleet exception requires code data class', () => {
+  const env = sandboxEnv();
+  const fleet = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
+  const args = ['--engine', 'DeepSeek-V4.1-Flash', '--runner', 'local', '--endpoint', 'llmgw'];
+  // code (explicit and default when --data-class is omitted) still passes.
+  assert.equal(checkLane(env, fleet, [...args, '--data-class', 'code']).status, 0);
+  assert.equal(checkLane(env, fleet, args).status, 0);
+  // A non-code data class on a fleet repo must stay refused: the fleet
+  // exceptions are code-only (host facts / operator private data included).
+  for (const dc of ['private', 'infra']) {
+    const r = checkLane(env, fleet, [...args, '--data-class', dc]);
+    assert.equal(r.status, 3, `non-code data class ${dc} must stay refused: ${r.stderr}`);
+  }
+});
+
 test('cn gate: local llmgw DeepSeek allowed, cloud opencode DeepSeek barred', () => {
   const env = sandboxEnv();
   const gate = require('./cn-model-dispatch-gate');

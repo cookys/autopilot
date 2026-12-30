@@ -218,7 +218,7 @@ _worker_env_file_write || exit 10
 _worker_env_file_arm_traps
 _worker_env_file_start_deleter
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
-sleep 30`);
+exec sleep 30`);
   const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
   const fp = path.join(path.dirname(h), 'filepath');
   const deadline = Date.now() + 5000;
@@ -232,3 +232,20 @@ sleep 30`);
   assert.strictEqual(fs.existsSync(envFile), false, 'deleter must delete after SIGKILL');
 });
 
+
+test('ignored TERM stays ignored after arming', () => {
+  const { h } = harness(FILES[0], `
+trap '' TERM
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+kill -TERM $$
+printf alive > "$(dirname "$0")/alive"`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h);
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(path.join(dir, 'alive')) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(path.join(dir, 'alive')), 'SIGTERM must stay ignored');
+  child.unref();
+});

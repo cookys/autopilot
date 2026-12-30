@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-usage-metrics-push-fr.md@0b59ff72498e2a1df06187042935029e2bd76658#usage-metrics-push-fr",
+  "plan_base_sha": "0b59ff72498e2a1df06187042935029e2bd76658",
+  "trio_artifact": "trio-usage-metrics-push-fr.json",
+  "pm_ruling": "01MB24PRQ1YX1SF10QCYGMB4X5",
+  "note": "PM ruling 01MB24PRQ1YX1SF10QCYGMB4X5: one single-seat SHIP-AS-IS review (of a31c650b0f901c39dd10a56eaf00db7753a5e0e8) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "usage-metrics-push-fr",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a31c650b0f901c39dd10a56eaf00db7753a5e0e8",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/usage-metrics-push.js (imports, log readers, NAME_RE filtering, total/unspecified row logic, error handling, sendRows streak cap), scripts/systemd/hook-usage-rollup.service, scripts/hook-usage-rollup.js, platforms/codex/plugin copies, scripts/usage-metrics-push.test.js, scripts/dispatch-usage-push.test.js, docs; evidence=stateDir(env) and roll(env, now) interfaces match and pass sandbox tests (usage-metrics-push 20/20, dispatch-usage-push 14/14, hook-usage-rollup 32/32), only structured metric fields are read with NAME_RE validation and sanitized error codes so no commands/paths/seats/sessions/empty names leak, rule=total merges denies into the total row (line 247, test 18) and denied>0 && blocked>0 emits rule=unspecified denies=0 when not already present (line 250, test 3), ExecStart=-/usr/bin/env timeout 60 isolates push failures/timeouts below TimeoutStartSec=120, and all three platforms/codex/plugin copies match root blob hashes (674651d05, 2ce5f92f7, c1a11617e); conclusion=all spec checkpoints and prior-round fixes are satisfied with no concrete reachable defect remaining",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-g4BH1c",
+      "error": null,
+      "usage": {
+        "total_tokens": 40700,
+        "input_tokens": 25340,
+        "output_tokens": 15360,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "aa34466e2854c15bc563c6b51b500743b98269a54794a7741378c079af1fcbc4",
+      "head_sha": "a31c650b0f901c39dd10a56eaf00db7753a5e0e8",
+      "read_sha": "a31c650b0f901c39dd10a56eaf00db7753a5e0e8",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/hook-usage-rollup.js",
+      "mode": "100644",
+      "before": "9402affe043abb3266f8a0d6389ca3ab99c5ffd8",
+      "after": "674651d0595f44a85c4b462ee6a2ff577501fcdc"
+    },
+    {
+      "path": "scripts/systemd/hook-usage-rollup.service",
+      "mode": "100644",
+      "before": "8a64e60a23d9248f31bcd76046fe9272de0756cd",
+      "after": "2ce5f92f7733f708b552a5ba5edb0df2770757cc"
+    },
+    {
+      "path": "scripts/usage-metrics-push.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c1a11617e2f44d669bc9b5ba20b2d7ee809ef61b"
+    }
+  ]
+}

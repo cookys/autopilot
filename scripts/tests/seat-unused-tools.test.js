@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { test } = require('node:test');
+
+const SCRIPT = path.join(__dirname, '../seat-unused-tools.js');
+const { bareSkillName, mcpServerFromToolName, applyToSettingsObject, disabledFromSettings, isAccountConfigPath } =
+  require('../seat-unused-tools');
+
+function run(args, env) {
+  try {
+    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 15000, env: env ? { ...process.env, ...env } : process.env }) };
+  } catch (err) {
+    return { rc: err.status ?? 1, out: (err.stdout || '') + (err.stderr || '') };
+  }
+}
+
+function mkFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-unused-'));
+  const transcripts = path.join(root, 'transcripts');
+  const skills = path.join(root, 'skills');
+  fs.mkdirSync(path.join(transcripts, 'sub'), { recursive: true });
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    fs.mkdirSync(path.join(skills, name), { recursive: true });
+    fs.writeFileSync(path.join(skills, name, 'SKILL.md'), '# x\n');
+  }
+  fs.mkdirSync(path.join(skills, 'nodoc'), { recursive: true }); // no SKILL.md: not in universe
+  const line = (ts, content) => JSON.stringify({ timestamp: ts, message: { content } });
+  fs.writeFileSync(path.join(transcripts, 'a.jsonl'), [
+    line('2026-12-29T10:00:00.000Z', [
+      { type: 'tool_use', name: 'mcp__fleet__send', input: { text: 'secret content must not leak' } },
+      { type: 'tool_use', name: 'Skill', input: { skill: 'autopilot:alpha' } },
+    ]),
+    // outside the 7-day window from --now 2026-12-30: beta must count as unused
+    line('2026-12-20T10:00:00.000Z', [{ type: 'tool_use', name: 'Skill', input: { skill: 'beta' } }]),
+    'not json',
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(transcripts, 'sub', 'b.jsonl'),
+    line('2026-12-29T11:00:00.000Z', [{ type: 'tool_use', name: 'mcp__grok__search', input: {} }]) + '\n');
+  return { root, transcripts, skills };
+}
+
+test('TSV: one row, window cutoff, namespace normalization, subdir scan', () => {
+  const { transcripts, skills } = mkFixture();
+  const r = run(['--seat', 'test-seat', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,grok,unused-one', '--days', '7', '--now', '2026-12-30T12:00:00.000Z']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(r.out.trim(), 'test-seat\tunused-one\tbeta,gamma');
+  assert.ok(!r.out.includes('secret'), 'transcript content must never leak');
+});
+
+test('--json reports used and unused', () => {
+  const { transcripts, skills } = mkFixture();
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['fleet', 'grok']);
+  assert.deepEqual(j.used_skills, ['alpha']);
+  assert.deepEqual(j.unused_mcp, []);
+  assert.deepEqual(j.unused_skills, ['beta', 'gamma']);
+});
+
+test('already-disabled items are excluded and --settings mcpServers joins the universe', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({
+    mcpServers: { plug: {} },
+    permissions: { deny: ['mcp__easel__*'] },
+    skillOverrides: { gamma: 'off' },
+  }));
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,easel', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(r.out.trim(), 's\tplug\tbeta');
+});
+
+test('--apply writes deny + skillOverrides off, preserves other keys, idempotent', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({ env: { K: 'v' }, permissions: { deny: ['Bash'] }, skillOverrides: { keep: 'off' } }, null, 2));
+  const args = ['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,unused-one', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply'];
+  assert.equal(run(args).rc, 0);
+  const first = fs.readFileSync(settings, 'utf8');
+  assert.equal(run(args).rc, 0);
+  assert.equal(fs.readFileSync(settings, 'utf8'), first, 'second --apply must be a no-op');
+  const j = JSON.parse(first);
+  assert.deepEqual(j.permissions.deny, ['Bash', 'mcp__unused-one__*']);
+  assert.equal(j.skillOverrides.beta, 'off');
+  assert.equal(j.skillOverrides.gamma, 'off');
+  assert.equal(j.skillOverrides.keep, 'off');
+  assert.deepEqual(j.env, { K: 'v' });
+});
+
+test('--apply refuses account-layer config paths', () => {
+  const fakeHome = path.join(os.tmpdir(), 'fake-home-unused');
+  const target = path.join(fakeHome, '.claude', 'settings.local.json');
+  const r = run(['--seat', 's', '--transcripts-dir', '/nonexistent', '--apply', '--settings', target], { HOME: fakeHome });
+  // transcripts check fires first (exit 2) — assert the path helper directly instead
+  assert.equal(r.rc, 2);
+  const prev = process.env.HOME;
+  process.env.HOME = fakeHome;
+  try { assert.equal(isAccountConfigPath(target), true); } finally { process.env.HOME = prev; }
+  assert.equal(isAccountConfigPath(path.join(os.tmpdir(), 'proj', 'settings.local.json')), false);
+});
+
+test('pure helpers', () => {
+  assert.equal(bareSkillName('autopilot:handoff'), 'handoff');
+  assert.equal(bareSkillName('plain'), 'plain');
+  assert.equal(mcpServerFromToolName('mcp__claude-artifacts__*'), 'claude-artifacts');
+  assert.equal(mcpServerFromToolName('Bash'), null);
+  assert.deepEqual(disabledFromSettings({ permissions: { deny: ['mcp__easel__*'] }, skillOverrides: { x: 'off', y: 'name-only' } }),
+    { mcp: new Set(['easel']), skills: new Set(['x']) });
+  const src = { permissions: { deny: [] }, skillOverrides: {} };
+  const out = applyToSettingsObject(src, { unusedMcp: ['a'], unusedSkills: ['s1'] });
+  assert.deepEqual(src.permissions.deny, [], 'input must not be mutated');
+  assert.deepEqual(out.permissions.deny, ['mcp__a__*']);
+  assert.equal(out.skillOverrides.s1, 'off');
+});
+
+test('>512MiB sparse file does not blow the string limit and still lists unused', () => {
+  const { transcripts, skills } = mkFixture();
+  const big = path.join(transcripts, 'big.jsonl');
+  const fd = fs.openSync(big, 'w');
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [] } }) + '\n');
+  // 稀疏擴充到 520MiB：整份讀成字串會撞 V8 上限，流式讀不受影響。
+  fs.ftruncateSync(fd, 520 * 1024 * 1024);
+  fs.writeSync(fd, '\n' + JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n', 520 * 1024 * 1024);
+  fs.closeSync(fd);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,late,never', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['fleet', 'grok', 'late']);
+  assert.deepEqual(j.unused_mcp, ['never']);
+});
+
+test('single-tool deny does not count as server disabled; future and null records handled', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: ['mcp__easel__delete'] } }));
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    'null\n' +
+    JSON.stringify({ timestamp: '2027-01-01T00:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__future__ping', input: {} }] } }) + '\n');
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'easel,future', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.unused_mcp, ['easel', 'future']);
+  assert.deepEqual(disabledFromSettings({ permissions: { deny: ['mcp__easel__delete', 'mcp__grok__*'] } }).mcp, new Set(['grok']));
+});
+
+test('--apply preserves existing file mode and refuses symlinked account path', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({}));
+  fs.chmodSync(settings, 0o600);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'unused-one', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(fs.statSync(settings).mode & 0o777, 0o600);
+
+  const fakeHome = path.join(os.tmpdir(), 'fake-home-symlink-unused');
+  fs.rmSync(fakeHome, { recursive: true, force: true });
+  fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+  const alias = path.join(fakeHome, 'alias');
+  fs.symlinkSync(path.join(fakeHome, '.claude'), alias);
+  const prev = process.env.HOME;
+  process.env.HOME = fakeHome;
+  try {
+    assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true);
+    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude-profiles', 'work', 'settings.local.json')), true);
+    // 帳號層的 symlink 指向專案外檔：父目錄仍在帳號層，要擋。
+    const outside = path.join(fakeHome, 'outside-settings.local.json');
+    fs.writeFileSync(outside, '{}');
+    fs.symlinkSync(outside, path.join(fakeHome, '.claude', 'link.local.json'));
+    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude', 'link.local.json')), true);
+    assert.equal(isAccountConfigPath(outside), false);
+  }
+  finally { process.env.HOME = prev; }
+  const { applySettings } = require('../seat-unused-tools');
+  assert.throws(() => applySettings(path.join(root, 'settings.json'), { unusedMcp: [], unusedSkills: [] }), /settings\.local\.json/);
+});
+
+test('line limit is in bytes: multi-byte line over 32MiB bytes is dropped', () => {
+  const { transcripts, skills } = mkFixture();
+  const big = path.join(transcripts, 'mb.jsonl');
+  const fd = fs.openSync(big, 'w');
+  // 12M × 3 bytes = 36MiB bytes, but only 12M UTF-16 units — char-length check would keep it.
+  fs.writeSync(fd, Buffer.from('{"timestamp":"2026-12-29T10:00:00.000Z","message":{"content":[{"type":"tool_use","name":"mcp__mb__ping","input":{"x":"' + '€'.repeat(12 * 1024 * 1024) + '"}}]}}\n'));
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__after__ping', input: {} }] } }) + '\n');
+  fs.closeSync(fd);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'mb,after', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['after', 'fleet', 'grok']);
+});
+
+test('server names containing __, symlinked skill dirs, --apply initializes missing settings', () => {
+  const { root, transcripts, skills } = mkFixture();
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__data__warehouse__query', input: {} }] } }) + '\n');
+  const shared = path.join(root, 'shared-skill');
+  fs.mkdirSync(shared, { recursive: true });
+  fs.writeFileSync(path.join(shared, 'SKILL.md'), '# x\n');
+  fs.symlinkSync(shared, path.join(skills, 'linked-skill'));
+  const settings = path.join(root, 'settings.local.json'); // intentionally missing
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'data__warehouse,other', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['data__warehouse', 'fleet', 'grok']);
+  assert.deepEqual(j.unused_mcp, ['other']);
+  assert.ok(j.unused_skills.includes('linked-skill'), 'symlinked skill dir counts');
+  const written = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.deepEqual(written.permissions.deny, ['mcp__other__*']);
+
+  // 歧義前綴 foo / foo__bar：mcp__foo__bar__query 保守算兩者都用過。
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__foo__bar__query', input: {} }] } }) + '\n');
+  const amb = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'foo,foo__bar', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(amb.rc, 0, amb.out);
+  assert.deepEqual(JSON.parse(amb.out).unused_mcp, []);
+});
+
+test('missing transcripts-dir exits 2', () => {
+  const r = run(['--seat', 's', '--transcripts-dir', '/definitely/not/here']);
+  assert.equal(r.rc, 2);
+});

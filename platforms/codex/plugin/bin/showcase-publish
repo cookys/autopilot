@@ -1,0 +1,16 @@
+#!/bin/sh
+# Thin wrapper around the embedded standalone publisher:
+#   python3 <this dir>/portal-standalone/bin/portal showcase "$@" --json
+# Appends --json unless the caller already passed it; never adds --force.
+# Configuration (PORTAL_URL / PORTAL_INTAKE_ADDRESS, or client.toml) is
+# read by the publisher itself — no values are baked in here.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+has_json=0
+for arg in "$@"; do
+  if [ "$arg" = "--json" ]; then has_json=1; fi
+done
+if [ "$has_json" -eq 1 ]; then
+  exec python3 "$dir/portal-standalone/bin/portal" showcase "$@"
+else
+  exec python3 "$dir/portal-standalone/bin/portal" showcase "$@" --json
+fi

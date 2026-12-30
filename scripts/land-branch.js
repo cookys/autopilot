@@ -1039,6 +1039,7 @@ function emit(logPath, git, result, code) {
   if (result.writeback) payload.writeback = result.writeback;
   if (result.handin) payload.handin = result.handin;
   if (result.task) payload.task = result.task;
+  if (result.showcase) payload.showcase = result.showcase;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
   process.exit(code);
 }
@@ -1359,7 +1360,8 @@ function main() {
       notPushed: true,
     });
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task }, 0);
+    const showcase = runShowcaseAfterMerge(opts, git);
+    finish({ status: 'merged_not_pushed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task, showcase }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -1424,7 +1426,8 @@ function main() {
   // The [stage:merged] progress line only: no release wait (the [land] line
   // above is the post-merge record).
   noteMerged(git, opts.fleetTask);
-  finish({ status: 'landed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task }, 0);
+  const showcase = runShowcaseAfterMerge(opts, git);
+  finish({ status: 'landed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task, showcase }, 0);
 }
 
 // The base ref moved after the review: merge it into the local merge so the push carries
@@ -1448,6 +1451,32 @@ function mergeMovedBase(git, opts, logPath) {
   }
   fs.appendFileSync(logPath, `absorbed moved base ${opts.baseRef} into ${head} -> ${headSha(git)}\n`);
   return { status: 'ok' };
+}
+
+// Post-merge showcase republish (showcase/ only). Never throws and never
+// changes the merge's exit code/status: the result rides the final JSON as
+// `showcase`, and with a fleet task a non-skipped result also gets one
+// `[showcase]` task comment through land-writeback's writeTaskComment
+// (which resolves the fleet binary itself).
+function runShowcaseAfterMerge(opts, git) {
+  try {
+    const top = git(['rev-parse', '--show-toplevel']);
+    const repo = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : process.cwd();
+    const result = require('./lib/showcase-publish').publishShowcase({ repo, mergeSha: headSha(git) });
+    if (result && result.status !== 'skipped'
+      && typeof opts.fleetTask === 'string' && /^[0-9A-Z]{26}$/.test(opts.fleetTask.trim())
+      && process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT !== '1') {
+      try {
+        const text = result.status === 'published' && result.url
+          ? `[showcase] published: ${result.url}`
+          : `[showcase] ${result.status}: ${result.detail || ''}`;
+        require('./lib/land-writeback').writeTaskComment(opts.fleetTask.trim(), text);
+      } catch { /* a comment problem never fails the land */ }
+    }
+    return result || { status: 'skipped' };
+  } catch (error) {
+    return { status: 'failed', detail: error && error.message ? error.message : String(error) };
+  }
 }
 
 function noteMerged(git, taskId) {

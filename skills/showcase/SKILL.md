@@ -19,11 +19,26 @@ description: >
 - **發**：多步驟的成果、進度表、需要操作員看頁面或做決定的事。
 - **不用發**：一行就能講完的結果——直接回覆，不發頁。
 
+## SHOWCASE.json 的 `log`
+
+`log` 是必填的純字串陣列（3 到 5 條），卡片說明取第一條字串；寫給外行看的白話，不寫術語、單號或提交碼。`images` 也是純字串陣列（資料夾相對路徑，最多 4 個）——`log`、`images` 一律純字串陣列，不要寫成物件。欄位細節見 [references/publish.md](references/publish.md)。
+
 ## 流程
 
-1. 填 `SHOWCASE.json`；指令與欄位見 [references/publish.md](references/publish.md)。
-2. 照 [references/page-layout.md](references/page-layout.md) 排頁面（大螢幕優先、第一屏先講結果）。
-3. 用 portal 的發布指令送出。
+1. 只有自製頁（試玩、3D、報表）才由席位自己放進 repo 的 `showcase/` 資料夾，照 [references/page-layout.md](references/page-layout.md) 排頁面（大螢幕優先、第一屏先講結果）；指令與欄位見 [references/publish.md](references/publish.md)。
+2. 進度由單子自動產生、席位不手寫進度；只發完成結果、最多三項——未完成的步驟不列進成果頁。
+3. 用內嵌發布器發出（見下）。
 4. 拿固定網址回報到單上。
 
-同一件事之後更新同一頁（同一網址），不另開新頁。
+同一件事之後更新同一頁（同一網址），不另開新頁。合併動到 `showcase/` 時，land-branch 會自動重發同一網址，席位不用再手動發。
+
+## 發布入口
+
+```
+bin/showcase-publish <資料夾>
+```
+
+- 發布器已隨外掛內嵌（`bin/portal-standalone/`）；入口 `bin/showcase-publish <含 SHOWCASE.json 的資料夾>`，等同 `./bin/portal showcase <資料夾> --json`。
+- 需求：Python 3.11+、`fleet` 在 PATH、`gitleaks` v8.21.2。設定只用環境變數 `PORTAL_URL` / `PORTAL_INTAKE_ADDRESS` 或 `client.toml`（`$XDG_CONFIG_HOME/portal/client.toml`）；文件與原始碼一律不放實際網址／收件地址值。
+- 成功回 `ok` + 固定網址 `/open/<32 碼 hex>`，同一席重發網址不變；合併動到 `showcase/` 由 land-branch 自動重發。
+- 機密掃描跑不起來時拒絕送出，不要加 `--force`；失敗就在單上回報錯誤原文，不另開網頁服務代替。

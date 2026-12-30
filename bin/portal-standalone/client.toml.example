@@ -1,0 +1,5 @@
+# portal client 設定範例。複製到 $XDG_CONFIG_HOME/portal/client.toml
+# （預設 ~/.config/portal/client.toml），把下面兩個值改成這台 portal
+# 伺服器與收件地址。只放網址與收件地址，不要放任何金鑰或憑證。
+url = "https://portal.example.test"
+intake_address = "example/portal/fleet-cli"

@@ -294,6 +294,19 @@
       "summary": "Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20."
     },
     {
+      "name": "AUTOPILOT_LIVE_PAINTER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "mods/live/register.ts"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "01MB34RQ docked panel: names a drawing under mods/live/dock/ (painter.ts); unset = the built-in one. probe is the test drawing."
+    },
+    {
       "name": "AUTOPILOT_LIVE_V5",
       "kind": "env",
       "audience": "internal",

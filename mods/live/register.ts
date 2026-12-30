@@ -80,9 +80,13 @@ import type { Card } from './shell'
 import type { LeftItem } from './shell'
 import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
-import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
+import { drawDock } from './dock/draw'
+import { painterNamed } from './dock/painter'
+import type { DockFrame, DockPainter, DockView } from './dock/types'
+import { buildDockView } from './dock/view'
+import { paneRank, focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { PANE_COLS, WIDE_MIN_ROWS, decideDockFor, wideNext } from './wide/geometry'
+import { PANE_COLS, WIDE_MIN_COLS, WIDE_MIN_ROWS, decideDockFor, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -110,7 +114,7 @@ import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { ASKS_LIST_TAIL, awaitingArgv, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
 import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
-import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
+import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_KEY, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
 import { boxFrameRows, dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
@@ -2192,7 +2196,7 @@ async function pruneDecide($: EngineInterface, listed: ReadonlySet<string>, ok: 
   const drop = [...ids].filter(gone)
   if (drop.length === 0) return
   const keep = <V,>(o: Record<string, V>): Record<string, V> => Object.fromEntries(Object.entries(o).filter(([id]) => !drop.includes(id)))
-  await update($, DECIDE, s => ({ ...s, picks: keep(s.picks), notes: keep(s.notes), sent: keep(s.sent), hold: keep(s.hold ?? {}), fixing: keep(s.fixing ?? {}), dismissed: keep(s.dismissed ?? {}) }))
+  await update($, DECIDE, s => ({ ...s, picks: keep(s.picks), notes: keep(s.notes), sent: keep(s.sent), hold: keep(s.hold ?? {}), fixing: keep(s.fixing ?? {}), dismissed: keep(s.dismissed ?? {}), ...(s.done === undefined ? {} : { done: keep(s.done) }) }))
   if (draftNotes !== null) {
     let changed = false
     for (const id of drop) {
@@ -3757,7 +3761,15 @@ export function registerLive(on: Parameters<Register>[0]): void {
         bandExpand = { ...bandExpand, expanded: true, manualExpanded: true, activePage: id }
         void pageOpen(id as BandPageId)
       }
+      dockBand = { input: oneRowInput, speeds: steps.slice(-5).map(s => s.tps) }
       const oneRow = OneRowBand(el, layoutOneRowBand(oneRowInput, columns, t), onOneRowSegment, () => { void togglePane() }, showBox ? undefined : { onPage: onOneRowPage })
+      // 01MB34RQ: a painter may draw the folded panel's row itself (wide terminals, where the panel docks); clicks only, no key is bound there.
+      const painter = showBox || columns < WIDE_MIN_COLS ? null : await dockPainter($)
+      if (painter?.paintFolded !== undefined) {
+        const view = await dockViewNow($, await v74CtxOf($, true), await $.clock.now(), false)
+        const frame = painter.paintFolded(view, { cols: columns, rows: 1 })
+        if (frame !== null) return paintedTree($, e as never, frame, view, { cols: columns, rows: 1 }, 0, false)
+      }
       // Folded (no box) is exactly one row: the ask and history rows draw only in the expanded page (paneTree askRows).
       if (!showBox) return stackRows(el, [oneRow])
       const page = await paneTree($, e as never, false, height, rows)
@@ -4127,6 +4139,12 @@ export function registerLive(on: Parameters<Register>[0]): void {
   // All live and console tabs share the bottom window; scroll keys move its
   // offset. A host without a frame still receives the event through next(e).
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, ($, e, next) => {
+    if (paintedDock !== null && paintedDock.page === panePage && typeof e.by === 'number' && !decideLocal.textMode) {
+      pageScroll[panePage] = Math.max(0, Math.min(paintedDock.scrollMax, (pageScroll[panePage] ?? 0) + e.by))
+      void saveNav($)
+      void $.ui.invalidate('ui.render')
+      return {}
+    }
     if (panePage === 'decide' && typeof e.by === 'number' && wheelPendingList(pendingScroll, e.by)) {
       void saveNav($)
       void $.ui.invalidate('ui.render')
@@ -4193,7 +4211,17 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // The dock's host allocation is capped by the same wide-terminal reservation as the
   // general path: at 209x51 the host hands bodyRows 50, which would push the panel
   // (50 rows) + band + prompt past the viewport and scroll its header off-screen.
+  const painter = legacy || boxRows !== null || !decideDock ? null : await dockPainter($)
+  if (boxRows === null && !legacy) paintedDock = null
   const dockRows = decideDock && boxRows === null ? dockFrameRows(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport) : null
+  if (painter !== null) {
+    const painted = await paintedPane($, e, painter, v74, { nowMs: decideNow, rows: dockRows ?? 24, epoch })
+    if (painted !== null) {
+      if (paneDocked() && v74Open) serviceWidePaneFocus($)
+      await probePane($, e as never, painted)
+      return painted
+    }
+  }
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },
@@ -4209,6 +4237,38 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
 }
 
 const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
+// 01MB34RQ: the painted dock (mods/live/dock/). The painter only draws; keys, focus, data, sends, drafts and scrolling stay here.
+let paintedDock: { page: PageId; scrollMax: number } | null = null // set while the last dock draw came from a painter
+let dockBand: { input: OneRowInput; speeds: readonly number[] } | null = null // what the one-row band last worked out
+async function dockPainter($: EngineInterface): Promise<DockPainter | null> {
+  return painterNamed(await $.env.get('AUTOPILOT_LIVE_PAINTER').catch(() => undefined))
+}
+async function dockViewNow($: EngineInterface, v74: V74Ctx | undefined, nowMs: number, focused: boolean): Promise<DockView> {
+  return buildDockView({
+    nowMs, page: panePage, tabs: Object.entries(V74_KEY).map(([id, key]) => ({ key, id })), keyboardHeld: v74?.keysHeld ?? focused, scroll: pageScroll[panePage] ?? 0,
+    band: dockBand?.input ?? null, speeds: dockBand?.speeds ?? [], snapshot,
+    pm: v74?.pm ?? pmFeed.status(), pmFetchedMs: pmFeed.fetchedMs(), pmError: pmFeed.error(),
+    cards: v74 === undefined || v74.decide === null ? null : sortDecideCards(v74.decide, nowMs), cardsFetchedMs: decideFeed.fetchedMs(), cardsError: decideFeed.error(),
+    state: decideState, pool: undoDeps($, nowMs).pool(decideState), cursor: decideLocal.cursor, noteOpen: decideLocal.textMode === true, noteDraft: decideLocal.textBuf ?? '', backgroundOpen: decideLocal.bgOpen === true, t: tr,
+  })
+}
+function paintedTree($: EngineInterface, e: { props: any; surface: string }, frame: DockFrame, view: DockView, size: { cols: number; rows: number }, epoch: number, keys = true): unknown {
+  return drawDock($.ui.resolve(e as never) as never, frame, view, size, {
+    key: k => { void frameKey($, k) },
+    page: id => { void panePagePress($, id as PageId) },
+    press: id => { void framePress($, id) },
+    text: v => { decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') },
+  }, { keys, epoch, notePlaceholder: tr('page.decide.act_text'), cancelLabel: tr('page.decide.act_cancel'), rank: paneRank })
+}
+// null = the painter left this page to the built-in drawing
+async function paintedPane($: EngineInterface, e: { props: any; surface: string }, painter: DockPainter, v74: V74Ctx | undefined, o: { nowMs: number; rows: number; epoch: number }): Promise<unknown | null> {
+  const size = { cols: paneWidth(e.props.bodyColumns), rows: o.rows }
+  const view = await dockViewNow($, v74, o.nowMs, e.props.isFocused === true)
+  const frame = painter.paint(view, size)
+  if (frame === null) return null
+  paintedDock = { page: panePage, scrollMax: Math.max(0, frame.scrollMax ?? 0) }
+  return paintedTree($, e, frame, view, size, o.epoch)
+}
 function scrollPendingPane($: EngineInterface, by: number, queue = false): void {
   const model = queue ? pendingScroll.list : pendingScroll.detail
   // contentRows 0: every step is relative and clamps to one drawn window, so a PgDn walk

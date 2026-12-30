@@ -143,6 +143,59 @@ test('>512MiB sparse file does not blow the string limit and still lists unused'
   assert.deepEqual(j.unused_mcp, ['never']);
 });
 
+test('single-tool deny does not count as server disabled; future and null records handled', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: ['mcp__easel__delete'] } }));
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    'null\n' +
+    JSON.stringify({ timestamp: '2027-01-01T00:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__future__ping', input: {} }] } }) + '\n');
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'easel,future', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.unused_mcp, ['easel', 'future']);
+  assert.deepEqual(disabledFromSettings({ permissions: { deny: ['mcp__easel__delete', 'mcp__grok__*'] } }).mcp, new Set(['grok']));
+});
+
+test('--apply preserves existing file mode and refuses symlinked account path', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({}));
+  fs.chmodSync(settings, 0o600);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'unused-one', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(fs.statSync(settings).mode & 0o777, 0o600);
+
+  const fakeHome = path.join(os.tmpdir(), 'fake-home-symlink-unused');
+  fs.rmSync(fakeHome, { recursive: true, force: true });
+  fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+  const alias = path.join(fakeHome, 'alias');
+  fs.symlinkSync(path.join(fakeHome, '.claude'), alias);
+  const prev = process.env.HOME;
+  process.env.HOME = fakeHome;
+  try { assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true); }
+  finally { process.env.HOME = prev; }
+});
+
+test('line limit is in bytes: multi-byte line over 32MiB bytes is dropped', () => {
+  const { transcripts, skills } = mkFixture();
+  const big = path.join(transcripts, 'mb.jsonl');
+  const fd = fs.openSync(big, 'w');
+  // 12M × 3 bytes = 36MiB bytes, but only 12M UTF-16 units — char-length check would keep it.
+  fs.writeSync(fd, Buffer.from('{"timestamp":"2026-12-29T10:00:00.000Z","message":{"content":[{"type":"tool_use","name":"mcp__mb__ping","input":{"x":"' + '€'.repeat(12 * 1024 * 1024) + '"}}]}}\n'));
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__after__ping', input: {} }] } }) + '\n');
+  fs.closeSync(fd);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'mb,after', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['after', 'fleet', 'grok']);
+});
+
 test('missing transcripts-dir exits 2', () => {
   const r = run(['--seat', 's', '--transcripts-dir', '/definitely/not/here']);
   assert.equal(r.rc, 2);

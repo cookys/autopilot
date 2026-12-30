@@ -105,31 +105,34 @@ function collectJsonlFiles(dir, out = []) {
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
 async function* streamLines(file) {
-  let pending = '';
+  let pending = Buffer.alloc(0);
   let dropping = false;
-  for await (const chunk of fs.createReadStream(file, { encoding: 'utf8' })) {
-    let text = dropping ? '' : pending + chunk;
-    pending = '';
+  for await (const chunk of fs.createReadStream(file)) {
     if (dropping) {
-      const nl = chunk.indexOf('\n');
+      const nl = chunk.indexOf(0x0a);
       if (nl === -1) continue;
       dropping = false;
-      text = chunk.slice(nl + 1);
+      pending = Buffer.alloc(0);
+      // fall through with the rest of this chunk below
+      var rest = chunk.subarray(nl + 1);
+    } else {
+      var rest = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     }
+    pending = Buffer.alloc(0);
     let start = 0;
-    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', start)) {
-      const line = text.slice(start, nl);
+    for (let nl = rest.indexOf(0x0a, start); nl !== -1; nl = rest.indexOf(0x0a, start)) {
+      const lineBuf = rest.subarray(start, nl);
       start = nl + 1;
-      if (line.length > MAX_LINE_BYTES) continue;
-      yield line;
+      if (lineBuf.length > MAX_LINE_BYTES) continue;
+      yield lineBuf.toString('utf8');
     }
-    pending = text.slice(start);
-    if (pending.length > MAX_LINE_BYTES) { pending = ''; dropping = true; }
+    pending = Buffer.from(rest.subarray(start));
+    if (pending.length > MAX_LINE_BYTES) { pending = Buffer.alloc(0); dropping = true; }
   }
-  if (!dropping && pending) yield pending;
+  if (!dropping && pending.length) yield pending.toString('utf8');
 }
 
-async function scanUsed(transcriptsDir, cutoffMs) {
+async function scanUsed(transcriptsDir, cutoffMs, nowMs) {
   const usedMcp = new Set();
   const usedSkills = new Set();
   for (const file of collectJsonlFiles(transcriptsDir)) {
@@ -137,8 +140,9 @@ async function scanUsed(transcriptsDir, cutoffMs) {
       if (!line) continue;
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
+      if (!obj || typeof obj !== 'object') continue;
       const ts = Date.parse(obj.timestamp || '');
-      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      if (!Number.isFinite(ts) || ts < cutoffMs || ts > nowMs) continue;
       const content = (obj.message && obj.message.content) || [];
       if (!Array.isArray(content)) continue;
       for (const block of content) {
@@ -175,8 +179,9 @@ function disabledFromSettings(settings) {
   const deny = ((settings.permissions || {}).deny) || [];
   const mcp = new Set();
   for (const d of deny) {
-    const server = mcpServerFromToolName(String(d).replace(/__\*$/, '__x'));
-    if (server) mcp.add(server);
+    // 只認整個伺服器的 wildcard deny；單一工具 deny（如 mcp__easel__delete）不算停用。
+    const m = /^mcp__(.+?)__\*$/.exec(String(d));
+    if (m) mcp.add(m[1]);
   }
   const skills = new Set();
   for (const [k, v] of Object.entries(settings.skillOverrides || {})) {
@@ -191,10 +196,19 @@ function computeUnused({ mcpUniverse, skillUniverse, usedMcp, usedSkills, disabl
   return { unusedMcp, unusedSkills };
 }
 
+function realPathOr(p) {
+  try { return fs.realpathSync(p); } catch {
+    // 檔不存在時解析父目錄的 symlink，再接 basename。
+    const dir = path.dirname(p);
+    try { return path.join(fs.realpathSync(dir), path.basename(p)); }
+    catch { return path.resolve(p); }
+  }
+}
+
 function isAccountConfigPath(file) {
-  const resolved = path.resolve(file);
-  const bases = [path.join(os.homedir(), CONFIG_NAME)];
-  if (process.env.CLAUDE_CONFIG_DIR) bases.push(path.resolve(process.env.CLAUDE_CONFIG_DIR));
+  const resolved = realPathOr(file);
+  const bases = [realPathOr(path.join(os.homedir(), CONFIG_NAME))];
+  if (process.env.CLAUDE_CONFIG_DIR) bases.push(realPathOr(process.env.CLAUDE_CONFIG_DIR));
   return bases.some((b) => resolved === b || resolved.startsWith(b + path.sep));
 }
 
@@ -223,6 +237,8 @@ function applySettings(file, result) {
   const next = applyToSettingsObject(current, result);
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  // 保留原檔權限位元（0600 含憑證的 settings 不可因 umask 變 0644）。
+  try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch { /* new file: keep default */ }
   fs.renameSync(tmp, file);
 }
 
@@ -240,7 +256,7 @@ async function main(argv) {
   for (const k of Object.keys(settings.mcpServers || {})) mcpUniverse.add(k);
   const disabled = disabledFromSettings(settings);
 
-  const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs);
+  const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs, nowMs);
   const { unusedMcp, unusedSkills } = computeUnused({
     mcpUniverse,
     skillUniverse: skillsUniverse(args.skillsDir),

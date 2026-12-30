@@ -866,7 +866,10 @@ function dispatch(cwd, env, branch, opts = {}) {
     encoding: 'utf8',
     cwd,
     timeout: opts.spawnTimeout || 90000,
-    env,
+    // autoPublish: the entry-owned auto-push flag (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0).
+    // dispatch.js spawns the rail with this; a fixture that sets it exercises the auto path
+    // WITHOUT passing --publish-branch (which would own the push and refuse on failure).
+    env: opts.autoPublish ? { ...env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } : env,
   });
   let parsed = null;
   const stdoutLines = (res.stdout || '').trim().split('\n').filter(Boolean);
@@ -1237,6 +1240,116 @@ process.exit(0);
   assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
   // The diverged remote branch is untouched.
   assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env), divergedSha, combined);
+});
+
+// ── auto-publish (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0) ──
+// dispatch.js spawns the rail with AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and never passes
+// --publish-branch, so the rail must auto-push a committed branch to origin itself. Unlike
+// the explicit path, a failed auto-push does NOT refuse the receipt: committed stays, the
+// unpublished sha is reported, and the bound task gets a comment.
+
+// A local grok stub so the local rail can actually run (writes a file => a real commit).
+const AUTO_PUBLISH_GROK = `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+fs.writeFileSync(process.cwd() + '/deliverable.txt', 'shipped locally\\n');
+process.exit(0);
+`;
+
+test('auto-publish (entry flag): committed run without --publish-branch pushes origin', { timeout: 90000 }, () => {
+  const dir = mk('offload-apub-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // autoPublish only: NO publishBranch — the rail must decide to push on its own.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apub', { autoPublish: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, false, `a landed push must not be flagged\n${combined}`);
+  // The branch landed on origin at exactly the reported commit.
+  const remoteHead = git(originDir, ['rev-parse', 'refs/heads/feat/offload-apub'], env);
+  assert.strictEqual(remoteHead, parsed.commit, combined);
+});
+
+test('auto-publish (entry flag): push failure keeps committed and comments on the task', { timeout: 90000 }, () => {
+  const dir = mk('offload-apubfail-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, mainRepo, originDir, fleetBin } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // Diverge a same-name branch on origin FIRST: the local run's non-force push is rejected.
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-apubdiv'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\n');
+  git(mainRepo, ['add', 'diverged.txt'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'diverged'], env);
+  git(mainRepo, ['push', '-q', 'origin', 'refs/heads/feat/offload-apubdiv'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+  const divergedSha = git(originDir, ['rev-parse', 'refs/heads/feat/offload-apubdiv'], env);
+
+  // A recording fleet stub: every call's argv is appended to its own log, then the call is
+  // delegated to the fixture stub so the verbs the rail depends on (notably `whoami`, which
+  // answers the ctl-host detection) keep working. Replacing the stub outright would make the
+  // rail answer precondition_failed before it ever reaches the closeout.
+  const fleetLog = path.join(dir, 'fleet-rec.log');
+  const fleetFixture = path.join(dir, 'fleet-fixture.sh');
+  fs.copyFileSync(fleetBin, fleetFixture);
+  fs.writeFileSync(fleetBin, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${fleetLog}"\nexec node "${fleetFixture}" "$@"\n`, { mode: 0o755 });
+
+  const taskId = '01MATM9N9QED9CK59VGQ7T1CK0';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apubdiv', { autoPublish: true, fleetTask: taskId });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  // committed is KEPT (unlike --publish-branch, which refuses): the operator needs the sha.
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, `the unpublished commit must still be reported\n${combined}`);
+  assert.strictEqual(parsed.publish_unpublished, true, `a failed auto-push must be flagged\n${combined}`);
+  // The diverged remote branch is untouched (non-force, no history rewrite).
+  assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-apubdiv'], env), divergedSha, combined);
+  // The recovery is bound to the task: a comment naming the branch and the sha.
+  const log = fs.existsSync(fleetLog) ? fs.readFileSync(fleetLog, 'utf8') : '';
+  const commentLines = log.split('\n').filter(l => l.startsWith(`task comment ${taskId}`));
+  assert.ok(commentLines.length >= 1, `expected a task comment on ${taskId}\n${log}`);
+  assert.ok(commentLines.some(l => l.includes('有提交未推')), `the comment must say the commit is unpublished\n${commentLines.join('\n')}`);
+  assert.ok(commentLines.some(l => l.includes('feat/offload-apubdiv')), `the comment must name the branch\n${commentLines.join('\n')}`);
+  // Never the push error text or a URL (a configured remote can be credential-bearing).
+  assert.ok(!/rejected|error:|fatal|https?:\/\//i.test(commentLines.join('\n')), `the comment must carry no push error text or URL\n${commentLines.join('\n')}`);
+});
+
+test('auto-publish (entry flag): without the flag a committed run does not push origin', { timeout: 90000 }, () => {
+  const dir = mk('offload-apuboff-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // No autoPublish and no publishBranch: the pre-existing behaviour (branch stays local).
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apuboff');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, false, combined);
+  const ls = git(originDir, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-apuboff'], env, { allowFail: true, raw: true });
+  assert.notStrictEqual(ls.status, 0, `the branch must NOT reach origin without the flag\n${ls.stdout || ''}`);
+});
+
+test('auto-publish (entry flag): guard refusal marks publish_unpublished without pushing', { timeout: 90000 }, () => {
+  const dir = mk('offload-apubguard-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+  // The public-repo guard refuses publication for an internal (public) repo: the run
+  // still commits, but the receipt must say the branch never reached origin.
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apubguard', { autoPublish: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, true, `guard-refused auto-publish must mark publish_unpublished\n${combined}`);
+  const ls = git(originDir, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-apubguard'], env, { allowFail: true, raw: true });
+  assert.notStrictEqual(ls.status, 0, `a public repo must never be pushed\n${ls.stdout || ''}`);
 });
 
 // KR1 negative control: with the target UNSET the dispatch stays local — the current

@@ -41,7 +41,8 @@ async function host($: any, on: any, o: { painter?: string; claimFails?: readonl
   on('ui.invalidate', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.focus', { plugin: '*' }, () => ({}))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const opens: unknown[] = []
+  on('ui.open', (_: any, e: any) => { opens.push(e); return { value: { isPlaced: true } } })
   on('ui.panes', () => ({ value: [{ id: 'autopilot-live' }] }))
   on('ui.close', () => ({ value: undefined }))
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
@@ -61,7 +62,7 @@ async function host($: any, on: any, o: { painter?: string; claimFails?: readonl
   await $.session.start({ surface: 'terminal', cwd: root })
   await clock.advance(5000)
   await $.command.run({ command: 'live-pane', args: '' })
-  return { clock, posts }
+  return { clock, posts, opens }
 }
 
 // the docked panel at 209x51 (the host gives 93 x 44), driven only through what is on screen
@@ -147,4 +148,36 @@ test('a waiting entry says only what the task says: missing values are null', ()
   expect([unknownRef.who, unknownRef.what]).toEqual([null, 'task:zzz'])
   const card = waitingOf({ ...base, waiting_on: 'card:d-1' }, new Map(), 1000)
   expect([card.who, card.what, card.etaMs]).toEqual([null, 'card:d-1', null])
+})
+
+test('m on a sent card still gets a typing field from the base, so nothing typed reaches the prompt', async ($, on) => {
+  const d = await dock($, on, { painter: 'probe', claimFails: [] })
+  await d.press('2')
+  await d.press('a')
+  await sendAndWait(d)
+  await d.press('m')
+  const tree = await d.draw()
+  expect(walk(tree).filter((n: any) => n.type === 'Input' && n.props?.key === 'v74-note').length).toBe(1)
+  expect(walk(tree).some((n: any) => n.type === 'Button' && n.props?.hotkey !== undefined), 'no letter is bound while typing').toBe(false)
+})
+
+test('the folded row is the painter\'s own too: it draws it, the page keys stay bound, and its collapse action opens the panel', async ($, on) => {
+  const h = await host($, on, { painter: 'probe' })
+  const mount = () => $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows: 20 }, viewport: { columns: 209, rows: 51, isFullscreen: true } })
+  let band = await mount()
+  const open = await band.drawn()
+  if (!walk(open).some((n: any) => n.type === 'Text' && String(n.children?.[0]).startsWith('PROBE folded'))) {
+    await band.press({ key: 'pane-toggle' }) // /live-pane left the panel open: fold it
+    await h.clock.advance(50)
+  }
+  await band.unmount()
+  band = await mount()
+  const tree = await band.drawn()
+  expect(walk(tree).filter((n: any) => n.type === 'Text').map((n: any) => String(n.children?.[0])).some(x => x.startsWith('PROBE folded'))).toBe(true)
+  const digit = walk(tree).find((n: any) => n.type === 'Button' && n.props?.hotkey === '2')
+  expect(digit !== undefined, 'the key that opens the panel is still bound').toBe(true)
+  const before = h.opens.length
+  await band.press({ key: walk(tree).find((n: any) => n.type === 'Button' && String(n.props?.key).startsWith('dk:')).props.key })
+  await h.clock.advance(50)
+  expect(h.opens.length).toBeGreaterThan(before)
 })

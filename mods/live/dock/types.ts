@@ -104,6 +104,7 @@ export type DockDecide = {
   cursor: number // index of the card the keys act on
   noteOpen: boolean // the note input is up
   noteDraft: string // what is typed in it
+  noteSink: string | null // m on a card that takes no note: the line the base shows beside its typing field (the base draws both)
   backgroundOpen: boolean // e: the person asked for the whole background
   willSend: readonly DockSendItem[] // exactly what a send press freezes now; a card not listed here is not sent
   results: readonly DockResult[] // every card that was sent off: counting down, sending, sent, failed (listed or gone from the list)
@@ -143,12 +144,12 @@ export type DockSpan = {
 
 export type DockFrame = {
   rows: readonly (readonly DockSpan[])[] // one entry per terminal row, top first
-  inputRow?: number // where the note input replaces a row while noteOpen; absent = below the last row
+  inputRow?: number // where the note input (or the sink field) replaces a row while noteOpen or noteSink; absent = below the last row
   scrollMax?: number // the largest useful `view.scroll`
   keys?: readonly { key: string; action: DockAction }[] // extra keys beyond the base's own set
 }
 
 export type DockPainter = {
   paint: (view: DockView, size: DockSize) => DockFrame | null // null = leave this page to the built-in drawing
-  paintFolded?: (view: DockView, size: DockSize) => DockFrame | null // the one-row band while the panel is folded
+  paintFolded?: (view: DockView, size: DockSize) => DockFrame | null // the one-row band while the panel is folded (clicks only; the base keeps the built-in row's keys bound)
 }

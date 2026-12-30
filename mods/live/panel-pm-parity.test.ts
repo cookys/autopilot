@@ -149,7 +149,8 @@ for (const where of [{ cols: 209, dock: true }, { cols: 199 }, { cols: 100 }] as
     await h.settle()
     await h.close()
     expect(h.state.box).toBe(DRAFT)
-    if (where.dock) expect(h.state.fills.filter(f => f !== 'replace:' && f !== 'replace:' + DRAFT), 'only park and put back').toEqual([])
+    // 01MB34RQ: parking is a replace with '', putting back an append into the empty box (a key typed since the read stays)
+    if (where.dock) expect(h.state.fills.filter(f => f !== 'replace:' && f !== 'append:' + DRAFT), 'only park and put back').toEqual([])
     else expect(h.state.fills).toEqual([])
   })
 }
@@ -254,8 +255,13 @@ test('pm-parity: a half-typed note survives a resize from the band box to the do
   await h.drawBand(209)
   const note = walk(await h.drawPane(209)).find(n => n.type === 'Input' && n.props?.key === 'v74-note')
   expect(note?.props.value).toBe('keep me')
-  await h.close()
+  // 01MB34RQ: the widened panel is a docked one, so it parks the draft like any docked open; folding it puts the draft back
+  expect(h.state.box).toBe('')
+  await h.press('note:cancel') // w is note text while the field is up
+  await h.key('w')
+  await h.settle()
   expect(h.state.box).toBe(DRAFT)
+  await h.close()
 })
 
 test('pm-parity: after a failed close, m opens the note (not the sink)', async ($: any, on: any) => {

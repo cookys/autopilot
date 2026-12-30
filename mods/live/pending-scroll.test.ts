@@ -61,8 +61,10 @@ test('pending scroll: the real Pane draws the queue and binds p/n, m and unchang
       button.props.onPress()
       expect(pressed.pop(), key).toEqual(routeKey(key, keyState))
     }
-    for (const key of ['p', 'n', 'v', 's']) expect(buttons.some(b => b.props.hotkey === key), key).toBe(false)
-    expect(labels).toContain(locale === 'zh-TW' ? 'Enter 送出' : 'Enter send')
+    for (const key of ['p', 'n', 'v']) expect(buttons.some(b => b.props.hotkey === key), key).toBe(false)
+    // 01MB34RQ: the host Pane cannot count on Enter reaching the send row, so it binds s (keys.ts: the same submit) and its hint names s
+    expect(buttons.filter(b => b.props.hotkey === 's').length, 's').toBe(1)
+    expect(labels).toContain(locale === 'zh-TW' ? 's 送出' : 's send')
     expect(labels).not.toContain('p/n')
   }
 })

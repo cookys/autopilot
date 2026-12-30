@@ -11,6 +11,7 @@ export type DockBase = {
   page: (id: string) => void // tab switch
   press: (id: string) => void // 'submit' goes through the send row's guards
   text: (v: string) => void // the note being typed
+  close: () => void // leave the typing field of a card that takes no note
 }
 export type DockDrawOpts = { keys: boolean; epoch: number; notePlaceholder: string; cancelLabel: string; rank?: Map<string, number> }
 
@@ -27,7 +28,9 @@ export function runDockAction(a: DockAction, base: DockBase): void {
 export function drawDock(el: { Box: El; Text: El; Button?: El; Input?: El }, frame: DockFrame, view: DockView, size: DockSize, base: DockBase, o: DockDrawOpts): unknown {
   const { Box, Text, Button, Input } = el
   const ep = o.epoch > 0 ? ':' + o.epoch : ''
-  const typing = view.page === 'decide' && view.decide.noteOpen && Input !== undefined
+  // the typing field is the base's: a note being written, or the sink of a card that takes none. The painter cannot leave it out.
+  const sink = view.page === 'decide' && Input !== undefined ? view.decide.noteSink : null
+  const typing = sink !== null || (view.page === 'decide' && view.decide.noteOpen && Input !== undefined)
   const cursorId = view.decide.cards?.[view.decide.cursor]?.id
   // Enter sends only when the card under the cursor is one that would go out (B120, the built-in drawing's rule)
   const enterSends = view.page === 'decide' && !typing && view.decide.willSend.some(x => x.id === cursorId)
@@ -46,6 +49,11 @@ export function drawDock(el: { Box: El; Text: El; Button?: El; Input?: El }, fra
   const inputAt = typing ? Math.max(0, Math.min(frame.inputRow ?? frame.rows.length, Math.min(frame.rows.length, size.rows - 1))) : -1
   const rows: unknown[] = []
   for (let i = 0; i < size.rows && (i < frame.rows.length || i === inputAt); i++) {
+    if (i === inputAt && Input !== undefined && sink !== null) {
+      // what is typed is never stored and never reaches the prompt; Enter or the button leaves
+      rows.push(<Box key={'r' + i}><Text wrap="truncate">{sink + ' '}</Text><Input key="v74-note" placeholder="" value="" onInput={() => {}} onSubmit={() => base.close()} autoFocus />{Button === undefined ? null : <Button key={'note:cancel' + ep} plain onPress={() => base.close()}><Text>{o.cancelLabel}</Text></Button>}</Box>)
+      continue
+    }
     if (i === inputAt && Input !== undefined) {
       rows.push(<Box key={'r' + i}><Input key="v74-note" placeholder={o.notePlaceholder} value={view.decide.noteDraft} onInput={(v: string) => base.text(v)} onSubmit={() => base.key({ kind: 'text_save' })} autoFocus />{Button === undefined ? null : <Button key={'note:cancel' + ep} plain onPress={() => base.key({ kind: 'text_cancel' })}><Text>{o.cancelLabel}</Text></Button>}</Box>)
       continue

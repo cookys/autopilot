@@ -28,6 +28,7 @@ export type DockInput = {
   cursor: number
   noteOpen: boolean
   noteDraft: string
+  noteSink: string | null
   backgroundOpen: boolean
   t: T
 }
@@ -82,7 +83,7 @@ function decideOf(i: DockInput): DockDecide {
     results.set(j.id, { id: j.id, title: j.title, ...answerParts(j.answer), status, failure: failureText(j.id, state, i.t), secondsLeft: secondsLeft(j.id, state, i.nowMs) })
   }
   const cursor = cards === null || cards.length === 0 ? 0 : Math.max(0, Math.min(cards.length - 1, i.cursor))
-  return { ageMs: age(i.nowMs, i.cardsFetchedMs), readFailed: i.cardsError !== null, cards, cursor, noteOpen: i.noteOpen, noteDraft: i.noteDraft, backgroundOpen: i.backgroundOpen, willSend, results: [...results.values()] }
+  return { ageMs: age(i.nowMs, i.cardsFetchedMs), readFailed: i.cardsError !== null, cards, cursor, noteOpen: i.noteOpen, noteDraft: i.noteDraft, noteSink: i.noteSink, backgroundOpen: i.backgroundOpen, willSend, results: [...results.values()] }
 }
 
 // A task waits when it says what it waits on, or its state says so.

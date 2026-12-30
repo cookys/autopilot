@@ -27,6 +27,7 @@ function nowRows(view: DockView): DockSpan[][] {
 }
 
 export const probePainter: DockPainter = {
+  paintFolded: (view): DockFrame => ({ rows: [[span('PROBE folded ' + view.decide.willSend.length, { action: { type: 'collapse' } })]] }),
   paint: (view, size): DockFrame | null => {
     if (view.page !== 'decide' && view.page !== 'now') return null
     const body = view.page === 'decide' ? decideRows(view) : nowRows(view)

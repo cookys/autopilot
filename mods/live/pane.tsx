@@ -351,7 +351,8 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
       : []
     // 01MB34RQ: a sent or counting-down card draws no option Button (nor does a letter past its last option), and the host types an
     // unbound letter into the prompt box, taking the keyboard with it. The boxed frame binds these on its bottom border; so does the dock.
-    const cardHot = docked && page.id === 'decide'
+    // Only where the card list is drawn: with no list read (decide null) the page is the "see the band" pointer and binds no card letter (W3).
+    const cardHot = docked && page.id === 'decide' && frame.v74?.decide !== null
       ? (['a', 'b', 'c', 'd', 'e'] as const).filter(l => !used.has(l)).map(l => <Box key={'ck:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l} onPress={() => frame.onKey?.(keys[l])}>{l}</Button></Box>)
       : []
     return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...cardHot, ...scrollHot] : null}</Box>

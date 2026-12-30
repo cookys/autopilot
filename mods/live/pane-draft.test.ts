@@ -42,6 +42,8 @@ async function wideHost($: any, on: any, opts: { cards?: number; optCount?: numb
     fills: [] as any[], // every prompt.fill the mod made, in order
     fillRefused: false as boolean, // prompt.fill answers { isFilled:false }
     fillThrows: false as boolean, // prompt.fill throws
+    typeOnStash: '' as string, // keys the person types while the stash is being written to the store
+    typeBeforeRestore: '' as string, // keys that land just before the draft is filled back
     focusThrows: false as boolean, // (g): a host with no focus API at all — the ask throws instead of resolving
     paneListed: false as boolean, // ui.panes names the docked pane (the host's ledger says it is up)
     failClose: false as boolean, // the card store close (open-decision.js close) exits non-zero
@@ -112,12 +114,17 @@ async function wideHost($: any, on: any, opts: { cards?: number; optCount?: numb
   const applyFill = (e: any) => {
     state.fills.push({ ...e })
     if (state.fillRefused) return { isFilled: false, refusal: 'refused', text: state.inputText, cursor: state.inputCursor }
-    if (e.mode === 'append') { state.inputText += String(e.text ?? ''); state.inputCursor = state.inputText.length }
+    if (state.typeBeforeRestore && e.text) { state.inputText += state.typeBeforeRestore; state.typeBeforeRestore = '' } // a key between the mod's read and its fill
+    if (e.mode === 'append') { state.inputText += String(e.text ?? ''); state.inputCursor = typeof e.cursor === 'number' ? e.cursor : state.inputText.length }
     else { state.inputText = String(e.text ?? ''); state.inputCursor = typeof e.cursor === 'number' ? e.cursor : state.inputText.length }
     return { isFilled: true, text: state.inputText, cursor: state.inputCursor }
   }
   on('prompt.read', () => ({ value: { text: state.inputText, cursor: state.inputCursor } }))
   on('prompt.fill', (_, e: any) => { if (state.fillThrows) throw new Error('prompt.fill failed'); return applyFill(e) })
+  on('state.set', (_: any, e: any, next: any) => {
+    if (state.typeOnStash && e.value?.text === state.inputText) { state.inputText += state.typeOnStash; state.inputCursor = state.inputText.length; state.typeOnStash = '' }
+    return next(e)
+  })
   on('store.get', (_, e: any) => ({ value: store.get(e.key) }))
   on('store.set', (_, e: any) => { store.set(e.key, e.value); return { value: undefined } })
   on('process.run', (_, e: any) => {
@@ -401,6 +408,12 @@ test('pane-draft: the host closing the pane on the person Esc restores the draft
   await onClose(engine, { id: 'autopilot-live', origin: { kind: 'person' } }, async () => ({}))
   expect(box).toEqual({ text: 'esc 之後要回來', cursor: 2 })
 })
+// hand a unit test's parked draft back so the module's stash does not leak into the next test
+async function restoreParked(engine: any) {
+  let onClose: any
+  registerLive(((name: string, ...rest: any[]) => { if (name === 'ui.close') onClose = rest[rest.length - 1] }) as never)
+  await onClose(engine, { id: 'autopilot-live', origin: { kind: 'person' } }, async () => ({}))
+}
 
 test('pane-draft: /live-pane lands the keyboard in the docked pane', async ($: any, on: any) => {
   const h = await wideHost($, on)
@@ -500,5 +513,69 @@ test('pane-draft: m in the docked pane keeps a half-typed note across a band 2',
   expect(inputsOf(await h.drawPane())[0]?.props.value).toBe('hello')
   await h.pressBand('w')
   expect(h.state.inputText).toBe('半句')
+  await h.close()
+})
+
+test('pane-draft: a key typed while the draft is being saved is parked with it, not wiped', async ($: any, on: any) => {
+  const h = await wideHost($, on)
+  await h.drawBand()
+  await h.pressBand('w')
+  h.state.inputText = '半句'
+  h.state.inputCursor = 2
+  h.state.kbd = 'band'
+  h.state.typeOnStash = '新'
+  await h.pressBand('2')
+  expect(h.state.typeOnStash, 'the key landed during the save').toBe('')
+  expect(h.state.inputText).toBe('')
+  await settleOpen(h)
+  await h.pressBand('w')
+  expect(h.state.inputText).toBe('半句新')
+  await h.close()
+})
+
+test('pane-draft: a key that lands just before the draft is filled back stays, and it is said', async ($: any, on: any) => {
+  const h = await openWith($, on, '原草稿')
+  await settleOpen(h)
+  h.state.typeBeforeRestore = '新'
+  await h.pressBand('w')
+  expect(h.state.inputText).toContain('新')
+  expect(h.state.inputText).toContain('原草稿')
+  expect(h.state.toasts.some(t => t.includes('正好在打字'))).toBe(true)
+  await h.close()
+})
+
+test('pane-draft: a key wiped by the emptying itself is named in a toast', async () => {
+  let onEdit: any
+  registerLive(((name: string, ...rest: any[]) => { if (name === 'prompt.edit') onEdit = rest[rest.length - 1] }) as never)
+  const toasts: string[] = []
+  const box = { text: '半句', cursor: 2 }
+  const engine = { ui: { invalidate: () => {}, toast: (t: string) => { toasts.push(t) } }, prompt: { read: async () => ({ ...box }), fill: async (e: any) => {
+    await onEdit(engine, { inputText: '漏' }, async () => ({})) // typed after the last read, applied before the replace
+    box.text = e.text
+    return { isFilled: true }
+  } } } as never
+  expect(await stashPromptDraft(engine)).toBe(true)
+  expect(toasts.some(t => t.includes('漏'))).toBe(true)
+  await restoreParked(engine)
+})
+
+test('pane-draft: widening a narrow open panel parks the draft before the pane takes the keyboard', async ($: any, on: any) => {
+  const h = await wideHost($, on)
+  await h.drawBand(120)
+  await h.pressBand('w')
+  await h.drawBand(120)
+  await h.pressBand('2') // the narrow boxed panel, no host pane
+  h.state.inputText = '窄畫面打到一半'
+  h.state.inputCursor = 3
+  h.state.kbd = 'input'
+  await h.drawBand(120)
+  await h.drawBand(209)
+  await h.clock.advance(50)
+  expect(h.state.inputText, 'parked').toBe('')
+  await settleOpen(h)
+  expect(h.state.kbd).toBe('pane')
+  expect(log(h, 'exhausted').length).toBe(0)
+  await h.pressBand('w')
+  expect(h.state.inputText).toBe('窄畫面打到一半')
   await h.close()
 })

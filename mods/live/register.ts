@@ -2431,25 +2431,50 @@ function promptDraftSerial<T>(job: () => Promise<T>): Promise<T> {
 export function stashPromptDraft($: EngineInterface): Promise<boolean> {
   return promptDraftSerial(() => stashPromptDraftNow($))
 }
+// What the person typed while a stash was emptying the box (prompt.edit): null = not watching. Emptying is a `replace`, and a key it wipes leaves no trace in
+// the box, so this is the only way to know one was lost.
+let composerTyped: string[] | null = null
+export const noteComposerEdit = (text: string): void => { if (composerTyped !== null && text !== '') composerTyped.push(text) }
+const STASH_MAX_TRIES = 5
 async function stashPromptDraftNow($: EngineInterface): Promise<boolean> {
-  let cur: { text?: unknown; cursor?: unknown } | undefined
-  try { cur = await $.prompt.read() as never } catch { return true }
-  if (!cur || typeof cur.text !== 'string' || cur.text === '') { return true }
-  const parked = promptDraftStash
-  const next = parked !== null
-    ? { text: parked.text + '\n' + cur.text, cursor: parked.cursor }
-    : { text: cur.text, cursor: typeof cur.cursor === 'number' && Number.isFinite(cur.cursor) ? cur.cursor : cur.text.length }
-  promptDraftStash = next
-  try { await update($, PROMPT_DRAFT_STASH, () => promptDraftStash) } catch { /* memory copy already holds it */ }
-  try {
-    const out = await $.prompt.fill({ text: '', mode: 'replace', cursor: 0 }) as never as { isFilled?: unknown }
-    if (out?.isFilled !== true) throw new Error('prompt.fill refused')
-  } catch {
-    promptDraftStash = parked
-    try { await update($, PROMPT_DRAFT_STASH, () => parked) } catch { /* memory copy already restored */ }
-    return false
+  const readBox = async (): Promise<{ text: string; cursor?: unknown } | null> => {
+    try { const box = await $.prompt.read() as never as { text?: unknown; cursor?: unknown } | undefined; return box && typeof box.text === 'string' ? box as { text: string; cursor?: unknown } : null } catch { return null }
   }
-  return true
+  let cur = await readBox()
+  if (cur === null || cur.text === '') return true
+  const parked = promptDraftStash
+  const park = async (v: typeof promptDraftStash): Promise<void> => {
+    promptDraftStash = v
+    try { await update($, PROMPT_DRAFT_STASH, () => v) } catch { /* memory copy already holds it */ }
+  }
+  try {
+    for (let attempt = 0; attempt < STASH_MAX_TRIES; attempt += 1) {
+      await park(parked !== null
+        ? { text: parked.text + '\n' + cur.text, cursor: parked.cursor }
+        : { text: cur.text, cursor: typeof cur.cursor === 'number' && Number.isFinite(cur.cursor) ? cur.cursor : cur.text.length })
+      // the store write took a moment: read again right before emptying, and park what is there now
+      composerTyped = []
+      const again = await readBox()
+      if (again === null) break
+      if (again.text !== cur.text) {
+        if (again.text === '') { await park(parked); return true } // the person emptied it
+        cur = again
+        continue
+      }
+      let out: { isFilled?: unknown } | undefined
+      try { out = await $.prompt.fill({ text: '', mode: 'replace', cursor: 0 }) as never as { isFilled?: unknown } } catch { out = undefined }
+      if (out?.isFilled !== true) break
+      // a key between that read and the fill is gone from the box: say which
+      if (composerTyped.length > 0) {
+        const after = (await readBox())?.text ?? ''
+        const lost = composerTyped.filter(x => !after.includes(x)).join('')
+        if (lost !== '') $.ui.toast(tr('band.onerow.draft_lost', { text: lost }))
+      }
+      return true
+    }
+    await park(parked)
+    return false
+  } finally { composerTyped = null }
 }
 function restorePromptDraft($: EngineInterface): Promise<void> {
   return promptDraftSerial(() => restorePromptDraftNow($))
@@ -2466,15 +2491,20 @@ async function restorePromptDraftNow($: EngineInterface): Promise<void> {
       try { await update($, PROMPT_DRAFT_STASH, () => null) } catch { /* memory copy already cleared */ }
       return
     }
+    // an empty box is appended to as well, never replaced: a key typed since the read stays (the same rule as fillOnce)
     const append = curText === null || curText !== ''
     let out: { isFilled?: unknown } | undefined
     try {
       out = await (append
         ? $.prompt.fill({ text: curText ? '\n' + stash.text : stash.text, mode: 'append' })
-        : $.prompt.fill({ text: stash.text, mode: 'replace', cursor: stash.cursor })) as never as { isFilled?: unknown }
+        : $.prompt.fill({ text: stash.text, mode: 'append', cursor: stash.cursor })) as never as { isFilled?: unknown }
     } catch { out = undefined }
     if (out?.isFilled === true) {
       if (append) $.ui.toast(tr('band.onerow.draft_appended'))
+      else {
+        const box = await $.prompt.read().then(d => d.text, () => null)
+        if (box !== null && box !== stash.text) $.ui.toast(tr('shell.fill_changed')) // a key landed between the read and the fill
+      }
       promptDraftStash = null
       try { await update($, PROMPT_DRAFT_STASH, () => null) } catch { /* memory copy cleared; the store copy dies with the next restore */ }
       return
@@ -2554,12 +2584,28 @@ async function widePaneFocusAttempt($: EngineInterface): Promise<void> {
     void $.ui.invalidate('ui.render')
   }
 }
-async function widePaneEnter($: EngineInterface, pageId: PageId): Promise<void> {
-  if (!paneDocked()) return
-  if (!(await stashPromptDraft($))) {
-    $.ui.toast(tr('band.onerow.draft_blocked'))
+// Before the docked pane takes the keyboard the prompt box must be empty. false = it could not be emptied: said so, and nothing may be opened.
+async function parkForDock($: EngineInterface): Promise<boolean> {
+  if (await stashPromptDraft($)) return true
+  $.ui.toast(tr('band.onerow.draft_blocked'))
+  return false
+}
+// A panel already open on a narrow terminal is widened to dock width: it moves into the host pane along the same road as widePaneEnter.
+async function carryPaneToDock($: EngineInterface): Promise<void> {
+  const epoch = paneCloseEpoch
+  if (!(await parkForDock($))) {
+    wideHostOpen = false
+    await markPaneClosed($)
+    $.ui.invalidate('ui.render')
     return
   }
+  if (epoch !== paneCloseEpoch || !paneDocked() || !v74Open) return // closed or narrowed meanwhile: that path restores the draft
+  await openHostPane($).catch(() => undefined)
+  await focusWidePane($)
+}
+async function widePaneEnter($: EngineInterface, pageId: PageId): Promise<void> {
+  if (!paneDocked()) return
+  if (!(await parkForDock($))) return
   const epoch = paneCloseEpoch
   await panePagePress($, pageId)
   if (epoch !== paneCloseEpoch) return
@@ -3541,7 +3587,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     bandWide = v5On && !decideDock && wideNext(bandWide, termCols, rows)
     lastBandNarrowOpen = !paneDocked() && v74Open
     const wasDocked = wasWide || wasDock
-    if (paneDocked() && !wasDocked && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined); if (narrowOpenBefore) void focusWidePane($) }
+    if (paneDocked() && !wasDocked && v74Open) { wideHostOpen = true; if (narrowOpenBefore) void carryPaneToDock($); else void openHostPane($).catch(() => undefined) }
     if (!paneDocked() && wasDocked && wideHostOpen) { wideHostOpen = false; widePaneFocusCancel(); void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined); void restorePromptDraft($) }
     if (v74) {
       decideMaxRows = rows
@@ -3763,12 +3809,13 @@ export function registerLive(on: Parameters<Register>[0]): void {
       }
       dockBand = { input: oneRowInput, speeds: steps.slice(-5).map(s => s.tps) }
       const oneRow = OneRowBand(el, layoutOneRowBand(oneRowInput, columns, t), onOneRowSegment, () => { void togglePane() }, showBox ? undefined : { onPage: onOneRowPage })
-      // 01MB34RQ: a painter may draw the folded panel's row itself (wide terminals, where the panel docks); clicks only, no key is bound there.
-      const painter = showBox || columns < WIDE_MIN_COLS ? null : await dockPainter($)
+      // 01MB34RQ: a painter may draw the folded panel's row itself (wide terminals, where the panel docks). The built-in row stays under it at zero
+      // height, so every key it binds (the page digits that open the panel) stays bound: an unbound key is typed into the prompt box.
+      const painter = showBox || v74Open || columns < WIDE_MIN_COLS ? null : await dockPainter($) // folded only: an open panel keeps the built-in row
       if (painter?.paintFolded !== undefined) {
         const view = await dockViewNow($, await v74CtxOf($, true), await $.clock.now(), false)
         const frame = painter.paintFolded(view, { cols: columns, rows: 1 })
-        if (frame !== null) return paintedTree($, e as never, frame, view, { cols: columns, rows: 1 }, 0, false)
+        if (frame !== null) return stackRows(el, [paintedTree($, e as never, frame, view, { cols: columns, rows: 1 }, 0, () => { void togglePane() }), el.Box({ height: 0, overflow: 'hidden', children: oneRow })])
       }
       // Folded (no box) is exactly one row: the ask and history rows draw only in the expanded page (paneTree askRows).
       if (!showBox) return stackRows(el, [oneRow])
@@ -4138,6 +4185,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
 
   // All live and console tabs share the bottom window; scroll keys move its
   // offset. A host without a frame still receives the event through next(e).
+  on('prompt.edit', (_$, e, next) => { noteComposerEdit(e.inputText); return next(e) })
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, ($, e, next) => {
     if (paintedDock !== null && paintedDock.page === panePage && typeof e.by === 'number' && !decideLocal.textMode) {
       pageScroll[panePage] = Math.max(0, Math.min(paintedDock.scrollMax, (pageScroll[panePage] ?? 0) + e.by))
@@ -4249,16 +4297,17 @@ async function dockViewNow($: EngineInterface, v74: V74Ctx | undefined, nowMs: n
     band: dockBand?.input ?? null, speeds: dockBand?.speeds ?? [], snapshot,
     pm: v74?.pm ?? pmFeed.status(), pmFetchedMs: pmFeed.fetchedMs(), pmError: pmFeed.error(),
     cards: v74 === undefined || v74.decide === null ? null : sortDecideCards(v74.decide, nowMs), cardsFetchedMs: decideFeed.fetchedMs(), cardsError: decideFeed.error(),
-    state: decideState, pool: undoDeps($, nowMs).pool(decideState), cursor: decideLocal.cursor, noteOpen: decideLocal.textMode === true, noteDraft: decideLocal.textBuf ?? '', backgroundOpen: decideLocal.bgOpen === true, t: tr,
+    state: decideState, pool: undoDeps($, nowMs).pool(decideState), cursor: decideLocal.cursor, noteOpen: decideLocal.textMode === true, noteDraft: decideLocal.textBuf ?? '', noteSink: panePage === 'decide' && !decideLocal.textMode ? noteSink : null, backgroundOpen: decideLocal.bgOpen === true, t: tr,
   })
 }
-function paintedTree($: EngineInterface, e: { props: any; surface: string }, frame: DockFrame, view: DockView, size: { cols: number; rows: number }, epoch: number, keys = true): unknown {
+function paintedTree($: EngineInterface, e: { props: any; surface: string }, frame: DockFrame, view: DockView, size: { cols: number; rows: number }, epoch: number, unfold?: () => void): unknown { // unfold: set for the folded panel's row, which binds no key and whose collapse action opens the panel
   return drawDock($.ui.resolve(e as never) as never, frame, view, size, {
-    key: k => { void frameKey($, k) },
+    key: k => { if (unfold !== undefined && k.kind === 'toggle_expand') unfold(); else void frameKey($, k) },
+    close: () => closeNoteSink($),
     page: id => { void panePagePress($, id as PageId) },
     press: id => { void framePress($, id) },
     text: v => { decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') },
-  }, { keys, epoch, notePlaceholder: tr('page.decide.act_text'), cancelLabel: tr('page.decide.act_cancel'), rank: paneRank })
+  }, { keys: unfold === undefined, epoch, notePlaceholder: tr('page.decide.act_text'), cancelLabel: tr('page.decide.act_cancel'), rank: paneRank })
 }
 // null = the painter left this page to the built-in drawing
 async function paintedPane($: EngineInterface, e: { props: any; surface: string }, painter: DockPainter, v74: V74Ctx | undefined, o: { nowMs: number; rows: number; epoch: number }): Promise<unknown | null> {

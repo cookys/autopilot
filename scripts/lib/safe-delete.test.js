@@ -54,6 +54,9 @@ for (const k of Object.keys(process.env)) {
 const REAL_GIT = (spawnSync('which', ['git'], { encoding: 'utf8' }).stdout || 'git').trim();
 
 const SD = require('./safe-delete.js');
+// Existing deletion tests must not pay the real 2s re-check delay; the
+// delay-specific tests below unset this and inject a recorder instead.
+process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
 const OB = require('./orphan-backup.js');
 const WC = require('./worktree-collapse.js');
 
@@ -644,6 +647,87 @@ test('CLI judge emits one autopilot.safe-delete/1 JSON and does not delete', (t)
   assert.ok(parsed.branches[0].reasons.includes('checked_out'));
   assert.equal(fs.existsSync(wt), true);
   assert.equal(fs.existsSync(other), true);
+});
+
+test('deleteWorktree waits the default 2000ms between judge and pre-delete re-check', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-default');
+  const wt = addWorktree(fx, 'delay-default', 'feat/delay-default');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.deepEqual(calls, [2000]);
+});
+
+test('re-check delay honours AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS override', (t) => {
+  process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '37';
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-env');
+  const wt = addWorktree(fx, 'delay-env', 'feat/delay-env');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.deepEqual(calls, [37]);
+});
+
+test('re-check delay 0 disables the wait', (t) => {
+  process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
+  const fx = fixture(t, 'recheck-delay-zero');
+  const wt = addWorktree(fx, 'delay-zero', 'feat/delay-zero');
+  const started = Date.now();
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.ok(Date.now() - started < 1500, 'delay 0 must not wait the 2000ms default');
+});
+
+test('judge-only never calls the re-check delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-judge');
+  const wt = addWorktree(fx, 'delay-judge', 'feat/delay-judge');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  assert.equal(SD.judgeWorktree({ path: wt, repo: fx.repo, ctx }).deletable, true);
+  assert.deepEqual(calls, []);
+});
+
+test('state change during the re-check delay keeps the worktree', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-change');
+  const wt = addWorktree(fx, 'delay-change', 'feat/delay-change');
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => { fs.writeFileSync(path.join(wt, 'appears-during-delay.txt'), 'late\n'); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('dirty'), JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('deleteBranch waits, re-judges, and keeps the branch when the delay moves its tip', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-branch');
+  const wt = addWorktree(fx, 'delay-branch', 'feat/delay-branch');
+  const ctx = ctxFor(emptyProc(fx.base));
+  assert.equal(SD.deleteWorktree({ path: wt, repo: fx.repo, ctx }).removed, true);
+  const calls = [];
+  const ctx2 = ctxFor(emptyProc(fx.base));
+  ctx2.recheckDelay = (ms) => {
+    calls.push(ms);
+    const child = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-p', fx.baseSha, '-m', 'unmerged during delay']);
+    git(fx.repo, ['update-ref', 'refs/heads/feat/delay-branch', child]);
+  };
+  const result = SD.deleteBranch({ repo: fx.repo, branch: 'feat/delay-branch', ctx: ctx2 });
+  assert.deepEqual(calls, [2000]);
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-branch'], { allowFail: true }).status, 0);
 });
 
 test('deleteWorktree re-judges before deleting', (t) => {

@@ -45,6 +45,9 @@ ENV.GIT_COMMITTER_DATE = '2020-01-01T00:00:00Z';
 // the identity cache is off so every runCli child asks the fake fleet fresh.
 ENV.CLAUDE_CODE_SESSION_ID = 'safe-delete-registered-test';
 ENV.AUTOPILOT_IDENTITY_CACHE = '0';
+// CLI deletes pay the real re-check delay by default; these tests exercise
+// the registered-list logic, not the delay (covered in safe-delete.test.js).
+ENV.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
 for (const k of [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',

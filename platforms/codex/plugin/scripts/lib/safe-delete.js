@@ -220,7 +220,35 @@ function createContext(opts = {}) {
     remoteCache: new Map(),
     defaultBranchCache: new Map(),
     junkCache: new Map(),
+    // Test seam: injected re-check delay (called with the resolved ms).
+    // Production default waits DEFAULT_RECHECK_DELAY_MS between the first
+    // judgment and the pre-delete re-check; see awaitRecheckDelay.
+    recheckDelay: typeof opts.recheckDelay === 'function' ? opts.recheckDelay : null,
   };
+}
+
+// Seconds-scale gap between the first judgment and the pre-delete
+// re-judgment on delete paths only, so a state change (dirty file, new
+// process, moved tip) has time to become visible to the second query.
+// Judge-only paths never call this. Default 2000ms; override with
+// AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS (integer >= 0; 0 disables).
+const DEFAULT_RECHECK_DELAY_MS = 2000;
+
+function recheckDelayMs(env = process.env) {
+  const raw = env && env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  if (raw === undefined || raw === '') return DEFAULT_RECHECK_DELAY_MS;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_RECHECK_DELAY_MS;
+}
+
+function awaitRecheckDelay(ctx, env = process.env) {
+  const ms = recheckDelayMs(env);
+  if (ctx && typeof ctx.recheckDelay === 'function') {
+    ctx.recheckDelay(ms);
+    return ms;
+  }
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return ms;
 }
 
 function normalizeCtx(ctx) {
@@ -236,6 +264,7 @@ function normalizeCtx(ctx) {
   if (!(ctx.defaultBranchCache instanceof Map)) ctx.defaultBranchCache = new Map();
   if (!(ctx.junkCache instanceof Map)) ctx.junkCache = new Map();
   if (!Object.prototype.hasOwnProperty.call(ctx, 'procSnapshot')) ctx.procSnapshot = null;
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'recheckDelay')) ctx.recheckDelay = null;
   return ctx;
 }
 
@@ -2982,6 +3011,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
     removeTimeoutMs: c.removeTimeoutMs,
+    recheckDelay: c.recheckDelay || null,
   });
   if (!worktreePath || typeof worktreePath !== 'string') {
     return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode }), removed: false };
@@ -3084,6 +3114,9 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // first snapshot — or that re-appears on a reused pid — cannot be
     // proven the process the first snapshot saw, so it stays unknown
     // and keeps the target.
+    // Gap between the judgment above and the pre-delete re-check below:
+    // seconds, not milliseconds, so a state change can surface there.
+    awaitRecheckDelay(freshCtx);
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
@@ -3192,6 +3225,7 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
     rootQueryResults: c.rootQueryResults || null,
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
+    recheckDelay: c.recheckDelay || null,
   });
   // sdgap1-1225 #1: the caller's merge verdict is no longer adopted — the shared
   // rule's remote-mainline legs decide, and a repo with no origin keeps with
@@ -3200,11 +3234,16 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   const expectTip = expect && typeof expect === 'object' && !Array.isArray(expect)
     ? expect.tip
     : undefined;
-  const judgment = judgeBranch({
+  let judgment = judgeBranch({
     repo: repoArg,
     branch: branchArg,
     ctx: freshCtx,
   });
+  if (!judgment.deletable) return { ...judgment, removed: false };
+  // Seconds-scale gap, then re-judge: a tip that moved during the gap
+  // (e.g. an unmerged commit landed) must keep the branch.
+  awaitRecheckDelay(freshCtx);
+  judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   // residued6-1224 #6: bind the deletion to the tip the caller scanned. A
   // judgment tip that differs from it keeps the branch (tip_changed), and the
@@ -3983,6 +4022,9 @@ function suggestArchiveRefDelete(repo, ref, oldValue) {
 
 module.exports = {
   SCHEMA,
+  DEFAULT_RECHECK_DELAY_MS,
+  recheckDelayMs,
+  awaitRecheckDelay,
   REASON_CODES,
   DISPATCH_JUNK_DIRS,
   createContext,

@@ -3200,11 +3200,16 @@ function main() {
         })),
       };
     } else if (requiredExhausted.length > 0) {
+      const preconditionReason = firstPreconditionPolicyReason(requiredExhausted);
       artifact = {
         ...policyArtifact(
           context,
-          firstPreconditionPolicyReason(requiredExhausted) || 'required_seat_transport_exhausted',
+          preconditionReason || 'required_seat_transport_exhausted',
         ),
+        // Author-side precondition failure is fixable before any seat consumed
+        // review content: do not burn the logical id — leave the session
+        // resumable on this same generation (BL-0296).
+        ...(preconditionReason ? { terminal: false, next_generation: opts.generation } : {}),
         verdict: 'CONDITIONAL',
         semantic_verdict: null,
         transport_status: 'transport_exhausted',
@@ -3213,11 +3218,14 @@ function main() {
         ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
     } else if (familyCount < (seatChoice.mode === 'single' ? 1 : manifest.minimum_distinct_families)) {
+      const preconditionReason = firstPreconditionPolicyReason(seatReviews);
       artifact = {
         ...policyArtifact(
           context,
-          firstPreconditionPolicyReason(seatReviews) || 'panel_family_diversity_exhausted',
+          preconditionReason || 'panel_family_diversity_exhausted',
         ),
+        // Same resumable rule as requiredExhausted above (BL-0296).
+        ...(preconditionReason ? { terminal: false, next_generation: opts.generation } : {}),
         // Public verdict stays CONDITIONAL for schema consumers; transport
         // exhaustion has no semantic plan verdict.
         verdict: 'CONDITIONAL',
@@ -3420,7 +3428,11 @@ function main() {
         state.terminal_verdict = artifact.verdict;
         state.terminal_reason = artifact.policy_reason;
       } else {
-        state.next_generation = opts.generation + 1;
+        // A resumable artifact may pin next_generation (precondition_failed
+        // reruns the same generation); others advance to the next one.
+        state.next_generation = Number.isInteger(artifact.next_generation)
+          ? artifact.next_generation
+          : opts.generation + 1;
         state.repair_authorized = artifact.repair_authorized;
       }
       atomicWriteJson(statePath, state);

@@ -220,10 +220,8 @@ kill_seat() {
       kill -KILL "$CHILD" 2>/dev/null
       ;;
     2)
-      # Identity unreadable: fail closed — attempt the proven group and the
-      # leader anyway (an unreadable stat is not proof of pid reuse).
-      [ "${CHILD_PGID:-}" = "$CHILD" ] && kill -KILL -- "-$CHILD" 2>/dev/null
-      kill -KILL "$CHILD" 2>/dev/null
+      # Identity unreadable: signal NOTHING. An unreadable stat is not proof
+      # the pid is still the seat, and killing it could hit a stranger.
       ;;
     *)
       # Gone / zombie / reused pid: the recorded seat is dead. Signal NOTHING

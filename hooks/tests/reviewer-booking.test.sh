@@ -203,7 +203,18 @@ node -e 'const j=require(process.argv[1]);const b=j.reviewer_booked;process.exit
 assert_eq "0" "$?" "local booking also predates the implementer launch"
 
 # ── green 1c: named cc-shim cloud seat (minimax endpoint) ─────────────────────────
+# cn-limit (cf506fcb55e) refuses MiniMax/Kimi outside the fleet/autopilot slug
+# allowlist or without a code declaration — unlike cn-model-dispatch-gate it
+# has no AUTOPILOT_TEST_CN_GATE_OFF seam, by design. run_booking_dispatch unsets
+# REPO_ROOT, so the gate falls back to the fixture repo (no origin remote, slug
+# ''). Point SOURCE_REPO at the real checkout (origin cookys/autopilot) and
+# dispatch this case with a code brief.
+printf '任務類型：純程式碼\ncreate ok.txt\n' > "$TEST_TMP/prompt-minimax.txt"
+_SAVED_PROMPT="$PROMPT"; PROMPT="$TEST_TMP/prompt-minimax.txt"
+export SOURCE_REPO="$REPO_ROOT"
 MF="$(run_booking_dispatch minimax --runner cc-shim --endpoint minimax --model MiniMax-M3.1-Flash)"
+unset SOURCE_REPO
+PROMPT="$_SAVED_PROMPT"
 assert_eq "0" "$(booking_rc minimax)" "named cc-shim/minimax dispatch completes"
 assert_eq "minimax" "$(node -e 'const j=require(process.argv[1]);process.stdout.write(String(j.reviewer_booked?.implementer_family??""))' "$MF")" \
   "the named cc-shim cloud seat's family comes from the endpoint (minimax)"
@@ -252,7 +263,7 @@ $GIT -C "$SBX" checkout -q -b feat/booked-review 2>/dev/null
 # SCRIPT here is the fixtures lib's dispatch-review.sh; the dispatch sections above used HETERO_SCRIPT.
 rv_result() { # <extra args...>; prints the result JSON's last line
   local _rv_out _rv_rc
-  _rv_out="$(cd "$SBX" && AUTOPILOT_SETTLE_MS=0 AUTOPILOT_DISPATCH_RUNS_DIR="$RV_RUNS" DISPATCH_QUIET=1 \
+  _rv_out="$(cd "$SBX" && AUTOPILOT_REVIEW_INFLIGHT_GUARD=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_DISPATCH_RUNS_DIR="$RV_RUNS" DISPATCH_QUIET=1 \
     timeout 60 bash "$SCRIPT" --diff-file "$DIFF" "$@" 2>"$TEST_TMP/rv.err")"
   _rv_rc=$?
   [ -z "${RB_DEBUG:-}" ] || { echo "=== rv rc=$_rv_rc args=$*" >&2; tail -8 "$TEST_TMP/rv.err" >&2; printf '%s' "$_rv_out" > "${RB_DEBUG_OUT:-/dev/null}"; }

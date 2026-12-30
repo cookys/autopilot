@@ -432,3 +432,17 @@ test('17. backfill --apply on a damaged target: the damaged file is preserved fi
     assert.match(after.stdout, /d-back0001/);
   } finally { s.cleanup(); }
 });
+
+test('13. advisory-relay closes both cards when reply card lines are separated by blank lines (01MB34RQ)', () => {
+  const s = makeRepo();
+  try {
+    // no executor: the relay closes these itself (a card with an executor waits for the courier)
+    s.writeGood(goodName(s), ['d-0000aaa1', 'd-0000aaa2'].map((id, i) => { const e = goodEntry(id, ['One?', 'Two?'][i]); delete e.executor; return e; }));
+    const prompt = '[待決回覆]\n\nd-0000aaa1｜One? → yes\n\nd-0000aaa2｜Two? → yes\n';
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'advisory-relay.js')], { input: JSON.stringify({ session_id: 'blank-sess', hook_event_name: 'UserPromptSubmit', prompt, cwd: s.repo }), env: { ...s.env, CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..'), AUTOPILOT_RUNS_WATCH_AUTOSTART: 'off' }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const left = fs.readFileSync(path.join(s.dir(), goodName(s)), 'utf8');
+    const open = JSON.parse(left).decisions.filter((d) => !d.closed_at && !['closed', 'answered'].includes(d.status));
+    assert.deepEqual(open.map((d) => d.id), []);
+  } finally { s.cleanup(); }
+});

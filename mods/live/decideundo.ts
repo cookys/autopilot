@@ -203,7 +203,7 @@ export async function reopen(d: UndoDeps, id: string): Promise<void> {
 // v7.4 s: the card store close of ONE frozen job (open-decision.js close, the same step writeV74Answers always ran), before any model turn.
 // Only a card whose close succeeded is registered; a failed close (non-zero exit, timeout, no script) comes back `failed`. A close whose
 // output shows the card was answered elsewhere first comes back `taken` with that seat's answer — the close's own verdict, nothing else is queried.
-export type CloseRun = { ok: boolean; output: string }
+export type CloseRun = { ok: boolean; output: string; reason?: string } // reason: the close script's first stderr line (0cfe5499e01)
 // open-decision.js close prints this on stdout (claim exit 3, claimBeforeClose), followed by the console answer as one JSON object
 const ALREADY_ANSWERED = 'already answered on the console:'
 const winnerOf = (output: string): string => {

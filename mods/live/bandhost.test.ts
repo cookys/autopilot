@@ -136,6 +136,22 @@ for (const maxRows of [49, 40, 30]) {
   })
 }
 
+test('v74 host: box at 209x51 with host maxRows 50 caps to viewport rows - 7 (44 rows, top border in view)', async ($, on) => {
+  const h = host(on)
+  await $.session.start({ surface: 'terminal', cwd: REPO })
+  await h.clock.advance(5000)
+  await $.command.run({ command: 'live-pane', args: '' })
+  const band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows: 50, view: { agentId: undefined } }, viewport: { columns: 209, rows: 51, isFullscreen: true } })
+  const tree = await band.drawn() as Node
+  expect(tree.children?.length, 'page tree + band row').toBe(2)
+  const rows = lines(tree.children![0] as Node)
+  expect(rows.length, '209x51 maxRows 50: box = 51 - 7 = 44, not maxRows - 1 = 49').toBe(44)
+  expect(rows[0].startsWith('╭─'), 'top border visible').toBe(true)
+  expect(rows[rows.length - 1].startsWith('╰─')).toBe(true)
+  await band.unmount()
+  await $.session.end({ reason: 'exit' })
+})
+
 for (const cols of [120, 100, 80]) {
   test(`v74 host: the open page is ${cols} columns wide, every row, and the tab row keeps the design form`, async ($, on) => {
     const h = host(on)

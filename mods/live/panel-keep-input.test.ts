@@ -24,7 +24,7 @@ async function host($: any, on: any, o: Opts) {
   const root = '/fixture/keep-input'
   const store = new Map<string, unknown>()
   const ids = o.cards ?? ['keep-1']
-  const fills: unknown[] = []
+  const fills: { text: string; mode: string }[] = []
   const submits: string[] = []
   const focused: string[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-11-01T00:00:00Z') })
@@ -52,7 +52,7 @@ async function host($: any, on: any, o: Opts) {
   on('ui.panes', () => ({ value: [] }))
   on('ui.close', () => ({ value: undefined }))
   on('prompt.read', () => ({ value: { text: 'half typed draft', cursor: 4 } }))
-  on('prompt.fill', (_: any, e: any) => { fills.push(e); return { value: { isFilled: true } } })
+  on('prompt.fill', (_: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); return { value: { isFilled: true } } })
   on('prompt.submit', (_: any, e: any) => { submits.push(String(e.text)); return { text: e.text } })
   on('process.run', (_: any, e: any) => {
     const argv = e.argv.map(String) as string[]

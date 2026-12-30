@@ -113,7 +113,7 @@ import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
+import { boxFrameRows, dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -124,6 +124,7 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import { recordShowLook as recordShowLookCore } from '../core/show-look'
 import {
+  DECIDE_REPLY_HEAD,
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
   isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
@@ -849,7 +850,7 @@ const consolePaneOf = async ($: EngineInterface, e: Parameters<EngineInterface['
     decide: {
       state: decideState, batch: decideBatch, now, inputs: decideInputs,
       onPress: (id: string) => {
-        if (id.startsWith(FILL_PRESS)) void $.prompt.fill({ text: tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }), mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused')) })
+        if (id.startsWith(FILL_PRESS)) void fillPrompt($, tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }))
         else void decidePress($, id)
       },
       onNote: (key: string, value: string) => { void decideNote($, key, value) },
@@ -1754,12 +1755,12 @@ export const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const
 export const FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js'] as const
 type CleanRun = (argv: string[]) => Promise<{ exitCode: number; stdout: string }>
 // the one exec path for the whitelisted script lists: argv is node + a whitelisted script (ui-lint.test.js pins this); the only place `$.process` is used
-async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number) => void): Promise<string> {
+async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number, stderr: string) => void): Promise<string> {
   const allowed: readonly string[] = [...CLEAN_SCRIPTS, ...CLAIM_SCRIPTS, ...DECISION_SCRIPTS, ...FLEET_PUBLISH_SCRIPTS]
   if (!allowed.includes(script)) throw new Error('script not allowed')
   const argv = ['node', $.plugin.root + '/' + script, ...args]
   const r = run === undefined ? await $.process.run(argv, { timeoutMs }) : await run(argv)
-  exit?.(r.exitCode)
+  exit?.(r.exitCode, 'stderr' in r ? String(r.stderr) : '')
   return r.stdout
 }
 
@@ -2003,16 +2004,18 @@ async function commitV74Send($: EngineInterface, _st: DecideState, feed: readonl
 const closeRunner = ($: EngineInterface) => async (args: string[]): Promise<CloseRun> => {
   if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return { ok: false, output: '' }
   const cwd = await $.session.cwd().catch(() => '')
-  let code = -1
-  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, c => { code = c })
-  return { ok: code === 0, output }
+  let code = -1, stderr = ''
+  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, (c, err) => { code = c; stderr = err })
+  return { ok: code === 0, output, reason: stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean) }
 }
 const registerJob = ($: EngineInterface) => async (job: DecideJob): Promise<ClaimResult> => {
   if (job.entry === 'v74') {
-    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: closeRunner($) })
+    let reason = ''
+    const run = closeRunner($)
+    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: async args => { const res = await run(args); reason = res.reason ?? ''; return res } })
     const taken = r.taken.find(x => x.id === job.id)
     if (taken !== undefined) return { ok: false, answer_id: null, reason: null, already: true, winner: taken.winner }
-    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : 'close failed' }
+    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : reason || 'close failed' }
   }
   const r = await (claimCard ?? claimWith($))({ id: job.id, question: job.card.question }, job.answer)
   if (!r.ok && r.already !== true) {
@@ -2506,13 +2509,27 @@ function clearCardLayer(): void {
   noteArmed = false
   noteSink = null
 }
+// 3285cb58a37: one ask right after the key is too early for the real host, so the next letters land in the prompt box. Ask again once
+// the frame has settled, while the note (or the sink) is still the same untouched one.
+const NOTE_REFOCUS_MS = [150, 600]
+let noteRefocusSeq = 0
 async function armNote($: EngineInterface): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
   if (!decideLocal.textMode && noteSink === null) return
   noteArmed = true
   void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
-  await $.ui.focus({ requestId: ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined)
+  const seq = ++noteRefocusSeq
+  const opened = decideLocal.textBuf
+  const ask = () => $.ui.focus({ requestId: wideHostOpen ? PANE_ID : ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined) // the docked Pane draws the Input under its own request
+  await ask()
+  for (const ms of NOTE_REFOCUS_MS) {
+    setTimeout(() => {
+      if (seq !== noteRefocusSeq || !v74Open || panePage !== 'decide' || (!decideLocal.textMode && noteSink === null) || decideLocal.textBuf !== opened) return
+      void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', event: 'refocus', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
+      void ask()
+    }, ms)
+  }
 }
 let frameKeyChain: Promise<void> = Promise.resolve()
 export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> {
@@ -2759,9 +2776,36 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
 }
-async function fillPrompt($: EngineInterface, text: string): Promise<void> {
-  const out = await $.prompt.fill({ text, mode: 'replace' })
-  if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused'))
+// Put `text` in the prompt box and never lose what the owner typed there (Fleet 01MAMYW4): a draft stays and the text goes under it. The relay closes a card only when the
+// reply head is the FIRST line (hooks/advisory-relay.js), so a reply added to a box that already is a reply adds its card line only, and one put under other words says so.
+// A box that still holds exactly the last fill has nothing of the owner's in it: the new text takes its place.
+let lastFill: string | null = null
+// One fill at a time: a second press reads the box only after the first one has written it.
+let fillTurn: Promise<void> = Promise.resolve()
+function fillPrompt($: EngineInterface, text: string): Promise<void> {
+  return (fillTurn = fillTurn.catch(() => {}).then(() => fillOnce($, text)))
+}
+async function fillOnce($: EngineInterface, text: string): Promise<void> {
+  const draft = await $.prompt.read().then(d => d.text, () => null)
+  const reply = text.startsWith(DECIDE_REPLY_HEAD + '\n')
+  const refused = (why: string) => $.ui.toast(reply ? tr('shell.fill_refused', { why }) : tr('console.command.fill_refused'))
+  if (draft === null) { refused('-'); return } // unknown content is never overwritten
+  const headBelow = (box: string) => reply && box.includes(DECIDE_REPLY_HEAD) && box.split(/\r?\n/, 1)[0] !== DECIDE_REPLY_HEAD
+  const fresh = draft.trim() === '' || draft === lastFill
+  const inReply = !fresh && reply && draft.split(/\r?\n/, 1)[0] === DECIDE_REPLY_HEAD
+  const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
+  if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr(headBelow(draft) ? 'shell.fill_after_draft' : 'shell.fill_already')); return }
+  // an empty box is appended to, not replaced: a letter typed since the read stays
+  // under a draft the line break is always added: a draft ending in one still gets letters typed since the read, and the card line must start its own line (01MB34RQ)
+  const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: '\n' + body, mode: 'append' })
+  if (!out.isFilled) { refused(out.refusal ?? '-'); return }
+  lastFill = fresh ? text : null
+  // judged on the box as it is now: a letter typed during the fill also pushes the head off the first line
+  const box = await $.prompt.read().then(d => d.text, () => null)
+  if (headBelow(box ?? draft + '\n' + text)) $.ui.toast(tr('shell.fill_after_draft'))
+  // reading and writing the box are two calls: say so when a key landed between them and something is gone or runs into the card line.
+  // Known limit: a key that a 'replace' wiped leaves no trace in the box, so that one cannot be seen here.
+  else if (box !== null && ((!fresh && !box.startsWith(draft)) || !('\n' + box).includes('\n' + body))) $.ui.toast(tr('shell.fill_changed'))
 }
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {
@@ -3046,7 +3090,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
   on('command.run', { command: 'live-pane' }, async ($) => {
     await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
     bandExpand = { ...bandExpand, expanded: true, manualExpanded: true }
-    markPaneOpen()
+    if (!(v74Open && (decideLocal.textMode || noteSink !== null))) markPaneOpen() // already open with a note being typed: opening again must not wipe it
     await openPane($)
     return {}
   })
@@ -3130,6 +3174,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const pageOpen = async (id: BandPageId, unfold: string | null = null, legacyCon?: ConsoleTab) => {
       const tab = PAGE_TAB_OF[id] ?? 'now'
       consoleTab = legacyCon ?? PAGE_CONSOLE_OF[id] ?? 'command'
+      if (id === 'decide' && panePage === 'decide' && v74Open && (decideLocal.textMode || noteSink !== null)) { await openPane($); return } // already there with a note being typed: keep it
       decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false }
       await openOn(tab, unfold, id)
     }
@@ -3313,7 +3358,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
-      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
+      const height = boxFrameRows(rows, (e as { viewport?: { rows?: number; columns?: number } }).viewport) // box = host allocation minus the band row, capped at viewport.rows - 7 on wide terminals (209x51: 50 -> 44, not 49); total height + 1 is the whole host allocation below the cap
       const showBox = v74Open && height >= V74_FRAME_MIN && !(decideDock && panePage === 'decide')
       const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
@@ -3636,11 +3681,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
             })
           }
           // 附註／其他回答 (an option card) and 打字回答 (a typed one): the button puts the reply line in the prompt box with `$.prompt.fill` (never a submit); the owner types the rest and presses Enter.
-          // The fill is the first thing the press does (nothing awaited before it). A dialog's card (ask_user_question) is answered in its dialog: no button.
+          // A draft in the box is kept (fillPrompt). A dialog's card (ask_user_question) is answered in its dialog: no button.
           const fillText = cur === undefined || curLocked ? null : decideFillText(cur, st)
           const fill = fillText === null ? null : {
             label: t(optN === 0 ? 'shell.fill_type' : 'shell.fill_note'),
-            onPress: () => { void $.prompt.fill({ text: fillText, mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(t('shell.fill_refused', { why: out.refusal ?? '-' })) }) },
+            onPress: () => { void fillPrompt($, fillText) },
           }
           const { note: noteKey, doneId: stepId } = bandCardNote(cur, curLocked, fill)
           const note = noteKey === null ? null : t(noteKey)

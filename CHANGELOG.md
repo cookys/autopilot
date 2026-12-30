@@ -3,6 +3,9 @@
 - 實作派工預設順序集中於 routing table，依額度選擇雲端席位。
 
 ## Unreleased
+- 印秘密守門少五種誤擋：搜尋版控內的程式碼與程式接線資料（php／json）不再誤擋，`grep -v` 只過濾管線輸入、單一取代的 `sed` 視為過濾器時亦然；同一指令先寫再讀、設定類路徑與未追蹤檔案照舊擋（Fleet-Task 01MATMAXSKJW23Q3356C76WXA7，no version bump）。
+- 設定目錄守門：本席本專案的單一 .jsonl 只是腳本的參數時（node／python 後面第一個認得出的腳本檔之後），不再因同段有 2>&1 這類重導向就把紀錄內文當腳本掃；腳本本身照舊判。多認得的 node 旗標只有 --stack-size／--max-old-space-size／--max-semi-space-size=數字；會執行程式碼、載入別檔或認不得的旗標照舊擋。非帳號池佈局下指令文字那一層的擋法沒改（Fleet-Task 01MATMAXSKJW23Q3356C76WXA7，no version bump）。
+- 本機引擎連不到時不再默默改派雲端（Fleet-Task 01MATJ43WB3VY3Y6DWP65MJ5AX）：審查席與諮詢席的退雲、本機型審查的無結論換引擎、未指定引擎派工在本機健康檢查失敗時的改派，一律要 `--allow-cloud-fallback` 或 `AUTOPILOT_ALLOW_CLOUD_FALLBACK=1`。本機滿了的改派與沒設本機端點的主機照舊。
 - 工頭順序改由路由表設定，並在多帳號額度全滿時才跳過引擎；agy 兩池分開判斷。
 - 額度列過期或無讀數時仍可派工並排在現行讀數之後；agy 兩池分開判斷，額度上限改為 100%。
 - 拿掉寫死的 4 路與 8 路補位上限：能起幾件只看本機閘道空槽，讀不到就不起工（`slots_unreadable`）；`AUTOPILOT_REFILL_PER_SEAT` 明確設了照舊。部署端要設 `AUTOPILOT_LOCAL_SLOTS_URL`（或 `_CMD`）（Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C）。

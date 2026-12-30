@@ -12,6 +12,8 @@
 # No real network: every endpoint is a 127.0.0.1 fake server or a closed loopback port. Every check has a
 # sed_mutant negative control that must go red first.
 . "$(dirname "$0")/lib.sh"
+# 01MATJ43: these cases exercise the retreat itself, which now needs the opt-in (deny: cloud-optin-gate.test.sh).
+export AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
 pin_fake_build_host
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
@@ -355,7 +357,7 @@ set_mode ok
 # N5: consult retreats under ask too
 T="$(mk_tree mutN5)"
 sed_mutant "$REPO_ROOT/scripts/dispatch-consult.sh" "$T/scripts/dispatch-consult.sh" \
-  's/^      if \[ "\$_on_unavail" = "cloud-fallback" \] \&\& \[ -n "\$_rung" \]; then$/      if [ -n "$_rung" ]; then/'
+  's/^      if \[ "\$_on_unavail" = "cloud-fallback" \] \&\& \[ -n "\$_rung" \] \&\& \[ "\$ALLOW_CLOUD_FALLBACK" = "1" \]; then$/      if [ -n "$_rung" ] \&\& [ "$ALLOW_CLOUD_FALLBACK" = "1" ]; then/'
 use_endpoint "$DEAD_PORT"
 consult_run "$T/scripts" "$CFG_ASK" "mutN5"
 [ "$C_RC" = "0" ] || fail "mutant N5 (consult retreats under ask) must retreat and advise"

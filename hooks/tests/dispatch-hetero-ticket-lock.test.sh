@@ -28,6 +28,8 @@ export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700
 # Lock namespace pin: the suite shares ONE lock dir across every dispatcher of this suite so the
 # default per-uid dir (/tmp/autopilot-ticket-locks-<uid>) stays untouched on the host.
 export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# Queue default (120 s) would slow the refusal assertions; pin immediate refusal.
+export AUTOPILOT_TICKET_LOCK_WAIT_SECONDS=0
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
 mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"

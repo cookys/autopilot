@@ -19,6 +19,8 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPI
   REVIEW_LOOP_CONFIG_OVERRIDE AUTOPILOT_QUALIFICATION_OVERRIDE AUTOPILOT_PACE_FILE 2>/dev/null || true
 # Never read the host's live capacity pace file: a WARN_*_low there would reorder the retreat walks.
 export AUTOPILOT_PACE_FILE=/nonexistent/autopilot-test-no-pace.json
+# 01MATJ43: these cases exercise the retreat itself, which now needs the opt-in (deny: cloud-optin-gate.test.sh).
+export AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
 export AUTOPILOT_STRIKE_WRITER=off
 export DISPATCH_QUIET=1
 export AUTOPILOT_ENDPOINT_PREPROBE=on

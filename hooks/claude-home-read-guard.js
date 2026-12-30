@@ -695,6 +695,7 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     // prefix check and is denied.
     const ownLex = path.join(seatConfigDir(), 'projects', path.basename(ownRoot));
     if (isOwnProject(p, ownLex)) return true;
+    if (ownRoot !== ownLex && isOwnProject(p, ownRoot) && p.endsWith('.jsonl') && cachedStat(p)?.isFile()) return true;
   }
   if (envMode === 'usage' && !isWrite) {
     const projects = realOrLexical(path.join(home, '.claude', 'projects'));
@@ -1106,7 +1107,16 @@ function ownProjectRoots(payload) {
     if (parent === cur || parent === stop) break;
     cur = parent;
   }
-  return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
+  const roots = new Set();
+  for (const dir of dirs) {
+    const hash = dir.replace(/[^a-zA-Z0-9]/g, '-');
+    const lexical = path.join(cfg, 'projects', hash);
+    const resolved = realOrLexical(lexical);
+    if (isUnresolvedPath(resolved)) continue;
+    roots.add(lexical);
+    if (path.basename(resolved) === hash) roots.add(resolved);
+  }
+  return [...roots];
 }
 // The kind of path seen so far, for the event rows: a name from this list, never the path. The last one that applies stays.
 const PATH_CLASSES = ['not_parsed', 'general', 'unresolved', 'ancestor', 'session', 'seat_config', 'operator_config', 'card_file', 'key_file'];
@@ -1127,6 +1137,56 @@ function noteClass(name) {
   seenClass = at;
   require('./_shared/guard-progress.js').report({ path_class: name });
 }
+// Account-pool login files. The verdict above this never changes: targetDecision and the glob walk only
+// note a login file under a pool, and handle() denies on that note when the verdict was to allow.
+const POOL_LOGIN_NAMES = ['.credentials.json', 'oauth-token'];
+let poolLoginSeen = null;
+let poolRootsCache = null;
+function poolRoots() {
+  if (poolRootsCache) return poolRootsCache;
+  const home = process.env.HOME || require('node:os').homedir();
+  const parents = new Set();
+  for (const h of [home, ...protectedHomes()]) for (const d of ['.claude-pools', '.claude-profiles']) parents.add(path.join(h, d));
+  try { parents.add(path.resolve(require('../scripts/lib/seed-claude-config.js').poolsDir({ env: process.env }))); }
+  catch { /* the default parents above still apply */ }
+  // `parents` hold one directory per pool; `exact` is a pool itself.
+  const exact = process.env.CLAUDE_CONFIG_DIR ? [path.resolve(process.env.CLAUDE_CONFIG_DIR)] : [];
+  const both = (list) => [...new Set(list.flatMap((d) => [d, realOrLexical(d)]).filter((d) => !isUnresolvedPath(d)))];
+  poolRootsCache = { parents: both([...parents]), exact: both(exact) };
+  return poolRootsCache;
+}
+function isPoolLogin(p) {
+  if (!POOL_LOGIN_NAMES.includes(path.basename(p))) return false;
+  const { parents, exact } = poolRoots();
+  return parents.some((d) => p.startsWith(d + path.sep)) || exact.some((d) => p.startsWith(d + path.sep));
+}
+// Both the written path and the resolved one: a link into a pool, and a pool name that links elsewhere.
+function notePoolLogin(raw, resolvedPath, cwd, home) {
+  if (poolLoginSeen) return;
+  const written = path.resolve(cwd, expandHomeVars(raw, home));
+  for (const p of [written, resolvedPath]) if (!isUnresolvedPath(p) && isPoolLogin(p)) { poolLoginSeen = p; return; }
+}
+// A wildcard names a login file when it matches one that exists in a pool.
+function notePoolGlob(pattern, cwd) {
+  if (poolLoginSeen || typeof pattern !== 'string') return;
+  const { parents, exact } = poolRoots();
+  const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+  const pools = [...exact, ...parents.flatMap((d) => list(d).map((n) => path.join(d, n)))];
+  const files = pools.flatMap((d) => POOL_LOGIN_NAMES.map((n) => path.join(d, n))).filter((f) => cachedLstat(f));
+  if (!files.length) return;
+  const savedDots = globShellDots;
+  globShellDots = !cmdDotglob;
+  try {
+    for (const one of expandBashBraces(expandHomeVars(pattern)).list) {
+      const segs = path.resolve(cwd, one).split(path.sep);
+      const hit = files.find((f) => {
+        const want = f.split(path.sep);
+        return want.length === segs.length && want.every((w, i) => segs[i] === w || (HAS_GLOB.test(segs[i]) && globSegMatches(segs[i], w)));
+      });
+      if (hit) { poolLoginSeen = hit; return; }
+    }
+  } finally { globShellDots = savedDots; }
+}
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
@@ -1138,6 +1198,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
     return null;
   }
   const p = resolved ? raw : expand(raw, payload.cwd || process.cwd(), home);
+  notePoolLogin(raw, p, payload.cwd || process.cwd(), home);
   if (isUnresolvedPath(p)) { noteClass('unresolved'); return p; }
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
@@ -1283,6 +1344,13 @@ let cmdDotglob = false;
 // path-leading expansion of it keeps its bare `*`/`**` segments fail closed (leadingExpansionProtected),
 // because the wildcard then really lists the config dir's entries.
 const cfgDirVars = new Set();
+// Same-command literal assignments (`D=/…`, `export D=/…`, `env D=/…`, a leading `D=/…`)
+// collected whole-text like collectCfgDirVars above. Only a value with no expansion or
+// substitution is stored; anything else (another variable, command substitution, `+=`, a
+// second distinct value) leaves the name unresolved instead of guessing.
+const literalVarValues = new Map();
+const literalVarAmbiguous = new Set();
+const varRhsByName = new Map();
 const PROJECT_WORKTREES_RE = new RegExp('(?<=[^\\s/~}]/)\\.' + 'claude/worktrees(?=/|$)', 'g');
 function cfgDirVarRefs(rhs) {
   return [...String(rhs).matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/g)].map((m) => m[1] || m[2]);
@@ -1319,6 +1387,145 @@ function collectCfgDirVars(command) {
       if (namesCfgDir(rhs) || cfgDirVarRefs(rhs).some((v) => cfgDirVars.has(v))) { cfgDirVars.add(n); grew = true; }
     }
   }
+}
+// Read one complete shell word. Keep spelling for policy checks and expand
+// only plain references, recording their names even when no value is known.
+function guardWord(s, start = 0, lookup = () => undefined) {
+  let i = start, quote = '', value = '', uncertain = false;
+  const names = [], unknown = [];
+  while (i < s.length) {
+    const c = s[i];
+    if (!quote && ' \t\n;&|<>'.includes(c)) break;
+    if ((!quote && c === '(') || (quote !== "'" && s.startsWith('$(', i))) {
+      uncertain = true;
+      i = readBalanced(s, i + Number(c === '$'), '(', ')');
+      continue;
+    }
+    if (!quote && c === ')') break;
+    if (!quote && '{}*?[]'.includes(c)) uncertain = true;
+    i++;
+    if (c === quote) { quote = ''; continue; }
+    if (quote === "'") { value += c; continue; }
+    if (!quote && (c === '"' || c === "'")) { quote = c; continue; }
+    if (c === '\\') {
+      if (i === s.length) return null;
+      const next = s[i++];
+      if (next === '\n') continue;
+      if (quote && !'"$`\\'.includes(next)) value += '\\';
+      value += next;
+      continue;
+    }
+    if (c === '`') {
+      uncertain = true;
+      while (i < s.length && s[i] !== '`') i += s[i] === '\\' ? 2 : 1;
+      if (i < s.length) i++;
+      continue;
+    }
+    if (c !== '$') { value += c; continue; }
+    const brace = s[i] === '{';
+    if (brace) i++;
+    const begin = i;
+    while (i < s.length && /[A-Za-z0-9_]/.test(s[i])) i++;
+    const name = s.slice(begin, i);
+    if (brace && s[i] !== '}') {
+      uncertain = true;
+      i = readBalanced(s, begin - 1, '{', '}');
+      continue;
+    }
+    if (brace) i++;
+    if (!name || /[0-9]/.test(name[0])) { uncertain = true; continue; }
+    names.push(name);
+    const replacement = lookup(name);
+    if (replacement === undefined) unknown.push(name);
+    else value += replacement;
+  }
+  if (quote || i === start) return null;
+  return { raw: s.slice(start, i), end: i, value, names, unknown, uncertain };
+}
+
+// Only recognize output operators at token boundaries. Any unsupported
+// syntax leaves the command to the ordinary script scan.
+function guardTokens(s, lookup) {
+  const tokens = [];
+  // splitCommandsWithSeps may leave the two ends of a subshell in
+  // separate statements. Keep the closing delimiter out of the last word.
+  let i = s.startsWith('(') ? 1 : 0;
+  let closed = false;
+  while (i < s.length) {
+    if (' \t'.includes(s[i])) { i++; continue; }
+    const op = ['2>&1', '&>', '1>', '2>', '>'].find(o => s.startsWith(o, i));
+    if (op === '2>&1') {
+      tokens.push({ op });
+      i += op.length;
+    } else {
+      if (op) {
+        i += op.length;
+        while (s[i] === ' ' || s[i] === '\t') i++;
+      }
+      const word = guardWord(s, i, lookup);
+      if (!word || word.uncertain || word.unknown.length) return null;
+      tokens.push(op ? { op, target: word } : word);
+      i = word.end;
+    }
+    if (s[i] === ')' && !closed) { closed = true; i++; }
+    if (i < s.length && !' \t'.includes(s[i])) return null;
+  }
+  return tokens;
+}
+function collectLiteralVarValues(command) {
+  const text = String(command || '');
+  if (!text.includes('=')) return;
+  const re = /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)(\+?)=/g;
+  for (const m of text.matchAll(re)) {
+    const [, name, append] = m;
+    const start = m.index + m[0].length;
+    const word = guardWord(text, start);
+    const raw = word ? word.raw : ' \t\n;&|<>'.includes(text[start] || '') ? '' : text.slice(start);
+    if (!varRhsByName.has(name)) varRhsByName.set(name, []);
+    const rhs = raw.replace(/['"\\]/g, '');
+    varRhsByName.get(name).push({ rhs, refs: cfgDirVarRefs(rhs) });
+    const value = word?.value;
+    if (append || !value || word.uncertain || word.names.length || /[$`;\s|&()<>]/.test(value)) {
+      literalVarAmbiguous.add(name);
+      continue;
+    }
+    if (literalVarValues.has(name) && literalVarValues.get(name) !== value) literalVarAmbiguous.add(name);
+    else literalVarValues.set(name, value);
+  }
+}
+// Substitute plain `$NAME` / `${NAME}` references in one argument from the literal
+// assignments collected for this command. Returns null when the argument holds no
+// reference, { value, substituted } when every reference resolved, or
+// { unresolved: true, names } when any reference is ambiguous or not literally known.
+function substituteLiteralVar(arg) {
+  const s = String(arg || '');
+  if (!s.includes('$')) return null;
+  const word = guardWord(s, 0, name => literalVarAmbiguous.has(name) ? undefined : literalVarValues.get(name));
+  if (!word || word.uncertain || word.end !== s.length) return { unresolved: true, names: cfgDirVarRefs(s) };
+  if (!word.names.length) return null;
+  if (word.unknown.length) return { unresolved: true, names: word.names };
+  return { value: word.value, substituted: true };
+}
+function unresolvedVarMentionsCfg(sub, cwd) {
+  if (!sub || !sub.unresolved) return false;
+  // Only the value the variable was assigned (following one level of re-hands) can
+  // name a protected dir; a `.claude` fragment elsewhere in the segment is a
+  // project-local path, not evidence about this variable.
+  const seen = new Set(); const stack = [...sub.names];
+  while (stack.length) {
+    const n = stack.pop();
+    if (seen.has(n)) continue; seen.add(n);
+    for (const { rhs, refs } of varRhsByName.get(n) || []) {
+      if (namesCfgDir(rhs)) {
+        // A project-relative config default can feed script data. Still follow the override.
+        const fallback = /^\$\{(\w+):-([.]claude\/[\w-]+[.]md)\}$/.exec(rhs);
+        if (!fallback || fallback[1] === 'CLAUDE_CONFIG_DIR'
+          || configRoot(realOrLexical(fallback[2], cwd), protectedHomes())) return true;
+      }
+      for (const ref of refs) if (!seen.has(ref)) stack.push(ref);
+    }
+  }
+  return false;
 }
 const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
 // The shell drops quotes and backslashes before it reads the option name ('dotglob', dot"glob", $'dotglob'), so the
@@ -1476,6 +1683,7 @@ function shortFlag(arg, flag) { return /^-[A-Za-z]+$/.test(arg) && arg.slice(1).
 const OPERAND_OPTIONS = {
   grep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   egrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
+  fgrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   rg: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value', maxdepth: 'value', threads: 'value', type: 'value', t: 'value', T: 'value', A: 'value', B: 'value', C: 'value', m: 'value', j: 'value', M: 'value', 'type-add': 'value', 'type-not': 'value' } },
   ugrep: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'exclude-dir': 'glob', m: 'value', A: 'value', B: 'value', C: 'value', 'max-count': 'value', 'after-context': 'value', 'before-context': 'value', context: 'value' } },
   ag: { value: { e: 'pattern', regexp: 'pattern', f: 'pattern-path', file: 'pattern-path', g: 'glob', glob: 'glob', include: 'glob', exclude: 'glob', 'max-count': 'value', after: 'value', before: 'value', context: 'value', depth: 'value' } },
@@ -1715,6 +1923,7 @@ function braceOverflowPrefixDenies(pattern, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  notePoolGlob(pattern, root);
   const rawPattern = String(pattern || '');
   if (!rawPattern.includes('{')) return globReachesConfigOne(pattern, root, homes, payload, targetOpts);
   const expanded = expandBashBraces(rawPattern);
@@ -1768,6 +1977,50 @@ function substBaseVariants(pat) {
   }
   return out;
 }
+function disjointSafeGlob(cur, rest, inProtected, matchLeaf, deadline, depth = 0) {
+  if (Date.now() >= deadline || depth > GLOB_EXPAND_MAX_DEPTH) return true;
+  if (!rest.length) return matchLeaf(cur);
+  const seg = rest[0];
+  const tail = rest.slice(1);
+  if (!HAS_GLOB.test(seg)) {
+    const next = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st = null;
+    try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; } catch (e) { if (e && (e.code === 'EACCES' || e.code === 'EPERM')) return false; return true; }
+    if (st && st.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(next); } catch { return true; }
+      if (inProtected(real)) return true;
+      if (!tail.length) return matchLeaf(real);
+      return disjointSafeGlob(real, tail, inProtected, matchLeaf, deadline, depth + 1);
+    }
+    if (!tail.length) return matchLeaf(next);
+    if (inProtected(next)) return true;
+    if (st && st.isFile()) return false;
+    return disjointSafeGlob(next, tail, inProtected, matchLeaf, deadline, depth + 1);
+  }
+  let ents;
+  try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return false; }
+  for (const ent of ents) {
+    if (Date.now() >= deadline) return true;
+    if (!globSegMatches(seg, ent.name)) continue;
+    let st = null;
+    try { st = fs.lstatSync(cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`); } catch { continue; }
+    if (st.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`); } catch { return true; }
+      if (inProtected(real)) return true;
+      if (!tail.length) { if (matchLeaf(real)) return true; continue; }
+      if (disjointSafeGlob(real, tail, inProtected, matchLeaf, deadline, depth + 1)) return true;
+      continue;
+    }
+    const next = cur === '/' ? `/${ent.name}` : `${cur}/${ent.name}`;
+    if (tail.length && st.isFile()) continue;
+    if (!tail.length) { if (matchLeaf(next)) return true; continue; }
+    if (inProtected(next)) return true;
+    if (disjointSafeGlob(next, tail, inProtected, matchLeaf, deadline, depth + 1)) return true;
+  }
+  return false;
+}
 function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = undefined) {
   let cur = path.isAbsolute(pat) ? '/' : realOrLexical(root);
   if (isUnresolvedPath(cur)) return true;
@@ -1816,6 +2069,16 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
     if (!targetOpts?.write && ownSeatConfigRead(cfg, false, Boolean(targetOpts?.namesOnly))) continue;
     const rel = path.relative(cur, cfg).split('/').filter(Boolean);
     if (globPathCanReach(rest, rel, descend)) return true;
+  }
+  // Disjoint fixed prefix: a literal directory neither inside a config dir nor an
+  // ancestor of one. Walk only the pattern's own entries, resolving every symlink;
+  // an unreadable subdir yields no expandable entries for the judged command too,
+  // so it is a miss here, while a symlink into a config dir is still a hit.
+  if (!targetOpts?.write && !descend && rest.some((s) => HAS_GLOB.test(s)) && !rest.includes('**') && !rest.includes('..')
+    && !rest.some((s) => /[$`\\"']|\{|\}/.test(s)) && !segs.slice(0, k).some((s) => /[$`\\"']|\{|\}/.test(s))
+    && !isCfgAncestor(cur) && !configRoot(cur, homes, cfgDirs) && homes.some((h) => cur.startsWith(`${h}/`))) {
+    const st = cachedStat(cur);
+    if (st && st.isDirectory()) { return disjointSafeGlob(cur, rest, inProtected, matchLeaf, targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS)); }
   }
   // Lexical comparison misses a wildcard entry whose symlink target lies in a config dir
   // (`<profiles>/*/*.json` -> ~/.claude/settings.json). Expand bounded directory entries and resolve each match.
@@ -2240,7 +2503,7 @@ function unwrapCommand(ws, depth = 0) {
   };
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
   let cmd = path.basename(ws[i] || '');
-  while (['env','timeout','nice','nohup','command','xargs','sudo'].includes(cmd)) {
+  while (['env','timeout','nice','nohup','setsid','command','xargs','sudo'].includes(cmd)) {
     const wrapper = cmd; i++;
     if (wrapper === 'env') {
       while (i < ws.length && ws[i].startsWith('-')) {
@@ -2253,6 +2516,12 @@ function unwrapCommand(ws, depth = 0) {
         else if (opt === '-C' || opt === '--chdir') i++;
       }
       while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
+    } else if (wrapper === 'setsid') {
+      let next = i;
+      while (ws[next]?.startsWith('-') && ['-c','--ctty','-f','--fork','-w','--wait'].includes(ws[next])) next++;
+      if (ws[next] === '--') next++;
+      else if (ws[next]?.startsWith('-')) { i--; break; }
+      i = next;
     } else if (wrapper === 'timeout') {
       while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if (['-k','--kill-after','-s','--signal','--foreground'].includes(opt) && ws[i]) i++; }
       if (ws[i]) i++;
@@ -2642,10 +2911,136 @@ function withoutShellRedirects(src) {
   }
   return out;
 }
+const GREP_PROGRAMS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+function scanShellTokens(src) {
+  const out = []; let i = 0;
+  while (i < src.length) {
+    if (/\s/.test(src[i])) { i++; continue; }
+    const start = i; let q = ''; let escaped = false;
+    while (i < src.length) {
+      const c = src[i];
+      if (escaped) { escaped = false; i++; continue; }
+      if (c === '\\' && q !== "'") { escaped = true; i++; continue; }
+      if (q) { if (c === q) q = ''; i++; continue; }
+      if (c === "'" || c === '"') { q = c; i++; continue; }
+      if (/\s/.test(c)) break;
+      i++;
+    }
+    if (q) return null;
+    out.push({ start, end: i, raw: src.slice(start, i) });
+  }
+  return out;
+}
+function decodeShellToken(raw) {
+  let out = ''; let q = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (q === "'") { if (c === "'") q = ''; else out += c; continue; }
+    if (c === '\\' && i + 1 < raw.length) { out += raw[++i]; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    out += c;
+  }
+  return out;
+}
+function grepNameRedefined(text, name) {
+  if (typeof commandRedefined === 'function' && commandRedefined(name)) return true;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[\\s;|&(){}])${esc}\\s*\\(\\)|\\bfunction\\s+${esc}\\b|\\balias\\s+${esc}\\s*[= ]`).test(text);
+}
+function grepPatternTokenOk(raw) {
+  if (/^'[^'\n]*'$/.test(raw)) return true;
+  if (/^"[^"\n]*"$/.test(raw)) return !/[$`\\]/.test(raw.slice(1, -1));
+  return !/[$`\\'"]/.test(raw);
+}
+function grepPatternSpans(segment, wholeText) {
+  const tokens = scanShellTokens(segment);
+  if (!tokens || !tokens.length) return [];
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(decodeShellToken(tokens[idx].raw))) idx++;
+  if (idx >= tokens.length) return [];
+  const name = path.basename(decodeShellToken(tokens[idx].raw));
+  if (!GREP_PROGRAMS.has(name) || grepNameRedefined(wholeText, name)) return [];
+  const args = tokens.slice(idx + 1);
+  const decoded = args.map((t) => decodeShellToken(t.raw));
+  const table = OPERAND_OPTIONS[name];
+  const takesValue = (kind) => kind === 'pattern' || kind === 'pattern-path' || kind === 'glob' || kind === 'value';
+  // First pass: does any option supply the pattern (or rg --files, which has none)?
+  let hasPatternOption = name === 'rg' && decoded.some((a) => a === '--files' || a === '--type-list' || a.startsWith('--files='));
+  if (table) {
+    let endOptions = false;
+    for (let i = 0; i < decoded.length; i++) {
+      const arg = decoded[i];
+      if (!endOptions && arg === '--') { endOptions = true; continue; }
+      if (!endOptions && arg.startsWith('--')) {
+        const eq = arg.indexOf('='); const kind = table.value[arg.slice(2, eq < 0 ? undefined : eq)];
+        if (kind) { if (kind === 'pattern' || kind === 'pattern-path') hasPatternOption = true; if (eq < 0 && takesValue(kind)) i++; }
+        continue;
+      }
+      if (!endOptions && /^-[^-]/.test(arg)) {
+        for (let n = 1; n < arg.length; n++) {
+          const kind = table.value[arg[n]];
+          if (kind && takesValue(kind)) { if (kind === 'pattern' || kind === 'pattern-path') hasPatternOption = true; if (!arg.slice(n + 1)) i++; break; }
+        }
+      }
+    }
+  }
+  const spans = [];
+  let firstNonOption = true; let endOptions = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = decoded[i]; const tok = args[i];
+    if (!endOptions && arg === '--') { endOptions = true; continue; }
+    if (!endOptions && table && arg.startsWith('--')) {
+      const eq = arg.indexOf('='); const kind = table.value[arg.slice(2, eq < 0 ? undefined : eq)];
+      if (kind) {
+        if (eq >= 0) { const vRaw = tok.raw.slice(eq + 1); if (kind === 'pattern' && grepPatternTokenOk(vRaw)) spans.push({ start: tok.start + eq + 1, end: tok.end, raw: vRaw }); }
+        else if (takesValue(kind) && i + 1 < args.length) {
+          if (kind === 'pattern' && grepPatternTokenOk(args[i + 1].raw)) spans.push(args[i + 1]);
+          i++;
+        }
+        continue;
+      }
+    }
+    if (!endOptions && table && /^-[^-]/.test(arg)) {
+      let consumed = false;
+      for (let n = 1; n < arg.length; n++) {
+        const kind = table.value[arg[n]]; if (!kind || !takesValue(kind)) continue;
+        const attached = arg.slice(n + 1);
+        if (attached) { const vRaw = tok.raw.slice(n + 1); if (kind === 'pattern' && grepPatternTokenOk(vRaw)) spans.push({ start: tok.start + n + 1, end: tok.end, raw: vRaw }); }
+        else if (i + 1 < args.length) { if (kind === 'pattern' && grepPatternTokenOk(args[i + 1].raw)) spans.push(args[i + 1]); i++; }
+        consumed = true; break;
+      }
+      if (consumed) continue;
+      if (arg !== '-') continue;
+    }
+    if (!endOptions && arg.startsWith('-') && arg !== '-') continue;
+    if (firstNonOption) {
+      firstNonOption = false;
+      if (!hasPatternOption && grepPatternTokenOk(tok.raw)) spans.push(tok);
+    }
+  }
+  return spans;
+}
+function maskGrepPatterns(text) {
+  const parts = splitCommandsWithSeps(text);
+  if (!parts.length) return text;
+  let out = '';
+  for (const part of parts) {
+    let seg = part.text;
+    const spans = grepPatternSpans(seg, text).sort((a, b) => b.start - a.start);
+    for (const s of spans) {
+      const repl = s.raw.startsWith("'") ? "''" : s.raw.startsWith('"') ? '""' : 'x';
+      seg = seg.slice(0, s.start) + repl + seg.slice(s.end);
+    }
+    out += seg;
+    if (part.sep) out += part.sep;
+  }
+  return out;
+}
 // outerText：text 是整段 shell 命令，要跑的內文都看得到。只有這種、而且拿掉外面的重導後沒有寫入字樣，才放寬萬用字元的上限。
-function textWriteDecision(text, payload, { home = null, jsComments = false, pyComments = false, reads = false, outerText = false } = {}) {
+function textWriteDecision(text, payload, { home = null, jsComments = false, pyComments = false, reads = false, outerText = false, dataPaths = null } = {}) {
   if (typeof text !== 'string') return null;
-  const body = jsComments ? maskJsComments(text) : pyComments ? maskPyComments(text) : text;
+  let body = jsComments ? maskJsComments(text) : pyComments ? maskPyComments(text) : text;
+  if (outerText && !reads) body = maskGrepPatterns(body);
   // WRITE_HINT 照舊看沒遮罩的原文（python 稿的寫入字樣可能在註解裡，如 `# a > b`）；遮罩只拿掉路徑候選。
   if (!reads && !WRITE_HINT.test(jsComments ? body : text)) return null;
   const cwd = payload.cwd || process.cwd();
@@ -2665,7 +3060,7 @@ function textWriteDecision(text, payload, { home = null, jsComments = false, pyC
       continue;
     }
     const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });
-    if (t) return t;
+    if (t && !dataPaths?.has(t)) return t;
   }
   return null;
 }
@@ -2771,6 +3166,364 @@ function fedLiteral(segment, previous, prevSep) {
 function programFromStdin(cmd, args) {
   const cut = args.findIndex((a) => a === '<<<' || String(a).startsWith('<<<'));
   return consumesStdin(cmd, cut >= 0 ? args.slice(0, cut) : args);
+}
+// Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: the piped bytes ARE the program only when no program is named at
+// all — bare `bash`/`python3`, a leading `-`, interpreter flags. A -c/-e/-m body or a script operand means
+// the pipe is DATA for that program (`cat data | python3 -c 'read stdin'`), and `bash -n` never executes.
+function stdinProgram(cmd, args) {
+  const before = [];
+  for (const a of args) { if (a === '-' || a.startsWith('-')) before.push(a); else break; }
+  if (SHELLS.has(cmd) || cmd === 'dash') return !args.some((a) => a === '--command' || /^-[A-Za-z]*c/.test(a))
+    && !before.some((a) => /^-[A-Za-z]*n/.test(a)) && (firstOperand(args) === null || firstOperand(args) === '-');
+  if (INTERPRETERS.has(cmd)) return !args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a)) && (firstOperand(args) === null || firstOperand(args) === '-');
+  return false;
+}
+// Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: `python3 - <data> <<'PY' ... PY` — the program is the
+// here-doc body on stdin and the operands are data files, not a script to scan. Only the exact
+// whole-command shape with an AST-checked, data-only body (no imports beyond sys/json, no
+// file access except sys.argv[N]) may exempt the operands from the script-body scan; any
+// doubt falls through to the old judgment.
+const STDIN_HEREDOC_CHECKER = String.raw`import ast, sys
+
+CALL_NAMES = {'open', 'print', 'len', 'str', 'int', 'sorted', 'enumerate', 'range', 'set', 'list', 'dict', 'max', 'min', 'sum', 'repr'}
+METHODS = {'read', 'readline', 'readlines', 'split', 'splitlines', 'strip', 'rstrip', 'lstrip', 'join', 'startswith', 'endswith', 'get', 'items', 'keys', 'values', 'load', 'loads', 'append', 'add', 'format'}
+NODES = (ast.Module, ast.Import, ast.alias, ast.Expr, ast.Assign, ast.AugAssign, ast.For, ast.With, ast.withitem, ast.If,
+         ast.Continue, ast.Break, ast.Pass, ast.Call, ast.keyword, ast.Name, ast.Load, ast.Store, ast.Attribute,
+         ast.Constant, ast.Subscript, ast.Slice, ast.Tuple, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp,
+         ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.IfExp, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare,
+         ast.boolop, ast.operator, ast.unaryop, ast.cmpop, ast.JoinedStr, ast.FormattedValue)
+
+
+def ok(tree):
+    stored = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if any(s in CALL_NAMES or s in ('sys', 'json') or s.startswith('__') for s in stored):
+        return False
+    funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    # sys.argv is only ever indexed for reading (or counted): no alias, no write, no method.
+    readonly = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)}
+    readonly |= {id(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id == 'len' and len(n.args) == 1}
+    for n in ast.walk(tree):
+        if not isinstance(n, NODES):
+            return False
+        if isinstance(n, ast.alias) and (n.name not in ('sys', 'json') or n.asname):
+            return False
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+            if n.id not in stored and n.id not in ('sys', 'json') and not (n.id in CALL_NAMES and id(n) in funcs):
+                return False
+        if isinstance(n, ast.Attribute):
+            if not isinstance(n.ctx, ast.Load) or n.attr.startswith('_'):
+                return False
+            of_sys = isinstance(n.value, ast.Name) and n.value.id == 'sys'
+            if of_sys:
+                if n.attr not in ('argv', 'stdin') or (n.attr == 'argv' and id(n) not in readonly):
+                    return False
+            elif not (id(n) in funcs and n.attr in METHODS):
+                return False
+        if isinstance(n, ast.Call):
+            f = n.func
+            if not isinstance(f, (ast.Name, ast.Attribute)):
+                return False
+            name = f.id if isinstance(f, ast.Name) else None
+            if name is not None and name not in CALL_NAMES:
+                return False
+            allowed_kw = {'print': ('sep', 'end'), 'open': ('encoding',)}.get(name, ())
+            if any(k.arg not in allowed_kw or not isinstance(k.value, ast.Constant) for k in n.keywords):
+                return False
+            if name == 'open':
+                a = n.args
+                if len(a) != 1 or not (isinstance(a[0], ast.Subscript) and isinstance(a[0].value, ast.Attribute)
+                                       and isinstance(a[0].value.value, ast.Name) and a[0].value.value.id == 'sys'
+                                       and a[0].value.attr == 'argv' and isinstance(a[0].slice, ast.Constant)
+                                       and type(a[0].slice.value) is int and a[0].slice.value >= 1):
+                    return False
+    return True
+
+
+try:
+    good = ok(ast.parse(sys.stdin.read()))
+    names = sorted(sys.stdlib_module_names)
+except Exception:
+    good = False
+if not good:
+    sys.exit(1)
+print('\n'.join(names))
+`;
+const TEXT_REPLACEMENT_CHECKER = String.raw`import ast, json, sys
+
+paths = []
+bindings = {}
+FORBIDDEN = {'open', 'print', 'Path', 'sys'}
+
+def is_str(n):
+    return isinstance(n, ast.Constant) and type(n.value) is str
+
+def is_int(n):
+    return isinstance(n, ast.Constant) and type(n.value) is int
+
+def str_operand(n):
+    if is_str(n):
+        return True
+    return isinstance(n, ast.Name) and bindings.get(n.id, (None,))[0] == 'lit'
+
+def argv_operand(n):
+    if (isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and n.value.attr == 'argv'
+            and isinstance(n.value.value, ast.Name) and n.value.value.id == 'sys'
+            and is_int(n.slice) and n.slice.value >= 1):
+        return {'argv': n.slice.value}
+    return None
+
+def path_operand(n):
+    if is_str(n):
+        return {'lit': n.value}
+    if isinstance(n, ast.Name):
+        b = bindings.get(n.id)
+        if b and b[0] == 'lit':
+            return {'lit': b[1]}
+        if b and b[0] in ('pathlib', 'argv'):
+            return dict(b[1])
+    return argv_operand(n)
+
+def record(n):
+    op = path_operand(n)
+    if op is None:
+        return None
+    paths.append(op)
+    return op
+
+def check_replace_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'replace'):
+        return False
+    recv = n.func.value
+    if not (isinstance(recv, ast.Name) and bindings.get(recv.id, (None,))[0] == 'content'):
+        return False
+    if not (2 <= len(n.args) <= 3) or n.keywords:
+        return False
+    if not str_operand(n.args[0]) or not str_operand(n.args[1]):
+        return False
+    return len(n.args) == 2 or is_int(n.args[2])
+
+def check_open_call(n, want_mode):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'open'):
+        return False
+    if want_mode:
+        if len(n.args) != 2 or n.keywords or not is_str(n.args[1]) or n.args[1].value != 'w':
+            return False
+    else:
+        if len(n.args) != 1:
+            return False
+        for k in n.keywords:
+            if k.arg != 'encoding' or not is_str(k.value):
+                return False
+    return record(n.args[0]) is not None
+
+def check_read_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'read'):
+        return False
+    if n.args or n.keywords:
+        return False
+    return check_open_call(n.func.value, False)
+
+def check_read_text_call(n):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'read_text'):
+        return False
+    if n.args:
+        return False
+    if not (isinstance(n.func.value, ast.Name) and bindings.get(n.func.value.id, (None,))[0] == 'pathlib'):
+        return False
+    return not n.keywords or (len(n.keywords) == 1 and n.keywords[0].arg == 'encoding' and is_str(n.keywords[0].value))
+
+def write_chain_ok(n):
+    while isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'replace':
+        if not (2 <= len(n.args) <= 3) or n.keywords or not str_operand(n.args[0]) or not str_operand(n.args[1]):
+            return False
+        if len(n.args) == 3 and not is_int(n.args[2]):
+            return False
+        n = n.func.value
+    if isinstance(n, ast.Name):
+        return bindings.get(n.id, (None,))[0] == 'content'
+    return check_read_text_call(n)
+
+try:
+    tree = ast.parse(sys.stdin.read())
+    ok = True
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            if not (len(stmt.names) == 1 and stmt.names[0].name == 'sys' and stmt.names[0].asname is None):
+                ok = False; break
+        elif isinstance(stmt, ast.ImportFrom):
+            if not (stmt.module == 'pathlib' and stmt.level == 0 and len(stmt.names) == 1
+                    and stmt.names[0].name == 'Path' and stmt.names[0].asname is None):
+                ok = False; break
+        elif isinstance(stmt, ast.Assign):
+            if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name) or stmt.targets[0].id in FORBIDDEN:
+                ok = False; break
+            name = stmt.targets[0].id
+            v = stmt.value
+            if is_str(v):
+                if name in bindings: ok = False; break
+                bindings[name] = ('lit', v.value)
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == 'Path'
+                    and len(v.args) == 1 and is_str(v.args[0]) and not v.keywords):
+                if name in bindings: ok = False; break
+                op = {'lit': v.args[0].value}; paths.append(op)
+                bindings[name] = ('pathlib', op)
+            elif argv_operand(v) is not None:
+                if name in bindings: ok = False; break
+                op = argv_operand(v); paths.append(op)
+                bindings[name] = ('argv', op)
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read'
+                    and check_read_call(v)):
+                if name in bindings: ok = False; break
+                bindings[name] = ('content',)
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'read_text' and check_read_text_call(v):
+                if name in bindings: ok = False; break
+                bindings[name] = ('content',)
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'replace' and check_replace_call(v):
+                recv = v.func.value.id
+                if name in bindings and not (name == recv and bindings.get(name, (None,))[0] == 'content'):
+                    ok = False; break
+                bindings[name] = ('content',)
+            else:
+                ok = False; break
+        elif isinstance(stmt, ast.Assert) and stmt.msg is None:
+            t = stmt.test
+            if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.In) and len(t.comparators) == 1:
+                if not (str_operand(t.left) and isinstance(t.comparators[0], ast.Name)
+                        and bindings.get(t.comparators[0].id, (None,))[0] == 'content'):
+                    ok = False; break
+            elif (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and len(t.comparators) == 1
+                    and isinstance(t.left, ast.Call) and isinstance(t.left.func, ast.Attribute) and t.left.func.attr == 'count'
+                    and isinstance(t.left.func.value, ast.Name) and bindings.get(t.left.func.value.id, (None,))[0] == 'content'
+                    and len(t.left.args) == 1 and not t.left.keywords and str_operand(t.left.args[0]) and is_int(t.comparators[0])):
+                pass
+            else:
+                ok = False; break
+        elif isinstance(stmt, ast.Expr):
+            v = stmt.value
+            if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == 'print':
+                if not (len(v.args) == 1 and is_str(v.args[0]) and not v.keywords):
+                    ok = False; break
+            elif isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'write' and check_open_call(v.func.value, True):
+                if not (len(v.args) == 1 and isinstance(v.args[0], ast.Name)
+                        and bindings.get(v.args[0].id, (None,))[0] == 'content' and not v.keywords):
+                    ok = False; break
+            elif (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'write_text'
+                    and isinstance(v.func.value, ast.Name) and bindings.get(v.func.value.id, (None,))[0] == 'pathlib'
+                    and len(v.args) == 1 and not v.keywords and write_chain_ok(v.args[0])):
+                pass
+            else:
+                ok = False; break
+        else:
+            ok = False; break
+    # A text replacement program replaces and writes back; anything less is judged as before.
+    if ok:
+        attrs = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        ok = 'replace' in attrs and bool(attrs & {'write', 'write_text'})
+except Exception:
+    ok = False
+if not ok:
+    sys.exit(1)
+print(json.dumps({'paths': paths, 'stdlib': sorted(sys.stdlib_module_names)}))
+`;
+const PLAIN_ARG = '[A-Za-z0-9_./][A-Za-z0-9_./-]*';
+const TEXT_REPLACEMENT_HEREDOC_RE = new RegExp(`^python3 -((?: ${PLAIN_ARG})*) <<(['"])([A-Z][A-Z0-9_]*)\\2\\n([\\s\\S]*?)\\n\\3\\n?$`);
+const TEXT_REPLACEMENT_SCRIPT_RE = new RegExp(`^python3 (${PLAIN_ARG})((?: ${PLAIN_ARG})*)$`);
+// An inherited search path or home lets python load startup code this guard never looked at.
+// 已知餘量（PM 裁 01MB071TJ2，單 01MAZZ81ZXT6DHN021XACXSBDZ）：PYTHONUSERBASE、PYTHONPLATLIBDIR
+// 與使用者站台的 .pth 不查。底版本來就放行同樣的 python 啟動，這裡沒有多開口。
+function pythonStartupOverridden() { return Boolean(process.env.PYTHONPATH || process.env.PYTHONHOME); }
+// A coding cookie makes python decode the program differently from the text checked here. Python
+// also ends a line at a bare CR, so any CR is refused, and so is the word on either of two lines.
+function codingCookiePossible(body) {
+  return body.includes('\r') || body.split('\n', 2).some((l) => /coding[:=]/.test(l));
+}
+function runTextReplacementChecker(body) {
+  if (codingCookiePossible(body)) return null;
+  try {
+    const { spawnSync } = require('node:child_process');
+    const r = spawnSync('python3', ['-I', '-S', '-c', TEXT_REPLACEMENT_CHECKER], { input: body, timeout: 1000 });
+    if (r.status !== 0 || !r.stdout) return null;
+    const out = JSON.parse(String(r.stdout));
+    return Array.isArray(out.paths) && Array.isArray(out.stdlib) ? out : null;
+  } catch { return null; }
+}
+// Python puts the program's directory (cwd for stdin) ahead of the standard library, and the
+// modules an accepted program loads load others in turn. Any importable stdlib name there counts.
+function stdlibShadowed(dir, stdlib) {
+  const known = new Set(stdlib);
+  try {
+    return fs.readdirSync(dir).some((n) => {
+      const stem = n.split('.')[0];
+      if (!known.has(stem)) return false;
+      if (/\.(?:py|pyc|so)$/.test(n)) return true;
+      let inner;
+      try { inner = fs.readdirSync(path.join(dir, n)); } catch (e) { return e.code !== 'ENOTDIR'; }
+      return inner.some((i) => i.startsWith('__init__.'));
+    });
+  } catch { return true; }
+}
+function textReplacementPathsOk(checked, args, cwd, here, importDir) {
+  if (!checked || stdlibShadowed(importDir, checked.stdlib)) return false;
+  const { paths } = checked;
+  let names;
+  try { names = fs.readdirSync(importDir); } catch { return false; }
+  if (names.some((n) => n === 'pathlib' || n === 'pathlib.py' || n === 'sys.py' || n.startsWith('pathlib.'))) return false;
+  for (const op of paths) {
+    let raw;
+    if (op && typeof op.lit === 'string') raw = op.lit;
+    else if (op && Number.isInteger(op.argv) && op.argv >= 1) raw = args[op.argv - 1];
+    else return false;
+    if (typeof raw !== 'string' || raw.startsWith('~') || raw.includes('$')) return false;
+    if (targetDecision(raw, here, { write: true })) return false;
+    const resolved = realOrLexical(expand(raw, cwd), cwd);
+    if (isUnresolvedPath(resolved) || targetDecision(resolved, here, { write: true, resolved: true })) return false;
+  }
+  return true;
+}
+function textReplacementAccepted(command, cwd, here) {
+  if ((typeof commandRedefined === 'function' && commandRedefined('python3')) || pythonStartupOverridden()) return false;
+  const cmd = String(command || '');
+  const hm = TEXT_REPLACEMENT_HEREDOC_RE.exec(cmd);
+  if (hm) {
+    const args = hm[1] ? hm[1].trim().split(/\s+/) : [];
+    const body = hm[4];
+    if (body.split('\n').some((l) => l === hm[3])) return false;
+    const paths = runTextReplacementChecker(body);
+    return textReplacementPathsOk(paths, args, cwd, here, cwd);
+  }
+  const sm = TEXT_REPLACEMENT_SCRIPT_RE.exec(cmd);
+  if (!sm) return false;
+  if (targetDecision(sm[1], here, { write: true })) return false;
+  const resolvedScript = realOrLexical(sm[1], cwd);
+  if (isUnresolvedPath(resolvedScript)) return false;
+  if (targetDecision(resolvedScript, here, { write: true, resolved: true })) return false;
+  const scriptPath = path.resolve(cwd, sm[1]);
+  let body;
+  try { body = fs.readFileSync(scriptPath, 'utf8'); } catch { return false; }
+  const args = sm[2] ? sm[2].trim().split(/\s+/) : [];
+  const paths = runTextReplacementChecker(body);
+  if (paths === null) return false;
+  if (!textReplacementPathsOk(paths, args, cwd, here, path.dirname(scriptPath))) return false;
+  if (path.dirname(resolvedScript) !== path.dirname(scriptPath)
+    && !textReplacementPathsOk(paths, args, cwd, here, path.dirname(resolvedScript))) return false;
+  return true;
+}
+function stdinDataHeredoc(command, cwd, here) {
+  const m = /^python3 -((?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)+) <<(['"])([A-Z][A-Z0-9_]*)\2\n([\s\S]*?)\n\3\n?$/.exec(String(command || ''));
+  if (!m || commandRedefined('python3') || pythonStartupOverridden()) return false;
+  const args = m[1].split(' ').filter(Boolean);
+  const body = m[4];
+  if (body.split('\n').some((l) => l === m[3]) || codingCookiePossible(body)) return false;
+  if (args.some((arg) => targetDecision(expand(arg, cwd), here))) return false;
+  let names;
+  try { names = fs.readdirSync(cwd); } catch { return false; }
+  if (names.some((n) => n === 'json' || n.startsWith('json.'))) return false;
+  try {
+    const { spawnSync } = require('node:child_process');
+    const r = spawnSync('python3', ['-I', '-S', '-c', STDIN_HEREDOC_CHECKER], { input: body, timeout: 1000, encoding: 'utf8' });
+    return r.status === 0 && !stdlibShadowed(cwd, r.stdout.split('\n'));
+  } catch { return false; }
 }
 // Binary-content exemption for the script-body scan in readBounded. The scan reads the first
 // 256 KB as UTF-8 text; a system ELF or a real image whose bytes merely contain the config-dir
@@ -3581,49 +4334,81 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
   const { words: ws, stdin } = splitRedirects(redirAwareWords(segment));
   const args = unwrapCommand(ws, 0).args;
   const program = scriptOperand(cmd, rawCmd, args);
-  if (program && isOwnTranscript(program, here)) return expand(program, cwd);
+  // Inside a script body an unrecoverable variable (option arrays built at run time) is
+  // judged by its literal text, not by what it was ever assigned. Typed commands keep
+  // the stricter assigned-value check.
+  const substitute = (a) => {
+    const sub = substituteLiteralVar(a);
+    return here.scriptPath && sub?.unresolved ? null : sub;
+  };
+  const subProgram = program ? substitute(program) : null;
+  if (subProgram?.unresolved && unresolvedVarMentionsCfg(subProgram, cwd)) return program;
+  if (subProgram ? isOwnTranscript(subProgram.value, here) : program && isOwnTranscript(program, here)) return expand(subProgram ? subProgram.value : program, cwd);
   if (consumesStdin(cmd, args) && cmd !== 'ssh') {
     const fed = [...stdin];
     if (previous && previous.sep === '|') {
       const producer = unwrapCommand(words(previous.text), 0);
       if (['cat', 'head', 'tail'].includes(producer.cmd)) fed.push(...producer.args);
     }
-    const hit = fed.find((a) => isOwnTranscript(a, here));
-    if (hit) return expand(hit, cwd);
+    const hit = fed.find((a) => {
+      const sub = substitute(a);
+      if (sub?.unresolved) return unresolvedVarMentionsCfg(sub, cwd);
+      return isOwnTranscript(sub ? sub.value : a, here);
+    });
+    if (hit) return expand((substitute(hit) || {}).value || hit, cwd);
   }
   if (!INTERPRETERS.has(cmd)) return null;
   const projects = path.join(seatConfigDir(), 'projects');
+  const resolved = realOrLexical(projects);
+  const roots = [projects];
+  if (!isUnresolvedPath(resolved) && resolved !== projects) roots.push(resolved);
   for (let i = 0; i < args.length; i++) {
-    const eq = args[i].startsWith('-') ? args[i].indexOf('=') : -1;
-    if (args[i].startsWith('-') && eq < 0) continue;
-    const value = args[i].slice(eq + 1);
+    const sub = substitute(args[i]);
+    if (sub?.unresolved) {
+      if (unresolvedVarMentionsCfg(sub, cwd)) return args[i];
+      // Tokenization strips quotes. Resolve the directory separately from the wildcard.
+      if (args[i].endsWith('/*')) {
+        const dir = substituteLiteralVar(args[i].slice(0, -2))?.value;
+        if (dir && roots.includes(expand(dir, cwd))) return args[i];
+      }
+      continue;
+    }
+    const arg = sub ? sub.value : args[i];
+    const eq = arg.startsWith('-') ? arg.indexOf('=') : -1;
+    if (arg.startsWith('-') && eq < 0) continue;
+    const value = arg.slice(eq + 1);
     if (!value || /[\s'"`();]/.test(value)) continue;
-    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : args[i].slice(0, eq))) {
+    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : arg.slice(0, eq))) {
       const hit = targetDecision(value, here, { write: true }); if (hit) return hit;
       continue;
     }
     const glob = value.search(/[*?[\]{}]/);
     const p = expand(glob < 0 ? value : value.slice(0, value.lastIndexOf('/', glob) + 1) || '.', cwd);
     const rel = ownProjectRel(p, here);
-    if (rel === null ? !(glob >= 0 && p === projects) : /^memory(?:\/|$)/.test(rel)) continue;
+    if (rel !== null && /^memory(?:\/|$)/.test(rel)) continue;
+    if (sub && roots.some((root) => isOwnProject(p, root)) && !(rel !== null && p.endsWith('.jsonl'))) return p;
+    if (rel === null && !(glob >= 0 && roots.includes(p))) continue;
     if (glob >= 0 || cachedStat(p)?.isDirectory()) { ownDirToInterp.add(p); return p; }
   }
   return null;
 }
-function trailingScriptArgPaths(segment, cwd) {
+function trailingScriptArgPaths(segment, cwd, fullCommand = '', runnerPins = RUNNER_PINS) {
   const raw = redirAwareWords(segment);
   const words = [];
+  const raws = [];
   for (let i = 0; i < raw.length; i += 1) {
     const red = redirTok(raw[i]);
     if (red) { if (red.needsTarget) i += 1; continue; }
+    raws.push(raw[i]);
     words.push(raw[i].replace(/^['"]|['"]$/g, ''));
   }
   const LEAD = new Set(['{', '}', '!', 'time', 'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'in', '[[', ']]']);
-  while (words.length && LEAD.has(words[0])) words.shift();
+  while (words.length && LEAD.has(words[0])) { words.shift(); raws.shift(); }
   const parsed = unwrapCommand(words, 0);
   if (!parsed.cmd) return [];
   const cmd = parsed.cmd;
   const args = parsed.args || [];
+  const argRaws = raws.slice(parsed.commandIndex + 1);
   const shell = SHELLS.has(cmd) || cmd === 'dash';
   const afterLiteral = (list) => {
     const after = [];
@@ -3656,7 +4441,11 @@ function trailingScriptArgPaths(segment, cwd) {
     }
     return interpreterDataArgs(cmd, args, cwd, segment);
   }
-  if (parsed.raw && (String(parsed.raw).includes('/') || String(parsed.raw).startsWith('.'))) return afterLiteral(args);
+  if (parsed.raw && (String(parsed.raw).includes('/') || String(parsed.raw).startsWith('.'))) {
+    const literal = afterLiteral(args);
+    if (literal.length) return literal;
+    return runnerDataArgs(String(parsed.raw), args, argRaws, cwd, String(fullCommand || ''), runnerPins);
+  }
   return [];
 }
 // 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二。兩種寫法會讓一般檔案被當成要執行的程式：
@@ -3686,10 +4475,9 @@ function capturedDigest(segment) {
 // literal script call: returns { script, rest } or null. Only the statement shapes listed here may
 // surround it; every other shape returns null.
 const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
-const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
 const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
 const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
-function literalVarScript(segment, command) {
+function literalVarScript(segment, command, cwd) {
   const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
   if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
   const m = VAR_SCRIPT_RE.exec(argv[1] || '');
@@ -3717,10 +4505,50 @@ function literalVarScript(segment, command) {
   // The script call alone may send its output to a literal log file outside the directory, never appending.
   const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
     && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const lookup = key => key === name ? value : undefined;
+  const invocation = guardTokens(segment, lookup);
+  if (!invocation || invocation[0]?.raw !== argv[0] || invocation[1]?.raw !== argv[1]) return null;
+  const args = invocation.slice(2).filter(t => !t.op);
   const writes = (part, call) => {
-    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
-    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
-    return bare.includes('>');
+    const tokens = call ? invocation : guardTokens(part, lookup);
+    if (!tokens) return true;
+    const logs = tokens.filter(t => t.target && t.target.raw !== '/dev/null');
+    if (!logs.length) return false;
+    if (!call) return true;
+    // Argument files (for the target-equals-an-argument check), resolved the same
+    // way the caller later expands `rest`.
+    const argPaths = new Set();
+    const addArgPath = (lexical) => {
+      if (!lexical) return;
+      argPaths.add(path.normalize(lexical));
+      const resolved = realOrLexical(lexical, cwd);
+      if (!isUnresolvedPath(resolved)) argPaths.add(resolved);
+    };
+    for (const arg of args) {
+      addArgPath(path.resolve(cwd, arg.value));
+      if (arg.raw.startsWith('~')) addArgPath(expand(arg.value, cwd));
+    }
+    const targetSafe = (lexical) => {
+      if (!lexical || lexical.split('/').includes('..') || lexical.split('/').includes('.git')) return false;
+      if (cachedLstat(lexical)?.isSymbolicLink()) return false;
+      const resolved = realOrLexical(lexical);
+      if (isUnresolvedPath(resolved) || resolved.split('/').includes('.git')) return false;
+      if (path.normalize(lexical) === path.normalize(script) || resolved === real || resolved === realOrLexical(script)) return false;
+      if (argPaths.has(path.normalize(lexical)) || argPaths.has(resolved)) return false;
+      // Handed to the existing write judgment: a target in a protected config
+      // dir is never a safe log, even when it sits under the script directory.
+      const cfgDirs = protectedConfigDirs(protectedHomes());
+      if (configRoot(resolved, protectedHomes(), cfgDirs) || configRoot(path.normalize(lexical), protectedHomes(), cfgDirs)) return false;
+      return true;
+    };
+    return logs.some(({ target }) => {
+      const file = target.value;
+      if (!path.isAbsolute(file) || !VAR_LITERAL_DIR_RE.test(file) || file.split('/').includes('..')) return true;
+      const normalized = path.normalize(file);
+      const inside = within(normalized, path.normalize(value));
+      if (target.names.length ? !inside : target.raw !== file || (!inside && !logOutside(file))) return true;
+      return !targetSafe(normalized);
+    });
   };
   const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
   const markers = (list) => list.length > 0 && list.every((word) => {
@@ -3757,16 +4585,104 @@ function literalVarScript(segment, command) {
     return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
   };
   if (!parts.every(safe)) return null;
-  // A redirect and its target are not arguments: the target keeps being judged.
-  const rest = [];
-  for (let i = 2; i < argv.length; i += 1) {
-    const red = redirTok(argv[i]);
-    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
+  // Keep raw spelling for the caller's existing data-argument exemption.
+  const rest = args.map(arg => arg.raw);
+  const cfgDirs = protectedConfigDirs(protectedHomes());
+  for (const arg of args) {
+    if (!arg.value || arg.value.startsWith('-')) continue;
+    const p = expand(arg.value, cwd);
+    if (configRoot(path.normalize(p), protectedHomes(), cfgDirs) || configRoot(realOrLexical(p), protectedHomes(), cfgDirs)) return null;
   }
   return { script, rest };
 }
-function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
+// 01MATMAXSKJW23Q3356C76WXA7：本席本專案的單一 .jsonl 排在腳本後面當資料時，不把它的內文當腳本掃。
+// 只認「node|python 選項… 腳本 資料…」這一種形狀，看不懂就回空集合、照舊掃。只給這個例外用的
+// 額外選項（--name=數字：不吃下一個詞、不執行也不載入別的檔），不改直譯器的旗標判斷。
+const OWN_DATA_EXTRA_OPTION = {
+  node: /^--(?:stack-size|max-old-space-size|max-semi-space-size)=\d+$/,
+};
+// 正面清單：整段只能有這些字元；每個詞剝掉剛好一層外引號後，只能是普通路徑字元且不含 .. 段
+// （node 按字面解 ..，守門按真路徑解），或 --名稱=數字 這種旗標。其他一律照舊掃。
+const OWN_DATA_SEGMENT = /^[A-Za-z0-9_./=<>&'" \t-]*$/;
+const OWN_DATA_PLAIN_WORD = /^(?:'([^'"]*)'|"([^'"]*)"|([^'"]*))$/;
+const OWN_DATA_PATH_WORD = /^(?!(?:.*\/)?\.\.(?:\/|$))(?:[A-Za-z0-9_./-]+|--[a-z-]+=\d+)$/;
+function ownTranscriptData(segment, here) {
+  const out = new Set();
   const cwd = here.cwd || process.cwd();
+  if (!OWN_DATA_SEGMENT.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
+  const raw = redirAwareWords(segment);
+  const ws = [];
+  const redirected = new Set();
+  for (let i = 0; i < raw.length; i += 1) {
+    const red = redirTok(raw[i]);
+    const token = red ? (red.needsTarget ? raw[++i] || '' : red.target) : raw[i];
+    const plain = OWN_DATA_PLAIN_WORD.exec(token);
+    const word = plain ? plain[1] ?? plain[2] ?? plain[3] : '';
+    if (!OWN_DATA_PATH_WORD.test(word)) return out;
+    if (red) redirected.add(expand(word, cwd)); else ws.push(word);
+  }
+  // 開頭的 nice（可帶 -n 數字）只改排程優先序，後面照同一套判。
+  let head = 0;
+  if (ws[0] === 'nice' && !commandRedefined('nice')) head = ws[1] === '-n' && /^\d+$/.test(ws[2] || '') ? 3 : 1;
+  const cmd = ws[head];
+  if (!/^(?:node|python3?)$/.test(cmd || '') || commandRedefined(cmd)) return out;
+  let at = head + 1;
+  while (at < ws.length && (NO_VALUE_OPTION[cmd].test(ws[at]) || OWN_DATA_EXTRA_OPTION[cmd]?.test(ws[at]))) at += 1;
+  const script = ws[at];
+  if (!script || script.startsWith('-') || !/\.(?:js|cjs|mjs|py)$/.test(script) || !cachedStat(expand(script, cwd))?.isFile()) return out;
+  // 腳本本身與它前面的詞指到的檔（含連結指過去的）一律照舊掃：那是當程式執行。
+  const before = new Set(ws.slice(0, at + 1).map((w) => expand(w, cwd)));
+  for (const w of ws.slice(at + 1)) {
+    if (!w.endsWith('.jsonl')) continue;
+    const p = expand(w, cwd);
+    if (!p.endsWith('.jsonl') || before.has(p) || redirected.has(p)) continue;
+    const st = cachedStat(p);
+    if (st?.isFile() && st.nlink === 1 && ownProjectRel(p, here) !== null) out.add(p);
+  }
+  return out;
+}
+// 01MAW5KDN37R35MB6QM8S6RJ79：子 shell 包住的 node scripts/affected-suites.js 被跟讀時，稿裡的
+// 說明文字提到 CLAUDE.md，守門把那份說明文件當程式讀而誤擋。豁免只給內容指紋相符的稿子：逐行比對
+// 看不到稿子其他部分（審查舉出多種繞法），所以整支逐位元相同才算。稿子一改就回到原判，新版要重新
+// 審過再把指紋加進來（claude-home-read-guard-docmention.test.js 會先紅）。
+// 指令列形狀：整條只有一個子 shell、裡面一支 node 稿；可帶 timeout、旗標或裸字參數、寫到 .log、
+// 2>&1、尾接 echo $?。別的段落（第二個指令、管線、另一個重導目標）一律不收。
+const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
+const DOC_MENTION_SCRIPT_SHA256 = new Set([
+  'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
+]);
+// 本席對話檔當資料交給腳本時，整段唯一的寫入字樣若只是重導向（2>&1、> 別的檔），那個檔沒有被寫：
+// 重導向的目標本來就不在 ownData 裡。回傳可略過寫入判定的檔；其他路徑照舊判。
+function redirectOnlyData(segment, ownData) {
+  const program = ownData.size ? withoutShellRedirects(segment) : null;
+  return program !== null && !WRITE_HINT.test(program) ? ownData : null;
+}
+function mentionOnlyDoc(file, followedText) {
+  if (!followedText || !file.endsWith('.md')) return false;
+  if (!DOC_MENTION_SCRIPT_SHA256.has(require('node:crypto').createHash('sha256').update(followedText).digest('hex'))) return false;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || (st.mode & 0o111) || st.size > SCRIPT_SCAN_BYTES) return false;
+    return !fs.readFileSync(file, 'utf8').startsWith('#!');
+  } catch { return false; }
+}
+// `git commit ... -m "$(cat <<'WORD' ... WORD\n)"`: no quote or backslash before the opening
+// quote (so it really opens one), and no body line starting with WORD (bash may end there).
+const GIT_PLAIN_WORDS = '(?: [A-Za-z0-9_./=:@-]+)*';
+const GIT_HEREDOC_MESSAGE_RE = new RegExp(`^\\s*git commit${GIT_PLAIN_WORDS} (?:-[A-Za-z]*m|--message) "\\$\\(cat <<'([A-Z][A-Z0-9_]*)'\\n(?:(?!\\1)[^\\n]*\\n)*?\\1\\n\\)"${GIT_PLAIN_WORDS}(?: 2>&1)?\\s*$`);
+// The only pipe stages naming a shell or interpreter that do not run what is piped in: a syntax
+// check, json.tool, and an inline -c/-e program (the input is that program's data).
+function neverRunsStdin(stage) {
+  const args = stage.slice(1).filter((w) => w !== '2>&1' && w !== '2>/dev/null');
+  const b = path.basename(stage[0]);
+  if (commandRedefined(b)) return false;
+  if (SHELLS.has(b)) return args.length === 1 && args[0] === '-n';
+  if (/^python3?$/.test(b) && args.length === 2 && args[0] === '-m' && args[1] === 'json.tool') return true;
+  return args.length >= 2 && (/^python3?$/.test(b) ? args[0] === '-c' : b === 'node' && args[0] === '-e');
+}
+function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS, laterStages = []) {
+  const cwd = here.cwd || process.cwd();
+  if (depth === 0 && textReplacementAccepted(fullCommand, cwd, here)) return null;
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
   const leadWrap = LEAD_WRAP_RE.test(segment);
   const shells = new Set([...SHELLS, 'dash']);
@@ -3777,8 +4693,8 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const p = expand(cands[i], cwd);
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
-  const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
-  const viaVar = literalVarScript(segment, fullCommand);
+  const dropArgs = new Set(trailingScriptArgPaths(segment, cwd, fullCommand, runnerPins));
+  const viaVar = literalVarScript(segment, fullCommand, cwd);
   if (viaVar) {
     // Its arguments are data like a literal script call's; the script itself is opened and judged.
     for (const a of viaVar.rest) if (!a.startsWith('-') && !/[`$<>]/.test(a)) dropArgs.add(expand(a.replace(/^['"]|['"]$/g, ''), cwd));
@@ -3860,29 +4776,49 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
       (rel && rel !== '.' && !rel.startsWith('..') && dashCOtherText.includes(rel));
     return !elsewhere;
   };
+  const ownData = ownTranscriptData(segment, here);
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
+    if (ownData.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
+    if (mentionOnlyDoc(p, here.followedText)) return false;
     return true;
   });
+  const stageName = (stage) => path.basename(String((stage && stage[0]) || ''));
+  const runsInput = (stage) => { const b = stageName(stage); return SHELLS.has(b) || INTERPRETERS.has(b) || b === 'source' || b === '.'; };
+  const anyLaterExec = laterStages.some((stage) => runsInput(stage) && !neverRunsStdin(stage));
+  const laterSafe = laterStages.every((stage) => HOOKS_READ_SAFE.has(stageName(stage)) && !commandRedefined(stageName(stage)));
+  const segmentReader = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !/\$\(|`|[<>]\(/.test(segment) && !leadWrap;
+  const readSafeSegment = segmentReader && laterSafe;
+  // git add/commit never runs the files it names; the one substitution accepted is the quoted
+  // message heredoc, and only when the whole segment has that exact shape (GIT_HEREDOC_MESSAGE_RE).
+  const dataSegment = readSafeSegment || (words[0] === 'git' && (words[1] === 'add' || words[1] === 'commit')
+    && !commandRedefined('git') && !leadWrap
+    && ((GIT_HEREDOC_MESSAGE_RE.test(segment) && !commandRedefined('cat')) || !/\$\(|`|[<>]\(/.test(segment)));
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
-    const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
-    const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
-    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) {
-      for (const p of judged) {
-        const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
-        const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
-        if (hit) return hit;
+    // A literal read-only first word with no substitution, process substitution or lead wrap
+    // names its files as data even when the pattern itself contains an interpreter name or a
+    // redirect character: skip both file-content judging loops below.
+    const readerOnly = segmentReader && !runsInput(laterStages[0]);
+    const dataPaths = redirectOnlyData(segment, ownData);
+    const hit = textWriteDecision(segment, here, { outerText: readerOnly, dataPaths }); if (hit) return hit;
+    if (!dataSegment && cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
+      const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
+      const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
+      if (hit) {
+        if (!runnerRepinHint) runnerRepinHint = runnerPinDriftFiles(segment, cwd, runnerPins);
+        return hit;
       }
     }
   }
-  if (!cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
+  if (!anyLaterExec && !cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
   const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
   const shellToks = toks.filter((m, i) => isShell(m[0], i));
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
+  if (dataSegment) return null;
   if (!here.scriptSeen) here.scriptSeen = new Map();
   for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);
@@ -3891,8 +4827,15 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
-    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline));
-    if (hit) return hit;
+    // followedText 只在整條指令就是一個子 shell 跑單一 node 稿、且跟讀的正是那支稿時帶下去；
+    // 更深層的跟讀與其他任何指令形狀一律清掉，照原判。
+    const wrapped = depth === 0 ? WRAPPED_NODE_RE.exec(String(fullCommand || '')) : null;
+    const nodeRun = !!wrapped && expand(wrapped[1], cwd) === p;
+    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length, followedText: nodeRun ? content : null }, nextDepth, deadline));
+    if (hit) {
+      if (!runnerRepinHint) runnerRepinHint = runnerPinDriftFiles(segment, cwd, runnerPins);
+      return hit;
+    }
   }
   return null;
 }
@@ -3979,7 +4922,394 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
 }
 // sha256 of scripts/measure-session-usage.js; update in the same commit as any change to it.
 const MEASURE_USAGE_SCRIPT_SHA256 = '40b4888a2e90f99a14d7ba591279b2865dbb61125d928212175db39560ffcb04';
-function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+// Update the pin in the same commit as the registered counter.
+const COUNTER_PINS = Object.freeze({
+  'seat-ctx': 'f3ee35cad073c99844dcca746a16579784c02ff95f119f439112a6dbec635f4a',
+});
+
+// 送測腳本：只把參數送到遠端閘門，不在本機執行。改了腳本就要在同一次更新這裡。
+// Separate from COUNTER_PINS on purpose: the registered-counter check must never see these digests.
+const RUNNER_PINS = Object.freeze([
+  { namePrefix: 'gate-run-',
+    script: 'f171bdb7dbc7182c7f32bf6b70115a599e21fafe4f339ed0d9700b589b2049db',
+    libs: { 'lib/gate-host.sh': 'fb1b9db3f889b357dfcfb00a2067af3c759db11eb9f0ad0cc85046a4cab259fa' } },
+]);
+
+// The script is a regular file (lstat, not a link) whose content sha256 equals one entry's
+// `script`, and every file of that entry's `libs` (paths relative to the script's directory)
+// is a regular file with the same sha256. Any error returns null.
+function matchRunnerPin(scriptPath, pins) {
+  try {
+    if (typeof scriptPath !== 'string' || !scriptPath) return null;
+    if (!fs.lstatSync(scriptPath).isFile()) return null;
+    const sha = (file) => require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const digest = sha(scriptPath);
+    for (const pin of Array.isArray(pins) ? pins : []) {
+      if (!pin || pin.script !== digest) continue;
+      const dir = path.dirname(scriptPath);
+      let ok = true;
+      for (const [rel, want] of Object.entries(pin.libs || {})) {
+        const file = path.join(dir, String(rel));
+        if (!fs.lstatSync(file).isFile() || sha(file) !== want) { ok = false; break; }
+      }
+      if (ok) return pin;
+    }
+    return null;
+  } catch { return null; }
+}
+function pinnedRunner(scriptPath, pins) { return matchRunnerPin(scriptPath, pins) !== null; }
+
+// 01MATMAXSKJW23Q3356C76WXA7 guardpin2: when a command is blocked anyway and the block reason
+// came from a file redirectScriptDecision() read, and the segment calls a registered runner
+// script by a LITERAL path whose basename starts with some pin's `namePrefix` and ends with
+// `.sh` while that pin's script or one of its libs no longer matches (sha256 differs, or the
+// lib is gone), the deny replaces its reason sentence with the re-pin instruction below. A pin
+// without `namePrefix` (or with an empty one) never joins the match. `namePrefix` only ever
+// decides what is printed: allow is decided by content fingerprints alone (matchRunnerPin),
+// never by `namePrefix`.
+let runnerRepinHint = null;
+function runnerPinDriftFiles(segment, cwd, pins) {
+  try {
+    const list = (Array.isArray(pins) ? pins : []).filter((p) => p && p.namePrefix);
+    if (!list.length) return null;
+    const sha = (f) => require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+    for (const raw of redirAwareWords(String(segment))) {
+      const word = raw.replace(/^['"]|['"]$/g, '');
+      if (!word || /[`$<>\\]/.test(word)) continue;
+      if (!word.includes('/') && !word.startsWith('.')) continue;
+      const pin = list.find((p) => {
+        const base = path.basename(word);
+        const prefix = String(p.namePrefix);
+        return base.startsWith(prefix) && base.endsWith('.sh');
+      });
+      if (!pin) continue;
+      const drift = [];
+      const scriptPath = expand(word, cwd);
+      try { if (fs.lstatSync(scriptPath).isFile() && sha(scriptPath) !== pin.script) drift.push(word); } catch { /* script gone: not listed */ }
+      const dir = path.dirname(word);
+      for (const [rel, want] of Object.entries(pin.libs || {})) {
+        const shown = dir === '.' ? String(rel) : path.join(dir, String(rel));
+        let ok = false;
+        try { const file = expand(shown, cwd); ok = fs.lstatSync(file).isFile() && sha(file) === want; } catch { ok = false; }
+        if (!ok) drift.push(shown);
+      }
+      return drift.length ? drift : null;
+    }
+    return null;
+  } catch { return null; }
+}
+function runnerRepinPhrase(files) {
+  return `送測腳本改過了，請更新守門裡的指紋：${files.join('、')}（hooks/claude-home-read-guard.js 的 RUNNER_PINS）`;
+}
+
+// 送測腳本例外 (pinned-runner exception): the registered script only hands its arguments to the
+// remote gate, so after a single `$VAR` argument the `tests/*.bats` files are data, not programs.
+// Applies only when the whole command also shows no way to change the environment or the script
+// itself before the run. Every check reads the WHOLE command text: words inside quotes or heredoc
+// bodies count too (no parsing — any doubt bars the exception). Fingerprints come only from the
+// pins argument (never the environment).
+const RUNNER_VAR_RAW_RE = /^"?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"?$/;
+const RUNNER_BATS_RE = /^tests\/[A-Za-z0-9._-]+\.bats$/;
+const RUNNER_ASSIGN_RE = /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)(\+?)=([^ \t\n;&|<>()]*)/g;
+const RUNNER_ASSIGN_BAR = /^(?:PATH|HOME|ENV|BASH_ENV|IFS|SHELLOPTS|BASHOPTS)$/;
+const RUNNER_ASSIGN_BAR_PREFIX = /^(?:LD_|BASH_FUNC|PYTHON|GIT_|SSH_)/;
+const RUNNER_WORD_BARS = [
+  /\bexport\b/, /\bdeclare\b/, /\btypeset\b/, /\balias\b/,
+  /\bset\s+-[A-Za-z]*a[A-Za-z]*(?=[\s;|&)]|$)/, /\bset\s+-o\s+allexport\b/,
+  /\bsource\b/, /\beval\b/, /\bfunction\b/,
+  /[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)/,
+  /(^|[\s|;&(<])\.(?=[\s|;&)>]|$)/,
+];
+function runnerDataArgs(scriptRaw, args, argRaws, cwd, fullCommand, pins) {
+  try {
+    if (!fullCommand || !scriptRaw) return [];
+    // The first non-option argument must be exactly one variable; every other argument must be a
+    // literal tests/*.bats file (at least one). Options, other paths, anything with `$`: no.
+    let at = -1;
+    for (let i = 0; i < args.length; i++) if (args[i] && !args[i].startsWith('-')) { at = i; break; }
+    if (at < 0) return [];
+    if (!RUNNER_VAR_RAW_RE.test(argRaws[at] || '')) return [];
+    const bats = [];
+    for (let i = 0; i < args.length; i++) {
+      if (i === at) continue;
+      if (!args[i] || !RUNNER_BATS_RE.test(args[i])) return [];
+      bats.push(args[i]);
+    }
+    if (!bats.length) return [];
+    // lstat the script AS NAMED: expand() resolves links, so the directory part is resolved
+    // (cwd may sit under links) while the final component stays lexical — a symlinked script
+    // is then not the pinned regular file.
+    const scriptDir = expand(path.dirname(scriptRaw), cwd);
+    const scriptPath = path.join(scriptDir, path.basename(scriptRaw));
+    const pin = matchRunnerPin(scriptPath, pins);
+    if (!pin) return [];
+    for (const bar of RUNNER_WORD_BARS) if (bar.test(fullCommand)) return [];
+    for (const m of fullCommand.matchAll(RUNNER_ASSIGN_RE)) {
+      const name = m[1];
+      if (RUNNER_ASSIGN_BAR.test(name) || RUNNER_ASSIGN_BAR_PREFIX.test(name)) return [];
+      if (name.startsWith('GATE_') && !/^[0-9]+$/.test(m[3])) return [];
+    }
+    // The script basename may appear once in the whole command and no libs basename at all:
+    // an edit-then-run of the same script in one command is not this exception.
+    const countOf = (name) => fullCommand.split(name).length - 1;
+    const scriptBase = path.basename(scriptRaw);
+    if (!scriptBase || countOf(scriptBase) !== 1) return [];
+    for (const rel of Object.keys(pin.libs || {})) {
+      const base = path.basename(String(rel));
+      if (base && countOf(base) !== 0) return [];
+    }
+    // Returned paths go through expand() as usual; one that lands in a protected config dir —
+    // literally or through a symlink — is not returned (it stays a program to be judged).
+    const homes = protectedHomes();
+    const cfgDirs = protectedConfigDirs(homes);
+    const out = [];
+    for (const a of bats) {
+      const p = expand(a, cwd);
+      if (configRoot(path.normalize(p), homes, cfgDirs) || configRoot(realOrLexical(p), homes, cfgDirs)) continue;
+      out.push(p);
+    }
+    return out;
+  } catch { return []; }
+}
+
+function registeredCounter(command, scriptPath, payload, pins) {
+  // guardTokens tolerates subshell delimiters and output operators for other callers.
+  if (/[()\r\n;&|<>$`\\*?{}[\]]/.test(command)) return false;
+  const tokens = guardTokens(command);
+  if (!tokens || tokens.some(t => t.op)) return false;
+  const [node, script, ...args] = tokens.map(t => t.value);
+  if (node !== 'node' || script !== scriptPath || !path.isAbsolute(script)) return false;
+
+  const files = [];
+  let recentDays = null;
+  let hasHours = false, hasDays = false, hasPrimary = false;
+  for (let i = args[0] === 'unused' ? 1 : 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--line' || flag === '--json') continue;
+    if (flag === '--transcripts' || flag === '--also-transcripts') {
+      if (flag === '--transcripts') hasPrimary = true;
+      const value = args[++i];
+      if (!value || !path.isAbsolute(value) || !value.endsWith('.jsonl')) return false;
+      files.push(value);
+    } else if (flag === '--recent-days') {
+      if (recentDays !== null) return false;
+      const value = args[++i];
+      if (!value || !/^[1-9][0-9]?$/.test(value) || Number(value) > 30) return false;
+      recentDays = value;
+    } else if (['--seat', '--hours', '--days', '--now'].includes(flag)) {
+      if (flag === '--hours') hasHours = true;
+      if (flag === '--days') hasDays = true;
+      const value = args[++i];
+      if (!value || value.startsWith('--') || !/^[A-Za-z0-9._-]+$/.test(value)) return false;
+    } else return false;
+  }
+  if (recentDays !== null) {
+    if (files.length || hasHours || hasDays) return false;
+    // Seat project dir from this session's own transcript_path only, never cwd/env.
+    try {
+      const tp = payload?.transcript_path;
+      if (typeof tp !== 'string' || !path.isAbsolute(tp) || !tp.endsWith('.jsonl')) return false;
+      if (!fs.lstatSync(tp).isFile() || fs.lstatSync(tp).isSymbolicLink()) return false;
+      const realTp = fs.realpathSync(tp);
+      if (path.basename(path.dirname(path.dirname(realTp))) !== 'projects') return false;
+      if (payload.session_id && payload.session_id !== path.basename(tp, '.jsonl')) return false;
+    } catch { return false; }
+  } else {
+    if (!files.length || !hasPrimary) return false;
+  }
+  try {
+    if (!recentDays && files.length >= 2) {
+      const tp = payload?.transcript_path;
+      if (typeof tp !== 'string' || !path.isAbsolute(tp) || !tp.endsWith('.jsonl')) return false;
+      if (!fs.lstatSync(tp).isFile() || fs.lstatSync(tp).isSymbolicLink()) return false;
+      const realTp = fs.realpathSync(tp);
+      const dir = path.dirname(realTp);
+      if (path.basename(path.dirname(dir)) !== 'projects') return false;
+      if (payload.session_id && payload.session_id !== path.basename(tp, '.jsonl')) return false;
+      for (const file of files) {
+        const real = fs.realpathSync(file);
+        if (!real.endsWith('.jsonl') || !fs.statSync(real).isFile()) return false;
+        // Strict shapes: <dir>/<name>.jsonl or <dir>/<session>/subagents/agent-<name>.jsonl
+        const rel = path.relative(dir, real);
+        const parts = rel.split(path.sep);
+        const ok = !rel.startsWith('..' + path.sep) && rel !== '..'
+          && (parts.length === 1 || (parts.length === 3 && parts[1] === 'subagents' && parts[2].startsWith('agent-')));
+        if (!ok) return false;
+      }
+    } else if (!recentDays) {
+      const real = fs.realpathSync(files[0]);
+      if (!real.endsWith('.jsonl') || !ownProjectRel(real, payload) || !fs.statSync(real).isFile()) return false;
+    }
+    if (!fs.lstatSync(script).isFile()) return false;
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(script)).digest('hex');
+    return Object.values(pins).includes(digest);
+  } catch { return false; }
+}
+
+function pinnedCounterDigest(scriptPath, pins) {
+  try {
+    if (!fs.lstatSync(scriptPath).isFile()) return false;
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex');
+    return Object.values(pins || {}).includes(digest);
+  } catch { return false; }
+}
+// A `node <script>` invocation in one segment: returns { script, prefixed } or null.
+function nodeScriptInvocation(segment) {
+  const ws = words(segment);
+  let i = 0; let prefixed = false;
+  while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { prefixed = true; i++; }
+  if (i >= ws.length) return null;
+  if (path.basename(ws[i]) === 'env') {
+    prefixed = true; i++;
+    while (i < ws.length && ws[i].startsWith('-') && ws[i] !== '--') {
+      const opt = ws[i++];
+      if (opt === '-u' || opt === '--unset' || opt === '-C' || opt === '--chdir') i++;
+    }
+    if (ws[i] === '--') i++;
+    while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) i++;
+  }
+  if (i >= ws.length || path.basename(ws[i]) !== 'node') return null;
+  const script = ws[i + 1];
+  return script ? { script, prefixed } : null;
+}
+function priorEnvSegment(segment) {
+  const ws = words(segment);
+  if (!ws.length) return false;
+  const rest = ws[0] === 'export' || ws[0] === 'local' || ws[0] === 'declare' ? ws.slice(1) : ws;
+  return rest.length > 0 && rest.every((t) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+}
+function envPrefixedPinnedCounter(command, scriptPath, pins) {
+  if (!scriptPath || !pinnedCounterDigest(scriptPath, pins)) return false;
+  const parts = splitCommandsWithSeps(String(command || ''));
+  for (let si = 0; si < parts.length; si++) {
+    const inv = nodeScriptInvocation(parts[si].text);
+    if (!inv) continue;
+    if (!path.isAbsolute(inv.script) || path.normalize(inv.script) !== path.normalize(scriptPath)) continue;
+    if (inv.prefixed) return true;
+    if (parts.slice(0, si).some((p) => priorEnvSegment(p.text))) return true;
+  }
+  return false;
+}
+
+// 01MAKQK7M6B8X0KF897WM3HM6Q（PM 01MB03AV71）：引號界定的 heredoc 寫 .md/.txt 任務書時，內文的反引號不會展開。
+// 只認固定形狀：整行 `cat > <path>.md|.txt <<'WORD'`，反引號裡只有一個 .md/.txt 路徑；其他一律照舊判。
+const isDocMention = (text) => /^[\w./-]+\.(?:md|txt)$/.test(text) && !text.includes('..') && !text.includes('.claude');
+function briefBodies(command) {
+  const src = String(command || '');
+  const bodies = [];
+  const briefOpener = "cat > (?:\\$[A-Za-z_]\\w*\\/|[\\w./-]*\\/)?[\\w.-]+\\.(?:md|txt) <<'([A-Za-z_]+)'";
+  const open = new RegExp(`^${briefOpener}\n`, 'gm');
+  for (let m; (m = open.exec(src));) {
+    const from = m.index + m[0].length;
+    const close = new RegExp(`^${m[1]}$`, 'm').exec(src.slice(from));
+    if (!close) break;
+    bodies.push([from, from + close.index, m[1]]);
+    open.lastIndex = from + close.index;
+  }
+  // 寫出的任務書若可能被當腳本跑（bash b.md、. b.md、< b.md、管線、BASH_ENV），就不放行：
+  // 內文以外只認整行的任務書開頭行（別的 heredoc、接在 `; ` 後的開頭都不認，否則可藏住假開頭），
+  // 以及簡單賦值、收尾字、bash <x>.sh 參數、cat <檔>。
+  let rest = '';
+  let at = 0;
+  for (const [a, b] of bodies) { rest += src.slice(at, a); at = b; }
+  rest += src.slice(at);
+  const tok = '(?:\\$[A-Za-z_]\\w*(?:/[\\w./-]+)?|[\\w./-]+)';
+  const plain = new RegExp(`^(?:[A-Z]{1,3}=[\\w./-]+|cat ${tok}`
+    + `|bash (?:\\$[A-Za-z_]\\w*/|[\\w./-]*/)?[\\w.-]+\\.sh(?: ${tok})*(?: > ${tok}(?: 2>&1)?)?)$`);
+  const words = new Set(bodies.map((b) => b[2]));
+  const opener = new RegExp(`^${briefOpener}$`);
+  const listed = rest.split('\n').every((line) => opener.test(line)
+    || line.split('; ').every((s) => s === '' || words.has(s) || plain.test(s)));
+  return listed ? bodies : [];
+}
+
+// 01MB1KJT66ST7SR1BK6W7555DJ: fd -x/-X/--exec/--exec-batch runs its command on every
+// match, so a search rooted in a protected home reads pool files even when no literal
+// protected path appears. Deny-only layer: pre-flag operands that resolve into a
+// protected home, or a search root (explicit path operand, else cwd) inside a
+// protected home combined with a read command in the exec string.
+function fdExecHit(ws, payload, cwd, homes) {
+  const args = ws.slice(1);
+  let flagIdx = -1; let attached = null; let endOptions = false;
+  const FD_VALUE_SHORT = new Set(['d', 't', 'e', 'E', 'c', 'm', 'j', 'S']);
+  const FD_VALUE_LONG = new Set(['max-depth', 'depth', 'type', 'extension', 'color', 'threads', 'min-depth', 'base-directory', 'changed-within', 'exclude', 'max-results', 'max-count', 'min-size', 'size', 'exact-size', 'ignore-file', 'search-path', 'and', 'or', 'format', 'path-separator']);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && (a === '--exec' || a === '--exec-batch')) { flagIdx = i; break; }
+    if (!endOptions && (a.startsWith('--exec=') || a.startsWith('--exec-batch='))) { flagIdx = i; attached = a.slice(a.indexOf('=') + 1); break; }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster left to right: a value-taking short option swallows
+      // the rest of the cluster as its attached value (`-ex` = -e x), so an
+      // x/X after it is data, not an exec flag; only a bare x/X char is one.
+      const cluster = a.slice(1);
+      for (let n = 0; n < cluster.length; n++) {
+        const ch = cluster[n];
+        if (FD_VALUE_SHORT.has(ch)) {
+          if (n === cluster.length - 1) i++; // value is the next argument
+          break;
+        }
+        if (ch === 'x' || ch === 'X') { flagIdx = i; attached = cluster.slice(n + 1) || null; break; }
+      }
+      if (flagIdx >= 0) break;
+    }
+  }
+  if (flagIdx < 0) return null;
+  const execTokens = [];
+  if (attached) execTokens.push(attached);
+  for (let i = flagIdx + 1; i < args.length; i++) {
+    if (args[i] === ';' || args[i] === '+') break;
+    execTokens.push(args[i]);
+  }
+  const execCmd = execTokens.length ? path.basename(execTokens[0]) : '';
+  const isProtected = (raw) => {
+    const p = expand(raw, cwd);
+    if (ancestorOfHome(p, homes)) return p;
+    for (const h of homes) { const rh = realOrLexical(h); if (p === rh || p.startsWith(rh + path.sep)) return p; }
+    if (targetDecision(p, payload, { resolved: true })) return p;
+    return null;
+  };
+  // Pre-flag operands, skipping values of options that take them. An
+  // explicit --search-path (attached or separate) names the search root.
+  const operands = [];
+  let searchPath = null;
+  endOptions = false;
+  for (let i = 0; i < flagIdx; i++) {
+    const a = args[i];
+    if (!endOptions && a === '--') { endOptions = true; continue; }
+    if (!endOptions && a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = a.slice(2, eq < 0 ? undefined : eq);
+      if (name === 'search-path') { searchPath = eq >= 0 ? a.slice(eq + 1) : args[++i]; continue; }
+      if (FD_VALUE_LONG.has(name) && eq < 0) i++;
+      continue;
+    }
+    if (!endOptions && /^-[^-]/.test(a)) {
+      // Walk the cluster: a value-taking short option at the end consumes
+      // the next argument as its value; an attached value stays in-cluster.
+      const cluster = a.slice(1);
+      for (let n = 0; n < cluster.length; n++) {
+        if (FD_VALUE_SHORT.has(cluster[n])) {
+          if (n === cluster.length - 1) i++;
+          break;
+        }
+      }
+      continue;
+    }
+    if (!a.startsWith('-') || a === '-') operands.push(a);
+  }
+  // fd takes at most one path after the pattern, so only the last operand
+  // before the exec flag can be the search root; earlier operands are the
+  // pattern filter, which fd never opens as a path. Judging just the last
+  // operand keeps an unrecognized option value from becoming a search root.
+  const searchRoot = searchPath || (operands.length > 1 ? operands[operands.length - 1] : null);
+  if (!READ_COMMANDS.has(execCmd)) return null;
+  const root = searchRoot || cwd;
+  const hit = isProtected(root);
+  return hit;
+}
+
+function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
   // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
   // the script prints model/timestamp/token counts only. Any widened variant (a flag such as
@@ -4006,10 +5336,11 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // calls spread this payload, so the stamp survives every depth.
   if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
+  if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
   if (dotglobOn(command)) cmdDotglob = true;
   collectCfgDirVars(command);
+  collectLiteralVarValues(command);
   // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
   // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the
   // definition segment itself is skipped; the body is judged at the call site, composed when a consumer
@@ -4025,7 +5356,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // 01MA2PNGPK87CS0JBGD2CXVKJ3).
   const fnCallSubs = new Map();
   // Pre-filter (hook-cpu): no substitution opener, no substitutions to collect.
-  const subs = /`|\$\(|<\(|>\(/.test(String(command || '')) ? commandSubstitutions(command) : [];
+  const briefs = briefBodies(command);
+  const subs = /`|\$\(|<\(|>\(/.test(String(command || '')) ? commandSubstitutions(command).filter((sub) => !(String(command)[sub.start] === '`' && isDocMention(sub.text)
+    && briefs.some(([a, b]) => sub.start >= a && sub.end <= b))) : [];
   if (fnDefs.size) for (const sub of subs) {
     const name = sub.text.trim();
     if (fnDefs.has(name)) fnCallSubs.set(sub, name);
@@ -4073,7 +5406,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (hit) return hit;
     }
     for (const body of /<</.test(String(command || '')) ? heredocBodies(command) : []) {
+      const brief = briefs.some(([a, b]) => String(command).slice(a, b).trim() === body.trim());
       for (const sub of commandSubstitutions(body)) {
+        if (brief && body[sub.start] === '`' && isDocMention(sub.text)) continue;
         const hit = bashDecision(sub.text, payload, depth + 1, deadline);
         if (hit) return hit;
       }
@@ -4126,7 +5461,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // definition itself is never judged. The body is judged where a CALL consumes it — see the fn-consumer
     // block below (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3).
     if (definesShellFunctions(words(segment))) continue;
-    let ws = words(segment); if (!ws.length) continue;
+    // words() keeps subshell delimiters attached to the wrapper and last operand.
+    const invocation = /^\(\s*(?:\w+=\S+\s+)*setsid\s/.test(segment)
+      ? segment.slice(1).replace(/\)$/, '') : segment;
+    let ws = words(invocation); if (!ws.length) continue;
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
     if (kw) ws = ws.slice(kw);
@@ -4209,8 +5547,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const here = { ...payload, cwd };
     const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
     if (misuse) return misuse;
-    if (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment)) {
-      const hit = redirectScriptDecision(segment, here, depth, deadline, command);
+    const replacementAccepted = depth === 0 && textReplacementAccepted(command, cwd, here);
+    if (!replacementAccepted && (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment))) {
+      const laterStages = [];
+      for (let j = si + 1; j < parts.length && parts[j - 1].sep === '|'; j++) {
+        laterStages.push(words(parts[j].text));
+      }
+      const hit = redirectScriptDecision(segment, here, depth, deadline, command, runnerPins, laterStages);
       if (hit) return hit;
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
@@ -4226,7 +5569,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const readBody = cmd === 'ssh' || inline.includes('\n') || OPEN_BODY_HINT.test(inline);
       // 01MAKP7V4X40WFAHKSXPHECZT1：ssh 內文的讀取判定只看字面（sshInlineReadHit），不碰本機
       // 檔案系統；寫入字樣的判定（第一個 textWriteDecision(inline, here)）不變。
-      const hit = textWriteDecision(inline, here)
+      const dataPaths = cmd === 'ssh' ? null : redirectOnlyData(segment, ownTranscriptData(segment, here));
+      const hit = textWriteDecision(inline, here, { dataPaths })
         || (readBody ? (cmd === 'ssh' ? sshInlineReadHit(inline) : textWriteDecision(inline, here, { reads: true })) : null);
       if (hit) return hit;
     }
@@ -4243,18 +5587,47 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           const hit = textWriteDecision(fed.line, here, { reads: true });
           if (hit) return hit;
         }
+        // Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q: `cat 檔案 | bash`（python3/node 同）——檔案就是被
+        // 執行的程式，不是資料：把檔案內文當程式判。只認「cat|head|tail + 單一文字檔」的生產者
+        // 與「程式來自 stdin」的消費者（stdinProgram：裸 bash／python3、-、直譯器旗標；有 -c／
+        // -e 本體或腳本參數時管線是該程式的資料，bash -n 不執行）；生產者含變數／萬用字元或
+        // 本席對話檔時不認（opaque 與 ownTranscriptMisuse 照舊處理）。
+        const pwRaw = si > 0 ? words(segments[si - 1]) : [];
+        // A redirect on the producer (`cat f 2>/dev/null | bash`) does not change what is
+        // piped: drop redirect operators and their targets before the single-file shape test.
+        const pw = [];
+        for (let pi = 0; pi < pwRaw.length; pi++) {
+          const w = pwRaw[pi];
+          if (/^\d*[<>]{1,2}$/.test(w)) { pi++; continue; }
+          if (/^\d*[<>]{1,2}\S+$/.test(w)) continue;
+          pw.push(w);
+        }
+        if (si > 0 && parts[si - 1].sep === '|' && stdinProgram(cmd, ws.slice(1))
+            && ['cat', 'head', 'tail'].includes(path.basename(pw[0] || ''))
+            && pw.length === 2 && !/^[<>-]/.test(pw[1]) && !/[$`\\*?[\]]/.test(pw[1])) {
+          const fp = expand(pw[1], cwd);
+          if (!isOwnTranscript(pw[1], here)) {
+            const ftext = readBounded(fp);
+            if (ftext !== null) {
+              const hit = withFileJudgment(fp, ftext, () => SHELLS.has(cmd)
+                ? bashDecision(ftext, here, depth + 1, deadline)
+                : (textWriteDecision(ftext, here) || (OPEN_BODY_HINT.test(ftext) && textWriteDecision(ftext, here, { reads: true }))));
+              if (hit) return hit;
+            }
+          }
+        }
       }
     }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
-    if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
+    if (!replacementAccepted && consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
       const hit = textWriteDecision(text, here, { outerText: true }); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;
     if (depth < 3) {
-      const script = casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const script = replacementAccepted || casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) || (depth === 0 && stdinDataHeredoc(command, cwd, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;
@@ -4266,6 +5639,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
+      if (scriptPath && depth === 0 && command === payload.tool_input?.command) {
+        skipBodyScan ||= registeredCounter(command, scriptPath, here, pins);
+      }
       // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: the file the command executes DIRECTLY may be a
       // binary (valid ELF header) whose bytes are not script text. A file a shell or an
       // interpreter (bash/sh/python/node/source/.) reads is judged from its text regardless
@@ -4280,6 +5656,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
+      // An environment-prefixed pinned counter is judged against the real home, not the prefix's.
+      const pinnedEnvPrefixed = Boolean(scriptPath) && depth === 0 && command === payload.tool_input?.command
+        && envPrefixedPinnedCounter(command, scriptPath, pins);
       const judgeBody = (text) => {
         if (text === null) return null;
         const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(text);
@@ -4288,7 +5667,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // 或第一行的直譯器是 python（#!/usr/bin/env python3、#!/usr/bin/env -S python3 -I、#!/usr/bin/python3）。
         const isPyScript = !isShellScript && !isJsScript
           && (/^python3?(?:\.\d+)?$/.test(cmd) || /^#!\s*\S*(?:env(?:\s+-\S+)*\s+)?python3?(?:\.\d+)?(?:\s|$)/.test(text));
-        const childHome = !isShellScript && parsed.homeOverride !== null
+        const childHome = pinnedEnvPrefixed ? null : !isShellScript && parsed.homeOverride !== null
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         // redirectScriptDecision may just have judged this same script with the same cwd and dotglob state: same key, same rule
@@ -4305,7 +5684,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // file operation (console.log/print rebound to a read/write function), so its literal
         // strings stay path candidates; shell bodies keep the word-based judgment above.
         const judge = () => (judged ? null : isShellScript
-          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
+          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length, followedText: null }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
           : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
@@ -4347,6 +5726,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const procLinks = cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null;
     const read = READ_COMMANDS.has(cmd) || Boolean(procLinks); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
+      if (cmd === 'fd') { const fdHit = fdExecHit(ws, { ...payload, cwd }, cwd, homes); if (fdHit) { if (!deniedTrigger.has(fdHit)) deniedTrigger.set(fdHit, ws[1] || ''); return fdHit; } }
       let pathArgs;
       if (cmd === 'find' && plainNameFind) {
         pathArgs = plainNameFindDirs(ws.slice(1));
@@ -4456,6 +5836,7 @@ function stripDocHeredocs(command) {
   if (/[\r\0]/.test(command)) return null;
   const doc = '[A-Za-z0-9_./-]+\\.(?:md|txt)'; const w = '[A-Za-z0-9_./-]+';
   const catRe = new RegExp(`^cat(?: >>? ?${doc})? ?<<'([A-Za-z_][A-Za-z0-9_]*)'(?: ?>>? ?${doc})?$`);
+  const teeRe = new RegExp(`^tee (?:-a )?${doc} ?<<'([A-Za-z_][A-Za-z0-9_]*)'$`);
   const closeRe = new RegExp(`^\\}(?: ?>>? ?${doc})?$`);
   // 01MAKP7V4X40WFAHKSXPHECZT1：文件檔的路徑不含萬用字元、變數和 ..（df）；date、純數字的
   // sed -n 列印、head/tail/cat 看一份 .md/.txt，都只是看那份文件，後面真的去讀設定目錄仍會擋。
@@ -4477,7 +5858,7 @@ function stripDocHeredocs(command) {
       const c = cmds[k];
       if (c === '' && k === cmds.length - 1 && k > 0) continue;
       if (closeRe.test(c) && k > 0) { if (--open < 0) return null; continue; }
-      const h = catRe.exec(c);
+      const h = catRe.exec(c) || teeRe.exec(c);
       if (h) {
         if (k !== cmds.length - 1) return null;
         let j = i + 1; while (j < lines.length && lines[j] !== h[1]) j++;
@@ -4861,10 +6242,23 @@ function writtenScriptHit(input, payload) {
   return textWriteDecision(content, payload, { jsComments, pyComments })
     || (OPEN_BODY_HINT.test(content) && textWriteDecision(content, payload, { jsComments, pyComments, reads: true }));
 }
-function handle(payload) {
+// Text that is only written into a file is not an access: take the note again from what is left, using the
+// same two strippers the verdict above uses. A stripped text that is denied keeps the earlier note.
+function rejudgePoolNote(command, payload) {
+  const again = (text) => { const seen = poolLoginSeen; poolLoginSeen = null; if (bashDecision(text, payload)) poolLoginSeen = seen; };
+  const rest = stripDocHeredocs(command);
+  if (rest !== null) again(rest);
+  const bodies = poolLoginSeen && plainFileWriteBodies(command);
+  if (!bodies) return;
+  const stripped = command.split('\n');
+  for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+  again(stripped.join('\n'));
+}
+function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
   cfgDirVars.clear();
+  literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear();
   lstatByPath.clear();
   statByPath.clear();
   resolvedByPathKey.clear();
@@ -4874,11 +6268,14 @@ function handle(payload) {
   bodiesRead = new Set();
   contentChain = [];
   hitChainSnapshot = null;
+  runnerRepinHint = null;
   ownDirToInterp.clear();
+  poolLoginSeen = null;
+  poolRootsCache = null;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
-    hit = bashDecision(command, payload); rule = 'bashDecision';
+    hit = bashDecision(command, payload, 0, undefined, false, pins, runnerPins); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
     if (hit) {
       const bodies = plainFileWriteBodies(command);
@@ -4888,6 +6285,7 @@ function handle(payload) {
         if (!bashDecision(stripped.join('\n'), payload)) hit = null;
       }
     }
+    if (!hit && poolLoginSeen) rejudgePoolNote(command, payload);
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) {
         if (!hit) { rule = 'fleetDrift'; hitChainSnapshot = null; }
@@ -4916,7 +6314,16 @@ function handle(payload) {
     const shown = denyPresentation(payload, hit, rule);
     recordDenyRow(rule, shown, hit);
     noteClass(pathClass(String(hit), protectedHomes()));
-    return deny(shown.pathText, denyExtra(payload, hit, shown.extra), shown.tag, ownDirToInterp.has(String(hit)));
+    // guardpin2: a drifted registered runner replaces only the reason sentence; the block code,
+    // the fixed wording around it and the segment tag stay exactly as before.
+    const reason = runnerRepinHint && rule === 'bashDecision' ? runnerRepinPhrase(runnerRepinHint) : shown.pathText;
+    return deny(reason, denyExtra(payload, hit, shown.extra), shown.tag, ownDirToInterp.has(String(hit)));
+  }
+  if (poolLoginSeen) {
+    recordDenyRow('poolLogin', { hitSha: poolLoginSeen }, poolLoginSeen);
+    noteClass('key_file');
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:
+      '這個操作會碰到帳號池裡的登入檔。任何指令都不能讀、寫、搬、刪它。 [claude-home-read-guard]' } };
   }
   return null;
 }
@@ -4997,3 +6404,6 @@ module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision,
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
 module.exports.plainFileWriteBodies = plainFileWriteBodies;
+module.exports.registeredCounter = registeredCounter;
+module.exports.pinnedRunner = pinnedRunner;
+module.exports.RUNNER_PINS = RUNNER_PINS;

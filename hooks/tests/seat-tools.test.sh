@@ -182,4 +182,6 @@ ok "--name/--email 優先於環境變數和 FLEET_ADDRESS" '[ $rc = 0 ] && [ "$(
 echo e > emptymail; out=$(SEAT_GIT_EMAIL= $S --apply emptymail 2>&1); rc=$?
 ok "空的 SEAT_GIT_EMAIL 回退成 <名>@localhost" '[ $rc = 0 ] && [ "$(git log -1 --format=%ae)" = "${SEAT_GIT_NAME}@localhost" ]'
 git checkout -q master; out=$($S --apply m 2>&1); ok "拒絕在 master 上提交" 'has 拒絕'
-echo "共 $n 項"; exit $fail
+echo "共 $n 項"
+[ "$fail" = 0 ] || fail "seat-tools: $n 項中有失敗"
+finalize_test

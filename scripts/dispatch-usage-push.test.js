@@ -266,9 +266,14 @@ test('hook-usage systemd templates run the roll-only path hourly', () => {
   const service = fs.readFileSync(path.join(__dirname, 'systemd/hook-usage-rollup.service'), 'utf8');
   const timer = fs.readFileSync(path.join(__dirname, 'systemd/hook-usage-rollup.timer'), 'utf8');
   assert.match(service, /ExecStart=\/usr\/bin\/env bash @REPO_PATH@\/scripts\/dispatch-usage-push\.sh --roll-only/);
+  // The metrics push rides the same hourly unit. The leading `-` is load-bearing: a failed send must
+  // not mark the rollup service failed.
+  assert.match(service, /^ExecStart=-\/usr\/bin\/env node @REPO_PATH@\/scripts\/usage-metrics-push\.js$/m);
   assert.match(timer, /^Unit=hook-usage-rollup\.service$/m);
   assert.match(timer, /^OnCalendar=hourly$/m);
   assert.match(timer, /^Persistent=true$/m);
   // 反例: pointing the timer's Unit= at dispatch-usage-push.service (or dropping --roll-only from the
   // service's ExecStart) makes the upload run hourly instead of the roll — both matches go red.
+  // 反例: dropping the leading `-` from the usage-metrics-push ExecStart (or the line itself) turns
+  // the new match red.
 });

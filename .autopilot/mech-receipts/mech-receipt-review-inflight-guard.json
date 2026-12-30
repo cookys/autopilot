@@ -1,0 +1,46 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-review-inflight-guard.md@eb9173aa0164b819fe0303c25cada21a14c96ac7#review-inflight-guard",
+  "plan_base_sha": "eb9173aa0164b819fe0303c25cada21a14c96ac7",
+  "trio_artifact": "trio-review-inflight-guard.json",
+  "pm_ruling": "01MB2836SB2DA7K4PZH9HFE3HG",
+  "note": "PM ruling 01MB2836SB2DA7K4PZH9HFE3HG: one single-seat SHIP-AS-IS review (of 81df9ecd380f711f0e43f47a26fa6d3b28892672) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "review-inflight-guard",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "81df9ecd380f711f0e43f47a26fa6d3b28892672",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "81df9ecd380f711f0e43f47a26fa6d3b28892672",
+      "read_sha": "81df9ecd380f711f0e43f47a26fa6d3b28892672",
+      "fleet_task": "01MB2836SB2DA7K4PZH9HFE3HG",
+      "run_id": "review-1798594422-2859650-45d2",
+      "source": "manifest review-1798594422-2859650-45d2.manifest.json (dispatch-review log 已清除，僅保留 manifest 欄位)"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "73369657681d4ad59bb31c9198348db3b1d290e1",
+      "after": "84f057932d8f127a12174f2f9e37e140ca35a291"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "b036bf118c9fdce1209126c79eba020733dced73",
+      "after": "625de0c8186f4eea93878725dd55f1299b764294"
+    },
+    {
+      "path": "scripts/lib/review-inflight-guard.js",
+      "mode": "100644",
+      "before": null,
+      "after": "6f427c03982b9f22f168c39f4955e8129621591a"
+    }
+  ]
+}

@@ -33,6 +33,8 @@ export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans"; mkdir -p "$AUTOPILOT_ORPH
 export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 # Same namespace pins as the ticket-lock suite: one lock dir for this suite, host /tmp untouched.
 export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+# Queue defaults (120/300 s) would slow the refusal assertions; pin immediate refusal.
+export AUTOPILOT_TICKET_LOCK_WAIT_SECONDS=0 AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS=0
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
 mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"

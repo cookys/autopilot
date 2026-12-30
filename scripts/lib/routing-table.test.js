@@ -104,6 +104,25 @@ test('inkling2 resolves on llmgw capped at 1, family meta, and is not the defaul
   assert.equal(glimmer.max_running, 39);
 });
 
+test('explicit inkling2 is not substituted by the shared llmgw model override', () => {
+  // Review MUST-FIX (head f6edf17624f): AUTOPILOT_ENDPOINT_LLMGW_MODEL=glimmer-1.5
+  // must not turn an explicitly named inkling2 into glimmer-1.5.
+  const shared = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5' });
+  const got = implementerEngine('inkling2', { role: 'implementer', explicit: true, env: shared });
+  assert.ok(got);
+  assert.equal(got.engine, 'inkling2');
+  assert.equal(got.model, 'inkling2');
+  assert.equal(got.max_running, 1);
+  // glimmer-1.5 behaviour unchanged: its own override still applies, and a
+  // mismatched override does not substitute inkling2 for an explicit glimmer.
+  assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: shared }).model, 'glimmer-1.5');
+  const flipped = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'inkling2' });
+  assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: flipped }).model, 'glimmer-1.5');
+  // inkling2 has its own override, independent of the shared llmgw one.
+  const own = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_INKLING2_MODEL: 'inkling2', AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5' });
+  assert.equal(implementerEngine('inkling2', { role: 'implementer', explicit: true, env: own }).model, 'inkling2');
+});
+
 test('glimmer-1.5 with URL set resolves ready', () => {
   const got = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
   assert.ok(got);

@@ -257,7 +257,17 @@ function implementerEngine(name, opts = {}) {
     return opts.explicit ? notReadyResult(matched, 'endpoint_unset') : null;
   }
   const modelEnv = typeof matched.model_env === 'string' ? matched.model_env.trim() : '';
-  const envModel = readNamedEnv(env, modelEnv);
+  let envModel = readNamedEnv(env, modelEnv);
+  // An explicit request names its model: a shared endpoint override (e.g.
+  // AUTOPILOT_ENDPOINT_LLMGW_MODEL=glimmer-1.5 on llmgw) must not silently
+  // substitute a different model for an explicitly named inkling2 (or vice
+  // versa). Accept the override only when it names this engine itself.
+  if (opts.explicit && envModel) {
+    const selfNames = [matched.model, matched.key, ...(Array.isArray(matched.aliases) ? matched.aliases : [])]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .map((x) => x.trim().toLowerCase());
+    if (!selfNames.includes(envModel.toLowerCase())) envModel = '';
+  }
   const model = envModel || matched.model;
   const foremanEntry = role('foreman');
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';

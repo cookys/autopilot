@@ -12815,6 +12815,12 @@ ctl_require_gate_host_before_worker() {
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
+  # This gate child is a separate execution channel from any offload_run in the same
+  # process: reset the close/record funnel state so a prior run's flags never suppress
+  # this gate's record or close (same reset as the offload_run entry).
+  OFFLOAD_RECORD_DONE=""
+  OFFLOAD_CHILD_CLOSED=""
+  OFFLOAD_CORRECTION_DONE=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -12932,6 +12938,12 @@ process.stdout.write(JSON.stringify({
   offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new --size XS "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
+    # The gate channel never opened: no child to close, but the 代跑 attempt is recorded on
+    # the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, and the
+    # JSON/printf below stay untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch failed (rc=${rc})"
+    fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -12954,6 +12966,11 @@ process.stdin.on("end", () => {
   }
 });' 2>/dev/null)" || task_id=""
   if [ -z "$task_id" ]; then
+    # No child id: nothing to close, but a bound original task still gets the dispatch_failed
+    # record (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, JSON below untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch returned no task id"
+    fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
@@ -12972,6 +12989,11 @@ process.stdin.on("end", () => {
     # Terminal state without a verdict, or 3 consecutive unreadable reads:
     # a failure whose tail carries the remote's reason / first fleet error —
     # never a pass, never a local fallback.
+    # The gate channel is over: close the child and leave the no_verdict record on the
+    # ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, the return below
+    # and the JSON stay untouched.
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
     printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2
@@ -12980,6 +13002,10 @@ process.stdin.on("end", () => {
     return 1
   fi
   if [ "$_gate_rc" -ne 0 ]; then
+    # Wait bound expired or the result could not be read: the child channel is over too —
+    # close it and record the timeout on the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "timeout" "-" "ctl gate wait ended without a readable result${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -12989,6 +13015,10 @@ process.stdin.on("end", () => {
   gate_rc="${CTL_GATE_RC:-}"
   [ -z "$gate_rc" ] || offload_accept_child "$fleet_bin" "$task_id"
   if [ -z "$gate_rc" ]; then
+    # Readable wait, no [ctl-gate] rc verdict: the child is closed (it already ended) and the
+    # no_verdict record lands on the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict"
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -12997,10 +13027,26 @@ process.stdin.on("end", () => {
   if [ "$gate_rc" -eq 0 ]; then
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
+    # The gate verdict is a 代跑 result too: record it on the ORIGINAL task (the child is
+    # the executor channel). Fail-soft — the record never touches the return code or
+    # TIP_VERIFY_RESULT_JSON above. Only the two DECIDED exits record; the fail-closed
+    # returns above (bundle upload / dispatch / unreadable) keep their JSON untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" \
+        "${DISPATCH_RUN_ID:-unknown}" "gate_pass" "${HEAD_SHA:--}" "$task_id"
+    else
+      printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); ctl gate result not recorded on a task\n' >&2
+    fi
     return 0
   fi
   TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "gate_fail_${gate_rc}" "${HEAD_SHA:--}" "$task_id"
+  else
+    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); ctl gate result not recorded on a task\n' >&2
+  fi
   return 1
 }
 
@@ -13721,6 +13767,91 @@ offload_capture() {
   OFFLOAD_CAP_ERR="$(cat "$errf" 2>/dev/null || true)"
   rm -f "$outf" "$errf"
   return "$rc"
+}
+
+# offload_run_record — stamp the a-代跑 result on the ORIGINAL fleet task (stopgap B).
+# The child task at the offload / ctl-gate sites is the EXECUTOR channel: offload-intake.js
+# reads `fleet task show <child>` and answers there, so the dispatch itself stays. What was
+# missing is the record — a 代跑 result used to live only on the child, invisible on the
+# ticket the run was ordered from. One note, no newlines:
+#   fleet task progress <original_id> running "[run-record] engine=<e> run=<r> result=<s> commit=<sha|->"
+# $1 original task id  $2 engine  $3 run id  $4 result  $5 commit sha ("" → "-")  $6 child task id
+# FAIL-SOFT BY CONTRACT: the write is timeout-capped and every failure is swallowed, and
+# this function ALWAYS returns 0. A record failure must never change a caller's return code
+# or TIP_VERIFY_RESULT_JSON (a lost record is a logging gap; a failed dispatch is a lost run).
+#
+# Every field goes through _offload_record_field FIRST. fleet refuses ANY task write whose
+# text carries a 32+ hex run (secret_detected / 'long_hex_run' — the same rule lib/fleet-task.js
+# shortHex exists for, and a receipt sha is 40 hex), so an uncut note would be refused every
+# single time: the record would look wired and never land. Same cut as shortHex — a 32+ hex run
+# becomes its first 16 chars. The 26-char ULID task id is a separate argv and never touched.
+_offload_record_field() {
+  local v="$1" out="" rest="$1"
+  while [[ "$rest" =~ ^([^0-9a-fA-F]*)([0-9a-fA-F]{32,})(.*)$ ]]; do
+    out+="${BASH_REMATCH[1]}${BASH_REMATCH[2]:0:16}"
+    rest="${BASH_REMATCH[3]}"
+  done
+  printf '%s%s' "$out" "$rest"
+}
+offload_run_record() {
+  local task="${1:-}" engine="${2:-unknown}" run="${3:-unknown}" result="${4:-unknown}"
+  local commit="${5:--}" child="${6:-}" reason="${7:-}"
+  [ -n "$task" ] || return 0
+  { [ -n "$commit" ] && [ "$commit" != "-" ]; } || commit="-"
+  local note
+  note="[run-record] engine=$(_offload_record_field "$engine") run=$(_offload_record_field "$run") result=$(_offload_record_field "$result") commit=$(_offload_record_field "$commit")"
+  [ -n "$reason" ] && note="$note reason=$(_offload_record_field "$reason")"
+  note="$(printf '%s' "$note" | tr -d '\n\r' | cut -c1-500)"
+  local fleet_bin="" rc=0
+  fleet_bin="$(offload_fleet_bin)"
+  offload_capture timeout 30 "$fleet_bin" task progress "$task" running "$note" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: warn: run-record write on task %s failed (rc=%s): %s\n' "$task" "$rc" \
+      "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+    return 0
+  fi
+  printf 'dispatch-hetero: run-record: wrote task_progress on original task %s; child task %s kept as executor channel\n' \
+    "$task" "${child:-<none>}" >&2
+  return 0
+}
+
+# offload_close_child — close the EXECUTION-CHANNEL child task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2):
+# the --parent offload task and the --root new ctl-gate task are channels, not work tickets. Every
+# terminal shape — success, failure, killed, timeout, refusal — must end the child and leave ONE
+# result line on the ORIGINAL task, so the hub's open count and the patrol never chase a channel
+# that is over; a run with no output is still recorded (commit=-).
+#   $1 fleet binary  $2 child id ('' = nothing to close)  $3 original task id ('' = unbound)
+#   $4 engine  $5 run id  $6 result  $7 commit sha ('' or a non-sha records as "-")  $8 reason
+# FAIL-SOFT BY CONTRACT: every fleet call is timeout-capped, every failure is swallowed, and this
+# ALWAYS returns 0 — an uncloseable child is a hub-side residue with one stderr line, never a
+# changed run outcome (same fail-soft contract as offload_run_record above). The run-record is
+# written HERE only when it was not already written at the success record point
+# (OFFLOAD_RECORD_DONE=1); OFFLOAD_CHILD_CLOSED caps the close at once per run (both are reset
+# at the offload_run entry).
+offload_close_child() { # $1 fleet bin  $2 child id  $3 original id  $4 engine  $5 run  $6 result  $7 commit  $8 reason
+  local fleet_bin="$1" child="${2:-}" original="${3:-}" engine="${4:-unknown}" run="${5:-unknown}"
+  local result="${6:-unknown}" commit="${7:-}" reason="${8:-}"
+  local rc=0
+  if [ -n "$original" ] && [ "${OFFLOAD_RECORD_DONE:-0}" != "1" ]; then
+    offload_run_record "$original" "$engine" "$run" "$result" "$commit" "$child" "$reason"
+    OFFLOAD_RECORD_DONE=1
+  fi
+  [ -n "$child" ] || return 0
+  [ "${OFFLOAD_CHILD_CLOSED:-0}" = "1" ] && return 0
+  OFFLOAD_CHILD_CLOSED=1
+  offload_capture timeout 30 "$fleet_bin" task accept "$child" --note "dispatch-hetero: $reason" || rc=$?
+  # already_accepted may surface on either stream (same two-stream check as offload_accept_child).
+  if [ "$rc" -eq 0 ] || printf '%s' "${OFFLOAD_CAP_ERR:-}${OFFLOAD_CAP_OUT:-}" | grep -q already_accepted; then
+    return 0
+  fi
+  # accept refused (not_result_reported or older build host): the channel is over either way —
+  # reject --abandon is the documented close for a task the requester will never report.
+  rc=0
+  offload_capture timeout 30 "$fleet_bin" task reject "$child" --abandon --note "dispatch-hetero: $reason" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  printf 'dispatch-hetero: warn: 執行通道子單 %s 沒有收掉（accept 後 reject --abandon 也失敗 rc=%s）：%s\n' "$child" "$rc" \
+    "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+  return 0
 }
 
 # Resolve the offload target seat through scripts/lib/offload-target.js (env > config >
@@ -14652,6 +14783,32 @@ offload_refuse() { # $1 reason  $2 detail
   local phase="${OFFLOAD_PHASE:-send}"
   local task_json="null"
   [ -n "${OFFLOAD_TASK_ID:-}" ] && task_json="\"$(_flat_json_escape "$OFFLOAD_TASK_ID")\""
+  # Execution-channel close funnel (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2): after
+  # submission, EVERY refusal is a terminal shape for the child channel — the success path
+  # records and closes at its own sites, and every post-submission refusal lands HERE, before
+  # the JSON and the exit 3. One run-record on the ORIGINAL task (offload_close_child honors
+  # OFFLOAD_RECORD_DONE, so a refusal after the success record point never double-records),
+  # the child closed accept → reject --abandon, or — when no task id was ever obtained
+  # (dispatch failed / no id) — a dispatch_failed record only, no close (there is no child).
+  # With no original task the child still closes: the channel is over either way, and
+  # offload_close_child with an empty original records nothing. fail-soft by contract:
+  # the funnel never changes this run's outcome.
+  if [ "$phase" != "send" ] && [ "${OFFLOAD_CHILD_CLOSED:-0}" != "1" ] \
+    && { [ -n "${HETERO_FLEET_TASK_ID:-}" ] || [ -n "${OFFLOAD_TASK_ID:-}" ]; }; then
+    local _cl_engine="${RUNNER:-local}/${MODEL:-unknown}" _cl_bin
+    _cl_bin="$(offload_fleet_bin)"
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      if [ -n "${OFFLOAD_TASK_ID:-}" ]; then
+        offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
+          "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+      else
+        offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "${detail:-$reason}"
+      fi
+    else
+      offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "" "$_cl_engine" \
+        "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+    fi
+  fi
   # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch
   # null for every non-committed result, so the controller emits null here too — the
   # requested branch string on a refusal would be rejected by the controller's own validator.
@@ -14709,6 +14866,12 @@ offload_run() {
   # zero activity.
   OFFLOAD_PHASE="send"
   OFFLOAD_TASK_ID=""
+  # Execution-channel close funnel state (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2):
+  # OFFLOAD_RECORD_DONE=1 once the run-record landed at the success record point, so a later
+  # refusal closes the child without a second record; OFFLOAD_CHILD_CLOSED=1 once the child
+  # was closed, so the same run closes it exactly once (offload_refuse reads both).
+  OFFLOAD_RECORD_DONE=""
+  OFFLOAD_CHILD_CLOSED=""
   # --repo-root sync deferral (MUST-FIX offload-sync-before-binding): 1 once the
   # committed receipt verified, so the sync runs AFTER the artifact + run-ID
   # validation; 0 for every non-committed receipt (nothing to sync) and at entry.
@@ -14995,6 +15158,12 @@ process.stdout.write(String((j && j.sha) || ""));
     *[!0-9a-fA-F]*)
       offload_refuse "offload_receipt_binding_failed" "terminal receipt sha '${receipt_sha}' is not a valid commit sha; refusing to bind an unrecognizable receipt" ;;
   esac
+
+  # The run-record is written ONCE, at the success record point just before
+  # offload_accept_child (below): every refusal before that point is refused
+  # through offload_refuse, whose funnel records via offload_close_child when
+  # OFFLOAD_RECORD_DONE is still unset. No early record here — a second record
+  # point would double-record or need a correction record.
 
   # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
   # Branch verification runs ONLY for committed receipts: every other status is read back
@@ -15404,7 +15573,27 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
     "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
+  # The validated outcome reason (the artifact's error field, first line) for the
+  # run-record below: a non-committed result must leave an explanation on the
+  # original task, not just a status with commit=-. Extracted BEFORE the temp is
+  # removed; empty for a committed result with no error.
+  _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+  # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
+  # The child task is the executor channel (offload-intake.js answers on it) and stays;
+  # the run-record lands on the ticket the run was ordered from. This is the ONLY record
+  # point on the success path, just before offload_accept_child: every refusal before
+  # here is refused through offload_refuse, whose funnel records via offload_close_child
+  # (OFFLOAD_RECORD_DONE still unset), so a run records exactly once either way.
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    offload_run_record "${HETERO_FLEET_TASK_ID}" \
+      "${RUNNER:-local}/${MODEL:-unknown}" \
+      "${receipt_run_id:-${DISPATCH_RUN_ID:-unknown}}" \
+      "$receipt_status" "${receipt_sha:--}" "$task_id" "${_record_reason:-}"
+    OFFLOAD_RECORD_DONE=1
+  else
+    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); offload result not recorded on a task\n' >&2
+  fi
   # The exit status comes from the VALIDATED result, not the raw receipt word: the
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally
@@ -23773,11 +23962,15 @@ dispatch_detached_run() {
     # review_verdict_from_log the carried record_task_fail_line, and the ctl group
     # (dispatch_host_is_ctl → resolve_ctl_host_detection/_courier_* → run_tip_verify_remote
     # → resolve_ctl_gate_host/offload_*) the run_tip_verify ctl-host branch.
+    # offload_run_record + _offload_record_field cross with it: the ctl-gate verdict is
+    # recorded from INSIDE the detached child, and the record is fail-soft only if the
+    # helper exists — a missing name turns the swallow into "command not found" on the
+    # child's stderr for every gated run.
     # account_layer_state (scripts/lib/account-state.sh) backs cnative_account_state: the
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).

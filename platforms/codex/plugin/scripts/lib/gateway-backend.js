@@ -7,8 +7,9 @@
 // cannot be the criterion — it comes from the executor's own transcript, which the stand-in also
 // controls. The gateway response header `x-backend` is the only trustworthy signal.
 //
-// The per-dispatch relay (lib/no-redirect-relay.js --backend-file) writes one line per upstream
-// response: `x_backend <value>` when the header was present, `x_backend missing` when it was not.
+// The per-dispatch relay (lib/no-redirect-relay.js --backend-file) writes one line per inference
+// response (POST .../messages; auxiliary requests carry no x-backend and are not recorded):
+// `x_backend <value>` when the header was present, `x_backend missing` when it was not.
 // This reader turns those lines into a verdict. It never writes, and it never sees a key or an
 // authorization header — the relay only ever records the x-backend value.
 //

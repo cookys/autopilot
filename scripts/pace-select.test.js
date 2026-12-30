@@ -1154,6 +1154,14 @@ test('paid subscriptions are small-work only (01MB3F41ZC13C0WNHN7XPHD1HY): L/XL 
   });
   assert.equal(large.engine, 'codex');
   assert.notEqual(large.reason, 'paid_subscription_free_slot');
+  // Masking regression (codex FIX-THEN-SHIP): a small DISPATCH_SIZE must not hide
+  // an L TASK_SIZE — both variables are checked.
+  const masked = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'S', AUTOPILOT_TASK_SIZE: 'L' },
+  });
+  assert.equal(masked.engine, 'codex');
+  assert.notEqual(masked.reason, 'paid_subscription_free_slot');
 });
 
 test('five-hour-only reading: no weekly window walks the paid-sub rules; 100% unreset blocks the seat', () => {

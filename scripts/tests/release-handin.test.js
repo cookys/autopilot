@@ -439,8 +439,11 @@ test('(5) NEGATIVE CONTROL: an ancestry stub that always says "live" hands in th
   const mutant = path.join(fx.dir, `release-handin-mutant-${process.pid}.js`);
   assert.strictEqual(path.dirname(mutant), fx.dir, 'mutant must stay in the fixture');
   const src = fs.readFileSync(SCRIPT, 'utf8')
-    .replace(/require\(['"]\.\/lib\/(fleet-read|merged-status)\.js['"]\)/g, (_, name) =>
-      `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', `${name}.js`))})`)
+    // Every `./lib/<name>` require is repointed at the repo's own copy: the mutant runs from the
+    // fixture directory, so a relative require there would resolve against the fixture, not the repo.
+    // The extension is optional — the script requires git-env-sanitize both ways.
+    .replace(/require\(['"]\.\/lib\/([\w.-]+?)(\.js)?['"]\)/g, (_, name, ext) =>
+      `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', `${name}${ext || ''}`))})`)
     .replace('function ancestry(repo, sha, liveRef) {', 'function ancestry(repo, sha, liveRef) {\n  return \'live\';');
   assert.notStrictEqual(src, fs.readFileSync(SCRIPT, 'utf8'), 'the mutant patch did not apply');
   fs.writeFileSync(mutant, src);
@@ -623,6 +626,123 @@ test('a valid old pin cannot validate a malformed current pin on another line', 
   const out = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A, '--json'], fx.env);
   assert.strictEqual(out.status, 0, out.stderr);
   assert.strictEqual(JSON.parse(out.stdout).rows[0].action, 'candidate');
+});
+
+test('unit: handinText puts a valid 「給操作員看：」 line first and drops one that carries a ticket id', () => {
+  const mod = require('../release-handin.js');
+  // A valid line on the SECOND line of the rail's text: it leads the hand-in, the rest keeps order.
+  const moved = mod.handinText({ handin_text: 'Used: user tw/courier/member ev 2026-12-14\n給操作員看：頁面做好了，開網址就可以看' });
+  assert.strictEqual(moved.split('\n')[0], '給操作員看：頁面做好了，開網址就可以看', moved);
+  assert.strictEqual(moved.split('\n')[1], 'Used: user tw/courier/member ev 2026-12-14', moved);
+  // The same line carrying a 26-char ticket id: the line is gone, everything else still travels.
+  const dropped = mod.handinText({ handin_text: `Used: user tw/courier/member ev 2026-12-14\n給操作員看：單 ${TASK_LIVE_A} 已合併` });
+  assert.ok(!dropped.includes('給操作員看'), `the unreadable line must not travel: ${dropped}`);
+  assert.ok(!dropped.includes(TASK_LIVE_A), `the ticket id must not travel: ${dropped}`);
+  assert.ok(dropped.includes('Used: user tw/courier/member ev 2026-12-14'), dropped);
+  // No such line: the rail's text goes out unchanged.
+  assert.strictEqual(mod.handinText({ handin_text: 'Used: n/a nothing to show' }), 'Used: n/a nothing to show');
+});
+
+
+// (9) --showcase-dir: a hand-in refreshes the showcase page from the same
+// result. With a valid 「給操作員看：」 line + an image attachment, the page's
+// SHOWCASE.json gets log[0] = the sentence and images[0] = the cover; with no
+// line, the stale description is removed and the hand-in still goes through.
+function showcaseStubFleet(dir, handinText) {
+  const stub = path.join(dir, 'showcase-readback.js');
+  fs.writeFileSync(stub, `#!${process.execPath}
+process.stdout.write(JSON.stringify({ schema: 'readback-verdict/1', status: 'verdict', all_met: true,
+  handin_text: ${JSON.stringify(handinText)},
+  items: [{ n: 1, text: 'rail ships', verdict: 'met', reading: 'rc=0' }] }) + '\\n');
+`, { mode: 0o755 });
+  const pub = path.join(dir, 'fake-showcase-publish');
+  fs.writeFileSync(pub, ['#!/bin/sh', 'echo "published /open/0123456789abcdef0123456789abcdef"', ''].join('\n'), { mode: 0o755 });
+  return { stub, pub };
+}
+
+test('(9) --apply --showcase-dir refreshes the page from the hand-in result', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const showcaseDir = path.join(fx.dir, 'showcase-demo');
+  fs.mkdirSync(showcaseDir);
+  fs.writeFileSync(path.join(showcaseDir, 'SHOWCASE.json'), JSON.stringify({
+    seat: SEAT, title: '舊頁', updated_at: '2026-12-30T00:00:00+08:00',
+    log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
+  }));
+  const withLine = showcaseStubFleet(fx.dir, '讀回通過\n給操作員看：合併已上線，現在可以正常使用。\nUsed: 已確認');
+  const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
+    '--readback', withLine.stub, '--showcase-dir', showcaseDir,
+    '--showcase-attachments', 'shot.png,notes.txt', '--showcase-title', '測試交件',
+    '--apply', '--json'], { ...fx.env, SHOWCASE_PUBLISH_BIN: withLine.pub });
+  assert.strictEqual(applied.status, 0, applied.stderr);
+  const doc = JSON.parse(applied.stdout);
+  const row = doc.rows.find((r) => r.task_id === TASK_LIVE_A);
+  assert.strictEqual(row.applied, true, JSON.stringify(row));
+  assert.strictEqual(row.showcase.written, true, JSON.stringify(row));
+  assert.strictEqual(row.showcase_publish.status, 'published', JSON.stringify(row));
+  const onDisk = JSON.parse(fs.readFileSync(path.join(showcaseDir, 'SHOWCASE.json'), 'utf8'));
+  assert.strictEqual(onDisk.log[0], '合併已上線，現在可以正常使用。');
+  assert.strictEqual(onDisk.images[0], 'shot.png');
+  assert.ok(!JSON.stringify(onDisk).includes('舊描述'));
+  // The hand-in itself still went out exactly once.
+  const writes = logLines(fx.tasksFile).filter((w) => w[2] === TASK_LIVE_A);
+  assert.strictEqual(writes.length, 1, JSON.stringify(writes));
+  assert.strictEqual(writes[0][1], 'result');
+});
+
+test('(9b) --apply --showcase-dir with no operator line clears the stale description, hand-in not blocked', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const showcaseDir = path.join(fx.dir, 'showcase-demo');
+  fs.mkdirSync(showcaseDir);
+  fs.writeFileSync(path.join(showcaseDir, 'SHOWCASE.json'), JSON.stringify({
+    seat: SEAT, title: '舊頁', updated_at: '2026-12-30T00:00:00+08:00',
+    log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
+  }));
+  fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
+  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a\n附：截圖已附');
+  const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
+    '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],
+    { ...fx.env, SHOWCASE_PUBLISH_BIN: noLine.pub });
+  assert.strictEqual(applied.status, 0, applied.stderr);
+  const doc = JSON.parse(applied.stdout);
+  const row = doc.rows.find((r) => r.task_id === TASK_LIVE_A);
+  assert.strictEqual(row.applied, true, JSON.stringify(row));
+  assert.strictEqual(row.showcase.cleared, true, JSON.stringify(row));
+  const onDisk = JSON.parse(fs.readFileSync(path.join(showcaseDir, 'SHOWCASE.json'), 'utf8'));
+  assert.deepStrictEqual(onDisk.log, ['讀回通過', 'Used: n/a', '附：截圖已附']);
+});
+
+
+test('(9c) --apply --showcase-dir clear failure skips publishing, hand-in still succeeds', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const showcaseDir = path.join(fx.dir, 'showcase-demo');
+  fs.mkdirSync(showcaseDir);
+  const specFile = path.join(showcaseDir, 'SHOWCASE.json');
+  fs.writeFileSync(specFile, JSON.stringify({
+    seat: SEAT, title: '舊頁', updated_at: '2026-12-30T00:00:00+08:00',
+    log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
+  }));
+  fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
+  fs.chmodSync(specFile, 0o444); // readable, not writable: the clear must fail loudly
+  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a\n附：截圖已附');
+  try {
+    const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
+      '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],
+      { ...fx.env, SHOWCASE_PUBLISH_BIN: noLine.pub });
+    assert.strictEqual(applied.status, 0, applied.stderr);
+    const doc = JSON.parse(applied.stdout);
+    const row = doc.rows.find((r) => r.task_id === TASK_LIVE_A);
+    assert.strictEqual(row.applied, true, JSON.stringify(row));
+    assert.strictEqual(row.showcase.clear_failed, true, JSON.stringify(row));
+    assert.strictEqual(row.showcase_publish.status, 'skipped', JSON.stringify(row));
+    const writes = logLines(fx.tasksFile).filter((w) => w[2] === TASK_LIVE_A);
+    assert.strictEqual(writes.length, 1, 'hand-in went out exactly once');
+    assert.strictEqual(writes[0][1], 'result');
+  } finally {
+    fs.chmodSync(specFile, 0o644);
+  }
 });
 
 test('handin scratch logs are not tracked', () => {

@@ -1213,7 +1213,11 @@ function localEngines(role, opts = {}) {
  * role_pools-gated view of localEngines: a published engine is dispatchable for a
  * role only when that role's pool lists the model — the LOCAL side only; a model
  * listed solely under a role's cloud pool never makes a local engine a candidate.
- * Nothing listed → nothing selected.
+ * Nothing listed → nothing selected. A pool entry matches a row by model OR by
+ * any of the row's aliases (case-insensitive), so a renamed engine whose pool
+ * entry still carries the alias stays dispatchable. A mismatch is loud, never
+ * silent: rows dropped by the gate and pool entries matching no row land in
+ * `skipped` (callers carry it into poolDoc), instead of vanishing.
  */
 function dispatchCandidates(role, opts = {}) {
   const result = localEngines(role, opts);
@@ -1223,11 +1227,27 @@ function dispatchCandidates(role, opts = {}) {
   const listed = new Set();
   if (pool) {
     for (const row of (Array.isArray(pool.local) ? pool.local : [])) {
-      if (row && typeof row.model === 'string') listed.add(row.model);
+      if (row && typeof row.model === 'string') listed.add(row.model.trim().toLowerCase());
     }
   }
-  const list = pool ? result.list.filter((row) => listed.has(row.model)) : [];
-  const skipped = pool ? result.skipped : [...result.skipped, { id: '', why: `role_pools has no ${key} pool` }];
+  const matches = (row) => listed.has(String(row.model || '').trim().toLowerCase())
+    || (Array.isArray(row.aliases) && row.aliases.some((a) => listed.has(String(a || '').trim().toLowerCase())));
+  const list = pool ? result.list.filter(matches) : [];
+  const skipped = [...result.skipped];
+  if (pool) {
+    for (const row of result.list) {
+      if (!matches(row)) skipped.push({ id: row.id, why: 'not_in_role_pool' });
+    }
+    const matched = new Set(list.flatMap((row) => [row.model, ...(Array.isArray(row.aliases) ? row.aliases : [])].map((v) => String(v || '').trim().toLowerCase())));
+    for (const row of (Array.isArray(pool.local) ? pool.local : [])) {
+      if (row && typeof row.model === 'string' && !matched.has(row.model.trim().toLowerCase())) {
+        skipped.push({ id: row.model, why: 'role_pool_entry_no_engine' });
+      }
+    }
+  } else {
+    for (const row of result.list) skipped.push({ id: row.id, why: 'not_in_role_pool' });
+    skipped.push({ id: '', why: `role_pools has no ${key} pool` });
+  }
   return { source: result.source, version: result.version, list, skipped };
 }
 

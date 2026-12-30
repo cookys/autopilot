@@ -16,7 +16,7 @@
 #   refill-claim.sh acquire --ticket ID --version VER --seat SEAT --run RUN --executor PID [--ttl SEC]
 #   refill-claim.sh bind --ticket ID --version VER --token TOKEN --executor PID
 #   refill-claim.sh hold --ticket ID --version VER --token TOKEN
-#   refill-claim.sh release --ticket ID --version VER --token TOKEN --outcome complete|failed
+#   refill-claim.sh release --ticket ID --version VER --token TOKEN --outcome complete|failed|not_started
 #   refill-claim.sh guard --ticket ID --version VER --token TOKEN
 #   refill-claim.sh count --seat SEAT
 #   refill-claim.sh settled --ticket ID --version VER
@@ -599,7 +599,7 @@ NODE
           const fs = require("fs");
           const p = process.argv[1];
           const j = JSON.parse(fs.readFileSync(p, "utf8"));
-          if (j.outcome !== "complete" && j.outcome !== "failed") j.outcome = "failed";
+          if (j.outcome !== "complete" && j.outcome !== "failed" && j.outcome !== "not_started") j.outcome = "failed";
           fs.writeFileSync(p, JSON.stringify(j) + "\n");
         ' -- "$dir/claim.json" 2>/dev/null || true
         rel="${dir#"$STORE/active/"}"
@@ -750,8 +750,8 @@ case "$CMD" in
     ;;
   release)
     case "$OUTCOME" in
-      complete|failed) ;;
-      *) echo "refill-claim: outcome must be complete or failed" >&2; exit 2 ;;
+      complete|failed|not_started) ;; # not_started: refused before any run began; the version stays open for the next round
+      *) echo "refill-claim: outcome must be complete, failed or not_started" >&2; exit 2 ;;
     esac
     node -e '
       const fs = require("fs");

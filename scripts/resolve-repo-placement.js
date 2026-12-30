@@ -93,7 +93,9 @@ function behindHint(from) {
 // else the first line of ~/.config/autopilot/fast-root, else /fast/<user> when writable; worktrees live in
 // <root>/hetero-wt. null => keep the in-repo placement below. A fast root on the SAME filesystem
 // as the main checkout (same stat dev) is not a data disk either, so it is skipped too
-// (fleet 01MB30XNN891MBFXA979TJMBB3).
+// (fleet 01MB30XNN891MBFXA979TJMBB3). And a different device is not by itself a reason to leave:
+// the system disk (/) is measured first, and the data disk is only used when / is short of room
+// (fleet 01MB3NYYH085V4KM5HTBEFVDEY).
 // Test guard: hooks/tests/lib.sh exports AUTOPILOT_TEST_TMP_ROOTS (colon list of the suite's temp dirs).
 // When set, a resolved worktree parent outside those dirs would write the real host root (4990 stray
 // <fast>/hetero-wt dirs, 2026-12-19) — fail instead of placing it.
@@ -147,6 +149,66 @@ function devOfNearestExistingAncestor(p) {
   }
 }
 
+// Space floors, duplicated from scripts/lib/disk-guard.js on purpose: it is a standalone CLI
+// script, and requiring it here would put a second module on the dispatch path for two numbers.
+// disk-guard's rule: a filesystem under 500 GiB total must keep its floor (25 GiB) free, a
+// filesystem of 500 GiB or more must keep the large-disk floor (100 GiB) free. Placement uses
+// the same lines so it never moves a worktree to a disk the gate would then refuse.
+const GIB = 1024 ** 3;
+const SMALL_DISK_TOTAL_GIB = 500;
+const SMALL_DISK_MIN_FREE_GIB = 25;
+const LARGE_DISK_MIN_FREE_GIB = 100;
+const SYSTEM_DISK = '/';
+
+// Test seam AUTOPILOT_TEST_FAKE_STATFS points at a JSON file of per-mount readings
+// ({"mounts":[{"root":"/","total_bytes":N,"free_bytes":N}, ...]}), answered by longest path
+// prefix — the shape of disk-guard's AUTOPILOT_DISK_GUARD_FAKE_STATFS — so a fixture can make
+// the system disk read short without filling a real one. Once the seam is set it owns every
+// reading: a path no entry covers is unmeasurable (null), never a silent fall back to the host,
+// so a fixture that pins one disk cannot have its answer decided by the machine it runs on.
+function fakeSpace(p) {
+  const seam = process.env.AUTOPILOT_TEST_FAKE_STATFS;
+  if (!seam) return { measured: false };
+  let fake;
+  try { fake = JSON.parse(fs.readFileSync(seam, 'utf8')); } catch (_e) { return { measured: false }; }
+  const mounts = Array.isArray(fake && fake.mounts) ? fake.mounts : [];
+  const hit = mounts
+    .filter((m) => m && typeof m.root === 'string' && Number.isFinite(m.total_bytes) && Number.isFinite(m.free_bytes))
+    .filter((m) => p === m.root || p.startsWith(m.root.endsWith('/') ? m.root : `${m.root}/`))
+    .sort((a, b) => b.root.length - a.root.length)[0];
+  return hit ? { measured: true, total: hit.total_bytes, free: hit.free_bytes } : { measured: false };
+}
+
+// {total, free} bytes of the filesystem holding p, or null when it cannot be read. <root>/hetero-wt
+// usually does not exist yet, so the real statfs walks up to the nearest existing ancestor — the
+// same rule devOfNearestExistingAncestor follows for the device comparison.
+function spaceOf(p) {
+  const fake = fakeSpace(p);
+  if (fake.measured) return { total: fake.total, free: fake.free };
+  if (process.env.AUTOPILOT_TEST_FAKE_STATFS) return null; // seam set and unmatched: unmeasurable by decree
+  let cur = p;
+  for (;;) {
+    try {
+      const s = fs.statfsSync(cur);
+      return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
+    } catch (_e) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  }
+}
+
+// true / false when the filesystem holding p has (or lacks) the room disk-guard demands for its
+// size class; null when the space cannot be read, so the caller keeps the device-only answer
+// instead of blocking placement on a failed stat (fleet 01MB3NYYH085V4KM5HTBEFVDEY).
+function spaceEnough(p) {
+  const s = spaceOf(p);
+  if (!s || !Number.isFinite(s.total) || !Number.isFinite(s.free)) return null;
+  const minGiB = s.total < SMALL_DISK_TOTAL_GIB * GIB ? SMALL_DISK_MIN_FREE_GIB : LARGE_DISK_MIN_FREE_GIB;
+  return s.free >= minGiB * GIB;
+}
+
 function worktreeTemplate(from, prefix, slug) {
   const name = `${prefix}-${slug.replace(/\//g, '-')}-XXXXXX`;
   const main = mainCheckout(from);
@@ -174,6 +236,17 @@ function worktreeTemplate(from, prefix, slug) {
       try { mainDev = fs.statSync(main).dev; } catch (_e) { mainDev = null; }
     }
     if (fastDev !== null && mainDev !== null && fastDev === mainDev) fast = null;
+  }
+  if (fast !== null && main !== null) {
+    // fleet 01MB3NYYH085V4KM5HTBEFVDEY: a different device is not by itself a reason to leave the
+    // system disk. Measure `/` (df /) first: when it has room the in-repo placement is kept, and the
+    // data disk is only used when `/` is short AND the fast root measurably has room. When both are
+    // short the worktree stays in-repo so disk-guard refuses or re-points it explicitly instead of
+    // the placement silently filling the data disk. An unreadable side carries no evidence, so it
+    // leaves the device-only answer above untouched — a failed stat never blocks placement.
+    const systemRoom = spaceEnough(SYSTEM_DISK);
+    if (systemRoom === true) fast = null;
+    else if (systemRoom === false && spaceEnough(fast) !== true) fast = null;
   }
   if (fast !== null) {
     try {

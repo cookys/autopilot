@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-31-operator-line-01mb2zd8.md@aa43e42850862b9abb320cf1e042f910968aecaa#operator-line-01mb2zd8",
+  "plan_base_sha": "aa43e42850862b9abb320cf1e042f910968aecaa",
+  "trio_artifact": "trio-operator-line-01mb2zd8.json",
+  "pm_ruling": "01MB45ZRDN3CM84Y7Z7XDV6Z7F",
+  "note": "PM 01MB45ZRDN3CM84Y7Z7XDV6Z7F 准合併：非作者審 SHIP、受影響測試 58 過 0 紅",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "operator-line-01mb2zd8",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b03e1a58a344cc331b7812e1226d16d54cc51a72",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the changed refresh test, its failure assertions, and preservation checks; evidence=malformed JSON deterministically triggers a parse failure, and the test asserts no rewrite, preserve_failed, no sidecar, and unchanged file contents; conclusion=the supplied diff shows no in-scope correctness, security, or completeness failure",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-KMEmb9",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e6b331f5d5991b617a631c63df0ebd857c3e4684823b83b8cd726bad3eb336e1",
+      "head_sha": "b03e1a58a344cc331b7812e1226d16d54cc51a72",
+      "read_sha": "b03e1a58a344cc331b7812e1226d16d54cc51a72",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/land-writeback.js",
+      "mode": "100644",
+      "before": "7465cc88d989267da2701733339986eddd7fa015",
+      "after": "b656b5c03c1ee71bd89595f3a61c8ca726487177"
+    },
+    {
+      "path": "scripts/lib/operator-line.js",
+      "mode": "100644",
+      "before": null,
+      "after": "391c959bfefa9f838284e52324fc56a22cf18be1"
+    },
+    {
+      "path": "scripts/lib/showcase-from-handin.js",
+      "mode": "100644",
+      "before": null,
+      "after": "6cb4e078e9bdf5b888cb2d828241300817df97e9"
+    },
+    {
+      "path": "scripts/release-handin.js",
+      "mode": "100644",
+      "before": "0a58276a578defb9522cea93def8211205a49892",
+      "after": "4b6935c6cc84f8977fbd15d1ea3102b3af2e9f9b"
+    }
+  ]
+}

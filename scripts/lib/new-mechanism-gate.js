@@ -1,6 +1,7 @@
 'use strict';
 /**
- * new-mechanism-gate.js — M6 merge gate: a NEW MECHANISM in a managed path needs a plan first, then a review.
+ * new-mechanism-gate.js — M6 merge gate: a NEW MECHANISM in a managed path needs a review.
+ * A missing Plan: trailer alone only warns (no_plan_warn, PM ruling 01MB45ZRDN3CM84Y7Z7XDV6Z7F);
  * Mode E of scripts/check-phase-review-receipt.js (`--mech-gate`). Plan: pm knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M6.
  *
  * Managed paths come from the gate's own fixed config (scripts/lib/managed-paths.json, read from the BASE side so a
@@ -609,7 +610,14 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
       return { ...result, result: 'pass', reason: 'm6_log_only_test_only', detail: t.reason };
     }
   }
-  if (!planRaw) throw new Block('no_plan', 'a new mechanism in a managed path needs a Plan: trailer');
+  if (!planRaw) {
+    // Missing Plan trailer alone no longer blocks (PM ruling 01MB45ZRDN3CM84Y7Z7XDV6Z7F):
+    // a reviewed, test-green merge passes with a stderr warning naming the flagged files.
+    // Plan trailer checks that do run (plan_malformed, plan_first, scope, receipt) are untouched.
+    const flagged = [...new Set([...(det.kinds.a || []), ...(det.kinds.b || []), ...(det.kinds.c || []), ...(det.kinds.d || [])])];
+    process.stderr.write(`m6 warning: no_plan (new mechanism without Plan: trailer): ${flagged.join(', ')}\n`);
+    return { ...result, result: 'pass', reason: 'no_plan_warn' };
+  }
   // One merge may hang several plan ids: several `Plan:` lines, or comma-separated refs on one line.
   // Every ref is a full <repo>:<path>@<sha>#<id> or a 26-char task id; an empty or malformed one
   // blocks, a repeated one counts once.

@@ -10,10 +10,13 @@ const { spawn, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const SWEEP = path.join(ROOT, 'scripts', 'repo-residue-sweep.js');
-const BIN = process.env.AP_SCAN || path.join(ROOT, '.target-local', 'debug', 'ap-scan');
+// Cargo target under the big-tmp root (scripts/lib/big-tmp.js), never on the repo's disk.
+// The resolved path is printed only in the skip hint below; nothing host-specific is hardcoded.
+const BIG_TMP_TARGET = path.join(require('./lib/big-tmp.js').bigTmpRoot(), 'ap-scan-target');
+const BIN = process.env.AP_SCAN || path.join(BIG_TMP_TARGET, 'debug', 'ap-scan');
 // A missing binary skips the whole file with the reason printed; it must not turn red.
 const BIN_SKIP = fs.existsSync(BIN) ? false
-  : `ap-scan binary not found at ${BIN}; build it first: cd native/ap-scan && CARGO_TARGET_DIR=<repo>/.target-local cargo build --release --offline`;
+  : `ap-scan binary not found at ${BIN}; build it first: cd native/ap-scan && CARGO_TARGET_DIR=${BIG_TMP_TARGET} cargo build --offline`;
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-scan-parity-'));
 const HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(HOME, { recursive: true });

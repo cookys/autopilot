@@ -2757,6 +2757,20 @@
       "note": "Test-only: pins the fast root's statfs device number so a fixture's \"second disk\" fast root can differ from the main checkout's device even when both live on the same host filesystem. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_FAKE_STATFS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-repo-placement.js",
+        "platforms/codex/plugin/scripts/resolve-repo-placement.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: JSON file of per-mount {total_bytes, free_bytes} readings matched by longest path prefix, so repo placement can judge the system disk and the fast root without filling a real one. Same shape as AUTOPILOT_DISK_GUARD_FAKE_STATFS. Tests only."
+    },
+    {
       "name": "AUTOPILOT_TEST_PROC_ROOT",
       "kind": "env",
       "audience": "internal",

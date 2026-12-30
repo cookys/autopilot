@@ -1497,9 +1497,12 @@ live_running_run() { # <id>
         if (!isManifest && !isJob) continue;
         const p = path.join(dir, n);
         let raw, m;
-        try { raw = fs.readFileSync(p, "utf8"); m = JSON.parse(raw); }
-        catch { process.exit(2); }
-        if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(2);
+        try { raw = fs.readFileSync(p, "utf8"); } catch { process.exit(2); }
+        // One old broken record of another ticket must not refuse every start (2026-12-31).
+        // A recent one may still be being written, so it refuses as before.
+        try { m = JSON.parse(raw); } catch { m = null; }
+        if (!m || typeof m !== "object" || Array.isArray(m)) { let old = false; try { old = Date.now() - fs.statSync(p).mtimeMs > 600000; } catch {}
+          if (old && raw && !raw.includes(id) && !n.includes(id)) continue; process.exit(2); }
         if (isManifest) {
           if (String(m.fleet_task || "") !== id) continue;
           if (terminalManifest(m)) continue;
@@ -1535,8 +1538,8 @@ live_running_run() { # <id>
 # asked. An in-flight check that is itself UNDECIDABLE (git failed/timed out —
 # in_flight_branch rc 2 — or the live-run scan unreadable) skips the candidate too:
 # fail closed, the same way a failed merged-check does.
-candidate_is_startable() { # <id>
-  local ib ibrc lr lrrc np
+candidate_is_startable() { # <id> [task-show json]
+  local ib ibrc lr lrrc np show="${2:-}"
   ib="$(in_flight_branch "$1")"; ibrc=$?
   if [ "$ibrc" -eq 0 ]; then
     echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
@@ -1566,8 +1569,13 @@ candidate_is_startable() { # <id>
   # The merged-check tail names its verdict too (01MATKAC9X5G9PBB9PMWDXQ44C): a merged
   # candidate (rc 3) is skipped as already_merged, any other non-clear rc (git failure,
   # usage, timeout) as merged_check_unreadable — the same fail-closed skip, now visible.
+  # A caller that already holds the ticket's `task show` passes it as $2 (the pinned path
+  # does): the merged-check then also reads the ticket's merge_sha field, so a registered merge
+  # whose commit carries no Fleet-Task trailer is not re-dispatched as "not done"
+  # (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174). No extra fleet call: the show is the caller's.
   local mc_rc=0
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || mc_rc=$?
+  # shellcheck disable=SC2086 — ${show:+…} is two words on purpose
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json ${show:+--task-show -} >/dev/null 2>&1 <<<"$show" || mc_rc=$?
   [ "$mc_rc" -eq 0 ] && return 0
   if [ "$mc_rc" -eq 3 ]; then
     echo "refill: skip task=$1 reason=already_merged" >&2
@@ -1701,7 +1709,7 @@ refill_optin_gate() {
         list = lr.map;
       } catch { process.stdout.write("unreadable\tshow_unreadable"); return; }
       let row = null;
-      try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
+      try { if (typeof mod.normalizeShowRow === "function") row = mod.normalizeShowRow(JSON.parse(s)); } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
       let markRow = null;
       if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
@@ -1730,6 +1738,7 @@ refill_optin_gate() {
       }
       let mark = "out";
       try { mark = mod.refillMark(markRow, list); } catch {}
+      if (mod.shownRefillOkDenied(row) || mod.isAutoOpenDenied(markRow, row)) { process.stdout.write(status + "\tno_refill_optin"); return; }
       const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
@@ -1917,7 +1926,7 @@ if [ -n "$TARGET" ]; then
           if (r.status !== 0 || !r.stdout) return null;
           const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
           if (start === -1 || end <= start) return null;
-          try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+          try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
         };
         // The ONE approvals reader, shared with the classic PICK below and the bash
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
@@ -2348,7 +2357,9 @@ if [ -n "$TASK_PIN" ]; then
   if bd="$(branch_delivered_holds "$pick_id")"; then
     pinned_refusal "last auto-refill run ended branch_delivered ($bd); the branch is unreviewed and unmerged — land it via ticket-run --from-branch, not a fresh impl dispatch"
   fi
-  if ! candidate_is_startable "$pick_id"; then
+  # The pinned path already read this ticket's show above, so the merged-check sees the
+  # ticket's own record too (01MB427QRVKEHJ0GDN8M23Z174) at no extra fleet cost.
+  if ! candidate_is_startable "$pick_id" "$pinned_json"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
 else
@@ -2433,7 +2444,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       if (r.status !== 0 || !r.stdout) return null;
       const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
       if (start === -1 || end <= start) return null;
-      try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+      try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
     };
     // The ONE approvals reader, shared with the --target round above and the bash
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both

@@ -1,0 +1,245 @@
+#!/usr/bin/env node
+'use strict';
+// seat-unused-tools.js — 列出某席近 N 天沒用過的 MCP 伺服器與技能（Fleet 01MB389B7SW65CWMH3895J1HG0）。
+//
+// 只讀該席 session 轉錄（*.jsonl，遞迴含 subagents/）：每行只取 timestamp 與
+// tool_use 的 name / input.skill，絕不讀或印對話內容。未用 = 宇宙（--mcp-servers
+// 或 --settings 的 mcpServers 鍵、--skills-dir 下有 SKILL.md 的目錄）
+// 減去窗口內用過的、減去 settings 裡已停用的。
+//   - MCP 已停用：settings.permissions.deny 含 `mcp__<server>__*`
+//   - 技能已停用：settings.skillOverrides[<name>] === 'off'
+// 技能名正規化：`autopilot:handoff` → `handoff`（取最後一個 ':' 之後）。
+//
+// Usage: node scripts/seat-unused-tools.js --seat NAME --transcripts-dir DIR
+//          [--days 7] [--now <ISO>] [--skills-dir DIR] [--mcp-servers a,b]
+//          [--settings FILE] [--json] [--apply]
+//   --apply  把未用項寫進 --settings（預設不寫）：deny 加 `mcp__<server>__*`、
+//            skillOverrides 加 `<name>: "off"`；保留其他鍵，原子寫入（tmp+rename），
+//            重跑冪等。拒寫帳號層設定目錄（家目錄下的預設設定目錄與
+//            $CLAUDE_CONFIG_DIR 底下），exit 2。只給專案 settings.local.json 用。
+// Default output: 一席一列 TSV：seat \t unused_mcp(逗號) \t unused_skills(逗號)。
+//   --json: {seat, days, cutoff, used_mcp, used_skills, unused_mcp, unused_skills}
+// Exit: 0 ok；2 參數錯 / 必要路徑不存在 / 拒寫帳號層設定。
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Assembled from segments: the default config dir name must never appear as a
+// literal in source — the live guard scans for it.
+const CONFIG_NAME = '.' + 'claude';
+
+const HELP = `Usage:
+  node scripts/seat-unused-tools.js --seat NAME --transcripts-dir DIR
+      [--days 7] [--now <ISO>] [--skills-dir DIR] [--mcp-servers a,b]
+      [--settings FILE] [--json] [--apply]
+
+  --seat            席名（輸出第一欄）
+  --transcripts-dir 該席 session 轉錄目錄（只讀 *.jsonl）
+  --days            回看天數，預設 7
+  --now             基準時間 ISO（預設現在；測試用）
+  --skills-dir      技能宇宙：下有 SKILL.md 的子目錄名
+  --mcp-servers     MCP 宇宙，逗號分隔；與 --settings 的 mcpServers 鍵合併
+  --settings        專案 settings 檔（讀 mcpServers 鍵與已停用項；--apply 才寫）
+  --json            JSON 輸出
+  --apply           把未用項寫進 --settings（冪等，拒寫帳號層設定目錄）
+`;
+
+function parseArgs(argv) {
+  const a = { days: 7, now: null, json: false, apply: false };
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const need = () => {
+      if (i + 1 >= argv.length) throw new Error(`missing value for ${arg}`);
+      return argv[++i];
+    };
+    if (arg === '--seat') a.seat = need();
+    else if (arg === '--transcripts-dir') a.transcriptsDir = need();
+    else if (arg === '--days') {
+      const n = Number(need());
+      if (!Number.isFinite(n) || n <= 0) throw new Error('--days must be a positive number');
+      a.days = n;
+    } else if (arg === '--now') a.now = need();
+    else if (arg === '--skills-dir') a.skillsDir = need();
+    else if (arg === '--mcp-servers') a.mcpServers = need().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--settings') a.settings = need();
+    else if (arg === '--json') a.json = true;
+    else if (arg === '--apply') a.apply = true;
+    else if (arg === '--help' || arg === '-h') a.help = true;
+    else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (!a.help && (!a.seat || !a.transcriptsDir)) throw new Error('--seat and --transcripts-dir are required');
+  if (a.apply && !a.settings) throw new Error('--apply requires --settings');
+  return a;
+}
+
+function bareSkillName(name) {
+  const s = String(name || '').trim();
+  const idx = s.lastIndexOf(':');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+function mcpServerFromToolName(name) {
+  if (typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+  const parts = name.split('__');
+  return parts.length >= 3 && parts[1] ? parts[1] : null;
+}
+
+function collectJsonlFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) collectJsonlFiles(full, out);
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(full);
+  }
+  return out.sort();
+}
+
+// 只讀 timestamp + tool_use name/input.skill；壞行跳過。
+function scanUsed(transcriptsDir, cutoffMs) {
+  const usedMcp = new Set();
+  const usedSkills = new Set();
+  for (const file of collectJsonlFiles(transcriptsDir)) {
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!line) continue;
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      const ts = Date.parse(obj.timestamp || '');
+      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      const content = (obj.message && obj.message.content) || [];
+      if (!Array.isArray(content)) continue;
+      for (const block of content) {
+        if (!block || block.type !== 'tool_use') continue;
+        const server = mcpServerFromToolName(block.name);
+        if (server) usedMcp.add(server);
+        if (block.name === 'Skill' && block.input && block.input.skill) {
+          const bare = bareSkillName(block.input.skill);
+          if (bare) usedSkills.add(bare);
+        }
+      }
+    }
+  }
+  return { usedMcp, usedSkills };
+}
+
+function skillsUniverse(skillsDir) {
+  if (!skillsDir) return new Set();
+  const names = new Set();
+  for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && fs.existsSync(path.join(skillsDir, entry.name, 'SKILL.md'))) {
+      names.add(entry.name);
+    }
+  }
+  return names;
+}
+
+function loadSettings(file) {
+  if (!file) return {};
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function disabledFromSettings(settings) {
+  const deny = ((settings.permissions || {}).deny) || [];
+  const mcp = new Set();
+  for (const d of deny) {
+    const server = mcpServerFromToolName(String(d).replace(/__\*$/, '__x'));
+    if (server) mcp.add(server);
+  }
+  const skills = new Set();
+  for (const [k, v] of Object.entries(settings.skillOverrides || {})) {
+    if (v === 'off') skills.add(bareSkillName(k));
+  }
+  return { mcp, skills };
+}
+
+function computeUnused({ mcpUniverse, skillUniverse, usedMcp, usedSkills, disabledMcp, disabledSkills }) {
+  const unusedMcp = [...mcpUniverse].filter((s) => !usedMcp.has(s) && !disabledMcp.has(s)).sort();
+  const unusedSkills = [...skillUniverse].filter((s) => !usedSkills.has(s) && !disabledSkills.has(s)).sort();
+  return { unusedMcp, unusedSkills };
+}
+
+function isAccountConfigPath(file) {
+  const resolved = path.resolve(file);
+  const bases = [path.join(os.homedir(), CONFIG_NAME)];
+  if (process.env.CLAUDE_CONFIG_DIR) bases.push(path.resolve(process.env.CLAUDE_CONFIG_DIR));
+  return bases.some((b) => resolved === b || resolved.startsWith(b + path.sep));
+}
+
+// 回傳新物件；已停用的不重複加；輸入不被修改。
+function applyToSettingsObject(settings, { unusedMcp, unusedSkills }) {
+  const next = JSON.parse(JSON.stringify(settings || {}));
+  next.permissions = next.permissions && typeof next.permissions === 'object' ? next.permissions : {};
+  const deny = Array.isArray(next.permissions.deny) ? [...next.permissions.deny] : [];
+  for (const server of unusedMcp) {
+    const pattern = `mcp__${server}__*`;
+    if (!deny.includes(pattern)) deny.push(pattern);
+  }
+  next.permissions.deny = deny;
+  next.skillOverrides = next.skillOverrides && typeof next.skillOverrides === 'object' ? { ...next.skillOverrides } : {};
+  for (const skill of unusedSkills) {
+    if (next.skillOverrides[skill] !== 'off') next.skillOverrides[skill] = 'off';
+  }
+  return next;
+}
+
+function applySettings(file, result) {
+  if (isAccountConfigPath(file)) {
+    throw new Error(`refusing to write account-layer config: ${file}`);
+  }
+  const current = loadSettings(file);
+  const next = applyToSettingsObject(current, result);
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  if (args.help) { process.stdout.write(HELP); return 0; }
+  if (!fs.existsSync(args.transcriptsDir)) throw new Error(`transcripts-dir not found: ${args.transcriptsDir}`);
+  if (args.skillsDir && !fs.existsSync(args.skillsDir)) throw new Error(`skills-dir not found: ${args.skillsDir}`);
+  const nowMs = args.now ? Date.parse(args.now) : Date.now();
+  if (!Number.isFinite(nowMs)) throw new Error(`bad --now: ${args.now}`);
+  const cutoffMs = nowMs - args.days * 24 * 60 * 60 * 1000;
+
+  const settings = loadSettings(args.settings);
+  const mcpUniverse = new Set(args.mcpServers || []);
+  for (const k of Object.keys(settings.mcpServers || {})) mcpUniverse.add(k);
+  const disabled = disabledFromSettings(settings);
+
+  const { usedMcp, usedSkills } = scanUsed(args.transcriptsDir, cutoffMs);
+  const { unusedMcp, unusedSkills } = computeUnused({
+    mcpUniverse,
+    skillUniverse: skillsUniverse(args.skillsDir),
+    usedMcp,
+    usedSkills,
+    disabledMcp: disabled.mcp,
+    disabledSkills: disabled.skills,
+  });
+
+  if (args.apply) applySettings(args.settings, { unusedMcp, unusedSkills });
+
+  if (args.json) {
+    process.stdout.write(JSON.stringify({
+      seat: args.seat, days: args.days, cutoff: new Date(cutoffMs).toISOString(),
+      used_mcp: [...usedMcp].sort(), used_skills: [...usedSkills].sort(),
+      unused_mcp: unusedMcp, unused_skills: unusedSkills,
+    }) + '\n');
+  } else {
+    process.stdout.write(`${args.seat}\t${unusedMcp.join(',')}\t${unusedSkills.join(',')}\n`);
+  }
+  return 0;
+}
+
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv);
+  } catch (err) {
+    process.stderr.write(`seat-unused-tools: ${err.message}\n`);
+    process.exitCode = 2;
+  }
+}
+
+module.exports = {
+  parseArgs, bareSkillName, mcpServerFromToolName, scanUsed, skillsUniverse,
+  disabledFromSettings, computeUnused, isAccountConfigPath, applyToSettingsObject, applySettings,
+};

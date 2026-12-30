@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { test } = require('node:test');
+
+const SCRIPT = path.join(__dirname, '../seat-unused-tools.js');
+const { bareSkillName, mcpServerFromToolName, applyToSettingsObject, disabledFromSettings, isAccountConfigPath } =
+  require('../seat-unused-tools');
+
+function run(args, env) {
+  try {
+    return { rc: 0, out: execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 15000, env: env ? { ...process.env, ...env } : process.env }) };
+  } catch (err) {
+    return { rc: err.status ?? 1, out: (err.stdout || '') + (err.stderr || '') };
+  }
+}
+
+function mkFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-unused-'));
+  const transcripts = path.join(root, 'transcripts');
+  const skills = path.join(root, 'skills');
+  fs.mkdirSync(path.join(transcripts, 'sub'), { recursive: true });
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    fs.mkdirSync(path.join(skills, name), { recursive: true });
+    fs.writeFileSync(path.join(skills, name, 'SKILL.md'), '# x\n');
+  }
+  fs.mkdirSync(path.join(skills, 'nodoc'), { recursive: true }); // no SKILL.md: not in universe
+  const line = (ts, content) => JSON.stringify({ timestamp: ts, message: { content } });
+  fs.writeFileSync(path.join(transcripts, 'a.jsonl'), [
+    line('2026-12-29T10:00:00.000Z', [
+      { type: 'tool_use', name: 'mcp__fleet__send', input: { text: 'secret content must not leak' } },
+      { type: 'tool_use', name: 'Skill', input: { skill: 'autopilot:alpha' } },
+    ]),
+    // outside the 7-day window from --now 2026-12-30: beta must count as unused
+    line('2026-12-20T10:00:00.000Z', [{ type: 'tool_use', name: 'Skill', input: { skill: 'beta' } }]),
+    'not json',
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(transcripts, 'sub', 'b.jsonl'),
+    line('2026-12-29T11:00:00.000Z', [{ type: 'tool_use', name: 'mcp__grok__search', input: {} }]) + '\n');
+  return { root, transcripts, skills };
+}
+
+test('TSV: one row, window cutoff, namespace normalization, subdir scan', () => {
+  const { transcripts, skills } = mkFixture();
+  const r = run(['--seat', 'test-seat', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,grok,unused-one', '--days', '7', '--now', '2026-12-30T12:00:00.000Z']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(r.out.trim(), 'test-seat\tunused-one\tbeta,gamma');
+  assert.ok(!r.out.includes('secret'), 'transcript content must never leak');
+});
+
+test('--json reports used and unused', () => {
+  const { transcripts, skills } = mkFixture();
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['fleet', 'grok']);
+  assert.deepEqual(j.used_skills, ['alpha']);
+  assert.deepEqual(j.unused_mcp, []);
+  assert.deepEqual(j.unused_skills, ['beta', 'gamma']);
+});
+
+test('already-disabled items are excluded and --settings mcpServers joins the universe', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({
+    mcpServers: { plug: {} },
+    permissions: { deny: ['mcp__easel__*'] },
+    skillOverrides: { gamma: 'off' },
+  }));
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,easel', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(r.out.trim(), 's\tplug\tbeta');
+});
+
+test('--apply writes deny + skillOverrides off, preserves other keys, idempotent', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, JSON.stringify({ env: { K: 'v' }, permissions: { deny: ['Bash'] }, skillOverrides: { keep: 'off' } }, null, 2));
+  const args = ['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,unused-one', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply'];
+  assert.equal(run(args).rc, 0);
+  const first = fs.readFileSync(settings, 'utf8');
+  assert.equal(run(args).rc, 0);
+  assert.equal(fs.readFileSync(settings, 'utf8'), first, 'second --apply must be a no-op');
+  const j = JSON.parse(first);
+  assert.deepEqual(j.permissions.deny, ['Bash', 'mcp__unused-one__*']);
+  assert.equal(j.skillOverrides.beta, 'off');
+  assert.equal(j.skillOverrides.gamma, 'off');
+  assert.equal(j.skillOverrides.keep, 'off');
+  assert.deepEqual(j.env, { K: 'v' });
+});
+
+test('--apply refuses account-layer config paths', () => {
+  const fakeHome = path.join(os.tmpdir(), 'fake-home-unused');
+  const target = path.join(fakeHome, '.claude', 'settings.local.json');
+  const r = run(['--seat', 's', '--transcripts-dir', '/nonexistent', '--apply', '--settings', target], { HOME: fakeHome });
+  // transcripts check fires first (exit 2) — assert the path helper directly instead
+  assert.equal(r.rc, 2);
+  const prev = process.env.HOME;
+  process.env.HOME = fakeHome;
+  try { assert.equal(isAccountConfigPath(target), true); } finally { process.env.HOME = prev; }
+  assert.equal(isAccountConfigPath(path.join(os.tmpdir(), 'proj', 'settings.local.json')), false);
+});
+
+test('pure helpers', () => {
+  assert.equal(bareSkillName('autopilot:handoff'), 'handoff');
+  assert.equal(bareSkillName('plain'), 'plain');
+  assert.equal(mcpServerFromToolName('mcp__claude-artifacts__*'), 'claude-artifacts');
+  assert.equal(mcpServerFromToolName('Bash'), null);
+  assert.deepEqual(disabledFromSettings({ permissions: { deny: ['mcp__easel__*'] }, skillOverrides: { x: 'off', y: 'name-only' } }),
+    { mcp: new Set(['easel']), skills: new Set(['x']) });
+  const src = { permissions: { deny: [] }, skillOverrides: {} };
+  const out = applyToSettingsObject(src, { unusedMcp: ['a'], unusedSkills: ['s1'] });
+  assert.deepEqual(src.permissions.deny, [], 'input must not be mutated');
+  assert.deepEqual(out.permissions.deny, ['mcp__a__*']);
+  assert.equal(out.skillOverrides.s1, 'off');
+});
+
+test('missing transcripts-dir exits 2', () => {
+  const r = run(['--seat', 's', '--transcripts-dir', '/definitely/not/here']);
+  assert.equal(r.rc, 2);
+});

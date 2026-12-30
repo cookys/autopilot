@@ -295,3 +295,4 @@ test('verify_failed does not chain review', t => {
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.equal(f.reviewCalls().length, 0);
 });
+});

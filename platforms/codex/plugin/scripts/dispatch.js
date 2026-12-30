@@ -281,13 +281,10 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
-<<<<<<< HEAD
   // The rail reports a commit that never reached origin as publish_unpublished (the auto-push
   // path keeps status=committed, so the summary line alone would hide it).
   const publishUnpublished = last.result?.publish_unpublished === true;
   if (publishUnpublished) console.log(`警告：有提交未推（分支 ${usedBranch}）— 見單上留言`);
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}) }));
-=======
   let review;
   if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
     review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
@@ -297,8 +294,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     // leave only a committed summary — name the exact review next step.
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
   }
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(review ? { review } : {}) }));
->>>>>>> 1b36a615064 (dispatch-hetero(cc-shim): edits on lane/chain-review-01MB3HP4)
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

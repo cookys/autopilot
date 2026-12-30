@@ -16484,6 +16484,11 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
     "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
+  # The validated outcome reason (the artifact's error field, first line) for the
+  # run-record below: a non-committed result must leave an explanation on the
+  # original task, not just a status with commit=-. Extracted BEFORE the temp is
+  # removed; empty for a committed result with no error.
+  _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
   # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
   # The child task is the executor channel (offload-intake.js answers on it) and stays;
@@ -16495,7 +16500,7 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     offload_run_record "${HETERO_FLEET_TASK_ID}" \
       "${RUNNER:-local}/${MODEL:-unknown}" \
       "${receipt_run_id:-${DISPATCH_RUN_ID:-unknown}}" \
-      "$receipt_status" "${receipt_sha:--}" "$task_id"
+      "$receipt_status" "${receipt_sha:--}" "$task_id" "${_record_reason:-}"
     OFFLOAD_RECORD_DONE=1
   else
     printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); offload result not recorded on a task\n' >&2

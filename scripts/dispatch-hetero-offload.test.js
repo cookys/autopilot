@@ -1240,6 +1240,76 @@ test('offload close funnel: a wait timeout records commit=- and closes the child
   assert.strictEqual(log.filter((l) => l.startsWith('task reject ')).length, 1, `the child is closed exactly once\n${log.join('\n')}`);
 });
 
+// (2b) the timeout shape THROUGH the real wait: offload_wait_for_task with a controlled
+// short bound (poll 1s, bound 2s) against a task show that never yields a receipt pair,
+// then the offload_run caller pattern (`if ! wait; then offload_refuse offload_wait_timeout`).
+// A funnel test that calls offload_refuse directly would still pass if the wait stopped
+// invoking it — this one pins the wait → refuse → record + close chain end to end.
+test('offload close funnel: a real wait bound expiring records commit=- and closes the child', () => {
+  const dir = mk('offload-close-waittimeout-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_poll_seconds', 'offload_read_outer_timeout', 'offload_wait_for_task',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'case "$1 $2" in',
+    '  "task show") printf \'{"task":{"state":"running","comments":[]}}\' ;;',
+    '  "task accept") printf \'refused: not_result_reported\\n\' >&2; exit 1 ;;',
+    '  "task reject") exit 0 ;;',
+    '  "task progress") exit 0 ;;',
+    'esac',
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID="01M0FF40ADTESTTASK0000000B"',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-waittimeout"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'if ! offload_wait_for_task "$AUTOPILOT_FLEET_BIN" "01M0FF40ADTESTTASK0000000B" 2 "offload_pair"; then',
+    '  offload_refuse "offload_wait_timeout" "offload task 01M0FF40ADTESTTASK0000000B produced no terminal receipt line / [offload:json] ref within its bound (2s); the remote run continues within its own limits"',
+    'fi',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'waittimeout.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin, AUTOPILOT_OFFLOAD_POLL_SECONDS: '1', AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS: '5' } });
+  assert.strictEqual(run.status, 3, `the wait timeout refusal must still exit 3\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /"status": "refused", "reason": "offload_wait_timeout"/, `the refusal JSON is untouched\n${run.stdout}`);
+
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  assert.ok(log.some((l) => l.startsWith('task show ')), `the wait must poll task show\n${log.join('\n')}`);
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-waittimeout result=refused:offload_wait_timeout commit=-(\\s+reason=.*)?$`),
+    `the wait-timeout record carries the refusal and commit=-\n${records[0]}`);
+  const acceptIdx = log.findIndex((l) => l.startsWith('task accept 01M0FF40ADTESTTASK0000000B '));
+  const rejectIdx = log.findIndex((l) => l.startsWith('task reject 01M0FF40ADTESTTASK0000000B '));
+  assert.ok(acceptIdx >= 0 && rejectIdx > acceptIdx, `accept precedes the reject --abandon fallback\n${log.join('\n')}`);
+  assert.match(log[rejectIdx], /--abandon/, `the fallback is a reject --abandon\n${log[rejectIdx]}`);
+  assert.strictEqual(log.filter((l) => l.startsWith('task reject ')).length, 1, `the child is closed exactly once\n${log.join('\n')}`);
+});
+
 // (3) a bound original task that was never dispatched (the dispatch itself failed): the funnel
 // has no child id — it records dispatch_failed on the original and closes nothing. Same
 // function-extraction harness as (2): phase submitted, OFFLOAD_TASK_ID still empty.

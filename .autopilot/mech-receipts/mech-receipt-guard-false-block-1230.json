@@ -1,0 +1,60 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-guard-false-block-1230.md@be0173868982d8e1cb9b29744a795b2d27bc0ec3#guard-false-block-1230",
+  "plan_base_sha": "be0173868982d8e1cb9b29744a795b2d27bc0ec3",
+  "trio_artifact": "trio-guard-false-block-1230.json",
+  "pm_ruling": "01MB2472W6PVGZTNSCJP9RABNF",
+  "note": "PM ruling 01MB2472W6PVGZTNSCJP9RABNF: one single-seat SHIP-AS-IS review (of 1b272adc31b59f1125c913dc95c166928b7de135) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "guard-false-block-1230",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1b272adc31b59f1125c913dc95c166928b7de135",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [pinned-tilde-prefix] CUT/FOLLOW-UP 在 pinnedSeatTool 中，call[1] 搭配 !/^[/~]/.test(call[2]) 會放過 ~- 或 ~user 開頭的字樣，且當 expandHomeVars 未將其展開成絕對路徑時，第 67 行會落入相對路徑 `${cwd}/${word}` 分支；但底版 expand() 本身即未展開 ~-/~user（底版同樣放行以無害誘餌檔搭配 `cd /decoy && bash ~-/x.sh`），屬既有底版行為，列後續加強（改驗 `/^(?:\\/|~\\/)/` 並在 word 非 `/` 開頭時拒收 `^~`），本次不阻擋\nclass: tilde-expansion-mismatch\nclass_sites: [\"hooks/claude-home-read-guard.js:61\", \"hooks/claude-home-read-guard.js:67\"]\n🔵 [leadstar-mutation-restore] CUT/FOLLOW-UP leadstar: mutations 測試的註解仍提及已收回的字面變數代入模組，且 noVarList 突變斷言縮減為單一 `$CLAUDE_CONFIG_DIR` 案例；規格已裁定換版後還原底版寫法、列後續不退件\nclass: stale-test-mutation\nclass_sites: [\"hooks/claude-home-read-guard.test.js:6874\"]",
+      "findings_list": [
+        "🔵 [pinned-tilde-prefix] CUT/FOLLOW-UP 在 pinnedSeatTool 中，call[1] 搭配 !/^[/~]/.test(call[2]) 會放過 ~- 或 ~user 開頭的字樣，且當 expandHomeVars 未將其展開成絕對路徑時，第 67 行會落入相對路徑 `${cwd}/${word}` 分支；但底版 expand() 本身即未展開 ~-/~user（底版同樣放行以無害誘餌檔搭配 `cd /decoy && bash ~-/x.sh`），屬既有底版行為，列後續加強（改驗 `/^(?:\\/|~\\/)/` 並在 word 非 `/` 開頭時拒收 `^~`），本次不阻擋\nclass: tilde-expansion-mismatch\nclass_sites: [\"hooks/claude-home-read-guard.js:61\", \"hooks/claude-home-read-guard.js:67\"]",
+        "🔵 [leadstar-mutation-restore] CUT/FOLLOW-UP leadstar: mutations 測試的註解仍提及已收回的字面變數代入模組，且 noVarList 突變斷言縮減為單一 `$CLAUDE_CONFIG_DIR` 案例；規格已裁定換版後還原底版寫法、列後續不退件\nclass: stale-test-mutation\nclass_sites: [\"hooks/claude-home-read-guard.test.js:6874\"]"
+      ],
+      "no_finding_proof": "checked=hooks/claude-home-read-guard.js 的全部 9 處修改（確認項目 1/2/4 無殘留,find -not/! 否定樣式,denyPresentation 先遮罩後截斷,pinnedSeatTool 正面清單/realpath+sha256/逐參數 targetDecision/redirectScriptDecision,cfgStrictParent 缺預設目錄處理,resolveHomeOverride+unwrapCommand+childHome 加嚴,DOC_MENTION_SCRIPT_SHA256 補列指紋）,兩份 seat-tool-allowlist.json,4 支新增測試檔與主測試改寫,與線上版 registeredCounter/poollogin/pools/write-stage 的交互影響,新舊對判表與沙箱測試輸出; evidence=差異中無 shell-literal-vars/短切片/heredoc 豁免殘留;新舊對判表僅認可工具 global-rules-deploy.sh 三列為 OPENED,其餘全為 same 且無 ReDoS;沙箱 11 支測試檔全數通過（absent-cfg 7/7,docmention 6/6,falseblock-1230 23/23,measure-usage 6/6,no-false-blocks-1229 5/5,ownread 18/18,pinned-tool 11/11,poollogin 46/46,pools 4/4,replay1230 6/6,write-stage 7/7）,主測試 473/474 僅存規格已裁定的既有紅題 01MAKJRRJ4GY3V1K0XDS49SZ5S（註：scripts/affected-suites.js 原始檔未附於本差異,指紋內容依規格提交紀錄與 docmention 測試通過核對）; conclusion=未發現規格範圍內的擋變放或新誤擋,僅有兩項不阻擋之後續項目,無 MUST-FIX 殘留",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-YP14D3",
+      "error": null,
+      "usage": {
+        "total_tokens": 76435,
+        "input_tokens": 30025,
+        "output_tokens": 46410,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "a35500b18ec166dd914941707369e6788d4fb26926c4d68ab98da2708a2a64fd",
+      "head_sha": "1b272adc31b59f1125c913dc95c166928b7de135",
+      "read_sha": "1b272adc31b59f1125c913dc95c166928b7de135",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "25f7a8f71aac8f19e73e1d46accf93476c407a9e",
+      "after": "9296e3d499fc0414fca29cbd2f55bf1b1cf9629f"
+    },
+    {
+      "path": "hooks/lib/seat-tool-allowlist.json",
+      "mode": "100644",
+      "before": "ba4ef83e0e6ff875bc015ba6ab0ae6067f8c5483",
+      "after": "50496ef7d07da9a2ba7ad12f8a2a62ef540d563c"
+    }
+  ]
+}

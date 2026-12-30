@@ -31,7 +31,7 @@ function harness(file, body) {
   return { dir, h };
 }
 function run(h, env = {}) {
-  return cp.spawnSync("bash", [h], { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR || os.tmpdir(), ...env } });
+  return cp.spawnSync("bash", [h], { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: process.env.TMPDIR || os.tmpdir(), ...env } });
 }
 
 test('both copies: no env -i VAR=value argv launch, loader present', () => {
@@ -91,7 +91,7 @@ _worker_env_file_start_deleter
 printf '%s\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" bash -c 'printf "%s" "$$" > "$1"; sleep 30' _ "$(dirname "$0")/worker.pid" &
 wait`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const dir = path.dirname(h);
   const fp = path.join(dir, 'filepath'), wp = path.join(dir, 'worker.pid');
   const deadline = Date.now() + 5000;
@@ -123,7 +123,7 @@ _worker_env_file_write || exit 10
 _worker_env_file_arm_traps
 printf '%s\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const dir = path.dirname(h);
   const fp = path.join(dir, 'filepath'), tp = path.join(dir, 'trapped');
   const deadline = Date.now() + 5000;
@@ -141,7 +141,7 @@ _worker_env_file_write || exit 10
 _worker_env_file_arm_traps
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$`);
-  const child = cp.spawn("bash", [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn("bash", [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const fp = path.join(path.dirname(h), 'filepath');
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
@@ -160,7 +160,7 @@ _worker_env_file_write || exit 10
 _worker_env_file_arm_traps
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$`);
-  const r = cp.spawnSync('bash', [h], { stdio: 'ignore', timeout: 10000, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const r = cp.spawnSync('bash', [h], { stdio: 'ignore', timeout: 10000, env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   assert.strictEqual(r.status, 143, 'default TERM disposition must terminate');
   const fp = path.join(path.dirname(h), 'filepath');
   assert.ok(fs.existsSync(fp));
@@ -176,7 +176,7 @@ _worker_env_file_arm_traps
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$`);
   const tp = path.join(os.tmpdir(), 'wef-trapped-' + process.pid);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir(), WEF_TEST_TP: tp } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir(), WEF_TEST_TP: tp } });
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(tp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
   assert.ok(fs.existsSync(tp), 'quoted handler must run');
@@ -193,7 +193,7 @@ _worker_env_file_start_deleter
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 sleep 4
 printf done > "$(dirname "$0")/survived"`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const dir = path.dirname(h), fp = path.join(dir, 'filepath');
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
@@ -219,7 +219,7 @@ _worker_env_file_arm_traps
 _worker_env_file_start_deleter
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 exec sleep 30`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const fp = path.join(path.dirname(h), 'filepath');
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
@@ -242,7 +242,7 @@ _worker_env_file_arm_traps
 printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
 kill -TERM $$
 printf alive > "$(dirname "$0")/alive"`);
-  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || os.tmpdir(), TMPDIR: os.tmpdir() } });
   const dir = path.dirname(h);
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(path.join(dir, 'alive')) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);

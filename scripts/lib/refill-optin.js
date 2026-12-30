@@ -92,7 +92,7 @@ function normalizeShowRow(j) {
     Object.keys(value).length > 0
   if (!nonEmptyPlainObject(j)) return null
   if (Object.prototype.hasOwnProperty.call(j, 'task') && !nonEmptyPlainObject(j.task)) return null
-  return { ...j }
+  return { ...j.task, ...j }
 }
 
 // Default (unmarked) eligibility, conditions (a)+(c) only — (b) live_service

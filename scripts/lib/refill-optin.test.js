@@ -190,3 +190,16 @@ test('normalize show preserves outer fields and rejects invalid shells', () => {
     assert.equal(defaultRefillEligible(queue, shown, 'ok'), false)
   }
 })
+
+test('normalize show keeps inner-only fields readable, outer wins on conflict', () => {
+  const { normalizeShowRow } = require('./refill-optin.js')
+  const shown = { id: '01TEST', task: { title: 'inner title', version: 'v3', waiting_on: 'person:pm--claude' } }
+  const out = normalizeShowRow(shown)
+  assert.equal(out.title, 'inner title')
+  assert.equal(out.version, 'v3')
+  assert.equal(out.waiting_on, 'person:pm--claude')
+  assert.equal(out.id, '01TEST')
+  assert.deepEqual(out.task, shown.task)
+  const clash = normalizeShowRow({ title: 'outer title', task: { title: 'inner title' } })
+  assert.equal(clash.title, 'outer title')
+})

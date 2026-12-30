@@ -25,12 +25,21 @@ const { execFileSync } = require('child_process');
 const layout = require('./lib/repo-layout.js');
 
 function parseArgs(argv) {
-  const o = { root: process.cwd(), registry: '' };
+  const o = { root: process.cwd(), registry: '', only: [] };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--repo-root') o.root = path.resolve(argv[++i] || '');
     else if (argv[i] === '--registry') o.registry = argv[++i] || '';
+    else if (argv[i] === '--only') {
+      // --only <path>... : judge only these paths (pre-push passes the files
+      // added/renamed in the pushed range); whole-tree integrity checks
+      // (paths, exceptions, data files) are skipped. --only must be the
+      // last option: every remaining argument is a path, even one starting
+      // with '--' (a Git filename may do that).
+      o.only = argv.slice(i + 1);
+      break;
+    }
     else {
-      process.stderr.write('Usage: node scripts/layout-lint.js [--repo-root DIR] [--registry FILE]\n');
+      process.stderr.write('Usage: node scripts/layout-lint.js [--repo-root DIR] [--registry FILE] [--only <path>...]\n');
       process.exit(2);
     }
   }
@@ -112,9 +121,16 @@ function main() {
   }
 
   let files;
-  try { files = trackedFiles(o.root); } catch (e) {
-    process.stderr.write(`layout-lint: git ls-files failed in ${o.root}: ${e.message}\n`);
-    return 2;
+  if (o.only.length) {
+    // Scoped run (pre-push): only the added/renamed paths of the pushed range.
+    // A pre-existing un-allowlisted file that this push did not add must not
+    // block it; the whole-tree run still catches such files on its own pass.
+    files = [...new Set(o.only)];
+  } else {
+    try { files = trackedFiles(o.root); } catch (e) {
+      process.stderr.write(`layout-lint: git ls-files failed in ${o.root}: ${e.message}\n`);
+      return 2;
+    }
   }
   const fileSet = new Set(files);
   const dirSet = new Set();
@@ -125,8 +141,10 @@ function main() {
 
   // Exceptions that are directories are a registry error (they must name one exact file).
   const regErrs2 = [];
-  for (const e of reg.exceptions) {
-    if (dirSet.has(e.path)) regErrs2.push(`exception ${JSON.stringify(e.path)} is a directory; exceptions are per exact file`);
+  if (!o.only.length) {
+    for (const e of reg.exceptions) {
+      if (dirSet.has(e.path)) regErrs2.push(`exception ${JSON.stringify(e.path)} is a directory; exceptions are per exact file`);
+    }
   }
   if (regErrs2.length) {
     process.stderr.write('layout-lint: the registry is wrong (exit 2):\n');
@@ -164,19 +182,19 @@ function main() {
     }
   }
 
-  // 3. every named path points at something tracked
-  for (const [k, v] of Object.entries(reg.paths)) {
+  // 3. every named path points at something tracked (whole-tree only)
+  if (!o.only.length) for (const [k, v] of Object.entries(reg.paths)) {
     if (!fileSet.has(v) && !dirSet.has(v)) bad('paths', `paths.${k}`, `${v} is not a tracked file or directory`);
   }
 
-  // 4. exceptions name a tracked file
-  for (const e of reg.exceptions) {
+  // 4. exceptions name a tracked file (whole-tree only)
+  if (!o.only.length) for (const e of reg.exceptions) {
     if (!fileSet.has(e.path)) bad('exceptions', e.path, 'exception names a file that is not tracked (stale)');
   }
 
   // 3b. data files that cannot read the registry: sync manifest triggers and serial-suites entries
   const dataFile = (key) => (reg.paths[key] && fileSet.has(reg.paths[key]) ? path.join(o.root, reg.paths[key]) : null);
-  const manifestFile = dataFile('sync_manifest');
+  const manifestFile = o.only.length ? null : dataFile('sync_manifest');
   if (manifestFile) {
     let manifest = null;
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch (e) { bad('sync-manifest', reg.paths.sync_manifest, `unreadable: ${e.message}`); }
@@ -189,7 +207,7 @@ function main() {
     }
     checkDataPaths(entries, files, reg.paths, bad, 'sync-manifest:trigger');
   }
-  const serialFile = dataFile('serial_suites');
+  const serialFile = o.only.length ? null : dataFile('serial_suites');
   if (serialFile) {
     const entries = [];
     let serialText;

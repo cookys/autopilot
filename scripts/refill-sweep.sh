@@ -2003,7 +2003,7 @@ seat_queue_rows() {
         if (status !== 0 || !stdout) return null;
         const start = stdout.indexOf("{"); const end = stdout.lastIndexOf("}");
         if (start === -1 || end <= start) return null;
-        try { const j = JSON.parse(stdout.slice(start, end + 1)); if (!j || typeof j !== "object" || Array.isArray(j) || Object.keys(j).length === 0) return null; if (j.task && typeof j.task === "object" && !Array.isArray(j.task)) { if (Object.keys(j.task).length === 0 && Object.keys(j).length === 1) return null; return { ...j, task: j.task }; } return j; } catch { return null; }
+        try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(stdout.slice(start, end + 1))) : null; } catch { return null; }
       };
       const approvalsFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });

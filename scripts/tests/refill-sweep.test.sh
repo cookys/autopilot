@@ -1835,8 +1835,8 @@ Fleet-Task: $HANDIN_TICKET" "$HANDIN_T1")"
 git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_T2" 2>/dev/null
 : > "$HANDIN_DIR/comments"
 out="$(handin_run --json 2>/dev/null)"
-assert_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T2:0:8}" 'H-6b: the new merge commit is named'
-assert_not_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T1:0:8}" 'H-6b: the commit already reminded is not named again'
+assert_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T2:0:7}" 'H-6b: the new merge commit is named'
+assert_not_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T1:0:7}" 'H-6b: the commit already reminded is not named again'
 # H-6c: the ledger is lost, but the ticket already carries the reminder comment: nothing is posted again.
 rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_TICKET" "[refill] 已合併待交件：合併提交 $HANDIN_T1,$HANDIN_T2；還缺收件條件：無。"

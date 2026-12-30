@@ -2197,11 +2197,20 @@ sweep_gateway_free() {
     const env = process.env;
     const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
     const cfg = mod.readConfig(env);
-    const cmd = (hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD)
-      : String(cfg.local_slots_cmd || "")).trim();
+    // Precedence mirrors acquireLocalSlot/slotsUrl: env CMD, then env URL, then
+    // config local_slots_cmd, then config local_slots_url / qwen_local origin.
+    // A config command must never shadow an explicitly set env URL.
+    const envCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : "";
+    const cfgCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? "" : String(cfg.local_slots_cmd || "").trim();
+    const cmd = envCmd || cfgCmd;
     let read;
-    if (cmd) {
-      read = Promise.resolve(mod.slotsFromCmd(cmd, env));
+    if (envCmd) {
+      read = Promise.resolve(mod.slotsFromCmd(envCmd, env));
+    } else if (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL")) {
+      const url = String(env.AUTOPILOT_LOCAL_SLOTS_URL).trim();
+      read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
+    } else if (cfgCmd) {
+      read = Promise.resolve(mod.slotsFromCmd(cfgCmd, env));
     } else {
       const direct = mod.slotsUrl(cfg, env, "");
       if (direct) read = mod.slotsFromHttp(direct, env);

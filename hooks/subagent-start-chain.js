@@ -82,7 +82,7 @@ function findAgentPrompt(transcriptPath) {
       fs.readSync(fd, buf, 0, len, size - len);
       let prompts = null;
       for (const line of buf.toString('utf8').split('\n')) {
-        if (!line.includes('"Agent"') && !line.includes('"Task"')) continue;
+        if (!line.includes('"assistant"')) continue;
         let row;
         try { row = JSON.parse(line); } catch { continue; }
         if (!row || row.type !== 'assistant') continue;
@@ -96,9 +96,9 @@ function findAgentPrompt(transcriptPath) {
               ? block.input.prompt : null);
           }
         }
-        if (found.length) prompts = found; // last dispatching assistant message wins
+        prompts = found; // the LAST assistant message decides, even with no dispatch
       }
-      if (!prompts) return { prompt: null, ambiguous: false };
+      if (!prompts || !prompts.length) return { prompt: null, ambiguous: false };
       if (prompts.length !== 1) return { prompt: null, ambiguous: true };
       return { prompt: prompts[0], ambiguous: false }; // null when the single prompt is unusable
     } finally { fs.closeSync(fd); }

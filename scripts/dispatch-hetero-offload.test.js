@@ -1334,6 +1334,24 @@ test('auto-publish (entry flag): without the flag a committed run does not push 
   assert.notStrictEqual(ls.status, 0, `the branch must NOT reach origin without the flag\n${ls.stdout || ''}`);
 });
 
+test('auto-publish (entry flag): guard refusal marks publish_unpublished without pushing', { timeout: 90000 }, () => {
+  const dir = mk('offload-apubguard-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+  // The public-repo guard refuses publication for an internal (public) repo: the run
+  // still commits, but the receipt must say the branch never reached origin.
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apubguard', { autoPublish: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, true, `guard-refused auto-publish must mark publish_unpublished\n${combined}`);
+  const ls = git(originDir, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-apubguard'], env, { allowFail: true, raw: true });
+  assert.notStrictEqual(ls.status, 0, `a public repo must never be pushed\n${ls.stdout || ''}`);
+});
+
 // KR1 negative control: with the target UNSET the dispatch stays local — the current
 // behaviour is unchanged (the local rail runs, no offload block, no fleet task sent).
 test('offload unset target: the dispatch stays local and the offload block is absent', { timeout: 90000 }, () => {

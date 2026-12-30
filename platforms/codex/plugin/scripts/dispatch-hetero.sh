@@ -24104,19 +24104,29 @@ auto_publish_committed() {
   [ "${OUTCOME_STATUS:-}" = "committed" ] || return 0
   [ -n "${BRANCH:-}" ] || return 0
   [ -n "${OUTCOME_COMMIT:-}" ] || return 0
-  # No origin in this checkout => nothing to push to; that is not a failure.
-  git remote get-url --push -- origin >/dev/null 2>&1 || return 0
-  # Public-repo / data-class guard, same fail-closed shape as the explicit path's re-check.
-  declare -F publish_public_guard >/dev/null 2>&1 || return 0
-  local _apc_reason=""
-  _apc_reason="$(publish_public_guard origin 2>/dev/null)" || return 0
+  # Skipping the push (no origin, guard refusal, strict-contract push ban) is not a run
+  # failure, but the receipt must not claim the branch reached origin: mark it unpublished
+  # so dispatch.js warns. No task comment on a skip — a guard refusal is the designed
+  # bundle path for public repos, not a lost commit; only an attempted push that fails
+  # comments on the task.
+  if ! git remote get-url --push -- origin >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
+  if ! declare -F publish_public_guard >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
+  if ! publish_public_guard origin >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
   # A strict contract that forbids `push` binds this auto-push too (read the same way the
   # preflight at the strict-contract gate reads it). Refusal names nothing: no remote, no URL.
   if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ] \
      && declare -F read_contract_array_lines >/dev/null 2>&1; then
     local _apc_forbidden=""
     _apc_forbidden="$(read_contract_array_lines "$CONTRACT_FILE" "no_go.forbidden_actions" 2>/dev/null || true)"
-    printf '%s\n' "$_apc_forbidden" | grep -qx 'push' && return 0
+    if printf '%s\n' "$_apc_forbidden" | grep -qx 'push'; then
+      AUTO_PUBLISH_UNPUBLISHED=1; return 0
+    fi
   fi
   local _apc_err="" _apc_rc=0
   _apc_err="$(publish_candidate_branch origin "$OUTCOME_COMMIT" 2>&1)" || _apc_rc=$?

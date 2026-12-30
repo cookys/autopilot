@@ -1197,3 +1197,47 @@ test('timer path: a courier that sleeps 5s then answers ok is requested, not unk
     assert.doesNotMatch(log, /slow-courier unknown/);
   } finally { rm(t.sb); }
 });
+
+test('three Stops: prompt, prompt again, then machine handoff stored and clear path sends', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: t.sb.work });
+    spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'seed'], { cwd: t.sb.work });
+    fs.writeFileSync(path.join(t.sb.work, 'dirty.txt'), 'uncommitted\n');
+    t.state('machine');
+    const r1 = stop(t.sb, 'machine', t.env);
+    assert.ok(prompts(r1) >= 1, 'first Stop prompts');
+    const r2 = stop(t.sb, 'machine', t.env);
+    assert.ok(prompts(r2) >= 1, 'second Stop prompts again');
+    const r3 = stop(t.sb, 'machine', t.env);
+    assert.strictEqual(prompts(r3), 0, 'third Stop writes machine handoff, no prompt');
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'machine.json'), 'utf8'));
+    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true, 'machine handoff recorded');
+    // Machine note landed in the store with legal landing rows.
+    const gate = require('../scripts/lib/handoff-note-validate.js').gateStatus(t.seat, { ...process.env, ...t.sb.env, ...t.env });
+    assert.strictEqual(gate.valid, true, `machine handoff passes gateStatus: ${gate.reason}`);
+    const text = fs.readFileSync(gate.path, 'utf8');
+    assert.match(text, /機器交接/);
+    assert.match(text, /dirty\.txt|未提交/);
+    assert.strictEqual(t.argv().length, 0, 'no clear before the landed Stop');
+    const r4 = stop(t.sb, 'machine', t.env);
+    assert.strictEqual(prompts(r4), 0, 'fourth Stop: landed, no prompt');
+    assert.strictEqual(t.argv().length, 3, 'existing clear path sends pause+clear+resume');
+  } finally { rm(t.sb); }
+});
+
+test('three Stops without a fleet seat: machine handoff file written, fourth Stop silent', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'machine-noseat';
+    spawnSync('git', ['init', '-q'], { cwd: sb.work });
+    fs.writeFileSync(path.join(sb.work, 'dirty.txt'), 'uncommitted\n');
+    writeState(sb, sid, { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0 } } });
+    assert.ok(prompts(stop(sb, sid)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(sb, sid)) >= 1, 'second prompt');
+    assert.strictEqual(prompts(stop(sb, sid)), 0, 'third Stop writes machine handoff file');
+    assert.strictEqual(prompts(stop(sb, sid)), 0, 'fourth Stop landed, silent');
+    const st = JSON.parse(fs.readFileSync(path.join(sb.stateDir, `${sid}.json`), 'utf8'));
+    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true);
+  } finally { rm(sb); }
+});

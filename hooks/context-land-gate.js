@@ -9,9 +9,10 @@
  * hooks/context-budget.js records the first T2 / T3 land-checklist fire per tier in the per-session
  * state file (`landFire.<tier> = {at, ...}`; `st.tierPrompted.<tier>` marks a tier already prompted).
  * This hook compares that fire time with the mtime of the session's handoff file and:
- *   - handoff older than the fire (or missing): on the FIRST stop for that tier it appends one
- *     prompt line to stderr (the handoff ask) and records it in the state (`tierPrompted`); every
- *     later stop for the same tier is silent. A fire is never re-prompted within a session.
+ *   - handoff older than the fire (or missing): the first two stops for that tier append a prompt
+ *     line to stderr (the handoff ask) and count it in the state (`tierPrompted`); the third stop
+ *     stores a machine handoff itself (fleet seat: via handoff-write; otherwise the session handoff
+ *     file) so the next stop takes the landed/clear path. A fire is never prompted a third time.
  *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout.
  *     With context_budget.auto_restart on, one courier request is sent (hooks/lib/seat-auto-restart.js
  *     requestAfterHandoff: `fleet seat clear` unless context_budget.auto_action is restart; 10 min cooldown,
@@ -189,6 +190,41 @@ function candidatePaths(sid, cwd) {
 // Prompt only: one stderr line per session per tier, never a decision:block, exit 0 (2026-12, Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ).
 // The state file remembers which tiers were already prompted (`st.tierPrompted.<tier>`), so a repeated
 // Stop for the same tier stays silent. gateHint keeps the fix+doc tail the gate-message lint requires.
+function collectGitStatus(cwd) {
+  const run = (args) => {
+    try {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 2000 });
+      return r.status === 0 ? String(r.stdout || '').trim() : '';
+    } catch { return ''; }
+  };
+  const branch = run(['branch', '--show-current']);
+  const head = run(['log', '-1', '--format=%H %s']);
+  const dirty = run(['status', '--porcelain']).split('\n').filter(Boolean);
+  return { branch, head, dirty };
+}
+
+// Machine handoff (third Stop, Fleet-Task 01MB11SHSSQ9JVTKN1QJVKE63K): the model never wrote a
+// valid section after two prompts, so the program stores one itself — git state in the model
+// section, fleet state in the machine section handoff-write collects. landing is 'none' (nothing
+// landed this round) and the single step is a wait (no ticket ref the live check could reject).
+// Returns { ok } and never throws: a failed machine write is recorded, not retried forever.
+function writeMachineHandoff(seatName, role, sid, cwd, tier) {
+  try {
+    const g = collectGitStatus(cwd);
+    const dirtyText = g.dirty.length ? `未提交 ${g.dirty.length} 檔：${g.dirty.slice(0, 5).join('、')}` : '工作樹乾淨';
+    const note = {
+      intent: `機器交接兜底（${tier.toUpperCase()} 第三次 Stop）：分支 ${g.branch || 'unknown'}，HEAD ${g.head || 'unknown'}，${dirtyText}`,
+      next_steps: [{ kind: 'wait', text: `由程式自動產製的機器交接，模型未手寫：分支 ${g.branch || 'unknown'}、HEAD ${g.head || 'unknown'}、${dirtyText}。接手者先查在途 fleet 單再續做。`, who: '程式機器交接兜底' }],
+      decisions: [],
+      traps: [`git 狀態：分支 ${g.branch || 'unknown'}；HEAD ${g.head || 'unknown'}；${dirtyText}`],
+      open_questions: [],
+      landing: ['none'],
+    };
+    const r = require('../scripts/handoff-write.js').write({ seat: seatName, role, trigger: 'stop', noteObj: note, cwd, session_id: sid, timeoutMs: 3000 });
+    return { ok: r.exit === 0 };
+  } catch { return { ok: false }; }
+}
+
 function prompt(text) {
   process.stderr.write(`${text}\n`);
 }
@@ -551,28 +587,47 @@ function main() {
       if (busy) { seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'in-flight'); return; }
     }
     seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'not-landed');
-    // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
-    // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,
-    // Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ — the old 2/3-block ladders and the give-up handoff-write are gone).
+    // Prompt twice per session per tier (Fleet-Task 01MB11SHSSQ9JVTKN1QJVKE63K): `st.tierPrompted.<tier>`
+    // is a count (a legacy `true` reads as 1). The first Stop prompts, the second Stop (still not
+    // landed) prompts again; the third Stop stores a machine handoff itself and the next Stop takes
+    // the normal landed/clear path. Once a machine handoff is recorded, never prompt again.
     if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
     const top = pending[0];
-    // Once per session per tier: a tier already prompted for THIS session stays silent, no matter how
-    // many fires or stops follow (a stale fire that is dropped above leaves the mark in place; the next
-    // climb past the threshold re-prompts only if the session was never prompted for the tier).
-    if (st.tierPrompted[top] === true) return;
+    const count = st.tierPrompted[top] === true ? 1 : (Number.isFinite(st.tierPrompted[top]) ? st.tierPrompted[top] : 0);
+    if (st.machineHandoff && st.machineHandoff.tier === top) return;
+    if (count >= 2) {
+      let ok = false;
+      if (seatName) {
+        const role = seatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
+        ok = writeMachineHandoff(seatName, role, sid, cwd, top).ok;
+      } else {
+        // No fleet seat: no store to write to, so the session handoff file itself lands (mtime >= fire).
+        try {
+          const g = collectGitStatus(cwd);
+          const sessionPath = paths[0];
+          fs.mkdirSync(path.dirname(sessionPath), { recursive: true });
+          fs.writeFileSync(sessionPath, `# 機器交接兜底（${top.toUpperCase()} 第三次 Stop）\n\n分支：${g.branch || 'unknown'}\nHEAD：${g.head || 'unknown'}\n未提交：${g.dirty.length ? g.dirty.join('\n') : '（工作樹乾淨）'}\nlanding: none\n`);
+          ok = true;
+        } catch { ok = false; }
+      }
+      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      if (!ok) seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed');
+      return;
+    }
     const sessionPath = paths[0];
     if (gate) {
       const role = seatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
       const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${seatName} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
-      st.tierPrompted[top] = true;
-      prompt(`Context ${top.toUpperCase()} 已觸發。${need}這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
+      st.tierPrompted[top] = count + 1;
+      prompt(`Context ${top.toUpperCase()} 已觸發。${need}${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
-    st.tierPrompted[top] = true;
-    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。`
+    st.tierPrompted[top] = count + 1;
+    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。`
       + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {

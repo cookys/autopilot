@@ -190,7 +190,7 @@ function parseClassBlock(block) {
   // match there: the real field sits immediately before class_sites.
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
   const classScope = sitesMatch ? block.slice(0, sitesMatch.index) : block;
-  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(classScope)
+  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(block)
     || lastInlineClass(classScope);
   let sites = [];
   if (sitesMatch) {

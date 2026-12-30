@@ -678,3 +678,15 @@ test('inline class immediately before class_sites wins over earlier prose class:
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.findings[0].class, 'intended-value');
 });
+
+test('standalone class field after class_sites still validates', () => {
+  const text = [
+    '🟠 [class-field-order] MUST-FIX example.',
+    'class_sites: ["a.js:1"]',
+    'class: missing-check',
+    'failure_scenario: class field after sites.',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'missing-check');
+});

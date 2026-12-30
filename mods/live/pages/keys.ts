@@ -46,8 +46,10 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   }
   // l returns from the single-card view to the list layer (two or more cards); in text mode l is text (returned above).
   if (key === 'l' && st.page === 'decide' && st.wide !== true && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2)) return { kind: 'list' }
-  // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
-  if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
+  // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, y/x were the two-step preview. p stays the pet page key on every other page.
+  // 01MB2CNB: 's' is back on 待決 — the bottom hint has said 「s 送出」 while this table answered none. Outside textMode (returned above as text) s is the same submit key as Enter; s is not Enter, so a focused Button does not own it.
+  if (st.page === 'decide' && key === 's') return { kind: 'submit' }
+  if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {
     if (key === 'e') return { kind: 'expand' }
     // The one list-mode judgment (layout.ts decideListMode, fed the same facts the frame renders

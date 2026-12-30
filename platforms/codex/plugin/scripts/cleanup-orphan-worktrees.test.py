@@ -33,7 +33,7 @@ class TestSecretPatterns(unittest.TestCase):
     def test_secret_content_hit(self):
         for text in ['password = "secret123"', "password: 'hunter22'",
                      'api_key = "abcdefghij"',
-                     "-----" + "BEGIN RSA PRIVATE KEY" + "-----",
+                     "-----" + "BEGIN " + "RSA PRIVATE KEY" + "-----",
                      'aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"']:
             self.assertIsNotNone(mod.SECRET_CONTENT.search(text), text)
 

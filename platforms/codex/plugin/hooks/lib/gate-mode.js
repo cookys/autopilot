@@ -89,6 +89,10 @@ function denyLogPath() {
   return explicit || path.join(path.dirname(logPath()), 'gate-deny.jsonl');
 }
 
+function seatFromEnvSafe() {
+  try { return require('../_shared/hook-log.js').seatFromEnv() || ''; } catch { return ''; }
+}
+
 function recordDeny(id, { rule, hit, operatorDir } = {}) {
   if (gateMode(id) === 'off') return null;
   try {
@@ -96,12 +100,51 @@ function recordDeny(id, { rule, hit, operatorDir } = {}) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const row = {
       ts: new Date().toISOString(),
-      seat: (process.env.FLEET_ADDRESS || '').trim(),
+      seat: seatFromEnvSafe(),
       gate: id,
       rule: String(rule || 'unknown'),
       hit_sha: require('crypto').createHash('sha256').update(String(hit || '')).digest('hex').slice(0, 16),
       operator_dir: operatorDir === true,
     };
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+// Local-only deny command record: gate-deny-commands/<UTC date>.jsonl beside gate-deny.jsonl.
+// Redacted, truncated, 14-day filename prune. Never sent anywhere. Errors never affect the verdict.
+function recordDenyCommand(id, { rule, tool, command, cwd } = {}) {
+  if (gateMode(id) === 'off') return null;
+  let redacted;
+  try {
+    redacted = require('../_shared/secret-patterns.js').redactOutput(String(command || ''));
+  } catch {
+    return null; // redaction failure: drop the whole row, never store unredacted text
+  }
+  try {
+    const now = new Date();
+    const dir = path.join(path.dirname(denyLogPath()), 'gate-deny-commands');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Prune dated files older than 14 days; names not YYYY-MM-DD.jsonl are untouched.
+    const cutoff = new Date(now.getTime() - 14 * 86400000).toISOString().slice(0, 10);
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name);
+      if (m && m[1] < cutoff) { try { fs.unlinkSync(path.join(dir, name)); } catch { /* best-effort */ } }
+    }
+    const row = {
+      schema: 'gate_deny_command/1',
+      ts: now.toISOString(),
+      seat: seatFromEnvSafe(),
+      gate: id,
+      rule: String(rule || 'unknown'),
+      tool: String(tool || ''),
+      cwd: String(cwd || ''),
+      command: redacted.slice(0, 8192),
+    };
+    if (redacted.length > 8192) row.truncated = true;
+    const file = path.join(dir, `${now.toISOString().slice(0, 10)}.jsonl`);
     fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
     return file;
   } catch {
@@ -154,5 +197,5 @@ function judgeTmux(command) {
 }
 
 module.exports = {
-  gateMode, recordGate, recordDeny, denyLogPath, withPassLine, judgeTmux, logPath, resetGateModeCache, envKey,
+  gateMode, recordGate, recordDeny, recordDenyCommand, denyLogPath, withPassLine, judgeTmux, logPath, resetGateModeCache, envKey,
 };

@@ -13740,7 +13740,7 @@ process.stdout.write(JSON.stringify({
     # the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, and the
     # JSON/printf below stay untouched.
     if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-"
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "ctl gate dispatch failed (rc=${rc})"
     fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
@@ -13767,7 +13767,7 @@ process.stdin.on("end", () => {
     # No child id: nothing to close, but a bound original task still gets the dispatch_failed
     # record (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, JSON below untouched.
     if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-"
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "ctl gate dispatch returned no task id"
     fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
@@ -13803,7 +13803,7 @@ process.stdin.on("end", () => {
     # Wait bound expired or the result could not be read: the child channel is over too —
     # close it and record the timeout on the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
     offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
-      "${DISPATCH_RUN_ID:-unknown}" "timeout" "-" "ctl gate wait ended without a readable result"
+      "${DISPATCH_RUN_ID:-unknown}" "timeout" "-" "ctl gate wait ended without a readable result${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -15703,7 +15703,7 @@ offload_refuse() { # $1 reason  $2 detail
       offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
         "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
     else
-      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-"
+      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "${detail:-$reason}"
     fi
   fi
   # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch

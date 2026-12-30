@@ -183,3 +183,18 @@ test('an id with one unusable and one dated denial is judged once and not skippe
   assert.equal(s.total, 1);
   assert.equal(s.skipped, 1);
 });
+
+test('an old file mtime does not hide a recent denial, and an existing open samples file ends up 0600', () => {
+  const { d, oldG, newG } = setup();
+  const proj = path.join(d, 'proj'); const samples = path.join(d, 's.jsonl');
+  writeProjects(proj, pair('o1', 'stillbad', nowIso(0)));
+  const past = new Date(Date.now() - 60 * 86400000);
+  fs.utimesSync(path.join(proj, 'a.jsonl'), past, past);
+  fs.writeFileSync(samples, 'old'); fs.chmodSync(samples, 0o666);
+  const ino = fs.statSync(samples).ino;
+  const s = JSON.parse(run(['--projects-dir', proj, '--old', oldG, '--new', newG, '--samples', samples, '--json']).stdout);
+  assert.equal(s.total, 1);
+  assert.equal(fs.statSync(samples).mode & 0o777, 0o600);
+  assert.notEqual(fs.statSync(samples).ino, ino);
+  assert.deepEqual(fs.readdirSync(d).filter((n) => n.endsWith('.tmp')), []);
+});

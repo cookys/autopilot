@@ -146,7 +146,6 @@ async function main() {
   const denied = [];
   // A call and its result sit in the same file: pair per file and drop the rest, so memory stays small.
   for (const f of await collectFiles(rootReal)) {
-    if (fs.statSync(f).mtimeMs < cutoff) continue;
     const uses = new Map(); const hits = [];
     await scanFile(f, uses, hits);
     for (const h of hits) { denied.push(h); if (uses.has(h.id)) toolUses.set(h.id, uses.get(h.id)); }
@@ -199,8 +198,9 @@ async function main() {
   }
   if (o.samples) {
     fs.mkdirSync(path.dirname(path.resolve(o.samples)), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(o.samples, samples.map((s) => JSON.stringify(s)).join('\n') + (samples.length ? '\n' : ''), { mode: 0o600 });
-    try { fs.chmodSync(o.samples, 0o600); } catch { /* best-effort */ }
+    const part = `${path.resolve(o.samples)}.${process.pid}.tmp`; // new 0600 file, then rename: never inherits an old file's mode or owner
+    fs.writeFileSync(part, samples.map((s) => JSON.stringify(s)).join('\n') + (samples.length ? '\n' : ''), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(part, o.samples);
   }
   if (o.json) process.stdout.write(`${JSON.stringify(summary)}\n`);
   else {

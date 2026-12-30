@@ -85,7 +85,7 @@ function replay(dir, args, extra = {}) {
   try {
     return spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'replay-route.js'),
       '--ledger', path.join(dir, 'ledger.jsonl'), '--quota', path.join(dir, 'quota.json'), ...finalArgs], {
-      encoding: 'utf8', cwd: repo, timeout: 120000, ...extra,
+      encoding: 'utf8', cwd: repo, timeout: 120000, maxBuffer: 16 * 1024 * 1024, ...extra,
     });
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -129,10 +129,10 @@ test('--summary prints one line: population, excluded, the old/new engine counts
     assert.deepEqual(summary.excluded, {});
     // The old dispatches ran opencode-go/deepseek-v4.1-flash: the old engine maps to deepseek-flash.
     assert.equal(summary.old['deepseek-flash'], 4);
-    // New picks under the reset-time free-slot order: the kimi subscription (table order
-    // before opencode-go) fills its cap of 2 first, then the opencode-go GLM does.
+    // Tier order fills kimi's cap of 2, then glm's cap of 1, then glm-go.
     assert.equal(summary.new['kimi'], 2, `kimi picked twice: ${lines[0]}`);
-    assert.equal(summary.new['glm-go'], 2, `then the opencode-go GLM twice: ${lines[0]}`);
+    assert.equal(summary.new['glm'], 1, `then glm once: ${lines[0]}`);
+    assert.equal(summary.new['glm-go'], 1, `then glm-go once: ${lines[0]}`);
     assert.equal(Object.values(summary.new).reduce((a, b) => a + b, 0), 4, 'every row is counted');
     // The reasons column: one count per pick reason.
     assert.equal(summary.reasons['paid_subscription_free_slot'], 4, `reasons counted: ${lines[0]}`);
@@ -161,7 +161,7 @@ test('in-flight cap: the running count sweeps the ledger, wall_secs keeps a row 
     // r1: r0's NEW pick (kimi) is still in flight for wall_secs 3600 (1 < cap 2) -> admitted again.
     assert.equal(rows[1].new.engine, 'kimi', `row 1 still has a free slot (got ${rows[1].new.engine})`);
     // r2: r0 + r1 picks in flight = the kimi cap of 2 -> the pick moves to the opencode-go GLM.
-    assert.equal(rows[2].new.engine, 'glm-go', 'row 2 is at the kimi cap of 2 and moves to the next paid sub');
+    assert.equal(rows[2].new.engine, 'glm', 'row 2 is at the kimi cap of 2 and moves to the next paid sub');
     // Negative control: without wall_secs the finished rows would leave the active set
     // and every row would pick kimi — the assertion above turns red.
     // Regression (task 01MASSMV6GZ231ZP3GB69SF3RZ): the replay used to pick kimi 0 times
@@ -177,7 +177,7 @@ test('occupancy follows the NEW pick, not the old runner: a codex ledger still f
   const dir = fixtures(3, { runner: 'codex', model: 'gpt-6.1-terra' });
   try {
     const rows = outRows(replay(dir, []).stdout);
-    assert.deepEqual(rows.map((r) => r.new.engine), ['kimi', 'kimi', 'glm-go'],
+    assert.deepEqual(rows.map((r) => r.new.engine), ['kimi', 'kimi', 'glm'],
       'the two kimi picks fill the kimi cap of 2 for the rows that follow them');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -223,7 +223,7 @@ test('median wall: a row without wall_secs occupies its engine\'s median wall ov
   try {
     const r = replay(longDir, []);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(outRows(r.stdout).map((r) => r.new.engine), ['kimi', 'kimi', 'glm-go'],
+    assert.deepEqual(outRows(r.stdout).map((r) => r.new.engine), ['kimi', 'kimi', 'glm'],
       'a long median wall keeps the slot occupied and the cap blocks');
   } finally {
     fs.rmSync(longDir, { recursive: true, force: true });
@@ -393,7 +393,7 @@ test('route5b: a kimi down segment re-picks the rows; kimi returns after it lift
     const r = replay(dir, ['--connectivity', connectivity]);
     assert.equal(r.status, 0, r.stderr);
     const picks = outRows(r.stdout).map((x) => x.new.engine);
-    assert.equal(picks[0], 'glm-go', 'kimi is down for row 0: the pick moves to the next subscription');
+    assert.equal(picks[0], 'glm', 'kimi is down for row 0: the pick moves to the next subscription');
     assert.equal(picks[1], 'kimi', 'kimi is up again for row 1');
     assert.equal(picks[2], 'kimi', 'row 2 is covered and up');
     // The skips are marked, never silent.
@@ -412,7 +412,7 @@ test('route5b: a kimi down segment re-picks the rows; kimi returns after it lift
     ]));
     const rg = replay(dir, ['--connectivity', gap]);
     const gapPicks = outRows(rg.stdout).map((x) => x.new.engine);
-    assert.equal(gapPicks[0], 'glm-go', 'row 0 sits in a coverage gap: kimi is skipped ("no reading")');
+    assert.equal(gapPicks[0], 'glm', 'row 0 sits in a coverage gap: kimi is skipped ("no reading")');
     assert.equal(gapPicks[1], 'kimi', 'row 1 is covered and up');
 
     // route6 point 2: without --connectivity the replay prints the usage and exits 2 —
@@ -643,15 +643,15 @@ test('route5c: a population row missing wall_secs/role/repo is enriched from the
       'the list wall_secs (30, expired) wins over the ledger (3600): the cap never binds');
 
     // Case 3 — repo enrichment: the ledger says the run dispatched against the game repo,
-    // so every cloud-CN engine is barred and no pick is possible (the seat alone would
-    // have allowed them).
+    // so every cloud-CN engine is barred; only the local glm seat (cc-shim endpoint,
+    // not a cloud-CN engine) stays selectable, and its cap of 1 leaves the rest unpicked.
     ledger = ledger.map((r0) => ({ ...r0, repo: 'twgameproject' }));
     writeFixtures(dir, ledger, EMPTY_QUOTA);
     fs.writeFileSync(path.join(dir, 'population-repo.tsv'), tsvOf('', ''));
     r = replay(dir, ['--population', path.join(dir, 'population-repo.tsv')]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), [null, null, null],
-      'repo from the ledger (game) bars every cloud-CN engine: no pick is possible');
+    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), ['glm', null, null],
+      'repo from the ledger (game) bars every cloud-CN engine: only the local glm seat picks, then its cap binds');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -851,8 +851,8 @@ test('route5c: with a population TSV a kimi down segment re-picks to another eng
     ]));
     const r = replay(dir, ['--population', path.join(dir, 'population.tsv'), '--connectivity', connectivity]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), ['glm-go', 'kimi', 'kimi'],
-      'kimi is down for row 0 (re-picked to glm-go) and back for rows 1-2');
+    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), ['glm', 'kimi', 'kimi'],
+      'kimi is down for row 0 (re-picked to glm) and back for rows 1-2');
 
     // -- The MiniMax case: no readings, four rows in one cell + one in the next. The
     // cell fills after three picks, the 4th row re-assigns to kimi, the next cell
@@ -1010,8 +1010,8 @@ test('route6: readings dated after a row\'s started_at are invisible at that row
     writeFixtures(dir, rows2, quota2);
     const r2 = replay(dir, ['--summary']);
     assert.equal(r2.status, 0, r2.stderr);
-    assert.deepEqual(JSON.parse(r2.stdout).new, { agy: 1, '(none)': 1 },
-      'row 0 predates the frozen-gauge evidence (trusted agy reading), row 1 sees it (untrusted, no pick)');
+    assert.deepEqual(JSON.parse(r2.stdout).new, { agy: 1, glm: 1 },
+      'row 0 predates the frozen-gauge evidence (trusted agy reading), row 1 sees it (untrusted agy, local glm seat picks)');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

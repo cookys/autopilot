@@ -17,6 +17,15 @@
 # Sandbox: fake claude on PATH + sandbox HOME, no network, every dispatch under `timeout`.
 . "$(dirname "$0")/lib.sh"
 
+# BL-0474: isolate from any fleet.model-pool feed/cache on the host. lib.sh unsets
+# AUTOPILOT_FLEET_BIN and puts a sentinel fleet first on PATH; point the pool reader at a
+# path that does not exist so the feed is unreadable, and pin AUTOPILOT_HOME into the
+# sandbox so a host model-pool.cache.json cannot override the loopback endpoint declared
+# below. Without this, a published qwen_local base_url wins over AUTOPILOT_ENDPOINT_QWEN_LOCAL_*
+# and the positive cases fail with direct_endpoint_refused.
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet-bin/fleet"
+export AUTOPILOT_HOME="$TEST_TMP/home/.autopilot"
+
 # The suite exercises the guard itself, so it sets the seat flag per command (lib.sh unsets it above).
 # Drop any ambient endpoint/auth/session identity so the only endpoint is the one this test declares.
 unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \
@@ -91,7 +100,7 @@ run_author() { (cd "$TEST_TMP/scratch" && timeout 60 "$AUTHOR" --runner "$1" --m
 
 # --- Positive: review --runner local (token seat, no OAuth, loopback qwen_local) is NOT refused. ---
 reset_case
-OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_review local haiku)"; RC=$?
+OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_review local qwen-local)"; RC=$?
 assert_exit_code "$RC" "0" "(review --runner local) tokenless local endpoint dispatches (rc 0)"
 assert_not_contains "$OUT" "token seat refused" "(review --runner local) no token-seat refusal"
 assert_file_exists "$INVOKED" "(review --runner local) stub was invoked"

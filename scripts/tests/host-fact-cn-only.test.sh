@@ -42,7 +42,7 @@ for pair in \
   "dispatch-hetero.sh:scripts/dispatch-hetero.sh" \
   "dispatch-review.sh:${AUTOPILOT_HOSTFACT_REVIEW:-scripts/dispatch-review.sh}" \
   "dispatch-author.sh:scripts/dispatch-author.sh"; do
-  name="${pair%%:*}"; f="${pair#*:}"; f="$ROOT/$f"
+  name="${pair%%:*}"; f="${pair#*:}"; case "$f" in /*) ;; *) f="$ROOT/$f" ;; esac
   check "$f" codex gpt-6.1-terra codex "" "host_fact skipped for codex" "$name codex passes"
   check "$f" agy "Gemini 3.5 Flash" agy "" "host_fact skipped for agy" "$name agy passes"
   check "$f" cc-shim MiniMax-M4 minimax "--host-facts" "" "$name minimax blocked"

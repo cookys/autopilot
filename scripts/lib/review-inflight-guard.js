@@ -52,9 +52,11 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// read_sha is the commit the review read; head is only the caller checkout's HEAD,
+// which differs when ticket-run dispatches from a clone still on the base.
 function headOf(row) {
-  return typeof row.head === 'string' && row.head ? row.head
-    : typeof row.read_sha === 'string' && row.read_sha ? row.read_sha : '';
+  return typeof row.read_sha === 'string' && row.read_sha ? row.read_sha
+    : typeof row.head === 'string' && row.head ? row.head : '';
 }
 
 function sameHouse(a, b) {

@@ -8305,9 +8305,9 @@ for (const surface of SURFACES) {
     const fills: { text: string; mode: unknown }[] = []
     const submits: string[] = []
     const { toasts } = shellWorld(on, extra)
-    const box: { text: string | null } = { text: '' } // null: the box cannot be read
+    const box: { text: string | null; typed: string } = { text: '', typed: '' } // null: the box cannot be read; typed: keys that land between the read and the fill
     on('prompt.read', () => { if (box.text === null) throw new Error('no box'); return { value: { text: box.text, cursor: 0 } } })
-    on('prompt.fill', ($$: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); return { isFilled: true } })
+    on('prompt.fill', ($$: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); box.text = e.mode === 'append' ? (box.text ?? '') + box.typed + e.text : e.text; return { isFilled: true } })
     on('prompt.submit', ($$: any, e: any) => { submits.push(e.text); return { text: e.text } })
     return { fills, submits, box, toasts }
   }
@@ -8362,6 +8362,8 @@ for (const surface of SURFACES) {
     w.box.text = 'half typed draft\n' + OPT_FILL + 'my note'
     await drawShell($, 160, ['fill'], 40)
     expect(w.fills.length, 'the same card again adds nothing').toBe(1)
+    expect(w.toasts.length, 'and says again that it will not close').toBe(2)
+    expect(w.toasts[1]).toEqual(w.toasts[0])
     const said = w.toasts.length
     w.box.text = OPT_FILL + 'my note'
     await drawShell($, 160, ['next', 'fill'], 40)
@@ -8371,6 +8373,15 @@ for (const surface of SURFACES) {
     await drawShell($, 160, ['next', 'fill'], 40)
     expect(w.fills.length, 'an unreadable box is never overwritten').toBe(2)
     expect(w.submits).toEqual([])
+  })
+  test('bandinput: a letter typed between the read and the fill stays, and the card-will-not-close notice shows (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    w.box.typed = 'q'
+    await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
+    expect(w.box.text).toBe('q' + OPT_FILL)
+    expect(w.toasts.join()).toContain('不會關卡')
   })
   test('bandinput: an untouched fill gives way to the next one, a changed pick on a typed-in reply does not (' + surface + ')', async ($, on) => {
     const w = fillWorld(on)

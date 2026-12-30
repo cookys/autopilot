@@ -482,7 +482,7 @@
   "shell.fill_type": "Type an answer",
   "shell.fill_refused": "The prompt box cannot take the reply now ({why}).",
   "shell.fill_already": "The prompt box already has this; nothing was added.",
-  "shell.fill_after_draft": "Added under your draft. Sent like this it does not close the card; [待決回覆] must be the first line for that.",
+  "shell.fill_after_draft": "The reply sits under your draft. Sent like this it does not close the card; [待決回覆] must be the first line for that.",
   "shell.tip_short": "Esc returns the keys",
   "shell.tip_full": "ctrl+x tab takes the keys · Esc returns them",
   "label.fleet_others": "other hosts",

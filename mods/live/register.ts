@@ -2769,15 +2769,17 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
   const reply = text.startsWith(DECIDE_REPLY_HEAD + '\n')
   const refused = (why: string) => $.ui.toast(reply ? tr('shell.fill_refused', { why }) : tr('console.command.fill_refused'))
   if (draft === null) { refused('-'); return } // unknown content is never overwritten
+  const headBelow = (box: string) => reply && box.includes(DECIDE_REPLY_HEAD) && box.split(/\r?\n/, 1)[0] !== DECIDE_REPLY_HEAD
   const fresh = draft.trim() === '' || draft === lastFill
   const inReply = !fresh && reply && draft.split(/\r?\n/, 1)[0] === DECIDE_REPLY_HEAD
   const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
-  if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr('shell.fill_already')); return }
+  if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr(headBelow(draft) ? 'shell.fill_after_draft' : 'shell.fill_already')); return }
   // an empty box is appended to, not replaced: a letter typed since the read stays
   const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: (draft.endsWith('\n') ? '' : '\n') + body, mode: 'append' })
   if (!out.isFilled) { refused(out.refusal ?? '-'); return }
   lastFill = fresh ? text : null
-  if (!fresh && reply && !inReply) $.ui.toast(tr('shell.fill_after_draft'))
+  // judged on the box as it is now: a letter typed during the fill also pushes the head off the first line
+  if (headBelow(await $.prompt.read().then(d => d.text, () => draft + '\n' + text))) $.ui.toast(tr('shell.fill_after_draft'))
 }
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {

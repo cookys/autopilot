@@ -10,7 +10,7 @@ if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --die-with-parent --unshare-net
      --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-tokenless] bwrap --unshare-net cannot start on this host (not a pass)"
   finalize_test
-  exit 0
+  exit 1  # whole-suite skip: not a pass
 fi
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/worktrees" "$HOME/.claude"

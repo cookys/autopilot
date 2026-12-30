@@ -750,20 +750,24 @@ function asyncHits(stem) {
     const f = todo.pop();
     if (seen.has(f) || f.endsWith(path.join('_shared', 'hook-log.js'))) continue; // its exit listener records stats
     seen.add(f);
+    const braceStack = []; // {func} per open brace; fnDepth>0 = inside a function body
     for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
       if (ASYNC_RE.test(line)) hits.push(`${path.basename(f)}: ${line.trim()}`);
-      for (const m of line.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
-        // Eager-only walk: an indented require site (the multiplexer's needsRun predicate, fleet-task's
-        // seatQueue branch, ...) loads only when the member's path calls it; the libraries behind those
-        // sites (runs-watch, residue, stop-aggregator-lib, the detached outbox drainer, ...) hold async
-        // code on paths these members never take — the situation FOLDED_MEMBERS documents below, judged
-        // behaviourally by the chain-run tests here. What runHook leaves pending when it RETURNS is the
-        // member's own file (every line, scanned above) plus the modules loaded with it at require time:
-        // the column-0 (eager) requires followed here.
-        if (/^\s+/.test(line.slice(0, m.index))) continue;
+      // Follow requires that can run at module load (column-0 or inside a
+      // top-level if/else, red009), not requires inside a function body:
+      // those load only when that function is called, so their async code
+      // is not pending when runHook returns. The old column-0-only rule
+      // missed the top-level conditional case; following every site
+      // over-reports lazy function-body loads.
+      const fnDepth = braceStack.filter((b) => b.func).length;
+      if (fnDepth === 0) for (const m of line.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
         const t = require.resolve(path.resolve(path.dirname(f), m[1]));
         if (t.endsWith('.js')) todo.push(t);
+      }
+      for (const ch of line) {
+        if (ch === '{') braceStack.push({ func: /=>/.test(line.slice(0, line.indexOf(ch))) || /^\s*(export\s+)?(async\s+)?function\b/.test(line) || /=\s*(async\s*)?\(/.test(line.slice(0, line.indexOf(ch))) });
+        else if (ch === '}' && braceStack.length) braceStack.pop();
       }
     }
   }

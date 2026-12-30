@@ -25,11 +25,11 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/dispatch-runs"; mkdir -p "$AUTOPIL
 
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [agy-bind-symlink] bwrap not installed: the symlink bind failure only exists under bwrap"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [agy-bind-symlink] bwrap cannot create a namespace on this host"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 
 SCRIPTS="${AGY_BIND_SCRIPTS_DIR:-$REPO_ROOT/scripts}"

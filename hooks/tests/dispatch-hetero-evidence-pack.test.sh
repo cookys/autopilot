@@ -19,7 +19,7 @@ export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
 # home-deny sandbox they run under, so skip the whole test instead.
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-evidence-pack] bwrap namespace unavailable on this host; home-deny sandbox not exercised"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin"
 

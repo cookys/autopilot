@@ -13,7 +13,7 @@ export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CA
 mkdir -p "$HOME/.gemini/antigravity-cli/log" "$HOME/.gemini/antigravity-cli/crashes" "$HOME/.gemini/antigravity-cli/bin"
 
 if ! command -v script >/dev/null 2>&1 || ! command -v bwrap >/dev/null 2>&1; then
-  echo "SKIP [$TEST_NAME] script or bwrap missing"; exit 0
+  echo "SKIP [$TEST_NAME] script or bwrap missing"; exit 1  # whole-suite skip: not a pass
 fi
 
 SCRIPT="${DISPATCH_AUTHOR_SCRIPT:-$REPO_ROOT/scripts/dispatch-author.sh}"

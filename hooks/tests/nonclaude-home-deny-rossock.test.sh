@@ -38,7 +38,7 @@
 
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [nonclaude-home-deny-rossock] bwrap not installed on host"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 
 # --- fixtures: real AF_UNIX sockets and a regular file ----------------------
@@ -49,7 +49,7 @@ fi
 # preserved).
 SFX_DIR="$(mktemp -d -p "${__TEST_ORIG_TMPDIR:-/tmp}" rossock-XXXXXX)" || {
   echo "SKIP [nonclaude-home-deny-rossock] cannot allocate socket fixture dir"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 }
 rossock_cleanup() { rm -rf -- "$SFX_DIR" 2>/dev/null || true; }
 trap 'rossock_cleanup; cleanup_test_tmp' EXIT
@@ -65,7 +65,7 @@ _make_unix_socket() { # $1 = path
 }
 if ! _make_unix_socket "$ROS_SOCK" || ! _make_unix_socket "$COUR_SOCK"; then
   echo "SKIP [nonclaude-home-deny-rossock] cannot create unix socket fixtures (no python3)"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 [ -S "$ROS_SOCK" ] && [ -S "$COUR_SOCK" ] || {
   echo "FAIL [nonclaude-home-deny-rossock] socket fixtures are not socket files"

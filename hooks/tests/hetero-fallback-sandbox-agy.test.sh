@@ -19,11 +19,11 @@ pin_fake_build_host
 
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [hetero-fallback-sandbox-agy] bwrap not installed on host"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [hetero-fallback-sandbox-agy] bwrap --ro-bind / / true cannot run on this host"
-  finalize_test; exit 0
+  finalize_test; exit 1  # whole-suite skip: not a pass
 fi
 
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \

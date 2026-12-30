@@ -53,7 +53,8 @@ trap 'cleanup_agy_sleeper; cleanup_test_tmp' EXIT
 
 if ! command -v script >/dev/null 2>&1 || ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [$TEST_NAME] script or bwrap missing"
-  exit 0
+  # Whole-suite skip must not read as a pass: fail loudly.
+  exit 1
 fi
 # Capability, not presence: every case below launches agy through
 # bwrap --unshare-pid (the RUN_SH wrapper in dispatch-author.sh) and the
@@ -65,7 +66,8 @@ fi
 # timeout failures.
 if ! timeout 10 bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --unshare-pid true >/dev/null 2>&1; then
   echo "SKIP [$TEST_NAME] bwrap cannot create a namespace on this host (not a pass): every case launches agy via bwrap --unshare-pid"
-  exit 0
+  # Whole-suite skip must not read as a pass: fail loudly.
+  exit 1
 fi
 
 # --- case 1: TERM-ignoring sleeper is reaped and classified timeout ---

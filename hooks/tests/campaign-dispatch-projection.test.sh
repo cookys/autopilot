@@ -608,7 +608,7 @@ fi
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [campaign-dispatch-projection] bwrap cannot create a namespace on this host"
   finalize_test
-  exit 0
+  exit 1  # whole-suite skip: not a pass
 fi
 
 run_strict_case() {

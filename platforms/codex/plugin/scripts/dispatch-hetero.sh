@@ -15441,6 +15441,11 @@ process.stdout.write(out + "\n");
 offload_validate_publish_destination() { # $1 = remote name (already dash-checked at the parser)
   local remote="${1:-}"
   [ -n "$remote" ] || return 0
+  # Kill switch (01MATMAXSK): refuse before any task is created, mirroring the
+  # local-rail preflight and the publish_candidate_branch choke point.
+  case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true|on|yes) offload_refuse "publish_branch_disabled" "--publish-branch ${remote} is refused: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; drop --publish-branch and the result comes back as a bundle" ;;
+  esac
   # Public-repo publication guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN): a repo classified
   # public (internal), or unregistered with a github.com destination, never gains remote
   # activity — refused here BEFORE any task is created, the same gate the local rail runs
@@ -16274,7 +16279,7 @@ else
   # gate the offload rail runs inside offload_validate_publish_destination before any
   # task is created, with the same reason code (publish_public_refused) in the text.
   if [ -n "${PUBLISH_BRANCH:-}" ]; then
-    case "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" in
+    case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
       1|true|on|yes) die_precondition "--publish-branch is refused: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; drop --publish-branch and the result comes back as a bundle" ;;
     esac
     _ppg_reason="$(publish_public_guard "$PUBLISH_BRANCH")" || die_precondition "$_ppg_reason"
@@ -24009,13 +24014,16 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   # codeforge). Fail closed: an unavailable guard function refuses, never pushes.
   # AUTOPILOT_DISABLE_PUBLISH_BRANCH=1 is the operator kill switch: every
   # publication is refused regardless of destination, result returns as a bundle.
-  case "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" in
+  case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
     1|true|on|yes) printf 'publish_candidate_branch: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; publication refused, result returns as a bundle\n'; return 1 ;;
   esac
-  if ! declare -F publish_public_guard >/dev/null 2>&1; then
-    printf 'publish_candidate_branch: publish_public_guard is unavailable; publication refused fail-closed\n'
-    return 1
-  fi
+  local _guard_fn=""
+  for _guard_fn in publish_public_guard publish_public_dest_host publish_public_dest_repo publish_public_ssh_hostname publish_public_norm_host; do
+    if ! declare -F "$_guard_fn" >/dev/null 2>&1; then
+      printf 'publish_candidate_branch: %s is unavailable; publication refused fail-closed\n' "$_guard_fn"
+      return 1
+    fi
+  done
   _ppg_reason="$(publish_public_guard "$remote")" || { printf '%s\n' "$_ppg_reason"; return 1; }
   # Cross-repo ancestry guard (2026-12-10 incident): before the push moves ANY ref on
   # the remote, the classified commit must share a common ancestor with the remote's

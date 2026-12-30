@@ -72,10 +72,17 @@ const REASON_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
 const STDERR_LIMIT = 300;
 function reasonOf(result, run) {
   const status = typeof result.status === 'string' ? result.status.trim() : '';
-  const candidates = [status && status !== 'failure' ? status : '',
-    result.reason && typeof result.reason === 'object' ? result.reason.reason : result.reason,
-    result.error_class, result.fell_back && result.fell_back.reason, result.fallback && result.fallback.reason,
+  const reasonField = result.reason && typeof result.reason === 'object' ? result.reason.reason : result.reason;
+  // A bare "refused" status is generic: fleet_task_preflight's refusal JSON carries the
+  // real cause in `reason` (already_merged) and the status alone would mask it, leaving
+  // the record with reason="refused" and a stderr fallback full of exit-time noise.
+  // Try `reason` first for that shape; every other status keeps its current priority.
+  const statusFirst = status && status !== 'failure' && status !== 'refused' ? status : '';
+  const rest = [result.error_class, result.fell_back && result.fell_back.reason, result.fallback && result.fallback.reason,
     result.error, typeof run.stderr === 'string' ? run.stderr : ''];
+  const candidates = statusFirst ? [statusFirst, reasonField, ...rest]
+    : status === 'refused' ? [reasonField, status, ...rest]
+    : [reasonField, ...rest];
   for (const c of candidates) {
     const s = typeof c === 'string' ? c.trim() : '';
     // A bounded token; a reason-like key/value pair ('no_free_slot', 'reason=engine_unavailable')
@@ -121,7 +128,13 @@ function redactSecrets(text) {
     .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');
 }
 function fullReasonOf(result, run, fallback) {
-  const candidates = [result && result.error, result && result.boundary_reason,
+  // A refusal JSON without `error` (fleet_task_preflight: {status, reason, hint,
+  // merged_commit}) still carries its cause: name it before falling back to stderr,
+  // whose tail is exit-time lock-release noise, not the refusal.
+  const refusalText = result && typeof result.hint === 'string' && result.hint.trim()
+    ? `${typeof result.reason === 'string' && result.reason.trim() ? result.reason.trim() + ' — ' : ''}${result.hint.trim()}`
+    : (result && typeof result.reason === 'string' ? result.reason.trim() : '');
+  const candidates = [result && result.error, result && result.boundary_reason, refusalText,
     run && typeof run.stderr === 'string' ? run.stderr : ''];
   for (const c of candidates) {
     const s = typeof c === 'string' ? c.trim() : '';

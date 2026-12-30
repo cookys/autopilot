@@ -168,3 +168,25 @@ test('publishShowcaseDir resolves a relative dir to absolute before setting cwd'
     process.chdir(prev);
   }
 });
+
+test('refresh clear reports failure when the sidecar marker cannot be removed, file untouched', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const before = fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8');
+  fs.chmodSync(dir, 0o555); // marker cannot be deleted from a read-only dir
+  try {
+    const out = refreshShowcaseFromHandin({
+      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+    });
+    assert.strictEqual(out.cleared, false);
+    assert.strictEqual(out.clear_failed, true, JSON.stringify(out));
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'), before,
+      'a failed marker removal must not leave a shifted file with the marker still present');
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+});

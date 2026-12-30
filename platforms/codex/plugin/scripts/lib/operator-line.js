@@ -42,13 +42,14 @@ const FILE_RE = new RegExp(`${BOUND_L}[\\w./-]+\\.(?:js|mjs|cjs|ts|tsx|jsx|sh|py
 // A path form with no extension (`src/app`, `scripts/`, `./lib`): a slash
 // inside a word-like token is a path, not prose.
 const PATH_RE = new RegExp(`${BOUND_L}[\\w.-]+\\/[\\w./-]*`);
-// A single-segment absolute path (`/etc`, `/usr/local`): a leading slash
-// followed by word-like segments is a filesystem path, not prose.
-const ABS_PATH_RE = new RegExp(`${BOUND_L}\\/[\\w.-]+(?:\\/[\\w.-]+)*`);
+// A leading-slash token is a filesystem path only in a real path shape: the
+// first segment is a known Unix directory (etc/usr/var/...) or the path has
+// two or more segments. A bare language/option segment (/English) is prose.
+const ABS_PATH_RE = new RegExp(`${BOUND_L}\\/(?:(?:usr|etc|var|home|root|tmp|bin|sbin|lib|opt|srv|proc|sys|dev|mnt|media|run)(?:\\/[\\w.-]+)*|[A-Za-z][\\w.-]*\\/[\\w.-]+)`);
 // Well-known extensionless program files: `Makefile`, `Dockerfile` (with or
 // without a `.prod`-style suffix), `README`, `LICENSE`, `Jenkinsfile` ...
 const KNOWN_FILE_RE = new RegExp(`${BOUND_L}(?:Makefile|Dockerfile|README|LICENSE|LICENCE|CHANGELOG|Jenkinsfile|Vagrantfile|Gemfile|Rakefile|Brewfile|Procfile|CMakeLists\\.txt)(?:\\.[\\w-]+)?${BOUND_R}`, 'i');
-const DOTFILE_RE = new RegExp(`${BOUND_L}\\.(?:gitignore|dockerignore|env|npmrc|nvmrc)(?:\\s|$)`, 'i');
+const DOTFILE_RE = new RegExp(`${BOUND_L}\\.(?:gitignore|dockerignore|env|npmrc|nvmrc)${BOUND_R}`, 'i');
 // Backticks mark a code fragment: a `/`- or `.`-leading token inside them is a path even when the
 // file-name regex above would need an extension to see it (a bare `scripts/` directory or `./`).
 const BACKTICK_RE = /`([^`]*)`/g;

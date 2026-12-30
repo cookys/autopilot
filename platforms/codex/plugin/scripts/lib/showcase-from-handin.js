@@ -115,12 +115,19 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
     return { written: false, cleared: false }; // not a description we wrote: do not touch it
   }
   data.log = data.log.slice(1);
+  // Remove the marker BEFORE writing: if the marker cannot be removed, abort
+  // with the file untouched, so a shifted log is never left with its marker
+  // still present (which would let the next clear delete one entry too many).
+  try {
+    fs.rmSync(path.join(absDir, SIDECAR));
+  } catch (error) {
+    return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
+  }
   try {
     fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
   } catch (error) {
     return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
   }
-  try { fs.rmSync(path.join(absDir, SIDECAR), { force: true }); } catch { /* marker is best-effort */ }
   return { written: true, cleared: true };
 }
 

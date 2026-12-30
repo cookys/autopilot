@@ -193,3 +193,25 @@ test('(12) Chinese-adjacent tokens are boundaries too: Makefile / /etc glued to 
   }
   assert.deepStrictEqual(validateOperatorLine('頁面已上線'), { ok: true });
 });
+
+test('(13) language/option slash forms pass; real absolute paths still fail', () => {
+  // Chosen rule: a leading-slash token is a path only when the first segment
+  // is a known Unix directory (etc/usr/var/...) or the path has two or more
+  // segments. A bare language/option segment (/English) is not a path.
+  assert.deepStrictEqual(validateOperatorLine('提供中文/English服務'), { ok: true });
+  assert.deepStrictEqual(validateOperatorLine('支援 /English 與 /Chinese'), { ok: true });
+  for (const sentence of ['更新了/etc設定', '改了 /etc 設定', '改了 /usr/local 路徑', '改了 /var/log 檔案']) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+});
+
+test('(14) dotfile glued to Chinese is still a dotfile', () => {
+  for (const sentence of ['修改了.env設定', '改了.gitignore檔案', '更新了.npmrc配置']) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+  assert.deepStrictEqual(validateOperatorLine('頁面已上線'), { ok: true });
+});

@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-guard-pool-memory-1230.md@34d5eba9821c9336da03d0ea8a3d389265207610#guard-pool-memory-1230",
+  "plan_base_sha": "34d5eba9821c9336da03d0ea8a3d389265207610",
+  "trio_artifact": "trio-guard-pool-memory-1230.json",
+  "pm_ruling": "01MB2NBMR1Y159VEQZ83V29G8Z",
+  "note": "PM ruling 01MB2NBMR1Y159VEQZ83V29G8Z: one single-seat SHIP-AS-IS review (of 9f5becf5dd1caaf893b088ec15690677ab0cdc92) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "guard-pool-memory-1230",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9f5becf5dd1caaf893b088ec15690677ab0cdc92",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/claude-home-read-guard.js (ownPoolMemory and exceptionAllows write branch), hooks/claude-home-read-guard-pool-memory.test.js (all 10 tests), symlink/traversal/env-override/credential-file boundaries, and sandbox test output across all 13 guard test files; evidence=ownPoolMemory enforces resolved direct child of HOME/.claude-pools via isUnresolvedPath(cfg) and path.dirname(cfg)===realOrLexical(path.join(home,'.claude-pools')), pins project hash against process.env.CLAUDE_PROJECT_DIR when set, uses a fixed lexical anchor path.join(cfg,'projects',hash,'memory') against resolved p so symlinks inside/at memory or project dirs and link/.. escapes stay denied, reads process.env from the hook process so in-command cd or CLAUDE_CONFIG_DIR/CLAUDE_PROJECT_DIR/HOME reassignments cannot widen access, and leaves default config dir rules intact; all 10 new tests in claude-home-read-guard-pool-memory.test.js (including Write/Edit/Read/cat/cp/mv/rm/redirect/sed parity with default config dir and deny controls for other projects, other pools, transcripts, settings/hooks/plugins/CLAUDE.md, memory/.credentials.json, .. traversal, symlinks, and non-pool config dirs) and 11 other guard suites pass with 0 failures, while claude-home-read-guard.test.js passes 473/474 with only the spec-declared pre-existing failure 01MAKJRRJ4GY3V1K0XDS49SZ5S; conclusion=neither rejection criterion (baseline deny becoming allow outside own project memory/, nor own pool memory/ parity break against default config dir) occurs and no MUST-FIX remains",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-QsQoJX",
+      "error": null,
+      "usage": {
+        "total_tokens": 35533,
+        "input_tokens": 9188,
+        "output_tokens": 26345,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "47ee0de6915a7fcc552cfd608e573836d192abda09b79999786725d294783bb9",
+      "head_sha": "9f5becf5dd1caaf893b088ec15690677ab0cdc92",
+      "read_sha": "9f5becf5dd1caaf893b088ec15690677ab0cdc92",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "9296e3d499fc0414fca29cbd2f55bf1b1cf9629f",
+      "after": "2693aa581e772648ebb8421e3ed45ac41f3a09cf"
+    }
+  ]
+}

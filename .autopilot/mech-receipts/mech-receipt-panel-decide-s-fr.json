@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-panel-decide-s-fr.md@e6a3b048ce69699f49a398d76df5dfbbffbea5c9#panel-decide-s-fr",
+  "plan_base_sha": "e6a3b048ce69699f49a398d76df5dfbbffbea5c9",
+  "trio_artifact": "trio-panel-decide-s-fr.json",
+  "pm_ruling": "01MB2G4DW2MJMGNJNJ3E65S3SZ",
+  "note": "PM ruling 01MB2G4DW2MJMGNJNJ3E65S3SZ: one single-seat SHIP-AS-IS review (of bff2e9b436c164a16c8ce0de087633dd6858a099) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "panel-decide-s-fr",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "bff2e9b436c164a16c8ce0de087633dd6858a099",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=import/symbol prerequisites across all 18 diffed files, decide key routing (mods/live/pages/keys.ts, keys.test.ts, v74-r10b.test.ts, pane.tsx), 209x51 pane/dock row capping and top-open scrolling (mods/live/pages/frame.ts, register.ts, wide/geometry.ts, band.tsx, chrome.test.ts, frame.test.ts, decide-dock.test.ts, bottom-anchor.test.ts), and mirror parity (scripts/open-decision.js vs platforms/codex/plugin/scripts/open-decision.js); evidence=all newly referenced helpers (dockFrameRows, paneFrameHeight, decideDockFor, decideDockRows, sendFleet) are defined/exported in the diff and ./fleet/scrollmath imports match the cf410163 mods/ baseline; keys.ts routes 's' to { kind: 'submit' } only when st.page === 'decide' after textMode handling (verified by keys.test.ts and v74-r10b.test.ts, with empty-pick submit remaining a reducer no-op and other pages untouched); paneFrameHeight and dockFrameRows both cap 209x51 bodyRows 50 to 44 (51 - PANE_RESERVED_ROWS 7) while cardSplit opens at top and keeps the fixed option/action strip visible; scripts/open-decision.js and platforms/codex/plugin/scripts/open-decision.js share identical git blob hashes before (57bb3fc92) and after (492c4cb8d) with mode 100755; conclusion=all four spec checks pass with no reachable regression or missing prerequisite remaining",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-wlv8AP",
+      "error": null,
+      "usage": {
+        "total_tokens": 33184,
+        "input_tokens": 22503,
+        "output_tokens": 10681,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3f9cb45be3a257682146db8dad0891509c64da59f47f1ac469bc8d7c3cf783d6",
+      "head_sha": "bff2e9b436c164a16c8ce0de087633dd6858a099",
+      "read_sha": "bff2e9b436c164a16c8ce0de087633dd6858a099",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/open-decision.js",
+      "mode": "100755",
+      "before": "57bb3fc9245f5ecc8478dbd78d9b946c98b60080",
+      "after": "492c4cb8d33f2fb392d8af2269863d2475bbd5c4"
+    }
+  ]
+}

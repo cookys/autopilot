@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-guard-deny-replay.md@8c01770240eeed6ea879aa0524f077e8ad53e49e#guard-deny-replay",
+  "plan_base_sha": "8c01770240eeed6ea879aa0524f077e8ad53e49e",
+  "trio_artifact": "trio-guard-deny-replay.json",
+  "pm_ruling": "01MB24S09Z30K4XYXTN7NDVP9S",
+  "note": "PM ruling 01MB24S09Z30K4XYXTN7NDVP9S: one single-seat SHIP-AS-IS review (of 227b4199c2fe0fde7b53e3fdd99c8aa7840454ab) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "guard-deny-replay",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "227b4199c2fe0fde7b53e3fdd99c8aa7840454ab",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the argument parser change and its regression test; evidence=the parser rejects a missing option value when the next argument is another long option, and the test checks that --samples --json exits 2 with the expected error; conclusion=the requested fix addresses the reported failure and no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-8wgiWo",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5badb843b9bdc5b37b4e7e367abeb810337d0fd6f46d6f618bb88c67af2454de",
+      "head_sha": "227b4199c2fe0fde7b53e3fdd99c8aa7840454ab",
+      "read_sha": "227b4199c2fe0fde7b53e3fdd99c8aa7840454ab",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/claude-home-read-guard.js",
+      "mode": "100644",
+      "before": "9e3e88611929a14e85f930203cd28c72db9a2eff",
+      "after": "78ceed707870be422b60949068a0bb659454a407"
+    },
+    {
+      "path": "hooks/lib/gate-mode.js",
+      "mode": "100644",
+      "before": "2dd64e7bcfce43441a210e35f687f1fa3709d82d",
+      "after": "9a55c099892a00240bd77996ba86365b2f2be7ae"
+    },
+    {
+      "path": "scripts/guard-deny-replay.js",
+      "mode": "100755",
+      "before": null,
+      "after": "420734a37aa5ff2702b97f4dc3116bcde43507c3"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "6174737617f7ec557854e5234154ac58d80dc2eb",
+      "after": "cc139b5d5602d33a96728c0a6e18db3d4f47c99b"
+    }
+  ]
+}

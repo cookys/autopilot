@@ -1635,6 +1635,13 @@
    "owner": "bin/portal-standalone/labtool/audit.py",
    "retention_days": 1,
    "reason": "Vendored portal publisher archive-extraction scratch dir; removed in scan_tree caller's finally (shutil.rmtree for every archive_roots entry)."
+  },
+  {
+   "pattern": "guard-deny-replay-*",
+   "kind": "scratch",
+   "owner": "scripts/guard-deny-replay.js",
+   "retention_days": 1,
+   "reason": "Per-run isolated env dir (AUTOPILOT_GATE_DENY_LOG/AUTOPILOT_GATE_MODE_LOG/XDG_STATE_HOME) for replaying denied guard calls against old/new guards; removed by the finally rmSync, age-reaped if the process is killed."
   }
  ]
 }

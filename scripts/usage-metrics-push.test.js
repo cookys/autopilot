@@ -145,7 +145,7 @@ test('3: gate-deny and hook-usage blocked are not double counted', (t) => {
   const calls = s.readCalls();
   const deniesTotal = calls.reduce((a, c) => a + Number(argOf(c, 'denies=')), 0);
   assert.equal(deniesTotal, 2, 'denies is 2 (the deny log), not 4');
-  assert.equal(calls.some((c) => c.includes('rule=unspecified')), false, 'blocked adds no unspecified row once the deny log spoke');
+  assert.deepEqual(calls.filter((c) => c.includes('rule=unspecified')).map((c) => argOf(c, 'denies=')), ['0'], 'a fallback count sent earlier for this hour is taken back');
   // 反例: adding the blocked count on top of the deny-log rows (the `else if` becoming a second if)
   // makes deniesTotal 4 and this red.
 });
@@ -411,4 +411,17 @@ test('17: hook-usage day files before the roster window are not read', (t) => {
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, '');
   // 反例: without the cutoffDay test the old file is read and old-file-guard is sent.
+});
+
+// 18. A deny-log rule named like the aggregate row shares its key, so both travel in one row.
+test('18: a rule named total does not overwrite the run count', (t) => {
+  const s = sandbox(t);
+  seedHookUsage(s.auto, [{ hour: LAST_HOUR, hook: 'probe-guard', runs: 4 }]);
+  seedDeny(s.env, [
+    { hour: LAST_HOUR, gate: 'probe-guard', rule: 'total' },
+    { hour: LAST_HOUR, gate: 'probe-guard', rule: 'rule-a' },
+  ]);
+  assert.equal(run([], s.env).code, 0);
+  assert.deepEqual(s.readCalls().map((c) => [argOf(c, 'rule='), argOf(c, 'runs='), argOf(c, 'denies=')]), [['total', '4', '1'], ['rule-a', '0', '1']]);
+  // 反例: pushing every rule as its own row sends rule=total twice and the second one erases runs=4.
 });

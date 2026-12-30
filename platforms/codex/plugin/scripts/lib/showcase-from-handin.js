@@ -28,8 +28,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const { LINE_RE, firstValidOperatorLine } = require('./operator-line');
+const showcasePublish = require('./showcase-publish');
 
 const IMAGE_RE = /\.(?:png|jpe?g|gif|webp|svg|avif)$/i;
 const LOG_MAX = 5;
@@ -74,4 +76,53 @@ function writeShowcaseSpec(root, spec) {
   return file;
 }
 
-module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec };
+// The production entry: refresh <dir>/SHOWCASE.json from a hand-in result.
+// Valid line -> the spec is written (log[0] = the sentence, images[0] = the
+// first image attachment). No valid line -> the stale description (the first
+// log entry of the previous write) is removed from the existing file, so an
+// old sentence never survives a hand-in that no longer carries one; the
+// hand-in itself is never blocked by this. Returns { written, cleared }.
+function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
+  const spec = buildShowcaseSpec({
+    ...meta,
+    handinText: result && typeof result.handin_text === 'string' ? result.handin_text : '',
+    attachments,
+  });
+  if (spec) {
+    writeShowcaseSpec(dir, spec);
+    return { written: true, cleared: false, spec };
+  }
+  const file = path.join(String(dir || ''), 'SHOWCASE.json');
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (data && Array.isArray(data.log) && data.log.length > 0) {
+      data.log = data.log.slice(1);
+      fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+      return { written: true, cleared: true };
+    }
+  } catch { /* no existing spec, or unreadable: nothing stale to remove */ }
+  return { written: false, cleared: false };
+}
+
+// Publish <dir> through the embedded publisher (the same resolution as
+// showcase-publish.js). Never throws: { status, url?, detail? }.
+function publishShowcaseDir(dir, env = process.env) {
+  try {
+    const resolved = showcasePublish.resolvePublisherBin({ env, repo: dir });
+    if (!resolved.ok) return { status: 'publisher_missing', detail: resolved.detail };
+    const result = spawnSync(resolved.bin, [dir], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, cwd: dir, env,
+    });
+    if (!result || result.error) return { status: 'failed', detail: String(result && result.error ? result.error.message : 'publisher failed to start') };
+    const status = result.status === null ? 1 : result.status;
+    if (status !== 0) {
+      return { status: 'failed', detail: [showcasePublish.fullText(result.stdout), showcasePublish.fullText(result.stderr)].filter(Boolean).join('\n') || `showcase-publish exited ${status}` };
+    }
+    const urlMatch = /\/open\/[0-9a-fA-F]{32}/.exec(`${result.stdout || ''}\n${result.stderr || ''}`);
+    return urlMatch ? { status: 'published', url: urlMatch[0] } : { status: 'published' };
+  } catch (error) {
+    return { status: 'failed', detail: String(error.message || error) };
+  }
+}
+
+module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, refreshShowcaseFromHandin, publishShowcaseDir };

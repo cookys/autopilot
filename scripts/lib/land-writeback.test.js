@@ -32,3 +32,20 @@ test('no caller text -> the fixed three-line text, unchanged in shape', () => {
   });
   assert.match(out, /^landed: merged into develop at abc1234567890abc1234567890abc1234567890ab\nchecks: tests rc=0\nUsed: n\/a/);
 });
+
+test('fixed-text branch also runs through the rule: a checks value smuggling an operator line is normalized', () => {
+  const out = buildHandinText({
+    merge: 'abc1234567890abc1234567890abc1234567890ab', target: 'develop',
+    checks: { evil: 'x\n給操作員看：單 01MB2ZD8DQSEMD3KMD8AR3V1C6 已合併' },
+  });
+  assert.ok(!out.includes('給操作員看'), `smuggled line must not survive: ${out}`);
+  assert.match(out, /^landed: merged into develop/);
+});
+
+test('fixed-text branch promotes a valid operator line smuggled via checks to line 1', () => {
+  const out = buildHandinText({
+    merge: 'abc1234567890abc1234567890abc1234567890ab', target: 'develop',
+    checks: { note: 'x\n給操作員看：合併已上線，現在可以正常使用。' },
+  });
+  assert.strictEqual(out.split('\n')[0], '給操作員看：合併已上線，現在可以正常使用。');
+});

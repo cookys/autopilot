@@ -215,11 +215,14 @@ function buildHandinText({ merge, target, checks, handinText } = {}) {
   const checkLines = Object.entries(checks || {})
     .map(([key, code]) => `${key} rc=${code}`)
     .join('; ') || 'no checks recorded';
-  return [
+  // Both branches run through the rule: a checks value can smuggle a newline
+  // plus an operator line into the generated text, and that must be
+  // normalized/dropped exactly as a caller-supplied text is.
+  return applyOperatorLine([
     `landed: merged into ${target} at ${merge}`,
     `checks: ${checkLines}`,
     `Used: n/a 只改測試或文件，合併進 ${target} 即生效`,
-  ].join('\n');
+  ].join('\n'));
 }
 
 function handInClose(taskId, merge, target, checks, git, repo, handinText) {

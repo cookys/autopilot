@@ -155,3 +155,26 @@ test('(10b) duplicate operator lines: only the first valid one survives', () => 
   const text3 = '前行\n給操作員看：改了 app.ts\n給操作員看：單 01MB2ZD8DQSEMD3KMD8AR3V1C6\n後行';
   assert.strictEqual(applyOperatorLine(text3), '前行\n後行');
 });
+
+test('(11) extensionless program names, bare backtick fragments and single-segment absolute paths fail', () => {
+  for (const sentence of [
+    '改了 Makefile 已上線',
+    '改了 Dockerfile 已上線',
+    '改了 Dockerfile.prod 已上線',
+    '改了 README 已上線',
+    '改了 LICENSE',
+    '見 `npm`',
+    '見 `make`',
+    '改了 /etc 設定',
+    '改了 /usr/local 路徑',
+    '見 `Dockerfile`',
+  ]) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+  // Plain white-language sentences still pass.
+  assert.deepStrictEqual(validateOperatorLine('頁面已上線'), { ok: true });
+  assert.deepStrictEqual(validateOperatorLine('操作員開網址就可以看'), { ok: true });
+  assert.strictEqual(applyOperatorLine('前行\n給操作員看：改了 Makefile\n後行'), '前行\n後行');
+});

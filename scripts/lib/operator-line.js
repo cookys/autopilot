@@ -37,10 +37,16 @@ const FILE_RE = /[\w./-]+\.(?:js|mjs|cjs|ts|tsx|jsx|sh|py|rb|go|rs|java|kt|swift
 // A path form with no extension (`src/app`, `scripts/`, `./lib`): a slash
 // inside a word-like token is a path, not prose.
 const PATH_RE = /[\w.-]+\/[\w./-]*/;
+// A single-segment absolute path (`/etc`, `/usr/local`): a leading slash
+// followed by word-like segments is a filesystem path, not prose.
+const ABS_PATH_RE = /(?:^|[\s"'`(/])\/[\w.-]+(?:\/[\w.-]+)*/;
+// Well-known extensionless program files: `Makefile`, `Dockerfile` (with or
+// without a `.prod`-style suffix), `README`, `LICENSE`, `Jenkinsfile` ...
+const KNOWN_FILE_RE = /(?:^|[\s"'`(/])(?:Makefile|Dockerfile|README|LICENSE|LICENCE|CHANGELOG|Jenkinsfile|Vagrantfile|Gemfile|Rakefile|Brewfile|Procfile|CMakeLists\.txt)(?:\.[\w-]+)?(?:[\s"'`):;,.]|$)/i;
+const DOTFILE_RE = /(?:^|[\s"'`(/])\.(?:gitignore|dockerignore|env|npmrc|nvmrc)(?:\s|$)/i;
 // Backticks mark a code fragment: a `/`- or `.`-leading token inside them is a path even when the
 // file-name regex above would need an extension to see it (a bare `scripts/` directory or `./`).
 const BACKTICK_RE = /`([^`]*)`/g;
-const PATHISH_IN_BACKTICK_RE = /^[./]/;
 
 function extractOperatorLine(text) {
   if (typeof text !== 'string') return null;
@@ -59,11 +65,14 @@ function validateOperatorLine(sentence) {
   if (!text) return { ok: false, reason: '空字串' };
   if (TASK_ID_RE.test(text)) return { ok: false, reason: '含單號' };
   if (COMMIT_RE.test(text)) return { ok: false, reason: '含提交碼' };
-  if (FILE_RE.test(text) || PATH_RE.test(text)) return { ok: false, reason: '含程式名' };
-  // A code fragment in backticks that starts with `/` or `.` is a path, not prose.
+  if (FILE_RE.test(text) || PATH_RE.test(text) || ABS_PATH_RE.test(text)
+    || KNOWN_FILE_RE.test(text) || DOTFILE_RE.test(text)) return { ok: false, reason: '含程式名' };
+  // A backticked fragment is a code token, whatever it starts with: a
+  // non-Chinese single token inside backticks (a program, a file, a path)
+  // is not prose. Chinese prose inside backticks still passes.
   for (const frag of text.match(BACKTICK_RE) || []) {
     const inner = frag.slice(1, -1).trim();
-    if (inner && PATHISH_IN_BACKTICK_RE.test(inner)) return { ok: false, reason: '含程式名' };
+    if (inner && !/[㐀-鿿]/.test(inner) && !/\s/.test(inner)) return { ok: false, reason: '含程式名' };
   }
   return { ok: true };
 }

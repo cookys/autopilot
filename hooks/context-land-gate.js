@@ -567,12 +567,12 @@ function main() {
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
       st.tierPrompted[top] = true;
-      prompt(`Context ${top.toUpperCase()} 已觸發。${need}這是提示，同一 session 同一門檻只提示這一次，不會擋你。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
+      prompt(`Context ${top.toUpperCase()} 已觸發。${need}這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
     st.tierPrompted[top] = true;
-    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。這是提示，同一 session 同一門檻只提示這一次，不會擋你。`
+    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。`
       + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {

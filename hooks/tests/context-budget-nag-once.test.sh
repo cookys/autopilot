@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # PostToolUse context-budget reminders: one full land checklist per tier, then a one-line
 # nag only after AUTOPILOT_CONTEXT_BUDGET_NAG_INTERVAL more tokens (default 20000), and
-# silence for that tier once the seat store has a handoff newer than the tier's fire.
+# silence for that tier once the seat store has a handoff newer than the tier's fire,
+# except one end-the-turn reminder on the next PostToolUse after the handoff lands.
 # Stop gate (context-land-gate) is not under test. HOME and state live under a scratch dir.
 set -u
 
@@ -80,17 +81,18 @@ if write_note "a-landed"; then
 else
   bad "a write_note failed"
 fi
-a_full=0; a_other=0
+a_full=0; a_other=0; a_landed=0
 for i in 1 2 3 4 5; do
   # Each step grows by more than the nag interval, so a broken handoff check would still speak.
   use_context $((160000 + i * 25000))
   ec=$(fire)
   err="$(cat "$TMP/fire.err")"
   if printf '%s' "$err" | grep -q '先落地'; then a_full=$((a_full+1));
+  elif printf '%s' "$err" | grep -q '交接已寫好，結束這一輪'; then a_landed=$((a_landed+1));
   elif [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then a_other=$((a_other+1)); fi
   [ "$ec" = 0 ] || a_other=$((a_other+1))
 done
-if [ "$a_full" -eq 0 ] && [ "$a_other" -eq 0 ]; then ok "a five calls after a newer handoff emit nothing"; else bad "a expected 0 reminders, full=$a_full other=$a_other"; fi
+if [ "$a_full" -eq 0 ] && [ "$a_other" -eq 0 ] && [ "$a_landed" -eq 1 ]; then ok "a after a newer handoff: one end-the-turn reminder, then silence"; else bad "a expected one landed reminder, full=$a_full other=$a_other landed=$a_landed"; fi
 
 # (b) no handoff: one full text, then nothing until +20000 tokens, and that next output is one line.
 use_sid "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -169,14 +171,15 @@ else
   bad "e +25000 expected one line exit 0, got exit $ec: $err"
 fi
 if write_note "e-landed"; then ok "e write_note succeeded"; else bad "e write_note failed"; fi
-e_spoke=0
+e_spoke=0; e_landed=0
 for i in 1 2 3 4 5; do
   use_context $((295000 + i * 25000))
   ec=$(fire)
   err="$(cat "$TMP/fire.err")"
-  if [ "$ec" != 0 ] || [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then e_spoke=$((e_spoke+1)); fi
+  if printf '%s' "$err" | grep -q '交接已寫好，結束這一輪'; then e_landed=$((e_landed+1));
+  elif [ "$ec" != 0 ] || [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then e_spoke=$((e_spoke+1)); fi
 done
-if [ "$e_spoke" -eq 0 ]; then ok "e newer handoff silences the soft-band nag"; else bad "e expected silence after handoff, spoke=$e_spoke"; fi
+if [ "$e_spoke" -eq 0 ] && [ "$e_landed" -eq 1 ]; then ok "e newer handoff: one end-the-turn reminder, then silence"; else bad "e expected one landed reminder then silence, spoke=$e_spoke landed=$e_landed"; fi
 if [ -f "$LOG" ] && grep -q 'soft chars=.*完整段' "$LOG" && grep -q 'soft chars=.*一行' "$LOG"; then
   ok "e remind log keys the soft band"
 else

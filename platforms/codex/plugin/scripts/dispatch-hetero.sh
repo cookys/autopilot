@@ -1993,7 +1993,24 @@ dispatch_residue_closeout() {
   if [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = 1 ] && [ "${IN_DETACHED_CHILD:-0}" != 1 ]; then
     return 0
   fi
-  [ "${DISPATCH_CLOSEOUT_ARMED:-0}" = 1 ] || return 0
+  if [ "${DISPATCH_CLOSEOUT_ARMED:-0}" != 1 ]; then
+    # Not armed: a signal landed in the window where the worktree already exists but the
+    # abort_dispatch traps and DISPATCH_CLOSEOUT_ARMED=1 have not run yet, so cleanup() reached
+    # the closeout unarmed and the old `|| return 0` left a fresh worktree behind. Fail-open,
+    # and ONLY for a tree THIS process created and attested: WT is a directory AND
+    # WT_PENDING_RECORD is non-empty (this process published the creation intent record for $WT)
+    # AND _wt_finish_minimal_reap is defined (worktree-reap.sh sourced). Never delete by path
+    # guessing — the path comes only from this process's own WT, and the REUSE_WORKTREE /
+    # foreign-tree arm never sets WT_PENDING_RECORD, so a reused tree is never touched here.
+    # fresh-base keeps dirty / uncommitted / in-use trees and records the orphan path instead.
+    # A reap failure only logs; it never changes the dispatch exit code.
+    if [ -n "${WT:-}" ] && [ -d "${WT:-}" ] && [ -n "${WT_PENDING_RECORD:-}" ] \
+       && declare -F _wt_finish_minimal_reap >/dev/null 2>&1; then
+      _wt_finish_minimal_reap abort "$WT" "$BRANCH" "$BASE_SHA" || true
+      printf 'dispatch-hetero: closeout not-armed fallback reap attempt for %s (fail-open)\n' "$WT" >&2
+    fi
+    return 0
+  fi
   DISPATCH_CLOSEOUT_DONE=1
   # The lane-hook unknown guard above already returned without marking DONE when the receipt is
   # missing; from here the closeout either ran or is a no-op — mark it done for this process.
@@ -17303,6 +17320,18 @@ else
   _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
     || _wt_die_after_allocate "cannot canonicalize planned worktree path"
   WT="$_wt_canonical"
+  # Signal-window self-cleanup (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K): from here a signal (INT/
+  # TERM/HUP) must exit through the EXIT cleanup, because a worktree will shortly be created for
+  # $WT and — before DISPATCH_CLOSEOUT_ARMED=1 and the abort_dispatch traps below (which override
+  # these) — the not-armed closeout fallback is the only reaper for the window in which a signal
+  # would otherwise kill the shell and leave the fresh worktree behind. Same early-signal stopgap
+  # the pre-allocator sites use: mark the interrupt and route the exit through cleanup(). Not
+  # installed in the REUSE_WORKTREE arm above — that tree is someone else's and the fallback
+  # refuses to delete it (WT_PENDING_RECORD stays empty). The bwrap re-allocate below reuses $WT,
+  # so this single install covers it.
+  trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+  trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+  trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 fi
 
 if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then

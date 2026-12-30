@@ -292,26 +292,20 @@ test('refresh clear rebuilds the log from the current hand-in, not the old tail'
     ['讀回通過', 'Used: n/a', '附：截圖已附']);
 });
 
-test('refresh aborts the rewrite when the existing spec cannot be read, instead of dropping its fields', () => {
+test('refresh aborts the rewrite when the existing spec cannot be parsed, instead of dropping its fields', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
   const file = path.join(dir, 'SHOWCASE.json');
-  fs.writeFileSync(file, JSON.stringify({
-    seat: 'old', title: 'old', updated_at: '2026-12-29T00:00:00+08:00',
-    log: ['舊說明', '舊一', '舊二'], images: [], visibility: 'allowlist',
-  }, null, 2) + '\n', 'utf8');
-  fs.chmodSync(file, 0o200); // writable but unreadable
-  try {
-    const out = refreshShowcaseFromHandin({
-      dir, result: { handin_text: HANDIN }, attachments: ['shot.png'],
-      meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
-    });
-    assert.strictEqual(out.written, false, JSON.stringify(out));
-    assert.strictEqual(out.preserve_failed, true, JSON.stringify(out));
-    assert.ok(!fs.existsSync(path.join(dir, 'operator-line.json')), 'sidecar must not be written on an aborted rewrite');
-  } finally {
-    fs.chmodSync(file, 0o644);
-  }
-  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).visibility === 'allowlist', 'existing fields must survive');
+  // Unparsable content is a deterministic read failure under any uid
+  // (a chmod-based unreadable file is still readable by root).
+  fs.writeFileSync(file, '{"visibility": "allowlist", ', 'utf8');
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: ['shot.png'],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  assert.strictEqual(out.written, false, JSON.stringify(out));
+  assert.strictEqual(out.preserve_failed, true, JSON.stringify(out));
+  assert.ok(!fs.existsSync(path.join(dir, 'operator-line.json')), 'sidecar must not be written on an aborted rewrite');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"visibility": "allowlist", ', 'existing file must survive untouched');
 });
 
 test('refresh preserves hand-maintained entry, links and visibility on rewrite', () => {

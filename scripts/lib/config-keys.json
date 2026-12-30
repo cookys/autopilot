@@ -4986,6 +4986,19 @@
       "note": "=0 disables the C5 --head-sha pin worktree (the review falls back to the caller cwd, no read_sha). Used by hooks/tests/dispatch-review-head-sha-lock.test.sh as its negative-control seam."
     },
     {
+      "name": "AUTOPILOT_REVIEW_INFLIGHT_GUARD",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "=0 disables the same task+head anti-redispatch guard (lib/review-inflight-guard.js) in dispatch-review.sh; test seam only."
+    },
+    {
       "name": "AUTOPILOT_HETERO_PIN_ORIGIN",
       "kind": "env",
       "audience": "internal",
@@ -13008,7 +13021,9 @@
       "audience": "internal",
       "class": "plumbing",
       "default": null,
-      "readers": ["scripts/lib/implementer-order.js"],
+      "readers": [
+        "scripts/lib/implementer-order.js"
+      ],
       "doc": null,
       "relates": [],
       "note": "Comma-separated implementer seat keys skipped by the caller after startup failure."

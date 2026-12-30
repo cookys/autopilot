@@ -3110,6 +3110,29 @@ review_manifest_finalize() {
   fi
   write_review_manifest
 }
+# Anti-redispatch guard (2026-12-30, 01MAKR2MQWD241R4T6S3KGD50Q reviewed 21x):
+# direct calls bypass ticket-run's fixcap and had no lock of their own. Refuse
+# a second review of the same fleet_task+head while one is in flight or one
+# already returned a verdict; a new head after a fix still dispatches.
+# AUTOPILOT_REVIEW_INFLIGHT_GUARD=0 disables (test seam only).
+if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
+   && [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" != "0" ] \
+   && [ -n "${REVIEW_FLEET_TASK_ID:-}" ] \
+   && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+  _guard_head="${HEAD_SHA:-${HEADLOCK_CALLER_HEAD:-}}"
+  [ -n "$_guard_head" ] || _guard_head="$(git rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$_guard_head" ]; then
+    _guard_reason="$(node "$_REVIEW_SELF_DIR/lib/review-inflight-guard.js" \
+      --runs-dir "$RUNS_DIR_ENSURED" --fleet-task "$REVIEW_FLEET_TASK_ID" \
+      --head "$_guard_head" --self-pid $$ --self-run-id "$REVIEW_RUN_ID" 2>/dev/null)" \
+      && _guard_rc=0 || _guard_rc=$?
+    if [ "$_guard_rc" -eq 3 ]; then
+      echo "dispatch-review: refused duplicate review (${_guard_reason:-same task+head}); fix the head or wait for the in-flight run" >&2
+      exit 3
+    fi
+  fi
+  unset _guard_head _guard_reason _guard_rc
+fi
 write_review_manifest
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-review: run_id=${REVIEW_RUN_ID} manifest=${REVIEW_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${REVIEW_RUN_ID})" >&2
 # Generated code (gen/**, *_pb.ts, linguist-generated=true ...) is dropped from the outbound diff and named in a

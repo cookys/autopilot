@@ -173,6 +173,13 @@ test('ALLOW entries are live: file scanned and pattern registered', () => {
   }
 });
 
+test('foreman names the required routing-table order fields', () => {
+  const body = bodyOfRel('agents/foreman.md');
+  for (const needle of ['scripts/lib/routing-table.json', 'foreman_order', 'implementer_order']) {
+    assert.ok(body.includes(needle), `agents/foreman.md body must reference ${needle}`);
+  }
+});
+
 test('the test itself leaves routing-table.json and references/model-routing.md untouched', () => {
   assert.strictEqual(sha256Rel(ROUTING_TABLE), INTEGRITY_AT_LOAD[ROUTING_TABLE], 'routing-table.json changed by the test');
   assert.strictEqual(sha256Rel(REF_MODEL_ROUTING), INTEGRITY_AT_LOAD[REF_MODEL_ROUTING], 'references/model-routing.md changed by the test');

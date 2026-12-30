@@ -455,9 +455,10 @@ if [ "$_p_elapsed" -gt 10 ]; then fail "p: deadline enforcement took ${_p_elapse
 reset_parent
 _Q_SEEN="$TEST_TMP/q-seen"
 rm -f "$_Q_SEEN"
-CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --parent "$PARENT" --exec -- bash -c 'tr "\0" " " < "/proc/$PPID/cmdline" > "$1"; printf "\n%s\n" "$*" >> "$1"' _ "$_Q_SEEN" >/dev/null 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$SCRIPT" --parent "$PARENT" --exec -- bash -c 'printf "env=%s\n" "${CLAUDE_CODE_OAUTH_TOKEN-}" > "$1"; tr "\0" " " < "/proc/$PPID/cmdline" >> "$1"; printf "\nself=" >> "$1"; tr "\0" " " < "/proc/$$/cmdline" >> "$1"' _ "$_Q_SEEN" >/dev/null 2>&1
 assert_eq "$?" "0" "q: --exec child exits 0"
-assert_eq "$(grep -c fake-token-for-test "$_Q_SEEN" || true)" "0" "q: wrapper/child command lines do not carry the token"
+assert_eq "$(sed -n '1p' "$_Q_SEEN")" "env=fake-token-for-test" "q: child receives the token through its environment"
+assert_eq "$(tail -n +2 "$_Q_SEEN" | grep -c fake-token-for-test || true)" "0" "q: wrapper and child command lines do not carry the token"
 assert_eq "$(left)" "0" "q: no claude-config-* dir left"
 
 finalize_test

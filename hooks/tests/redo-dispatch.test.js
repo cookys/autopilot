@@ -436,3 +436,131 @@ test('the detached child does not write a second completion record', t => {
   assert.equal(logs.length,1,'the detached child wrote a record beyond the parent log');
   fs.rmSync(dir,{recursive:true,force:true});
 });
+
+// --- 01MB34Q1TBM2AMESSFGDS80A5H: lane_busy queueing, no_op engine switch, full reasons ---
+
+// A call-indexed dispatch stub: `lines` is the JSON spec (one {out,err,code} per call, last
+// entry repeats), written to dispatch-spec.json so the generated stub carries no escaping.
+// Each call also copies its brief to brief-<n> and records the allow list it saw.
+function stubDispatch(dir, lines) {
+  fs.writeFileSync(path.join(dir, 'dispatch-spec.json'), JSON.stringify(lines));
+  fs.writeFileSync(path.join(dir, 'dispatch'), `#!/usr/bin/env node
+const fs=require('fs'); const d=process.env.TEST_DIR; const a=process.argv.slice(2);
+fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n');
+const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length;
+fs.copyFileSync(a[a.indexOf('--prompt-file')+1], d+'/brief-'+n);
+fs.appendFileSync(d+'/allow', n+'\\t'+String(process.env.AUTOPILOT_LOCAL_MODEL_ALLOW||'')+'\\n');
+const spec=JSON.parse(fs.readFileSync(d+'/dispatch-spec.json','utf8'));
+const s=spec[n-1]||spec[spec.length-1];
+if(s.err) console.error(s.err);
+if(s.out) console.log(s.out);
+process.exit(s.code||0);
+`, {mode:0o755});
+}
+const LANE_BUSY = {out:'{"status":"lane_busy","reason":"digest_lock_held","digest_holder":"other"}',code:75};
+const COMMITTED = {out:'{"status":"committed","model":"picked-model","commit":"abc123"}',code:0};
+
+// Item 1: the digest lock is held, so the redo queues instead of burning one of three attempts.
+test('lane_busy queues and re-dispatches until the lane frees up', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[LANE_BUSY,LANE_BUSY,COMMITTED]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,3,'lane_busy did not retry');
+  assert.equal(out.attempts.at(-1).status,'committed');
+  assert.ok(out.ended_at_ms,'a run that ended on committed carries ended_at_ms');
+  assert.equal(fs.readdirSync(path.join(dir,'state','redo-dispatch')).filter(f=>f.endsWith('.log')).length,1,'the queued run wrote no completion record');
+});
+
+test('lane_busy that never clears exits 75 with no ended_at_ms and no completion record', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[LANE_BUSY,LANE_BUSY,LANE_BUSY]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,75,r.stderr);
+  assert.ok(!/"ended_at_ms"/.test(r.stdout),`a lane_busy run must not carry ended_at_ms: ${r.stdout}`);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.existsSync(path.join(dir,'state','redo-dispatch')),false,'a lane_busy run wrote a completion record');
+  assert.match(out.attempts.at(-1).reason,/digest_lock_held/);
+  assert.ok(out.attempts.at(-1).stderr.length<=300,'the lane_busy stderr keeps the 300-character cut');
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,3);
+});
+
+// Item 2: two no_op rounds in a row switch engine by allow list, and the second brief carries
+// the first round's full reason. A fixture routing table keeps the allow list deterministic.
+function noOpSetup(t) {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'picked-model':{},'other-model':{},'third-model':{}}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","model":"picked-model","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"other-model","commit":"abc123"}',code:0},
+  ]);
+  return {dir,env:{...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'}};
+}
+
+test('no_op dispatches a second time on another engine carrying the first reason', t => {
+  const {dir,env}=noOpSetup(t);
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,2,`a no_op must retry once: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op'); assert.equal(out.attempts[1].status,'committed');
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.match(brief2,/## 上次 no_op 原因/);
+  assert.ok(brief2.includes('no_op: nothing changed'),'the second brief dropped the first no_op reason');
+  const allow=fs.readFileSync(path.join(dir,'allow'),'utf8').trim().split('\n').map(l=>l.split('\t'));
+  assert.equal(allow.length,2);
+  assert.ok(!allow[1][1].split(',').includes('picked-model'),`the second round kept the engine that answered no_op: ${allow[1][1]}`);
+  assert.deepEqual(allow[1][1].split(',').sort(),['other-model','third-model']);
+  const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length,2);
+  for (const c of calls) for (const flag of ['--runner','--model','--endpoint','--effort']) assert.equal(c.includes(flag),false,`role-only round gained ${flag}`);
+  assert.ok(out.ended_at_ms,'a completed two-round run carries ended_at_ms');
+});
+
+test('review_fix context reaches both no_op rounds', t => {
+  const {dir,env}=noOpSetup(t);
+  const ctx=path.join(dir,'review.txt');
+  fs.writeFileSync(ctx,'REVIEW: the scope check must reject the extra manifest line',{mode:0o600});
+  const r=run(env,['--trigger','review_fix','--context-file',ctx]); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts.length,2);
+  for (const n of [1,2]) {
+    const b=fs.readFileSync(path.join(dir,`brief-${n}`),'utf8');
+    assert.ok(b.includes('REVIEW: the scope check must reject the extra manifest line'),`brief ${n} lacks the review text`);
+  }
+});
+
+// Item 3: a boundary rejection names the offending path in its error text; the record must
+// carry the whole sentence and the path, not just a token.
+test('boundary rejection records the full reason and the offending path', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const sentence="boundary_rejected: staged path violates scope 'evil/path.txt' (pre-commit manifest gate; commit NOT created; unstage/remove the extra paths and rerun)";
+  stubDispatch(dir,[{out:JSON.stringify({status:'boundary_rejected',error:sentence}),code:1}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.equal(a.offending_path,'evil/path.txt');
+  assert.ok(a.full_reason.includes('unstage/remove the extra paths and rerun'),'full_reason kept only a token');
+  assert.equal(a.full_reason,sentence);
+});
+
+test('a reason with no path-shaped text records no offending_path', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[{out:'{"status":"verify_failed","error":"tests failed on fix/xyz"}',code:1}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.equal('offending_path' in a,false,'offending_path must be absent when nothing matches');
+  assert.equal(a.full_reason,'tests failed on fix/xyz');
+});
+
+// Item 4: exit 3 without JSON truncates stderr at 300 but keeps the whole message in full_reason.
+test('exit 3 without JSON keeps the truncated stderr and a full_reason past 300', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const tail='TAIL_MARKER_9f3a';
+  stubDispatch(dir,[{err:'X'.repeat(400)+tail,code:3}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.ok(a.stderr.length<=300,`stderr grew past the cut: ${a.stderr.length}`);
+  assert.ok(a.full_reason.length>300,`full_reason is still cut: ${a.full_reason.length}`);
+  assert.ok(a.full_reason.endsWith(tail),`full_reason lost the message tail: ${a.full_reason.slice(-40)}`);
+  assert.equal(a.reason,'dispatch_failed');
+});

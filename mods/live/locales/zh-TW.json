@@ -484,7 +484,7 @@
   "shell.fill_already": "輸入框裡已經有這段內容，沒有再填。",
   "band.onerow.draft_blocked": "輸入框的字收不起來，先送出或清空再按 2",
   "band.onerow.draft_appended": "面板已關，草稿已追加回輸入框",
-  "band.onerow.draft_lost": "收起草稿時打的「{text}」沒收到，請補打",
+  "band.onerow.draft_lost": "收起草稿時打的「{text}」已接在草稿最後，收合面板會放回",
   "band.onerow.focus_failed": "面板拿不到鍵盤，已關閉；再按 2 試一次",
   "shell.fill_after_draft": "這段回覆在草稿後面。這樣送出不會關卡；要關卡，請讓 [待決回覆] 在第一行。",
   "shell.fill_changed": "填入時你正好在打字，輸入框可能少了字或接在同一行，送出前請先看一眼。",

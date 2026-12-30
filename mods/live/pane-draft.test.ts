@@ -544,19 +544,21 @@ test('pane-draft: a key that lands just before the draft is filled back stays, a
   await h.close()
 })
 
-test('pane-draft: a key wiped by the emptying itself is named in a toast', async () => {
+test('pane-draft: a key wiped by the emptying itself joins the parked draft and is named in a toast', async () => {
   let onEdit: any
   registerLive(((name: string, ...rest: any[]) => { if (name === 'prompt.edit') onEdit = rest[rest.length - 1] }) as never)
   const toasts: string[] = []
   const box = { text: '半句', cursor: 2 }
   const engine = { ui: { invalidate: () => {}, toast: (t: string) => { toasts.push(t) } }, prompt: { read: async () => ({ ...box }), fill: async (e: any) => {
-    await onEdit(engine, { inputText: '漏' }, async () => ({})) // typed after the last read, applied before the replace
-    box.text = e.text
+    if (e.mode === 'replace') await onEdit(engine, { inputText: '漏' }, async () => ({})) // typed after the last read, applied before the replace
+    box.text = e.mode === 'append' ? box.text + e.text : e.text
     return { isFilled: true }
   } } } as never
   expect(await stashPromptDraft(engine)).toBe(true)
   expect(toasts.some(t => t.includes('漏'))).toBe(true)
+  expect(box.text).toBe('')
   await restoreParked(engine)
+  expect(box.text, 'closing the pane gives the key back').toBe('半句漏')
 })
 
 test('pane-draft: widening a narrow open panel parks the draft before the pane takes the keyboard', async ($: any, on: any) => {

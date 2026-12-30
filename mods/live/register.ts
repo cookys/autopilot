@@ -2464,11 +2464,14 @@ async function stashPromptDraftNow($: EngineInterface): Promise<boolean> {
       let out: { isFilled?: unknown } | undefined
       try { out = await $.prompt.fill({ text: '', mode: 'replace', cursor: 0 }) as never as { isFilled?: unknown } } catch { out = undefined }
       if (out?.isFilled !== true) break
-      // a key between that read and the fill is gone from the box: say which
+      // a key between that read and the fill is gone from the box: it joins the end of the parked draft, so closing the pane gives it back
       if (composerTyped.length > 0) {
         const after = (await readBox())?.text ?? ''
         const lost = composerTyped.filter(x => !after.includes(x)).join('')
-        if (lost !== '') $.ui.toast(tr('band.onerow.draft_lost', { text: lost }))
+        if (lost !== '' && promptDraftStash !== null) {
+          await park({ text: promptDraftStash.text + lost, cursor: promptDraftStash.cursor === cur.text.length && parked === null ? promptDraftStash.cursor + lost.length : promptDraftStash.cursor })
+          $.ui.toast(tr('band.onerow.draft_lost', { text: lost }))
+        }
       }
       return true
     }

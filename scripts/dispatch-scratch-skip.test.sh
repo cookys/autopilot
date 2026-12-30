@@ -261,7 +261,7 @@ dispatch_case clean noop
 clean_outcome="$(outcome "$RC" "$BASE" "$RES")"
 dispatch_case only residue-only
 assert_eq "$(outcome "$RC" "$BASE" "$RES")" "$clean_outcome" "residue-only outcome equals clean outcome"
-assert_eq "$(git -C "$REPO" rev-list --all --count)" "1" "residue-only: no commit was made"
+assert_eq "$(git -C "$REPO" rev-list --branches --count)" "1" "residue-only: no commit was made"
 
 # ---- case 5: odd file names are neither wrongly skipped nor wrongly added ---------------
 echo "case 5: names with spaces, CJK, leading dash/colon, pathspec and glob characters"
@@ -287,9 +287,14 @@ assert_eq "$(json_field "$RES" 'o.status')" "committed" "build residue: status i
 assert_eq "$(committed_files "$REPO" "$RES")" "normal.txt" "build residue: commit holds only normal.txt"
 assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path+":"+e.reason).sort().join("|")')" \
   "dist:build_dir|sub/build:build_dir" "build residue: only dist and sub/build reported as build_dir"
-WT7="$(json_field "$RES" 'o.worktree')"
+# Since bcf78499e82 (dispatch removes its own worktree at closeout), the
+# residue is preserved in the archive commit under refs/archive/dispatch/<run>,
+# not left on disk in a surviving worktree. Verify the archive instead.
+assert_eq "$(json_field "$RES" 'o.worktree_removed === true')" "true" "build residue: worktree removed at closeout"
+ARC7="$(json_field "$RES" 'o.worktree_archive_commit')"
+[ -n "$ARC7" ] && [ "$ARC7" != "null" ]; assert_eq "0" "$?" "build residue: archive commit recorded"
 for f in node_modules/x/index.js sub/target/a.o dist/a.js sub/build/b.o; do
-  [ -f "$WT7/$f" ] && pass "build residue: $f still on disk" || fail "build residue: $f still on disk"
+  git -C "$REPO" cat-file -e "$ARC7:$f" 2>/dev/null && pass "build residue: $f preserved in archive" || fail "build residue: $f preserved in archive"
 done
 
 # ---- case 8: a build-named dir with tracked files is source, not residue ----------

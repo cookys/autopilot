@@ -350,7 +350,6 @@ fi
 . "$_REVIEW_SELF_DIR/lib/agy-timeout.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/agy-timeout.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/codex-no-fast.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/codex-no-fast.sh" >&2; exit 2; }
-. "$_REVIEW_SELF_DIR/lib/scope-memory.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/scope-memory.sh" >&2; exit 2; }
 # Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
 # names for the outbound_secret refusal, one shape shared by all dispatch rails.
 . "$_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" >&2; exit 2; }
@@ -2748,7 +2747,6 @@ review_agy_error_category() {
 }
 
 emit_no_verdict() {
-  _review_scope_read_oom
   review_scan_claude_home_deny
   agy_post_failure_retreat
   local reason="$1" format_reject_json="" nv_json="" nv_tail=""
@@ -2773,8 +2771,8 @@ emit_no_verdict() {
   salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
   local _rv_json _agy_error_category
   _agy_error_category="$(review_agy_error_category)"
-  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}" "$(scope_memory_json_fields)")"
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"
@@ -3092,16 +3090,6 @@ write_review_manifest() {
     process.stdout.write(JSON.stringify(result));
   ' "$_usage")" || _usage='null'
   _rk_ident="$_rk_ident, \"usage\": $_usage"
-  # Memory-cap outcome (Fleet-Task 01MB3WZ5RXJE7DHTN6QEATT5A9): mirror the
-  # result-JSON fields into the manifest so a reader of the manifest alone can
-  # see the cap hit. Empty unless the scope reported oom_kill > 0; the start-time
-  # write (before _review_scope_prepare ran) skips via the function/unit guards.
-  local _mem_fields=""
-  if declare -F _review_scope_read_oom >/dev/null 2>&1 && [ -n "${_RV_SCOPE_UNIT:-}" ]; then
-    [ "${_RV_SCOPE_READ:-0}" -eq 1 ] || _review_scope_read_oom
-    _mem_fields="$(scope_memory_json_fields)"
-  fi
-  _rk_ident="$_rk_ident$_mem_fields"
   {
     printf '{ "schema": 1, "run_id": "%s", "role": "reviewer", "allow_narrative": %s, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s }\n' \
       "$(json_escape "$REVIEW_RUN_ID")" "$( if [[ -n "$ALLOW_NARRATIVE" ]]; then json_escape "$ALLOW_NARRATIVE"; else printf null; fi )" "$RUNNER" "$(json_escape "$MODEL")" \
@@ -3412,34 +3400,6 @@ _acct_forward() {
 # directly.
 _DR_SETSID=""
 [ -n "$(type -P setsid)" ] && _DR_SETSID="$(type -P setsid)"
-# Memory cap (Fleet-Task 01MB3WZ5RXJE7DHTN6QEATT5A9): one scope for the whole
-# review, mirroring dispatch-hetero.sh. _review_scope_prepare resolves the cap
-# once (scope_memory_args_into) and, only when a cap applies, builds
-# _RV_SCOPE_PFX (systemd-run --user --scope ... -- <oom-counting sh>) plus the
-# bus prefix for seats without XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS.
-# No cap -> both arrays stay empty and every launch below is byte-identical to
-# before (the ${arr[@]+"${arr[@]}"} guards expand to nothing).
-_RV_SCOPE_PFX=(); _RV_BUS_PFX=(); _RV_OOM_CF=""; _RV_SCOPE_UNIT=""; _RV_SCOPE_READ=0
-_review_scope_prepare() {
-  local -a _mem=() _oom_shell=()
-  scope_memory_args_into _mem
-  [ "${#_mem[@]}" -gt 0 ] || return 0
-  scope_memory_bus_prefix_into _RV_BUS_PFX
-  _RV_SCOPE_UNIT="review-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n').scope"
-  scope_memory_wrap_prepare _RV_OOM_CF _oom_shell
-  _RV_SCOPE_PFX=(systemd-run --user --scope --quiet --expand-environment=no "${_mem[@]}" --unit="$_RV_SCOPE_UNIT" -- "${_oom_shell[@]}")
-}
-# Read the in-scope oom_kill count once, after the engine has finished (the
-# count file is authoritative; scope_memory_read_oom_kills falls back to the
-# unit's memory.events). No cap -> no-op. Called from emit_no_verdict and on
-# the reviewed / raw-answer exits, before the result JSON is built.
-_review_scope_read_oom() {
-  [ "$_RV_SCOPE_READ" -eq 1 ] || [ -z "${_RV_SCOPE_UNIT:-}" ] && return 0
-  _RV_SCOPE_READ=1
-  scope_memory_read_oom_kills "$_RV_SCOPE_UNIT" "${_RV_OOM_CF:-}"
-  [ -n "${_RV_OOM_CF:-}" ] && rm -f "$_RV_OOM_CF" || true
-  _RV_OOM_CF=""
-}
 _DR_PREV_BGPID=""   # $! snapshot taken right before each background launch (pid-record window)
 # Save/restore the signal traps a launch branch replaces (BL-0421): `trap -` would
 # reset them to default instead of putting back whatever was armed before the launch.
@@ -3455,7 +3415,6 @@ _dr_restore_signal_traps() {
   done
   unset _DR_SAVED_TERM _DR_SAVED_INT _DR_SAVED_HUP _saved_var _sig
 }
-_review_scope_prepare
 # --- dispatch (read-only) ---
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_REVIEW_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
@@ -3562,7 +3521,7 @@ if [[ "$RUNNER" = "codex" ]]; then
     trap '_acct_forward TERM' TERM
     trap '_acct_forward INT' INT
     trap '_acct_forward HUP' HUP
-    ${_DR_SETSID} ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} "$_CLEANROOM_LAUNCHER" --profile codex \
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile codex \
       --packet-dir "$AUTOPILOT_REVIEW_PACKET_DIR" \
       --prompt-file "$PROMPT_FILE" \
       --out "$CODEX_OUT" --err "$CODEX_ERR" \
@@ -3596,7 +3555,7 @@ if [[ "$RUNNER" = "codex" ]]; then
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox "$_codex_sandbox_mode" \
       -c "model_reasoning_effort=\"$EFFORT\"" \
       --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR" &
@@ -3663,7 +3622,7 @@ elif [[ "$RUNNER" = "grok" ]]; then
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
       --reasoning-effort "$GROK_EFFORT" \
       --no-alt-screen --output-format plain --disable-web-search <&0 > "$RAW_LOG" 2>&1 &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and grok
@@ -3733,7 +3692,7 @@ elif [[ "$RUNNER" = "qoderclicn" ]]; then
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
       --reasoning-effort "$4" --tools "" --dangerously-skip-permissions --no-session-persistence \
       "${@:6}" < "$5"' \
       _ "$QODER_CWD" "$QODER_BIN" "$MODEL" "$EFFORT" "$PROMPT_FILE" \
@@ -3792,7 +3751,7 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
       --output-format text < "$4"' \
       _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$CURSOR_OUT" 2> "$CURSOR_ERR" &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and cursor
@@ -3885,7 +3844,7 @@ elif [[ "$RUNNER" = "kimi" ]]; then
     trap '_acct_forward TERM' TERM
     trap '_acct_forward INT' INT
     trap '_acct_forward HUP' HUP
-    ${_DR_SETSID} ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} "$_CLEANROOM_LAUNCHER" --profile kimi \
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile kimi \
       --prompt-file "$PROMPT_FILE" --out "$KIMI_OUT" --err "$KIMI_ERR" \
       --timeout "$TIMEOUT" --model "$MODEL" \
       "${KIMI_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
@@ -3922,7 +3881,7 @@ elif [[ "$RUNNER" = "kimi" ]]; then
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
       _ "$KIMI_CWD" "$KIMI_BIN" "$KIMI_ARGV_PROMPT" "$MODEL" <&0 > "$KIMI_OUT" 2> "$KIMI_ERR" &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and kimi
   # down with it (BL-0420 rail); see _acct_forward. <&0 re-attaches stdin (a background job
@@ -4070,7 +4029,7 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   OPENCODE_PROMPT_FILE="$(mktemp -t dispatch-review-opencode-prompt-XXXXXX)"
   { printf '%s\n\n' "You have no tools and only this one turn. Reply with the verdict frame now; do not say you will inspect files."; cat "$PROMPT_FILE"; } > "$OPENCODE_PROMPT_FILE"
   # shellcheck disable=SC2086
-  $OC_SETSID ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
+  $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
       _ "$OPENCODE_CWD" "$OPENCODE_PROMPT_FILE" \
       env "${OC_ENV[@]}" "$OPENCODE_BIN" "${OC_ARGV[@]}" > "$OPENCODE_OUT" 2> "$OPENCODE_ERR" &
   OC_PID=$!
@@ -4348,13 +4307,13 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
       set +x
       export ANTHROPIC_AUTH_TOKEN=lane
       _dr_drop_endpoint_tokens
-      exec ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+      exec timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
         CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
         bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
         _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}"
     ) > "$RAW_LOG" 2>&1 &
   else
-    ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+    timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
@@ -4462,7 +4421,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     trap '_acct_forward TERM' TERM
     trap '_acct_forward INT' INT
     trap '_acct_forward HUP' HUP
-    ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       node "$_REVIEW_SELF_DIR/claude-account.js" run --pin-default --purpose review --stdin "$PROMPT_FILE" --cwd "$CNATIVE_CWD" -- \
       "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} > "$RAW_LOG" 2>&1 &
     # The account path is backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a
@@ -4487,7 +4446,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   trap '_acct_forward HUP' HUP
   # shellcheck disable=SC2086
   ${_DR_SETSID} node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
-  ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
+  timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
       _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1 <&0 &
   _ACCT_CHILD=$!
   wait "$_ACCT_CHILD"; _CNATIVE_LEGACY_RC=$?
@@ -4541,7 +4500,7 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
   AUTOPILOT_FLEET_TASK_ENDPOINT="${ENDPOINT:-}" \
     AUTOPILOT_REVIEW_RESOLVED_BASE_URL="${EP_URL:-}" \
     AUTOPILOT_REVIEW_RESOLVED_TRANSPORT="$_REVIEW_RESOLVED_TRANSPORT" \
-    ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
+    node "$ANTHROPIC_JS" "${ANTHROPIC_ARGS[@]}" > "$RAW_LOG" 2>>"$RAW_LOG"
   ANTHROPIC_RC=$?
   if [ "$ANTHROPIC_RC" -ne 0 ]; then
     printf '\n[dispatch-review: anthropic-compatible transport exited non-zero (rc=%s) — partial output NOT parsed]\n' \
@@ -4599,7 +4558,7 @@ else
     trap '_acct_forward TERM' TERM
     trap '_acct_forward INT' INT
     trap '_acct_forward HUP' HUP
-    ${_DR_SETSID} ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} "$_CLEANROOM_LAUNCHER" --profile agy \
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile agy \
       --prompt-file "$PROMPT_FILE" --out "$AGY_OUT" --err "$AGY_ERR" \
       --timeout "$TIMEOUT" --model "$MODEL" --effort "$AGY_EFFORT" \
       "${AGY_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
@@ -4676,7 +4635,7 @@ else
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
   # shellcheck disable=SC2086
-  ${_DR_SETSID} ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} env AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
+  ${_DR_SETSID} env AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
     bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
     --unshare-pid --die-with-parent --chdir "$AGY_CWD" \
     "$AGY_BIN" --model "$MODEL" ${AGY_EFFORT_ARGS[@]+"${AGY_EFFORT_ARGS[@]}"} \
@@ -4743,10 +4702,7 @@ if [ "$RAW_ANSWER" -eq 1 ]; then
   [ -s "$PARSE_INPUT" ] || emit_no_verdict "raw answer is empty"
   review_scan_claude_home_deny
   _raw_answer="$(cat "$PARSE_INPUT")"
-  _review_scope_read_oom
   _raw_json="$(node -e 'process.stdout.write(JSON.stringify({runner:process.argv[1],model:process.argv[2],status:"reviewed",answer:process.argv[3],raw_log:process.argv[4],usage:JSON.parse(process.argv[5]),claude_home_deny_hits:Number(process.argv[6])||0}))' "$RUNNER" "$MODEL" "$_raw_answer" "$RAW_LOG" "$REVIEW_USAGE_JSON" "${CLAUDE_HOME_DENY_HITS:-0}")"
-  _rv_mem_fields="$(scope_memory_json_fields)"
-  [ -n "$_rv_mem_fields" ] && _raw_json="${_raw_json:0:${#_raw_json}-1}${_rv_mem_fields}}"
   printf '%s\n' "$_raw_json"
   review_log_fallback "reviewed"
   record_dispatch_usage "$_raw_json"
@@ -4932,15 +4888,14 @@ if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" = "true" ] 
     fi
   done
 fi
-_review_scope_read_oom
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s%s }' \
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" "${CLAUDE_HOME_DENY_HITS:-0}" \
   "$([ "${BATTERY_FIELD_ALIAS:-0}" = "1" ] && printf ', "field_alias": true' || printf '')" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON")" \
-  "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)" "$(scope_memory_json_fields)")"
+  "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)")"
 REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it
 printf '%s\n' "$_rv_json"
 review_log_fallback "reviewed"

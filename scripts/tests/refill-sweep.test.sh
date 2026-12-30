@@ -1259,7 +1259,7 @@ python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "    if (isAutoOpenDenied(row, shown)) {"
+old = "    if (mark === 'unmarked' && isAutoOpenDenied(row, shown)) {"
 new = "    if (false) {"
 assert old in s
 s = s.replace(old, new)

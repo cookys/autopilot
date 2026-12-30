@@ -74,12 +74,6 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}$|^[0-9a-f]{64}$"
     },
-    "memory_limit_hit": {
-      "type": "boolean"
-    },
-    "memory_max_gb": {
-      "type": ["integer", "null"]
-    },
     "frame_closed_by": {
       "type": "string",
       "enum": ["end-marker", "begin-marker"]

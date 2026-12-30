@@ -9,10 +9,9 @@
  * hooks/context-budget.js records the first T2 / T3 land-checklist fire per tier in the per-session
  * state file (`landFire.<tier> = {at, ...}`; `st.tierPrompted.<tier>` marks a tier already prompted).
  * This hook compares that fire time with the mtime of the session's handoff file and:
- *   - handoff older than the fire (or missing): the first two stops for that tier append a prompt
- *     line to stderr (the handoff ask) and count it in the state (`tierPrompted`); the third stop
- *     stores a machine handoff itself (fleet seat: via handoff-write; otherwise the session handoff
- *     file) so the next stop takes the landed/clear path. A fire is never prompted a third time.
+ *   - handoff older than the fire (or missing): on the FIRST stop for that tier it appends one
+ *     prompt line to stderr (the handoff ask) and records it in the state (`tierPrompted`); every
+ *     later stop for the same tier is silent. A fire is never re-prompted within a session.
  *   - handoff written after the fire (any tier, any seat): mark the fires done and return. No stdout.
  *     With context_budget.auto_restart on, one courier request is sent (hooks/lib/seat-auto-restart.js
  *     requestAfterHandoff: `fleet seat clear` unless context_budget.auto_action is restart; 10 min cooldown,
@@ -118,7 +117,6 @@ function gateForSeat(seat) {
   }
   return _gateMemo.value;
 }
-function invalidateGateMemo() { _gateMemo = { done: false, value: null }; }
 let _sessionHandoff = null;
 function sessionHandoffPath(sid) {
   if (!_sessionHandoff) _sessionHandoff = budgetLib().sessionHandoffPath(sid);
@@ -191,41 +189,6 @@ function candidatePaths(sid, cwd) {
 // Prompt only: one stderr line per session per tier, never a decision:block, exit 0 (2026-12, Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ).
 // The state file remembers which tiers were already prompted (`st.tierPrompted.<tier>`), so a repeated
 // Stop for the same tier stays silent. gateHint keeps the fix+doc tail the gate-message lint requires.
-function collectGitStatus(cwd) {
-  const run = (args) => {
-    try {
-      const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 2000 });
-      return r.status === 0 ? String(r.stdout || '').trim() : '';
-    } catch { return ''; }
-  };
-  const branch = run(['branch', '--show-current']);
-  const head = run(['log', '-1', '--format=%H %s']);
-  const dirty = run(['status', '--porcelain']).split('\n').filter(Boolean);
-  return { branch, head, dirty };
-}
-
-// Machine handoff (third Stop, Fleet-Task 01MB11SHSSQ9JVTKN1QJVKE63K): the model never wrote a
-// valid section after two prompts, so the program stores one itself — git state in the model
-// section, fleet state in the machine section handoff-write collects. landing is 'none' (nothing
-// landed this round) and the single step is a wait (no ticket ref the live check could reject).
-// Returns { ok } and never throws: a failed machine write is recorded, not retried forever.
-function writeMachineHandoff(seatName, role, sid, cwd, tier) {
-  try {
-    const g = collectGitStatus(cwd);
-    const dirtyText = g.dirty.length ? `未提交 ${g.dirty.length} 檔：${g.dirty.slice(0, 5).join('、')}` : '工作樹乾淨';
-    const note = {
-      intent: `機器交接兜底（${tier.toUpperCase()} 第三次 Stop）：分支 ${g.branch || 'unknown'}，HEAD ${g.head || 'unknown'}，${dirtyText}`,
-      next_steps: [{ kind: 'wait', text: `由程式自動產製的機器交接，模型未手寫：分支 ${g.branch || 'unknown'}、HEAD ${g.head || 'unknown'}、${dirtyText}。接手者先查在途 fleet 單再續做。`, who: '程式機器交接兜底' }],
-      decisions: [],
-      traps: [`git 狀態：分支 ${g.branch || 'unknown'}；HEAD ${g.head || 'unknown'}；${dirtyText}`],
-      open_questions: [],
-      landing: ['none'],
-    };
-    const r = require('../scripts/handoff-write.js').write({ seat: seatName, role, trigger: 'stop', noteObj: note, cwd, session_id: sid, timeoutMs: 3000 });
-    return { ok: r.exit === 0 };
-  } catch { return { ok: false }; }
-}
-
 function prompt(text) {
   process.stderr.write(`${text}\n`);
 }
@@ -526,7 +489,7 @@ function main() {
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
     const seatName = seatForSession();
-    let gate = seatName ? gateForSeat(seatName) : null;
+    const gate = seatName ? gateForSeat(seatName) : null;
     let landed = null;
     // The store note must also be at least as new as the fire (its index row ts): an old valid note does not land a new fire.
     const noteFresh = lib.noteCovers(st, gate, newestFireAt);
@@ -538,46 +501,44 @@ function main() {
       }
     }
 
-    function handleLanded(handoffAtOverride) {
-    // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-    // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
-    // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
-    // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
-    // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
-    const handoffAt = handoffAtOverride !== undefined ? handoffAtOverride : (gate ? Date.parse(gate.ts) : mtimeMs(landed));
-    let backgroundTimedOut = false;
-    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
-      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
-        st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        // One spelling, one line: the state row and the log both say background-work; the spool line below
-        // (restartDecision) is the same event, not a second deferral record.
-        seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'background-work');
-        restartLog('deferred: background-work');
-        return;
+    if (landed) {
+      // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
+      // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
+      // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
+      // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
+      // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
+      const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
+      let backgroundTimedOut = false;
+      if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
+        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
+          st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
+          fs.writeFileSync(stateFile, JSON.stringify(st));
+          // One spelling, one line: the state row and the log both say background-work; the spool line below
+          // (restartDecision) is the same event, not a second deferral record.
+          seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'background-work');
+          restartLog('deferred: background-work');
+          return;
+        }
+        const last = st.clearDeferLast;
+        backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
+          && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
-      const last = st.clearDeferLast;
-      backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
-        && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
+      const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
+      const logDecision = seatAutoRestart().logDecision;
+      const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
+      logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+      if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
+      restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
+      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
+        || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
+      if (!retry) {
+        for (const t of pending) fires[t].done = true;
+      }
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      return;
     }
-    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
-    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
-    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
-    const logDecision = seatAutoRestart().logDecision;
-    const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
-    if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
-    restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
-    const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
-      || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
-    if (!retry) {
-      for (const t of pending) fires[t].done = true;
-    }
-    fs.writeFileSync(stateFile, JSON.stringify(st));
-    return;
-    }
-
-    if (landed) { handleLanded(); return; }
 
     if (retried) return; // asking is a prompt: never on a retried Stop
     // Not landed: the soft trigger's ASK waits until nothing is in flight (hard t2/t3 asks now). A landed handoff
@@ -590,115 +551,28 @@ function main() {
       if (busy) { seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'in-flight'); return; }
     }
     seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'not-landed');
-    // Prompt twice per session per tier (Fleet-Task 01MB11SHSSQ9JVTKN1QJVKE63K): `st.tierPrompted.<tier>`
-    // is a count (a legacy `true` reads as 1). The first Stop prompts, the second Stop (still not
-    // landed) prompts again; the third Stop stores a machine handoff itself and the next Stop takes
-    // the normal landed/clear path. Once a machine handoff is recorded, never prompt again.
+    // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
+    // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,
+    // Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ — the old 2/3-block ladders and the give-up handoff-write are gone).
     if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
     const top = pending[0];
-    const count = st.tierPrompted[top] === true ? 1 : (Number.isFinite(st.tierPrompted[top]) ? st.tierPrompted[top] : 0);
-    if (count >= 2) {
-    // Third Stop and beyond (count >= 2): store a machine handoff itself, then take the
-    // landed/clear path in THIS Stop — the session may end here, so waiting for a fourth Stop
-    // would leave the seat occupied. A failed write is retried at most MACHINE_MAX_ATTEMPTS
-    // times in total; after that the existing clear path runs anyway (bounded, never stuck).
-    const MACHINE_MAX_ATTEMPTS = 3;
-    const prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
-    // ok alone is not done: only confirmed === true is done. A write whose same-Stop re-check did not
-    // confirm — including legacy states written before the confirmed field existed — must keep
-    // re-checking on later Stops, bounded by the same attempts cap.
-    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === true) return; // confirmed; landed path owns the clear
-    function confirmMachineNote(seat) {
-      invalidateGateMemo();
-      const g2 = gateForSeat(seat);
-      if (g2 && lib.noteCovers(st, g2, newestFireAt)) { gate = g2; landed = g2.path; return true; }
-      return false;
-    }
-    if (prevAttempt && (prevAttempt.attempts || 0) >= MACHINE_MAX_ATTEMPTS) {
-      st.machineHandoff = { ...prevAttempt, exhausted: true };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      handleLanded(Date.now());
-      return;
-    }
-    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed !== true) {
-      const seat = prevAttempt.seat || seatName;
-      if (seat && confirmMachineNote(seat)) {
-        st.machineHandoff = { ...prevAttempt, confirmed: true };
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        handleLanded();
-        return;
-      }
-      st.machineHandoff = { ...prevAttempt, attempts: (prevAttempt.attempts || 0) + 1 };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      return;
-    }
-    let ok = false;
-    let storeSeatName = seatName || null;
-    if (storeSeatName) {
-      const role = storeSeatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
-      ok = writeMachineHandoff(storeSeatName, role, sid, cwd, top).ok;
-    } else {
-      // No fleet seat from the payload: still go through the handoff-note store flow when an
-      // identity can be resolved; otherwise the session handoff file carries git state plus
-      // whatever in-flight fleet state the local sources can see.
-      const member = lib.ownerMember();
-      if (member && require('../scripts/lib/handoff-store.js').validSeat(member)) {
-        storeSeatName = member;
-        ok = writeMachineHandoff(member, 'worker', sid, cwd, top).ok;
-      } else {
-        try {
-          const g = collectGitStatus(cwd);
-          let fleetLine = '在途 fleet 狀態：unknown（無 identity）';
-          try {
-            const src = handoffProfiles().inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid });
-            fleetLine = `在途 fleet 狀態：${JSON.stringify(src)}`;
-          } catch { /* keep unknown */ }
-          const sessionPath = paths[0];
-          fs.mkdirSync(path.dirname(sessionPath), { recursive: true });
-          fs.writeFileSync(sessionPath, `# 機器交接兜底（${top.toUpperCase()} 第三次 Stop）\n\n分支：${g.branch || 'unknown'}\nHEAD：${g.head || 'unknown'}\n未提交：${g.dirty.length ? g.dirty.join('\n') : '（工作樹乾淨）'}\n${fleetLine}\nlanding: none\n`);
-          ok = true;
-        } catch { ok = false; }
-      }
-    }
-    const attempts = (prevAttempt ? (prevAttempt.attempts || 0) : 0) + 1;
-    if (!ok) {
-      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok, confirmed: false, attempts, seat: storeSeatName };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed');
-      return;
-    }
-    // Stored: clear in this same Stop when a fresh re-check confirms a covering note;
-    // otherwise record unconfirmed and let later Stops re-check within the attempts cap.
-    if (storeSeatName) {
-      if (confirmMachineNote(storeSeatName)) {
-        st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: true, attempts, seat: storeSeatName };
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-        handleLanded();
-      } else {
-        st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: false, attempts, seat: storeSeatName };
-        fs.writeFileSync(stateFile, JSON.stringify(st));
-      }
-    } else {
-      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: true, attempts, seat: null };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      landed = paths[0];
-      handleLanded();
-    }
-    return;
-    }
+    // Once per session per tier: a tier already prompted for THIS session stays silent, no matter how
+    // many fires or stops follow (a stale fire that is dropped above leaves the mark in place; the next
+    // climb past the threshold re-prompts only if the session was never prompted for the tier).
+    if (st.tierPrompted[top] === true) return;
     const sessionPath = paths[0];
     if (gate) {
       const role = seatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
       const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${seatName} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
-      st.tierPrompted[top] = count + 1;
-      prompt(`Context ${top.toUpperCase()} 已觸發。${need}${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
+      st.tierPrompted[top] = true;
+      prompt(`Context ${top.toUpperCase()} 已觸發。${need}這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
-    st.tierPrompted[top] = count + 1;
-    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。`
+    st.tierPrompted[top] = true;
+    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。這是提示，同一 session 同一門檻只提示這一次，不會擋你。交接寫完就結束這一輪，清對話會自動送。`
       + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {

@@ -124,3 +124,23 @@ test('WARNING block without a banner is still rejected', () => {
   );
   assert.equal(hasFrame(f), false);
 });
+
+test('codex 0.177 renamed prompt line + WARNING block (real stderr sample)', () => {
+  const sample = path.join(__dirname, 'fixtures/codex-0177-stdin-stderr.txt');
+  assert.equal(hasFrame(sample), true);
+  const r = spawnSync(
+    'bash',
+    ['-c', 'source "$1"; codex_transport_extract_session_id "$2"', 'bash', LIB, sample],
+    { encoding: 'utf8' },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+test('renamed prompt line followed by junk is still rejected', () => {
+  const f = stderrFile(
+    'additional-junk.txt',
+    'Reading additional input from stdin...\nnot a banner\n--------\nbody\n--------\n',
+  );
+  assert.equal(hasFrame(f), false);
+});

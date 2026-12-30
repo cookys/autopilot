@@ -9,6 +9,10 @@
 //   - MCP 已停用：settings.permissions.deny 含 `mcp__<server>__*`
 //   - 技能已停用：settings.skillOverrides[<name>] === 'off'
 // 技能名正規化：`autopilot:handoff` → `handoff`（取最後一個 ':' 之後）。
+// 限制：轉錄行只有 sessionId/cwd 等欄位，沒有席位識別；同一專案目錄被多席
+// 共用時（例：fleet-co 五席）--seat 分不開，只能把整個目錄當一個聯集——
+// 某項只要任一席用過就不會列為未用（對共用設定檔是安全的保守方向）。
+// 要分席得靠每席啟動時帶的設定（不寫共用檔），不在本腳本範圍。
 //
 // Usage: node scripts/seat-unused-tools.js --seat NAME --transcripts-dir DIR
 //          [--days 7] [--now <ISO>] [--skills-dir DIR] [--mcp-servers a,b]
@@ -95,11 +99,41 @@ function collectJsonlFiles(dir, out = []) {
 }
 
 // 只讀 timestamp + tool_use name/input.skill；壞行跳過。
-function scanUsed(transcriptsDir, cutoffMs) {
+// 逐行流式讀（分塊切行，不用 readline：它會把 520MB 無換行的稀疏段
+// 整段累積成一條字串一樣爆）。單行 >32MiB（真實轉錄最長行約 3MB）丟棄
+// 不解析，寧可跳過異常行也不爆記憶體。回傳 Promise。
+const MAX_LINE_BYTES = 32 * 1024 * 1024;
+
+async function* streamLines(file) {
+  let pending = '';
+  let dropping = false;
+  for await (const chunk of fs.createReadStream(file, { encoding: 'utf8' })) {
+    let text = dropping ? '' : pending + chunk;
+    pending = '';
+    if (dropping) {
+      const nl = chunk.indexOf('\n');
+      if (nl === -1) continue;
+      dropping = false;
+      text = chunk.slice(nl + 1);
+    }
+    let start = 0;
+    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', start)) {
+      const line = text.slice(start, nl);
+      start = nl + 1;
+      if (line.length > MAX_LINE_BYTES) continue;
+      yield line;
+    }
+    pending = text.slice(start);
+    if (pending.length > MAX_LINE_BYTES) { pending = ''; dropping = true; }
+  }
+  if (!dropping && pending) yield pending;
+}
+
+async function scanUsed(transcriptsDir, cutoffMs) {
   const usedMcp = new Set();
   const usedSkills = new Set();
   for (const file of collectJsonlFiles(transcriptsDir)) {
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    for await (const line of streamLines(file)) {
       if (!line) continue;
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
@@ -192,7 +226,7 @@ function applySettings(file, result) {
   fs.renameSync(tmp, file);
 }
 
-function main(argv) {
+async function main(argv) {
   const args = parseArgs(argv);
   if (args.help) { process.stdout.write(HELP); return 0; }
   if (!fs.existsSync(args.transcriptsDir)) throw new Error(`transcripts-dir not found: ${args.transcriptsDir}`);
@@ -206,7 +240,7 @@ function main(argv) {
   for (const k of Object.keys(settings.mcpServers || {})) mcpUniverse.add(k);
   const disabled = disabledFromSettings(settings);
 
-  const { usedMcp, usedSkills } = scanUsed(args.transcriptsDir, cutoffMs);
+  const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs);
   const { unusedMcp, unusedSkills } = computeUnused({
     mcpUniverse,
     skillUniverse: skillsUniverse(args.skillsDir),
@@ -231,12 +265,13 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  try {
-    process.exitCode = main(process.argv);
-  } catch (err) {
-    process.stderr.write(`seat-unused-tools: ${err.message}\n`);
-    process.exitCode = 2;
-  }
+  main(process.argv).then(
+    (rc) => { process.exitCode = rc; },
+    (err) => {
+      process.stderr.write(`seat-unused-tools: ${err.message}\n`);
+      process.exitCode = 2;
+    },
+  );
 }
 
 module.exports = {

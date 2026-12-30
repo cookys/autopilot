@@ -126,6 +126,23 @@ test('pure helpers', () => {
   assert.equal(out.skillOverrides.s1, 'off');
 });
 
+test('>512MiB sparse file does not blow the string limit and still lists unused', () => {
+  const { transcripts, skills } = mkFixture();
+  const big = path.join(transcripts, 'big.jsonl');
+  const fd = fs.openSync(big, 'w');
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [] } }) + '\n');
+  // 稀疏擴充到 520MiB：整份讀成字串會撞 V8 上限，流式讀不受影響。
+  fs.ftruncateSync(fd, 520 * 1024 * 1024);
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n');
+  fs.closeSync(fd);
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,late,never', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['fleet', 'grok', 'late']);
+  assert.deepEqual(j.unused_mcp, ['never']);
+});
+
 test('missing transcripts-dir exits 2', () => {
   const r = run(['--seat', 's', '--transcripts-dir', '/definitely/not/here']);
   assert.equal(r.rc, 2);

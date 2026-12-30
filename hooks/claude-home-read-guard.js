@@ -668,12 +668,24 @@ function seatConfigDir() {
     || path.join(process.env.HOME || require('node:os').homedir(), '.claude');
   return realOrLexical(raw);
 }
+// A seat whose config dir is a direct child of HOME/.claude-pools may write its own project's memory/ there, as a
+// default-config seat may under HOME/.claude. A pool is shared by many seats, so when the session's project is
+// known only that one counts: a cd into another repo must not open that repo's memory. Same fixed lexical anchor
+// as the default-config write: p arrives resolved, so a planted link only moves it outside.
+function ownPoolMemory(p, ownRoot, home) {
+  const cfg = seatConfigDir();
+  if (isUnresolvedPath(cfg) || path.dirname(cfg) !== realOrLexical(path.join(home, '.claude-pools'))) return false;
+  const hash = path.basename(ownRoot);
+  const project = process.env.CLAUDE_PROJECT_DIR;
+  if (project && path.resolve(project).replace(/[^a-zA-Z0-9]/g, '-') !== hash) return false;
+  return isOwnProject(p, path.join(cfg, 'projects', hash, 'memory'));
+}
 function exceptionAllows(p, ownRoot, isWrite, envMode) {
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
   if (isWrite) {
     // Write authorization keeps the original default-config boundary: only this seat's
-    // HOME/.claude/projects/<hash>/memory may be written. The CLAUDE_CONFIG_DIR profile exception is
-    // for reads only, so a non-default profile's projects/<ownHash>/memory stays denied. A non-memory
+    // HOME/.claude/projects/<hash>/memory may be written, plus the same directory of the seat's own pool
+    // (ownPoolMemory). Any other CLAUDE_CONFIG_DIR profile is reads only and stays denied. A non-memory
     // write falls through to the card-exception branches (updater) exactly as before.
     // Anchor at a fixed lexical path: resolve only the default config dir, then append
     // projects/<hash> without re-resolving — a symlink planted at projects/<hash> (or any
@@ -684,6 +696,7 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     const defaultOwn = path.join(defaultCfg, 'projects', path.basename(ownRoot));
     const rel = path.relative(defaultOwn, p);
     if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
+    if (ownPoolMemory(p, ownRoot, home)) return true;
   } else {
     // Credential-named files are never allowed through this exception (pools accounts
     // hold login files beside their projects/ tree).

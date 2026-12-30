@@ -641,3 +641,14 @@ test('claim prose ending in failure_scenario= is not a field line and stays MUST
   assert.equal(result.findings[0].demoted_to_note, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(result.findings[0], 'failure_scenario'), false);
 });
+
+// Inline class/class_sites on the same line as the prose (fleet--claude
+// review-1798608584-2800788-8637: valid review judged no_verdict).
+test('inline class and class_sites after prose on one line validate', () => {
+  const text = '🟠 [partial-evidence-lost] MUST-FIX A replay killed by the timeout keeps no evidence. class: incomplete-evidence; class_sites: ["deploy/mirror-min/replay.sh:40", "deploy/mirror-min/replay.sh:42"]; failure_scenario: a candidate times out before its receipt is written.';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].class, 'incomplete-evidence');
+  assert.deepEqual(result.findings[0].class_sites, ['deploy/mirror-min/replay.sh:40', 'deploy/mirror-min/replay.sh:42']);
+});

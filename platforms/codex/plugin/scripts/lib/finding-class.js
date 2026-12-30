@@ -152,18 +152,24 @@ function severityOf(block) {
 }
 
 function parseClassBlock(block) {
-  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n]+)/i.exec(block);
+  // class / class_sites may sit inline after prose on the same line
+  // ("... prose. class: x; class_sites: [...]; failure_scenario: ..."),
+  // not only at line start.
+  const classMatch = /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/i.exec(block);
   let sites = [];
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
   if (sitesMatch) {
     const rawSites = sitesMatch[1].trim();
-    if (rawSites.startsWith('[')) {
+    const arrayMatch = /^\[[\s\S]*?\]/.exec(rawSites);
+    if (arrayMatch) {
       try {
-        const parsed = JSON.parse(rawSites);
+        const parsed = JSON.parse(arrayMatch[0]);
         sites = Array.isArray(parsed) ? parsed : [];
       } catch (_err) {
         sites = [];
       }
+    } else if (rawSites.startsWith('[')) {
+      sites = [];
     } else {
       sites = rawSites.split(/[\s,]+/).filter(Boolean);
     }

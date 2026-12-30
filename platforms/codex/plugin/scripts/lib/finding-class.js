@@ -171,16 +171,28 @@ function extractJsonArray(raw) {
   return null;
 }
 
+// Last inline `class: value` match in text (for when no line-start field).
+function lastInlineClass(text) {
+  const re = /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/gi;
+  let match;
+  let last = null;
+  while ((match = re.exec(text)) !== null) last = match;
+  return last;
+}
+
 function parseClassBlock(block) {
   // class / class_sites may sit inline after prose on the same line
   // ("... prose. class: x; class_sites: [...]; failure_scenario: ..."),
   // not only at line start.
   // Prefer a standalone class field at line start; only fall back to an
   // inline one so prose mentioning "class:" cannot shadow the real field.
-  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(block)
-    || /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/i.exec(block);
-  let sites = [];
+  // When class_sites is present, only search before it, taking the last
+  // match there: the real field sits immediately before class_sites.
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
+  const classScope = sitesMatch ? block.slice(0, sitesMatch.index) : block;
+  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(classScope)
+    || lastInlineClass(classScope);
+  let sites = [];
   if (sitesMatch) {
     const rawSites = sitesMatch[1].trim();
     const arrayText = extractJsonArray(rawSites);

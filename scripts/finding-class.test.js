@@ -671,3 +671,10 @@ test('prose mentioning class: does not shadow the standalone class field', () =>
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.findings[0].class, 'incorrect-crash');
 });
+
+test('inline class immediately before class_sites wins over earlier prose class:', () => {
+  const text = '🟠 [inline-class-shadowed] MUST-FIX the class: old-value; was renamed. class: intended-value; class_sites: ["a.js:1"]';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'intended-value');
+});

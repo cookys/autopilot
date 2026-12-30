@@ -21,7 +21,9 @@ const path = require('path');
 // on the second server. When the stashed socket's basename is `fleet-seatops`,
 // rewrite it to the sibling `fleet` socket in the same directory before
 // restoring; pid/session components and TMUX_TMPDIR handling are unchanged.
-// Any other socket name restores exactly as stashed.
+// Any other socket name restores exactly as stashed. A rewritten socket also
+// drops TMUX_PANE: pane ids are per-server, so a pane from the legacy server
+// would silently target an unrelated pane on the fleet server.
 function singleServerTmux(stashed) {
   const comma = stashed.indexOf(',');
   const socket = comma === -1 ? stashed : stashed.slice(0, comma);
@@ -38,7 +40,9 @@ function tmuxEnv(env) {
     const sandboxMatch = !!env.FLEET_TMUX_SANDBOX && env.FLEET_TMUX_SANDBOX === env.TMUX_TMPDIR;
     const stashMatch = !!env.FLEET_TMUX_STASH_TMPDIR && env.FLEET_TMUX_STASH_TMPDIR === env.TMUX_TMPDIR;
     if (sandboxMatch || stashMatch) {
-      result.TMUX = singleServerTmux(env.FLEET_TMUX);
+      const restored = singleServerTmux(env.FLEET_TMUX);
+      if (restored !== env.FLEET_TMUX) delete result.TMUX_PANE;
+      result.TMUX = restored;
       if (env.FLEET_TMUX_TMPDIR) result.TMUX_TMPDIR = env.FLEET_TMUX_TMPDIR;
       else delete result.TMUX_TMPDIR;
     }

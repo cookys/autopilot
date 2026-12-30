@@ -65,7 +65,7 @@ test('tmux environment helper rewrites a stashed fleet-seatops socket to fleet',
   const stashed = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,2982065,0', TMUX_TMPDIR: '/sb', FLEET_TMUX_STASH_TMPDIR: '/sb', TMUX_PANE: '%1' });
   const result = tmuxEnv(stashed);
   assert.equal(result.TMUX, '/tmp/tmux-1002/fleet,2982065,0');
-  assert.equal(result.TMUX_PANE, '%1');
+  assert.equal(Object.hasOwn(result, 'TMUX_PANE'), false, 'pane ids are per-server; legacy pane context dropped on rewrite');
   // Sandbox-proof path rewrites too.
   const sandboxed = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,7,2', TMUX_TMPDIR: '/sb2', FLEET_TMUX_SANDBOX: '/sb2', FLEET_TMUX_TMPDIR: '/real-tmpdir' });
   assert.equal(tmuxEnv(sandboxed).TMUX, '/tmp/tmux-1002/fleet,7,2');

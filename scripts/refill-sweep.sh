@@ -1202,6 +1202,10 @@ lock_ids=""
 # longer checked for liveness" are separate).
 lock_count_ids=""
 digest_total=0
+# Sweep-wide start counter for the gateway headroom (GATEWAY_IN_FLIGHT +
+# SWEEP_STARTED): per-seat `started` resets each sweep_seat, so without this
+# every seat could budget against the same in-flight count and overshoot.
+SWEEP_STARTED=0
 digest_unreadable=0
 running_counts=""
 board_json=""
@@ -1270,19 +1274,26 @@ case "$LIVE_MINUTES" in
   ''|*[!0-9]*) echo "refill-sweep: REFILL_SWEEP_LIVE_MINUTES must be a non-negative integer, got: $LIVE_MINUTES" >&2; exit 2 ;;
 esac
 LIVE_WINDOW_SECS=$((LIVE_MINUTES * 60))
-# The digest-lock TTL used to date a lock row without an acquire time from its
-# expires_at. The live dispatch path (dispatch-hetero.sh) takes digest locks
-# with --ttl 86400; dispatch-refill.sh uses a shorter 6000. Dating from the
-# SHORTER TTL put the derived acquire time in the future for every hetero
-# lock (all rows are live forever, stale-own never fired, dead locks never
-# released — 01MATKAC9X5G9PBB9PMWDXQ44C). Date from the LONGER TTL: a
-# dispatch-refill lock then looks younger than it is (fail closed, counted),
-# a hetero lock older than the live window becomes stale and is judged by
-# the liveness signals in digest_hold_reason. Read from dispatch-hetero.sh
-# so the two cannot drift; fallback is the shipped 86400.
+# The digest-lock TTLs used to date a lock row without an acquire time from
+# its expires_at. The live dispatch path (dispatch-hetero.sh) takes digest
+# locks with --ttl 86400; dispatch-refill.sh uses a shorter 6000. Dating
+# every row from the SHORT TTL put the derived acquire time in the future
+# for every hetero lock (all rows live forever, stale-own never fired, dead
+# locks never released — 01MATKAC9X5G9PBB9PMWDXQ44C). Dating every row from
+# the LONG TTL instead would age a fresh short-TTL lock ~22 h into the past
+# and let a still-live dispatch-refill lock reach the stale-own release path
+# on unreadable liveness. So the classifier picks by REMAINING lifetime:
+# expires within the short TTL => short-TTL lock, else hetero lock. A hetero
+# lock in its last short-TTL seconds dates as fresh (fail-closed: kept and
+# counted) and expires out of the list on its own. Both TTLs are read from
+# their dispatch scripts so the two cannot drift.
 REFILL_LOCK_TTL_SECS="$(grep -m1 -E 'lock acquire "digest:.*--ttl [0-9]+' "$SELF_DIR/dispatch-hetero.sh" 2>/dev/null | grep -oE -- '--ttl [0-9]+' | head -1 | cut -d' ' -f2 | tr -cd '0-9')"
 case "$REFILL_LOCK_TTL_SECS" in
   ''|*[!0-9]*) REFILL_LOCK_TTL_SECS=86400 ;;
+esac
+REFILL_LOCK_TTL_SHORT_SECS="$(grep -m1 -E '^LOCK_TTL_SECS=' "$REFILL_SH" 2>/dev/null | cut -d= -f2 | tr -cd '0-9')"
+case "$REFILL_LOCK_TTL_SHORT_SECS" in
+  ''|*[!0-9]*) REFILL_LOCK_TTL_SHORT_SECS=6000 ;;
 esac
 case "$WAKE_SECS" in
   ''|*[!0-9]*) echo "refill-sweep: REFILL_SWEEP_WAKE_SECS must be a non-negative integer, got: $WAKE_SECS" >&2; exit 2 ;;
@@ -1570,8 +1581,9 @@ lock_rows="$(refill_node_retry node -e '
   try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
   catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
   const windowSecs = Number(process.argv[2]) || 0;
-  const lockTtl = Number(process.argv[3]) || 6000;
-  const ids = new Set(String(process.argv[4] || "").split(/\s+/).filter(Boolean));
+  const lockTtl = Number(process.argv[3]) || 86400;
+  const shortTtl = Number(process.argv[4]) || 6000;
+  const ids = new Set(String(process.argv[5] || "").split(/\s+/).filter(Boolean));
   const now = Date.now() / 1000;
   // The same row-time parser dispatch-hetero uses for digest locks: a positive integer epoch
   // or a UTC Z string that survives the round-trip; anything else is no time at all.
@@ -1600,7 +1612,10 @@ lock_rows="$(refill_node_retry node -e '
     } else {
       const exp = timeEpoch(row.expires_at);
       if (Number.isNaN(exp)) status = "indeterminate";
-      else status = (now - (exp - lockTtl) <= windowSecs) ? "live" : "stale";
+      // Remaining lifetime picks the TTL (see the REFILL_LOCK_TTL_SECS
+      // comment): a lock expiring within the short TTL is a dispatch-refill
+      // lock; anything longer-lived is a dispatch-hetero lock.
+      else { const ttl = (exp - now <= shortTtl) ? shortTtl : lockTtl; status = (now - (exp - ttl) <= windowSecs) ? "live" : "stale"; }
     }
     if (status !== "stale") { console.log(id + "\t" + status); continue; }
     // Stale: releasable only when provably held by this courier — the hub mine flag, or the
@@ -1608,7 +1623,7 @@ lock_rows="$(refill_node_retry node -e '
     const ours = row.mine === true || (typeof row.holder === "string" && ids.has(row.holder));
     console.log(id + "\tstale-" + (ours && memberIsSelf(row.member) ? "own" : "foreign"));
   }
-' "$lock_file" "$LIVE_WINDOW_SECS" "$REFILL_LOCK_TTL_SECS" "$SWEEP_ID_TOKENS")" || lock_rc=$?
+' "$lock_file" "$LIVE_WINDOW_SECS" "$REFILL_LOCK_TTL_SECS" "$REFILL_LOCK_TTL_SHORT_SECS" "$SWEEP_ID_TOKENS")" || lock_rc=$?
 if [ "$lock_rc" -ne 0 ]; then
   refill_record_node_fail shared "node lock list" "$lock_rc"
   echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2
@@ -2591,7 +2606,7 @@ sweep_seat() { # <member>
   # counted as in-flight wedged the machine at cap while the gateway ran 6/92
   # (01MATKAC9X5G9PBB9PMWDXQ44C). Board unreadable -> digest_total fallback.
   local machine_used
-  if [ -n "$GATEWAY_IN_FLIGHT" ]; then machine_used=$((GATEWAY_IN_FLIGHT + started)); else machine_used=$((digest_total + started)); fi
+  if [ -n "$GATEWAY_IN_FLIGHT" ]; then machine_used=$((GATEWAY_IN_FLIGHT + SWEEP_STARTED)); else machine_used=$((digest_total + started)); fi
   local machine_headroom=$((MACHINE_CAP - machine_used))
   [ "$machine_headroom" -ge 0 ] || machine_headroom=0
   if [ "$start_budget" -gt "$machine_headroom" ]; then start_budget="$machine_headroom"; fi
@@ -2843,7 +2858,7 @@ sweep_seat() { # <member>
         # machine census with it, so the next seat in this walk budgets against the updated
         # total (the walk runs sweep_seat in the sweep's own shell — see the row-file capture).
         digest_total=$((digest_total + 1))
-        # The starts ledger keeps its shape: one row per start, same keys as before.
+        SWEEP_STARTED=$((SWEEP_STARTED + 1))
         printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
         echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
         if [ "$RESIDENT" -eq 1 ]; then

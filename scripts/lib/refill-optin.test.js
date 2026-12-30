@@ -136,4 +136,8 @@ test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
   assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: 'no auto refill' }), true)
   assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: '自動開工' }), false)
   assert.equal(isAutoOpenDenied({}), false)
+  // Structured done_when shapes count too: array items and {items: [...]}.
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: '不要自動開' }] }), true)
+  assert.equal(isAutoOpenDenied({ doneWhen: { items: [{ text: 'do not auto' }] } }), true)
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: 'cmd true =~ ok' }] }), false)
 })

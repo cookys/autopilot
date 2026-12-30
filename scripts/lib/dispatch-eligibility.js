@@ -135,10 +135,15 @@ function eligibilityVerdict(row, ctx) {
     const mark = refillMark(row, c.optin.list)
     decidedMark = mark
     if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin', detail: noRefillOptinDetail(mark) }
+    // An unreadable / malformed opt-in list may hide an explicit `no` entry:
+    // unmarked rows stay refused then (fail closed). A readable or missing
+    // list cannot hide a `no`, so default-on applies below.
+    if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
+    }
     // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked is eligible unless
     // the ticket itself says 不要自動開 (checked below against queue row +
-    // task show). The old cmd-done_when / wait / list-status default gate is
-    // removed; list unreadability no longer suppresses an unmarked row.
+    // task show). The old cmd-done_when / wait default gate is removed.
     let effRow = row
     let shown = null
     // The queue row carries only the title; body / done_when live in `task

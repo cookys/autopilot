@@ -231,11 +231,14 @@ test('default 4: non-boolean weird values never default in', () => {
   }
 })
 
-test('default 5: unreadable / bad_format list no longer suppresses an unmarked row', () => {
+test('default 5: unreadable / bad_format list still suppresses an unmarked row (fail closed)', () => {
+  // The list may hide an explicit `no` entry; a readable/missing list cannot.
   for (const st of ['unreadable', 'bad_format']) {
     const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => CMD_SHOW },
       approvals: () => ({ status: 'ok', approvals: [] }) }
-    assert.equal(eligibilityVerdict(row({}), ctx).ok, true, st)
+    const v = eligibilityVerdict(row({}), ctx)
+    assert.equal(v.ok, false, st)
+    assert.equal(v.detail, 'refill_ok_unmarked', st)
   }
 })
 

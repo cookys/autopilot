@@ -181,7 +181,10 @@ function isAutoOpenDenied(row, shown) {
   const textOf = (r) => {
     if (!r || typeof r !== 'object') return ''
     const t = r.task && typeof r.task === 'object' ? r.task : r
-    return [t.title, t.body, t.done_when, t.doneWhen].filter((v) => typeof v === 'string').join('\n')
+    // done_when may be a string, an array, or {items: [...]} — flatten all
+    // shapes (doneWhenItemTexts) so a structured item saying 不要自動開
+    // is seen too, not just a plain-string done_when.
+    return [t.title, t.body].filter((v) => typeof v === 'string').concat(doneWhenItemTexts(r)).join('\n')
   }
   return AUTO_OPEN_DENY_RE.test(textOf(row) + '\n' + textOf(shown))
 }

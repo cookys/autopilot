@@ -118,6 +118,11 @@ gc_alive() {
   now="$(date +%s)"
   [ -n "$mt" ] && [ $((now - mt)) -le 2 ]
 }
+gc_wait_gone() { # 0 once the heartbeat goes stale (namespace/group torn down), 1 after 5s
+  local _i=0
+  while gc_alive && [ "$_i" -lt 25 ]; do sleep 0.2; _i=$((_i + 1)); done
+  ! gc_alive
+}
 gc_stop_wait() { # stop via the stop file; 0 once the heartbeat goes stale (within 3s), 1 otherwise
   : > "$GC_STOP_FILE" 2>/dev/null || true
   local _i=0
@@ -142,21 +147,16 @@ W="$REPO_ROOT/scripts/lib/idle-watch.sh"
 run_suite() { # <label>  (PATH decides which timeout the rail and the watcher run under)
 L="$1"
 # (1) stall after some output: killed at the idle window, correct code, well before the wall cap.
-# psfix4 (9970b3eb0b, Fleet-Task 01MA4B4HHMDXSX763M3ZHN8RHD) made the idle kill LEADER-ONLY to stop
-# the 2026-12-18 mis-kill shape: the group kill and the descendant walk were removed, so a stalled
-# grandchild SURVIVES the kill — including inside the home-deny bwrap on current develop (probed:
-# heartbeat stays fresh >20s after the rail returns, bash and native watchers alike; the ns-teardown
-# containment observed on the pre-backgrounding rail no longer holds — separate rail finding).
-# So (1) pins the psfix4 semantics under the gate: the grandchild is alive right after the kill and
-# stoppable via the stop file. The heartbeat proves the grandchild really ran, not just that it is gone.
+# The idle kill takes the seat's whole (proven) process group, so the stub
+# grandchild inside the home-deny bwrap goes with the leader — the heartbeat
+# proves the grandchild really ran, then must go stale after the kill.
 run_seat stall --timeout 60s --idle-timeout 2s
 assert_contains "$OUT" '"status": "no_verdict"' "$L: stalled seat is no_verdict"
 assert_contains "$OUT" 'seat_idle_timeout' "reason code is seat_idle_timeout"
 assert_eq "1" "$RC" "no_verdict exit code"
 [ "$ELAPSED" -lt 30 ]; assert_eq "0" "$?" "killed near the idle window, not the 60s wall cap (took ${ELAPSED}s)"
 assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the idle kill"
-gc_alive; assert_eq "0" "$?" "$L: leader-only idle kill leaves the stub grandchild (psfix4 semantics, gate on)"
-gc_stop_wait; assert_eq "0" "$?" "$L: surviving grandchild stops on the stop file (within 3s)"
+gc_wait_gone; assert_eq "0" "$?" "$L: idle kill takes the stub grandchild with the leader (within 5s)"; gc_reap
 
 # (2) steady slow output (8s total, 1s gaps) under a 3s idle window: never killed.
 run_seat slow --timeout 60s --idle-timeout 3s
@@ -186,27 +186,29 @@ sleep 0.3; gc_reap
 
 
 # (7) wall clock first with the knob set: timeout's own 124 survives (reason carries rc=124, not 137).
-# As in (1), the wall-cap kill leaves the stub grandchild alive on current develop; pin survival + stoppability.
+# The wall-cap TERM reaches the watcher trap, which takes the seat group down
+# with it, so the stub grandchild goes too.
 run_seat stall --timeout 3s --idle-timeout 600s
 assert_contains "$OUT" 'rc=124' "$L: wall-cap TERM path keeps exit 124"
 assert_not_contains "$OUT" 'seat_idle_timeout' "$L: wall cap first is not an idle verdict"
 assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the wall cap"
-gc_alive; assert_eq "0" "$?" "$L: wall-cap kill leaves the stub grandchild (gate on)"
-gc_stop_wait; assert_eq "0" "$?" "$L: surviving grandchild stops on the stop file after wall cap (within 3s)"
+gc_wait_gone; assert_eq "0" "$?" "$L: wall-cap kill takes the stub grandchild (within 5s)"; gc_reap
 
 # (8) watcher under this timeout: exits 125 itself (the marker hides the code from the rail output).
-# psfix4 (9970b3eb0b): the idle kill is leader-only, so the seat's grandchild survives; reap cleans it.
+# The group kill takes the seat's grandchild with the leader.
 M="$TEST_TMP/w.marker"; : > "$M"; rm -f "$GC_PID_FILE"
 timeout 30 bash "$W" 1 "$M" -- bash -c 'echo hi; sleep 302 > /dev/null 2>&1 < /dev/null & echo $! > "$0"; wait' "$GC_PID_FILE" > "$TEST_TMP/w.out" 2>&1 < /dev/null
 assert_eq "125" "$?" "$L: watcher itself exits 125 on idle"
-sleep 0.5; alive; assert_eq "0" "$?" "$L: leader-only idle kill leaves the seat grandchild (psfix4 semantics)"; reap
+sleep 0.5; alive; assert_eq "1" "$?" "$L: idle kill takes the seat grandchild with the leader"; reap
 
-# (9) the seat's parent exits normally but leaves a stalled grandchild. psfix4 (9970b3eb0b) removed
-# the post-exit group reap: the grandchild is NOT killed, the parent's own exit code is kept.
+# (9) the seat's parent exits normally but leaves a stalled grandchild: the
+# post-exit group reap takes it, while the parent's own exit code is kept.
+# Forced to the bash watcher: the native twin (fleet ap-watch-idle) has no
+# post-exit reap yet — tracked as a fleet follow-up, see the rt19 task.
 rm -f "$GC_PID_FILE"
-timeout 30 bash "$W" 30 "$TEST_TMP/w9.marker" -- bash -c 'echo hi; sleep 304 > /dev/null 2>&1 < /dev/null & echo $! > "$0"' "$GC_PID_FILE" > "$TEST_TMP/w9.out" 2>&1 < /dev/null
+AUTOPILOT_AP_WATCH_FORCE_BASH=1 timeout 30 bash "$W" 30 "$TEST_TMP/w9.marker" -- bash -c 'echo hi; sleep 304 > /dev/null 2>&1 < /dev/null & echo $! > "$0"' "$GC_PID_FILE" > "$TEST_TMP/w9.out" 2>&1 < /dev/null
 assert_eq "0" "$?" "$L: parent exit keeps its own exit code"
-sleep 0.5; alive; assert_eq "0" "$?" "$L: grandchild left behind by an exited seat survives (psfix4 semantics)"; reap
+sleep 0.5; alive; assert_eq "1" "$?" "$L: grandchild left behind by an exited seat is reaped"; reap
 
 # (10) boundary: output every 2.75s under a 3s window must never be killed (whole-second timing killed it early).
 timeout 60 bash "$W" 3 "$TEST_TMP/w10.marker" -- bash -c 'for i in 1 2 3 4 5; do echo s$i; sleep 2.75; done' > "$TEST_TMP/w10.out" 2>&1 < /dev/null

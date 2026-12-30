@@ -1614,8 +1614,12 @@ lock_rows="$(refill_node_retry node -e '
       if (Number.isNaN(exp)) status = "indeterminate";
       // Remaining lifetime picks the TTL (see the REFILL_LOCK_TTL_SECS
       // comment): a lock expiring within the short TTL is a dispatch-refill
-      // lock; anything longer-lived is a dispatch-hetero lock.
-      else { const ttl = (exp - now <= shortTtl) ? shortTtl : lockTtl; status = (now - (exp - ttl) <= windowSecs) ? "live" : "stale"; }
+      // lock; anything longer-lived is a dispatch-hetero lock. The live
+      // window is clock-skew tolerance: a fresh short-TTL lock whose
+      // remaining lifetime is shortTtl plus at most a window (a 1 s skew
+      // pushes it just past shortTtl) still dates as short, never as a
+      // 22 h-old long-TTL lock — fail-closed, kept and counted.
+      else { const ttl = (exp - now <= shortTtl + windowSecs) ? shortTtl : lockTtl; status = (now - (exp - ttl) <= windowSecs) ? "live" : "stale"; }
     }
     if (status !== "stale") { console.log(id + "\t" + status); continue; }
     // Stale: releasable only when provably held by this courier — the hub mine flag, or the
@@ -1956,6 +1960,7 @@ seat_queue_rows() {
       // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
       // approvals` are fetched here, only for rows passing every other judgment.
       const { spawnSync } = require("child_process");
+      const { isAutoOpenDenied, shownRefillOkDenied } = require(process.argv[6]);
       const fs = require("fs");
       const path = require("path");
       const showCacheDir = process.argv[8] || "";
@@ -1998,7 +2003,7 @@ seat_queue_rows() {
         if (status !== 0 || !stdout) return null;
         const start = stdout.indexOf("{"); const end = stdout.lastIndexOf("}");
         if (start === -1 || end <= start) return null;
-        try { const j = JSON.parse(stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+        try { const j = JSON.parse(stdout.slice(start, end + 1)); if (!j || typeof j !== "object" || Array.isArray(j) || Object.keys(j).length === 0) return null; if (j.task && typeof j.task === "object" && !Array.isArray(j.task)) { if (Object.keys(j.task).length === 0 && Object.keys(j).length === 1) return null; return { ...j, task: j.task }; } return j; } catch { return null; }
       };
       const approvalsFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -2050,6 +2055,18 @@ seat_queue_rows() {
         if (!verdict.ok) {
           if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason, ...(verdict.detail ? { detail: verdict.detail } : {}) });
           continue;
+        }
+        // Explicit opt-in is not a bypass: a marked (in) ticket whose body
+        // says 不要自動開, or whose show row carries refill_ok:false, is
+        // refused too (01MATKAC9X5G9PBB9PMWDXQ44C). showFor is cached, so
+        // this re-read costs no extra fleet call.
+        if (!knownRunning.has(id)) {
+          const shownAgain = showFor(id);
+          // The unmarked deny is already judged by eligibility; this second
+          // check covers only what eligibility does not: an explicit
+          // opt-in deny text and a content-layer refill_ok:false.
+          if (shownAgain && verdict.mark === "in" && isAutoOpenDenied(r, shownAgain)) { reasons.push({ id, reason: "no_refill_optin", detail: "auto_open_denied" }); continue; }
+          if (shownAgain && shownRefillOkDenied(shownAgain)) { reasons.push({ id, reason: "no_refill_optin", detail: "refill_ok_false" }); continue; }
         }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
@@ -2137,17 +2154,21 @@ else
 fi
 rm -f "$board_err"
   # Machine-cap basis: the gateway's actual in-flight count, read once per
-  # sweep from the board just read. Empty (board failed / no gateway total)
-  # leaves the digest census as the fail-closed fallback in the starts block.
+  # sweep from the board just read. Cleared before the read so a stale
+  # value from an earlier read can never survive; only a successful,
+  # numeric read sets it — an unreadable read stays empty and the starts
+  # block fails closed instead of falling back to the smaller digest count.
+  GATEWAY_IN_FLIGHT=""
   if [ -n "$board_json" ]; then
-    local _gw_file _gw_rc=0
+    local _gw_file _gw_rc=0 _gw_out=""
     _gw_file="$(refill_json_spill board-gw "$board_json")" || _gw_file=""
     if [ -n "$_gw_file" ]; then
-      GATEWAY_IN_FLIGHT="$(refill_node_retry node -e '
+      _gw_out="$(refill_node_retry node -e '
         try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           if (j && j.gateway && j.gateway.ok === true && Number.isSafeInteger(j.gateway.total_in_use) && j.gateway.total_in_use >= 0) process.stdout.write(String(j.gateway.total_in_use));
         } catch {}' "$_gw_file")" || _gw_rc=$?
-      [ "$_gw_rc" -ne 0 ] && GATEWAY_IN_FLIGHT=""
+      case "$_gw_out" in ''|*[!0-9]*) _gw_out="" ;; esac
+      if [ "$_gw_rc" -eq 0 ] && [ -n "$_gw_out" ]; then GATEWAY_IN_FLIGHT="$_gw_out"; fi
     fi
   fi
 }
@@ -2602,11 +2623,11 @@ sweep_seat() { # <member>
   if [ -n "$GATE_SLOTS" ] && [ "$start_budget" -gt "$GATE_SLOTS" ]; then start_budget="$GATE_SLOTS"; fi
   # Machine headroom is judged against the gateway's ACTUAL in-flight count
   # (GATEWAY_IN_FLIGHT, read once per sweep from the board), moved by every
-  # start this sweep makes — NOT the digest-lock census: leaked ACTIVE locks
-  # counted as in-flight wedged the machine at cap while the gateway ran 6/92
-  # (01MATKAC9X5G9PBB9PMWDXQ44C). Board unreadable -> digest_total fallback.
+  # start this sweep makes. An unreadable gateway count is NOT replaced by
+  # the digest-lock census (a smaller count that could exceed MACHINE_CAP):
+  # the round stops instead (fail-closed).
   local machine_used
-  if [ -n "$GATEWAY_IN_FLIGHT" ]; then machine_used=$((GATEWAY_IN_FLIGHT + SWEEP_STARTED)); else machine_used=$((digest_total + started)); fi
+  if [ -n "$GATEWAY_IN_FLIGHT" ]; then machine_used=$((GATEWAY_IN_FLIGHT + SWEEP_STARTED)); else machine_used=$((MACHINE_CAP + 1)); notes="gateway_unreadable"; fi
   local machine_headroom=$((MACHINE_CAP - machine_used))
   [ "$machine_headroom" -ge 0 ] || machine_headroom=0
   if [ "$start_budget" -gt "$machine_headroom" ]; then start_budget="$machine_headroom"; fi

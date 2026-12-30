@@ -21,8 +21,8 @@ const fs = require('fs');
 process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
 BOARD
 export REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js"
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
-board_live() { printf '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":%s},{"seat":"ns/box/beta","gw_in_flight":0}]}\n' "$1" > "$FAKE_DIR/board"; }
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+board_live() { printf '{"gateway":{"ok":true,"total_in_use":%s},"seats":[{"seat":"ns/box/alpha","gw_in_flight":%s},{"seat":"ns/box/beta","gw_in_flight":0}]}\n' "$1" "$1" > "$FAKE_DIR/board"; }
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 printf 'called\n' >> "$FAKE_DIR/fleet-calls"
@@ -116,11 +116,11 @@ make_locks 8
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight digest locks block with zero gateway'
 assert_file_absent "$FAKE_DIR/refill-called" 'live case: eight digest locks never dispatch'
-board_live 0
+board_live 92
 make_locks 92
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"running":92' 'case2: ninety-two digest locks counted'
-assert_contains "$out" '"reason":"machine_cap"' 'case2: machine cap reason'
+assert_contains "$out" '"reason":"machine_cap"' 'case2: machine cap reason (gateway total_in_use 92)'
 assert_not_contains "$out" '"reason":"per_seat_cap"' 'case2: machine cap precedes the per-seat cap'
 # case2b. The machine cap is fleet-wide: one digest owned by ANOTHER seat (beta) with a cap of
 # one must report machine_cap on an otherwise empty seat (alpha). Negative control: remove the
@@ -143,7 +143,7 @@ FLEET
 chmod +x "$FAKE_DIR/fleet"
 make_locks 0
 printf '{"name":"digest:01E1E1E1E1E1E1E1E1E1E1E1E1","state":"ACTIVE","holder":"other-courier"}\n' > "$FAKE_DIR/locks"
-board_live 0
+board_live 1
 out="$(AUTOPILOT_REFILL_MACHINE_CAP=1 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"running":0' 'case2b: another seat digest is not this seat running'
 assert_contains "$out" '"reason":"machine_cap"' 'case2b: fleet-wide digest count hits the machine cap'
@@ -762,7 +762,7 @@ make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"manifest":8' 'live case: eight manifests counted when gateway unreadable'
 assert_contains "$out" '"live_source":"unreadable"' 'live case: manifest cap retains unreadable source'
-assert_contains "$out" '"reason":"per_seat_cap"' 'live case: eight manifests block when gateway unreadable'
+assert_contains "$out" '"reason":"gateway_unreadable"' 'live case: eight manifests block when gateway unreadable (fail-closed, no digest fallback)'
 assert_file_absent "$FAKE_DIR/refill-called" 'live case: unreadable gateway with eight manifests never dispatches'
 rm -f "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS"/live-*.manifest.json
 mv "$FAKE_DIR/queue.saved" "$FAKE_DIR/queue"
@@ -826,7 +826,7 @@ assert_contains "$out" '"startable":3' 'live_error: the healthy round still coun
 # go red — the row would carry the warning line instead.
 make_locks 0
 cat > "$FAKE_DIR/board.js" <<'BOARD'
-process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}');
+process.stdout.write('{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}');
 process.stderr.write('warning: skipping corrupted cache entry\n');
 process.stderr.write('free(): invalid next size (normal)\n');
 process.exit(0);
@@ -884,7 +884,7 @@ assert_eq "$(grep -c 'gateway' "$TEST_TMP/gw-ml-stderr" 2>/dev/null || true)" '1
 # with that warning and a healthy gateway payload: the read must be ACCEPTED (live_source
 # gateway, no live_error, candidates intact). Negative control: restore the bare `corrupted`
 # alternative and this block goes red — the read would be discarded as a crash.
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 cat > "$FAKE_DIR/board.js" <<'BOARD'
 const fs = require('fs');
 process.stderr.write('warning: skipping corrupted cache entry\n');
@@ -905,7 +905,7 @@ BOARD
 # Review 01MA8HYZGPG01RVYYJ25502X8A: record_seat_error replaced the inherited board diagnostic,
 # so that seat's row lost the shared failure despite the every-row guarantee. Negative control:
 # revert to plain assignment and the alpha row below goes red (the shared diagnostic gone).
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 cat > "$FAKE_DIR/board.js" <<'BOARD'
 process.stderr.write('free(): invalid next size (normal)\n');
 process.exit(134);
@@ -1040,8 +1040,9 @@ assert_contains "$out" '"seat":"ns/box/alpha"' 'census-unreadable: the seat row 
 assert_contains "$out" "\"id\":\"$CENSUS_OK\"" 'census-unreadable: the readable ticket stays a dispatchable candidate'
 # The unreadable lock still occupies a machine slot: the census counts it (fail-closed census).
 printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
+board_live 1
 out="$(AUTOPILOT_REFILL_MACHINE_CAP=1 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
-assert_contains "$out" '"reason":"machine_cap"' 'census-unreadable: the unreadable digest lock still counts toward the machine cap'
+assert_contains "$out" '"reason":"machine_cap"' 'census-unreadable: machine cap at gateway total_in_use 1'
 # Restore the default fleet stub for the cases below.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
@@ -1102,7 +1103,7 @@ chmod +x "$LQ_DIR/fleet"
 cat > "$LQ_DIR/board.js" <<'BOARD'
 const fs = require('fs');
 fs.appendFileSync(process.env.LQ_DIR + '/board-calls', 'called\n');
-process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}\n');
+process.stdout.write('{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}\n');
 BOARD
 cat > "$LQ_DIR/gitbin/git" <<GIT
 #!/usr/bin/env bash
@@ -1573,9 +1574,10 @@ assert_contains "$(cat "$FALLBACK_DIR/stderr")" 'seat opens at its cap' 'slots-f
 # The machine cap is fleet-wide and independent of the gateway read: with the census at the
 # cap, a fallback seat still names machine_cap (the old fallback note suppressed it).
 make_locks 1
+board_live 1
 out="$(env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_REFILL_MACHINE_CAP=1 AUTOPILOT_LOCAL_SLOTS_CMD='false' AUTOPILOT_FLEET_BIN="$FALLBACK_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"; rc=$?
 assert_eq "$rc" '0' 'slots-fallback+machine_cap: the dry-run sweep exits 0'
-assert_contains "$out" '"reason":"machine_cap"' 'slots-fallback+machine_cap: the machine cap still names the round on a fallback seat'
+assert_contains "$out" '"reason":"machine_cap"' 'slots-fallback+machine_cap: the machine cap still names the round on a fallback seat (gateway total_in_use 1)'
 assert_contains "$out" '"slots_unreadable_fallback":true' 'slots-fallback+machine_cap: the diagnostic field survives beside the cap reason'
 make_locks 0
 # ---- child live unreadable: the row reports null, never 0 ---------------------------------------------
@@ -1633,4 +1635,72 @@ out="$(AUTOPILOT_FLEET_BIN="$CONTROL_DIR/fleet" bash "$SCRIPT" --repo-root "$REP
 assert_eq "$rc" '0' 'child-live (control): the dry-run sweep exits 0'
 assert_contains "$out" '"live_child":0' 'child-live (control): a readable empty list is 0'
 assert_not_contains "$out" 'live_child_unreadable' 'child-live (control): no unreadable flag on a real read'
+# ---- matkac seven: show / opt-in / lock TTL / gateway fail-closed -------------------------------
+# One fleet stub whose `task show` answers per ticket id ($3).
+MATKAC_DIR="$TEST_TMP/matkac"
+mkdir -p "$MATKAC_DIR"
+cat > "$MATKAC_DIR/fleet" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') cat "$MATKAC_DIR/locks" 2>/dev/null || printf '\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show')
+    case "\$3" in
+      01QQQQQQQQQQQQQQQQQQQQQQQQ) exit 1 ;;
+      01MATKAC9X5G9PBB9PMWDXQ44D) printf '{"task":{"title":"ok","body":"不要自動開"}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44E) printf '{"task":{"title":"ok","body":"ok","refill_ok":false}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44F) printf '{"assignee":{"member":"alpha"},"task":{"title":"ok","body":"ok","assignee":{"member":"alpha"}}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44G) printf '{"title":"不要自動開","task":{"title":"ok","body":"ok"}}\n' ;;
+      *) printf '{"task":{"title":"ok","body":"ok"}}\n' ;;
+    esac ;;
+  'tasks --assignee') cat "$MATKAC_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$MATKAC_DIR/fleet"
+printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+board_live 0
+: > "$MATKAC_DIR/locks"
+# matkac-1: show fails for an unmarked ticket -> show_unreadable, never opened.
+printf '%s\n' '[{"task_id":"01QQQQQQQQQQQQQQQQQQQQQQQQ","state":"open","title":"unmarked show-fail","priority":"P1"}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"show_unreadable"' 'matkac-1: unmarked ticket with failed show is refused'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01QQQQQQQQQQQQQQQQQQQQQQQQ'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-1: show-failed ticket is not a candidate'; fi
+# matkac-2: explicit refill_ok:true but the body says 不要自動開 -> refused.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44D","state":"open","title":"explicit deny","priority":"P1","refill_ok":true}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-2: explicit opt-in with 不要自動開 body is refused'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44D'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-2: denied explicit ticket is not a candidate'; fi
+# matkac-3: queue unmarked, but the show row carries refill_ok:false -> refused.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44E","state":"open","title":"content false","priority":"P1"}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-3: content-layer refill_ok:false refuses an unmarked ticket'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44E'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-3: content-false ticket is not a candidate'; fi
+# matkac-5: a fresh short-TTL lock (remaining 6001 s, 1 s past the short TTL) must stay live,
+# not be dated 22 h old by the long TTL. Control: remaining 6001 with the tolerance is live.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44F","state":"open","title":"fresh lock","priority":"P1","refill_ok":true}]' > "$MATKAC_DIR/queue"
+node -e 'const fs=require("fs"); const exp=Math.floor(Date.now()/1000)+6001; fs.writeFileSync(process.argv[1], JSON.stringify({name:"digest:01MATKAC9X5G9PBB9PMWDXQ44F",state:"ACTIVE",holder:"other-courier",expires_at:exp})+"\n");' "$MATKAC_DIR/locks"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"running":1' 'matkac-5: lock remaining 6001 s (1 s clock skew) stays live, not stale'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44F'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-5: fresh-lock ticket is not re-dispatched'; fi
+: > "$MATKAC_DIR/locks"
+# matkac-6/7: gateway ok but no total_in_use -> fail-closed gateway_unreadable (no digest
+# fallback); a readable total_in_use at the cap -> machine_cap (success path kept).
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44F","state":"open","title":"gateway unreadable","priority":"P1","refill_ok":true}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"gateway_unreadable"' 'matkac-6: missing gateway total stops the round instead of digest fallback'
+board_live 92
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" AUTOPILOT_REFILL_MACHINE_CAP=92 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"machine_cap"' 'matkac-7: readable total_in_use 92 at cap is honoured (success read kept)'
+board_live 0
+# matkac-8: show carries the deny only in the OUTER title; the nested task is harmless and
+# the queue row is opted in. showFor must keep the outer layer or the deny is dropped.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44G","state":"open","title":"outer deny","priority":"P1","refill_ok":true}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-8: outer-layer 不要自動開 refuses an opted-in ticket'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44G'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-8: outer-deny ticket is not a candidate'; fi
 finalize_test

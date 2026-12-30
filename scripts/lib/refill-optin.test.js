@@ -6,7 +6,7 @@ const test = require('node:test')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, refillMark, hasCmdDoneWhen, defaultRefillEligible } = require('./refill-optin.js')
+const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, refillMark, hasCmdDoneWhen, defaultRefillEligible, isAutoOpenDenied, shownRefillOkDenied } = require('./refill-optin.js')
 
 const ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
 const ID2 = '01BBBBBBBBBBBBBBBBBBBBBBBB'
@@ -151,4 +151,28 @@ test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
   // Nested task shape: the camelCase doneWhenItems key must count too
   // (codex diff-only review of a7c11ef7a5c..58b3b2e0bdf).
   assert.equal(isAutoOpenDenied({}, { task: { doneWhenItems: [{ text: '不要自動開' }] } }), true)
+})
+
+test('matkac-1: unreadable / empty show refuses the default (fail-closed)', () => {
+  const cmd = { done_when_items: [{ text: 'cmd git log -1 =~ feature' }] }
+  assert.equal(defaultRefillEligible(cmd, null, 'ok'), false, 'show failed (null) must not fall back to the queue row')
+  assert.equal(defaultRefillEligible(cmd, undefined, 'ok'), false, 'show missing must refuse')
+  assert.equal(defaultRefillEligible(cmd, {}, 'ok'), false, 'empty show object must refuse')
+  assert.equal(defaultRefillEligible(cmd, { task: {} }, 'ok'), false, 'empty nested task must refuse')
+})
+
+test('matkac-3: content-layer refill_ok:false in the show row denies', () => {
+  assert.equal(shownRefillOkDenied({ refill_ok: false }), true)
+  assert.equal(shownRefillOkDenied({ task: { refill_ok: false } }), true)
+  assert.equal(shownRefillOkDenied({ refill_ok: true }), false)
+  assert.equal(shownRefillOkDenied({}), false)
+  assert.equal(shownRefillOkDenied(null), false)
+})
+
+test('matkac-4: outer title/body is scanned together with the nested task', () => {
+  assert.equal(isAutoOpenDenied({ title: '不要自動開', task: { title: 'ok', body: 'ok' } }), true, 'outer title deny counts')
+  assert.equal(isAutoOpenDenied({ body: '不要自動開', task: { title: 'ok', body: 'ok' } }), true, 'outer body deny counts')
+  assert.equal(isLiveService({ title: '重啟線上服務', task: { title: 'ok', body: 'ok' } }), true, 'outer title live-service counts')
+  assert.equal(isLiveService({ body: '換金鑰', task: { title: 'ok', body: 'ok' } }), true, 'outer body live-service counts')
+  assert.equal(isAutoOpenDenied({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok' } }), false)
 })

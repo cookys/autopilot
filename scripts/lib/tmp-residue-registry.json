@@ -1614,6 +1614,13 @@
    "owner": "scripts/tests/changelog-union.test.js",
    "retention_days": 1,
    "reason": "Throwaway git repo of the CHANGELOG union-merge test (two branches each adding a line under ## Unreleased, merged with the real .gitattributes); the test's finally block rmSync's it, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "guard-deny-replay-*",
+   "kind": "scratch",
+   "owner": "scripts/guard-deny-replay.js",
+   "retention_days": 1,
+   "reason": "Per-run isolated env dir (AUTOPILOT_GATE_DENY_LOG/AUTOPILOT_GATE_MODE_LOG/XDG_STATE_HOME) for replaying denied guard calls against old/new guards; removed by the finally rmSync, age-reaped if the process is killed."
   }
  ]
 }

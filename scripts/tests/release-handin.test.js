@@ -699,6 +699,7 @@ test('(9b) --apply --showcase-dir with no operator line clears the stale descrip
     seat: SEAT, title: '舊頁', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
   }));
+  fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
   const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a');
   const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
     '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],
@@ -710,6 +711,38 @@ test('(9b) --apply --showcase-dir with no operator line clears the stale descrip
   assert.strictEqual(row.showcase.cleared, true, JSON.stringify(row));
   const onDisk = JSON.parse(fs.readFileSync(path.join(showcaseDir, 'SHOWCASE.json'), 'utf8'));
   assert.deepStrictEqual(onDisk.log, ['其餘一', '其餘二']);
+});
+
+
+test('(9c) --apply --showcase-dir clear failure skips publishing, hand-in still succeeds', (t) => {
+  const fx = setup([TASK_LIVE_A]);
+  t.after(() => fs.rmSync(fx.dir, { recursive: true, force: true }));
+  const showcaseDir = path.join(fx.dir, 'showcase-demo');
+  fs.mkdirSync(showcaseDir);
+  const specFile = path.join(showcaseDir, 'SHOWCASE.json');
+  fs.writeFileSync(specFile, JSON.stringify({
+    seat: SEAT, title: '舊頁', updated_at: '2026-12-30T00:00:00+08:00',
+    log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
+  }));
+  fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
+  fs.chmodSync(specFile, 0o444); // readable, not writable: the clear must fail loudly
+  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a');
+  try {
+    const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
+      '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],
+      { ...fx.env, SHOWCASE_PUBLISH_BIN: noLine.pub });
+    assert.strictEqual(applied.status, 0, applied.stderr);
+    const doc = JSON.parse(applied.stdout);
+    const row = doc.rows.find((r) => r.task_id === TASK_LIVE_A);
+    assert.strictEqual(row.applied, true, JSON.stringify(row));
+    assert.strictEqual(row.showcase.clear_failed, true, JSON.stringify(row));
+    assert.strictEqual(row.showcase_publish.status, 'skipped', JSON.stringify(row));
+    const writes = logLines(fx.tasksFile).filter((w) => w[2] === TASK_LIVE_A);
+    assert.strictEqual(writes.length, 1, 'hand-in went out exactly once');
+    assert.strictEqual(writes[0][1], 'result');
+  } finally {
+    fs.chmodSync(specFile, 0o644);
+  }
 });
 
 test('handin scratch logs are not tracked', () => {

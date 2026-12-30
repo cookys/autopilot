@@ -55,7 +55,7 @@ test('integration: produced SHOWCASE.json passes the portal publisher gate', () 
   assert.deepStrictEqual(JSON.parse(check.stdout.trim()), []);
 });
 
-const { refreshShowcaseFromHandin } = require('./showcase-from-handin');
+const { refreshShowcaseFromHandin, publishShowcaseDir } = require('./showcase-from-handin');
 
 test('refresh: valid line + image updates the page, stale description gone', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
@@ -80,6 +80,7 @@ test('refresh: no valid line removes the stale description and does not invent o
     seat: 'ns/courier/member', title: 't', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
   }));
+  fs.writeFileSync(path.join(dir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
   const out = refreshShowcaseFromHandin({
     dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -93,4 +94,77 @@ test('refresh: no valid line removes the stale description and does not invent o
   assert.deepStrictEqual(refreshShowcaseFromHandin({
     dir: empty, result: { handin_text: 'Used: n/a' }, attachments: [], meta: { title: 't', seat: 's', updatedAt: '2026-12-30T23:45:00+08:00' },
   }), { written: false, cleared: false });
+});
+
+test('refresh clear is idempotent: only a description we wrote is removed, twice in a row', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const first = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+  });
+  assert.strictEqual(first.cleared, true);
+  const afterFirst = JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'));
+  const second = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:47:00+08:00' },
+  });
+  assert.deepStrictEqual(second, { written: false, cleared: false });
+  const afterSecond = JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'));
+  assert.deepStrictEqual(afterSecond.log, afterFirst.log, 'second clear must not delete unrelated log entries');
+});
+
+test('refresh clear never touches a first log entry it did not write', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  fs.writeFileSync(path.join(dir, 'SHOWCASE.json'), JSON.stringify({
+    seat: 'ns/courier/member', title: 't', updated_at: '2026-12-30T00:00:00+08:00',
+    log: ['人手寫的第一條', '其餘一', '其餘二'], images: [],
+  }));
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  assert.deepStrictEqual(out, { written: false, cleared: false });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8')).log,
+    ['人手寫的第一條', '其餘一', '其餘二']);
+});
+
+test('refresh clear reports write failure instead of silently keeping the stale description', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const file = path.join(dir, 'SHOWCASE.json');
+  fs.chmodSync(file, 0o444);
+  try {
+    const out = refreshShowcaseFromHandin({
+      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+    });
+    assert.strictEqual(out.cleared, false);
+    assert.strictEqual(out.clear_failed, true, JSON.stringify(out));
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+});
+
+test('publishShowcaseDir resolves a relative dir to absolute before setting cwd', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-rel-'));
+  fs.mkdirSync(path.join(parent, 'demo'));
+  const record = path.join(parent, 'argv.txt');
+  const pub = path.join(parent, 'fake-pub');
+  fs.writeFileSync(pub, ['#!/bin/sh', `printf '%s' "$1" > ${JSON.stringify(record)}`, 'echo "published /open/0123456789abcdef0123456789abcdef"', ''].join('\n'), { mode: 0o755 });
+  const prev = process.cwd();
+  try {
+    process.chdir(parent);
+    const out = publishShowcaseDir('demo', { SHOWCASE_PUBLISH_BIN: pub });
+    assert.strictEqual(out.status, 'published', JSON.stringify(out));
+    assert.strictEqual(fs.readFileSync(record, 'utf8'), path.join(parent, 'demo'));
+  } finally {
+    process.chdir(prev);
+  }
 });

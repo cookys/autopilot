@@ -178,3 +178,18 @@ test('(11) extensionless program names, bare backtick fragments and single-segme
   assert.deepStrictEqual(validateOperatorLine('操作員開網址就可以看'), { ok: true });
   assert.strictEqual(applyOperatorLine('前行\n給操作員看：改了 Makefile\n後行'), '前行\n後行');
 });
+
+test('(12) Chinese-adjacent tokens are boundaries too: Makefile / /etc glued to Chinese still fail', () => {
+  for (const sentence of [
+    '修改了Makefile。',
+    '更新了/etc設定',
+    '見了app.ts之後',
+    '改了src/app目錄',
+    '跑了`npm`完畢',
+  ]) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+  assert.deepStrictEqual(validateOperatorLine('頁面已上線'), { ok: true });
+});

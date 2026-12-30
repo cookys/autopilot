@@ -78,40 +78,61 @@ function writeShowcaseSpec(root, spec) {
 
 // The production entry: refresh <dir>/SHOWCASE.json from a hand-in result.
 // Valid line -> the spec is written (log[0] = the sentence, images[0] = the
-// first image attachment). No valid line -> the stale description (the first
-// log entry of the previous write) is removed from the existing file, so an
-// old sentence never survives a hand-in that no longer carries one; the
-// hand-in itself is never blocked by this. Returns { written, cleared }.
+// first image attachment), and the sentence is recorded in a sidecar
+// (`operator-line.json` next to SHOWCASE.json) so a later clear can tell a
+// description WE wrote from a hand-written first log entry. No valid line ->
+// only when the current log[0] matches the sidecar do we drop it; otherwise
+// the file is left alone, so clearing twice never eats unrelated entries.
+// A clear write failure is reported as clear_failed: the caller must skip
+// publishing the unchanged file. The hand-in itself is never blocked.
+// `dir` is normalized to an absolute path first: a relative dir must not be
+// resolved again against the publisher's own cwd (demo/demo).
+const SIDECAR = 'operator-line.json';
+
 function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
+  const absDir = path.resolve(String(dir || '.'));
   const spec = buildShowcaseSpec({
     ...meta,
     handinText: result && typeof result.handin_text === 'string' ? result.handin_text : '',
     attachments,
   });
   if (spec) {
-    writeShowcaseSpec(dir, spec);
+    writeShowcaseSpec(absDir, spec);
+    fs.writeFileSync(path.join(absDir, SIDECAR), `${JSON.stringify({ sentence: spec.log[0] })}\n`, 'utf8');
     return { written: true, cleared: false, spec };
   }
-  const file = path.join(String(dir || ''), 'SHOWCASE.json');
+  const file = path.join(absDir, 'SHOWCASE.json');
+  let data;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (data && Array.isArray(data.log) && data.log.length > 0) {
-      data.log = data.log.slice(1);
-      fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-      return { written: true, cleared: true };
-    }
-  } catch { /* no existing spec, or unreadable: nothing stale to remove */ }
-  return { written: false, cleared: false };
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return { written: false, cleared: false }; } // no existing spec: nothing stale
+  let marker;
+  try {
+    marker = JSON.parse(fs.readFileSync(path.join(absDir, SIDECAR), 'utf8'));
+  } catch { marker = null; }
+  if (!data || !Array.isArray(data.log) || data.log.length === 0
+    || !marker || data.log[0] !== marker.sentence) {
+    return { written: false, cleared: false }; // not a description we wrote: do not touch it
+  }
+  data.log = data.log.slice(1);
+  try {
+    fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  } catch (error) {
+    return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
+  }
+  try { fs.rmSync(path.join(absDir, SIDECAR), { force: true }); } catch { /* marker is best-effort */ }
+  return { written: true, cleared: true };
 }
 
 // Publish <dir> through the embedded publisher (the same resolution as
 // showcase-publish.js). Never throws: { status, url?, detail? }.
 function publishShowcaseDir(dir, env = process.env) {
   try {
-    const resolved = showcasePublish.resolvePublisherBin({ env, repo: dir });
+    const absDir = path.resolve(String(dir || '.'));
+    const resolved = showcasePublish.resolvePublisherBin({ env, repo: absDir });
     if (!resolved.ok) return { status: 'publisher_missing', detail: resolved.detail };
-    const result = spawnSync(resolved.bin, [dir], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, cwd: dir, env,
+    const result = spawnSync(resolved.bin, [absDir], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, cwd: absDir, env,
     });
     if (!result || result.error) return { status: 'failed', detail: String(result && result.error ? result.error.message : 'publisher failed to start') };
     const status = result.status === null ? 1 : result.status;

@@ -506,7 +506,11 @@ function applyRow(fleetBin, row, opts) {
           attachments: opts.showcaseAttachments,
           meta: { title: opts.showcaseTitle || '交件成果', seat: opts.seat, updatedAt: new Date().toISOString() },
         });
-        row.showcase_publish = sfh.publishShowcaseDir(opts.showcaseDir);
+        // A failed clear leaves the stale description in the file: do not
+        // publish it. The hand-in itself already succeeded.
+        row.showcase_publish = row.showcase.clear_failed
+          ? { status: 'skipped', detail: 'clear_failed' }
+          : sfh.publishShowcaseDir(opts.showcaseDir);
       } catch (error) {
         row.showcase_error = String(error.message || error);
       }

@@ -31,19 +31,24 @@ const LINE_RE = /^[ \t]*給操作員看[：:](.*)$/;
 // An operator-facing sentence carries no machine identifiers:
 const TASK_ID_RE = /\b[0-9A-Z]{26}\b/; // 26-char fleet ticket id
 const COMMIT_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{7,40}(?![0-9a-fA-F])/; // standalone 7..40 hex sha
+// Token boundaries: a preceding/following character is a boundary unless it
+// is a word/path character ([A-Za-z0-9_./-]). Chinese and punctuation count
+// as boundaries, so `修改了Makefile。` and `更新了/etc設定` are caught too.
+const BOUND_L = '(?<![A-Za-z0-9_./-])';
+const BOUND_R = '(?![A-Za-z0-9_-])';
 // Program / file name: a filename carrying a code or doc extension, in any
 // path form (bare `app.ts`, `src/app.tsx`, `../lib/x.py`).
-const FILE_RE = /[\w./-]+\.(?:js|mjs|cjs|ts|tsx|jsx|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|lua|pl|r|vue|json|md|html|css|toml|yaml|yml)/;
+const FILE_RE = new RegExp(`${BOUND_L}[\\w./-]+\\.(?:js|mjs|cjs|ts|tsx|jsx|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|lua|pl|r|vue|json|md|html|css|toml|yaml|yml)${BOUND_R}`);
 // A path form with no extension (`src/app`, `scripts/`, `./lib`): a slash
 // inside a word-like token is a path, not prose.
-const PATH_RE = /[\w.-]+\/[\w./-]*/;
+const PATH_RE = new RegExp(`${BOUND_L}[\\w.-]+\\/[\\w./-]*`);
 // A single-segment absolute path (`/etc`, `/usr/local`): a leading slash
 // followed by word-like segments is a filesystem path, not prose.
-const ABS_PATH_RE = /(?:^|[\s"'`(/])\/[\w.-]+(?:\/[\w.-]+)*/;
+const ABS_PATH_RE = new RegExp(`${BOUND_L}\\/[\\w.-]+(?:\\/[\\w.-]+)*`);
 // Well-known extensionless program files: `Makefile`, `Dockerfile` (with or
 // without a `.prod`-style suffix), `README`, `LICENSE`, `Jenkinsfile` ...
-const KNOWN_FILE_RE = /(?:^|[\s"'`(/])(?:Makefile|Dockerfile|README|LICENSE|LICENCE|CHANGELOG|Jenkinsfile|Vagrantfile|Gemfile|Rakefile|Brewfile|Procfile|CMakeLists\.txt)(?:\.[\w-]+)?(?:[\s"'`):;,.]|$)/i;
-const DOTFILE_RE = /(?:^|[\s"'`(/])\.(?:gitignore|dockerignore|env|npmrc|nvmrc)(?:\s|$)/i;
+const KNOWN_FILE_RE = new RegExp(`${BOUND_L}(?:Makefile|Dockerfile|README|LICENSE|LICENCE|CHANGELOG|Jenkinsfile|Vagrantfile|Gemfile|Rakefile|Brewfile|Procfile|CMakeLists\\.txt)(?:\\.[\\w-]+)?${BOUND_R}`, 'i');
+const DOTFILE_RE = new RegExp(`${BOUND_L}\\.(?:gitignore|dockerignore|env|npmrc|nvmrc)(?:\\s|$)`, 'i');
 // Backticks mark a code fragment: a `/`- or `.`-leading token inside them is a path even when the
 // file-name regex above would need an extension to see it (a bare `scripts/` directory or `./`).
 const BACKTICK_RE = /`([^`]*)`/g;

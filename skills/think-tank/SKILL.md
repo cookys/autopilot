@@ -87,7 +87,7 @@ Read codebase context relevant to the topic (architecture docs, domain skills, r
 
 ### Step 3: Parallel Dispatch
 
-**Model routing**: resolve the three family slots via `scripts/resolve-dispatch.sh --role trio` (three runner:model lines from `scripts/lib/routing-table.json` `trio`, one per family; use only lines marked `available:true`). Assign roles to slots first (three-agent run: one role per slot; six-agent run: two roles per slot), each role using its slot's engine; do not hardcode a routing table in this file, and do not override the resolver's choice with a manually picked engine. Use `mode: "plan"`.
+**Model routing**: resolve the three family slots by walking `implementer_order` (then `foreman_order`) in `scripts/lib/routing-table.json` in order, taking the first row of each distinct family (family looked up in `implementer_engines`); assign roles to slots first (three-agent run: one role per slot; six-agent run: two roles per slot) and resolve each slot with `scripts/resolve-dispatch.sh --role think-tank-role --engine <key>` using that row's key, roles sharing a slot using that slot's engine. Do not hardcode a routing table in this file, and do not select any engine outside those two order fields. Use `mode: "plan"`.
 
 Spawn all roles simultaneously (6 or 3), each agent gets:
 - Role prompt (see [references/role-prompts.md](references/role-prompts.md))

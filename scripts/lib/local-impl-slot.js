@@ -864,10 +864,27 @@ async function slotsFromHttp(urlStr, env = process.env, families = LOCAL_FAMILIE
   // bare GET with 401, so the query carries the endpoint's own key — the
   // tokenEnv's env value, which stays in this process and is never printed —
   // plus the seat lane when the endpoint is marked no_token.
+  // Origin gate (review 01MATKAC9X5G9PBB9PMWDXQ44C, MUST-FIX 2): the key
+  // travels ONLY to the endpoint's own origin. The slots URL may come from
+  // AUTOPILOT_LOCAL_SLOTS_URL / local_slots_url — an override can name a
+  // foreign origin, and a Bearer / x-api-key sent there hands the key to it.
+  // A cross-origin URL is queried BARE rather than failed: the read still
+  // answers for an intentionally-different slots service, nothing secret
+  // leaves for the foreign origin, and the baseUrl-derived default URL is
+  // same-origin by construction, so the default path is untouched. Withholding
+  // the key does not withhold trust from the answer either — a bare foreign
+  // body is read exactly like a keyed one; the gate is about the credential,
+  // not the data.
   const info = endpointInfo(env);
   const token = info && info.tokenEnv && env[info.tokenEnv] ? String(env[info.tokenEnv]) : '';
   const lane = info ? probeLaneValue(info.endpoint || '', env) : '';
-  const res = await httpGet(urlStr, HTTP_TIMEOUT_MS, token, lane);
+  let queryToken = '';
+  if (token && info && info.baseUrl) {
+    try {
+      queryToken = new URL(urlStr).origin === new URL(info.baseUrl).origin ? token : '';
+    } catch { queryToken = ''; }
+  }
+  const res = await httpGet(urlStr, HTTP_TIMEOUT_MS, queryToken, lane);
   if (!res || res.error === 'timeout') return queryFailed('gateway', 'timeout');
   if (res.error) return queryFailed('gateway', 'unreachable');
   if (res.status !== 200) {

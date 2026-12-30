@@ -1545,9 +1545,13 @@ done
 # ---- slots-unreadable fallback: PER_SEAT unset + unreadable read opens the seat at its cap ------------
 # 01MATKAC9X5G9PBB9PMWDXQ44C + PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A): an unreadable
 # gateway free count no longer starts nothing for the seat. The seat opens at its cap
-# (capacity_live + MAX_PER_SEAT), the row names slots_unreadable_fallback, and the
-# gateway lease at dispatch time decides whether it is really full. Against the old
-# behaviour (cap="" -> slots_unreadable, no candidates) every assertion below is red.
+# (capacity_live + MAX_PER_SEAT) and the diagnostic is a dedicated row field
+# (slots_unreadable_fallback:true) — NEVER a notes/reasons entry, because notes non-empty
+# is the start gate: naming the fallback there handed the seat a cap that never starts
+# (review 01MATKAC9X5G9PBB9PMWDXQ44C). The gateway lease at dispatch time decides whether
+# it is really full. Negative control: putting the diagnostic back into notes turns the
+# machine_cap assertion below red (the fallback note suppresses the cap check) and puts
+# the reason string back in the row.
 FALLBACK_DIR="$TEST_TMP/slots-fallback"
 mkdir -p "$FALLBACK_DIR"
 printf '[{"task_id":"01H2H2H2H2H2H2H2H2H2H2H2H2","state":"open","title":"fallback ticket","priority":"P1","refill_ok":true}]\n' > "$FALLBACK_DIR/queue"
@@ -1556,7 +1560,7 @@ cat > "$FALLBACK_DIR/fleet" <<STUB
 case "\$1 \$2" in
   'directory --local') printf 'alpha state=live\n' ;;
   'whoami ') printf '  ns/box/alpha\n' ;;
-  'lock list') printf '\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FALLBACK_DIR/queue" ;;
@@ -1568,11 +1572,20 @@ make_locks 0
 board_live 0
 out="$(env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_LOCAL_SLOTS_CMD='false' AUTOPILOT_FLEET_BIN="$FALLBACK_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$FALLBACK_DIR/stderr")"; rc=$?
 assert_eq "$rc" '0' 'slots-fallback: the dry-run sweep exits 0'
-assert_contains "$out" '"reason":"slots_unreadable_fallback"' 'slots-fallback: the row names the absent forecast'
+assert_contains "$out" '"startable":1' 'slots-fallback: the unreadable read leaves the seat startable (the cap opens, not the note)'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'slots-fallback: the diagnostic is a dedicated row field'
+assert_not_contains "$out" '"reason":"slots_unreadable_fallback"' 'slots-fallback: the diagnostic never enters the notes/reasons start gate'
 assert_contains "$out" '"title":"fallback ticket"' 'slots-fallback: the opted-in ticket stays a candidate'
 assert_contains "$out" '"per_seat_cap":2' 'slots-fallback: the seat opens at its cap (capacity 0 + MAX_PER_SEAT 2)'
 assert_contains "$(cat "$FALLBACK_DIR/stderr")" 'seat opens at its cap' 'slots-fallback: the forecast gap is named on stderr'
-assert_not_contains "$out" '"reason":"slots_unreadable"' 'slots-fallback: the old no-starts reason is gone'
+# The machine cap is fleet-wide and independent of the gateway read: with the census at the
+# cap, a fallback seat still names machine_cap (the old fallback note suppressed it).
+make_locks 1
+out="$(env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_REFILL_MACHINE_CAP=1 AUTOPILOT_LOCAL_SLOTS_CMD='false' AUTOPILOT_FLEET_BIN="$FALLBACK_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"; rc=$?
+assert_eq "$rc" '0' 'slots-fallback+machine_cap: the dry-run sweep exits 0'
+assert_contains "$out" '"reason":"machine_cap"' 'slots-fallback+machine_cap: the machine cap still names the round on a fallback seat'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'slots-fallback+machine_cap: the diagnostic field survives beside the cap reason'
+make_locks 0
 # ---- child live unreadable: the row reports null, never 0 ---------------------------------------------
 # An unreadable `fleet child live` must not print live_child 0 (a 0 would claim "no
 # children" on evidence that could not be read): the row carries "live_child":null and
@@ -1601,6 +1614,10 @@ assert_contains "$out" '"live_child":null' 'child-live (unreadable): the row rep
 assert_contains "$out" '"live_child_unreadable":true' 'child-live (unreadable): the flag is set'
 assert_not_contains "$out" '"live_child":0' 'child-live (unreadable): an unreadable read is never printed as 0'
 assert_contains "$(cat "$CHILD_DIR/stderr")" 'child live unreadable' 'child-live (unreadable): the failure is named on stderr'
+# live_source names the BOARD read's source (gateway/unreadable), never the child read's:
+# a failed child read with a healthy board still reports live_source gateway — the two
+# sources stay separate (review 01MATKAC9X5G9PBB9PMWDXQ44C item 3).
+assert_contains "$out" '"live_source":"gateway"' 'child-live (unreadable): live_source still reflects the board read, not the child failure'
 # Control: a readable EMPTY child list is a real read — 0, no flag.
 CONTROL_DIR="$TEST_TMP/child-live-ok"
 mkdir -p "$CONTROL_DIR"

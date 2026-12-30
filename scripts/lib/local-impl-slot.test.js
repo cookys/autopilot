@@ -484,6 +484,64 @@ test('the slots query carries the endpoint key: 401 without it, the free count w
   } finally { srv.close(); }
 });
 
+test('a same-origin slots override still carries the endpoint key', async () => {
+  // Review 01MATKAC9X5G9PBB9PMWDXQ44C: the key rides only to the endpoint's own origin.
+  // An override that stays same-origin (path differs from baseUrl only) keeps the keyed read.
+  const TOKEN = 'slots-same-origin-test-token';
+  const requests = [];
+  const srv = http.createServer((req, res) => {
+    requests.push({ auth: req.headers.authorization || '', apiKey: req.headers['x-api-key'] || '' });
+    const gated = req.headers.authorization === `Bearer ${TOKEN}` && req.headers['x-api-key'] === TOKEN;
+    if (!gated) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"unauthorized"}'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"free":2,"draining":false}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const env = readyEnv({
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: `http://127.0.0.1:${port}/v1`,
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: TOKEN,
+      AUTOPILOT_LOCAL_SLOTS_URL: `http://127.0.0.1:${port}/v1/local/slots`,
+    });
+    const decided = await slotDecision({ env, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(decided.choose, true, 'the same-origin override keeps the keyed read answering');
+    assert.equal(decided.local_slots.free, 2);
+    assert.equal(requests[0].auth, `Bearer ${TOKEN}`, 'the same-origin query sent the key as Bearer');
+    assert.equal(requests[0].apiKey, TOKEN, '...and as x-api-key');
+  } finally { srv.close(); }
+});
+
+test('a cross-origin slots URL never receives the endpoint key', async () => {
+  // Review 01MATKAC9X5G9PBB9PMWDXQ44C (MUST-FIX 2): an AUTOPILOT_LOCAL_SLOTS_URL /
+  // local_slots_url override naming a FOREIGN origin must not receive the endpoint key.
+  // The read still goes out bare (the gate is about the key, not the query); the foreign
+  // host's answer is not trusted with a credential it does not own. Fake token only.
+  const TOKEN = 'slots-foreign-origin-test-token';
+  const foreignRequests = [];
+  const foreignSrv = http.createServer((req, res) => {
+    foreignRequests.push({ auth: req.headers.authorization || '', apiKey: req.headers['x-api-key'] || '' });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"free":1,"draining":false}');
+  });
+  await new Promise((r) => foreignSrv.listen(0, '127.0.0.1', r));
+  try {
+    // readyEnv's endpoint origin is http://127.0.0.1:9/v1 — nothing listens there; the
+    // slots override names a different origin (a live ephemeral port), so the origins differ.
+    const env = readyEnv({
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: TOKEN,
+      AUTOPILOT_LOCAL_SLOTS_URL: `http://127.0.0.1:${foreignSrv.address().port}/v1/local/slots`,
+    });
+    const decided = await slotDecision({ env, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(foreignRequests.length, 1, 'the foreign origin was queried exactly once');
+    assert.equal(foreignRequests[0].auth, '', 'no Bearer key reached the foreign origin');
+    assert.equal(foreignRequests[0].apiKey, '', 'no x-api-key reached the foreign origin');
+    // The bare read still answers: withholding the key does not withhold the query.
+    assert.equal(decided.choose, true);
+    assert.equal(decided.local_slots.free, 1);
+  } finally { foreignSrv.close(); }
+});
+
 test('local_slots_cmd may print the gateway JSON', async () => {
   const payload = JSON.stringify({
     endpoints: [{ id: 'gpu-cmd', state: 'up', free_for_caller: 1, models: { qwen: {} } }],

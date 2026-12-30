@@ -75,8 +75,9 @@
 # dispatchable list). When AUTOPILOT_REFILL_PER_SEAT is unset the per-seat cap is the local
 # gateway's free-slot count, read per seat via scripts/lib/local-impl-slot.js (the same reader
 # the dispatch-refill --target path uses); gateway unreadable no longer stops the seat (PM
-# ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): it opens at its cap (slots_unreadable_fallback) and
-# the gateway lease at dispatch time decides. An explicitly set env still wins.
+# ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): it opens at its cap and the row carries a dedicated
+# slots_unreadable_fallback diagnostic (never the notes start gate); the gateway lease at
+# dispatch time decides. An explicitly set env still wins.
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
 #
@@ -2232,7 +2233,7 @@ sweep_seat() { # <member>
   # sweep's base repo root, exactly as the command-substitution capture used to guarantee.
   local REPO_ROOT="$REPO_ROOT"
   local seat="$member"
-  local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
+  local running=0 started=0 startable=0 reason="" notes="" slots_fallback_diag="" reason_json="" queue_json="" queue_ok=0
   local m="" cid="" candidates="[]" start_ids=""
   # Seat-local error: every seat starts from the SHARED board error (the sweep-global LIVE_ERROR
   # stays read-only in here), so this seat's own failure never overwrites the shared value: a
@@ -2508,9 +2509,11 @@ sweep_seat() { # <member>
   # runs are not deducted twice. Unreadable no longer starts nothing (PM ruling
   # 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the seat opens at its cap — capacity_live + MAX_PER_SEAT,
   # the seat's own headroom bound — and whether it is really full is decided by the gateway
-  # lease at dispatch time; the row's reasons say the forecast was absent. A seat with an
-  # explicitly set cap never pays for the read. The free count is read here but only folded
-  # into cap once capacity_live is known, below.
+  # lease at dispatch time; the unreadable read is a dedicated row diagnostic
+  # (slots_fallback_diag -> slots_unreadable_fallback:true), NEVER a note: a non-empty notes
+  # is the start gate, so naming the fallback there would leave the seat holding a cap that
+  # never starts. A seat with an explicitly set cap never pays for the read. The free count
+  # is read here but only folded into cap once capacity_live is known, below.
   local cap="$PER_SEAT" gateway_free="" gateway_rc=0
   if [ -z "$cap" ]; then
     gateway_free="$(sweep_gateway_free)" || gateway_rc=$?
@@ -2529,9 +2532,12 @@ sweep_seat() { # <member>
       cap=$((capacity_live + gateway_free))
     else
       # Gateway unreadable: open at the seat cap. cap is NEVER left empty — the lease at
-      # dispatch time is the gate, the forecast is only a forecast.
+      # dispatch time is the gate, the forecast is only a forecast. The diagnostic goes to
+      # slots_fallback_diag (the row's dedicated slots_unreadable_fallback field), NOT to
+      # notes: notes non-empty is the start gate, and writing it here would hand the seat a
+      # cap that never starts (review 01MATKAC9X5G9PBB9PMWDXQ44C).
       cap=$((capacity_live + MAX_PER_SEAT))
-      [ -n "$notes" ] || notes="slots_unreadable_fallback"
+      slots_fallback_diag=1
       echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); seat opens at its cap, the lease decides" >&2
       sweep_notify_pm_slots_unreadable "$seat" "$gateway_rc"
     fi
@@ -2568,9 +2574,9 @@ sweep_seat() { # <member>
   [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # A capped seat starts nothing this round — the same gate the retired fill loop's
   # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
-  # "no headroom" apart from "no startable ticket". A gateway-unreadable seat already named
-  # a note (slots_unreadable_fallback) and carries a concrete cap, so it never reaches here
-  # with an empty cap.
+  # "no headroom" apart from "no startable ticket". A gateway-unreadable seat names no note
+  # (slots_fallback_diag is the row's diagnostic field, never the start gate) and carries a
+  # concrete cap, so both cap checks run for it like for any other seat.
   if [ -z "$notes" ] && { [ -z "$cap" ] || [ "$capacity_live" -ge "$cap" ]; }; then
     notes="per_seat_cap"
   fi
@@ -2844,7 +2850,7 @@ sweep_seat() { # <member>
   # flag valid even when that walk never did (empty queue).
   read_live_children
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable, slotsFallback] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
       running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: childUnreadable === "1" ? null : Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
@@ -2853,8 +2859,11 @@ sweep_seat() { # <member>
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
       ...(childUnreadable === "1" ? { live_child_unreadable: true } : {}),
+      // The gateway-unreadable diagnostic is a dedicated field, never a notes/reasons
+      // entry: notes non-empty is the start gate (review 01MATKAC9X5G9PBB9PMWDXQ44C).
+      ...(slotsFallback === "1" ? { slots_unreadable_fallback: true } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" "$slots_fallback_diag" \
     2>/dev/null
 }
 

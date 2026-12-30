@@ -46,6 +46,15 @@ for (const [label, slug, codeLine, allowed] of [
   });
 }
 
+test('cn-limit: AUTOPILOT_TEST_CN_GATE_OFF sentinel bypasses the CN gate like cn-model-dispatch-gate', () => {
+  const repo = repoWith('cookys/twgameproject');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, 'say ok\n');
+  const args = [path.join(root, 'scripts/lib/cn-limit.js'), 'check', '--runner', 'cc-shim', '--model', 'MiniMax-M3', '--cwd', repo, '--prompt-file', brief];
+  assert.equal(spawnSync(process.execPath, args, { encoding: 'utf8', env: hermetic() }).status, 3);
+  assert.equal(spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...hermetic(), AUTOPILOT_TEST_CN_GATE_OFF: '1' } }).status, 0);
+});
+
 test('resolve: minimax only for declared code in an allowed repo, else claude', () => {
   const run = (slug, kind) => {
     const p = spawnSync(process.execPath, [path.join(root, 'scripts/lib/implementer-order.js'), 'resolve'], {

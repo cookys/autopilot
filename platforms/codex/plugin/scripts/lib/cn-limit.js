@@ -5,6 +5,7 @@ const fs = require('fs');
 function isCodeBrief(text) { return /^任務類型：\s*純程式碼/m.test(String(text || '')); }
 function cnLimitReason(seat, { cwd, code } = {}) {
   const s = seat || {};
+  if (process.env.AUTOPILOT_TEST_CN_GATE_OFF === '1') return '';
   if (!/minimax|kimi|moonshot/i.test([s.runner, s.model, s.endpoint].join(' '))) return '';
   if (!require('./cn-model-dispatch-gate').CN_REPO_ALLOWLIST.includes(require('./game-repo-gate').repoSlugOf(cwd))) return 'MiniMax、Kimi 只限 fleet、autopilot';
   if (!code) return 'MiniMax、Kimi 只限純程式碼任務（任務書寫「任務類型：純程式碼」）';

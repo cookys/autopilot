@@ -1152,7 +1152,7 @@ function cmdDrain(flags, env = process.env, opts = {}) {
         // usable by this engine exists but was not dispatched (e.g. picked
         // for another engine earlier in this drain). Busy engines and
         // empty queues stay silent.
-        const idle = inFlight < (profile.max_parallel || 1);
+        const idle = dispatchedCount < (profile.max_parallel || 1);
         const usable = entries.filter(({ item }) => itemEligibleForEngine(item, profile)
           && Date.parse(item.expires_at) > atMs);
         if (idle && usable.length > 0) {

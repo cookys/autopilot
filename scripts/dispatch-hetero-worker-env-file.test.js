@@ -65,7 +65,8 @@ wpid=$!
 # wait until worker is running (file deleted by loader), then scan
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e "$WORKER_ENV_FILE" ] && break; sleep 0.2; done
 [ ! -e "$WORKER_ENV_FILE" ] || { echo "file present during worker" >&2; exit 13; }
-hits=$(ps -eo args | grep -c "\${FAKE%_REAL}_REA[L]" || true)
+scan=$(ps -eo args) || { echo "ps failed" >&2; exit 14; }
+hits=$(printf '%s\\n' "$scan" | grep -c "\${FAKE%_REAL}_REA[L]" || true)
 printf 'HITS=%s\\n' "$hits"
 kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true`);
   const r = run(h);

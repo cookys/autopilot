@@ -655,3 +655,49 @@ test('full_reason redacts a Bearer token past the 300-character cut, record and 
   const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
   assert.ok(!logText.includes(secret),'the raw token is in the persisted completion record');
 });
+
+// --- 01MB34Q1 terra second review MUST-FIXes (tip ca418e7) ---
+
+// Item 1 (lane-busy-false-positive): a committed dispatch with exit 0 whose stderr still
+// mentions an earlier digest_lock_held diagnostic is a COMPLETED run. Red before the fix:
+// isLaneBusy trusted the stderr text, so the completed dispatch was re-issued and the run
+// ended at exit 75 with no completion record.
+test('committed dispatch with digest_lock_held in stderr dispatches once and completes', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[{err:'earlier run: digest_lock_held',out:'{"status":"committed","commit":"abc","model":"m1"}',code:0}]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1,'a committed dispatch was re-issued');
+  assert.equal(out.attempts.at(-1).status,'committed');
+  assert.ok(out.ended_at_ms,'a completed run carries ended_at_ms');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.match(logText,/"ended_at_ms"\s*:/,'the completion record carries ended_at_ms');
+});
+
+// Item 2 (quoted-authorization-leak): a no_op error carrying {"Authorization":"Basic ..."}
+// persists into full_reason, the completion record and the second engine's brief. Red before
+// the fix: the redactor missed the quoted key, so the base64 credential reached all three.
+test('quoted Authorization Basic credential is redacted in full_reason and the second brief', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='dXNlcjpwYXNz';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: {"Authorization":"Basic ${cred}"}`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the credential unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the Basic credential is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the Basic credential reached the second round brief');
+  assert.ok(brief2.includes('[REDACTED]'),'the second round brief lost the redaction marker');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(cred),'the Basic credential is in the persisted completion record');
+});

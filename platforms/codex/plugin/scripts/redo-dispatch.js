@@ -105,6 +105,11 @@ const FULL_REASON_LIMIT = 2000;
 function redactSecrets(text) {
   if (typeof text !== 'string' || !text) return text;
   return text
+    // A quoted key ({"Authorization":"Basic …"}) hides the colon behind the quote: mask the
+    // whole quoted key/value so the credential never persists or reaches the next brief
+    // (01MB34Q1 terra second review item 2). Prose containing "Authorization" without a
+    // following := and Bearer/Basic never matches.
+    .replace(/["']?Authorization["']?\s*[:=]\s*["']?(?:Bearer|Basic)\s+[^\s"',;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\bAuthorization\s*[:=]\s*(?:Bearer\s+)?[^\s,;'"]+/gi, 'Authorization: [REDACTED]')
     .replace(/\bBearer\s+[^\s,;'"]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');
@@ -134,9 +139,17 @@ function offendingPathOf(text) {
 // live dispatch holds this ticket's digest lock (scripts/dispatch-hetero.sh ~10430). That is a
 // queue wait, not a failed attempt: it must not consume one of the three redo slots.
 const LANE_BUSY_EXIT = 75;
+// A committed result with a clean exit is a completed dispatch even when stderr still carries an
+// earlier digest_lock_held diagnostic: the text is history, not a lock failure, and re-dispatching
+// would repeat completed work (01MB34Q1 terra second review item 1). The text diagnostic only
+// counts when the result gives no explicit non-failure status of its own.
 function isLaneBusy(result, run) {
+  if (result && typeof result === 'object' && result.status === 'committed'
+      && run && typeof run.status === 'number' && run.status === 0) return false;
   if (result && typeof result === 'object' && result.status === 'lane_busy') return true;
   if (run && typeof run.status === 'number' && run.status === LANE_BUSY_EXIT) return true;
+  const status = result && typeof result === 'object' ? result.status : undefined;
+  if (status !== undefined && status !== null && status !== 'failure') return false;
   const text = [result && result.reason, result && result.error, run && run.stderr]
     .filter(v => typeof v === 'string').join('\n');
   return /digest_lock_held/.test(text);

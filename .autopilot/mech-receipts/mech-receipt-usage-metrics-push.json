@@ -1,0 +1,51 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-usage-metrics-push.md@6f32d1f9af4a8347a301f20cb900f90ffc0dbc39#usage-metrics-push",
+  "plan_base_sha": "6f32d1f9af4a8347a301f20cb900f90ffc0dbc39",
+  "trio_artifact": "trio-usage-metrics-push.json",
+  "pm_ruling": "01MB24PRQ1YX1SF10QCYGMB4X5",
+  "note": "PM ruling 01MB24PRQ1YX1SF10QCYGMB4X5: one single-seat SHIP-AS-IS review (of e415e137f213efd4a1b4ecfd8b229288f006a40f) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "usage-metrics-push",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e415e137f213efd4a1b4ecfd8b229288f006a40f",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the changed streaming JSON reader, hook roster cutoff, empty-name handling, error reporting, and added tests; evidence=jsonLines yields parsed rows individually, the cutoff retains the roster and reporting windows, string-valued empty names reach validation, and collection errors print a fixed message with a sanitized code; tests were inspected but not run as requested; conclusion=no reachable in-scope MUST-FIX is evident in the supplied diff",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-24pQaD",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "cdb596e010a6a36d7e9d54341d120837ab43a0e7fca5444c52348cb0f41dd2d6",
+      "head_sha": "e415e137f213efd4a1b4ecfd8b229288f006a40f",
+      "read_sha": "e415e137f213efd4a1b4ecfd8b229288f006a40f",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/systemd/hook-usage-rollup.service",
+      "mode": "100644",
+      "before": "8a64e60a23d9248f31bcd76046fe9272de0756cd",
+      "after": "efdccd97a56c6c99a49535834cba89a272366536"
+    },
+    {
+      "path": "scripts/usage-metrics-push.js",
+      "mode": "100644",
+      "before": null,
+      "after": "3510fd1381bea3139170278cb36b409f57e28e0a"
+    }
+  ]
+}

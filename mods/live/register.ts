@@ -3169,6 +3169,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const pageOpen = async (id: BandPageId, unfold: string | null = null, legacyCon?: ConsoleTab) => {
       const tab = PAGE_TAB_OF[id] ?? 'now'
       consoleTab = legacyCon ?? PAGE_CONSOLE_OF[id] ?? 'command'
+      if (id === 'decide' && panePage === 'decide' && v74Open && (decideLocal.textMode || noteSink !== null)) { await openPane($); return } // already there with a note being typed: keep it
       decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false }
       await openOn(tab, unfold, id)
     }

@@ -111,7 +111,7 @@ async function host($: any, on: any, o: Opts) {
   const shown = async () => text(await draw())
   const close = async () => { if (band) await band.unmount(); if (pane) await pane.unmount(); await $.session.end({ reason: 'exit' }) }
   await drawBand()
-  return { state, clock, drawBand, drawPane, draw, key, open, press, nodes, input, type, shown, settle, close, live: () => $.command.run({ command: 'live-pane', args: '' }) }
+  return { state, clock, drawBand, drawPane, draw, key, open, press, nodes, input, type, shown, settle, close, live: () => $.command.run({ command: 'live-pane', args: '' }), pressBand: async (key: string) => { await band.press({ key }); await settle() } }
 }
 
 // a / b: the draft survives open, close, collapse and repeats; nothing ever writes the prompt box
@@ -233,6 +233,31 @@ test('pm-parity: a half-typed note survives a resize from the band box to the do
   expect(h.state.box).toBe(DRAFT)
 })
 
+test('pm-parity: after a failed close, m opens the note (not the sink)', async ($: any, on: any) => {
+  const h = await host($, on, { cols: 100, closeFails: true })
+  await h.open()
+  await h.key('a')
+  await h.key('s')
+  await h.settle(15000)
+  await h.settle(1000)
+  await h.key('m')
+  await h.type('retry-note')
+  expect((await h.input())?.props.value, await h.shown()).toBe('retry-note')
+  expect(await h.shown()).not.toContain('打的字不會留下')
+  await h.close()
+})
+
+test('pm-parity dock: a half-typed note survives the band digit 2 when the band still offers it', async ($: any, on: any) => {
+  const h = await host($, on, { cols: 209, dock: true })
+  await h.open()
+  await h.key('m')
+  await h.type('half')
+  const two = walk(await h.drawBand()).find(n => n.type === 'Button' && (n.props?.hotkey === '2' || n.props?.key === 'band-hotkey:2'))
+  if (two !== undefined) await h.pressBand(two.props.key)
+  expect((await h.input())?.props.value, two === undefined ? 'no band 2' : 'after band 2 ' + JSON.stringify(two.props.key)).toBe('half')
+  await h.close()
+})
+
 // d: the card under a list-view person goes away
 for (const cols of [120, 100]) {
   test(`pm-parity ${cols}: the card under the cursor goes away: a person on the list stays on the list`, async ($: any, on: any) => {
@@ -338,4 +363,11 @@ test('pm-parity page: countdown, sending, sent and answered-elsewhere each have 
   expect(view({ sent: { c1: NOW } })).toContain('已送出')
   expect(view({ pending: [job({ stage: 'unsent', taken: true, winner: 'Beta' })] })).toContain('已有人')
   expect(view({ pending: [job({ stage: 'unsent', error: 'disk full' })] })).toContain('還沒送出')
+})
+
+test('pm-parity page: a failed send stays named on a short dock; a long reason does not push it out', () => {
+  const card = mk('c1', { background: LONG.repeat(6) })
+  const view = (error: string) => dockRows([card], 16, { picks: { c1: 1 }, pending: [{ id: 'c1', seq: 1, entry: 'v74', card, answer: { option: '先擱著' }, dueMs: NOW, stage: 'unsent', error }] }).join('\n')
+  expect(view('disk full')).toContain('還沒送出')
+  expect(view('x'.repeat(400))).toContain('還沒送出')
 })

@@ -71,7 +71,7 @@ import { petTag, validSteps } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
-import { FLEET_SUMMARY_V, fleetArgv, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, readFleetSummaryFile, utf8Bytes } from './fleet'
+import { FLEET_SUMMARY_SCHEMA, FLEET_SUMMARY_V, FLEET_TTL_MS, fleetArgv, fleetSummary, fleetSummaryDocument, fleetSummaryFromDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, readFleetSummaryFile, utf8Bytes } from './fleet'
 import type { FleetSummary, FleetTask, FleetView } from './fleet'
 import type { BandPageId, BarTabId, ScrollView } from './tabs'
 import { BODY_ROWS, MAIN_CONTENT_ROWS, SHELL_MENUS, SHELL_MIN_ROWS, SHELL_ROWS, type ShellMenuId, type ShellPlan, cardRows, freshCount, isCompact, leftItems, leftTitle, legacyUsageRows, newestSeq, nextShellMenu, parseRoom, progressSegs, roomLines, shellContentRows, shellGeometry, shellPlan } from './shell'
@@ -82,7 +82,7 @@ import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { DECIDE_DOCK_MAX_ROWS, PANE_COLS, decideDockNext, wideNext } from './wide/geometry'
+import { PANE_COLS, decideDockFor, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -113,7 +113,7 @@ import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { frameHeight, wheelPendingList } from './pages/frame'
+import { dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -478,6 +478,7 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
           anchorSentId = wasTwoCol ? cursorCardId : null
         }
         clearCardLayer()
+        void saveNav($) // the cleared textBuf must reach the store, or a reload restores the draft onto the neighbour card
         decideLocal = { ...decideLocal, opt: NO_NAV.opt, detailOffset: 0 }
       }
       cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
@@ -526,7 +527,25 @@ const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, noFleetSummar
 async function readFleetSummary($: EngineInterface): Promise<FleetSummary> {
   const home = await $.env.get('HOME').catch(() => undefined)
   if (typeof home !== 'string' || home.trim() === '') return noFleetSummary()
-  return (await readFleetSummaryFile({ read: p => readText($, p) }, home.trim())) ?? noFleetSummary()
+  const fromFile = await readFleetSummaryFile({ read: p => readText($, p) }, home.trim())
+  if (fromFile !== null) return fromFile
+  // The file is written by an external publish script; when that run did not land (script missing, process refused,
+  // or the caller intercepts $.process.run) the atom kickFleetSeen wrote just before it still holds the same summary.
+  // File first, so a published file always wins over a stale atom.
+  const fromAtom = await read($, FLEET).catch(() => null)
+  // Freshness first: a previous run's atom is not this run's summary, so a missing / non-number / null /
+  // future fetchedMs, or one at or past the TTL against $.clock.now(), never falls back.
+  if (fromAtom !== null && typeof fromAtom === 'object' && !Array.isArray(fromAtom)) {
+    const fetchedMs = (fromAtom as { fetchedMs?: unknown }).fetchedMs
+    const nowMs = await $.clock.now().catch(() => Number.NaN)
+    if (typeof fetchedMs === 'number' && fetchedMs <= nowMs && nowMs - fetchedMs < FLEET_TTL_MS) {
+      // The atom holds the raw summary (no schema field); wrap it as the file reader's document and run
+      // the same full validation, so a malformed lane entry leaks no further than the file path would.
+      const validated = fleetSummaryFromDocument({ ...fromAtom, schema: FLEET_SUMMARY_SCHEMA })
+      if (validated !== null) return validated
+    }
+  }
+  return noFleetSummary()
 }
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
 // The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
@@ -2990,6 +3009,16 @@ export async function startLive($: EngineInterface): Promise<void> {
   if (proc.timer === undefined) proc.timer = $.clock.every(TICK_MS, () => liveTick($))
   factsPrunedAt = -Infinity
   await refresh($)
+  // A restored textBuf belongs to cursorCardId. refresh has now loaded both sources (feed + durable store),
+  // so a card in neither is really gone: drop the draft instead of drawing it on the neighbour at the
+  // clamped cursor. A store-only card is in the merged list and keeps its draft.
+  if (cursorCardId !== null && decideFeed.cards() !== null && decideLocal.textBuf !== '') {
+    const merged = mergedDecide(await $.clock.now().catch(() => 0))
+    if (merged !== null && !merged.some(c => c.id === cursorCardId)) {
+      decideLocal = { ...decideLocal, textMode: false, textBuf: '' }
+      void saveNav($)
+    }
+  }
 }
 
 // every hook of the live mod except `session.start`
@@ -3246,8 +3275,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // drop to the main column (209x49: 115), and switching on those would close the Pane, widen the band again and reopen it on every draw
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
-    bandWide = v5On && wideNext(bandWide, termCols, rows)
-    decideDock = v74 && rows < DECIDE_DOCK_MAX_ROWS && decideDockNext(decideDock, termCols)
+    decideDock = v74 && decideDockFor(decideDock, termCols, rows, (e as { viewport?: { rows?: number } }).viewport?.rows)
+    bandWide = v5On && !decideDock && wideNext(bandWide, termCols, rows)
     // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
     if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
     if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
@@ -3880,6 +3909,10 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // program holds no other value for the dock's own height. The band box (boxRows path) is a different
   // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
   // is that surface, never producible by the dock path from a 40-row host value.
+  // The dock's host allocation is capped by the same wide-terminal reservation as the
+  // general path: at 209x51 the host hands bodyRows 50, which would push the panel
+  // (50 rows) + band + prompt past the viewport and scroll its header off-screen.
+  const dockRows = decideDock && boxRows === null ? dockFrameRows(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport) : null
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },
@@ -3887,7 +3920,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? paneFrameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

@@ -3,7 +3,7 @@
 
 export const WIDE_MIN_COLS = 200 // enter W at this width (209x49 is the measured case)
 export const WIDE_MIN_ROWS = 17 // the band's height at 209x49 (the host's floor(rows/2) includes the prompt)
-export const DECIDE_DOCK_MAX_ROWS = 10 // band rows below this go to the decide dock (the box at <10 rows only has the list layer); at 10 rows or more the band box stays
+export const DECIDE_DOCK_MAX_ROWS = 17 // band rows below this go to the decide dock (the box at <17 rows only has the list layer); at 17 rows or more the band box stays
 export const WIDE_HYSTERESIS_COLS = 4 // once in W, leave only at WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS (196) or less: 197 stays W, 196 leaves
 
 export const BAND_ROWS = 17
@@ -32,4 +32,22 @@ export function wideNext(wasWide: boolean, cols: number, maxRows: number): boole
 // The caller asks only when the band's row count is < WIDE_MIN_ROWS; at WIDE_MIN_ROWS or more it never docks.
 export function decideDockNext(wasDock: boolean, cols: number): boolean {
   return wasDock ? cols > WIDE_MIN_COLS - WIDE_HYSTERESIS_COLS : cols >= WIDE_MIN_COLS
+}
+
+// Decide dock gate: rows < DECIDE_DOCK_MAX_ROWS (17) and wide enough. Rows 10..16 dock
+// only on tall terminals (viewportRows >= 40); rows < 10 dock on any terminal. An
+// unknown viewportRows (no viewport in the event) does not block the 10..16 band.
+export function decideDockFor(wasDock: boolean, cols: number, rows: number, viewportRows?: number): boolean {
+  if (!(rows < DECIDE_DOCK_MAX_ROWS)) return false
+  if (rows >= 10 && viewportRows !== undefined && viewportRows < 40) return false
+  return decideDockNext(wasDock, cols)
+}
+
+// Dock height follows the host's current allocation on every draw. `held` is
+// kept only for call-site compatibility; it no longer locks the height to a
+// historical maximum, which cut off the top when the visible viewport shrank.
+// Agent count / list length are ignored on purpose: height is host-given.
+export function decideDockRows(available: number, held = 0, _agentCount = 0, _listLength = 0): number {
+  void held; void _agentCount; void _listLength
+  return Math.max(0, available)
 }

@@ -2583,11 +2583,30 @@ function claimLive(cl, now) {
   return age < SEND_TIMEOUT_MS + CLAIM_MARGIN_MS || (Number.isInteger(cl.pid) && pidAlive(cl.pid) && age < CLAIM_PID_CAP_MS);
 }
 
+// `fleet send` stdout is a JSON ack line ({"ok":true,"message_id":...}), but the CLI may print a human line
+// (「已送出 <id>」) before it. Try every line (and the whole block, when it spans lines) as JSON and keep the
+// objects that parse; the caller picks the ack.
+function sendAcks(stdout) {
+  const raw = String(stdout || '');
+  const out = [];
+  const tryParse = (s) => {
+    const t = s.trim();
+    if (!t) return;
+    try {
+      const j = JSON.parse(t);
+      if (j && typeof j === 'object') out.push(j);
+    } catch (_e) { /* not JSON: tolerated (human line) */ }
+  };
+  for (const line of raw.split(/\r?\n/)) tryParse(line);
+  if (raw.includes('\n')) tryParse(raw); // whole block: multi-line JSON (a single line was already parsed by the loop)
+  return out;
+}
+
 function parseSent(stdout) {
-  try {
-    const j = JSON.parse(String(stdout || '').trim());
-    return j && j.ok === true && typeof j.message_id === 'string' && j.message_id ? { ok: true, message_id: j.message_id } : null;
-  } catch (_e) { return null; }
+  for (const j of sendAcks(stdout)) {
+    if (j.ok === true && typeof j.message_id === 'string' && j.message_id) return { ok: true, message_id: j.message_id };
+  }
+  return null;
 }
 
 function fleetBin() {
@@ -2620,10 +2639,11 @@ function sendFleet(to, text, timeoutMs = SEND_TIMEOUT_MS) {
     return { ok: false, error: r.error.code === 'ENOENT' ? 'no fleet binary' : r.error.message };
   }
   if (r.status !== 0) return { ok: false, error: `fleet send exit ${r.status}: ${String(r.stderr || '').trim().split('\n')[0] || 'no output'}` };
-  let j;
-  try { j = JSON.parse(String(r.stdout).trim()); } catch (_e) { return { ok: false, error: 'fleet send exit 0 but stdout is not JSON' }; }
-  if (!j || j.ok !== true || typeof j.message_id !== 'string' || !j.message_id) return { ok: false, error: 'fleet send exit 0 but the output has no ok:true + message_id' };
-  return { ok: true, message_id: j.message_id };
+  const acks = sendAcks(r.stdout);
+  if (acks.length === 0) return { ok: false, error: 'fleet send exit 0 but stdout is not JSON' };
+  const sent = parseSent(r.stdout);
+  if (!sent) return { ok: false, error: 'fleet send exit 0 but the output has no ok:true + message_id' };
+  return sent;
 }
 
 const nonEmpty = (x) => (typeof x === 'string' && x !== '' ? x : null);
@@ -3073,4 +3093,4 @@ function forwardCommand(args, sender = sendFleet) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendParked, receiptLine, failureKind, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA, preOpenOverreach: (...a) => require('./lib/card-overreach.js').preOpenOverreach(...a), loadPrecedentCards: (...a) => require('./lib/card-overreach.js').loadPrecedentCards(...a), clearLaneWaiting: (...a) => require('./lib/card-overreach.js').clearLaneWaiting(...a) };
+module.exports = { main, checkNotAuthorized, openDecision, closeDecisionById, closePanelAnswer, panelAnswerText, recordDecline, isDeclineAnswer, reaskDue, awaitingTextFor, deliverAnswer, parkAnswer, parkUndelivered, sendFleet, sendParked, receiptLine, failureKind, redeliver, recordCorrection, patchDecision, findCard, findDuplicateCards, findAnsweredDuplicate, cardFingerprint, normalizeFingerprintPart, projectScopeFiles, unboundCardsOf, readEntries: readFile, dueSweep, parseDue, forwardToRequester, fleetWhoami, forwardCommand, SAFE_ROOT, SCHEMA, preOpenOverreach: (...a) => require('./lib/card-overreach.js').preOpenOverreach(...a), loadPrecedentCards: (...a) => require('./lib/card-overreach.js').loadPrecedentCards(...a), clearLaneWaiting: (...a) => require('./lib/card-overreach.js').clearLaneWaiting(...a) };

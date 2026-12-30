@@ -26,6 +26,7 @@ import type { PoolEta } from './spend'
 import type { V74Ctx } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
 import { applyScroll, type ScrollModel } from '../scrollmath'
+import { WIDE_MIN_COLS, decideDockRows } from '../wide/geometry'
 
 export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: string; wheeled?: boolean; panelRows?: number }
 
@@ -50,6 +51,28 @@ export type FrameOpts = { topAnchor?: true; scroll?: number; onWindow?: (w: Body
 export const FRAME_MAX_ROWS = 24
 export const ASK_BAND_MIN_AVAIL = 14
 export const frameHeight = (available: number, _placement: 'dock' | 'inline' = 'inline'): number => Math.max(0, available)
+
+// Wide-terminal reservation (decide-pane-actual-rows 1229): on >= WIDE_MIN_COLS terminals the
+// host only deducts the 1-row band from its bodyRows, never the 6-row prompt area below the
+// pane, so a frame drawn at bodyRows overflows and the host cuts the pane's top (209x51:
+// bodyRows 50, only 44 rows actually visible; 209x49: 42 = PANE_ROWS). Cap the frame at
+// viewport.rows - 7 (band 1 + prompt 6) on wide terminals only; narrower terminals keep the
+// host allocation whole (their mounted tests pin bodyRows == frame height).
+export const PANE_RESERVED_ROWS = 7
+export function paneFrameHeight(available: number, placement: 'dock' | 'inline' = 'inline', viewport?: { rows?: number; columns?: number }): number {
+  if (viewport !== undefined && viewport.columns !== undefined && viewport.columns >= WIDE_MIN_COLS && viewport.rows !== undefined) {
+    return Math.max(0, Math.min(frameHeight(available, placement), viewport.rows - PANE_RESERVED_ROWS))
+  }
+  return frameHeight(available, placement)
+}
+
+// Decide dock rows: the host allocation, capped by the same wide-terminal reservation as
+// paneFrameHeight. The dock path previously took decideDockRows (raw bodyRows) and
+// short-circuited the cap in register.ts, so at 209x51 the panel still drew 50 rows and
+// the host cut its header off-screen (found in the d6ee5530891 re-review).
+export function dockFrameRows(bodyRows: number, placement: 'dock' | 'inline' = 'dock', viewport?: { rows?: number; columns?: number }): number {
+  return Math.min(decideDockRows(bodyRows), paneFrameHeight(bodyRows, placement, viewport))
+}
 
 export { actionRows }
 // N3: the hanging indent of a body row the frame has to wrap (the cells under the left status-glyph column stay blank); rows.ts owns the number so a page can measure the same way

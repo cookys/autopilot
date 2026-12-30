@@ -4038,8 +4038,11 @@ if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # the gate runs with cwd=RUN_WT, so a caller-only relative path would only
   # fail later as rc 127; fail fast here instead).
   _gate_first="${GATE_ARGS[0]:-}"
+  # Path-bearing first words resolve ONLY against RUN_WT (relative) or the
+  # filesystem (absolute) — never command -v, which would check the caller's
+  # cwd and pass a gate the run worktree does not have. Bare names use PATH.
   if [ -z "$_gate_first" ] \
-     || ! { command -v -- "$_gate_first" >/dev/null 2>&1 \
+     || ! { [[ $_gate_first != */* ]] && command -v -- "$_gate_first" >/dev/null 2>&1 \
          || { [[ $_gate_first == */* && $_gate_first != /* ]] && [[ -f $RUN_WT/$_gate_first && -x $RUN_WT/$_gate_first ]]; } \
          || { [[ $_gate_first == /* && -f $_gate_first && -x $_gate_first ]]; }; }; then
     TESTS_ENDED="$(now_iso)"

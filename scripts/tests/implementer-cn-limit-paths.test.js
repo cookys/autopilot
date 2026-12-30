@@ -4,14 +4,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('../lib/test-tmp');
 const root = path.resolve(__dirname, '../..');
 const ID = '01MB00GJ5G8D285VQTNG9QSSMZ';
 const LIMIT = /MiniMax、Kimi 只限/;
 
-function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'cn-paths-')); }
+function tmp() { return mkTestTmp('cn-paths-'); }
 function repoWith(slug, codeLine) {
   const dir = tmp();
   const git = (...a) => assert.equal(spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).status, 0, a.join(' '));

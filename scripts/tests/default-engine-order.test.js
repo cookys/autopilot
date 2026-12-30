@@ -24,12 +24,14 @@ test('implementer_order first tier is exactly agy/helium-low then codex/terra, w
   assert.equal(later.some((s) => s.runner === 'agy' || s.runner === 'codex'), false);
 });
 
-test('raw table: third tier is grok, minimax, kimi (k3.2-flash first, kimi-for-coding fallback) in order, pace priority and role_models match', () => {
+test('raw table: third tier is grok, minimax, kimi (k3.2-flash first, kimi-for-coding fallback) then glm-5.3 seat, in order, pace priority and role_models match', () => {
   assert.deepEqual(table.implementer_order.tiers[1].seats, [
     { key: 'grok', runner: 'grok', model: 'grok-4.7', effort: 'low' },
     { key: 'minimax', runner: 'cc-shim', model: 'MiniMax-M4', endpoint: 'minimax' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/k3.2-flash', effort: 'low' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/kimi-for-coding', effort: 'low' },
+    // ef3e74dc411：z.ai glm seat 補在 kimi fallback 之後（cc-shim --endpoint glm）。
+    { key: 'glm', runner: 'cc-shim', model: 'glm-5.3', endpoint: 'glm' },
   ]);
   assert.deepEqual(table.pace.priority.implementer, ['agy', 'codex', 'grok', 'minimax', 'kimi']);
   assert.equal(table.pace.role_models.implementer.grok, 'grok-4.7');

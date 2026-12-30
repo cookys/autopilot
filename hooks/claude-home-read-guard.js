@@ -538,6 +538,15 @@ function protectedConfigDirs(homes) {
       dirs.add(realOrLexical(lex));
     }
   }
+  // A relocated account-pool root (poolsDir: AUTOPILOT_CLAUDE_POOLS_DIR, else
+  // config.json claude_pools_dir) holds the same per-account config dirs, so it
+  // is protected exactly like ~/.claude-pools. Without this, every account
+  // under a relocated pool root was outside configRoot entirely.
+  const poolsRoot = configuredPoolsRoot();
+  if (poolsRoot) {
+    dirs.add(poolsRoot);
+    dirs.add(realOrLexical(poolsRoot));
+  }
   // a1-config-prefix: CLAUDE_CONFIG_DIR is a real config prefix only when it resolves
   // onto one of the HOME/.claude roots above. A non-default profile path stays outside
   // this set (existing allow). Workspace paths never enter this set.
@@ -565,6 +574,16 @@ function walkAnchoredOnHomeOrConfig(cur, homes, cfgDirs) {
   if (cur === home || homes.some((h) => cur === h || cur === realOrLexical(h))) return true;
   return false;
 }
+// The account-pool config root as poolsDir resolves it (env, then config.json,
+// else HOME/.claude-pools). Cached per handle() call; null when unresolvable.
+let configuredPoolsRootCache = null;
+function configuredPoolsRoot() {
+  if (configuredPoolsRootCache !== undefined) return configuredPoolsRootCache;
+  try {
+    configuredPoolsRootCache = path.resolve(require('../scripts/lib/seed-claude-config.js').poolsDir({ env: process.env }));
+  } catch { configuredPoolsRootCache = null; }
+  return configuredPoolsRootCache;
+}
 function configRoot(p, homes, cfgDirs = null) {
   if (isUnresolvedPath(p)) return p;
   if (cfgDirs) {
@@ -578,6 +597,12 @@ function configRoot(p, homes, cfgDirs = null) {
       const real = realOrLexical(lex);
       if (real !== lex && (p === real || p.startsWith(real + path.sep))) return h;
     }
+  }
+  const poolsRoot = configuredPoolsRoot();
+  if (poolsRoot) {
+    if (p === poolsRoot || p.startsWith(poolsRoot + path.sep)) return poolsRoot;
+    const real = realOrLexical(poolsRoot);
+    if (real !== poolsRoot && (p === real || p.startsWith(real + path.sep))) return poolsRoot;
   }
   return undefined;
 }
@@ -6339,6 +6364,7 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   ownDirToInterp.clear();
   poolLoginSeen = null;
   poolRootsCache = null;
+  configuredPoolsRootCache = undefined;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';

@@ -18,7 +18,7 @@
 // or {"switch":false,"from":{...},"to":null,"detail":"named_free|slot_query_failed|all_full|named_unresolved"}.
 // Local engines only; the slot query is the existing /v1/local/slots (or AUTOPILOT_LOCAL_SLOTS_CMD);
 // a failed query or an all-full chain keeps the named engine. The chain order lives in
-// routing-table.json local_first.switch_order, 27B (qwen_local) always last.
+// routing-table.json local_first.switch_order, M/L/XL never fall onto a3b.
 
 const fs = require('fs');
 const os = require('os');
@@ -1238,11 +1238,11 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
 // through the shared round-robin state file (roundRobinFile) so several lanes
 // starting at once do not all land on the same engine.
 const SWITCH_CHAIN_DEFAULTS = Object.freeze({
-  // XS/S (and an unknown size) fall a3b -> Glimmer -> GLM -> 27B; M and above never
-  // fall onto a3b. Keys are endpoint names — model, sandbox and runner for each row
+  // XS/S (and an unknown size) fall a3b -> Glimmer -> GLM -> 27B; M falls 27B -> Glimmer -> GLM,
+  // L/XL fall Glimmer -> 27B -> GLM. Keys are endpoint names — model, sandbox and runner for each row
   // resolve at runtime from the routing table / sandbox registry, never hardcoded here.
   S: Object.freeze(['qwen4_35b_local', 'llmgw', 'glm_local', 'qwen_local']),
-  M: Object.freeze(['llmgw', 'glm_local', 'qwen_local']),
+  M: Object.freeze(['qwen_local', 'llmgw', 'glm_local']),
 });
 
 function switchChainForSize(size, table) {

@@ -3,18 +3,18 @@
  "version": 1,
  "entries": [
   {
-    "pattern": "seat-reap.*",
-    "kind": "scratch",
-    "owner": "scripts/seat/seat-reap.sh",
-    "retention_days": 1,
-    "reason": "Per-run work files of the worktree reaper; removed by its EXIT trap."
+   "pattern": "seat-reap.*",
+   "kind": "scratch",
+   "owner": "scripts/seat/seat-reap.sh",
+   "retention_days": 1,
+   "reason": "Per-run work files of the worktree reaper; removed by its EXIT trap."
   },
   {
-    "pattern": "base-preflight-*",
-    "kind": "scratch",
-    "owner": "scripts/lib/base-preflight.js",
-    "retention_days": 1,
-    "reason": "Per-run mkdtemp dir holding a detached worktree at the dispatch base; removed by the script's finally (worktree remove + rmSync)."
+   "pattern": "base-preflight-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/base-preflight.js",
+   "retention_days": 1,
+   "reason": "Per-run mkdtemp dir holding a detached worktree at the dispatch base; removed by the script's finally (worktree remove + rmSync)."
   },
   {
    "pattern": "autopilot-tpc-diff-*",
@@ -1635,6 +1635,13 @@
    "owner": "scripts/guard-deny-replay.js",
    "retention_days": 1,
    "reason": "Per-run isolated env dir (AUTOPILOT_GATE_DENY_LOG/AUTOPILOT_GATE_MODE_LOG/XDG_STATE_HOME) for replaying denied guard calls against old/new guards; removed by the finally rmSync, age-reaped if the process is killed."
+  },
+  {
+   "pattern": "lab-audit-*",
+   "kind": "scratch",
+   "owner": "bin/portal-standalone/labtool/audit.py",
+   "retention_days": 1,
+   "reason": "Vendored portal publisher archive-extraction scratch dir; removed in scan_tree caller's finally (shutil.rmtree for every archive_roots entry)."
   }
  ]
 }

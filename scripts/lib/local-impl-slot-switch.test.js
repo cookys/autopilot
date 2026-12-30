@@ -97,12 +97,12 @@ test('a free named seat is kept (no switch)', async () => {
   } finally { cleanup(env); }
 });
 
-test('M size named Glimmer full switches to GLM, never onto a3b', async () => {
+test('M size named Glimmer full switches to 27B (PM 2026-12-30 divert), never onto a3b', async () => {
   const { env, cfg } = switchEnv(gatewayDoc({ a3b: 7, glimmer: 0, glm: 2 }));
   try {
     const r = await switchEngineFor({ model: 'glimmer-1.5', endpoint: 'llmgw', size: 'M', env, cfg });
     assert.equal(r.switch, true);
-    assert.equal(r.to.endpoint, 'glm_local');
+    assert.equal(r.to.endpoint, 'qwen_local');
     assert.notEqual(r.to.endpoint, 'qwen4_35b_local');
   } finally { cleanup(env); }
 });

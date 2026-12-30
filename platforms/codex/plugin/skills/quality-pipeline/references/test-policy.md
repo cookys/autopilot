@@ -1,6 +1,8 @@
 
 # Test Failure Investigation (All Sizes, Mandatory)
 
+Repo-first: if the repo's own CLAUDE.md specifies how to handle a base-red failure, follow that; otherwise use the default below.
+
 **Affected tests red = fix it. Never skip, never assume pre-existing. No full-suite green required to continue.**
 
 ## Mandatory Flow

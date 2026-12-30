@@ -87,9 +87,11 @@ test('most_remaining picks the seat with more quota left', () => {
   assert.equal(resolveWithQuota(20, 80).runner, 'agy');
 });
 
-test('local_first puts a local model first for M and S', () => {
-  assert.equal(table.local_first.size_model_order.M[0], 'glimmer-1.5');
+test('local_first puts a local model first for M and S (PM 2026-12-30 divert)', () => {
+  assert.equal(table.local_first.size_model_order.M[0], 'qwen-local');
   assert.equal(table.local_first.size_model_order.S[0], 'qwen4-a3b');
+  assert.equal(table.local_first.size_model_order.L[0], 'glimmer-1.5');
+  assert.equal(table.local_first.size_model_order.XL[0], 'glimmer-1.5');
 });
 
 test('pace implementer role_models and tie-break priority name agy then codex', () => {

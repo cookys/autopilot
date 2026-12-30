@@ -108,6 +108,7 @@ mk() { # mk <file> <pool> <five_hour_pct|null> ...  -> one claude seat row per (
   echo "[$rows,{\"kind\":\"harness\",\"harness\":\"agy\",\"pool\":\"gemini\",\"windows\":[{\"kind\":\"five_hour\",\"used_pct\":99}]}]" > "$f"
 }
 
+TEST_TMP="$TEST_TMP" node -e 'const fs=require("fs");const p="scripts/lib/routing-table.json";const j=JSON.parse(fs.readFileSync(p,"utf8"));j.pool_mech_route.load_route.enabled=true;fs.writeFileSync(process.env.TEST_TMP+"/routing-load-enabled.json",JSON.stringify(j.pool_mech_route,null,2))'
 HIGH="$TEST_TMP/high.json";  mk "$HIGH" poola 85 poolb 10
 LOW="$TEST_TMP/low.json";    mk "$LOW" poola 40 poolb 10
 NULLS="$TEST_TMP/null.json"; mk "$NULLS" poola null poolb null
@@ -116,7 +117,7 @@ echo 'not json' > "$TEST_TMP/bad.json"
 
 # (a) high -> grok for both roles; output carries engine/runner
 for role in implementer fast-worker; do
-  OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
+  OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
   assert_contains "$OUT" '"engine":"grok"'         "(a) high usage: $role -> grok"
   assert_contains "$OUT" '"source":"load-route"'   "(a) high usage: $role source load-route"
   assert_not_contains "$OUT" '"model":"sonnet"'    "(a) high usage: $role not sonnet"
@@ -124,50 +125,50 @@ done
 
 # (b) low / exactly at threshold / null / unreadable -> table default
 # implementer default is grok-4.7 (source default, no load-route engine). fast-worker stays sonnet.
-BASE="$(run_pool bash "$SCRIPT" --role implementer)"
+BASE="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" bash "$SCRIPT" --role implementer)"
 assert_contains "$BASE" '"model":"grok-4.7"'       "(b) baseline implementer is grok-4.7"
 assert_contains "$BASE" '"source":"default"'       "(b) baseline implementer is the table default"
 assert_not_contains "$BASE" '"engine"'             "(b) baseline implementer is not load-routed"
 for f in "$LOW" "$EDGE" "$NULLS" "$TEST_TMP/bad.json" "$TEST_TMP/missing.json"; do
-  OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$f" bash "$SCRIPT" --role implementer)"; EC=$?
+  OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$f" bash "$SCRIPT" --role implementer)"; EC=$?
   assert_eq "0" "$EC"                              "(b) $(basename "$f") implementer exit 0"
   assert_contains "$OUT" '"model":"grok-4.7"'      "(b) $(basename "$f") implementer stays grok-4.7"
   assert_contains "$OUT" '"source":"default"'      "(b) $(basename "$f") implementer source default"
   assert_not_contains "$OUT" '"engine"'            "(b) $(basename "$f") implementer not load-routed"
-  OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$f" bash "$SCRIPT" --role fast-worker)"; EC=$?
+  OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$f" bash "$SCRIPT" --role fast-worker)"; EC=$?
   assert_eq "0" "$EC"                              "(b) $(basename "$f") fast-worker exit 0"
   assert_contains "$OUT" '"model":"sonnet"'        "(b) $(basename "$f") fast-worker stays sonnet"
 done
 # fleet absent from PATH and no fixture -> sonnet, no hang
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola PATH=/usr/bin:/bin AUTOPILOT_QUOTA_JSON_FILE= bash "$SCRIPT" --role implementer)"; EC=$?
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola PATH=/usr/bin:/bin AUTOPILOT_QUOTA_JSON_FILE= bash "$SCRIPT" --role implementer)"; EC=$?
 assert_eq "0" "$EC"                                "(b) fleet unavailable: exit 0"
 
 # (c) threshold is configurable (env, config file); roles outside the list never routed
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$LOW" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=30 bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$LOW" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=30 bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(c) env threshold 30 + usage 40 -> grok"
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=90 bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" AUTOPILOT_CLAUDE_LOAD_THRESHOLD=90 bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(c) env threshold 90 + usage 85 -> table default grok-4.7"
 assert_contains "$OUT" '"source":"default"'        "(c) env threshold 90 + usage 85 -> not load-routed"
 assert_not_contains "$OUT" '"engine"'              "(c) env threshold 90 + usage 85 -> no engine field"
 for role in reviewer planner researcher; do
-  B="$(run_pool bash "$SCRIPT" --role "$role")"
-  OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
+  B="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" bash "$SCRIPT" --role "$role")"
+  OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role "$role")"
   assert_eq "$B" "$OUT"                            "(c) high usage: $role unchanged"
 done
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --tree)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --tree)"
 assert_not_contains "$OUT" 'load-route'            "(c) --tree table never load-routed"
 
 # (d) own pool scopes the reading; exclude falls to the next engine; switch off restores sonnet
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poolc AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poolc AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(d) own pool absent from the rows -> table default grok-4.7"
 assert_not_contains "$OUT" '"engine"'              "(d) own pool absent -> not load-routed"
 mk "$TEST_TMP/own.json" poolb 20 other 90
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poolb AUTOPILOT_QUOTA_JSON_FILE="$TEST_TMP/own.json" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poolb AUTOPILOT_QUOTA_JSON_FILE="$TEST_TMP/own.json" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(d) own pool low (20) beats other pool high (90)"
 assert_not_contains "$OUT" '"engine"'              "(d) own pool low -> not load-routed"
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_MECH_ROUTE_EXCLUDE=grok AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_MECH_ROUTE_EXCLUDE=grok AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"agy"'            "(d) exclude grok -> agy"
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_POOL_MECH_ROUTE=0 AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_POOL_MECH_ROUTE=0 AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
 assert_eq "$BASE" "$OUT"                           "(d) switch off: identical to unrouted output"
 
 # (e) explicit project override row beats the load route
@@ -177,17 +178,17 @@ cat > "$OVERRIDE_FILE" <<'CFG'
 |------|-------|------|
 | implementer | haiku | default |
 CFG
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"source":"project"'        "(e) project row still wins under high usage"
 assert_contains "$OUT" '"model":"haiku"'           "(e) project row model kept"
 unset OVERRIDE_FILE
 
 # (f) data-class gate still applies to the routed engine; transcript is Claude only
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class transcript)"; EC=$?
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class transcript)"; EC=$?
 assert_eq "3" "$EC"                                "(f) routed grok + transcript (non-Claude): exit 3"
 assert_contains "$OUT" "only Claude allowed"      "(f) grok transcript refusal says only Claude"
 assert_not_contains "$OUT" '"engine"'             "(f) refused routed output prints no JSON"
-OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class bogus)"; EC=$?
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class bogus)"; EC=$?
 assert_eq "3" "$EC"                                "(f) routed + unknown data class: exit 3"
 assert_not_contains "$OUT" '"engine"'              "(f) refused routed output prints no JSON"
 
@@ -202,42 +203,47 @@ mk2() { # mk2 <file> <pool> <five|null> <seven|null> <written_at_ms|null> ... (q
 }
 P="$TEST_TMP/p.json"
 mk2 "$P" own 85 null 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(g1) own pool 5H high -> grok"
 mk2 "$P" own 20 null 1000 other 95 95 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g2) own 5H low, other pool high -> table default (other pools unused)"
 assert_not_contains "$OUT" '"engine"'              "(g2) not load-routed"
 mk2 "$P" own null 85 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(g3) own pool only 7D 85 -> grok"
 mk2 "$P" own null 75 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g3) own pool only 7D 75 -> table default"
 assert_not_contains "$OUT" '"engine"'              "(g3) 7D 75 not load-routed"
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D=70 AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D=70 AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(g3) env 7D threshold 70 + 7D 75 -> grok"
 mk2 "$P" own 20 95 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g4) 5H low + 7D high -> 5H rules, table default"
 assert_not_contains "$OUT" '"engine"'              "(g4) not load-routed"
 mk2 "$P" own null null 1000 other 90 90 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g5) own pool no numbers -> table default"
 assert_not_contains "$OUT" '"engine"'              "(g5) not load-routed"
 mk2 "$P" own 90 null 1000 own 30 null 2000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g6) newest seat (30) wins over older higher (90) -> table default"
 assert_not_contains "$OUT" '"engine"'              "(g6) not load-routed"
 mk2 "$P" own 30 null 1000 own 90 null 2000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(g6) newest seat (90) wins -> grok"
 mk2 "$P" own 90 null 1000 own 30 null 1000
-OUT="$(run_pool AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_ACCOUNT=own AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"engine":"grok"'           "(g6) same time -> larger value -> grok"
-OUT="$(run_pool AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
+OUT="$(run_pool AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/routing-load-enabled.json" AUTOPILOT_QUOTA_JSON_FILE="$P" bash "$SCRIPT" --role implementer)"
 assert_contains "$OUT" '"model":"grok-4.7"'        "(g7) own pool name unknown -> unreadable, table default"
 assert_not_contains "$OUT" '"engine"'              "(g7) not load-routed"
 
 
+
+# (h) default (enabled:false) does not load-route even at high usage
+OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role fast-worker)"
+assert_not_contains "$OUT" 'load-route'        "(h) default disabled: high usage not load-routed"
+assert_contains "$OUT" '"source":"default"'  "(h) default disabled: source default"
 finalize_test

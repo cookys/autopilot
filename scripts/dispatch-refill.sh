@@ -1574,11 +1574,8 @@ candidate_is_startable() { # <id> [task-show json]
   # was registered only in the progress text is not re-dispatched as "not done"
   # (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174). No extra fleet call: the show is the caller's.
   local mc_rc=0
-  if [ -n "$show" ]; then
-    printf '%s' "$show" | timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --task-show - --json >/dev/null 2>&1 || mc_rc=$?
-  else
-    timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || mc_rc=$?
-  fi
+  # shellcheck disable=SC2086 — ${show:+…} is two words on purpose
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json ${show:+--task-show -} >/dev/null 2>&1 <<<"$show" || mc_rc=$?
   [ "$mc_rc" -eq 0 ] && return 0
   if [ "$mc_rc" -eq 3 ]; then
     echo "refill: skip task=$1 reason=already_merged" >&2

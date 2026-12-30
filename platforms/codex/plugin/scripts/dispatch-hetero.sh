@@ -19682,6 +19682,51 @@ worker_env_build() {
   fi
 }
 
+# Worker env via a 0600 file, never argv (Fleet-Task 01MB28SD3B1DRYQYZH89R1HNEC):
+# token values in WORKER_ENV_ARGS used to sit in `env -i VAR=value` on the
+# command line, readable via /proc/*/cmdline by any same-uid process. The
+# loader child sources the file and deletes it immediately, before exec —
+# traps cannot catch SIGKILL, so deletion must happen in the child. Traps
+# below are only a backstop for the window before the child runs.
+WORKER_ENV_FILE=""
+_worker_env_file_write() {
+  WORKER_ENV_FILE="$(mktemp -t dispatch-hetero-worker-env-XXXXXX)" || return 1
+  chmod 600 "$WORKER_ENV_FILE" || { rm -f -- "$WORKER_ENV_FILE"; WORKER_ENV_FILE=""; return 1; }
+  local _kv _name _val
+  for _kv in ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"}; do
+    _name="${_kv%%=*}"; _val="${_kv#*=}"
+    case "$_name" in ""|*[!A-Za-z_]*) continue ;; esac
+    printf 'export %s=%s\n' "$_name" "$(printf '%q' "$_val")" >> "$WORKER_ENV_FILE" || { rm -f -- "$WORKER_ENV_FILE"; WORKER_ENV_FILE=""; return 1; }
+  done
+  return 0
+}
+_worker_env_file_cleanup() {
+  [ -n "${WORKER_ENV_FILE:-}" ] && rm -f -- "$WORKER_ENV_FILE" || true
+  WORKER_ENV_FILE=""
+}
+_worker_env_file_arm_traps() {
+  _WEF_OLD_INT="$(trap -p INT 2>/dev/null || true)"
+  _WEF_OLD_TERM="$(trap -p TERM 2>/dev/null || true)"
+  _WEF_OLD_HUP="$(trap -p HUP 2>/dev/null || true)"
+  _WEF_OLD_EXIT="$(trap -p EXIT 2>/dev/null || true)"
+  trap '_worker_env_file_cleanup; exit 130' INT
+  trap '_worker_env_file_cleanup; exit 143' TERM
+  trap '_worker_env_file_cleanup; exit 129' HUP
+  # EXIT chains the pre-existing handler (usually `trap cleanup EXIT`); when
+  # none was installed, just delete the file.
+  case "${_WEF_OLD_EXIT:-}" in
+    *cleanup*) trap '_worker_env_file_cleanup; cleanup' EXIT ;;
+    *) trap '_worker_env_file_cleanup' EXIT ;;
+  esac
+}
+_worker_env_file_disarm_traps() {
+  [ -n "${_WEF_OLD_INT:-}" ] && eval "$_WEF_OLD_INT" || trap - INT
+  [ -n "${_WEF_OLD_TERM:-}" ] && eval "$_WEF_OLD_TERM" || trap - TERM
+  [ -n "${_WEF_OLD_HUP:-}" ] && eval "$_WEF_OLD_HUP" || trap - HUP
+  [ -n "${_WEF_OLD_EXIT:-}" ] && eval "$_WEF_OLD_EXIT" || trap - EXIT
+  _WEF_OLD_INT=""; _WEF_OLD_TERM=""; _WEF_OLD_HUP=""; _WEF_OLD_EXIT=""
+}
+
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT
   note_first_gateway_request
   # Every branch below launches the worker through `env -i "${WORKER_ENV_ARGS[@]}"`: only the
@@ -19738,6 +19783,14 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     grok_boundary_arm
     if [ "${#GROK_BOUNDARY_PREFIX[@]}" -gt 0 ]; then set -- "${GROK_BOUNDARY_PREFIX[@]}" "$@"; fi
   fi
+  # Materialize the allowlisted env into a 0600 file so no token reaches
+  # argv; the loader child deletes it right after sourcing (SIGKILL-proof).
+  if ! _worker_env_file_write; then
+    echo "worker env file: could not create 0600 env file; worker not started" >"$LOG"
+    AGENT_EXIT=1
+    return 0
+  fi
+  _worker_env_file_arm_traps
   WORKER_TIMED_OUT=0
   SCOPE_MEMORY_UNIT=""  # systemd scope name of the capped setsid wrap (run_worker); empty = no wrap
   : >"$LOG"
@@ -19779,9 +19832,9 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
         # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
         # on the unchanged session path; the unit name only feeds the oom read.
         SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
-        setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+        setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
       else
-        setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+        setsid env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
       fi
       rp=$!
       WORKER_SID="$rp"
@@ -19790,7 +19843,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
       WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     else
       _job_control_on
-      env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
+      env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -19819,7 +19872,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     local -a _oom_shell=()
     local _oom_countfile=""
     scope_memory_wrap_prepare _oom_countfile _oom_shell
-    systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
+    systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 </dev/null &
     rp=$!
     WORKER_RP="$rp"
     WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
@@ -19845,9 +19898,9 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
       scope_memory_wrap_prepare _oom_countfile _oom_shell
       # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
       SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
-      setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
     else
-      setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      setsid --wait env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
     fi
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
@@ -19860,14 +19913,14 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   else
     CONTAINMENT="plain"
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      setsid env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
       rp=$!
       WORKER_SID="$rp"
       WORKER_RP="$rp"
       WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
     else
       _job_control_on
-      env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
+      env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 </dev/null &
       rp=$!
       WORKER_SID="$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ' || true)"
       [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -19878,6 +19931,10 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     _wait_worker_with_watchdog "$rp"
   fi
+  # The loader child already deleted the env file before exec; this is the
+  # backstop for launches that never spawned it. Restore prior traps first.
+  _worker_env_file_disarm_traps
+  _worker_env_file_cleanup
   # Dirty / wrapper-commit must not race descendant cleanup (fleet 01MA6R0SP4):
   # wait until the containment cgroup or worker session is empty, then reap leftovers.
   _wait_runner_tree_empty

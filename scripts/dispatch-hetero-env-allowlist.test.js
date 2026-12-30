@@ -488,8 +488,8 @@ test('negative control: pre-fix inherited env leaks SECRET_X; fixed allowlist bl
   // Mutate the fixed dispatch-hetero.sh back to pre-fix inherited `env` (without `-i`).
   const preFixRail = farmMutatedRail(w.root, (src) =>
     src.replaceAll(
-      'env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"}',
-      'env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_CLAUDE_ENV[@]+"${CHILD_SESSION_CLAUDE_ENV[@]}"} "${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}"'
+      'env -i bash -c \'. "$1"; rm -f -- "$1"; shift; exec "$@"\' _ "$WORKER_ENV_FILE"',
+      'env'
     )
   );
 

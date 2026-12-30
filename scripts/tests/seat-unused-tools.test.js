@@ -133,7 +133,7 @@ test('>512MiB sparse file does not blow the string limit and still lists unused'
   fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [] } }) + '\n');
   // 稀疏擴充到 520MiB：整份讀成字串會撞 V8 上限，流式讀不受影響。
   fs.ftruncateSync(fd, 520 * 1024 * 1024);
-  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n');
+  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n', 520 * 1024 * 1024);
   fs.closeSync(fd);
   const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
     '--mcp-servers', 'fleet,late,never', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
@@ -205,6 +205,27 @@ test('line limit is in bytes: multi-byte line over 32MiB bytes is dropped', () =
   assert.equal(r.rc, 0, r.out);
   const j = JSON.parse(r.out);
   assert.deepEqual(j.used_mcp, ['after', 'fleet', 'grok']);
+});
+
+test('server names containing __, symlinked skill dirs, --apply initializes missing settings', () => {
+  const { root, transcripts, skills } = mkFixture();
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__data__warehouse__query', input: {} }] } }) + '\n');
+  const shared = path.join(root, 'shared-skill');
+  fs.mkdirSync(shared, { recursive: true });
+  fs.writeFileSync(path.join(shared, 'SKILL.md'), '# x\n');
+  fs.symlinkSync(shared, path.join(skills, 'linked-skill'));
+  const settings = path.join(root, 'settings.local.json'); // intentionally missing
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'data__warehouse,other', '--settings', settings,
+    '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--apply', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.used_mcp, ['data__warehouse', 'fleet', 'grok']);
+  assert.deepEqual(j.unused_mcp, ['other']);
+  assert.ok(j.unused_skills.includes('linked-skill'), 'symlinked skill dir counts');
+  const written = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.deepEqual(written.permissions.deny, ['mcp__other__*']);
 });
 
 test('missing transcripts-dir exits 2', () => {

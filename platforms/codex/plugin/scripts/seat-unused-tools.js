@@ -133,7 +133,18 @@ async function* streamLines(file) {
   if (!dropping && pending.length) yield pending.toString('utf8');
 }
 
-async function scanUsed(transcriptsDir, cutoffMs, nowMs) {
+async function scanUsed(transcriptsDir, cutoffMs, nowMs, mcpUniverse = new Set()) {
+  // 伺服器名可含 __（如 data__warehouse）：優先對宇宙做最長前綴比對，
+  // 比不到宇宙才退回取 mcp__ 之後第一段。
+  const serverFromToolName = (name) => {
+    if (typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+    const rest = name.slice('mcp__'.length);
+    let best = null;
+    for (const s of mcpUniverse) {
+      if ((rest === s || rest.startsWith(s + '__')) && (!best || s.length > best.length)) best = s;
+    }
+    return best || mcpServerFromToolName(name);
+  };
   const usedMcp = new Set();
   const usedSkills = new Set();
   for (const file of collectJsonlFiles(transcriptsDir)) {
@@ -148,7 +159,7 @@ async function scanUsed(transcriptsDir, cutoffMs, nowMs) {
       if (!Array.isArray(content)) continue;
       for (const block of content) {
         if (!block || block.type !== 'tool_use') continue;
-        const server = mcpServerFromToolName(block.name);
+        const server = serverFromToolName(block.name);
         if (server) usedMcp.add(server);
         if (block.name === 'Skill' && block.input && block.input.skill) {
           const bare = bareSkillName(block.input.skill);
@@ -164,7 +175,7 @@ function skillsUniverse(skillsDir) {
   if (!skillsDir) return new Set();
   const names = new Set();
   for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
-    if (entry.isDirectory() && fs.existsSync(path.join(skillsDir, entry.name, 'SKILL.md'))) {
+    if ((entry.isDirectory() || entry.isSymbolicLink()) && fs.existsSync(path.join(skillsDir, entry.name, 'SKILL.md'))) {
       names.add(entry.name);
     }
   }
@@ -239,7 +250,7 @@ function applySettings(file, result) {
   if (isAccountConfigPath(file)) {
     throw new Error(`refusing to write account-layer config: ${file}`);
   }
-  const current = loadSettings(file);
+  const current = fs.existsSync(file) ? loadSettings(file) : {}; // 首次 --apply：以空設定初始化
   const next = applyToSettingsObject(current, result);
   // wx + 不可預測檔名：預先佈好的 tmp symlink / 檔案不能被截斷或跟隨。
   const tmp = `${file}.tmp-${crypto.randomBytes(8).toString('hex')}`;
@@ -263,7 +274,7 @@ async function main(argv) {
   for (const k of Object.keys(settings.mcpServers || {})) mcpUniverse.add(k);
   const disabled = disabledFromSettings(settings);
 
-  const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs, nowMs);
+  const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs, nowMs, mcpUniverse);
   const { unusedMcp, unusedSkills } = computeUnused({
     mcpUniverse,
     skillUniverse: skillsUniverse(args.skillsDir),

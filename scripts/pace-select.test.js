@@ -341,7 +341,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi', 'glm'], // glm seat: 01MB3F41ZC13C0WNHN7XPHD1HY
+    implementer: ['agyclaude', 'agy', 'codex', 'grok', 'minimax', 'kimi', 'glm'], // agyclaude first: fleet.model-pool v21; glm seat: 01MB3F41ZC13C0WNHN7XPHD1HY
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -1686,23 +1686,24 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
   const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
   const chainAll = implementerFallbackChain(chainOpts);
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi', 'glm']);
-  assert.equal(chainAll[0].model, 'gemini-helium-low');
-  assert.equal(chainAll[1].key, 'grok');
-  assert.equal(chainAll[1].runner, 'grok');
-  assert.equal(chainAll[1].model, 'grok-4.7');
-  assert.equal(chainAll[2].endpoint, 'minimax');
+  assert.deepEqual(chainAll.map((r) => r.key), ['agyclaude', 'agy', 'grok', 'minimax', 'kimi', 'glm']);
+  assert.equal(chainAll[0].model, 'claude-opus-5-5-medium');
+  assert.equal(chainAll[1].model, 'gemini-helium-low');
+  assert.equal(chainAll[2].key, 'grok');
+  assert.equal(chainAll[2].runner, 'grok');
+  assert.equal(chainAll[2].model, 'grok-4.7');
+  assert.equal(chainAll[3].endpoint, 'minimax');
 
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
     failedModel: 'gemini-helium-low',
     cwd: allowlistedRepo,
   });
-  assert.equal(afterAgy.key, 'grok');
-  assert.equal(afterAgy.runner, 'grok');
-  assert.equal(afterAgy.model, 'grok-4.7');
+  assert.equal(afterAgy.key, 'agyclaude');
+  assert.equal(afterAgy.runner, 'agy');
+  assert.equal(afterAgy.model, 'claude-opus-5-5-medium');
   assert.equal(afterAgy.effort, 'high');
-  assert.equal(afterAgy.family, 'xai');
+  assert.equal(afterAgy.family, 'anthropic');
   fs.rmSync(allowlistedRepo, { recursive: true, force: true });
 
   // The engine sub-cases need a usable local sandbox parent (a non-tmpfs directory with
@@ -2173,7 +2174,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implRepo = allowlistedRepoDir();
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'glm', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['agyclaude', 'grok', 'minimax', 'kimi', 'glm', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -2187,7 +2188,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'glm', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['agyclaude', 'grok', 'minimax', 'kimi', 'glm', 'agy']);
     fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2212,7 +2213,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi', 'glm']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agyclaude', 'agy', 'grok', 'minimax', 'kimi', 'glm']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {

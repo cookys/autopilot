@@ -279,7 +279,8 @@ function implementerEngine(name, opts = {}) {
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
   const maxRunningBase = poolRow && poolRow.max_concurrency
     ? poolRow.max_concurrency
-    : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1);
+    : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath)
+      : (Number.isSafeInteger(matched.max_running) && matched.max_running >= 1 ? matched.max_running : 1));
   // A per-engine cap (e.g. inkling2: one V100 backend) narrows the endpoint cap.
   const maxRunning = Number.isSafeInteger(matched.max_running) && matched.max_running >= 1
     ? Math.min(maxRunningBase, matched.max_running)

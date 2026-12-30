@@ -22,10 +22,12 @@ test('cloud selection respects quota and skip order', () => {
       const p = spawnSync(process.execPath, [path.join(root, 'scripts/lib/implementer-order.js'), 'resolve', '--size', 'S'], { env: { ...env, AUTOPILOT_IMPLEMENTER_SKIP: skip }, encoding: 'utf8' });
       assert.equal(p.status, 0, `${a}/${c}/${skip}: ${p.stderr}`); return JSON.parse(p.stdout);
     };
-    assert.equal(run(80, 20).runner, 'codex');
-    assert.equal(run(20, 80).runner, 'agy');
-    assert.equal(run(100, 100).runner, 'grok');
-    assert.equal(run(20, 20, 'agy,codex,grok,minimax,kimi').model, 'claude-sonnet-5-6');
+    // fleet.model-pool v21: agyclaude is the first cloud implementer tier.
+    assert.equal(run(80, 20).model, 'claude-opus-5-5-medium');
+    assert.equal(run(80, 20, 'agyclaude').runner, 'codex');
+    assert.equal(run(20, 80, 'agyclaude').runner, 'agy');
+    assert.equal(run(100, 100, 'agyclaude').runner, 'grok');
+    assert.equal(run(20, 20, 'agyclaude,agy,codex,grok,minimax,kimi,glm').model, 'claude-sonnet-5-6');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -62,13 +64,14 @@ function resolve(agy, codex, extra = {}) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout.trim().split('\n').at(-1));
 }
-test('most remaining seat is first', () => {
-  assert.equal(resolve(80, 20).runner, 'codex');
-  assert.equal(resolve(20, 80).runner, 'agy');
-  assert.equal(resolve(100, 100).runner, 'grok');
+test('agyclaude is first; most remaining seat is next when it is skipped', () => {
+  assert.equal(resolve(80, 20).model, 'claude-opus-5-5-medium');
+  assert.equal(resolve(80, 20, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude' }).runner, 'codex');
+  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude' }).runner, 'agy');
+  assert.equal(resolve(100, 100, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude' }).runner, 'grok');
 });
 test('skipping cloud seats reaches claude', () => {
-  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agy,codex,grok,minimax,kimi' }).model, 'claude-sonnet-5-6');
+  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude,agy,codex,grok,minimax,kimi,glm' }).model, 'claude-sonnet-5-6');
 });
 test('switch chain respects size', () => {
   const table = routing.load();

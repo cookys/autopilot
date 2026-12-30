@@ -58,6 +58,12 @@ assert_eq "$PUSH_RC" "1" "reverted guard commit still blocks via ancestry"
 mv "$SBX/scripts/check-public-push.sh" "$SBX/scripts/check-public-push.sh.bak"
 push_line "refs/heads/feature $CLEAN refs/heads/feature $BASE"
 assert_eq "$PUSH_RC" "1" "missing checker blocks instead of skipping"
+
+# Deletion-only push (zero local sha) needs no checker: passes even while the
+# checker is absent.
+ZERO=0000000000000000000000000000000000000000
+push_line "refs/heads/feature $ZERO refs/heads/feature $CLEAN"
+assert_eq "$PUSH_RC" "0" "deletion-only push passes without checker"
 mv "$SBX/scripts/check-public-push.sh.bak" "$SBX/scripts/check-public-push.sh"
 
 finalize_test

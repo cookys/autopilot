@@ -282,7 +282,10 @@ test('no readings: the paid subscription still dispatches up to its concurrent c
     scope: 'mechanical',
     checkEndpoint: allReady,
     now: new Date(NOW),
-    env: { AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+    // Hermetic host state (same sentinel as pace-select.test.js): without an explicit
+    // runs dir the three_discards stop rule reads the ambient dispatch records — a
+    // host whose last three minimax dispatches failed stops it and the pick goes null.
+    env: { AUTOPILOT_TEST_CN_GATE_OFF: '1', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
     cwd: repo,
     files: [codeBrief(repo)],
   };

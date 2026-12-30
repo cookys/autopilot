@@ -51,7 +51,11 @@
 // AUTOPILOT_GATE_OWNER_SEATS (JSON object mapping owner repositories to full seat addresses), else from
 // ~/.autopilot/config.json gate_prune.owner_seats; if neither maps the owner, report owner_unresolved. The ticket is `fleet task create "<title>" --to "<seat>"` with the
 // readings body on stdin; --dry-run prints the command instead of running it. A gate already recorded in
-// <state-dir>/gate-prune-opened.tsv is never re-ticketed.
+// <state-dir>/gate-prune-opened.tsv is never re-ticketed: the ledger's ticket id IS the gate's original task, and
+// PM ruling 01MB00HT0CS4ETQY28QCA86QNG (stopgap B) records a repeat run on it with ONE
+// `fleet task progress <id> running "[run-record] ..."` record instead of opening a child task (a failed
+// progress write surfaces as an error, never falling back to createTicket). Only a gate with no prior ticket
+// in the ledger gets a fresh ticket, with one reason line on stderr.
 //
 // Output: one JSON object on stdout {window_days, now, per_gate[], disabled[], opened[], errors[]} plus one PM-readout
 // line appended to <state-dir>/gate-prune-daily.log:
@@ -363,15 +367,21 @@ function createTicket(opts, title, body, seat) {
   return { ok: true, id: m[0] };
 }
 
+// The opened ledger <state-dir>/gate-prune-opened.tsv: `<gate>\t<ticket id>\t<ISO>` per row. Returns a
+// gate -> ticket-id Map so the ticket loop both sees already-opened gates and finds the gate's original
+// task to record a repeat run on (PM ruling 01MB00HT0CS4ETQY28QCA86QNG). A row without a ticket id maps
+// to '' (treated as no prior ticket).
 function readOpened(file) {
-  const set = new Set();
+  const byGate = new Map();
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return set; }
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return byGate; }
   for (const line of text.split('\n')) {
     if (line.trim() === '' || line.startsWith('#')) continue;
-    set.add(line.split('\t')[0]);
+    const cols = line.split('\t');
+    if (!cols[0]) continue;
+    byGate.set(cols[0], (cols[1] || '').trim());
   }
-  return set;
+  return byGate;
 }
 
 function appendDailyLog(file, line) {
@@ -429,7 +439,7 @@ function main() {
   const expiryTickets = [];
   const tpByGate = readTp(tpFile, cutoffMs, nowMs);
   const openedFile = path.join(sd, 'gate-prune-opened.tsv');
-  const openedAlready = readOpened(openedFile);
+  const openedByGate = readOpened(openedFile);
 
   const perGate = [];
   const toDisable = [];
@@ -523,7 +533,12 @@ function main() {
   }
   for (const w of renewalWrites) renewed.push({ gate: w.id, until: w.until, wrote: !opts.dryRun && !renewalWriteError });
 
-  // Tickets: one per hit gate, unless gate-prune-opened.tsv already has it.
+  // Run records (PM ruling 01MB00HT0CS4ETQY28QCA86QNG, stopgap B): a gate's original task is the
+  // ticket id already recorded for it in gate-prune-opened.tsv. When one exists the run is recorded
+  // on it — ONE task_progress, never a child task; a failed progress write surfaces as an error and
+  // never falls back to createTicket. Only a gate with no prior ticket in the ledger gets a fresh
+  // ticket, with one reason line on stderr.
+  const dateStr = new Date(nowMs).toISOString().slice(0, 10);
   const opened = [];
   const errors = [];
   const newLedgerRows = [];
@@ -534,7 +549,23 @@ function main() {
   ];
   for (const d of ticketables) {
     const g = d.g;
-    if (openedAlready.has(g.id)) { errors.push({ gate: g.id, kind: 'already_opened', detail: 'skipped: in gate-prune-opened.tsv' }); continue; }
+    const priorId = openedByGate.get(g.id) || '';
+    if (priorId) {
+      const note = `[run-record] engine=gate-prune run=${dateStr} result=${d.kind}_recorded commit=- gate=${g.id}`;
+      if (opts.dryRun) {
+        const cmd = `${JSON.stringify(opts.fleetBin)} task progress ${JSON.stringify(priorId)} running ${JSON.stringify(note)}`;
+        opened.push({ gate: g.id, seat: null, title: null, ticket_id: priorId, recorded: true, command: cmd });
+        continue;
+      }
+      const r = spawnSync(opts.fleetBin, ['task', 'progress', priorId, 'running', note], { input: '', encoding: 'utf8', timeout: 20000 });
+      if (r.error || r.status !== 0) {
+        errors.push({ gate: g.id, kind: 'progress_failed', detail: r.error ? r.error.message : `fleet exited ${r.status}: ${(r.stderr || '').trim().slice(0, 200)}` });
+        continue;
+      }
+      process.stderr.write(`run-record: wrote task_progress on original task ${priorId}; no child task opened\n`);
+      opened.push({ gate: g.id, seat: null, title: null, ticket_id: priorId, recorded: true });
+      continue;
+    }
     const seat = ownerSeat(g.ownerRepo, opts.fleetBin);
     if (!seat) {
       const detail = d.kind === 'expiry'
@@ -545,6 +576,7 @@ function main() {
     }
     const title = d.kind === 'expiry' ? expiryTicketTitle(g) : ticketTitle(g, d.reading);
     const body = d.kind === 'expiry' ? expiryTicketBody(g, d.nowMs) : ticketBody(g, d.reading);
+    process.stderr.write(`run-record: no original task found (no prior ticket in gate-prune-opened.tsv for gate ${g.id}); opening a new task\n`);
     if (opts.dryRun) {
       const cmd = `${JSON.stringify(opts.fleetBin)} task create ${JSON.stringify(title)} --to ${JSON.stringify(seat)}   # body on stdin`;
       opened.push({ gate: g.id, seat, title, ticket_id: null, command: cmd });
@@ -566,7 +598,6 @@ function main() {
   }
 
   // PM readout line.
-  const dateStr = new Date(nowMs).toISOString().slice(0, 10);
   const seatParts = [...seatAgg.entries()].map(([seat, a]) => {
     const gates = [...a.gates.entries()].map(([gname, ms]) => `gate=${gname},${fmtNum(ms / 60000)}`).join('、');
     return `${seat}=${fmtNum(a.ms / 60000)}（${gates}）`;
@@ -603,7 +634,7 @@ function main() {
     daily_line: dailyLine,
   }, null, 2) + '\n');
 
-  const hardFailure = errors.some((e) => e.kind === 'create_failed' || e.kind === 'ledger_write_failed' || e.kind === 'renewal_write_failed');
+  const hardFailure = errors.some((e) => e.kind === 'create_failed' || e.kind === 'ledger_write_failed' || e.kind === 'renewal_write_failed' || e.kind === 'progress_failed');
   process.exit(hardFailure ? 3 : 0);
 }
 

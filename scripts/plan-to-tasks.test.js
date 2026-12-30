@@ -72,6 +72,10 @@ if [[ "\${1:-}" == "dispatch" ]]; then
   echo "$id"
   exit 0
 fi
+if [[ "\${1:-}" == "task" ]]; then
+  # run-record path (PM ruling 01MB00HT0CS4ETQY28QCA86QNG): task progress writes succeed; the call is logged above.
+  exit 0
+fi
 echo "unexpected fleet call: $*" >&2
 exit 1
 `,
@@ -81,8 +85,8 @@ exit 1
   return { tmpDir, repoDir, planRel, receiptPath, fleetLog, tasksFile, fakeFleet };
 }
 
-function runPlanToTasks(fx, extraEnv) {
-  return spawnSync(process.execPath, [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir], {
+function runPlanToTasks(fx, extraEnv, extraArgs) {
+  return spawnSync(process.execPath, [PLAN_TO_TASKS, '--receipt', fx.receiptPath, '--repo', fx.repoDir, ...(extraArgs || [])], {
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -205,5 +209,37 @@ describe('plan-to-tasks deliverables-only', () => {
     const parsed = JSON.parse(res.stdout);
     assert.equal(parsed.count, 1);
     assert.deepEqual(Object.keys(parsed.tasks).sort(), ['P2']);
+  });
+
+  // Run-record (PM ruling 01MB00HT0CS4ETQY28QCA86QNG, stopgap B): with an original task (--parent),
+  // every phase that would have been dispatched is recorded on it with ONE task_progress — no child
+  // task is opened, and the output tasks map carries the parent id for every phase.
+  it('(e) --parent records every phase on the original task: zero dispatches, one task progress each, tasks map all the parent id', () => {
+    fx = setupFixture(planFile([
+      '| P1 | S | - | node -e "process.exit(0)" | no | First |',
+      '| P2 | S | P1 | node -e "process.exit(0)" | yes | Second |',
+      '| P3 | M | P1, P2 | node -e "process.exit(0)" | no | Third |',
+    ]));
+    const PARENT = '01MB00HT0CS4ETQY28QCA86QNG';
+    const res = runPlanToTasks(fx, null, ['--parent', PARENT]);
+    assert.equal(res.status, 0, res.stderr);
+    const lines = fs.readFileSync(fx.fleetLog, 'utf8').split('\n').filter((l) => l !== '');
+    const dispatchLines = lines.filter((l) => l.startsWith('dispatch '));
+    assert.equal(dispatchLines.length, 0, 'no child task is dispatched when an original task exists');
+    const progressLines = lines.filter((l) => l.startsWith('task progress '));
+    assert.equal(progressLines.length, 3, 'one task progress per phase that would have been dispatched');
+    for (const id of ['P1', 'P2', 'P3']) {
+      assert.ok(
+        lines.includes(`task progress ${PARENT} running [run-record] engine=plan-to-tasks run=${id} result=phase_recorded commit=- phase=${id}`),
+        `progress record for ${id} on the original task; log was:\n${lines.join('\n')}`
+      );
+      assert.ok(res.stderr.includes(`run-record: wrote task_progress on original task ${PARENT}; no child task opened (phase ${id})`));
+    }
+    assert.ok(!res.stderr.includes('no original task found'), 'the reason line belongs to the no-parent path only');
+    assert.ok(!lines.some((l) => l.includes('--parent')), 'no --parent flag ever reaches fleet');
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.count, 3);
+    assert.deepEqual(parsed.tasks, { P1: PARENT, P2: PARENT, P3: PARENT });
+    assert.deepEqual(tasks(fx), [], 'no child task was created in the fleet state');
   });
 });

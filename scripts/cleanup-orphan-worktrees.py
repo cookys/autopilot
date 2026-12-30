@@ -22,13 +22,25 @@ from pathlib import Path
 EXCLUDE_BASENAMES = {"fleet", "hangar"}
 PROTECTED_PREFIXES = []  # filled with $TMPDIR/01MB2027
 
-SECRET_NAME = re.compile(r"(^|/)(\\.env($|\\.)|\\.credentials\\.json$|.*\\.(pem|key|p12|pfx)$|id_rsa|id_ed25519|private[_-]?key)", re.I)
-SECRET_CONTENT = re.compile(r"(BEGIN [A-Z ]*PRIVATE KEY|aws_secret_access_key|api[_-]?key\\s*[:=]\\s*['\\\"][^'\\\"]{8,}|password\\s*[:=]\\s*['\\\"][^'\\\"]{6,})", re.I)
-BUILD_DIR = re.compile(r"(^|/)(node_modules|dist|build|target|__pycache__|\\.pytest_cache|\\.cache|coverage|\\.next|\\.autopilot|vendor)(/|$)")
-BUILD_FILE = re.compile(r"\\.(log|pyc|pyo|tmp|bak)$|(^|/)(package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml)$", re.I)
+SECRET_NAME = re.compile(r"(^|/)(\.env($|\.)|\.credentials\.json$|.*\.(pem|key|p12|pfx)$|id_rsa|id_ed25519|private[_-]?key)", re.I)
+SECRET_CONTENT = re.compile(r"(BEGIN [A-Z ]*PRIVATE KEY|aws_secret_access_key|api[_-]?key\s*[:=]\s*['\"][^'\"]{8,}|password\s*[:=]\s*['\"][^'\"]{6,})", re.I)
+BUILD_DIR = re.compile(r"(^|/)(node_modules|dist|build|target|__pycache__|\.pytest_cache|\.cache|coverage|\.next|\.autopilot|vendor)(/|$)")
+BUILD_FILE = re.compile(r"\.(log|pyc|pyo|tmp|bak)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$", re.I)
 
 def run(args, **kw):
     return subprocess.run(args, capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw)
+
+def is_excluded_remote(url):
+    """True iff the URL's final segment (split on '/' or ':') is fleet/hangar,
+    optionally suffixed .git, case-insensitive. Covers SCP-like
+    git@github.com:fleet.git and ssh:// / https:// forms."""
+    if not url:
+        return False
+    last = re.split(r"[/:]", url.strip().rstrip("/"))[-1]
+    if last.lower().endswith(".git"):
+        last = last[:-4]
+    return last.lower() in EXCLUDE_BASENAMES
+
 
 def is_excluded_main(top, common):
     parts = Path(top).parts
@@ -41,7 +53,7 @@ def is_excluded_main(top, common):
         pass
     # fleet-co / hangar-clone etc.: decide by remote origin, not directory name
     r = run(["git", "-C", top, "remote", "get-url", "origin"])
-    if r.returncode == 0 and re.search(r"/(fleet|hangar)(\.git)?$", r.stdout.strip(), re.I):
+    if r.returncode == 0 and is_excluded_remote(r.stdout.strip()):
         return True
     return False
 
@@ -74,41 +86,52 @@ def discover_mains(roots):
                 dn[:] = []  # worktrees under this repo are found via `git worktree list`
     return mains
 
-def live_pids_by_cwd():
-    """Map canonical dir -> [pids] for processes whose cwd is inside it (checked per path later)."""
-    entries = []
-    for pid in os.listdir("/proc"):
+def fresh_liveness(proc_root="/proc"):
+    """Fresh snapshot: (procs, fd_map) from a complete /proc enumeration.
+
+    procs: [(pid, realpath(cwd), cmdline)]; fd_map: pid -> (cmd, [realpath]).
+    Enumerates ALL descriptors (no cap). Raises RuntimeError if /proc
+    cannot be enumerated, so callers treat it as 'cannot confirm safe'.
+    Per-pid races (process exited) are skipped.
+    """
+    try:
+        pids = os.listdir(proc_root)
+    except Exception as e:
+        raise RuntimeError(f"cannot enumerate {proc_root}: {e}") from e
+    procs, fd_map = [], {}
+    for pid in pids:
         if not pid.isdigit() or int(pid) == os.getpid():
             continue
         try:
-            cwd = os.readlink(f"/proc/{pid}/cwd")
-            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="ignore")
+            cwd = os.readlink(f"{proc_root}/{pid}/cwd")
+            cmd = Path(f"{proc_root}/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="ignore")
         except Exception:
             continue
-        entries.append((int(pid), os.path.realpath(cwd), cmd))
-    return entries
-
-def build_fd_map():
-    """One pass: pid -> list of realpaths it has open (built once, not per worktree)."""
-    m = {}
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
-            continue
+        procs.append((int(pid), os.path.realpath(cwd), cmd))
         try:
-            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="ignore")
             tgts = []
-            for fd in os.listdir(f"/proc/{pid}/fd")[:300]:
+            for fd in os.listdir(f"{proc_root}/{pid}/fd"):
                 try:
-                    t = os.readlink(f"/proc/{pid}/fd/{fd}")
+                    t = os.readlink(f"{proc_root}/{pid}/fd/{fd}")
                 except Exception:
                     continue
                 if t.startswith("/"):
                     tgts.append(os.path.realpath(t))
             if tgts:
-                m[int(pid)] = (cmd, tgts)
+                fd_map[int(pid)] = (cmd, tgts)
         except Exception:
-            pass
-    return m
+            continue
+    return procs, fd_map
+
+
+def live_pids_by_cwd(proc_root="/proc"):
+    """Map canonical dir -> [pids] for processes whose cwd is inside it (checked per path later)."""
+    return fresh_liveness(proc_root)[0]
+
+
+def build_fd_map(proc_root="/proc"):
+    """One pass: pid -> list of realpaths it has open (built once, not per worktree)."""
+    return fresh_liveness(proc_root)[1]
 
 def in_use(path, procs, fd_map=None):
     rp = os.path.realpath(path)
@@ -150,13 +173,22 @@ def reachable(repo, head):
     return bool(r.stdout.strip())
 
 def status_entries(path):
-    r = run(["git", "-C", path, "status", "--porcelain=v1", "-uall"])
+    # -z: NUL-delimited, paths are literal (no quoting/escaping). A rename
+    # emits two NUL records (new path, then source path); skip the source.
+    r = run(["git", "-C", path, "status", "--porcelain=v1", "-z", "-uall"])
     if r.returncode != 0:
         return None
     entries = []
-    for line in r.stdout.splitlines():
-        if len(line) >= 4:
-            entries.append((line[:2], line[3:].split(" -> ")[-1]))
+    parts = r.stdout.split("\0")
+    i = 0
+    while i < len(parts):
+        rec = parts[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        entries.append((rec[:2], rec[3:]))
+        if rec[0] in "RC":
+            i += 1  # consume source-path record
     return entries
 
 def is_build_only(entries):
@@ -165,7 +197,7 @@ def is_build_only(entries):
     for code, p in entries:
         if code != "??":  # any tracked modification => real dirt
             return False
-        if not (BUILD_DIR.search(p) or BUILD_FILE.search(p) or p.startswith(".autopilot/") or "/hetero-" in p or "dispatch" in p.lower()):
+        if not (BUILD_DIR.search(p) or BUILD_FILE.search(p) or p.startswith(".autopilot/")):
             return False
     return True
 
@@ -174,15 +206,28 @@ def secret_scan(path, entries):
         if SECRET_NAME.search(p):
             return f"secret-looking filename {p}"
         full = os.path.join(path, p)
-        if os.path.isfile(full) and os.path.getsize(full) < 2_000_000:
+        if os.path.isfile(full):
             try:
-                if SECRET_CONTENT.search(Path(full).read_bytes().decode(errors="ignore")):
-                    return f"secret-looking content in {p}"
+                if os.path.getsize(full) >= 2_000_000:
+                    return f"unscannable: too large or unreadable: {p}"
+                text = Path(full).read_bytes().decode("utf-8")
             except Exception:
-                pass
+                return f"unscannable: too large or unreadable: {p}"
+            if SECRET_CONTENT.search(text):
+                return f"secret-looking content in {p}"
     # tracked modifications content
-    r = subprocess.run(["git", "-C", path, "diff", "--no-color", "--no-textconv"], capture_output=True, timeout=30)
-    if SECRET_CONTENT.search(r.stdout[:2_000_000].decode(errors="ignore")):
+    try:
+        r = subprocess.run(["git", "-C", path, "diff", "--no-color", "--no-textconv"],
+                           capture_output=True, timeout=30)
+    except Exception:
+        return "unscannable: too large or unreadable: tracked diff"
+    if r.returncode != 0 or len(r.stdout) > 2_000_000:
+        return "unscannable: too large or unreadable: tracked diff"
+    try:
+        diff_text = r.stdout.decode("utf-8")
+    except Exception:
+        return "unscannable: too large or unreadable: tracked diff"
+    if SECRET_CONTENT.search(diff_text):
         return "secret-looking content in tracked diff"
     return ""
 
@@ -206,8 +251,11 @@ def main():
     PROTECTED_PREFIXES = [os.path.realpath(os.path.join(tmpdir, "01MB2027"))]
     roots = args.roots or [os.path.expanduser("~/projects:3"), "/fast/seats-twgame:1", "/fast/ccache-team-dev:1"]
     mains = discover_mains(roots)
-    procs = live_pids_by_cwd()
-    fd_map = build_fd_map()
+    try:
+        procs, fd_map = fresh_liveness()
+        liveness_error = None
+    except Exception as e:
+        procs, fd_map, liveness_error = [], {}, str(e)
     report = {"before": 0, "removed": 0, "kept": [], "removed_list": [], "clones": [], "sources": Counter(), "pruned_mains": []}
     for real_top, (top, common) in sorted(mains.items()):
         if is_excluded_main(top, common):
@@ -237,6 +285,8 @@ def main():
                 if args.apply:
                     run(["git", "-C", top, "worktree", "prune"]); report["pruned_mains"].append(top)
                 continue
+            if liveness_error is not None:
+                keep(f"liveness scan failed; cannot confirm safe: {liveness_error}"); continue
             hits = in_use(path, procs, fd_map)
             if hits:
                 keep(f"process in use: {hits[:3]}"); continue
@@ -260,8 +310,13 @@ def main():
                 report["removed_list"].append({"repo": top, "path": path, "head": wt["head"], "branch": wt["branch"] or "(detached)", "action": action})
                 report["removed"] += 1
                 continue
-            # apply: re-check liveness right before removal
-            if in_use(path, procs, fd_map):
+            # apply: re-check liveness right before removal (fresh scan,
+            # never the startup snapshot)
+            try:
+                fresh_procs, fresh_fd_map = fresh_liveness()
+            except Exception as e:
+                keep(f"liveness rescan failed; cannot confirm safe: {e}"); continue
+            if in_use(path, fresh_procs, fresh_fd_map):
                 keep("process appeared before removal"); continue
             if action == "clean-then-remove":
                 run(["git", "-C", path, "clean", "-fd"])
@@ -292,6 +347,22 @@ def main():
     for k in report["kept"]:
         print("KEEP", k["path"], "|", k["head"], k["branch"], "|", k["reason"])
     return 0
+
+# Support `python3 -m unittest scripts/cleanup-orphan-worktrees.test.py`:
+# unittest converts that path to this module's `test` attribute. Load the
+# sibling test file on demand and return its suite; normal CLI use never
+# touches this.
+def test():
+    import importlib.util
+    import unittest
+    spec = importlib.util.spec_from_file_location(
+        "cleanup_orphan_worktrees_test",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "cleanup-orphan-worktrees.test.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return unittest.defaultTestLoader.loadTestsFromModule(mod)
+
 
 if __name__ == "__main__":
     sys.exit(main())

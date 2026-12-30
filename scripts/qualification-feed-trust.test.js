@@ -755,3 +755,20 @@ test('stale-generated-at-exits-3', () => {
   assert.equal(reported.status, 3);
   assert.match(reported.stderr, /qualification-feed gate REJECTED freshness: stale/);
 });
+
+// BL-0261 item 2: the P6 gate never calls validateRecord — the metrics
+// document carries no standalone qualification-record objects, so
+// seat_metrics[].qualification is checked by validateMetrics only.
+// The plan wording must say the same, not promise a record-object step.
+test('plan-p6-gate-wording-matches-implementation', () => {
+  const gateSource = fs.readFileSync(path.join(REPO, 'scripts', 'lib', 'qualification-trust.js'), 'utf8');
+  assert.doesNotMatch(gateSource, /validateRecord\s*\(/);
+  const plan = fs.readFileSync(path.join(REPO, 'project', 'plans', '2026-10-16-bl0194-qualification-registry-move.md'), 'utf8');
+  const constraints = plan.split('## 2. Constraints')[1].split('## 3.')[0];
+  const p6Row = plan.split('\n').find((line) => line.startsWith('| P6 feed trust'));
+  assert.ok(constraints && p6Row, 'plan sections present');
+  for (const text of [constraints, p6Row, plan.split('## Revision 2026-10-19')[1].split('### Open owner decision')[0]]) {
+    assert.doesNotMatch(text, /validateRecord/, 'P6 gate text must not claim a validateRecord step');
+    assert.match(text, /no standalone|carries no standalone|no record objects/i);
+  }
+});

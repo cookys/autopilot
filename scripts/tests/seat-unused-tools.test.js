@@ -103,13 +103,40 @@ test('--apply writes deny + skillOverrides off, preserves other keys, idempotent
 test('--apply refuses account-layer config paths', () => {
   const fakeHome = path.join(os.tmpdir(), 'fake-home-unused');
   const target = path.join(fakeHome, '.claude', 'settings.local.json');
-  const r = run(['--seat', 's', '--transcripts-dir', '/nonexistent', '--apply', '--settings', target], { HOME: fakeHome });
-  // transcripts check fires first (exit 2) — assert the path helper directly instead
+  const r = run(['--seat', 's', '--transcripts-dir', fs.mkdtempSync(path.join(os.tmpdir(), 'seat-empty-')),
+    '--apply', '--settings', target], { HOME: fakeHome, CLAUDE_CONFIG_DIR: path.dirname(target) });
   assert.equal(r.rc, 2);
+  assert.match(r.out, /refusing to write account-layer config/);
+  assert.equal(isAccountConfigPath(target, { home: fakeHome }), true);
+  assert.equal(isAccountConfigPath(path.join(os.tmpdir(), 'proj', 'settings.local.json'), { home: fakeHome }), false);
+});
+
+test('--account-base protects only the last specified directory', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-base-'));
+  const base = path.join(root, 'account');
+  const outside = path.join(root, 'account-other');
+  const target = path.join(base, 'settings.local.json');
+  const opts = { accountBases: [base], configDir: outside };
+  assert.equal(isAccountConfigPath(target, opts), true);
+  assert.equal(isAccountConfigPath(path.join(outside, 'settings.local.json'), opts), false);
+  const r = run(['--seat', 's', '--transcripts-dir', root, '--apply', '--settings', target,
+    '--account-base', outside, '--account-base', base], { CLAUDE_CONFIG_DIR: outside });
+  assert.equal(r.rc, 2);
+  assert.match(r.out, /refusing to write account-layer config/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('without explicit home, HOME does not add account bases', (t) => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-home-'));
   const prev = process.env.HOME;
+  t.after(() => {
+    if (prev === undefined) delete process.env.HOME;
+    else process.env.HOME = prev;
+  });
   process.env.HOME = fakeHome;
-  try { assert.equal(isAccountConfigPath(target), true); } finally { process.env.HOME = prev; }
-  assert.equal(isAccountConfigPath(path.join(os.tmpdir(), 'proj', 'settings.local.json')), false);
+  const target = path.join(fakeHome, '.claude', 'settings.local.json');
+  assert.equal(isAccountConfigPath(target, { configDir: null }), false);
+  assert.equal(isAccountConfigPath(target, { configDir: path.dirname(target) }), true);
 });
 
 test('pure helpers', () => {
@@ -175,19 +202,14 @@ test('--apply preserves existing file mode and refuses symlinked account path', 
   fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
   const alias = path.join(fakeHome, 'alias');
   fs.symlinkSync(path.join(fakeHome, '.claude'), alias);
-  const prev = process.env.HOME;
-  process.env.HOME = fakeHome;
-  try {
-    assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json')), true);
-    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude-profiles', 'work', 'settings.local.json')), true);
-    // 帳號層的 symlink 指向專案外檔：父目錄仍在帳號層，要擋。
-    const outside = path.join(fakeHome, 'outside-settings.local.json');
-    fs.writeFileSync(outside, '{}');
-    fs.symlinkSync(outside, path.join(fakeHome, '.claude', 'link.local.json'));
-    assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude', 'link.local.json')), true);
-    assert.equal(isAccountConfigPath(outside), false);
-  }
-  finally { process.env.HOME = prev; }
+  assert.equal(isAccountConfigPath(path.join(alias, 'settings.local.json'), { home: fakeHome }), true);
+  assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude-profiles', 'work', 'settings.local.json'), { home: fakeHome }), true);
+  // 帳號層的 symlink 指向專案外檔：父目錄仍在帳號層，要擋。
+  const outside = path.join(fakeHome, 'outside-settings.local.json');
+  fs.writeFileSync(outside, '{}');
+  fs.symlinkSync(outside, path.join(fakeHome, '.claude', 'link.local.json'));
+  assert.equal(isAccountConfigPath(path.join(fakeHome, '.claude', 'link.local.json'), { home: fakeHome }), true);
+  assert.equal(isAccountConfigPath(outside, { home: fakeHome }), false);
   const { applySettings } = require('../seat-unused-tools');
   assert.throws(() => applySettings(path.join(root, 'settings.json'), { unusedMcp: [], unusedSkills: [] }), /settings\.local\.json/);
 });

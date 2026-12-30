@@ -16,17 +16,16 @@
 //
 // Usage: node scripts/seat-unused-tools.js --seat NAME --transcripts-dir DIR
 //          [--days 7] [--now <ISO>] [--skills-dir DIR] [--mcp-servers a,b]
-//          [--settings FILE] [--json] [--apply]
+//          [--settings FILE] [--json] [--apply [--account-base DIR]]
 //   --apply  把未用項寫進 --settings（預設不寫）：deny 加 `mcp__<server>__*`、
 //            skillOverrides 加 `<name>: "off"`；保留其他鍵，原子寫入（tmp+rename），
-//            重跑冪等。拒寫帳號層設定目錄（家目錄下的預設設定目錄與
-//            $CLAUDE_CONFIG_DIR 底下），exit 2。只給專案 settings.local.json 用。
+//            重跑冪等。拒寫 --account-base 指定的目錄（未指定時用
+//            $CLAUDE_CONFIG_DIR），exit 2。只給專案 settings.local.json 用。
 // Default output: 一席一列 TSV：seat \t unused_mcp(逗號) \t unused_skills(逗號)。
 //   --json: {seat, days, cutoff, used_mcp, used_skills, unused_mcp, unused_skills}
 // Exit: 0 ok；2 參數錯 / 必要路徑不存在 / 拒寫帳號層設定。
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
@@ -37,7 +36,7 @@ const CONFIG_NAME = '.' + 'claude';
 const HELP = `Usage:
   node scripts/seat-unused-tools.js --seat NAME --transcripts-dir DIR
       [--days 7] [--now <ISO>] [--skills-dir DIR] [--mcp-servers a,b]
-      [--settings FILE] [--json] [--apply]
+      [--settings FILE] [--json] [--apply [--account-base DIR]]
 
   --seat            席名（輸出第一欄）
   --transcripts-dir 該席 session 轉錄目錄（只讀 *.jsonl）
@@ -47,7 +46,9 @@ const HELP = `Usage:
   --mcp-servers     MCP 宇宙，逗號分隔；與 --settings 的 mcpServers 鍵合併
   --settings        專案 settings 檔（讀 mcpServers 鍵與已停用項；--apply 才寫）
   --json            JSON 輸出
-  --apply           把未用項寫進 --settings（冪等，拒寫帳號層設定目錄）
+  --apply           把未用項寫進 --settings（冪等，只寫 settings.local.json）
+  --account-base DIR  --apply 拒寫此帳號目錄及其子目錄（以最後指定為準）。
+                      預設用 CLAUDE_CONFIG_DIR，兩者皆未設時不檢查帳號目錄。
 `;
 
 function parseArgs(argv) {
@@ -68,6 +69,7 @@ function parseArgs(argv) {
     else if (arg === '--skills-dir') a.skillsDir = need();
     else if (arg === '--mcp-servers') a.mcpServers = need().split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--settings') a.settings = need();
+    else if (arg === '--account-base') a.accountBase = need();
     else if (arg === '--json') a.json = true;
     else if (arg === '--apply') a.apply = true;
     else if (arg === '--help' || arg === '-h') a.help = true;
@@ -215,9 +217,16 @@ function realPathOr(p) {
   }
 }
 
-function isAccountConfigPath(file) {
-  const bases = [realPathOr(path.join(os.homedir(), CONFIG_NAME)), realPathOr(path.join(os.homedir(), CONFIG_NAME + '-profiles'))];
-  if (process.env.CLAUDE_CONFIG_DIR) bases.push(realPathOr(process.env.CLAUDE_CONFIG_DIR));
+function isAccountConfigPath(file, opts = {}) {
+  const { home = null, configDir = process.env.CLAUDE_CONFIG_DIR, accountBases } = opts;
+  const bases = accountBases ? accountBases.map(realPathOr) : [];
+  if (!accountBases) {
+    if (home) {
+      bases.push(realPathOr(path.join(home, CONFIG_NAME)), realPathOr(path.join(home, CONFIG_NAME + '-profiles')));
+    }
+    if (configDir) bases.push(realPathOr(configDir));
+  }
+  if (!bases.length) return false;
   // 檢查解析後檔案路徑與其父目錄：檔案本身是 symlink 時，rename 會在
   // 父目錄（帳號層）留下新檔，單看解析目標會漏。
   const candidates = [realPathOr(file), path.join(realPathOr(path.dirname(file)), path.basename(file))];
@@ -241,11 +250,11 @@ function applyToSettingsObject(settings, { unusedMcp, unusedSkills }) {
   return next;
 }
 
-function applySettings(file, result) {
+function applySettings(file, result, opts = {}) {
   if (path.basename(file) !== 'settings.local.json') {
     throw new Error(`--apply only writes settings.local.json: ${file}`);
   }
-  if (isAccountConfigPath(file)) {
+  if (isAccountConfigPath(file, opts)) {
     throw new Error(`refusing to write account-layer config: ${file}`);
   }
   const current = fs.existsSync(file) ? loadSettings(file) : {}; // 首次 --apply：以空設定初始化
@@ -273,7 +282,7 @@ async function main(argv) {
   const disabled = disabledFromSettings(settings);
 
   const { usedMcp, usedSkills } = await scanUsed(args.transcriptsDir, cutoffMs, nowMs, mcpUniverse);
-  const { unusedMcp, unusedSkills } = computeUnused({
+  const result = computeUnused({
     mcpUniverse,
     skillUniverse: skillsUniverse(args.skillsDir),
     usedMcp,
@@ -282,7 +291,11 @@ async function main(argv) {
     disabledSkills: disabled.skills,
   });
 
-  if (args.apply) applySettings(args.settings, { unusedMcp, unusedSkills });
+  if (args.apply) applySettings(args.settings, result, {
+    accountBases: args.accountBase ? [args.accountBase] : undefined,
+  });
+
+  const { unusedMcp, unusedSkills } = result;
 
   if (args.json) {
     process.stdout.write(JSON.stringify({

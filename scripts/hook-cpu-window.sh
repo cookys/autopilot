@@ -1,11 +1,15 @@
 #!/bin/sh
 # hook-cpu-window.sh — per-hook CPU seconds over the last N minutes of a hook stats JSONL (hookcpu5).
 # Usage: sh scripts/hook-cpu-window.sh <jsonl-path> <minutes> [--now <ISO>]
-# The path is required: this script never guesses a default and never reads ~/.claude. Rows are the
+# The path is required: this script never guesses a default and never reads ~/.claude. It reads the
+# rotation set for that path oldest first — <path>.2, then <path>.1, then <path> itself (missing
+# rotations are skipped; <path> itself missing is still exit 2), so rows in rotated files are not
+# undercounted. Rows are the
 # guard-stats shape {hook, at, cpu_user_s?, cpu_sys_s?} plus the {"kind":"proc"} process rows
 # (單 01M9V94HT5PSXH5PH9X1P428SF: cpu_s?/child_cpu_s?, one row per hook node process). A proc row
-# with at:null (sh fast path; no date(1)) takes the previous row's timestamp in this file, so it
-# lands in that row's hour and window. With no earlier timestamp it is skipped. A row without
+# with at:null (sh fast path; no date(1)) takes the previous row's timestamp, carried across
+# rotation files (prevT is not reset per file), so it lands in that row's hour and window. With no
+# earlier timestamp it is skipped. A row without
 # CPU fields counts as a row with 0 s. Output is one line per hook, biggest first:
 # `<hook>\t<rows>\t<guard cpu_s>` then a `TOTAL` line carrying BOTH numbers side by side:
 # `TOTAL\t<rows>\t<guard dedup cpu_s>\t<proc rows>\t<proc cpu_s>`.
@@ -32,8 +36,10 @@ const from = end - Number(mins) * 60000;
 const by = new Map();
 const procBy = new Map();
 const gateRows = []; // {at, cpu} in file order, window-filtered, for the same-process dedup
-let prevT = null; // last row in this file that carried its own timestamp
-for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+let prevT = null; // last row that carried its own timestamp, carried across rotation files
+for (const path of [file + ".2", file + ".1", file]) {
+  if (!fs.existsSync(path)) continue; // missing rotations are skipped; `file` itself was checked above
+  for (const line of fs.readFileSync(path, "utf8").split("\n")) {
   if (!line.trim()) continue;
   let r; try { r = JSON.parse(line); } catch { continue; }
   if (!r || typeof r !== "object" || typeof r.hook !== "string") continue;
@@ -52,6 +58,7 @@ for (const line of fs.readFileSync(file, "utf8").split("\n")) {
   e.rows += 1; e.cpu += cpu; by.set(r.hook, e);
   const pid = /^[1-9][0-9]*$/.test(String(r.pid)) ? String(r.pid) : "";
   gateRows.push({ at: t, cpu, pid });
+  }
 }
 // 守門列去重: one process re-reports its cumulative CPU per member; collapse each such run into its
 // last value. A reset (smaller CPU = a new process) or a >2 s gap starts a new group.

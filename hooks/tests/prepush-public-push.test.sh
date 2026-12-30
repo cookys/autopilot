@@ -54,4 +54,10 @@ REVERTED="$($GIT -C "$SBX" rev-parse HEAD)"
 push_line "refs/heads/feature $REVERTED refs/heads/feature $CLEAN"
 assert_eq "$PUSH_RC" "1" "reverted guard commit still blocks via ancestry"
 
+# Missing checker: fail closed, never silently skip the gate.
+mv "$SBX/scripts/check-public-push.sh" "$SBX/scripts/check-public-push.sh.bak"
+push_line "refs/heads/feature $CLEAN refs/heads/feature $BASE"
+assert_eq "$PUSH_RC" "1" "missing checker blocks instead of skipping"
+mv "$SBX/scripts/check-public-push.sh.bak" "$SBX/scripts/check-public-push.sh"
+
 finalize_test

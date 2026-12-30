@@ -49,7 +49,13 @@ done <<< "$__PUSH_STDIN"
 # public..head range then fails. Exit 2 (unresolvable public ref, shallow repo)
 # blocks — an undetermined ancestry is never a pass.
 __CPP="$REPO_ROOT/scripts/check-public-push.sh"
-if [ -r "$__CPP" ] && command -v bash >/dev/null 2>&1; then
+# Fail closed: the checker is committed on develop, so a missing/unreadable
+# checker (or no bash) means the gate cannot run — never silently skip it.
+if [ ! -r "$__CPP" ] || ! command -v bash >/dev/null 2>&1; then
+  printf '\n\033[1mpublic-push: checker unavailable (%s) — push blocked\033[0m\n' "$__CPP" >&2
+  exit 1
+fi
+if true; then
   __cpp_fail=0
   while read -r __cpp_lref __cpp_lsha __cpp_rref __cpp_rsha; do
     [ -z "${__cpp_lsha:-}" ] && continue

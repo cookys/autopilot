@@ -240,9 +240,22 @@ run_wrap_real "$H6" cache-block-hook
   && ok "case6: corrupted cache: block hook keeps exit 2 and output" || no "case6: status $WRAP_STATUS, out [$(cat "$TEST_TMP/wrap.out")], err [$(cat "$TEST_TMP/wrap.err")]"
 
 # ── case 7: empty HOME → not set, the hook runs as usual ──
+# mkdir shim first on PATH records every mkdir attempt and fails it, so the
+# "not set" assertion holds even where / is writable (root/CI): an empty HOME
+# must not even try to create a root-level /.local/state cache.
+CC_MKDIR_LOG="$TEST_TMP/mkdir-calls.log"; export CC_MKDIR_LOG
+cat >"$TEST_TMP/bin/mkdir" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CC_MKDIR_LOG"
+exit 1
+EOF
+chmod +x "$TEST_TMP/bin/mkdir"
+rm -f "$CC_MKDIR_LOG"
 FAKE_NODE_OUT='fake-allow-out' FAKE_NODE_ERR='fake-allow-err' FAKE_NODE_EXIT=0
 export FAKE_NODE_OUT FAKE_NODE_ERR FAKE_NODE_EXIT
 run_wrap "" cache-allow-hook clean
+[ ! -s "$CC_MKDIR_LOG" ] && ok "case7: no mkdir attempted for an empty HOME" || no "case7: mkdir attempted: $(cat "$CC_MKDIR_LOG")"
+rm -f "$TEST_TMP/bin/mkdir"
 [ "$WRAP_STATUS" -eq 0 ] && ok "case7: hook still runs (exit 0) with an empty HOME" || no "case7: exit was $WRAP_STATUS"
 [ "$(cat "$FAKE_NODE_ENV")" = '__unset__' ] && ok "case7: the cache var is not set" || no "case7: node saw [$(cat "$FAKE_NODE_ENV")]"
 cmp -s "$TEST_TMP/wrap.out" "$TEST_TMP/base.allow.out" && cmp -s "$TEST_TMP/wrap.err" "$TEST_TMP/base.allow.err" \

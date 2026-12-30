@@ -126,9 +126,10 @@ fi
 # Best effort, set once: a non-absolute path or an unsafe dir (a symlink, not owned by us,
 # a mode that is not exactly 700, or uncreatable) leaves node's default; no chmod, no output.
 if [ -z "$NODE_COMPILE_CACHE" ] && [ -z "$NODE_DISABLE_COMPILE_CACHE" ]; then
-  _cc_dir=${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/node-cache
-  case "$_cc_dir" in
+  _cc_base=${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}
+  case "$_cc_base" in
     /*)
+      _cc_dir="$_cc_base/autopilot/node-cache"
       [ -d "$_cc_dir" ] || {
         mkdir -p "${_cc_dir%/*}" 2>/dev/null
         mkdir -m 700 "$_cc_dir" 2>/dev/null

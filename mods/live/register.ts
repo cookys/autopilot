@@ -2262,6 +2262,7 @@ async function panePagePress($: EngineInterface, id: PageId): Promise<void> {
   keyed(decideScroll, 'page:' + id) // K1: a different page starts at its first row.
   void $.ui.scroll({ in: PANE_ID, to: 'start' }).catch(() => undefined)
   decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false } // a tab press ends a note being typed: the mode must not outlive the page
+  noteSink = null
   $.ui.invalidate('ui.render')
   // r8-2 keylog: in the band box the tab Buttons keep their keys across pages, so autoFocus does not fire again and the host's ring stays on the
   // tab of the page left (4 → tab:review). Back on 待決, Down then lands on tab:spend, three tabs away, which v74TabStep reads as the wrap (Up).
@@ -2491,14 +2492,24 @@ function syncPanePlacement($: EngineInterface, placement: 'dock' | 'inline' | un
 // A key of the framed page (a visible hotkey Button or routeKey, pane.tsx). 待決 goes through decideReduce; fleet, quota and spend keep a focus row and a fold.
 const ABOVE_PROMPT = 'above-prompt' // the band site's instance id; $.ui.focus only lands on an element drawn under that request
 let noteArmed = false
+// m on a card that takes no note (countdown, registering, sent, answered elsewhere) must not leave the next letters to the prompt, where the next
+// Enter would send them: the page draws an Input that drops what is typed (Enter leaves). Holds its line, null = not drawn.
+let noteSink: string | null = null
+const sinkLine = (phase: string): string => phase === 'holding' || phase === 'claiming' ? tr('page.decide.sink_sending') : phase === 'sent' ? tr('page.decide.sink_sent') : phase === 'lost' ? tr('page.decide.sink_lost') : tr('page.decide.sink_locked')
+function closeNoteSink($: EngineInterface): void {
+  noteSink = null
+  noteArmed = false
+  void $.ui.invalidate('ui.render')
+}
 function clearCardLayer(): void {
   decideLocal = { ...decideLocal, ...LIST_LAYER_CLEAR }
   noteArmed = false
+  noteSink = null
 }
 async function armNote($: EngineInterface): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
-  if (!decideLocal.textMode) return
+  if (!decideLocal.textMode && noteSink === null) return
   noteArmed = true
   void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
   await $.ui.focus({ requestId: ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined)
@@ -2639,6 +2650,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
         return
       }
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, wide: bandWide || decideDock, t: tr, nowMs, v74 }
+      if (k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') noteSink = null
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
       // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
@@ -2672,6 +2684,13 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       else if (r.effect?.kind === 'fill') await fillPrompt($, r.effect.text)
       else if (r.effect?.kind === 'copy_url') $.ui.toast(r.effect.url) // no clipboard call exists in the mod host: the URL is shown for the operator to take
       if (!r.nav.textMode) noteArmed = false
+      // the armed preview under the wide draw ignores m altogether (9b167efc7a4): no sink there either
+      if (k.kind === 'note' && !r.nav.textMode && !(r.nav.armed === true && ctx.wide)) {
+        const id = v74.decide?.[r.nav.cursor]?.id ?? null
+        noteSink = sinkLine(id === null ? 'idle' : phaseOf(id, st))
+        void $.ui.invalidate('ui.render')
+        void armNote($)
+      }
     } else if (id === 'todo') {
       const nav = await read($, V74_NAV)
       const cards = (await v74CtxOf($)).todo ?? []
@@ -3783,7 +3802,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const named = typeof raw.element === 'string' ? raw.element : typeof raw.key === 'string' ? raw.key : undefined
     void v74Keylog($, { handler: 'ui.focus', component: raw.component, element: named, origin: ((raw as { origin?: { kind?: unknown } }).origin?.kind as string | undefined), page: panePage, cursor: decideLocal.cursor, focusOwner: decideLocal.textMode ? 'v74-note' : 'band', noteOpen: decideLocal.textMode })
     void logFocusStop($, { requestId: (raw as { requestId?: unknown }).requestId, component: raw.component, element: named, origin: (raw as { origin?: { kind?: unknown } }).origin?.kind })
-    const noteFocusAction = v74NoteFocusAction(decideLocal.textMode, noteArmed, named, decideLocal.textBuf.length)
+    const noteFocusAction = v74NoteFocusAction(decideLocal.textMode || noteSink !== null, noteArmed, named, noteSink !== null ? 1 : decideLocal.textBuf.length) // the sink re-arms like a non-empty note
     if (noteFocusAction !== null) {
       // An empty note releases focus ownership as before; a NON-empty note must survive the repaint
       // (operator P0 01M8KK4X: the 5s tick wiped the unsent draft), so re-arm instead of cancelling.
@@ -3920,7 +3939,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? paneFrameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? paneFrameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, ...(noteSink !== null ? { sink: { line: noteSink, close: () => closeNoteSink($) } } : {}), epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

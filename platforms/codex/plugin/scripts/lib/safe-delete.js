@@ -3054,7 +3054,7 @@ function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) 
   };
 }
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode } = {}) {
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode, skipRecheckDelay } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3168,25 +3168,29 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // and keeps the target.
     // Gap between the judgment above and the pre-delete re-check below:
     // seconds, not milliseconds, so a state change can surface there.
-    awaitRecheckDelay(freshCtx);
-    // Re-check the merge leg on fresh remote evidence after the gap: the
-    // first judgment cached the trunk, and a trunk moved or force-pushed
-    // during the delay must keep the tree. Cleanliness, lock and use are
-    // re-checked exclusively by preDeleteRecheck below.
-    if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
-    if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
-    const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
-    if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
-    // Identity (branch / marker) was checked before the delay; a branch
-    // switch at the same commit during the gap must also keep the tree.
-    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
-      return {
-        ...judgment0,
-        deletable: false,
-        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
-        removed: false,
-        error: 'identity_changed',
-      };
+    // Registered-list callers re-judge the registered remote leg across
+    // their own delay first and pass skipRecheckDelay.
+    if (!skipRecheckDelay) {
+      awaitRecheckDelay(freshCtx);
+      // Re-check the merge leg on fresh remote evidence after the gap: the
+      // first judgment cached the trunk, and a trunk moved or force-pushed
+      // during the delay must keep the tree. Cleanliness, lock and use are
+      // re-checked exclusively by preDeleteRecheck below.
+      if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+      if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
+      const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
+      if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
+      // Identity (branch / marker) was checked before the delay; a branch
+      // switch at the same commit during the gap must also keep the tree.
+      if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
+        return {
+          ...judgment0,
+          deletable: false,
+          reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
+          removed: false,
+          error: 'identity_changed',
+        };
+      }
     }
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
@@ -3769,6 +3773,17 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
           row.deletable = false;
           row.reasons = j.reasons;
         } else {
+          // Seconds-scale gap, then re-judge the registered remote leg: a
+          // remote branch force-pushed away during the delay must keep the
+          // tree. deleteWorktree is then called with skipRecheckDelay so
+          // the gap is not paid twice.
+          awaitRecheckDelay(ctx);
+          const j2 = judgeRegisteredWorktree({ item: { ...item, repo: itemRepo }, ctx });
+          if (!j2.deletable) {
+            row.deletable = false;
+            row.reasons = j2.reasons;
+          } else {
+          const j = j2;
           // Record-first: an intent row carrying the pre-delete head must land
           // before deleteWorktree; no readable head or no writable record
           // keeps the tree and reports removal_record_failed.
@@ -3797,6 +3812,7 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
               ctx,
               expect: { head: item.head, branch: null, markerSha256: null },
               registeredMode: true,
+              skipRecheckDelay: true,
             });
             row.deletable = d.deletable;
             row.reasons = d.reasons;
@@ -3829,6 +3845,7 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
                 registration,
               });
             }
+          }
           }
         }
       }

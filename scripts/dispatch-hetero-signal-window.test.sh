@@ -48,6 +48,32 @@ check_eq() { # desc expected actual
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — expected [$2], got [$3]"; fi
 }
 
+# --- fixture root query ---------------------------------------------------------
+# safe-delete fails closed (needs_root_query) when a root / other-uid process
+# has an unreadable mountinfo and no safe_delete.root_query_command is
+# configured — on a host with root daemons (systemd, ...) that keeps EVERY
+# fresh-base worktree, including this fixture's. The terra/bwrap run passed
+# only because its /proc hid root processes. Stand in for the operator's
+# root query with a fixture-scoped one: answer "clear" ONLY for paths under
+# this test's own TMP (root daemons do not use a mktemp fixture), "unknown"
+# for anything else. Point AUTOPILOT_CONFIG_FILE at it so the judgment uses
+# the same configured-query path production uses; assertions are unchanged.
+cat > "$TMP/root-query.js" <<'EOF'
+// Fixture root query: clear only inside FIXTURE_ROOT, unknown elsewhere.
+const root = process.env.FIXTURE_ROOT || '';
+let s = '';
+process.stdin.on('data', (d) => { s += d; }).on('end', () => {
+  for (const p of s.split('\0').filter(Boolean)) {
+    const state = root && p.startsWith(root + '/') ? 'clear' : 'unknown';
+    process.stdout.write(JSON.stringify({ v: 1, path: p, state, users: [], reason: '' }) + '\n');
+  }
+});
+EOF
+printf '{\n  "safe_delete": {\n    "root_query_command": "FIXTURE_ROOT=%s node %s/root-query.js"\n  }\n}\n' \
+  "$TMP" "$TMP" > "$TMP/autopilot-config.json"
+export FIXTURE_ROOT="$TMP"
+export AUTOPILOT_CONFIG_FILE="$TMP/autopilot-config.json"
+
 # --- (static) the not-armed closeout branch is present and byte-exact -------------------
 # awk string-equality (not regex): from the start marker to the closing `fi`, stopping
 # (without printing) the armed-path line `DISPATCH_CLOSEOUT_DONE=1` that follows it.

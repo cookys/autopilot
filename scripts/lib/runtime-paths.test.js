@@ -948,6 +948,89 @@ test('reapStaleSandboxTmpdirs: a symlinked root spelling still matches the canon
   assert.match(r.skipped[0].reason, /4242/);
 });
 
+// ---- review round b7 MUST-FIX: mount-root-device ----
+// The mount root (field 4) is the candidate's address INSIDE its filesystem, not a host
+// path: the host mounts the device at <root>, so the candidate <root>/dispatch-hetero-
+// sandbox-ARM1 sits at /dispatch-hetero-sandbox-ARM1 on that device; the arm's namespace
+// carries the very same directory at /scratch. Comparing the raw mount root with the host
+// path sees no overlap and reaped the live directory.
+test('reapStaleSandboxTmpdirs: a peer mount on the same device whose root is the candidate inside its filesystem keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    // No host path here names the candidate: only the device-relative address does.
+    mountinfo: `28 25 8:17 /dispatch-hetero-sandbox-ARM1 /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  // The reaper's own table (the host's namespace): device 8:17 mounted at <root> with
+  // mount root / — so the candidate is /dispatch-hetero-sandbox-ARM1 on that device.
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the host mount point and the sandbox mount point differ; the same device still holds the candidate');
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.match(r.skipped[0].reason, /mount root/, r.skipped[0].reason);
+});
+
+test('reapStaleSandboxTmpdirs: a mount root on another device is a different directory and is reaped', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEV2');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(stale, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 9:9 /dispatch-hetero-sandbox-DEV2 /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'the major:minor is part of the address: same root, other device, other directory');
+});
+
+test('reapStaleSandboxTmpdirs: a same-device mount root INSIDE the candidate keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 /dispatch-hetero-sandbox-ARM1/sub /scratch rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  fs.mkdirSync(path.join(proc, 'self'));
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'holding a subdirectory of the candidate is holding the candidate');
+});
+
+// ---- review round b7 MUST-FIX: mount-point-fields ----
+// The mount point is field 5 ALONE; gluing field 6 (the options) on to it made the exact
+// path comparison miss the candidate. A candidate referenced only through the mount point
+// — the mount root naming an unrelated directory — is in use.
+test('reapStaleSandboxTmpdirs: a candidate referenced only by the mount point is kept when the mount root is unrelated', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(busy, { mode: 0o700 });
+  fs.mkdirSync(worktree, { mode: 0o700 });
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 /unrelated-root ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the mount point alone names the candidate');
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.match(r.skipped[0].reason, /mount point/, r.skipped[0].reason);
+});
+
 // ---- review round 2 MUST-FIX: fallback-reader-mismatch ----
 // The reader must apply the WRITER's home-fallback judgment, including whether the directory
 // can be created at all. A read-only home makes the writer's mkdir fail and the writer falls

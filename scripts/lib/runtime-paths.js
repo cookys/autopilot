@@ -516,7 +516,9 @@ function ensureRailTmpdir(env = process.env, deps) {
 //     pid: cwd, every open file descriptor (a unix-socket descriptor carries only the inode and
 //     is resolved to the bound path in the pid's net/unix table, with the system-wide table as
 //     fallback), the bind mounts the process's own namespace carries (mountinfo fields 4 mount
-//     root and 5 mount point), its root, and the directory spelled in its cmdline and environ.
+//     root and 5 mount point, plus the same-device filesystem-relative mount root the reaper's
+//     own mount table resolves for the candidate), its root, and the directory spelled in its
+//     cmdline and environ.
 //     Both sides of the prefix test are canonicalised, and a hit is reported with the pid and
 //     the reference that caused it.
 //   * unknown is kept: when /proc cannot be read at all — no /proc, a masked or empty one, or
@@ -586,6 +588,63 @@ function _procReferences(candidates, ctx, deps) {
     return null;
   };
   const readField = (file) => { try { return f.readFileSync(file, 'utf8'); } catch (_e) { return null; } };
+  // The kernel escapes four characters in mountinfo's two path fields (the mount root and the
+  // mount point): \040 space, \011 tab, \012 newline, \134 backslash. A path only compares
+  // equal after the escape is undone.
+  const decodeMountPath = (s) => String(s || '').replace(/\\([0-9]{3})/g, (m, oct) => {
+    switch (Number(oct, 8)) {
+      case 0x20: return ' ';
+      case 0x09: return '\t';
+      case 0x0a: return '\n';
+      case 0x5c: return '\\';
+      default: return m;
+    }
+  });
+  // One mountinfo line: "ID PARENT MAJOR:MINOR MOUNT_ROOT MOUNT_POINT OPTIONS - FS SRC SUPER".
+  // Fields 1..5 end at the ` - ` separator; the mount root (4) is an address inside the
+  // mount's device, the mount point (5) the path visible in that namespace — each ONE field.
+  const mountLine = (line) => {
+    const dash = line.indexOf(' - ');
+    if (dash < 0) return null;
+    const head = line.slice(0, dash).trim().split(/\s+/);
+    if (head.length < 5) return null;
+    return { device: head[2], root: decodeMountPath(head[3]), point: decodeMountPath(head[4]) };
+  };
+  const atOrUnder = (p, base) => p === base || (base === '/' ? p.startsWith('/') : p.startsWith(base + '/'));
+  // The host side of a bind mount. The reaper's own mount table (its namespace is the
+  // host's) says which device (MAJOR:MINOR) holds each candidate and where the candidate's
+  // directory sits INSIDE that filesystem: the covering host mount's root, plus the
+  // candidate's offset below the covering mount point. A peer namespace references the
+  // candidate when one of its mounts carries the same device and a mount root at or inside
+  // that address — even through a mount point the host never uses (host: the device at
+  // /fast, the candidate at /fast/seat/dispatch-hetero-sandbox-ARM1; peer: the same
+  // directory's mount root /seat/dispatch-hetero-sandbox-ARM1 at /scratch — a raw mount
+  // root is not a host path and never matched the candidate). Without the host table there
+  // are no keys and only the raw-string comparisons can answer.
+  const hostKeys = new Map();
+  const hostTable = readField(P.join(procDir, 'self', 'mountinfo'));
+  if (hostTable !== null) {
+    const mounts = [];
+    for (const line of hostTable.split('\n')) {
+      const m = mountLine(line);
+      if (m) mounts.push(m);
+    }
+    for (const p of candidates) {
+      const c = real.get(p);
+      const keys = [];
+      for (const m of mounts) {
+        const mp = m.point === '/' ? '/' : m.point.replace(/\/+$/, '');
+        let rel = null;
+        if (c === mp) rel = '';
+        else if (mp === '/') rel = c;
+        else if (c.startsWith(mp + '/')) rel = c.slice(mp.length);
+        if (rel === null) continue;
+        const base = m.root === '/' ? '/' : m.root.replace(/\/+$/, '');
+        keys.push({ device: m.device, root: rel === '' ? base : (base === '/' ? '' : base) + rel });
+      }
+      if (keys.length > 0) hostKeys.set(p, keys);
+    }
+  }
   // An fd that is a unix socket carries only the inode (socket:[N]): the bound path lives in
   // the process's unix table (its network namespace), falling back to the system-wide one.
   const unixSocketPath = (pid, inode) => {
@@ -628,18 +687,25 @@ function _procReferences(candidates, ctx, deps) {
     }
     // The bind mounts of the process's own namespace: a bwrap arm binds its scratch while its
     // cwd is the worktree, so neither cwd nor a regular descriptor names the directory.
-    // mountinfo fields 4 (mount root) and 5 (mount point) are hits when anchored at or inside
-    // a candidate; fields 1..3 and the optional fields 6.. are bounded by the ` - ` separator.
+    // The mount root (field 4) is an address inside the mount's device and the mount point
+    // (field 5) the path visible in the peer's namespace: each is ONE decoded field, and
+    // each is a hit when anchored at or inside a candidate. The same-device filesystem-
+    // relative reference (hostKeys above) answers when the peer spells the candidate
+    // through a mount point the host never uses. Fields 1..3 and the optional fields 6..
+    // are bounded by the ` - ` separator.
     const mountinfo = readField(P.join(base, 'mountinfo'));
     if (mountinfo !== null) {
       answered = true;
       for (const line of mountinfo.split('\n')) {
-        const dash = line.indexOf(' - ');
-        if (dash < 0) continue;
-        const head = line.slice(0, dash).trim().split(/\s+/);
-        if (head.length < 5) continue;
-        note(head[3], pid, `its bind mount root ${head[3]}`);
-        note(head.slice(4).join(' '), pid, `its mount point ${head.slice(4).join(' ')}`);
+        const m = mountLine(line);
+        if (!m) continue;
+        note(m.root, pid, `its bind mount root ${m.root}`);
+        note(m.point, pid, `its mount point ${m.point}`);
+        for (const p of candidates) {
+          if (byPath.has(p)) continue;
+          const key = (hostKeys.get(p) || []).find((k) => k.device === m.device && atOrUnder(m.root, k.root));
+          if (key) { byPath.set(p, { pid, why: `its bind mount root ${m.root} on device ${key.device}` }); break; }
+        }
       }
     }
     // The process's root (a chroot) references a candidate the way a mount does — anchored at

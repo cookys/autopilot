@@ -151,6 +151,26 @@ function severityOf(block) {
   return 'Major';
 }
 
+// Leading JSON array, scanning past ']' inside quoted strings/escapes.
+function extractJsonArray(raw) {
+  if (!raw.startsWith('[')) return null;
+  let inString = false;
+  let escaped = false;
+  for (let i = 1; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === ']') {
+      return raw.slice(0, i + 1);
+    }
+  }
+  return null;
+}
+
 function parseClassBlock(block) {
   // class / class_sites may sit inline after prose on the same line
   // ("... prose. class: x; class_sites: [...]; failure_scenario: ..."),
@@ -160,10 +180,10 @@ function parseClassBlock(block) {
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
   if (sitesMatch) {
     const rawSites = sitesMatch[1].trim();
-    const arrayMatch = /^\[[\s\S]*?\]/.exec(rawSites);
-    if (arrayMatch) {
+    const arrayText = extractJsonArray(rawSites);
+    if (arrayText !== null) {
       try {
-        const parsed = JSON.parse(arrayMatch[0]);
+        const parsed = JSON.parse(arrayText);
         sites = Array.isArray(parsed) ? parsed : [];
       } catch (_err) {
         sites = [];

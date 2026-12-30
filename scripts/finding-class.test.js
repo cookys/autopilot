@@ -652,3 +652,10 @@ test('inline class and class_sites after prose on one line validate', () => {
   assert.equal(result.findings[0].class, 'incomplete-evidence');
   assert.deepEqual(result.findings[0].class_sites, ['deploy/mirror-min/replay.sh:40', 'deploy/mirror-min/replay.sh:42']);
 });
+
+test('inline class_sites with a bracket inside a quoted path parses whole', () => {
+  const text = '🟡 [quoted-closing-bracket] MUST-FIX example. class: truncated-json-array; class_sites: ["src/a]b.js:10"]; failure_scenario: valid JSON path truncated at inner bracket.';
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(result.findings[0].class_sites, ['src/a]b.js:10']);
+});

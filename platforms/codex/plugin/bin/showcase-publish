@@ -1,0 +1,5 @@
+#!/bin/sh
+# Temporary stub: the real standalone publisher arrives from portal-glm as a
+# fleet attachment. Entry point and arguments are ready; do not fake a publish.
+echo "showcase-publish: 發布器尚未安裝（待 portal-glm 獨立發布器附件），入口與參數已就緒" >&2
+exit 1

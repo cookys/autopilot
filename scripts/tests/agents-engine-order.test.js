@@ -47,17 +47,20 @@ const PATTERNS = [
   { id: 'source:references/model-routing.md', re: /references\/model-routing\.md/ },
   {
     id: 'order:先用...engine',
-    re: /先用[^\n]{0,60}?(grok|cursor|terra|claude|sonnet|gemini|gpt|glm|kimi|qwen|minimax|codex|agy|opencode)/i,
+    re: /先用[^\n]*?(grok|cursor|terra|claude|sonnet|gemini|gpt|glm|kimi|qwen|minimax|codex|agy|opencode)/i,
   },
-  { id: 'order:grok..terra', re: /grok[^。\n]{0,30}?terra/ },
+  { id: 'order:grok..terra', re: /grok[^。\n]*?terra/ },
 ];
 
 // Legitimate exceptions kept by the ticket's (c) classification, registered per
 // file+pattern. The reason states why the hit is not engine selection.
+// Narrow: `permittedLine` must be a substring of the ONLY body line that hits
+// the pattern in that file; any other hit of the same pattern is an offender.
 const ALLOW = [
   {
     file: 'agents/foreman-slim.md',
     pattern: 'order:grok..terra',
+    permittedLine: '不列 grok/cursor/terra/sonnet 等具體模型名',
     reason: '不是選引擎：該行是負例，明令本檔「不列 grok/cursor/terra/sonnet 等具體模型名」，本身不選引擎也不指順序（順序只指 routing-table.json）。',
   },
 ];
@@ -112,6 +115,7 @@ test('scan function hits a synthesized hardcoded sample (negative control)', () 
       'Dispatch first to gpt-6.1-terra, then gemini-helium.',
       '不需要機隊工具的工頭先用 grok / cursor grok / terra 裡有額度的。',
       'Defaults live in references/model-routing.md.',
+      'Try grok first with ample quota remaining on this seat before falling back to terra.',
     ].join('\n');
     const file = path.join(dir, 'sample.md');
     fs.writeFileSync(file, sample, 'utf8');
@@ -125,11 +129,22 @@ test('scan function hits a synthesized hardcoded sample (negative control)', () 
 });
 
 test('no unregistered hardcoded engine-routing pattern in any agents/*.md or skills/*/SKILL.md body', () => {
-  const allowed = new Set(ALLOW.map((e) => `${e.file}::${e.pattern}`));
   const offenders = [];
   for (const rel of scannedFiles()) {
-    for (const id of scanBody(bodyOfRel(rel))) {
-      if (!allowed.has(`${rel}::${id}`)) offenders.push(`${rel}: ${id}`);
+    const body = bodyOfRel(rel);
+    for (const id of scanBody(body)) {
+      const entry = ALLOW.find((e) => e.file === rel && e.pattern === id);
+      if (!entry) {
+        offenders.push(`${rel}: ${id}`);
+        continue;
+      }
+      // Narrow allowlist: exactly one matching line, and it must be the
+      // permitted line; any other occurrence of the pattern is an offender.
+      const re = PATTERNS.find((p) => p.id === id).re;
+      const matching = body.split('\n').filter((line) => re.test(line));
+      if (matching.length !== 1 || !matching[0].includes(entry.permittedLine)) {
+        offenders.push(`${rel}: ${id} (allowed occurrence missing or extra hits)`);
+      }
     }
   }
   assert.deepStrictEqual(offenders, [], `unregistered hardcoded routing hits: ${offenders.join('; ')}`);
@@ -151,6 +166,7 @@ test('ALLOW entries are live: file scanned and pattern registered', () => {
     assert.ok(files.has(entry.file), `ALLOW file ${entry.file} is not a scanned file`);
     assert.ok(ids.has(entry.pattern), `ALLOW pattern ${entry.pattern} is not a registered pattern`);
     assert.ok(entry.reason.includes('不是選引擎'), `ALLOW reason for ${entry.file} must state why it is not engine selection`);
+    assert.ok(bodyOfRel(entry.file).includes(entry.permittedLine), `ALLOW permittedLine for ${entry.file} not found in body`);
   }
 });
 

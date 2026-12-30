@@ -766,6 +766,23 @@ test('deleteWorktree re-judge re-reads the remote trunk moved during the delay',
   assert.equal(fs.existsSync(wt), true);
 });
 
+test('deleteWorktree re-judge catches a branch switch at the same commit during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-identity');
+  const wt = addWorktree(fx, 'delay-identity', 'feat/delay-identity');
+  git(fx.repo, ['branch', 'feat/delay-other', fx.baseSha]);
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => { git(wt, ['checkout', '-q', 'feat/delay-other']); };
+  const result = SD.deleteWorktree({
+    path: wt, repo: fx.repo, ctx,
+    expect: { head: fx.baseSha, branch: 'feat/delay-identity', markerSha256: null },
+  });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.equal(result.error, 'identity_changed', JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
+});
+
 test('deleteWorktree re-judges before deleting', (t) => {
   const fx = fixture(t, 'rejudge');
   const wt = addWorktree(fx, 'rejudge', 'feat/rejudge');

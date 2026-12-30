@@ -3127,6 +3127,17 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
       return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
     }
+    // Identity (branch / marker) was checked before the delay; a branch
+    // switch at the same commit during the gap must also keep the tree.
+    if (expectedIdentityMismatch(expect, judgment, wt)) {
+      return {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+        removed: false,
+        error: 'identity_changed',
+      };
+    }
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);

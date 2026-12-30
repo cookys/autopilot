@@ -91,6 +91,25 @@ OUT="$(run_tree --write)"; assert_eq "$?" "0" "modified frozen path write exits 
 assert_contains "$OUT" "src/frozen.txt" "modified frozen path is still listed as exempt"
 assert_eq "$(cat "$R/src/frozen.txt")" "$DRIFTED" "modified frozen bytes stay"
 
+# BL-0597: protected trees are never rewritten; code files get shell-safe placeholders
+EMAIL_ADDR="j""doe@fast""mail.fm"
+mkdir -p "$R/.hippo" "$R/project/backlog" "$R/tests/known-bad" "$R/tests/corpus" "$R/hooks"
+printf 'contact %s now\n' "$EMAIL_ADDR" > "$R/.hippo/record.md"
+printf 'contact %s now\n' "$EMAIL_ADDR" > "$R/project/backlog/BACKLOG.md"
+printf 'contact %s now\n' "$EMAIL_ADDR" > "$R/tests/known-bad/fixture.txt"
+printf 'contact %s now\n' "$EMAIL_ADDR" > "$R/tests/corpus/fixture.txt"
+printf 'const addr = "%s";\n' "$EMAIL_ADDR" > "$R/hooks/a.test.sh"
+git -C "$R" add -A
+git -C "$R" commit -q -m bl0597-fixture
+OUT="$(run_tree --write)"; assert_eq "$?" "0" "BL-0597 write exits 0"
+assert_contains "$(cat "$R/.hippo/record.md")" "$EMAIL_ADDR" ".hippo is not rewritten"
+assert_contains "$(cat "$R/project/backlog/BACKLOG.md")" "$EMAIL_ADDR" "project/backlog is not rewritten"
+assert_contains "$(cat "$R/tests/known-bad/fixture.txt")" "$EMAIL_ADDR" "known-bad is not rewritten"
+assert_contains "$(cat "$R/tests/corpus/fixture.txt")" "$EMAIL_ADDR" "corpus is not rewritten"
+assert_contains "$(cat "$R/hooks/a.test.sh")" "__REDACTED_email__" "code file gets a shell-safe placeholder"
+assert_not_contains "$(cat "$R/hooks/a.test.sh")" "$EMAIL_ADDR" "code file address is redacted"
+assert_not_contains "$(cat "$R/hooks/a.test.sh")" "<email>" "code file has no angle-bracket placeholder"
+
 # mirror entrypoint agrees on the same tree
 OUT="$(run_tree)"; assert_eq "$?" "0" "primary dry-run for mirror compare exits 0"
 MOUT="$(node "$MIRROR" --root "$R" 2>"$TEST_TMP/merr")"

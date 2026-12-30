@@ -15,6 +15,12 @@
  * whose name is .env or *.env is counted as env_file and not rewritten.
  * A TREE_EXEMPT_FILES pin whose working-tree sha256 still matches is not
  * rewritten; the report lists that repo-relative path and nothing else.
+ * Never rewritten (BL-0597): anything under .hippo/ or project/backlog/,
+ * and any path with a known-bad or corpus segment — those trees carry
+ * records and fixtures whose bytes must survive verbatim. In code files
+ * (.sh/.ts/.js/.mjs/.cjs/.mts/.cts) placeholders are shell-safe
+ * __REDACTED_<kind>__ tokens, not <kind>, so an unquoted replacement
+ * cannot become redirection or an angle-bracket expression.
  *
  * Exit: 0 scan finished | 2 usage, git failure, or unreadable file.
  */
@@ -70,6 +76,22 @@ function tally(text) {
   return { lines: lines.size, by };
 }
 
+function isProtectedPath(rel) {
+  if (rel.startsWith('.hippo/') || rel.startsWith('project/backlog/')) return true;
+  const segs = rel.split('/');
+  return segs.includes('known-bad') || segs.includes('corpus');
+}
+
+const CODE_EXTS = new Set(['.sh', '.ts', '.js', '.mjs', '.cjs', '.mts', '.cts']);
+
+function writeCodeRedacted(abs, text) {
+  const safe = text.replace(/<([a-z][a-z0-9-]*)>/g, '__REDACTED_$1__');
+  const st = fs.statSync(abs);
+  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.redact-${process.pid}.tmp`);
+  fs.writeFileSync(tmp, safe, { mode: st.mode & 0o7777 });
+  fs.renameSync(tmp, abs);
+}
+
 function main() {
   const o = parseArgs(process.argv.slice(2));
   const root = o.root
@@ -107,6 +129,7 @@ function main() {
       fail(`${rel} (${e.code || 'error'})`);
     }
     if (buf.includes(0)) continue;
+    if (isProtectedPath(rel)) continue;
     const pinned = exemptMap.get(rel);
     if (pinned !== undefined) {
       exempt.push(rel);
@@ -123,8 +146,16 @@ function main() {
     lines += t.lines;
     for (const [k, v] of Object.entries(t.by)) byCategory[k] += v;
     if (o.write) {
-      const r = redactFile(abs, 'write');
-      if (r.changed) written += 1;
+      if (CODE_EXTS.has(path.extname(rel).toLowerCase())) {
+        const { text, hits } = patterns.redact(buf.toString('utf8'));
+        if (hits.length > 0) {
+          writeCodeRedacted(abs, text);
+          written += 1;
+        }
+      } else {
+        const r = redactFile(abs, 'write');
+        if (r.changed) written += 1;
+      }
     }
   }
 

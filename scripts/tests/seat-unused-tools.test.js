@@ -226,6 +226,14 @@ test('server names containing __, symlinked skill dirs, --apply initializes miss
   assert.ok(j.unused_skills.includes('linked-skill'), 'symlinked skill dir counts');
   const written = JSON.parse(fs.readFileSync(settings, 'utf8'));
   assert.deepEqual(written.permissions.deny, ['mcp__other__*']);
+
+  // 歧義前綴 foo / foo__bar：mcp__foo__bar__query 保守算兩者都用過。
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__foo__bar__query', input: {} }] } }) + '\n');
+  const amb = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'foo,foo__bar', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(amb.rc, 0, amb.out);
+  assert.deepEqual(JSON.parse(amb.out).unused_mcp, []);
 });
 
 test('missing transcripts-dir exits 2', () => {

@@ -134,16 +134,15 @@ async function* streamLines(file) {
 }
 
 async function scanUsed(transcriptsDir, cutoffMs, nowMs, mcpUniverse = new Set()) {
-  // 伺服器名可含 __（如 data__warehouse）：優先對宇宙做最長前綴比對，
-  // 比不到宇宙才退回取 mcp__ 之後第一段。
-  const serverFromToolName = (name) => {
-    if (typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+  // 伺服器名可含 __（如 data__warehouse）：對宇宙比對，歧義時（foo 與
+  // foo__bar 都可能）保守標記全部匹配為已用，寧可漏報也不誤停用活躍伺服器。
+  const serversFromToolName = (name) => {
+    if (typeof name !== 'string' || !name.startsWith('mcp__')) return [];
     const rest = name.slice('mcp__'.length);
-    let best = null;
-    for (const s of mcpUniverse) {
-      if ((rest === s || rest.startsWith(s + '__')) && (!best || s.length > best.length)) best = s;
-    }
-    return best || mcpServerFromToolName(name);
+    const matches = [...mcpUniverse].filter((s) => rest === s || rest.startsWith(s + '__'));
+    if (matches.length) return matches;
+    const single = mcpServerFromToolName(name);
+    return single ? [single] : [];
   };
   const usedMcp = new Set();
   const usedSkills = new Set();
@@ -159,8 +158,7 @@ async function scanUsed(transcriptsDir, cutoffMs, nowMs, mcpUniverse = new Set()
       if (!Array.isArray(content)) continue;
       for (const block of content) {
         if (!block || block.type !== 'tool_use') continue;
-        const server = serverFromToolName(block.name);
-        if (server) usedMcp.add(server);
+        for (const server of serversFromToolName(block.name)) usedMcp.add(server);
         if (block.name === 'Skill' && block.input && block.input.skill) {
           const bare = bareSkillName(block.input.skill);
           if (bare) usedSkills.add(bare);

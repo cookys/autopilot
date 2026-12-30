@@ -339,7 +339,17 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
       // draws no [u] hint Button, so the key was handed to the prompt and the answer went out.
       ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0], ['u', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
-    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...scrollHot] : null}</Box>
+    // 01MB34RQ: the dock's send key. A letter with no Button in the Pane is typed into the prompt box, so s - the key the
+    // person sends with (keys.ts: the same submit as Enter) - needs its own; it takes the send row's path and its guards.
+    const docked = i === rows.length - 1 && !typing && !box && Button !== undefined && frame.pendingScroll !== undefined && frame.v74 !== undefined
+    const sendHot = docked && page.id === 'decide' && !used.has('s')
+      ? [<Box key={'hk:s'} width={0} height={0} overflow="hidden"><Button key={'pn:s' + ep} plain hotkey="s" onPress={() => press('submit')}>s</Button></Box>]
+      : []
+    // 01MB34RQ: the hint names w for folding the panel; without a Button here the letter went into the prompt box
+    const foldHot = docked && !used.has('w')
+      ? [<Box key={'hk:w'} width={0} height={0} overflow="hidden"><Button key={'pn:w' + ep} plain hotkey="w" onPress={() => frame.onKey?.({ kind: 'toggle_expand' })}>w</Button></Box>]
+      : []
+    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...scrollHot] : null}</Box>
   }
   if (!box) return <Box {...(epoch > 0 ? { key: 'frame:' + epoch } : {})} flexDirection="column" height={frame.rows}>{rows.map(drawRow)}</Box>
   const rule = GLYPHS.structure.rule

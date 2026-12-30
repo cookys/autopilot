@@ -465,18 +465,20 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
         // wide band guards the same way.
         const wasTwoCol = decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: ids.length + 1, wide: bandWide || decideDock })
         const loneLeft = !bandWide && ids.length === 1
+        // 01MB34RQ: the dock is one column but draws the cursor card under the list, so it hands over to the neighbour just
+        // as silently - it guards too (decideDock below).
         // undokey1224: a withdrawal that lands while the user is on another page (the block above
         // runs on every box render, not only 待決) guards a card the user never saw — the first
         // look at 待決 would open dead. Only the decide page on screen sets the guard.
         if (framePageId() !== 'decide') {
           anchorGoneId = null
           anchorSentId = null
-        } else if ((wasTwoCol || loneLeft) && decideState.sent[cursorCardId] === undefined) {
+        } else if ((wasTwoCol || loneLeft || decideDock) && decideState.sent[cursorCardId] === undefined) {
           anchorGoneId = cursorCardId
           anchorSentId = null
         } else {
           anchorGoneId = null
-          anchorSentId = wasTwoCol ? cursorCardId : null
+          anchorSentId = wasTwoCol || decideDock ? cursorCardId : null
         }
         clearCardLayer()
         void saveNav($) // the cleared textBuf must reach the store, or a reload restores the draft onto the neighbour card

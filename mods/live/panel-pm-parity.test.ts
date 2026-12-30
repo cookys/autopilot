@@ -309,7 +309,7 @@ for (const where of [{ cols: 209, dock: true }, { cols: 100 }] as Opts[]) {
     const h = await host($, on, { ...where, closeFails: true })
     await h.open()
     await h.key('a')
-    if (where.dock) { // the dock binds no s: the send row is the Button that reads 送出已選 (Enter)
+    if (where.dock) { // the dock's send row is the Button that reads 送出已選 (s presses the same path)
       const send = (await h.nodes()).find(n => n.type === 'Button' && text(n).includes('送出已選'))
       expect(send !== undefined, 'the send row is a Button').toBe(true)
       await h.press(send.props.key)
@@ -325,6 +325,59 @@ for (const where of [{ cols: 209, dock: true }, { cols: 100 }] as Opts[]) {
     await h.close()
   })
 }
+
+test('pm-parity dock: s sends what is picked, and the border names s', async ($: any, on: any) => {
+  const h = await host($, on, { cols: 209, dock: true })
+  await h.open()
+  await h.key('a')
+  expect(await h.shown()).toContain('s 送出')
+  expect(await h.shown()).not.toContain('Enter 送出')
+  await h.key('s')
+  expect(await h.shown(), 'the undo window is running').toContain('收回')
+  await h.settle(15000)
+  await h.settle(1000)
+  expect(h.state.submits.length, 'sent once').toBe(1)
+  await h.close()
+})
+
+test('pm-parity dock: the card under the cursor is withdrawn: s does not send the picked neighbour until the person moves', async ($: any, on: any) => {
+  const h = await host($, on, { cols: 209, dock: true, cards: 3 })
+  await h.open()
+  await h.key('a') // card 1
+  await h.key('j')
+  await h.key('a') // card 2
+  await h.key('k')
+  h.state.ids = h.state.ids.slice(1)
+  await h.settle(35000)
+  await h.draw()
+  await h.settle(35000)
+  expect(await h.shown(), 'the pane says the card was withdrawn').toContain(zh('v74.d.anchor_gone'))
+  await h.key('s')
+  await h.settle(15000)
+  expect(h.state.submits, 'nothing is sent while guarded').toEqual([])
+  await h.key('j')
+  await h.key('s')
+  await h.settle(15000)
+  await h.settle(1000)
+  expect(h.state.submits.length).toBe(1)
+  await h.close()
+})
+
+test('pm-parity dock: w on the pane folds the panel and puts the draft back', async ($: any, on: any) => {
+  const h = await host($, on, { cols: 209, dock: true })
+  await h.open()
+  await h.key('w')
+  await h.settle()
+  await h.live()
+  await h.draw()
+  expect(h.state.box, 'parked while open').toBe('')
+  const w = walk(await h.drawPane()).find(n => n.type === 'Button' && n.props?.hotkey === 'w')
+  expect(w !== undefined, 'the pane binds w').toBe(true)
+  await h.press(w.props.key)
+  await h.settle()
+  expect(h.state.box).toBe(DRAFT)
+  await h.close()
+})
 
 test('pm-parity dock: clicking option b picks b and leaves the draft alone', async ($: any, on: any) => {
   const h = await host($, on, { cols: 209, dock: true })

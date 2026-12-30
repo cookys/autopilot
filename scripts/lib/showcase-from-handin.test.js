@@ -152,6 +152,35 @@ test('refresh clear reports write failure instead of silently keeping the stale 
   }
 });
 
+test('refresh clear keeps the marker when the target file is not writable, so a retry can clear', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const file = path.join(dir, 'SHOWCASE.json');
+  const before = fs.readFileSync(file, 'utf8');
+  fs.chmodSync(file, 0o444);
+  try {
+    const out = refreshShowcaseFromHandin({
+      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+    });
+    assert.strictEqual(out.clear_failed, true, JSON.stringify(out));
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+    assert.ok(fs.existsSync(path.join(dir, 'operator-line.json')), 'marker must survive a failed clear');
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+  // Retry after restoring writability clears the stale entry.
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:47:00+08:00' },
+  });
+  assert.strictEqual(out.cleared, true, JSON.stringify(out));
+  assert.ok(!fs.existsSync(path.join(dir, 'operator-line.json')));
+});
+
 test('publishShowcaseDir resolves a relative dir to absolute before setting cwd', () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-rel-'));
   fs.mkdirSync(path.join(parent, 'demo'));

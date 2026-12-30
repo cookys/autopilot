@@ -200,6 +200,11 @@ test('(13) language/option slash forms pass; real absolute paths still fail', ()
   // segments. A bare language/option segment (/English) is not a path.
   assert.deepStrictEqual(validateOperatorLine('提供中文/English服務'), { ok: true });
   assert.deepStrictEqual(validateOperatorLine('支援 /English 與 /Chinese'), { ok: true });
+  // A known directory name as a bare prefix of a longer segment is not a path:
+  // /run must not swallow /runtime.
+  assert.deepStrictEqual(validateOperatorLine('設定 /runtime 選項'), { ok: true });
+  assert.deepStrictEqual(validateOperatorLine('使用 /runway 模式'), { ok: true });
+  assert.deepStrictEqual(validateOperatorLine('使用 /etc2 命名'), { ok: true });
   for (const sentence of ['更新了/etc設定', '改了 /etc 設定', '改了 /usr/local 路徑', '改了 /var/log 檔案']) {
     const v = validateOperatorLine(sentence);
     assert.strictEqual(v.ok, false, `must reject: ${sentence}`);

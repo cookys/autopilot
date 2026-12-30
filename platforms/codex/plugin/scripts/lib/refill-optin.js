@@ -90,7 +90,12 @@ function hasCmdDoneWhen(row) {
 // is readRefillOkList's status: unreadable / bad_format suppresses the default.
 function defaultRefillEligible(row, shown, listStatus) {
   if (listStatus === 'unreadable' || listStatus === 'bad_format') return false
-  const src = shown && typeof shown === 'object' ? shown : row
+  // Fail-closed (01MATKAC9X5G9PBB9PMWDXQ44C): an unreadable or empty
+  // `fleet task show` must not fall back to the queue row — the queue row
+  // alone cannot prove the ticket's body / done_when, so no default.
+  if (!shown || typeof shown !== 'object' || Array.isArray(shown) || Object.keys(shown).length === 0) return false
+  if (shown.task && typeof shown.task === 'object' && Object.keys(shown.task).length === 0 && Object.keys(shown).length === 1) return false
+  const src = shown
   if (!src || typeof src !== 'object') return false
   if (!hasCmdDoneWhen(src) && !(row && hasCmdDoneWhen(row))) return false
   const waitOf = (r) => r && typeof r === 'object' ? r.waiting_on : undefined
@@ -162,11 +167,32 @@ function refillOkFilePath(env) {
   return path.join(state, 'refill-ok.tsv')
 }
 
+// Title/body of BOTH the outer row and its nested `task`, plus every
+// done_when shape (doneWhenItemTexts already recurses into `task`).
+function mergedTextParts(r) {
+  const parts = []
+  if (!r || typeof r !== 'object') return parts
+  if (typeof r.title === 'string') parts.push(r.title)
+  if (typeof r.body === 'string') parts.push(r.body)
+  if (r.task && typeof r.task === 'object') {
+    if (typeof r.task.title === 'string') parts.push(r.task.title)
+    if (typeof r.task.body === 'string') parts.push(r.task.body)
+  }
+  return parts.concat(doneWhenItemTexts(r))
+}
+
 // The text the live_service refusal scans: title, body, done_when. Only used
-// to REFUSE. `row` may carry them at top level or under row.task.
+// to REFUSE. `row` may carry them at top level or under row.task — both count.
 function liveServiceText(row) {
-  const r = row && typeof row === 'object' ? (row.task && typeof row.task === 'object' ? row.task : row) : {}
-  return [r.title, r.body].filter((v) => typeof v === 'string').concat(doneWhenItemTexts(row)).join('\n')
+  return mergedTextParts(row).join('\n')
+}
+
+// Content-layer denial: a `fleet task show` row carrying refill_ok:false
+// refuses even when the queue row is unmarked (01MATKAC9X5G9PBB9PMWDXQ44C).
+function shownRefillOkDenied(shown) {
+  if (!shown || typeof shown !== 'object') return false
+  if (shown.refill_ok === false) return true
+  return !!(shown.task && typeof shown.task === 'object' && shown.task.refill_ok === false)
 }
 
 function isLiveService(row) {
@@ -178,14 +204,7 @@ function isLiveService(row) {
 // auto-opened unless it EXPLICITLY says not to. Only this text refuses.
 const AUTO_OPEN_DENY_RE = /不要自動開|不要自動派|no[ _-]?auto[ _-]?refill|do[ _-]?not[ _-]?auto/i
 function isAutoOpenDenied(row, shown) {
-  const textOf = (r) => {
-    if (!r || typeof r !== 'object') return ''
-    const t = r.task && typeof r.task === 'object' ? r.task : r
-    // done_when may be a string, an array, or {items: [...]} — flatten all
-    // shapes (doneWhenItemTexts) so a structured item saying 不要自動開
-    // is seen too, not just a plain-string done_when.
-    return [t.title, t.body].filter((v) => typeof v === 'string').concat(doneWhenItemTexts(r)).join('\n')
-  }
+  const textOf = (r) => mergedTextParts(r).join('\n')
   return AUTO_OPEN_DENY_RE.test(textOf(row) + '\n' + textOf(shown))
 }
 
@@ -201,4 +220,5 @@ module.exports = {
   liveServiceText,
   isLiveService,
   isAutoOpenDenied,
+  shownRefillOkDenied,
 }

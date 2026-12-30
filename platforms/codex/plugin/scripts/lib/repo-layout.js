@@ -222,6 +222,10 @@ const DEFAULT_REGISTRY = {
       { name: 'SECURITY.md', purpose: 'security policy and leak-guard exemption record' },
       { name: 'settings.example.json', purpose: 'example Claude Code settings referenced by the install docs' },
       { name: 'tsconfig.json', purpose: 'root TypeScript config extending the plugin types config' },
+      { name: 'lane-refill.py', purpose: 'lane refill entry point merged into develop 1dffe235146; root-file allowlist omission fixed here' },
+      { name: 'lane-refill-review.md', purpose: 'lane refill review note merged into develop 1dffe235146; root-file allowlist omission fixed here' },
+      { name: 'test_lane_refill.py', purpose: 'lane refill test merged into develop 1dffe235146; root-file allowlist omission fixed here' },
+      { name: 'lane-refill-fix.md', purpose: 'lane refill fix note merged into develop 1dffe235146; root-file allowlist omission fixed here' },
     ],
   },
 

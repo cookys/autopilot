@@ -9279,9 +9279,9 @@
       "template": "project-config-template/model-routing-config.md",
       "default": null,
       "readers": [
-        "skills/dev-flow/SKILL.md",
         "skills/dev-flow/references/model-routing.md",
-        "skills/quality-pipeline/SKILL.md"
+        "skills/quality-pipeline/references/code-review.md",
+        "skills/quality-pipeline/references/model-routing.md"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],

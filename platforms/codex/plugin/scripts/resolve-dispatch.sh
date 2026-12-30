@@ -40,7 +40,7 @@
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
 # Unset engine: implementer (legacy and --tree) is local glimmer-1.5 (runner local, endpoint
 # llmgw, bwrap); the size tiering lives in routing-table.json local_first.size_model_order
-# (S qwen4-a3b, M 27B/qwen_local, L/XL glimmer-1.5; the single default is the M engine).
+# (S qwen4-a3b, M 27B/qwen-local, L/XL glimmer-1.5; the single default is the M engine).
 # When no local endpoint answers, the implementer retreats to gpt-6.1-terra (codex, effort medium);
 # foreman prefers grok, then cursor, then the table default.
 # Reviewer is gpt-6.1-terra (codex); the review loop's family-conflict fallback takes

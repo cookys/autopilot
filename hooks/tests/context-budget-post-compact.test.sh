@@ -27,7 +27,10 @@ write_live() {
       model: {},
       context_window: {
         context_window_size: 200000,
-        used_percentage: 1,
+        // Consistent with the token total: liveTotalOf reads the percentage estimate BEFORE
+        // total_input_tokens, so a fixed used_percentage:1 would measure 2000 at any fixture
+        // size. Same shape the real statusline record carries (maybeWriteLive).
+        used_percentage: Math.round(Number(tokens) / 2000),
         total_input_tokens: Number(tokens),
       },
     }));
@@ -65,6 +68,43 @@ advisory_count() {
   grep -c 'tokens remain after compaction' "$f" || true
 }
 
+# Measurement history (Fleet-Task 01MAYTB7W5ZSGPVS2T8K2JFXVD): append-only JSONL beside the state
+# file ($AUTOPILOT_LIVE_DIR/context-budget, cleared by reset_case). The state file keeps only the
+# LATEST value; every successful measurement appends one row here. Read with node (every row
+# parsed) — never grep-counted.
+HISTORY_FILE="$AUTOPILOT_LIVE_DIR/context-budget/${SID}.history.jsonl"
+STATE_FILE="$AUTOPILOT_LIVE_DIR/context-budget/${SID}.json"
+
+history_lines() {
+  node -e '
+    const fs = require("fs");
+    let n = 0;
+    try { n = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((l) => l.trim()).length; } catch { /* absent: zero rows */ }
+    process.stdout.write(String(n));
+  ' "$HISTORY_FILE"
+}
+
+history_tokens() { # <1-based row number>
+  node -e '
+    const fs = require("fs");
+    let v = "MISSING";
+    try {
+      const rows = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((l) => l.trim());
+      v = String(JSON.parse(rows[Number(process.argv[2]) - 1]).tokens);
+    } catch { /* missing row or bad JSON */ }
+    process.stdout.write(v);
+  ' "$HISTORY_FILE" "$1"
+}
+
+state_field() { # <field name>
+  node -e '
+    const fs = require("fs");
+    let v = "none";
+    try { v = String(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[process.argv[2]]); } catch { /* absent */ }
+    process.stdout.write(v);
+  ' "$STATE_FILE" "$1"
+}
+
 [ -n "${AUTOPILOT_LIVE_DIR:-}" ] || fail "AUTOPILOT_LIVE_DIR was not set to a temp live dir"
 case "$AUTOPILOT_LIVE_DIR" in
   "$HOME"|"$HOME"/*) fail "live dir must not be the real home" ;;
@@ -93,8 +133,11 @@ assert_contains "$(cat "$AUTOPILOT_LIVE_DIR/advisories/${SID}.jsonl")" "43K" "ad
 assert_contains "$(cat "$AUTOPILOT_LIVE_DIR/advisories/${SID}.jsonl")" "unverified" "the 43K figure is marked unverified"
 assert_contains "$(cat "$AUTOPILOT_LIVE_DIR/advisories/${SID}.jsonl")" "state file" "advisory suggests updating the state file"
 assert_contains "$(cat "$AUTOPILOT_LIVE_DIR/advisories/${SID}.jsonl")" "hand off" "advisory suggests handing off"
+assert_eq "$(history_lines)" "1" "the first measurement appends one history row"
+assert_eq "$(history_tokens 1)" "120000" "the history row records the measured tokens"
 budget
 assert_eq "$(advisory_count)" "1" "a second call after the same compaction stays silent"
+assert_eq "$(history_lines)" "1" "a second budget in the same compaction adds no history row"
 
 # A new PostCompact re-arms the one reminder.
 post_compact
@@ -102,6 +145,10 @@ sleep 0.05
 write_live 120000
 budget
 assert_eq "$(advisory_count)" "2" "a second PostCompact re-arms one advisory"
+assert_eq "$(history_lines)" "2" "the second measurement appends a second row (append, not overwrite)"
+assert_eq "$(history_tokens 1)" "120000" "the first row survives the second measurement"
+assert_eq "$(history_tokens 2)" "120000" "the second row records the new measurement"
+assert_eq "$(state_field postCompactTokens)" "120000" "the state file keeps the latest postCompactTokens"
 
 # 0 disables.
 reset_case

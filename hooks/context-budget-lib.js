@@ -327,6 +327,25 @@ function stateDirOf(liveBase) {
   return process.env.AUTOPILOT_CONTEXT_BUDGET_DIR || require('path').join(liveBase, 'context-budget');
 }
 
+// Post-compact measurement history (Fleet-Task 01MAYTB7W5ZSGPVS2T8K2JFXVD): the state file keeps only
+// the LATEST measurement (st.postCompactTokens / st.postCompactSeen), so the series across compactions
+// is recoverable only from an append-only JSONL beside it — one row per successful measurement, never
+// overwritten and never deduplicated (two measurements landing on the same size are two rows).
+function postCompactHistoryFile(stateDir, sid) {
+  return require('path').join(stateDir, `${sid}.history.jsonl`);
+}
+
+// Append one {ts, gen, tokens} row to the history file (mkdir -p stateDir first). Any write failure
+// returns false and never throws: the history is a measurement record, and the hook around it is
+// advisory — it must not break on this.
+function appendPostCompactHistory(stateDir, sid, entry) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.appendFileSync(postCompactHistoryFile(stateDir, sid), `${JSON.stringify(entry)}\n`);
+    return true;
+  } catch { return false; }
+}
+
 // The per-session handoff file the land checklist names: the same path the post-compaction restore reads
 // (scripts/lib/compaction-handoff.js modelNotePath; one implementation, lazily loaded to keep hooks light).
 function sessionHandoffPath(sid) {
@@ -422,6 +441,29 @@ function lockStateFile(file) {
   } catch { return null; }
 }
 
+// Handoff call-count delta (Fleet-Task 01MAYTB7W5ZSGPVS2T8K2JFXVD). Count source: st.calls in the
+// context-budget state — incremented by 1 on EVERY context-budget hook call (hooks/context-budget.js
+// main, `st.calls += 1`). trackNote calls this when it sees a NEW handoff note; the delta since the
+// previous note sighting is the hook calls spent between the two notes. The FIRST sighting only sets
+// the baseline (handoffCallBase) and records nothing. Pure state mutation, no IO.
+function recordHandoffCallCount(st, now) {
+  if (!st || typeof st !== 'object') return null;
+  const calls = Number.isFinite(st.calls) ? st.calls : 0;
+  if (!Number.isFinite(st.handoffCallBase)) {
+    st.handoffCallBase = calls; // first sighting: baseline only, no row
+    return null;
+  }
+  const ts = typeof now === 'string' && now
+    ? now
+    : Number.isFinite(now) ? new Date(now).toISOString() : new Date().toISOString();
+  const row = { ts, calls: Math.max(0, calls - st.handoffCallBase), totalCalls: calls };
+  if (!Array.isArray(st.handoffCallHistory)) st.handoffCallHistory = [];
+  st.handoffCallHistory.push(row);
+  st.lastHandoffCalls = row.calls;
+  st.handoffCallBase = calls;
+  return row;
+}
+
 // Track the seat's newest handoff-with-note and the context size when this session first saw it.
 // The note already there at the first call is only a baseline (ctx null) and is never reused.
 function trackNote(st, seat, env) {
@@ -435,6 +477,10 @@ function trackNote(st, seat, env) {
   if (!st.noteSeen) { st.noteSeen = { file: name || null, ctx: null }; return; }
   if (name && name !== st.noteSeen.file) {
     st.noteSeen = { file: name, ctx: st.lastContext > 0 ? st.lastContext : null };
+    // A NEW note: record the hook-call delta since the previous sighting (the first sighting only
+    // sets the baseline inside recordHandoffCallCount). The noteSeen baseline above and the
+    // same-name path below never reach here, so they never record.
+    recordHandoffCallCount(st);
     return;
   }
   if (typeof st.noteSeen.ctx === 'number' && st.lastContext > 0 && st.lastContext < st.noteSeen.ctx) {
@@ -468,6 +514,9 @@ module.exports = {
   ownerMember,
   sessionIdOf,
   stateDirOf,
+  postCompactHistoryFile,
+  appendPostCompactHistory,
+  recordHandoffCallCount,
   sessionHandoffPath,
   noteSkillLanding,
   trackNote,

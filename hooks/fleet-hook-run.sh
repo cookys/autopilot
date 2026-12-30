@@ -122,6 +122,25 @@ if [ -x "$hookq" ] && [ -f "${hookq}.chain-events-v1" ]; then
   chain_events=1
 fi
 
+# NODE_COMPILE_CACHE for every node this wrapper may start (Node reuses compiled modules).
+# Best effort, set once: a non-absolute path or an unsafe dir (a symlink, not owned by us,
+# a mode that is not exactly 700, or uncreatable) leaves node's default; no chmod, no output.
+if [ -z "$NODE_COMPILE_CACHE" ] && [ -z "$NODE_DISABLE_COMPILE_CACHE" ]; then
+  _cc_dir=${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/node-cache
+  case "$_cc_dir" in
+    /*)
+      [ -d "$_cc_dir" ] || {
+        mkdir -p "${_cc_dir%/*}" 2>/dev/null
+        mkdir -m 700 "$_cc_dir" 2>/dev/null
+      }
+      if [ ! -L "$_cc_dir" ] && [ -d "$_cc_dir" ] && [ -O "$_cc_dir" ] && [ -w "$_cc_dir" ] \
+         && [ "$(stat -c %a "$_cc_dir" 2>/dev/null)" = 700 ]; then
+        export NODE_COMPILE_CACHE="$_cc_dir"
+      fi
+      ;;
+  esac
+fi
+
 # Opt-in skip: if $name is listed in opt-in-manifest.json's `opt_in` array (not `opt_in_sub_stems`),
 # consult hooks/_shared/opt-in.js before spawning hookq, fleet-hook, or the member script.
 # Default-on hooks finish this scan in pure sh with zero forks.

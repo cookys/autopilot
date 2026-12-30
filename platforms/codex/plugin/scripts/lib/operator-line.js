@@ -13,13 +13,14 @@
 // sentence. Both the full-width colon (給操作員看：) and the half-width one (給操作員看:) are read.
 //
 // Contract:
-//   extractOperatorLine(text)  -> the sentence, or null (no such line, empty sentence, non-string)
+//   extractOperatorLine(text)  -> the sentence of the first matching line, or null
+//   firstValidOperatorLine(text) -> the sentence of the first VALID matching line, or null
 //   validateOperatorLine(s)    -> {ok:true} | {ok:false, reason}
 //   applyOperatorLine(text)    -> the normalized text; NEVER throws, NEVER blocks a hand-in:
 //     - no such line            -> text unchanged
-//     - valid line              -> that line, normalized to `給操作員看：<sentence>`, moved to line 1,
-//                                  every other line kept in its original order
-//     - invalid line            -> that line deleted, every other line kept as-is
+//     - valid line(s)           -> the first valid line, normalized to `給操作員看：<sentence>`,
+//                                  moved to line 1; every other operator line removed
+//     - only invalid line(s)    -> all of them deleted, every other line kept as-is
 //
 // Node >= 20.10, built-ins only.
 
@@ -30,7 +31,12 @@ const LINE_RE = /^[ \t]*給操作員看[：:](.*)$/;
 // An operator-facing sentence carries no machine identifiers:
 const TASK_ID_RE = /\b[0-9A-Z]{26}\b/; // 26-char fleet ticket id
 const COMMIT_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{7,40}(?![0-9a-fA-F])/; // standalone 7..40 hex sha
-const FILE_RE = /[\w./-]+\.(?:js|mjs|cjs|sh|py|json|md|html|css|toml|yaml|yml)/; // program / file name
+// Program / file name: a filename carrying a code or doc extension, in any
+// path form (bare `app.ts`, `src/app.tsx`, `../lib/x.py`).
+const FILE_RE = /[\w./-]+\.(?:js|mjs|cjs|ts|tsx|jsx|sh|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|lua|pl|r|vue|json|md|html|css|toml|yaml|yml)/;
+// A path form with no extension (`src/app`, `scripts/`, `./lib`): a slash
+// inside a word-like token is a path, not prose.
+const PATH_RE = /[\w.-]+\/[\w./-]*/;
 // Backticks mark a code fragment: a `/`- or `.`-leading token inside them is a path even when the
 // file-name regex above would need an extension to see it (a bare `scripts/` directory or `./`).
 const BACKTICK_RE = /`([^`]*)`/g;
@@ -53,13 +59,29 @@ function validateOperatorLine(sentence) {
   if (!text) return { ok: false, reason: '空字串' };
   if (TASK_ID_RE.test(text)) return { ok: false, reason: '含單號' };
   if (COMMIT_RE.test(text)) return { ok: false, reason: '含提交碼' };
-  if (FILE_RE.test(text)) return { ok: false, reason: '含程式名' };
+  if (FILE_RE.test(text) || PATH_RE.test(text)) return { ok: false, reason: '含程式名' };
   // A code fragment in backticks that starts with `/` or `.` is a path, not prose.
   for (const frag of text.match(BACKTICK_RE) || []) {
     const inner = frag.slice(1, -1).trim();
     if (inner && PATHISH_IN_BACKTICK_RE.test(inner)) return { ok: false, reason: '含程式名' };
   }
   return { ok: true };
+}
+
+// The sentence of the FIRST operator line that passes validation, or null.
+// Every matching line is checked: an invalid first line must not hide a
+// usable later one, and a caller showing one sentence must never show one
+// that was validated only by position.
+function firstValidOperatorLine(text) {
+  if (typeof text !== 'string') return null;
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const m = LINE_RE.exec(line);
+    if (!m) continue;
+    const sentence = m[1].trim();
+    if (!sentence) continue;
+    if (validateOperatorLine(sentence).ok) return sentence;
+  }
+  return null;
 }
 
 function applyOperatorLine(text) {
@@ -69,19 +91,28 @@ function applyOperatorLine(text) {
   const sep = /\r\n|\r|\n/.exec(text);
   const eol = sep ? sep[0] : '\n';
   const lines = text.split(/\r\n|\r|\n/);
-  let index = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (LINE_RE.test(lines[i])) { index = i; break; }
+  // Validate EVERY matching line. The first valid sentence becomes the front
+  // line; every other operator line (valid duplicate or invalid) is removed,
+  // so deleting a bad first line can never promote an unchecked second one.
+  // A line with nothing after the colon is not an operator line at all and
+  // stays exactly as written.
+  const rest = [];
+  let kept = null;
+  for (const line of lines) {
+    const m = LINE_RE.exec(line);
+    if (!m) { rest.push(line); continue; }
+    const sentence = m[1].trim();
+    if (!sentence) { rest.push(line); continue; }
+    if (kept === null && validateOperatorLine(sentence).ok) kept = sentence;
+    // every operator line is consumed here; only `kept` is written back
   }
-  if (index < 0) return text; // no such line: the hand-in goes out exactly as written
-  const sentence = extractOperatorLine(lines[index]);
-  if (sentence === null) return text; // nothing after the colon: not a line, nothing to move
-  const verdict = validateOperatorLine(sentence);
-  const rest = lines.slice(0, index).concat(lines.slice(index + 1)); // every line but that one, in order
-  if (!verdict.ok) return rest.join(eol); // unreadable to an operator: drop just that line
-  const normalized = `${PREFIX}${sentence}`;
-  if (index === 0 && lines[0] === normalized) return text; // already first and already normalized
+  if (kept === null && !lines.some((line) => { const m = LINE_RE.exec(line); return m && m[1].trim(); })) {
+    return text; // no usable operator line: the hand-in goes out exactly as written
+  }
+  const normalized = `${PREFIX}${kept}`;
+  if (kept === null) return rest.join(eol); // all operator lines invalid: drop them all
+  if (lines[0] === normalized && rest.length === lines.length - 1) return text;
   return [normalized].concat(rest).join(eol);
 }
 
-module.exports = { PREFIX, extractOperatorLine, validateOperatorLine, applyOperatorLine };
+module.exports = { PREFIX, LINE_RE, extractOperatorLine, firstValidOperatorLine, validateOperatorLine, applyOperatorLine };

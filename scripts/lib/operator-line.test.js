@@ -113,3 +113,45 @@ test('(8) apply never throws and never blocks a hand-in', () => {
   // A CRLF text keeps its own endings on the untouched lines.
   assert.strictEqual(applyOperatorLine('a\r\n給操作員看：句子\r\nb'), '給操作員看：句子\r\na\r\nb');
 });
+test('(9) program-name forms beyond the original extension list fail validation', () => {
+  for (const sentence of [
+    '改了 app.ts 已上線',
+    '改了 components/Card.tsx 已上線',
+    '改了 widget.jsx 已上線',
+    '改了 main.py 已上線',
+    '改了 deploy.sh 已上線',
+    '改了 App.vue 已上線',
+    '改了 server.go 已上線',
+    '改了 lib.rs 已上線',
+    '改了 Main.java 已上線',
+    '改了 src/app 這個目錄',
+    '見 `src/app.ts`',
+    '見 `../lib/x`',
+  ]) {
+    const v = validateOperatorLine(sentence);
+    assert.strictEqual(v.ok, false, `must reject: ${sentence}`);
+    assert.match(v.reason, /程式名/, sentence);
+  }
+});
+
+test('(10) every matching line is validated: a bad first line never promotes a later one', () => {
+  // First operator line invalid (ticket id), second valid -> second becomes the front line, first is gone.
+  const id = '01MB2ZD8DQSEMD3KMD8AR3V1C6';
+  const text = `結果行\n給操作員看：單 ${id} 已合併\n給操作員看：頁面做好了，開網址就可以看\n尾行`;
+  assert.strictEqual(applyOperatorLine(text), [
+    '給操作員看：頁面做好了，開網址就可以看',
+    '結果行',
+    '尾行',
+  ].join('\n'));
+});
+
+test('(10b) duplicate operator lines: only the first valid one survives', () => {
+  const text = '給操作員看：第一句，頁面做好了\n中間行\n給操作員看：第二句也可以\n尾行';
+  assert.strictEqual(applyOperatorLine(text), '給操作員看：第一句，頁面做好了\n中間行\n尾行');
+  // First valid, second invalid -> second is dropped, first stays first.
+  const text2 = '給操作員看：頁面做好了\n給操作員看：改了 app.ts\n尾行';
+  assert.strictEqual(applyOperatorLine(text2), '給操作員看：頁面做好了\n尾行');
+  // All operator lines invalid -> none survive, other lines untouched.
+  const text3 = '前行\n給操作員看：改了 app.ts\n給操作員看：單 01MB2ZD8DQSEMD3KMD8AR3V1C6\n後行';
+  assert.strictEqual(applyOperatorLine(text3), '前行\n後行');
+});

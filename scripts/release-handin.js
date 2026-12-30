@@ -540,6 +540,18 @@ function main() {
 
 if (require.main === module) main();
 
+// The SHOWCASE.json spec for this hand-in, or null when the rail's text
+// carries no valid 「給操作員看：」 line (no description is shown then).
+// This is the consumption end: a caller that publishes a showcase page for
+// the hand-in builds the spec here, writes it, and runs bin/showcase-publish.
+function showcaseSpecForResult(result, attachments, meta) {
+  return require('./lib/showcase-from-handin').buildShowcaseSpec({
+    ...meta,
+    handinText: result && typeof result.handin_text === 'string' ? result.handin_text : '',
+    attachments,
+  });
+}
+
 module.exports = {
   waitingRaw,
   declaredWaitText,
@@ -553,5 +565,6 @@ module.exports = {
   summarize,
   missingItems,
   handinText,
+  showcaseSpecForResult,
   readRailResult,
 };

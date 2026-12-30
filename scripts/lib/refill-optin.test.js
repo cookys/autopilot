@@ -176,3 +176,17 @@ test('matkac-4: outer title/body is scanned together with the nested task', () =
   assert.equal(isLiveService({ body: '換金鑰', task: { title: 'ok', body: 'ok' } }), true, 'outer body live-service counts')
   assert.equal(isAutoOpenDenied({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok' } }), false)
 })
+
+test('normalize show preserves outer fields and rejects invalid shells', () => {
+  const { normalizeShowRow } = require('./refill-optin.js')
+  const valid = { title: 'outer', refill_ok: false, task: { title: 'inner' } }
+  assert.deepEqual(normalizeShowRow(valid), valid)
+  assert.deepEqual(normalizeShowRow(normalizeShowRow(valid)), valid)
+  for (const value of [{ task: {}, title: 'outer' }, { task: null }, { task: [] }, {}, null, []]) {
+    assert.equal(normalizeShowRow(value), null)
+  }
+  const queue = { done_when_items: [{ text: 'cmd true =~ ok' }] }
+  for (const shown of [{ task: {}, title: 'outer' }, { task: null, title: 'outer' }]) {
+    assert.equal(defaultRefillEligible(queue, shown, 'ok'), false)
+  }
+})

@@ -98,15 +98,15 @@ class TestBuildOnly(unittest.TestCase):
 
 class TestExcludedRemote(unittest.TestCase):
     def test_excluded_forms(self):
-        for url in ["git@github.com:fleet.git", "git@github.com:hangar",
-                    "https://example.com/fleet.git", "git@github.com:other/fleet.git",
+        for url in ["git@example.invalid:fleet.git", "git@example.invalid:hangar",
+                    "https://example.com/fleet.git", "git@example.invalid:other/fleet.git",
                     "ssh://git@host/fleet.git", "https://host/hangar",
                     "https://example.com/FLEET.git"]:
             self.assertTrue(mod.is_excluded_remote(url), url)
 
     def test_not_excluded(self):
-        for url in ["git@github.com:fleet2.git", "https://example.com/notfleet",
-                    "https://example.com/fleet2", "git@github.com:hangar2.git"]:
+        for url in ["git@example.invalid:fleet2.git", "https://example.com/notfleet",
+                    "https://example.com/fleet2", "git@example.invalid:hangar2.git"]:
             self.assertFalse(mod.is_excluded_remote(url), url)
 
 

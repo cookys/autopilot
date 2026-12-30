@@ -33,7 +33,7 @@ def run(args, **kw):
 def is_excluded_remote(url):
     """True iff the URL's final segment (split on '/' or ':') is fleet/hangar,
     optionally suffixed .git, case-insensitive. Covers SCP-like
-    git@github.com:fleet.git and ssh:// / https:// forms."""
+    git@example.invalid:fleet.git and ssh:// / https:// forms."""
     if not url:
         return False
     last = re.split(r"[/:]", url.strip().rstrip("/"))[-1]

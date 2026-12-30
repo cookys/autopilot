@@ -2183,27 +2183,60 @@ prescan_no_optin() { # <seat> -> prints no-marked row, rc 0 proceed / 10 early /
 }
 
 # The local gateway's FREE slot count for the sweep's unset-AUTOPILOT_REFILL_PER_SEAT default
-# (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C). Same reader and seams as dispatch-refill's
-# target_gateway_free: scripts/lib/local-impl-slot.js with AUTOPILOT_LOCAL_SLOTS_CMD first,
-# then AUTOPILOT_LOCAL_SLOTS_URL. Prints the free count and exits 0; unreadable (no seam set,
-# command/http failure, non-numeric) exits non-empty/1 — the caller treats that as
-# slots_unreadable and starts nothing for the seat.
+# (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C, config fallback Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS).
+# Same reader as dispatch-refill's target_gateway_free, but with NO env seam set it falls
+# through to the config file via the module's own readConfig/slotsUrl path: local_slots_cmd,
+# then local_slots_url, then the qwen_local origin + /v1/local/slots. An explicitly set env
+# (including an empty AUTOPILOT_LOCAL_SLOTS_URL, per slotsUrl) still wins. Prints the free
+# count and exits 0; unreadable (no seam and no config answer, command/http failure,
+# non-numeric) exits 1 — the caller treats that as slots_unreadable, starts nothing for the
+# seat, and calls the PM (sweep_notify_pm_slots_unreadable) instead of failing silently.
 sweep_gateway_free() {
   node -e '
     const mod = require(process.argv[1]);
     const env = process.env;
     const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
-    const cmd = (hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD) : "").trim();
-    const url = (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL") ? String(env.AUTOPILOT_LOCAL_SLOTS_URL) : "").trim();
-    const read = cmd ? Promise.resolve(mod.slotsFromCmd(cmd, env))
-      : url ? mod.slotsFromHttp(url, env)
-      : Promise.resolve(null);
+    const cfg = mod.readConfig(env);
+    // Precedence mirrors acquireLocalSlot/slotsUrl: env CMD, then env URL, then
+    // config local_slots_cmd, then config local_slots_url / qwen_local origin.
+    // A config command must never shadow an explicitly set env URL.
+    const envCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : "";
+    const cfgCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? "" : String(cfg.local_slots_cmd || "").trim();
+    const cmd = envCmd || cfgCmd;
+    let read;
+    if (envCmd) {
+      read = Promise.resolve(mod.slotsFromCmd(envCmd, env));
+    } else if (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL")) {
+      const url = String(env.AUTOPILOT_LOCAL_SLOTS_URL).trim();
+      read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
+    } else if (cfgCmd) {
+      read = Promise.resolve(mod.slotsFromCmd(cfgCmd, env));
+    } else {
+      const direct = mod.slotsUrl(cfg, env, "");
+      if (direct) read = mod.slotsFromHttp(direct, env);
+      else {
+        const info = mod.endpointInfo(env, "qwen_local");
+        const url = info && info.baseUrl ? mod.slotsUrl(cfg, env, info.baseUrl) : "";
+        read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
+      }
+    }
     read.then((slot) => {
       const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
       if (free === null) process.exit(1);
       process.stdout.write(String(free) + "\n");
     }).catch(() => process.exit(1));
   ' "$SELF_DIR/lib/local-impl-slot.js" 2>/dev/null
+}
+
+# slots_unreadable must not pass silently: one fleet send to :pm naming the seat and the
+# verbatim slots_unreadable text (Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS). Best effort —
+# a failed notify never changes the fail-closed outcome. De-duplicated per sweep process
+# (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line per seat.
+sweep_notify_pm_slots_unreadable() { # <seat> <rc>
+  local seat="$1" rc="$2"
+  case ",${SWEEP_PM_NOTIFIED_SEATS:-}," in *",$seat,"*) return 0 ;; esac
+  SWEEP_PM_NOTIFIED_SEATS="${SWEEP_PM_NOTIFIED_SEATS:+$SWEEP_PM_NOTIFIED_SEATS,}$seat"
+  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); no starts this round" >/dev/null 2>&1 || true
 }
 
 sweep_seat() { # <member>
@@ -2497,6 +2530,7 @@ sweep_seat() { # <member>
       cap=""
       [ -n "$notes" ] || notes="slots_unreadable"
       echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); no starts this round" >&2
+      sweep_notify_pm_slots_unreadable "$seat" "$gateway_rc"
     fi
   fi
   local max_start_per_round=$((cap - capacity_live))

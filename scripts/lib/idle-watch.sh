@@ -214,9 +214,10 @@ seat_leader_alive() {
 # the group kill takes the namespace init and its descendants with it.
 # rc 0 when group $CHILD still has a live member. A pgid is never reassigned
 # while any member of it lives, so seeing a member with pgid == CHILD proves
-# the group is still the seat's own (a reused pgid can only be assigned once
-# the group is completely empty). This is the post-leader-death proof; the
-# residual scan-to-signal gap is the same class as every pid-based reap.
+# the group is still the seat's own at scan time (a reused pgid can only be
+# assigned once the group is completely empty). This is the post-leader-death
+# proof; the residual scan-to-signal gap is the same class as every
+# pid-based reap, and is narrower than the pre-psfix4 pgid==pid-only kill.
 group_still_seat() {
   [ "${CHILD_PGID:-}" = "$CHILD" ] || return 1
   local d line rest
@@ -246,8 +247,8 @@ kill_seat() {
       ;;
     *)
       # Gone / zombie / reused pid: the recorded seat is dead. Signal NOTHING
-      # except a group still proven to hold a seat member from before the
-      # leader's last verified-alive moment.
+      # except a group still proven to hold a seat member born before the
+      # leader's death bound (now, as an upper bound).
       group_still_seat && kill -KILL -- "-$CHILD" 2>/dev/null
       ;;
   esac

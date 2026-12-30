@@ -162,6 +162,37 @@ const SCHEMA = 1;
 const KIND = 'hetero_dispatch';
 const GATE_KIND = 'hetero_ctl_gate';
 
+// Public repos whose owner/name a --publish-branch push must never target
+// (01MATMAXSK): derived, not hand-written, from
+//   gh api 'users/cookys/repos?per_page=100' --jq '[.[]|select(.private==false)|.full_name]'
+// (gh was not installed on this seat, so the same unauthenticated API query was
+// run with curl; .private is the authority either way — hangar, private, is
+// correctly absent). Keys are 'owner/name' lowercased; repoOwnerName() already
+// lowercases. Regenerate from the query above when the public set changes —
+// never hand-add a repo here.
+const PUBLIC_REPO_ALLOWLIST = new Set([
+  'cookys/1cat-vllm',
+  'cookys/ai-coding-slides',
+  'cookys/arduino-esp32',
+  'cookys/autopilot',
+  'cookys/claude-statusline',
+  'cookys/codeforge',
+  'cookys/cordova-plugin-file-opener2',
+  'cookys/cordova-plugin-googleplus',
+  'cookys/esp8266-restclient',
+  'cookys/fluffos',
+  'cookys/hangar-bridge',
+  'cookys/model-dyno',
+  'cookys/mudgate',
+  'cookys/nvdriver',
+  'cookys/onboarding-playground',
+  'cookys/parse-push-plugin',
+  'cookys/rustping',
+  'cookys/sglang-qsa-nvfp4-kv',
+  'cookys/turing-sm75',
+  'cookys/universal-pitch-skill',
+]);
+
 // payload.endpoint must be a NAME (llmgw), never an address: a URL, a
 // user@host string or anything carrying /, :, @ or whitespace is declined.
 const ENDPOINT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -482,14 +513,21 @@ function validatePayload(p) {
   // none resolved). Without it the ctl cannot bind the receipt and will refuse the
   // pair there; the run itself is still well-formed, so this is NOT a decline.
   // Public-destination publish refusal (01MATMAXSK): a --publish-branch push
-  // to a github.com origin must never leave this host — dispatch-hetero's
+  // to a PUBLIC repo must never leave this host — dispatch-hetero's
   // publish_public_guard is the rail-side choke point, but the intake refuses
   // at the door too, before any clone/rail work, when the sender's own repo
-  // url names github.com. The result then comes back as a fleet bundle.
-  // The url is never echoed (it may carry credentials). No repo url = no
-  // judgment here; the rail's guard still decides.
-  if (f.publishBranch && f.repo && repoUrlHost(f.repo) === 'github.com') {
-    return { ok: false, reason: 'publish_branch is refused: the payload repo is on github.com (public); drop publish_branch and the result comes back as a bundle' };
+  // owner/name is on PUBLIC_REPO_ALLOWLIST. The host alone is NOT the test:
+  // private repos live on github.com too (cookys/hangar), and a trailing-dot
+  // host (github.com.) must not dodge it — owner/name parsing ignores the
+  // host. The result then comes back as a fleet bundle.
+  // The url is never echoed (it may carry credentials); only the owner/name
+  // is named. No repo url, or an unparseable one, = no judgment here; the
+  // rail's guard still decides.
+  if (f.publishBranch && f.repo) {
+    const ownerName = repoOwnerName(f.repo);
+    if (ownerName && PUBLIC_REPO_ALLOWLIST.has(`${ownerName.owner}/${ownerName.name}`)) {
+      return { ok: false, reason: `publish_branch is refused: ${ownerName.owner}/${ownerName.name} is a public repo; drop publish_branch and the result comes back as a bundle` };
+    }
   }
   // --- payload.endpoint: judged against THIS host's registry -------------------
   // Three outcomes:
@@ -633,25 +671,6 @@ function urlPathPart(u) {
   const slash = u.indexOf('/');
   if (colon >= 0 && (slash < 0 || colon < slash)) return u.slice(colon + 1);
   return u;
-}
-
-// Lowercased host of a remote url (https://h/…, ssh://user@h/…, scp-style
-// user@h:path, bare h:path), or '' when no host segment can be told apart.
-function repoUrlHost(url) {
-  const raw = String(url || '').trim().replace(/[?#].*$/, '');
-  if (!raw) return '';
-  if (raw.includes('://')) {
-    const rest = raw.slice(raw.indexOf('://') + 3);
-    const authority = rest.split('/')[0] || '';
-    const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0];
-    return host.toLowerCase().replace(/\.$/, '');
-  }
-  const colon = raw.indexOf(':');
-  const slash = raw.indexOf('/');
-  if (colon >= 0 && (slash < 0 || colon < slash)) {
-    return raw.slice(0, colon).slice(raw.lastIndexOf('@') + 1).toLowerCase().replace(/\.$/, '');
-  }
-  return '';
 }
 
 // owner/name (lowercased) of a remote url, or null when it has no owner segment.

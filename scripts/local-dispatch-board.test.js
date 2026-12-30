@@ -1225,6 +1225,52 @@ test('(hc) without HANGAR_LOCAL_ENDPOINTS the $HOME defaults are tried in order:
   assert.strictEqual(hangarGatewayUrl({ [HANGAR_ENDPOINTS_ENV]: '', HOME: home2 }), 'http://gw-live.test.invalid:8780/status?format=json', 'live/ is searched before projects/');
 });
 
+test('(hd) hangar models table wins: default endpoint, LOCAL_GATEWAY_ENDPOINT override, header row located by name', () => {
+  const { hangarGatewayUrl, resolveGatewayUrl, HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV } = require('./local-dispatch-board');
+  const header = tsvRow('short', 'endpoint', 'family', 'model', 'also_models', 'url', 'transport', 'needs', 'context_max', 'compact_window', 'status', 'standin');
+  const models = writeEndpoints('local-models.tsv', [
+    '# hangar local models',
+    header,
+    tsvRow('q1', 'qwen_local', 'qwen', 'qwen4-35b', '-', 'http://models-qwen.test.invalid:8780/', 'plaintext-private', '-', '-', '-', 'open', '-'),
+    tsvRow('a3b', 'qwen4_35b_local', 'qwen', 'qwen4-a3b', '-', 'http://models-35b.test.invalid:8780', 'plaintext-private', '-', '-', '-', 'open', '-'),
+    tsvRow('c1', 'custom', 'qwen', 'custom-model', '-', 'http://models-custom.test.invalid:8780', 'plaintext-private', '-', '-', '-', 'open', '-'),
+  ]);
+  const old = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen_local', 'URL', 'http://old.test.invalid:8780', '-', 'test')]);
+  const env = { HANGAR_LOCAL_MODELS: models, [HANGAR_ENDPOINTS_ENV]: old };
+  assert.strictEqual(hangarGatewayUrl(env), 'http://models-qwen.test.invalid:8780/status?format=json', 'default qwen_local from models table, trailing slash stripped');
+  assert.strictEqual(hangarGatewayUrl({ ...env, [GATEWAY_ENDPOINT_ENV]: 'custom' }), 'http://models-custom.test.invalid:8780/status?format=json');
+  assert.strictEqual(hangarGatewayUrl({ ...env, [GATEWAY_ENDPOINT_ENV]: 'missing' }), 'http://models-35b.test.invalid:8780/status?format=json', 'fallback endpoint also from models table');
+  assert.deepStrictEqual(resolveGatewayUrl({ dirs: [mk()] }, env),
+    { url: 'http://models-qwen.test.invalid:8780/status?format=json', source: 'hangar_models' });
+});
+
+test('(he) missing models file falls back to the old endpoints table', () => {
+  const { hangarGatewayUrl, resolveGatewayUrl, HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
+  const old = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen_local', 'URL', 'http://old.test.invalid:8780', '-', 'test')]);
+  const env = { HANGAR_LOCAL_MODELS: path.join(mk(), 'absent-local-models.tsv'), [HANGAR_ENDPOINTS_ENV]: old };
+  assert.strictEqual(hangarGatewayUrl(env), 'http://old.test.invalid:8780/status?format=json');
+  assert.deepStrictEqual(resolveGatewayUrl({ dirs: [mk()] }, env),
+    { url: 'http://old.test.invalid:8780/status?format=json', source: 'hangar_endpoints' });
+});
+
+test('(hf) models file present but no usable row falls back to the old endpoints table', () => {
+  const { hangarGatewayUrl, HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
+  const old = writeEndpoints('local-endpoints.tsv', [tsvRow('*', 'qwen_local', 'URL', 'http://old.test.invalid:8780', '-', 'test')]);
+  // Endpoint not in the table at all.
+  const onlyOther = writeEndpoints('local-models.tsv', [
+    tsvRow('x1', 'some_other', 'qwen', 'm', '-', 'http://models-other.test.invalid:8780', 'plaintext-private', '-', '-', '-', 'open', '-'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ HANGAR_LOCAL_MODELS: onlyOther, [HANGAR_ENDPOINTS_ENV]: old }),
+    'http://old.test.invalid:8780/status?format=json');
+  // qwen_local has url '-', qwen4_35b_local is closed: neither counts.
+  const unusable = writeEndpoints('local-models.tsv', [
+    tsvRow('d1', 'qwen_local', 'ds', 'ds-model', '-', '-', 'plaintext-private', '-', '-', '-', 'open', '-'),
+    tsvRow('a3b', 'qwen4_35b_local', 'qwen', 'qwen4-a3b', '-', 'http://models-closed.test.invalid:8780', 'plaintext-private', '-', '-', '-', 'closed', '-'),
+  ]);
+  assert.strictEqual(hangarGatewayUrl({ HANGAR_LOCAL_MODELS: unusable, [HANGAR_ENDPOINTS_ENV]: old }),
+    'http://old.test.invalid:8780/status?format=json');
+});
+
 test('(hd) end to end: the board resolves the gateway URL from hangar local-endpoints.tsv when no env/config URL is set', async () => {
   const { HANGAR_ENDPOINTS_ENV } = require('./local-dispatch-board');
   const dir = seed();

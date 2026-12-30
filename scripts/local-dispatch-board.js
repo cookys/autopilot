@@ -105,6 +105,14 @@ const GATEWAY_ENDPOINT_ENV = 'LOCAL_GATEWAY_ENDPOINT';
 const HANGAR_ENDPOINTS_DEFAULT = 'qwen_local';
 const HANGAR_ENDPOINTS_FALLBACK = 'qwen4_35b_local';
 const HANGAR_ENDPOINTS_PATHS = ['live/hangar/etc/local-endpoints.tsv', 'projects/hangar/etc/local-endpoints.tsv'];
+// Newer hangar inventory (etc/local-models.tsv), tried before local-endpoints.tsv: tab-separated data rows
+//   short(TAB)endpoint(TAB)family(TAB)model(TAB)also_models(TAB)url(TAB)transport(TAB)needs(TAB)context_max(TAB)compact_window(TAB)status(TAB)standin
+// with `#` lines as comments and an optional header row naming the columns. A row hits when its endpoint matches
+// and its url is http(s) (not `-`) and its status is not `closed`. The file comes from HANGAR_LOCAL_MODELS
+// outright, else the first existing of ~/live/hangar/etc/local-models.tsv and ~/projects/hangar/etc/local-models.tsv.
+// Any failure (missing/unreadable file, no usable row) falls back to the endpoints table above.
+const HANGAR_MODELS_ENV = 'HANGAR_LOCAL_MODELS';
+const HANGAR_MODELS_PATHS = ['live/hangar/etc/local-models.tsv', 'projects/hangar/etc/local-models.tsv'];
 const GATEWAY_STATUS_PATH = '/status?format=json';
 // Extra map sources beyond --gateway-map / <state>/local-gateway-map.json: a repeatable env var naming http(s)
 // URLs, comma- or whitespace-separated. Fetched with the same 5 s timeout; an unreadable source is skipped and
@@ -457,6 +465,8 @@ function resolveGatewayUrl(o, env) {
   try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { doc = null; }
   const url = doc && typeof doc === 'object' ? str(doc.status_url) : null;
   if (url) return { url, source: 'config' };
+  const fromModels = hangarModelsGatewayUrl(env);
+  if (fromModels) return { url: fromModels, source: 'hangar_models' };
   const fromHangar = hangarGatewayUrl(env);
   if (fromHangar) return { url: fromHangar, source: 'hangar_endpoints' };
   return { url: null, source: null };
@@ -484,6 +494,52 @@ function parseEndpointRow(line) {
   return { scope: cells[0], endpoint: cells[1], field: cells[2], value: cells[3] };
 }
 
+// The local-models.tsv to read: HANGAR_LOCAL_MODELS outright when set (a missing explicit file contributes
+// nothing here — the caller falls back to the endpoints table), else the first existing default under $HOME.
+function hangarModelsFile(env) {
+  const explicit = str(env && env[HANGAR_MODELS_ENV]);
+  if (explicit) return explicit;
+  const home = str(env && env.HOME);
+  if (!home) return null;
+  for (const rel of HANGAR_MODELS_PATHS) {
+    const f = path.join(home, rel);
+    try { if (fs.statSync(f).isFile()) return f; } catch (_) { /* keep looking */ }
+  }
+  return null;
+}
+
+// The gateway status URL from the new hangar models table, or null: read the file, find a row by endpoint
+// (qwen_local by default, LOCAL_GATEWAY_ENDPOINT overrides, then qwen4_35b_local) whose url is http(s) and not
+// `-` and whose status is not `closed`, and append /status?format=json to its url. A leading header row
+// (endpoint/url column names) locates the columns instead of the fixed positions; the header itself never
+// counts as a data row. No file, no matching row, an unreadable file: none of it is an error — the caller
+// falls back to the endpoints table.
+function hangarModelsGatewayUrl(env) {
+  const file = hangarModelsFile(env);
+  if (!file) return null;
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
+  const lines = text.split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'))
+    .map((l) => l.split('\t').map((c) => c.trim()));
+  let endpointIdx = 1, urlIdx = 5, statusIdx = 10;
+  if (lines.length && lines[0].includes('endpoint') && lines[0].includes('url')) {
+    const header = lines.shift();
+    endpointIdx = header.indexOf('endpoint');
+    urlIdx = header.indexOf('url');
+    statusIdx = header.indexOf('status');
+  }
+  const names = str(env && env[GATEWAY_ENDPOINT_ENV]) || HANGAR_ENDPOINTS_DEFAULT;
+  const names2 = names === HANGAR_ENDPOINTS_FALLBACK ? [names] : [names, HANGAR_ENDPOINTS_FALLBACK];
+  for (const name of names2) {
+    const hit = lines.find((cells) => cells[endpointIdx] === name && /^https?:\/\//.test(cells[urlIdx] || '')
+      && cells[urlIdx] !== '-' && (statusIdx < 0 || cells[statusIdx] !== 'closed'));
+    if (hit) return hit[urlIdx].replace(/\/+$/, '') + GATEWAY_STATUS_PATH;
+  }
+  return null;
+}
+
 // The gateway status URL from hangar inventory, or null: read the file (hangarEndpointsFile above), keep
 // rows whose scope is this host's short hostname or `*`. Search both scopes for the chosen endpoint name
 // (qwen_local by default, LOCAL_GATEWAY_ENDPOINT overrides) before trying qwen4_35b_local; within each
@@ -491,6 +547,8 @@ function parseEndpointRow(line) {
 // No file, no matching row, an unreadable file: none of it is an error — this source just does not
 // contribute a URL, and the fetch step reports "no URL" when nothing resolved.
 function hangarGatewayUrl(env) {
+  const fromModels = hangarModelsGatewayUrl(env);
+  if (fromModels) return fromModels;
   const file = hangarEndpointsFile(env);
   if (!file) return null;
   let text;
@@ -940,9 +998,9 @@ module.exports = {
   SCHEMA, isLocalRow, lastWins, buildBoard, seatOf, ledgerName, main, planFiles, readRows, decodeFleetRow, mergeFleet,
   usedLine, readFleet, fleetBin, FLEET_METRIC, FLEET_LANES_MAX, DEFAULT_STALE_MINS, DEFAULT_REFILL_SECS,
   resolveGatewayUrl, readGatewayMaps, gatewayMapUrls, decodeIdentity, mergeGateway, groupBackends, gatewayLine, readGateway,
-  hangarGatewayUrl, hangarEndpointsFile, parseEndpointRow,
+  hangarGatewayUrl, hangarEndpointsFile, parseEndpointRow, hangarModelsGatewayUrl, hangarModelsFile,
   fetchGatewayJson, mismatchLine, activeCols, gatewayIdentityId, memberOf, laneIdCandidates, laneIndex,
   GATEWAY_ENV_URL, GATEWAY_CONFIG_NAME, GATEWAY_MAP_NAME, GATEWAY_MAP_URL_ENV, GATEWAY_ID_PREFIX,
-  HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV,
+  HANGAR_ENDPOINTS_ENV, GATEWAY_ENDPOINT_ENV, HANGAR_MODELS_ENV,
   GATEWAY_TIMEOUT_MS, GATEWAY_CAP, BACKEND_GROUPS,
 };

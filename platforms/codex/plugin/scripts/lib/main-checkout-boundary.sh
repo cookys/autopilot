@@ -18,7 +18,8 @@
 #     is `main_checkout_mutated`.
 #   Ref set: the default (foreman, scope unset) is EVERY ref — refs/replace included, since a
 #     replacement object can make a later content check inspect a benign substitute (round 6,
-#     2026-09-13) — except this dispatch's own branch and MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES.
+#     2026-09-13) — except this dispatch's own branch, MAIN_CHECKOUT_FP_EXCLUDE_PREFIXES, and
+#     autopilot's own refs/autopilot/lifecycle-roots/* bookkeeping namespace (BL-0285).
 #     MAIN_CHECKOUT_FP_REF_SCOPE=round (dispatch-hetero, fleet 01M788GD) keeps that same
 #     working-tree / index / hooks measurement and, of the refs, only: non-branch refs
 #     (tags, remotes, replace, notes), the branch HEAD is attached to, and the ref --base names
@@ -725,11 +726,16 @@ main_checkout_fingerprint() {
   # A concurrent fetch in this clone adds refs/remotes/** and FETCH_HEAD only.
   # Those are not this worker's mutation (operator, hetero idle-timeout). Any
   # other ref, and every working-tree change, still changes the digest.
+  # Autopilot's own lifecycle bookkeeping (refs/autopilot/lifecycle-roots/*,
+  # written by reap-dispatch-branches.sh / reap-dispatch-worktrees.sh into the
+  # shared .git) is likewise not this worker's mutation (BL-0285): only that
+  # exact namespace is dropped; every other refs/autopilot/* ref still counts.
   refs="$(printf '%s\n' "$refs" | awk '
     {
       name = $0
       sub(/=.*/, "", name)
       if (index(name, "refs/remotes/") == 1) next
+      if (index(name, "refs/autopilot/lifecycle-roots/") == 1) next
       if (name == "FETCH_HEAD") next
       print
     }

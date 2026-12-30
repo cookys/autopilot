@@ -54,6 +54,9 @@ for (const k of Object.keys(process.env)) {
 const REAL_GIT = (spawnSync('which', ['git'], { encoding: 'utf8' }).stdout || 'git').trim();
 
 const SD = require('./safe-delete.js');
+// Existing deletion tests must not pay the real 2s re-check delay; the
+// delay-specific tests below unset this and inject a recorder instead.
+process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
 const OB = require('./orphan-backup.js');
 const WC = require('./worktree-collapse.js');
 
@@ -644,6 +647,151 @@ test('CLI judge emits one autopilot.safe-delete/1 JSON and does not delete', (t)
   assert.ok(parsed.branches[0].reasons.includes('checked_out'));
   assert.equal(fs.existsSync(wt), true);
   assert.equal(fs.existsSync(other), true);
+});
+
+test('recheckDelayMs parses strictly: whitespace and non-decimal values fall back to the default', () => {
+  assert.equal(SD.recheckDelayMs({}), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: ' ' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '0x10' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '1e3' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '-1' }), 2000);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '0' }), 0);
+  assert.equal(SD.recheckDelayMs({ AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS: '37' }), 37);
+});
+
+test('deleteWorktree waits the default 2000ms between judge and pre-delete re-check', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-default');
+  const wt = addWorktree(fx, 'delay-default', 'feat/delay-default');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.deepEqual(calls, [2000]);
+});
+
+test('re-check delay honours AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS override', (t) => {
+  process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '37';
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-env');
+  const wt = addWorktree(fx, 'delay-env', 'feat/delay-env');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.deepEqual(calls, [37]);
+});
+
+test('re-check delay 0 disables the wait', (t) => {
+  process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
+  const fx = fixture(t, 'recheck-delay-zero');
+  const wt = addWorktree(fx, 'delay-zero', 'feat/delay-zero');
+  const started = Date.now();
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(result.removed, true, JSON.stringify(result));
+  assert.ok(Date.now() - started < 1500, 'delay 0 must not wait the 2000ms default');
+});
+
+test('judge-only never calls the re-check delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-judge');
+  const wt = addWorktree(fx, 'delay-judge', 'feat/delay-judge');
+  const calls = [];
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = (ms) => { calls.push(ms); };
+  assert.equal(SD.judgeWorktree({ path: wt, repo: fx.repo, ctx }).deletable, true);
+  assert.deepEqual(calls, []);
+});
+
+test('state change during the re-check delay keeps the worktree', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-change');
+  const wt = addWorktree(fx, 'delay-change', 'feat/delay-change');
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => { fs.writeFileSync(path.join(wt, 'appears-during-delay.txt'), 'late\n'); };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('dirty'), JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('deleteBranch waits, re-judges, and keeps the branch when the delay moves its tip', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-branch');
+  const wt = addWorktree(fx, 'delay-branch', 'feat/delay-branch');
+  const ctx = ctxFor(emptyProc(fx.base));
+  assert.equal(SD.deleteWorktree({ path: wt, repo: fx.repo, ctx }).removed, true);
+  const calls = [];
+  const ctx2 = ctxFor(emptyProc(fx.base));
+  ctx2.recheckDelay = (ms) => {
+    calls.push(ms);
+    const child = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-p', fx.baseSha, '-m', 'unmerged during delay']);
+    git(fx.repo, ['update-ref', 'refs/heads/feat/delay-branch', child]);
+  };
+  const result = SD.deleteBranch({ repo: fx.repo, branch: 'feat/delay-branch', ctx: ctx2 });
+  assert.deepEqual(calls, [2000]);
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-branch'], { allowFail: true }).status, 0);
+});
+
+test('deleteBranch re-judge re-reads the remote trunk moved during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-trunk');
+  const wt = addWorktree(fx, 'delay-trunk', 'feat/delay-trunk');
+  const ctx = ctxFor(emptyProc(fx.base));
+  assert.equal(SD.deleteWorktree({ path: wt, repo: fx.repo, ctx }).removed, true);
+  const ctx2 = ctxFor(emptyProc(fx.base));
+  ctx2.recheckDelay = () => {
+    // Force-move the remote trunk to an unrelated root commit during the gap:
+    // the branch tip is no longer reachable from the remote trunk.
+    const orphan = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-m', 'orphan trunk']);
+    git(fx.repo, ['push', '-q', '--force', 'origin', `${orphan}:refs/heads/develop`]);
+  };
+  const result = SD.deleteBranch({ repo: fx.repo, branch: 'feat/delay-trunk', ctx: ctx2 });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('not_merged'), JSON.stringify(result));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-trunk'], { allowFail: true }).status, 0);
+});
+
+test('deleteWorktree re-judge re-reads the remote trunk moved during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-wt-trunk');
+  const wt = addWorktree(fx, 'delay-wt-trunk', 'feat/delay-wt-trunk');
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => {
+    const orphan = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-m', 'orphan trunk']);
+    git(fx.repo, ['push', '-q', '--force', 'origin', `${orphan}:refs/heads/develop`]);
+  };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('not_merged'), JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('deleteWorktree re-judge catches a branch switch at the same commit during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-identity');
+  const wt = addWorktree(fx, 'delay-identity', 'feat/delay-identity');
+  git(fx.repo, ['branch', 'feat/delay-other', fx.baseSha]);
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => { git(wt, ['checkout', '-q', 'feat/delay-other']); };
+  const result = SD.deleteWorktree({
+    path: wt, repo: fx.repo, ctx,
+    expect: { head: fx.baseSha, branch: 'feat/delay-identity', markerSha256: null },
+  });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.equal(result.error, 'identity_changed', JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
 });
 
 test('deleteWorktree re-judges before deleting', (t) => {
@@ -1448,9 +1596,13 @@ test('round4: delete checks expected head, branch and marker sha256 after lockin
     assert.equal(fs.existsSync(c.wt), true, `${kind}: kept`);
   }
 
-  const mutant = mutantSafeDelete(t, 'r4-exp',
-    '    if (expectedIdentityMismatch(expect, judgment, wt)) {\n',
-    '    if (false) {\n');
+  // Both identity checks (pre-delay and post-delay recheck) must go for the
+  // negative control: the delay recheck re-reads HEAD/branch and would
+  // otherwise catch the same wrong expectation.
+  const mutant = mutantSafeDeleteMutations(t, 'r4-exp', [
+    ['    if (expectedIdentityMismatch(expect, judgment0, wt)) {\n', '    if (false) {\n'],
+    ['    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {\n', '    if (false) {\n'],
+  ]);
   const m = setup('r4-exp-mut', 'feat/r4-exp-mut');
   const mRes = mutant.deleteWorktree({
     path: m.wt,
@@ -2784,11 +2936,12 @@ test('rule 6: a process entering after the first judgment blocks deleteWorktree'
   assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
   assert.equal(fs.existsSync(wt), true);
 
-  // Mutant: drop the re-scan; the late process then no longer protects.
-  // The late pid enters on the SECOND ls-remote (after the first scan,
-  // before the re-scan), so only the re-scan can catch it.
-  const mutant = mutantSafeDelete(t, 'r6-recheck',
-    '    refreshProcSnapshot(freshCtx);\n', '');
+  // Mutant: drop the pre-delete re-scan and the post-delay merge re-check
+  // (the latter would issue the second ls-remote that creates the late pid).
+  const mutant = mutantSafeDeleteMutations(t, 'r6-recheck', [
+    ['  refreshProcSnapshot(freshCtx);\n', ''],
+    ['function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {', 'function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) { return null;'],
+  ]);
   const fx2 = fixture(t, 'r6-recheck-mut');
   const wt2 = addWorktree(fx2, 'r6-recheck-mut', 'feat/r6-recheck-mut');
   const proc2 = emptyProc(fx2.base);
@@ -3310,7 +3463,7 @@ test('pre-delete re-check: an ignored file written during the root query keeps t
   // Negative control: drop the pre-delete re-check; the first judgment
   // (before the mutation) clears and the worktree is removed.
   const mutant = mutantSafeDelete(t, 'pdq-ignored',
-    '    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);', '    const preDelete = { ok: true };');
+    '    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);', '    const preDelete = { ok: true };');
   const fx2 = fixture(t, 'pdq-ignored-mut', { ignore: ['data/'] });
   const wt2 = addWorktree(fx2, 'pdq-ignored-mut', 'feat/pdq-ignored-mut');
   const proc2 = fakeProc(fx2.base, 'pdq-ignored-mut', [
@@ -3403,7 +3556,7 @@ test('pre-delete re-check: a process entering during the root query keeps the wo
   // re-scan; the first judgment clears and the worktree is removed
   // despite the late process.
   const mutant = mutantSafeDeleteMutations(t, 'pdq-cwd', [
-    ['    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);', '    const preDelete = { ok: true };'],
+    ['    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);', '    const preDelete = { ok: true };'],
     ['      const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);', '      const cwdInside = false;'],
   ]);
   const fx2 = fixture(t, 'pdq-cwd-mut');
@@ -3569,7 +3722,9 @@ test('pre-delete re-check: HEAD moving during the root query keeps the worktree'
     const command = writeHeadMutatingQuery(t, fx, mode, wt);
     const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
     assert.equal(res.removed, false, `${mode}: ${JSON.stringify(res)}`);
-    assert.ok(res.reasons.includes('head_changed'), `${mode}: ${JSON.stringify(res)}`);
+    // head_changed (pre-delete re-read) or not_merged (post-delay merge
+    // re-check sees the late commit on the branch tip): either keeps it.
+    assert.ok(res.reasons.includes('head_changed') || res.reasons.includes('not_merged'), `${mode}: ${JSON.stringify(res)}`);
     assert.equal(fs.existsSync(wt), true, `${mode}: worktree survives`);
     assert.notEqual(git(wt, ['rev-parse', 'HEAD']), headBefore, `${mode}: the late commit is preserved`);
 
@@ -3577,6 +3732,7 @@ test('pre-delete re-check: HEAD moving during the root query keeps the worktree'
     // re-reads that follow it) lets the same mutation through and the
     // worktree (with the late commit) is removed.
     const mutant = mutantSafeDeleteMutations(t, `pdh-${mode}`, [
+      ['function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {', 'function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) { return null;'],
       ["  const headNow = git(wt, ['rev-parse', '--verify', 'HEAD']);", '  const headNow = { status: 0, stdout: judgment.head };'],
       ["  const branchNow = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);", '  const branchNow = { status: judgment.branch ? 0 : 1, stdout: judgment.branch || "" };'],
       ["    const tipNow = git(wt, ['rev-parse', '--verify', `refs/heads/${judgment.branch}`]);", '    const tipNow = { status: 0, stdout: headNow.stdout };'],
@@ -4487,7 +4643,7 @@ test('residueb1b negative control: dropping the archive pin leaves a detached HE
   assert.ok(pinsBefore.some((line) => line.endsWith(` ${head}`)), JSON.stringify(pinsBefore));
   const wt2 = addWorktree(fx, 'nc-pin-drop-2', 'feat/nc-pin-drop-2', { detach: true });
   const mutant = loadMutant('pin-drop', [
-    ['const pin = pinDetachedHead(owner, wt, judgment);', 'const pin = {};'],
+    ['const pin = pinDetachedHead(owner, wt, judgment0);', 'const pin = {};'],
   ]);
   const del2 = mutant.deleteWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
   assert.equal(del2.removed, true, JSON.stringify(del2));
@@ -5860,4 +6016,60 @@ test('sdgap1 negative control: the forced-no mutant keeps against an unanswerabl
   const br = mutant.deleteBranch({ repo: fx.repo, branch: 'feat/r11-dnc', ctx, expect: { tip: head }, mergedVerdict: true });
   assert.equal(br.removed, false, JSON.stringify(br));
   assert.ok(br.reasons.includes('no_remote_backup'), JSON.stringify(br));
+});
+
+// ---- 01MAW5KDN37R35MB6QM8S6RJ79: a branch whose tip object is not a readable commit ----
+// rev-parse can RESOLVE a ref whose tip object is not a commit (a ref updated to a
+// non-commit object, or an object the store can no longer read); the old rule then
+// judged on the resolved sha alone. judgeBranch now probes the object itself —
+// `cat-file -t` must answer "commit" — or keeps the branch with
+// commit_unreadable_in_main_repo. A normal commit branch is untouched by the new check.
+//
+// `git update-ref` refuses to point refs/heads/* at a non-commit object, so the
+// corruption is forged the way it actually happens in the wild: the loose ref FILE
+// is written directly (bypassing the ref-update guard), leaving a ref that
+// rev-parse resolves but whose object is not a commit.
+function forgeBlobTippedBranch(t, fx, branchName, label) {
+  const blobFile = path.join(fx.base, `${label}.txt`);
+  fs.writeFileSync(blobFile, `not a commit (${label})\n`);
+  const blobSha = git(fx.repo, ['hash-object', '-w', blobFile]);
+  const refDir = path.join(fx.repo, '.git', 'refs', 'heads', ...branchName.split('/').slice(0, -1));
+  fs.mkdirSync(refDir, { recursive: true });
+  fs.writeFileSync(path.join(refDir, branchName.split('/').at(-1)), `${blobSha}\n`);
+  return blobSha;
+}
+
+test('01MAW5KDN must-keep: a branch whose ref resolves but tip object is a blob is kept', (t) => {
+  const fx = fixture(t, 'unreadable-tip');
+  // Control: a real commit branch (merged into origin's develop) — the new check
+  // adds no reason to it and it stays deletable.
+  git(fx.repo, ['branch', 'feat/normal', 'develop']);
+  const normal = SD.judgeBranch({ repo: fx.repo, branch: 'feat/normal', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.ok(!normal.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(normal));
+  assert.equal(normal.deletable, true, JSON.stringify(normal));
+
+  // A blob in the object store, with a branch ref pointing at it: the ref resolves
+  // (probe state "ok", head = the blob sha) but `cat-file -t` answers "blob".
+  const blobSha = forgeBlobTippedBranch(t, fx, 'feat/blobtip', 'blobtip');
+
+  const j = SD.judgeBranch({ repo: fx.repo, branch: 'feat/blobtip', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(j));
+  assert.equal(j.head, blobSha, JSON.stringify(j));
+  // The ref itself still resolves: the judgment is about the OBJECT, not the ref.
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/blobtip']), blobSha);
+  assert.equal(git(fx.repo, ['cat-file', '-t', blobSha]), 'blob');
+  // The branch was kept: nothing was removed.
+  assert.ok(fs.existsSync(fx.repo));
+});
+
+// 01MAW5KDN negative control: deleteBranch goes through judgeBranch, so a blob-tipped
+// branch is NOT removed, even though its ref resolves cleanly.
+test('01MAW5KDN must-keep: deleteBranch refuses a blob-tipped branch with commit_unreadable_in_main_repo', (t) => {
+  const fx = fixture(t, 'unreadable-tip-del');
+  const blobSha = forgeBlobTippedBranch(t, fx, 'feat/blobtip-del', 'blobtip-del');
+  const res = SD.deleteBranch({ repo: fx.repo, branch: 'feat/blobtip-del', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(res));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/blobtip-del']), blobSha);
 });

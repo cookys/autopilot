@@ -243,6 +243,7 @@ ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; BIN=""; BIN_SUPPLIED=0; ENDPOINT=""
 KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached a knowledge lookup
 KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+SUBDIR_AGENTS_PROMPT_FILE=""  # subdir AGENTS.md prepend temp; init early for trap reap
 KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
@@ -2203,6 +2204,7 @@ cleanup() {
   # The attached knowledge temp (if any) IS the prompt while attached: reaped here at the
   # same closeout, so a signal or an exit mid-run never leaves a prompt temp behind.
   [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE" || true
+  [ -n "$SUBDIR_AGENTS_PROMPT_FILE" ] && rm -f "$SUBDIR_AGENTS_PROMPT_FILE" || true
   [ -n "$AUTHOR_WATCH_STATUS" ] && rm -f "$AUTHOR_WATCH_STATUS" || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Codex private run artifacts are retained for raw_log consumers (not deleted).
@@ -2238,6 +2240,26 @@ if [ -n "$REPO_ROOT" ]; then
   IDENTITY_PRE_EMAIL="$(git -C "$REPO_ROOT" config --local user.email 2>/dev/null || true)"
   IDENTITY_SNAPSHOT_TAKEN=1
   gitconfig_containment_snapshot "$REPO_ROOT" || true
+fi
+
+# Subdir AGENTS.md prepend (BL-0387): codex/agy do not descend into
+# subdirectories, so a brief whose scope mentions a directory that ships an
+# AGENTS.md gets "Read <dir>/AGENTS.md first" prepended here, before the
+# author wrap. Best effort: any failure leaves PROMPT_FILE untouched.
+# Skipped for strict-contract / polarity briefs, whose bytes stay fixed.
+if [[ "$RUNNER" = "codex" || "$RUNNER" = "agy" ]] && [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
+  _sa_repo="$REPO_ROOT"
+  [ -z "$_sa_repo" ] && _sa_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$_sa_repo" ] && [ -d "$_sa_repo" ]; then
+    SUBDIR_AGENTS_PROMPT_FILE="$(mktemp -t dispatch-author-subdir-agents-XXXXXX)"
+    if _sa_out="$(node "$_AUTHOR_SELF_DIR/lib/subdir-agents-md.js" --repo-root "$_sa_repo" --prompt-file "$PROMPT_FILE" --out "$SUBDIR_AGENTS_PROMPT_FILE" 2>/dev/null)" \
+       && printf '%s' "$_sa_out" | grep -qF '"changed":true'; then
+      PROMPT_FILE="$SUBDIR_AGENTS_PROMPT_FILE"
+    else
+      rm -f "$SUBDIR_AGENTS_PROMPT_FILE"; SUBDIR_AGENTS_PROMPT_FILE=""
+    fi
+  fi
+  unset _sa_repo _sa_out
 fi
 
 # Non-codex: wrap the prompt with a derived nonce-keyed AUTHOR/END frame (same

@@ -41,6 +41,40 @@ while read -r __n_lref __n_lsha __n_rref __n_rsha; do
 done <<< "$__PUSH_STDIN"
 [ "$__notes_any" = 1 ] && [ "$__notes_only" = 1 ] && exit 0
 
+# --- public-push gate: no private-only guard commits in a pushed head ---
+# scripts/check-public-push.sh derives the forbidden commit set from the private
+# ref and checks ancestry + diff, so a private commit renamed onto any branch
+# name (including develop) is still caught. Clones without a local fleet-release
+# fall back to the head itself as the private ref: any guard commit in the
+# public..head range then fails. Exit 2 (unresolvable public ref, shallow repo)
+# blocks — an undetermined ancestry is never a pass.
+__CPP="$REPO_ROOT/scripts/check-public-push.sh"
+__cpp_fail=0
+while read -r __cpp_lref __cpp_lsha __cpp_rref __cpp_rsha; do
+  [ -z "${__cpp_lsha:-}" ] && continue
+  echo "$__cpp_lsha" | grep -qE '^0+$' && continue
+  case "${__cpp_rref:-}" in refs/notes/*) continue ;; esac
+  # Fail closed, but only once a ref actually needs checking: a deletion-only
+  # (zero local sha) or notes push must pass even where the checker is absent.
+  # The checker is committed on develop, so a missing/unreadable checker (or no
+  # bash) means the gate cannot run — never silently skip it.
+  if [ ! -r "$__CPP" ] || ! command -v bash >/dev/null 2>&1; then
+    printf '\n\033[1mpublic-push: checker unavailable (%s) — push blocked\033[0m\n' "$__CPP" >&2
+    __cpp_fail=1
+    continue
+  fi
+  if git -C "$REPO_ROOT" rev-parse --verify --quiet 'fleet-release^{commit}' >/dev/null 2>&1; then
+    __cpp_priv="fleet-release"
+  else
+    __cpp_priv="$__cpp_lsha"
+  fi
+  if ! __cpp_out="$(bash "$__CPP" --head "$__cpp_lsha" --repo "$REPO_ROOT" --private-ref "$__cpp_priv" 2>&1 </dev/null)"; then
+    printf '\n\033[1mpublic-push: %s (%s) blocked\033[0m\n%s\n' "${__cpp_lref:-HEAD}" "$__cpp_lsha" "$__cpp_out" >&2
+    __cpp_fail=1
+  fi
+done <<< "$__PUSH_STDIN"
+[ "$__cpp_fail" -eq 0 ] || exit 1
+
 # --- leak-guard: no personal data in commits the remote does not already have ---
 # pre-commit already runs leak-guard --staged, but cherry-picks, merges, rebases and commits made in
 # another clone never pass through it. Peel each pushed object to a commit (<new>^{commit}). A

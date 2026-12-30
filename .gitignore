@@ -35,6 +35,15 @@ docs/projects/**/tree/events.jsonl.lock
 # auditable signal, and those stay tracked. ** so _archive/<proj>/ is covered.
 docs/projects/**/tree/panel/*_q[0-9].txt
 __pycache__/
+# dispatch build output (scripts/lib/worktree-artifacts.js closed list, at any
+# depth): the closeout cleaner only removes a candidate git reports as ignored,
+# and unignored build trees dirty the worktree for the next dispatch. dist /
+# build / coverage / .venv are deliberately absent (possible deliverables /
+# stateful venv) — do not add them here.
+target/
+.target-local/
+.pytest_cache/
+.next/
 
 # worktree-orphan marker (never shipped)
 .orphaned_at

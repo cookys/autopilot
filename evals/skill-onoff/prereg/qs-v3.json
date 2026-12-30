@@ -100,6 +100,7 @@
     "quality-pipeline-qs-red-a2",
     "quality-pipeline-qs-red-b2"
   ],
+  "campaign_script": "run-qs3-campaign.js",
   "freeze_files": [
     "arms/qs-v3",
     "tasks/qs-common",
@@ -116,7 +117,31 @@
     "score-qs.js",
     "run-qs3-campaign.js",
     "prereg/qs-v3.md",
-    "score-qs3.js"
+    "score-qs3.js",
+    "prereg/qs-v3.json",
+    "run-skill-onoff-eval.sh",
+    "run-skill-onoff-matrix.sh"
+  ],
+  "closure_roots": [
+    "arms/qs-v3",
+    "tasks/qs-common",
+    "tasks/qs-s1-hooks-selective",
+    "tasks/qs-s2-mods-live",
+    "tasks/qs-s3-hooks-json-full",
+    "tasks/qs-s4-unreferenced-empty",
+    "tasks/qs-s5-docs-only",
+    "tasks/qs-s6-release-preflight",
+    "lib/qs-cell.js",
+    "lib/qs-markers.sh",
+    "lib/qs-build-cell-repo.sh",
+    "lib/transcript-query.js",
+    "score-qs.js",
+    "run-qs3-campaign.js",
+    "prereg/qs-v3.md",
+    "score-qs3.js",
+    "prereg/qs-v3.json",
+    "run-skill-onoff-eval.sh",
+    "run-skill-onoff-matrix.sh"
   ],
   "supersedes": {
     "row": "qs-v2",

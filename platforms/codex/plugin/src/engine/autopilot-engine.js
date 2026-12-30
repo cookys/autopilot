@@ -1699,7 +1699,24 @@ function isCampaignAdmissionReleasable(state, claim, leafProof) {
   // prepare with dispatcher_called === false and synthesized null-mutation
   // facts) plus intent-only journal state.
   return isExactZeroEffectLeafProof(leafProof)
-    && isIntentOnlyImplementationStartedState(state, claim);
+    && (isIntentOnlyImplementationStartedState(state, claim)
+      || isIntentOnlyLeaseReleasedState(state, claim));
+}
+
+function isIntentOnlyLeaseReleasedState(state, claim) {
+  if (!state || typeof state !== 'object') return false;
+  if (state.generation !== 0
+      || state.event_count !== 2
+      || state.phase !== CAMPAIGN_STATES.PREPARED
+      || state.live_lease !== null
+      || !state.usage
+      || state.usage.changed_files !== 0
+      || state.usage.churn !== 0) {
+    return false;
+  }
+  if (claim && claim.resume_candidate) return false;
+  if (claim && claim.resume_review_digest) return false;
+  return true;
 }
 
 function buildCampaignPreSpendRejection({
@@ -2776,6 +2793,16 @@ function verifyResultBlocked(result) {
   if (result.error) return result.error.message || String(result.error);
   if (result.signal) return `verify command terminated by signal ${result.signal}`;
   return null;
+}
+
+// A verify_cmd that exits 127 with a shell "not found" diagnostic never ran:
+// the inherited PATH lacked the operator tool. That is a precondition miss,
+// not a RED verification of the tree.
+function verifyCommandNotFoundReason(result) {
+  if (!result || result.status !== 127) return null;
+  const output = `${result.stdout || ''}\n${result.stderr || ''}`;
+  if (!/not found/i.test(output)) return null;
+  return 'precondition_failed: verify_cmd tool not found on PATH (exit 127)';
 }
 
 function worktreeResultBlocked(result) {
@@ -9821,6 +9848,19 @@ class AutopilotEngine {
             }),
           };
         }
+        const notFoundReason = verifyCommandNotFoundReason(verifyResult);
+        if (notFoundReason) {
+          return {
+            passed: false,
+            retriable: false,
+            phase: 'precondition_failed',
+            reason: notFoundReason,
+            receipt_digest: campaignCanonicalDigest({
+              tree_sha: candidate.tree_sha,
+              precondition_reason: notFoundReason,
+            }),
+          };
+        }
         let receipt;
         try {
           receipt = createVerificationReceipt({
@@ -10034,7 +10074,9 @@ class AutopilotEngine {
           }
         }
         const executed = !setupReason && isObj(suiteResult);
-        const blockedReason = executed ? verifyResultBlocked(suiteResult) : setupReason;
+        const blockedReason = executed
+          ? (verifyCommandNotFoundReason(suiteResult) || verifyResultBlocked(suiteResult))
+          : setupReason;
         const executedArgvHash = executed
           && Array.isArray(suiteResult.executed_argv)
           && suiteResult.executed_argv.every((part) => typeof part === 'string')
@@ -10410,6 +10452,53 @@ class AutopilotEngine {
           reason: composition.reason || 'campaign composition blocked before mutation',
           result: finalImplementation,
         });
+        // Clear the durable reducer lease first: admission release only kills
+        // the run-ledger stage, so reporting released while live_lease stays
+        // non-null strands the next intake on campaign_state_lease_open.
+        const liveLease = campaignControl.current_state
+          && campaignControl.current_state.live_lease;
+        // BL-0218: journal LEASE_RELEASED only on an exact zero-effect leaf proof AND
+        // intent-only IMPLEMENTATION_STARTED state. releaseCampaignNoEffect applies the
+        // same gate below, but by then this journal is already durable — journaling
+        // first would record zero_effect:true for a leaf that may have mutated, and
+        // the reducer would carry a released lease it never validated.
+        const journalLeaseRelease = Boolean(liveLease)
+          && isExactZeroEffectLeafProof(finalImplementation)
+          && isIntentOnlyImplementationStartedState(
+            campaignControl.current_state,
+            campaignControl.generation_claim || null,
+          );
+        if (journalLeaseRelease) {
+          try {
+            recordCampaignEvent({
+              eventType: CAMPAIGN_EVENTS.LEASE_RELEASED,
+              generation: liveLease.generation,
+              stageIdentity: liveLease.stage_identity,
+              payload: {
+                zero_effect: true,
+                reason: rejection.reason,
+              },
+              artifactReference: null,
+            });
+          } catch (error) {
+            return {
+              status: 'blocked',
+              phase: 'campaign_admission_release',
+              reason: `lease release journal failed: ${error.message || String(error)}`,
+              rounds: implementationChain.length,
+              verdict: latestReview ? latestReview.verdict : null,
+              roster,
+              resolveResult,
+              base,
+              implementation: finalImplementation,
+              review: latestReview,
+              implementationChain,
+              reviewChain,
+              campaign_receipt: composition,
+              ledger,
+            };
+          }
+        }
         const release = releaseCampaignNoEffect(rejection, {
           leafProof: finalImplementation,
         });
@@ -12837,6 +12926,7 @@ module.exports = {
   implementationResultBlocked,
   reviewLoopResultBlocked,
   reviewResultBlocked,
+  verifyCommandNotFoundReason,
   finalPanelSeatQualified,
   terminalPanelCrossFamilySatisfied,
   validateExtraReviewArgs,

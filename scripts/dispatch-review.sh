@@ -3401,6 +3401,20 @@ _acct_forward() {
 _DR_SETSID=""
 [ -n "$(type -P setsid)" ] && _DR_SETSID="$(type -P setsid)"
 _DR_PREV_BGPID=""   # $! snapshot taken right before each background launch (pid-record window)
+# Save/restore the signal traps a launch branch replaces (BL-0421): `trap -` would
+# reset them to default instead of putting back whatever was armed before the launch.
+_dr_save_signal_traps() {
+  _DR_SAVED_TERM="$(trap -p TERM 2>/dev/null || true)"
+  _DR_SAVED_INT="$(trap -p INT 2>/dev/null || true)"
+  _DR_SAVED_HUP="$(trap -p HUP 2>/dev/null || true)"
+}
+_dr_restore_signal_traps() {
+  for _sig in TERM INT HUP; do
+    _saved_var="_DR_SAVED_$_sig"
+    if [ -n "${!_saved_var:-}" ]; then eval "${!_saved_var}"; else trap - "$_sig"; fi
+  done
+  unset _DR_SAVED_TERM _DR_SAVED_INT _DR_SAVED_HUP _saved_var _sig
+}
 # --- dispatch (read-only) ---
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_REVIEW_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
@@ -4284,6 +4298,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # tokens, then execs timeout so the recorded pid stays the timeout process (same
   # signal-forward contract). Non-gateway keeps the direct timeout launch.
   _DR_PREV_BGPID="${!-}"
+  _dr_save_signal_traps
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
@@ -4292,13 +4307,13 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
       set +x
       export ANTHROPIC_AUTH_TOKEN=lane
       _dr_drop_endpoint_tokens
-      exec timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+      exec timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
         CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
         bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
         _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}"
     ) > "$RAW_LOG" 2>&1 &
   else
-    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+    timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
@@ -4307,7 +4322,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   _ACCT_CHILD=$!
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
   wait "$_ACCT_CHILD"; CCSHIM_RC=$?
-  trap - TERM INT HUP
+  _dr_restore_signal_traps
   _ACCT_CHILD=""
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
   # Read back which backend ACTUALLY answered, then put the endpoint URL back for every record.
@@ -4402,10 +4417,11 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   if [ "$_ACCT_ACTIVE" -eq 1 ]; then
     _DR_PREV_BGPID="${!-}"
+    _dr_save_signal_traps
     trap '_acct_forward TERM' TERM
     trap '_acct_forward INT' INT
     trap '_acct_forward HUP' HUP
-    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       node "$_REVIEW_SELF_DIR/claude-account.js" run --pin-default --purpose review --stdin "$PROMPT_FILE" --cwd "$CNATIVE_CWD" -- \
       "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} > "$RAW_LOG" 2>&1 &
     # The account path is backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a
@@ -4413,7 +4429,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     # forwarding from seed-claude-config.js --exec; without this, the quota-holding claude outlived a killed review.
     _ACCT_CHILD=$!
     wait "$_ACCT_CHILD"; _ACCT_RC=$?
-    trap - TERM INT HUP
+    _dr_restore_signal_traps
     _ACCT_CHILD=""
     (exit "$_ACCT_RC")   # leaves the child's status in $? for the CNATIVE_RC line after the fi
   else
@@ -4424,16 +4440,17 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # _acct_forward. The escalation KILLs the recorded seeder pid; the seat's own `timeout`
   # still bounds an engine that ignores TERM at the wall cap.
   _DR_PREV_BGPID="${!-}"
+  _dr_save_signal_traps
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
   # shellcheck disable=SC2086
   ${_DR_SETSID} node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
+  timeout -k 5s "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
       _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1 <&0 &
   _ACCT_CHILD=$!
   wait "$_ACCT_CHILD"; _CNATIVE_LEGACY_RC=$?
-  trap - TERM INT HUP
+  _dr_restore_signal_traps
   _ACCT_CHILD=""
   (exit "$_CNATIVE_LEGACY_RC")   # leaves the child's status in $? for the CNATIVE_RC line after the fi
   fi

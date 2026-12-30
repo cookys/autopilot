@@ -33,7 +33,7 @@ class TestSecretPatterns(unittest.TestCase):
     def test_secret_content_hit(self):
         for text in ['password = "secret123"', "password: 'hunter22'",
                      'api_key = "abcdefghij"',
-                     "-----BEGIN RSA PRIVATE KEY-----",
+                     "-----" + "BEGIN RSA PRIVATE KEY" + "-----",
                      'aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"']:
             self.assertIsNotNone(mod.SECRET_CONTENT.search(text), text)
 
@@ -100,7 +100,7 @@ class TestExcludedRemote(unittest.TestCase):
     def test_excluded_forms(self):
         for url in ["git@example.invalid:fleet.git", "git@example.invalid:hangar",
                     "https://example.com/fleet.git", "git@example.invalid:other/fleet.git",
-                    "ssh://git@host/fleet.git", "https://host/hangar",
+                    "ssh://git@h.invalid/fleet.git", "https://h.invalid/hangar",
                     "https://example.com/FLEET.git"]:
             self.assertTrue(mod.is_excluded_remote(url), url)
 

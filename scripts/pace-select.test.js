@@ -383,6 +383,18 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.equal(missingRole.status, 2);
 });
 
+// 01MB09JY42ZZRE2ZEQY4WTJM4V: implementer_order.tiers carries two kimi seats
+// (kimi-code/k3.2-flash and kimi-code/kimi-for-coding) for implementer_order
+// routing; the derived pace runner order must not repeat a runner (first
+// occurrence wins), while role_models.implementer still sees both seats.
+test('routing-table (dedup): derived pace.priority.implementer has no repeated runner; kimi exactly once', () => {
+  const routingTable = require('./lib/routing-table.js');
+  const order = routingTable.pace().priority.implementer;
+  assert.ok(Array.isArray(order) && order.length > 0, 'expected a derived pace.priority.implementer runner order');
+  assert.equal(new Set(order).size, order.length, `duplicated runners in pace.priority.implementer: ${JSON.stringify(order)}`);
+  assert.equal(order.filter((k) => k === 'kimi').length, 1, `expected exactly one kimi rung: ${JSON.stringify(order)}`);
+});
+
 test('(a) reset-weighted quota outranks linear pace; claude rows are never candidates', () => {
   const pace = readFixture('ahead-vs-behind.json');
   const pools = loadPools();

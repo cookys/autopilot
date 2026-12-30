@@ -17,7 +17,9 @@
 // configured value, not the 100 GiB default. Other branches do not read it and do not warn.
 // The floor reads only the local model-pool cache — never the feed. An explicit
 // --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT makes the threshold percent-based, so
-// disk_stop_gb is not read at all then.
+// disk_stop_gb is not read at all then. In that mode a fallback candidate is judged by the
+// percentage on its own disk too — a >= 500 GiB candidate never gets the large-disk floor —
+// while the primary disk's judgment is unchanged.
 // Set it in ~/.autopilot/config.json or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB (env wins).
 // Blank, non-numeric, or values outside 1..10000 are ignored and 100 is used.
 // Smaller disks require a 25 GiB floor plus a per-lane reservation for every lane including this
@@ -38,8 +40,8 @@
 // rule is applied — the lane threshold under a measured reservation is the only exception, because
 // that reservation already contains the checkout size — and the refusal names free, estimate and
 // threshold. Omitted = unchanged.
-// --fallback: when the lane-threshold rule refuses the primary disk, try other roots with the same
-// threshold on that disk's own numbers: disk_guard.fallback_roots (string array, env
+// --fallback: when the lane-threshold rule (or, fleet 01MB30XNN891MBFXA979TJMBB3, the percent
+// threshold) refuses the primary disk, try other roots with the same threshold on that disk's own numbers: disk_guard.fallback_roots (string array, env
 // AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS ':'-separated wins), else a scan of other local filesystems'
 // mount points for an existing, writable <mount>/worktrees directory (W_OK|X_OK, owner or not;
 // nothing is created, no host path hardcoded; the scan accepts local disk filesystems only — ext2/3/4,
@@ -585,9 +587,11 @@ function main(argv) {
   free = freeSpace(dir);
   if (enough(free, flight.count)) return 0;
   // The primary disk does not fit. With --fallback, try other roots under the same threshold on
-  // that disk's own numbers (its size, its free space, its in-flight lanes). First fit wins; the
-  // caller re-points the worktree at the announced root before anything is created.
-  if (fallback && laneMode) {
+  // that disk's own numbers (its size, its free space, its in-flight lanes): the lane mode always
+  // did, and the percent mode does too (fleet 01MB30XNN891MBFXA979TJMBB3) — the workspace may live
+  // on another disk. First fit wins; the caller re-points the worktree at the announced root before
+  // anything is created. --reclaim never falls back (it only needs 1 GiB on any disk).
+  if (fallback && !reclaim && (laneMode || percent)) {
     const configured = configFallbackRoots();
     const candidates = configured == null ? scannedFallbackRoots(dir) : configured.filter(usableDir);
     for (const cand of candidates) {
@@ -598,7 +602,13 @@ function main(argv) {
       try { space = freeSpace(cand); } catch { continue; }
       if (!Number.isFinite(space.total) || !Number.isFinite(space.bytes)) continue;
       const candFlight = inFlight(cand, o.path);
-      if (!enough(space, candFlight.count)) continue;
+      // Percent mode (fleet 01MB30XNN891MBFXA979TJMBB3): the candidate is judged by the same
+      // percentage on its OWN disk — a >= 500 GiB candidate is never judged by the large-disk
+      // floor. Lane mode keeps the shared rule. space.total is finite (checked above).
+      const candFit = percent
+        ? (100 * (space.bytes - (checkoutEstimate || 0))) / space.total >= min
+        : enough(space, candFlight.count);
+      if (!candFit) continue;
       process.stderr.write(`disk-guard: ${human(free.bytes)} free left on ${dir}; placing this worktree under ${cand} (${human(space.bytes)} free there)\n`);
       process.stderr.write(`disk-guard: fallback-root: ${cand}\n`);
       return 0;

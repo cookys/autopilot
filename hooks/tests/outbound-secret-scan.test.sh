@@ -333,10 +333,10 @@ assert_eq "1" "$?" "hostfact local-fake: a fake .local hostname is a hit"
 assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-fake: category host_fact"
 assert_not_contains "$HF_OUT" "$HF_LOCAL_HOST" "hostfact local-fake: matched text never printed"
 
-# ── host facts, .local context: bare ident.local in a CODE file is property access ──
+# ── host facts, suffix context: bare ident.<suffix> in a CODE file is property access ──
 # Fictional names only. Red on the old rules: the bare code lines hit too; green: only the
-# string and the comment hit. Only .local is relaxed — .lan/.internal still hit in code;
-# config/doc files, unknown kinds and undetermined diff hunks keep blocking.
+# string and the comment hit. All three suffixes (.lan/.local/.internal) are relaxed
+# alike; config/doc files, unknown kinds and undetermined diff hunks keep blocking.
 HF_PRINTER7="printer""7".local
 HF_NODE7="node""7".local
 HF_CODE_JS="$TEST_TMP/hf-ctx-attr.js"
@@ -433,12 +433,31 @@ assert_eq "1" "$?" "hostfact local-ctx py: the string and comment .local still h
 assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx py: a .local inside a string is a hit"
 assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx py: a .local in a comment is a hit"
 assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx py: bare p.local is attribute access, not a host"
-# 對照題: only .local is relaxed — .lan/.internal in a code file still block.
+# 對照題: all three suffixes are relaxed alike in bare code — .lan/.internal property
+# access is not a host, while the same names inside a string or a comment still hit.
+# Fictional names only, assembled at runtime like HF_SUFFIXED above.
+HF_INT7="node""7"".internal"
 HF_LAN_JS="$TEST_TMP/hf-ctx-lan.js"
-printf 'ping %s and ns.internal from the build box\n' "$HF_SUFFIXED" > "$HF_LAN_JS"
+{ printf 'obj.internal = 1; if (cfg.lan) return;\n'
+  printf 'const a = "%s";\n' "$HF_SUFFIXED"
+  printf '// route via %s\n' "$HF_INT7"; } > "$HF_LAN_JS"
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LAN_JS" 2>&1)"
-assert_eq "1" "$?" "hostfact local-ctx lan: .lan/.internal in a code file are still hits"
-assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx lan: only .local is relaxed"
+assert_eq "1" "$?" "hostfact local-ctx lan: the string and comment .lan/.internal still hit"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx lan: a .lan inside a string is a hit"
+assert_contains "$HF_OUT" ":3: host_fact" "hostfact local-ctx lan: a .internal in a comment is a hit"
+assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx lan: bare obj.internal/cfg.lan is property access, not a host"
+assert_not_contains "$HF_OUT" "$HF_SUFFIXED" "hostfact local-ctx lan: matched text never printed"
+# 誤判回歸: the whole file is bare code — obj.internal = 1 and cfg.lan are property access,
+# so the flagged scan is clean (red on the old rules, which blocked .lan/.internal in code).
+HF_LAN_OK_JS="$TEST_TMP/hf-ctx-lanok.js"
+{ printf 'obj.internal = 1;\n'
+  printf 'if (cfg.lan) return;\n'
+  printf 'const t = table.lan, u = doc.internal;\n'; } > "$HF_LAN_OK_JS"
+node "$SCAN" "$HF_LAN_OK_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact local-ctx lan ok: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LAN_OK_JS" 2>&1)"
+assert_eq "0" "$?" "hostfact local-ctx lan ok: bare obj.internal = 1 and cfg.lan are not hosts"
+assert_not_contains "$HF_OUT" "host_fact" "hostfact local-ctx lan ok: no host_fact category reported"
 # Config and doc files keep blocking (no code context at all).
 HF_CTX_MD="$TEST_TMP/hf-ctx-host.md"
 printf 'backup to %s nightly\n' "$HF_NODE7" > "$HF_CTX_MD"

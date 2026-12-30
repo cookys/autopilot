@@ -132,10 +132,11 @@ test('dispatch-hetero cleanup() removes the grok strace log; negative control wi
   fs.writeFileSync(log, 'strace\n');
   fs.writeFileSync(`${log}.part`, 'part\n');
   fs.writeFileSync(`${log}.pos`, '{}');
+  fs.writeFileSync(`${log}.pos.tmp`, '{}');
   const r = runCleanup(src, log);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(log), 'grok strace log left behind');
-  assert.ok(!fs.existsSync(`${log}.part`) && !fs.existsSync(`${log}.pos`), 'sidecars left behind');
+  assert.ok(!fs.existsSync(`${log}.part`) && !fs.existsSync(`${log}.pos`) && !fs.existsSync(`${log}.pos.tmp`), 'sidecars left behind');
 
   // The cleanup() call, not the same line in the re-exec helper.
   const needle = '  [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"\n  declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop\n';

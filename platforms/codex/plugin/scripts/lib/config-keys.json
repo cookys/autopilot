@@ -2717,6 +2717,20 @@
       "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_FAST_DEV",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-repo-placement.js",
+        "platforms/codex/plugin/scripts/resolve-repo-placement.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: pins the fast root's statfs device number so a fixture's \"second disk\" fast root can differ from the main checkout's device even when both live on the same host filesystem. Tests only."
+    },
+    {
       "name": "AUTOPILOT_TEST_PROC_ROOT",
       "kind": "env",
       "audience": "internal",

@@ -4,6 +4,17 @@
 // READ-ONLY reviewer: feeds a diff as TEXT in the prompt, POSTs to an Anthropic-compatible
 // /v1/messages endpoint, parses VERDICT/FINDINGS. No CLI shim (not claude/cc-shim).
 //
+// OUTBOUND SECRET SCAN (Fleet-Task: 01MB03D9A5BFF7TQC13MYHFCZA): the assembled prompt —
+// the --diff-file build or the --prompt-file passthrough, whatever postMessages actually
+// sends — is scanned with scripts/lib/outbound-secret-scan.js after supplier-preflight and
+// cnGate and before token resolution / the HTTP POST. SECRET categories only, no
+// host-facts: this endpoint may be a loopback / plaintext-private local endpoint (the
+// sibling rails also send local endpoints without host-facts) and this script carries no
+// host-name-list contract. A refusal carries the first hit's line number and category
+// only — never the matched text. If the scanner cannot be loaded (a standalone copy
+// without scripts/lib) the prompt is sent unscanned with one stderr line — the same
+// degrade-not-crash stance outbound-secret-scan.js takes for its own missing prefix list.
+//
 // USAGE:
 //   scripts/dispatch-anthropic-review.js --model <name> --diff-file <file>
 //       [--timeout-ms <ms>]   # default 300000 (5m)
@@ -44,6 +55,16 @@ const path = require('path');
 const { URL } = require('url');
 const { loadEndpointsEnv, checkEndpointOverrides } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
 const cnGate = require(path.join(__dirname, 'lib', 'cn-model-dispatch-gate'));
+// Outbound secret scan of the assembled prompt before the HTTP POST (header: OUTBOUND
+// SECRET SCAN). A standalone copy of scripts/ without lib/ cannot load the scanner:
+// degrade to unscanned with one stderr line at scan time, never crash into an unreadable
+// precondition (the scanner's own prefixListMissing stance).
+let outboundScan = null;
+try {
+  outboundScan = require(path.join(__dirname, 'lib', 'outbound-secret-scan.js'));
+} catch (_err) {
+  outboundScan = null;
+}
 
 let sharedRedact = (text) => String(text);
 try {
@@ -838,6 +859,21 @@ async function main() {
       failPrecondition(diff.error);
     }
     prompt = buildPrompt(diff.text);
+  }
+
+  // The assembled prompt is exactly what postMessages will send — both the --diff-file
+  // build and the --prompt-file passthrough land here — so this one point covers both
+  // (--spec-file feeds cnGate only and is never sent, so it is not scanned here). Runs
+  // after supplier-preflight and cnGate, before token resolution and the HTTP POST.
+  // Secret categories only (no host-facts; see the header). The refusal carries the
+  // first hit's line number and category, never the matched text.
+  if (outboundScan && typeof outboundScan.scanText === 'function') {
+    const hits = outboundScan.scanText(prompt);
+    if (hits.length > 0) {
+      failPrecondition(`outbound_secret：line ${hits[0].line}: ${hits[0].category}`);
+    }
+  } else {
+    process.stderr.write('outbound-secret-scan unavailable (lib/outbound-secret-scan.js not loadable next to this copy); prompt sent unscanned\n');
   }
 
   if (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0) {

@@ -50,6 +50,30 @@ test('list parsing: exact ids, comments, extra columns, bad lines, conflicts', (
   assert.equal(prefix.map.size, 0)
 })
 
+test('space-separated marks parse (any run of whitespace), opt-in still exact', () => {
+  const { map, bad } = parseRefillOkList(`${ID} yes\n${ID2}  no`)
+  assert.equal(bad, false, 'space-separated lines are well-formed')
+  assert.equal(map.get(ID), 'yes')
+  assert.equal(map.get(ID2), 'no')
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, map), true)
+})
+
+test('space-separated no still refuses', () => {
+  const { map, bad } = parseRefillOkList(`${ID} no`)
+  assert.equal(bad, false)
+  assert.equal(map.get(ID), 'no')
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, map), false, 'space no is still a refusal')
+})
+
+test('leading UTF-8 BOM is stripped before the first line is parsed', () => {
+  const { map, bad } = parseRefillOkList(`\uFEFF${ID}\tyes\n`)
+  assert.equal(bad, false, 'BOM must not make the first line malformed')
+  assert.equal(map.get(ID), 'yes')
+  const space = parseRefillOkList(`\uFEFF${ID} yes`)
+  assert.equal(space.bad, false, 'BOM plus space separator parses too')
+  assert.equal(space.map.get(ID), 'yes')
+})
+
 test('readRefillOkList reports missing / unreadable / bad_format and never writes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refill-optin-test-'))
   try {

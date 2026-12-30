@@ -95,7 +95,7 @@ const fs = require('fs');
 const { readContextBudget, applyPerModel, normWindowOverride, perModelWindow } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
-  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
+  lockStateFile, sessionIdOf, stateDirOf, appendPostCompactHistory, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
 } = require('./context-budget-lib.js');
 const { sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
 const { liveBase } = require('./live-session-lib.js');
@@ -552,13 +552,23 @@ function emitT1(sid, message) {
 
 // One measurement per PostCompact generation. liveTokens is the statusline total, or null when
 // that file cannot be read. Null leaves the generation armed. The advisory uses the owner-notice channel (emitT1).
-function advisePostCompact(st, sid, liveTokens, cfg) {
+// stateDir (5th arg, optional; Fleet-Task 01MAYTB7W5ZSGPVS2T8K2JFXVD): when given, every successful
+// measurement (gen > seen, finite liveTokens) ALSO appends one row to the append-only history
+// <stateDir>/<sid>.history.jsonl — the state file keeps only the latest value, the history keeps the
+// series. Absent stateDir ⇒ state only, no history.
+function advisePostCompact(st, sid, liveTokens, cfg, stateDir) {
   const gen = Number.isFinite(st.postCompactGen) ? st.postCompactGen : 0;
   const seen = Number.isFinite(st.postCompactSeen) ? st.postCompactSeen : 0;
   if (!(gen > seen)) return;
   if (!Number.isFinite(liveTokens)) return;
-  st.postCompactSeen = gen;
   st.postCompactTokens = liveTokens;
+  if (stateDir) {
+    // Advance the seen marker only after the append succeeds: if the history
+    // file is unwritable while the state file is, leaving seen behind lets the
+    // next call retry this generation instead of losing its history row.
+    if (!appendPostCompactHistory(stateDir, sid, { ts: new Date().toISOString(), gen, tokens: liveTokens })) return;
+  }
+  st.postCompactSeen = gen;
   const limit = cfg.postCompactWarn;
   if (!(limit > 0) || !(liveTokens > limit)) return;
   const message = `${liveTokens} tokens remain after compaction. A fresh conversation would start around 43K (the reporter's unverified figure). Update the state file or hand off.`;
@@ -801,7 +811,7 @@ function liveTotalOf(cw, window) {
         trackNote(st, seatStore);
       }
     }
-    try { advisePostCompact(st, sid, measuredLive, cfg); } catch { /* the size check never breaks the hook */ }
+    try { advisePostCompact(st, sid, measuredLive, cfg, stDir); } catch { /* the size check never breaks the hook */ }
     if (cfg.liveWrite) {
       try { maybeWriteLive(live.base, sid, tpath, st, liveRaw); } catch { /* the writer never breaks the hook */ }
     }

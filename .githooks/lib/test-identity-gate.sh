@@ -11,7 +11,23 @@ fi
 
 # 0 = bypass honoured (allow). Internal errors fail-open (return 0).
 test_identity_gate_bypassed() {
-  local cfg val common real_common tmp real_tmp
+  local gitdir marker cfg val common real_common tmp real_tmp
+  # Second exemption (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): the dispatch rail marks every
+  # worktree it creates for a worker with `autopilot-dispatch-sandbox` — a regular file in the
+  # worktree's OWN git dir (`git rev-parse --absolute-git-dir`, e.g. .git/worktrees/<id>).
+  # The rail's workers commit under the snapshot identity (IDENTITY_SNAP_*), which the identity
+  # rule judges a test identity, and a dispatch worktree shares the main repo's common dir, so
+  # the config/TMPDIR exemption below never applies to it. The marker exempts the commit-identity
+  # judgement at the pre-commit / pre-merge-commit call sites; test_identity_refuse_push_range
+  # and the pre-push wiring are unchanged. A symlink is never honoured. An unresolvable git dir
+  # falls through to the first exemption (never a silent bypass).
+  gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || gitdir=""
+  if [ -n "$gitdir" ]; then
+    marker="$gitdir/autopilot-dispatch-sandbox"
+    if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+      return 0
+    fi
+  fi
   cfg="$(git rev-parse --git-path config 2>/dev/null)" || return 0
   [ -n "$cfg" ] || return 0
   val="$(git config --file "$cfg" --get autopilot.testIdentityGate 2>/dev/null)" || val=""

@@ -1,8 +1,8 @@
 'use strict';
 
 // local-sandbox-parent selection rules (2026-12-22): config key/env, then the
-// fast-disk root, then the passed temp dir, then /tmp (fleet
-// 01MB30XNN891MBFXA979TJMBB3; /var/tmp dropped). A candidate must resolve, have no
+// fast-disk root, then the passed temp dir, then /tmp, then /var/tmp as the
+// last resort (fleet 01MB30XNN891MBFXA979TJMBB3). A candidate must resolve, have no
 // .git ancestor, not be tmpfs/ramfs (statfs injection keeps this host-independent)
 // and not sit under /run/user or /dev/shm. A configured-but-unusable value is a
 // hard error, never a silent fallback.
@@ -161,7 +161,7 @@ test('all candidates fail: error names every candidate, each reason, and the key
     const msg = err.message;
     assert.ok(msg.includes(base), `message names temp dir: ${msg}`);
     assert.ok(msg.includes('/tmp'), `message names /tmp: ${msg}`);
-    assert.ok(!msg.includes('/var/tmp'), `message no longer names /var/tmp: ${msg}`);
+    assert.ok(msg.includes('/var/tmp'), `message names the /var/tmp last resort: ${msg}`);
     assert.ok(msg.includes('local_sandbox_parent'), `message names the config key: ${msg}`);
     assert.ok(msg.includes('AUTOPILOT_LOCAL_SANDBOX_PARENT'), `message names the env key: ${msg}`);
     assert.ok(/tmpfs/i.test(msg), `message includes the tmpfs reason: ${msg}`);
@@ -188,17 +188,45 @@ test('a qualified temp dir returns the same parent path as before', () => {
   }
 });
 
-test('engine and shell resolve the same local sandbox parent', () => {
+test('no fast root, tmpfs temp dir and /tmp: /var/tmp is the last resort', (t) => {
+  if (!fs.existsSync('/var/tmp')) {
+    t.skip('/var/tmp does not exist on this host');
+    return;
+  }
+  const base = mkTmp('lsb-vartmp-');
+  const home = homeWithConfig({});
+  try {
+    const realBase = fs.realpathSync(base);
+    const realTmp = fs.realpathSync('/tmp');
+    const statfs = (p) => ({ type: p === realBase || p === realTmp ? TMPFS_MAGIC : EXT_TYPE });
+    const got = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs, fastRoot: null });
+    assert.equal(got, path.join(fs.realpathSync('/var/tmp'), PARENT_NAME));
+  } finally {
+    cleanup(base, home);
+  }
+});
+
+test('engine and shell resolve the same local sandbox parent', (t) => {
   const base = mkTmp('lsb-parity-');
   const home = homeWithConfig({});
   const prompt = path.join(base, 'prompt.md');
   fs.writeFileSync(prompt, 'x\n');
+  const env = envWithoutConfig({
+    HOME: home,
+    TMPDIR: base,
+    AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'),
+  });
   try {
-    const env = envWithoutConfig({
-      HOME: home,
-      TMPDIR: base,
-      AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'),
-    });
+    // Host guard: the parity answer must be a real directory this host can use.
+    // A host with no fast root, a tmpfs temp dir and no /var/tmp has no default
+    // candidate at all (both sides exit 1); there is nothing to parity-check
+    // (fleet 01MB30XNN891MBFXA979TJMBB3 review environment).
+    try {
+      MOD.sandboxBase(base, { env, home, statfs: fs.statfsSync });
+    } catch (_e) {
+      t.skip('host has no usable default candidate disk (no fast root, tmpfs /tmp, no /var/tmp)');
+      return;
+    }
     const source = path.join(REPO, 'scripts', 'lib', 'local-sandbox-endpoint.sh');
     const shell = spawnSync(
       'timeout',

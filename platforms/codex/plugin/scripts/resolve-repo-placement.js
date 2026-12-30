@@ -128,6 +128,25 @@ function fastWorktreeRoot() {
   return path.join(root.replace(/\/+$/, ''), 'hetero-wt');
 }
 
+// The device of the nearest existing ancestor of p: stat p, else walk up
+// (p → dirname(p) → …) until a stat succeeds, else null when even the root
+// cannot be stat'd. The worktree dev comparison starts at <root>/hetero-wt,
+// which usually does not exist yet — comparing its nearest existing ancestor
+// (the root, or higher) instead of dropping the check on a failed stat
+// (fleet 01MB30XNN891MBFXA979TJMBB3 review: a not-yet-created fast root must
+// not dodge the same-disk comparison).
+function devOfNearestExistingAncestor(p) {
+  for (;;) {
+    try {
+      return fs.statSync(p).dev;
+    } catch (_e) {
+      const parent = path.dirname(p);
+      if (parent === p) return null;
+      p = parent;
+    }
+  }
+}
+
 function worktreeTemplate(from, prefix, slug) {
   const name = `${prefix}-${slug.replace(/\//g, '-')}-XXXXXX`;
   const main = mainCheckout(from);
@@ -145,7 +164,10 @@ function worktreeTemplate(from, prefix, slug) {
       fastDev = Number(fastDev);
       if (!Number.isFinite(fastDev)) fastDev = null;
     } else {
-      try { fastDev = fs.statSync(path.dirname(fast)).dev; } catch (_e) { fastDev = null; }
+      // <root>/hetero-wt usually does not exist yet: compare the device of its
+      // nearest existing ancestor (the root, or higher) instead of dropping the
+      // check when the fast root itself is not stat'able.
+      fastDev = devOfNearestExistingAncestor(fast);
     }
     let mainDev = null;
     if (fastDev !== null) {
@@ -260,6 +282,6 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { mainCheckout, resolveMain, behindHint, worktreeTemplate, clearHandoffKey, handoffPath };
+module.exports = { mainCheckout, resolveMain, behindHint, worktreeTemplate, clearHandoffKey, handoffPath, devOfNearestExistingAncestor };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

@@ -11,11 +11,15 @@
 //   b. the host fast-disk root (AUTOPILOT_FAST_ROOT, else ~/.config/autopilot/
 //      fast-root, else /fast/<user> when writable; "off" disables). fleet
 //      01MB30XNN891MBFXA979TJMBB3: the unset default lands on the fast root,
-//      not on /tmp or /var/tmp. A fast root that does not qualify falls
+//      not on /tmp. A fast root that does not qualify falls
 //      through like any other default candidate.
 //   c. the passed temp directory (${TMPDIR:-/tmp} from the shell, os.tmpdir()
 //      from the engine).
 //   d. /tmp.
+//   e. /var/tmp, the last resort: a non-tmpfs disk for a host with no fast
+//      root and a tmpfs temp dir (re-added by the fleet
+//      01MB30XNN891MBFXA979TJMBB3 review after the fast-root default dropped
+//      it and left such hosts without a non-tmpfs candidate).
 // A candidate is qualified when realpath resolves, it has no .git ancestor,
 // its filesystem is not tmpfs or ramfs (fs.statfsSync type; injectable through
 // the second argument's statfs property), and it is not under /run/user or
@@ -195,6 +199,7 @@ function sandboxBase(raw, opts) {
   candidates.push(
     { label: `temp directory ${JSON.stringify(raw)}`, value: raw },
     { label: '/tmp', value: '/tmp' },
+    { label: '/var/tmp', value: '/var/tmp' },
   );
   for (const candidate of candidates) {
     const verdict = evaluateCandidate(candidate.value, o);

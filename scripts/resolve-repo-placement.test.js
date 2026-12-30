@@ -107,6 +107,47 @@ test('fast root on a different dev (test seam) is still chosen', () => {
   }
 });
 
+// A fast root that is not created yet (its root dir missing) is answered null
+// by fastWorktreeRoot, so worktreeTemplate must land in-repo (the main checkout
+// exists), never under the missing root, and must not mkdir the missing root
+// into being. This end-to-end guard passes before and after the ancestor-dev
+// fix (a missing root was never stat'able); the devOfNearestExistingAncestor
+// test below is the one that pins the fix itself.
+test('fast root not yet created under an existing same-dev parent is not chosen', () => {
+  const s = sandbox();
+  const missing = path.join(s.home, 'missing-fast'); // parent s.home exists, same dev as the repo
+  try {
+    s.set(missing); // no seam: real stat; the root itself does not exist
+    assert.ok(!fs.existsSync(missing));
+    const ans = placement.worktreeTemplate(s.repo, 'wt', 'c');
+    assert.equal(ans.fallback, false);
+    assert.ok(!ans.template.startsWith(missing), `in-repo, not under the missing fast root: ${ans.template}`);
+    assert.ok(!fs.existsSync(missing), 'the missing fast root must not be mkdir\'d into existence');
+    assert.equal(ans.template, path.join(fs.realpathSync(s.repo), '.claude', 'worktrees', 'wt-c-XXXXXX'));
+  } finally {
+    s.unset();
+    fs.rmSync(s.home, { recursive: true, force: true });
+  }
+});
+
+// The ancestor-dev helper: stat p, else walk up to the nearest existing
+// ancestor, else null past the root. Comparing from <root>/hetero-wt means a
+// not-yet-created fast root is judged by its root's device (or higher), never
+// silently kept on a failed stat.
+test('devOfNearestExistingAncestor: nearest existing ancestor, null only past the root', () => {
+  const s = sandbox();
+  try {
+    const { devOfNearestExistingAncestor } = placement;
+    assert.equal(typeof devOfNearestExistingAncestor, 'function', 'helper is exported');
+    assert.equal(devOfNearestExistingAncestor(path.join(s.home, 'no1', 'no2', 'no3')), fs.statSync(s.home).dev);
+    assert.equal(devOfNearestExistingAncestor(path.join(s.fastroot, 'hetero-wt')), fs.statSync(s.fastroot).dev);
+    assert.equal(devOfNearestExistingAncestor(s.fastroot), fs.statSync(s.fastroot).dev);
+  } finally {
+    s.unset();
+    fs.rmSync(s.home, { recursive: true, force: true });
+  }
+});
+
 // When the host really has two writable devices (a data disk distinct from the temp
 // filesystem), the different-device branch is also verified with real statSync readings.
 function findRealSecondDisk() {

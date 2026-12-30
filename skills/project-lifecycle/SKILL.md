@@ -6,6 +6,7 @@ description: >
   Not for: authoring plans (→ references/plan-template.md), next work (→ next), quality gates (→ quality-pipeline).
 ---
 
+
 # Project Lifecycle
 
 ## Project Config (auto-injected)

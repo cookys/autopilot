@@ -6,6 +6,7 @@ description: >
   Not for: scorecard scripts, new routing policies, model-family fit.
 ---
 
+
 # Engine Onboarding (heterogeneous lifecycle)
 
 Use this skill when you need a concrete, role-by-role path from `spike → qualify → score → route → re-qualify` for a **new model/runner bundle**.

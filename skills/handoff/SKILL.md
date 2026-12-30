@@ -6,6 +6,7 @@ description: >
   Not for: project closing (→ finish-flow), /clear snapshot (→ session-handoff hook), compaction (→ state-checkpoint).
 ---
 
+
 # handoff
 
 Mid-work session continuation handoff. handoff 只帶對話殘留，工作狀態看 resume。

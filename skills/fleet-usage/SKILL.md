@@ -3,6 +3,7 @@ name: fleet-usage
 description: 呼叫任何 fleet 工具（send、watch、upload、fetch、task_*、seat_*）之前先讀，知道工具名也要先讀。情況：背景的編譯或測試要等它好；檔案、log 給別人看，或別人給一串 sha；傳話、誰在顧這個 repo、對方收到沒；接派工、交件、延期、不想接；壓縮後忘了訊息；我登入哪個帳號、額度；別席沒回應、想換帳號或重開（要請 PM）；工具斷線、被拒、要人准。Read BEFORE calling any fleet tool: waiting on a background job, sharing or opening a big file, messaging another session, taking or handing in a task, needing more time, lost messages, my account or quota, a silent peer, needing approval.
 ---
 
+
 # fleet-usage
 
 先查下表，不要靠推論。`<席>` 寫完整位址 `namespace/courier/member`，`directory` 可以查。

@@ -7,14 +7,14 @@
 // reviewer every time (2026-12-30: task 01MAKR2MQWD241R4T6S3KGD50Q reviewed
 // 21 times in ~2h; each re-dispatch used fresh prompt/diff temp files, so the
 // prompt_file-keyed duplicate count in wait-dispatch-results.js never matched).
-// The dedup key is fleet_task + reviewed head + reviewing house
-// (the manifest `runner` — one house is one runner; model does not
-// distinguish houses), NOT the prompt file. A second house reviewing
-// the same head is independent evidence (root tools need two non-author
-// houses), so it is allowed; the same house re-reviewing the same head
-// is not. A new head after a fix is a different review and is allowed;
-// the same head is not. Callers that pass no --runner fall back to the
-// task+head key.
+// The dedup key is fleet_task + reviewed head + reviewing house, NOT the
+// prompt file. A house is the model family (openai, google, ...): another
+// version of the same family is the same house, and one runner serving two
+// families is two houses. When either family is unknown the runner decides;
+// when a runner is missing too, the row counts as the same house (refuse).
+// A second house reviewing the same head is independent evidence (root tools
+// need two non-author houses), so it is allowed. A new head after a fix is a
+// different review and is allowed; the same head is not.
 //
 // Refuse (exit 3, reason on stdout) when a prior manifest for the same
 // fleet_task+head is either:
@@ -29,6 +29,7 @@
 //          [--self-pid P] [--self-run-id R] [--runner R] [--model M]
 const fs = require('fs');
 const path = require('path');
+const { famOf } = require('./data-class-policy.js');
 
 function parse(argv) {
   const out = {};
@@ -51,9 +52,18 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// read_sha is the commit the review read; head is only the caller checkout's HEAD,
+// which differs when ticket-run dispatches from a clone still on the base.
 function headOf(row) {
-  return typeof row.head === 'string' && row.head ? row.head
-    : typeof row.read_sha === 'string' && row.read_sha ? row.read_sha : '';
+  return typeof row.read_sha === 'string' && row.read_sha ? row.read_sha
+    : typeof row.head === 'string' && row.head ? row.head : '';
+}
+
+function sameHouse(a, b) {
+  const fa = famOf(a.model);
+  const fb = famOf(b.model);
+  if (fa !== 'unknown' && fb !== 'unknown') return fa === fb;
+  return !a.runner || !b.runner || a.runner === b.runner;
 }
 
 function main() {
@@ -69,14 +79,7 @@ function main() {
     if (o.selfRunId && row.run_id === o.selfRunId) continue;
     if (row.role !== 'reviewer') continue;
     if (row.fleet_task !== o.task || headOf(row) !== o.head) continue;
-    // Per-house key (runner+model): a prior run by a different runner or
-    // model is independent evidence, not a duplicate. A prior manifest
-    // with a missing/empty house field cannot prove it is a different
-    // house, so it is treated as the same house (conservative: refuse).
-    // write_review_manifest always writes both fields, so this only
-    // affects hand-made or legacy manifests.
-    if (o.runner && typeof row.runner === 'string' && row.runner !== '' && row.runner !== o.runner) continue;
-    if (o.model && typeof row.model === 'string' && row.model !== '' && row.model !== o.model) continue;
+    if (!sameHouse(row, o)) continue;
     const ended = row.ended_epoch;
     const inFlight = ended === null || ended === undefined || ended === '' || Number(ended) === 0;
     if (inFlight && Number.isInteger(row.pid) && row.pid !== o.selfPid && pidAlive(row.pid)) {
@@ -92,4 +95,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { pidAlive, headOf };
+module.exports = { pidAlive, headOf, sameHouse };

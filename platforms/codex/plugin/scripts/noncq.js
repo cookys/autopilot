@@ -1059,17 +1059,18 @@ function loadEmptyStamps(root) {
   }
 }
 
-function reportEmpty(root, engineKey, waste, pool, atMs, dryRun, actions, env) {
+function reportIdleUsable(root, engineKey, waste, pool, ticketId, atMs, dryRun, actions, env) {
   const stamps = loadEmptyStamps(root);
   const prev = stamps[engineKey] ? Date.parse(stamps[engineKey]) : NaN;
   if (Number.isFinite(prev) && (atMs - prev) < EMPTY_COOLDOWN_MS) {
     actions.empty_suppressed.push(engineKey);
     return;
   }
-  // Name the pool the number came from: an alias row must not be reported
-  // under the main pool's name only.
-  const msg = `[noncq-empty] ${engineKey} waste_pct_if_unused=${waste} pool=${pool}\n${EMPTY_SOURCE_LINE}`;
-  actions.empty_reported.push({ engine: engineKey, waste_pct_if_unused: waste, pool });
+  // PM ruling: notify only when the engine has idle capacity AND a usable
+  // ticket exists but was not dispatched this drain — and name the ticket,
+  // so the recipient can act. An empty queue (nothing to use) is not news.
+  const msg = `[noncq-idle-usable] ${engineKey} waste_pct_if_unused=${waste} pool=${pool} ticket=${ticketId}\n${EMPTY_SOURCE_LINE}`;
+  actions.empty_reported.push({ engine: engineKey, waste_pct_if_unused: waste, pool, ticket: ticketId });
   if (dryRun) return;
 
   const to = (env.AUTOPILOT_NONCQ_REPORT_TO || env.AUTOPILOT_PM_ADDRESS || '').trim();
@@ -1147,12 +1148,15 @@ function cmdDrain(flags, env = process.env, opts = {}) {
         entries, engineKey, profile.max_parallel || 1, dispatchedCount, atMs, pickedIds, profile,
       );
       if (picks.length === 0) {
-        // Same predicate as pickForEngine, including needs_shell vs runner agy.
-        const eligibleQueued = entries.filter(({ item }) => itemEligibleForEngine(item, profile)
-          && !pickedIds.has(item.id)).length;
-        const inFlight = dispatchedCount;
-        if (eligibleQueued === 0 && inFlight === 0) {
-          reportEmpty(root, engineKey, info.waste_pct_if_unused, info.waste_pool, atMs, dryRun, actions, env);
+        // Notify only when the engine still has an idle slot AND a ticket
+        // usable by this engine exists but was not dispatched (e.g. picked
+        // for another engine earlier in this drain). Busy engines and
+        // empty queues stay silent.
+        const idle = dispatchedCount < (profile.max_parallel || 1);
+        const usable = entries.filter(({ item }) => itemEligibleForEngine(item, profile)
+          && Date.parse(item.expires_at) > atMs);
+        if (idle && usable.length > 0) {
+          reportIdleUsable(root, engineKey, info.waste_pct_if_unused, info.waste_pool, usable[0].item.id, atMs, dryRun, actions, env);
         }
         continue;
       }

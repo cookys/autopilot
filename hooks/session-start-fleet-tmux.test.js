@@ -97,6 +97,34 @@ test('tmux-env.sh resolved from the fleet binary tree (app/plugins/claude/hooks)
   } finally { f.cleanup(); }
 });
 
+test('resolveFleetTmuxEnvSh: PATH wins over ~/.local/bin and non-executable entries are skipped', () => {
+  const { resolveFleetTmuxEnvSh } = require('./session-start.js');
+  const f = baseFixture();
+  const home = path.join(f.home, 'home');
+  const homeBin = path.join(home, '.local', 'bin');
+  const homeTree = path.join(home, 'old-release', 'bin');
+  const pathBin = path.join(f.home, 'current', 'bin');
+  const pathHooks = path.join(f.home, 'current', 'app', 'plugins', 'claude', 'hooks');
+  const shadowBin = path.join(f.home, 'shadow', 'bin');
+  fs.mkdirSync(homeBin, { recursive: true });
+  fs.mkdirSync(homeTree, { recursive: true });
+  fs.mkdirSync(pathBin, { recursive: true });
+  fs.mkdirSync(pathHooks, { recursive: true });
+  fs.mkdirSync(shadowBin, { recursive: true });
+  fs.writeFileSync(path.join(homeBin, 'fleet'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(homeTree, 'fleet'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(pathBin, 'fleet'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(shadowBin, 'fleet'), 'not executable', { mode: 0o644 });
+  const inTree = path.join(pathHooks, 'tmux-env.sh');
+  fs.writeFileSync(inTree, '#!/bin/sh\n');
+  try {
+    // PATH (shadow first, non-executable, then current) beats ~/.local/bin.
+    assert.strictEqual(resolveFleetTmuxEnvSh({ HOME: home, PATH: `${shadowBin}:${pathBin}` }), inTree);
+    // Without PATH hits, ~/.local/bin/fleet (whose tree lacks tmux-env.sh) yields null.
+    assert.strictEqual(resolveFleetTmuxEnvSh({ HOME: home, PATH: '/nonexistent' }), null);
+  } finally { f.cleanup(); }
+});
+
 test('resolveFleetTmuxEnvSh: bare PATH name resolves through PATH, not the cwd', () => {
   const { resolveFleetTmuxEnvSh } = require('./session-start.js');
   const f = baseFixture();

@@ -59,6 +59,7 @@ function runClean(base, extra = []) {
   const r = spawnSync(process.execPath, [
     SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0', ...extra,
   ], { encoding: 'utf8', timeout: 120000 });
+  if (process.env.FRC_DEBUG && r.stderr) process.stderr.write(r.stderr);
   assert.equal(r.status, 0, `fast-residue-clean failed: ${r.stderr}`);
   const lines = r.stdout.trim().split('\n');
   return { summary: JSON.parse(lines[lines.length - 1]), raw: r.stdout };
@@ -190,7 +191,8 @@ keepTest('clone borrowed via alternates is kept', (base) => {
   return c;
 });
 
-keepTest('process with cwd inside is kept', (base) => {
+test('process with cwd inside is kept', (t) => {
+  const base = makeBase(t);
   const c = clone(base, 'clone1');
   const sleeper = spawn('sleep', ['30'], { cwd: c, stdio: 'ignore' });
   try {
@@ -203,8 +205,8 @@ keepTest('process with cwd inside is kept', (base) => {
     const entry = list.find((e) => e.path === c);
     assert.equal(entry.verdict, 'keep');
     assert.equal(entry.reason, 'in-use');
+    assert.equal(fs.existsSync(c), true);
   } finally { sleeper.kill('SIGKILL'); }
-  return c;
 });
 
 keepTest('nested repo is kept', (base) => {
@@ -248,4 +250,35 @@ test('worktree HEAD unpushed is kept', (t) => {
   assert.equal(entry.verdict, 'keep');
   assert.equal(entry.reason, 'unpushed');
   assert.equal(fs.existsSync(wt), true);
+});
+
+test('unpushed annotated tag on a pushed commit is kept', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  git(['tag', '-a', '-m', 'local note', 'v-local'], c);
+  const { list } = runCleanDelete(base);
+  assert.equal(list.find((e) => e.path === c).reason, 'unpushed');
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('--only limits deletion to the listed paths', (t) => {
+  const base = makeBase(t);
+  const a = clone(base, 'listed');
+  const b = clone(base, 'unlisted');
+  const only = path.join(base.base, 'only.txt');
+  fs.writeFileSync(only, a + '\n');
+  const { summary } = runCleanDelete(base, ['--only', only]);
+  assert.equal(summary.deleted, 1);
+  assert.equal(fs.existsSync(a), false);
+  assert.equal(fs.existsSync(b), true);
+});
+
+test('broken alternates elsewhere do not block the run', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const other = clone(base, 'broken-borrower');
+  fs.writeFileSync(path.join(other, 'keep.txt'), 'x\n');
+  fs.writeFileSync(path.join(other, '.git', 'objects', 'info', 'alternates'), path.join(base.base, 'gone', 'objects') + '\n');
+  runCleanDelete(base);
+  assert.equal(fs.existsSync(c), false);
 });

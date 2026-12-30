@@ -35,12 +35,12 @@ const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
 const HEX40 = /^[0-9a-f]{40}$/;
 
 function usage() {
-  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--remote-dir <dir>]...\n');
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]...\n');
   process.exit(2);
 }
 
 function parseArgs(argv) {
-  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null };
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, only: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
@@ -50,10 +50,11 @@ function parseArgs(argv) {
     else if (a === '--delete') opts.delete = true;
     else if (a === '--min-idle-min') { const n = Number(need()); if (!Number.isFinite(n) || n < 0) usage(); opts.minIdleMin = n; }
     else if (a === '--audit') opts.audit = need();
+    else if (a === '--only') opts.only = need();
     else if (a === '--list-out') opts.listOut = need();
     else usage();
   }
-  if (!opts.root) usage();
+  if (!opts.root || (opts.delete && !opts.audit)) usage();
   opts.root = path.resolve(opts.root);
   opts.borrowRoots = opts.borrowRoots.map((d) => path.resolve(d));
   opts.remoteDirs = opts.remoteDirs.map((d) => path.resolve(d));
@@ -178,7 +179,7 @@ function discover(root) {
           let mainRepo = null; let commonDir = null;
           if (commondir && commondir.trim()) {
             commonDir = path.resolve(gitDir, commondir.trim());
-            mainRepo = commonDir.endsWith('.git') ? path.dirname(commonDir) : path.dirname(commonDir);
+            mainRepo = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
           }
           if (mainRepo && isDir(mainRepo)) found.push({ path: p, type: 'worktree', gitDir, commonDir, mainRepo });
           else found.push({ path: p, type: 'other', reason: 'unrecognized' });
@@ -264,7 +265,7 @@ function resolveRemote(cand, remoteDirs) {
   const first = getOriginUrl(cand);
   if (!first.ok) return { kind: 'no-origin' };
   let url = first.url;
-  const baseRepo = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
+  let baseRepo = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
   for (let depth = 0; depth < 3; depth++) {
     if (isNetworkUrl(url)) return { kind: 'ok', url };
     const local = url.startsWith('file://') ? new URL(url).pathname : path.resolve(baseRepo, url);
@@ -284,6 +285,7 @@ function resolveRemote(cand, remoteDirs) {
     const next = r.stdout.trim();
     if (!next) return { kind: 'no-network-remote' };
     url = next;
+    baseRepo = realLocal;
   }
   return { kind: 'no-network-remote' };
 }
@@ -291,7 +293,7 @@ function resolveRemote(cand, remoteDirs) {
 const lsRemoteCache = new Map();
 function lsRemote(url) {
   if (lsRemoteCache.has(url)) return lsRemoteCache.get(url);
-  const r = runCmd('git', [...GIT_BASE, 'ls-remote', url], LS_REMOTE_TIMEOUT);
+  const r = runGit(['ls-remote', url], '/', LS_REMOTE_TIMEOUT);
   let res;
   if (!r.ok) res = { ok: false };
   else {
@@ -325,15 +327,15 @@ function revListCountZero(cand, tips, bases) {
   return { ok: true, zero: Number.isInteger(n) && n === 0 };
 }
 function forEachRef(cand, patterns) {
-  const args = ['for-each-ref', '--format=%(refname)%00%(objectname)'];
+  const args = ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)'];
   for (const p of patterns) args.push(p);
   const r = runGit(args, cand.path);
   if (!r.ok) return null;
   const out = [];
   for (const line of r.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const [refname, objectname] = line.split('\0');
-    if (refname && HEX40.test(objectname || '')) out.push({ refname, sha: objectname });
+    const [refname, objectname, type] = line.split('\0');
+    if (refname && HEX40.test(objectname || '')) out.push({ refname, sha: objectname, type });
   }
   return out;
 }
@@ -374,7 +376,11 @@ function checkRemoteContainment(cand, remote) {
     const refs = forEachRef(cand, []);
     if (!refs) return { ok: false, reason: 'unknown:refs' };
     const tips = new Set([head]);
-    for (const ref of refs) if (!ref.refname.startsWith('refs/remotes/')) tips.add(ref.sha);
+    for (const ref of refs) {
+      if (ref.refname.startsWith('refs/remotes/')) continue;
+      if (ref.type !== 'commit' && !remoteInfo.shas.has(ref.sha)) return { ok: false, reason: 'unpushed' };
+      tips.add(ref.sha);
+    }
     const logShas = collectLogShas(cand.gitDir);
     if (logShas === null) return { ok: false, reason: 'unknown:reflog' };
     for (const s of logShas) tips.add(s);
@@ -528,8 +534,24 @@ function checkDenylist(cand) {
 
 function commOf(pid) {
   const txt = readTextOrNull(`/proc/${pid}/comm`);
-  return txt ? txt.trim() : null;
+  const comm = txt ? txt.trim() : null;
+  // The user's service manager is non-dumpable (cwd is /); exempt only that one.
+  if (comm === 'systemd' && /\0--user\0/.test(readTextOrNull(`/proc/${pid}/cmdline`) || '')) return '(sd-pam)';
+  return comm;
 }
+// Does an unreadable own process count? Not if it has exited meanwhile.
+function blocks(pid) {
+  const stat = readTextOrNull(`/proc/${pid}/stat`);
+  if (stat === null) return fs.existsSync(`/proc/${pid}`);
+  const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  // f[0] = state, f[6] = task flags; PF_EXITING (0x4) means it is tearing down.
+  if ('ZX'.includes(f[0]) || (Number(f[6]) & 4)) return false;
+  const comm = commOf(pid);
+  if (comm && EXEMPT_COMMS.has(comm)) return false;
+  if (process.env.FRC_DEBUG) process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${readTextOrNull(`/proc/${pid}/cmdline`)}\n`);
+  return true;
+}
+
 function checkInUse(cand) {
   let pids = [];
   try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).map(Number); }
@@ -545,6 +567,9 @@ function checkInUse(cand) {
       if (e.code === 'EACCES' || e.code === 'EPERM') return { ok: false, reason: 'unknown:in-use-proc' };
       continue;
     }
+    // A zombie holds no cwd, fd or mapping (its fd dir reads as EACCES).
+    const stat = readTextOrNull(`/proc/${pid}/stat`);
+    if (stat && stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z') continue;
     const cmdText = cmdBytes.toString('utf8');
     if (containsPathFollowed(cmdText, cand.path)) return { ok: false, reason: 'in-use' };
     if (uid === null) continue;
@@ -561,18 +586,17 @@ function checkInUse(cand) {
       const res = probeLink(name);
       if (res === 'inuse') return { ok: false, reason: 'in-use' };
       if (res === 'unreadable') {
-        const comm = commOf(pid);
-        if (!comm || !EXEMPT_COMMS.has(comm)) return { ok: false, reason: 'unknown:in-use-proc' };
+        if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' };
       }
     }
     // fd/*
     let fdEntries = null;
     try { fdEntries = fs.readdirSync(`/proc/${pid}/fd`); }
-    catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { const comm = commOf(pid); if (!comm || !EXEMPT_COMMS.has(comm)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
+    catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
     if (fdEntries) {
       for (const fd of fdEntries) {
         try { const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
-        catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { const comm = commOf(pid); if (!comm || !EXEMPT_COMMS.has(comm)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
+        catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
       }
     }
     // maps
@@ -581,7 +605,7 @@ function checkInUse(cand) {
       if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
     } catch (e) {
       if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
-      if (unreadable(e)) { const comm = commOf(pid); if (!comm || !EXEMPT_COMMS.has(comm)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+      if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; }
     }
   }
   // crontab
@@ -624,6 +648,8 @@ function checkIdle(cand, minIdleMin) {
   touch(path.join(cand.gitDir, 'HEAD'));
   touch(path.join(cand.gitDir, 'index'));
   touch(path.join(cand.gitDir, 'logs', 'HEAD'));
+  touch(path.join(cand.gitDir, 'FETCH_HEAD'));
+  touch(cand.gitDir);
   if (bad) return { ok: false, reason: 'unknown:idle' };
   if (Date.now() - maxMtime < minIdleMin * 60000) return { ok: false, reason: 'not-idle' };
   return { ok: true };
@@ -651,15 +677,18 @@ function collectBorrowAndRefs(roots, candidates) {
       for (const line of txt.split('\n')) {
         const t = line.trim(); if (!t) continue;
         const resolved = path.resolve(objectsDir, t);
-        const real = safeRealpath(resolved);
-        if (real) alternates.push({ borrower: dir, targetReal: real });
-        else scanErrors.push({ path: altFile, error: 'alternate-unresolvable' });
+        let real = resolved;
+        try { real = fs.realpathSync(resolved); }
+        catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') { scanErrors.push({ path: altFile, error: 'alternate-unresolvable' }); continue; } }
+        alternates.push({ borrower: dir, targetReal: real });
       }
     }
     for (const ent of entries) {
       const p = path.join(dir, ent.name);
       if (ent.isSymbolicLink()) {
-        const target = fs.readlinkSync(p);
+        let target;
+        try { target = fs.readlinkSync(p); }
+        catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: p, error: e.code }); continue; }
         refs.push({ source: p, target: path.isAbsolute(target) ? target : path.resolve(dir, target) });
         continue;
       }
@@ -726,20 +755,6 @@ function evaluate(cand, ctx) {
   return { verdict: 'delete', reason: 'eligible', head: headSha(cand), remote: resolved.url };
 }
 
-// ---------- recheck before deletion ----------
-function recheck(cand, ctx, previousHead) {
-  let r;
-  r = checkLocked(cand); if (!r.ok) return false;
-  r = checkStateFiles(cand); if (!r.ok) return false;
-  r = checkClean(cand); if (!r.ok) return false;
-  const resolved = resolveRemote(cand, ctx.remoteDirs);
-  if (resolved.kind !== 'ok') return false;
-  if (headSha(cand) !== previousHead) return false;
-  r = checkRemoteContainment(cand, resolved.url); if (!r.ok) return false;
-  r = checkInUse(cand); if (!r.ok) return false;
-  return true;
-}
-
 function appendJsonl(file, obj) {
   fs.appendFileSync(file, JSON.stringify(obj) + '\n');
 }
@@ -750,6 +765,8 @@ function main() {
   try { releaseLock = acquireLock(opts.audit); }
   catch (e) { process.stderr.write(`fast-residue-clean: cannot acquire lock: ${e.message}\n`); process.exit(1); }
 
+  // --only <file>: with --delete, remove nothing outside this reviewed list of paths.
+  const only = opts.only ? new Set(fs.readFileSync(opts.only, 'utf8').split('\n').filter(Boolean)) : null;
   const scanErrors = [];
   let rootOk = true;
   try {
@@ -798,24 +815,25 @@ function main() {
   }
 
   if (opts.delete && !globalAbort) {
-    let borrowRescanNeeded = ctx.borrowScan.durationMs > 60000;
+    let scannedAt = Date.now() - ctx.borrowScan.durationMs;
     for (const res of eligible) {
       if (auditBlocked) break;
-      if (borrowRescanNeeded) {
+      if (only && !only.has(res.path)) continue;
+      if (Date.now() - scannedAt > Math.max(120000, 3 * ctx.borrowScan.durationMs)) {
+        scannedAt = Date.now();
         const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
         scanErrors.push(...fresh.scanErrors);
+        if (fresh.scanErrors.length) break;
         ctx.borrowScan = fresh;
-        borrowRescanNeeded = false;
-        if (fresh.scanErrors.length) { globalAbort = true; break; }
-        const rb = checkBorrowed(res, ctx.borrowScan);
-        if (!rb.ok) { failed++; continue; }
       }
-      if (!recheck(res, ctx, res.head)) { failed++; continue; }
+      // Every gate runs again right before this item is removed.
+      const again = evaluate(res, ctx);
+      if (again.verdict !== 'delete' || again.head !== res.head) { failed++; continue; }
       const bytes = duBytes(res.path);
       if (bytes === null) { failed++; continue; }
       try {
         if (res.type === 'worktree') {
-          const r = runGit(['worktree', 'remove', '--', res.path], res.mainRepo, GIT_TIMEOUT);
+          const r = runGit(['worktree', 'remove', '--', res.path], res.mainRepo, 300000);
           if (!r.ok) throw new Error(r.stderr || `worktree remove exited ${r.status}`);
         } else {
           fs.rmSync(res.path, { recursive: true, force: false });

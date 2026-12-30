@@ -10,7 +10,7 @@
 
 | 檢查 | 工具／來源 | 結果 |
 |---|---|---|
-| 掛鉤清單與分級 | `node scripts/check-hook-inventory.js` | rc=0：共 **60** 條（default-on 44、opt-in 15、disabled 1：`owner-question-guard`）＋ mods 1（獨立層，不計入）；任務預設 59/43 與實測不符，以實測為準 |
+| 掛鉤清單與分級 | `node scripts/check-hook-inventory.js` | rc=0：共 **59** 條（default-on 43、opt-in 15、disabled 1：`owner-question-guard`）＋ mods 1（獨立層，不計入）；`knowledge-start` 經 `subagent-start-chain.js` 傳入，不計入此 59 條權威清單 |
 | 近 14 天擋案次數 | `node scripts/hook-log-tally.js --days 14` | rc=2「cannot read the log file」——本沙箱無 `~/.local/state/autopilot/hook-log.jsonl`，**全表近 14 天欄一律「未查到」** |
 | 技能呼叫次數 | `scripts/usage-daily-report.js` 讀 `skill-usage-<YYYY-MM>.jsonl`（state 目錄） | 本沙箱無 state 目錄，**呼叫頻率全數「未查到」**；§1「很少被叫到」只列結構性候選，不斷言頻率 |
 | 本席記憶索引 | `memory/MEMORY.md` | 本席工作區未查到該檔；記憶盤點僅能以 `.claude/knowledge/INDEX.md` 代檢 |
@@ -104,11 +104,11 @@
 
 ## 2. 掛鉤與關卡限制逐條
 
-### 2.1 主表（`hooks/hooks.json` + `opt-in-manifest.json` 實測 60 條：default-on 44、opt-in 15、disabled 1）
+### 2.1 主表（`hooks/hooks.json` + `opt-in-manifest.json` 實測 59 條：default-on 43、opt-in 15、disabled 1）
 
-來源：`node scripts/check-hook-inventory.js`（rc=0，2026-12-30 實跑）；任務預設 59/43 與實測不符，差額為 `knowledge-start`（經 `subagent-start-chain.js` 接線）。`gates.tsv` 的 5 條（depth0-delegate-gate、dispatch-model-guard、subagent-budget、operator-quote-source-guard 已併入上表對應列；`stop-aggregator` 不在 hooks.json 60 條，移至 §2.5）——併入依據：id 在 hooks.json 60 條清單內。`gates-registry.tsv` 無條目者真事故欄寫「未查到」，不以舊表敘述補編。近 14 天／誤擋：**全數未查到**（`hook-log-tally.js` rc=2，無 live log）。
+來源：`node scripts/check-hook-inventory.js`（rc=0，2026-12-30 實跑）。`gates.tsv` 的 5 條（depth0-delegate-gate、dispatch-model-guard、subagent-budget、operator-quote-source-guard 已併入上表對應列；`stop-aggregator` 不在 hooks.json 59 條，移至 §2.5）——併入依據：id 在 hooks.json 59 條清單內。`knowledge-start` 經 `subagent-start-chain.js` 傳入，不計入此 59 條權威清單，列於 §2.5。`gates-registry.tsv` 無條目者真事故欄寫「未查到」，不以舊表敘述補編。近 14 天／誤擋：**全數未查到**（`hook-log-tally.js` rc=2，無 live log）。
 
-**default-on（44）**
+**default-on（43）**
 
 | 掛鉤 | 真事故 | 近14天次數 | 誤擋次數 | 建議 |
 |---|---|---|---|---|
@@ -120,21 +120,20 @@
 | `audit-log` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `awaiting-owner` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `bg-quiet-sweep` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
-| `claude-home-read-guard` | 01M7YMZ06ZQRH4QAQF30XCMTNZ（registry） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
+| `claude-home-read-guard` | 01M7YMZ06ZQRH4QAQF30XCMTNZ（registry） | 未查到 | 未查到 | 保留：紅線類，有 incident 單號 01M7YMZ06ZQRH4QAQF30XCMTNZ（registry）；誤擋未查到 |
 | `cn-cli-outbound-guard` | 資料外送（registry，無單號） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `context-budget` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `context-land-gate` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `cost-tracker` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
-| `depth0-delegate-gate` | 子規則：depth0-secret-print 01M7KW98HVPK9B9Y73DTDFP251、depth0-tmux-server 01M9RRCQKPACQR749D8V118C4N、depth0-recursive-delete 無、depth0-live-checkout 01MAKP7V4X40WFAHKSXPHECZT1（registry）；gates.tsv post_hoc 未知 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
+| `depth0-delegate-gate` | 子規則：depth0-secret-print 01M7KW98HVPK9B9Y73DTDFP251、depth0-tmux-server 01M9RRCQKPACQR749D8V118C4N、depth0-recursive-delete 無、depth0-live-checkout 01MAKP7V4X40WFAHKSXPHECZT1（registry）；gates.tsv post_hoc 未知 | 未查到 | 未查到 | 保留：紅線類，有 incident 單號 01M7KW98HVPK9B9Y73DTDFP251、01M9RRCQKPACQR749D8V118C4N、01MAKP7V4X40WFAHKSXPHECZT1（registry）；誤擋未查到 |
 | `dirty-protected-paths` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `dispatch-model-guard` | 花費（registry，無單號）；gates.tsv post_hoc 未知 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `failure-escalation` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `fleet-task-now` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
-| `knowledge-start` | 未查到（經 hooks.json 的 subagent-start-chain.js 傳入，hooks/README.md 記載；registry/gates.tsv 無條目） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `lease-progress-emit` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `native-msg-flush` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `native-msg-record` | 憑證請求（registry，無單號） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
-| `operator-quote-source-guard` | PM 裁定 01MAKR2MQWD241R4T6S3KGD50Q，不擋（gates.tsv） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
+| `operator-quote-source-guard` | PM 裁定 01MAKR2MQWD241R4T6S3KGD50Q，不擋（gates.tsv） | 未查到 | 未查到 | 保留：有 PM 裁定單號 01MAKR2MQWD241R4T6S3KGD50Q（gates.tsv，不擋）；誤擋未查到 |
 | `past-reference-recall` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `pii-read-guard` | 個資（registry，無單號） | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
 | `plan-receipt` | 未查到 | 未查到 | 未查到 | 保留：記錄／提示類或無 incident 紀錄；誤擋未查到 |
@@ -164,11 +163,11 @@
 | `accumulator` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `bash-workdir-prefix` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `batch-format` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
-| `branch-protection` | 01MAKP7V4X40WFAHKSXPHECZT1（registry） | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
+| `branch-protection` | 01MAKP7V4X40WFAHKSXPHECZT1（registry） | 未查到 | 未查到 | 保留：有 incident 單號 01MAKP7V4X40WFAHKSXPHECZT1（registry）；誤擋未查到 |
 | `check-console` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `commit-secret-scan` | 憑證（registry，無單號） | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `design-quality` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
-| `exec-boundary` | 01MAKP7V4X40WFAHKSXPHECZT1（registry） | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
+| `exec-boundary` | 01MAKP7V4X40WFAHKSXPHECZT1（registry） | 未查到 | 未查到 | 保留：有 incident 單號 01MAKP7V4X40WFAHKSXPHECZT1（registry）；誤擋未查到 |
 | `per-turn-gate` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `plan-gap-hint` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
 | `pm-output-cap` | 未查到 | 未查到 | 未查到 | 複核：opt-in 且無 incident 紀錄（未查到） |
@@ -205,18 +204,19 @@
 
 本席只彙整，不評斷他 repo 事故：`check-merge-review`（fleet，01MAC41PBTWFJYBJ4SAQ2R9Q6Y）、`reopen-sid-check`（hangar，01MAD3WH9H4FGKWFCME0H944AR）、`hangar-lint-k47`（hangar，01MA7THJKPRYSMWEVCX6CRFEJV）、`model-dyno-render-row-gate`（llm-playground，01MA8YFP3D6P5D831R8M7ZXS5X）、`tmux-server-guard-rha-one-line`（hangar，01MAFYD08M0SDPPTJMQZ045ZJD）、`twgame-brand-builds`（twgameproject，01MAKEBFZJK854C6CSSVZQD2D9）。近14天／誤擋：未查到（本席無他 repo log）。
 
-### 2.5 非 hooks.json 60 條的關卡／掛鉤（來源未混入 §2.1）
+### 2.5 非 hooks.json 59 條的關卡／掛鉤（來源未混入 §2.1）
 
 | 項目 | 身分／來源 | 真事故 | 近14天次數 | 誤擋次數 | 建議 |
 |---|---|---|---|---|---|
-| `stop-aggregator` | gates.tsv（operator M0 機械化計畫 2026-12-02，`hooks/stop-aggregator.js`）；不在 hooks.json 60 條 | 未查到（gates.tsv post_hoc 僅稽核說明） | 未查到 | 未查到 | 保留；勿宣稱屬 hooks.json 60 條 |
+| `knowledge-start` | 經 hooks.json 的 `subagent-start-chain.js` 傳入（hooks/README.md 記載）；不計入 `check-hook-inventory.js` 的 59 條權威清單 | 未查到（registry/gates.tsv 無條目） | 未查到 | 未查到 | 保留：chain 傳入的 SubagentStart 成員，不屬 §2.1 的 59 條；incident 未查到 |
+| `stop-aggregator` | gates.tsv（operator M0 機械化計畫 2026-12-02，`hooks/stop-aggregator.js`）；不在 hooks.json 59 條 | 未查到（gates.tsv post_hoc 僅稽核說明） | 未查到 | 未查到 | 保留；勿宣稱屬 hooks.json 59 條 |
 | `pm-terminal-call-guard` | `hooks/_shared/gate-mode.js` RETIRED_LOG_IDS（off）＋ `hooks/fleet-hook-run.sh` 墓碑跳過；`hooks/README.md`／hook-tombstone.test.js 記載退役 | 未查到 | 未查到 | 未查到 | 保留墓碑：退役檔，勿重新接線 |
 | `inbox-drain-gate` | `hooks/_shared/retired-hooks.js` RETIRED_STOP_MEMBERS（自 Stop MEMBERS 移除） | 未查到 | 未查到 | 未查到 | 同上：退役 |
 | `pm-backlog-stop-gate`、`pm-p0-stop-gate` | `retired-hooks.js`（Removed hooks 01MAKR2MQWD241R4T6S3KGD50Q） | 未查到 | 未查到 | 未查到 | 同上：退役 |
-| `pm-intake-c` | `hooks/fleet-hook-run.sh` 墓碑跳過（`drop_intake`）；`hooks/tests/pm-seat-gate-tombstones.txt` 列入；不在 hooks.json 60 條 | 未查到 | 未查到 | 未查到 | 同上：退役／墓碑 |
-| `decision-gate-guard`、`decision-recall-guard`、`lease-reclaim-guard` | `hooks/fleet-hook-run.sh` 墓碑跳過清單；`hooks/*.js` 檔仍在，但 hooks.json 60 條無此三者 | 未查到（registry/gates.tsv 無條目） | 未查到 | 未查到 | 複核：確認無其他接線路徑後再定去留（本盤點只標記） |
-| `class-close-guard` | `hooks/fleet-hook-run.sh` 墓碑跳過清單；不在 hooks.json 60 條 | 未查到 | 未查到 | 未查到 | 複核：同上 |
-| 其他 hooks/*.js 檔但不在 60 條（如 `fleet-stop`、`pm-own-fault-gate`） | `retired-hooks.js`／未查到接線 | 未查到 | 未查到 | 未查到 | 未查到：逐一接線來源未在本盤點範圍內 |
+| `pm-intake-c` | `hooks/fleet-hook-run.sh` 墓碑跳過（`drop_intake`）；`hooks/tests/pm-seat-gate-tombstones.txt` 列入；不在 hooks.json 59 條 | 未查到 | 未查到 | 未查到 | 同上：退役／墓碑 |
+| `decision-gate-guard`、`decision-recall-guard`、`lease-reclaim-guard` | `hooks/fleet-hook-run.sh` 墓碑跳過清單；`hooks/*.js` 檔仍在，但 hooks.json 59 條無此三者 | 未查到（registry/gates.tsv 無條目） | 未查到 | 未查到 | 複核：確認無其他接線路徑後再定去留（本盤點只標記） |
+| `class-close-guard` | `hooks/fleet-hook-run.sh` 墓碑跳過清單；不在 hooks.json 59 條 | 未查到 | 未查到 | 未查到 | 複核：同上 |
+| 其他 hooks/*.js 檔但不在 59 條（如 `fleet-stop`、`pm-own-fault-gate`） | `retired-hooks.js`／未查到接線 | 未查到 | 未查到 | 未查到 | 未查到：逐一接線來源未在本盤點範圍內 |
 
 ---
 
@@ -239,7 +239,7 @@
 
 - 實測（2026-12-30）：**7,428 字元**（Python `len(text)`）、7,642 bytes、81 行。任務預設「應為 7,428 字元」經 wc/byte 區分後確認：字元數相符、bytes 不相符，勿混用。
 - 章節標題：`# autopilot — Agent Instructions`、`## Project structure`、`## Conventions`、`## Testing / build`、`## PR / contribution`、`## What autopilot gives you (any agent)`、`## Orchestration discipline`、`## Cross-platform notes`。
-- 與根 `CLAUDE.md`（38 行）重複／衝突（只標記）：① 嚴重度詞彙兩邊各寫一份（AGENTS.md `## Conventions`、CLAUDE.md 由 skills 引用），未查到版本差異；② 「不寫死 dispatch model/mode、用 `scripts/resolve-dispatch.sh`」兩邊重複；③ AGENTS.md 明寫「規則正本見 CLAUDE.md」，但其 `## Conventions`/`## PR` 仍有 CLAUDE.md 無的分支命名、Conventional Commits、plans 路徑——非衝突，屬 AGENTS.md 獨有，是否應回寫 CLAUDE.md 未查到裁定；④ AGENTS.md 寫 hooks 計數應以 `check-hook-inventory.js --check` 為準，與 §2.1 實測 60 條一致（舊盤點 59 條為漂移）。未查到直接矛盾條文。
+- 與根 `CLAUDE.md`（38 行）重複／衝突（只標記）：① 嚴重度詞彙兩邊各寫一份（AGENTS.md `## Conventions`、CLAUDE.md 由 skills 引用），未查到版本差異；② 「不寫死 dispatch model/mode、用 `scripts/resolve-dispatch.sh`」兩邊重複；③ AGENTS.md 明寫「規則正本見 CLAUDE.md」，但其 `## Conventions`/`## PR` 仍有 CLAUDE.md 無的分支命名、Conventional Commits、plans 路徑——非衝突，屬 AGENTS.md 獨有，是否應回寫 CLAUDE.md 未查到裁定；④ AGENTS.md 寫 hooks 計數應以 `check-hook-inventory.js --check` 為準，與 §2.1 實測 59 條一致。未查到直接矛盾條文。
 - 子目錄規則不一致：五個子目錄 `AGENTS.md` 全為 9 行同版 stub（「Read `<dir>/CLAUDE.md` in full…」），一致；但根 AGENTS.md 的 Project structure 未列 `mods/`、`platforms/` 以外新增目錄，是否過時未查到（未逐一對照目錄樹）。
 
 ## 5. 子目錄規則盤點（10 份；只盤點、不改）

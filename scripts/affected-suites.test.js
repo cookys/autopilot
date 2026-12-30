@@ -1980,6 +1980,33 @@ test('BL-0434 SKIP without brackets counts, and node --test reporter lines do no
   } finally { r.cleanup(); }
 });
 
+test('BL-0434 TAP-prefixed # SKIP counts, and TAP reporter noise does not hide a whole-run skip', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'hooks/tests/tap.test.sh': VAC_SH("printf '%s\\n' 'TAP version 13' '# Subtest: tap' 'ok 1 - tap' '# tests 1' '# pass 1' '# fail 0' '#   SKIP [tap] VACUOUS RUN'\nexit 0\n"),
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'hooks/tests/tap.test.sh']);
+    assert.strictEqual(ran.status, 1, `TAP-prefixed whole-run skip must not be green:\n${ran.stdout}${ran.stderr}`);
+    assert.match(ran.stdout, /summary: 1 run, 0 failed, 1 skipped: hooks\/tests\/tap\.test\.sh, 1 unverified: hooks\/tests\/tap\.test\.sh\n/);
+    assert.match(ran.stdout, /skipped: hooks\/tests\/tap\.test\.sh: #   SKIP \[tap\] VACUOUS RUN\n/);
+  } finally { r.cleanup(); }
+});
+
+test('BL-0434 TAP-prefixed # SKIP beside other substantive output is reported but not unverified', () => {
+  const r = makeRepo({
+    ...LAYOUT,
+    'hooks/tests/tap-part.test.sh': VAC_SH("printf '%s\\n' '#   SKIP [tap-part] one case' 'PASS: asserted'\nexit 0\n"),
+  });
+  try {
+    const ran = runCli(r.dir, ['--run', '--files', 'hooks/tests/tap-part.test.sh']);
+    assert.strictEqual(ran.status, 0, ran.stdout + ran.stderr);
+    assert.match(ran.stdout, /summary: 1 run, 0 failed, 1 skipped: hooks\/tests\/tap-part\.test\.sh\n/);
+    assert.match(ran.stdout, /skipped: hooks\/tests\/tap-part\.test\.sh: #   SKIP \[tap-part\] one case\n/);
+    assert.doesNotMatch(ran.stdout, /unverified/);
+  } finally { r.cleanup(); }
+});
+
 test('BL-0434 --jobs reports a whole-run skip the same way, and --record keeps rc 0 plus unverified', () => {
   const r = makeRepo({
     ...LAYOUT,

@@ -1401,8 +1401,10 @@ function groupWaitMs() { const n = Number(process.env.AFFECTED_SUITES_GROUP_WAIT
 // counts at any indent and as `SKIP [name]`, `SKIP name:` or `SKIP: ...`.
 // A line-start-only `^SKIP \[` scan missed indented and bracketless skips
 // (the four engine-qualify / foreman suites emit those), so a suite that
-// ran nothing still read as a green pass.
-const SKIP_LINE_RE = /^\s*SKIP(?:\s*\[|\s|:)/u;
+// ran nothing still read as a green pass. Node's TAP reporter also prefixes
+// suite stdout with `# `, so a skip arrives as `#   SKIP ...`: the optional
+// `#` prefix must count too, or a whole-run TAP skip reads as a pass.
+const SKIP_LINE_RE = /^\s*(?:#\s*)?SKIP(?:\s*\[|\s|:)/u;
 // node --test reporter noise around a suite's own stdout: it proves the
 // runner ran, not that any check asserted, so it must not defeat wholeSkip.
 const REPORTER_NOISE_RE = /^(?:[✔✖ℹ]\s|TAP version|# (?:Subtest|tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|Subtest)|ok \d|not ok \d|1\.\.\d)/u;

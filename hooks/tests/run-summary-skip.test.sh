@@ -54,6 +54,11 @@ mk_suite fake-vacuous.test.sh 'printf "SKIP [fake-err] VACUOUS RUN\n" >&2; exit 
 run_mode fake-
 assert_contains "$SUMMARY" "SKIP [fake-err]" "serial: a SKIP printed on stderr is collected"
 
+# Case 4b: a TAP-prefixed `#   SKIP` (node --test prefixes stdout with `# `) is collected too.
+mk_suite fake-vacuous.test.sh 'printf "#   SKIP [fake-tap] VACUOUS RUN\n"; exit 0'
+run_mode fake-
+assert_contains "$SUMMARY" "SKIP [fake-tap]" "serial: a TAP-prefixed SKIP is collected"
+
 # Case 4: the serial tail (serial-only files named in run.sh's case list, run after the pool).
 rm_suites
 mk_suite sync-all.test.sh "$VAC"

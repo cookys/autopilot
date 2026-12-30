@@ -22,6 +22,16 @@ const exitError = (stderr: string, exitCode: number): string => {
   return (line !== '' ? line : 'exit') + '（rc=' + exitCode + '）'
 }
 
+// `fleet pm status` exits 3 when its list is cut (old finished tasks past the archive's cap: every run on a long-lived hub)
+// and still prints the whole document, so that is a read. It also exits 3 when the courier did not answer and the rows are
+// this host's own (the document then carries `warning` / `task_read`): those numbers are not the fleet's, so that is a failure.
+const cutListOnly = (stdout: string): boolean => {
+  try {
+    const doc = JSON.parse(stdout) as Record<string, unknown>
+    return doc.warning === undefined && doc.task_read === undefined
+  } catch { return false }
+}
+
 // The courier list has no title field of its own (an older build showed the card's `kind` word, i.e. "decide"): the title falls back
 // to the question, cut by code points to TITLE_MAX display columns (CJK = 2) plus '...'.
 const TITLE_MAX = 40
@@ -150,8 +160,8 @@ export function makePmFeed(ttlMs = V74_FEED_TTL_MS): PmFeed {
       triedMs = nowMs
       try {
         const r = await run(PM_STATUS_ARGV)
-        if (r.exitCode !== 0) throw new Error(exitError(r.stderr, r.exitCode))
         const parsed = parsePmStatus(r.stdout)
+        if (r.exitCode !== 0 && !(r.exitCode === 3 && parsed !== null && cutListOnly(r.stdout))) throw new Error(exitError(r.stderr, r.exitCode))
         if (parsed === null) throw new Error('invalid pm status json')
         status = parsed
         fetchedMs = nowMs

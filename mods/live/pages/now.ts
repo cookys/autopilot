@@ -766,7 +766,7 @@ function v74FleetSection(ctx: PageCtx, wide: boolean): Row[] {
   const fleetErr = (vExt.fleetError ?? vExt.errors?.fleet ?? fleetSum?.error ?? '').trim()
   if (pm === null) {
     const head = v74OpenRule(t('v74.c.sec_fleet_src', { source: V74_PM_SOURCE }), wide)
-    const rows: Row[] = [head, ...brokenWrapped(pmErr !== '' ? t('v74.c.pm_missing') + '：' + pmErr : t('v74.c.pm_missing'), size.cols)]
+    const rows: Row[] = [head, ...brokenWrapped(t(pmErr !== '' ? 'trace.lines_unreadable' : 'v74.c.pm_missing'), size.cols)]
     if (con !== null) {
       const fc = consoleFleetCounts(con, t)
       const tot = lineTotal(con)
@@ -806,8 +806,10 @@ function v74FleetSection(ctx: PageCtx, wide: boolean): Row[] {
         plain(' ' + GLYPHS.state.stalled + String(tot.stuck) + ' ' + GLYPHS.state.running + String(tot.running) + ' ' + GLYPHS.state.waiting + String(tot.waiting)),
       ])
       rows.push(...brokenWrapped(t('trace.now_no_console_hosts'), size.cols))
+    } else if (pmErr !== '' || fleetErr !== '') {
+      return [head, ...brokenWrapped(t('trace.lines_unreadable'), size.cols)]
     } else {
-      const whyParts = [t('page.now.nosrc_console'), fleetErr !== '' ? t('fleet.error', { error: fleetErr }) : t('fleet.source_cmd') + ' ' + t('fleet.never')]
+      const whyParts = [t('page.now.nosrc_console'), t('fleet.source_cmd') + ' ' + t('fleet.never')]
       rows.push(...brokenWrapped(t('trace.now_no_fallback', { why: whyParts.join(t('sep.list')) }), size.cols))
       rows.push(...brokenWrapped(t('trace.now_no_console_hosts'), size.cols))
     }

@@ -26,8 +26,9 @@ description: >
 ## 流程
 
 1. 只有自製頁（試玩、3D、報表）才由席位自己放進 repo 的 `showcase/` 資料夾，照 [references/page-layout.md](references/page-layout.md) 排頁面（大螢幕優先、第一屏先講結果）；指令與欄位見 [references/publish.md](references/publish.md)。
-2. 用內嵌發布器發出（見下）。
-3. 拿固定網址回報到單上。
+2. 進度由單子自動產生、席位不手寫進度；只發完成結果、最多三項——未完成的步驟不列進成果頁。
+3. 用內嵌發布器發出（見下）。
+4. 拿固定網址回報到單上。
 
 同一件事之後更新同一頁（同一網址），不另開新頁。合併動到 `showcase/` 時，land-branch 會自動重發同一網址，席位不用再手動發。
 

@@ -16,11 +16,11 @@ const { spawnSync } = require('child_process');
 
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
 
-// Last `count` lines, verbatim (no rewriting, no trimming inside lines).
-function tailLines(text, count = 20) {
-  const lines = String(text || '').split('\n');
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  return lines.slice(-count).join('\n');
+// Full text, verbatim (no line cap, no rewriting); only trailing newlines
+// are dropped so the [showcase] task comment carries the publisher's whole
+// error, not just its tail.
+function fullText(text) {
+  return String(text || '').replace(/\n+$/, '');
 }
 
 function isExecutable(file) {
@@ -87,14 +87,17 @@ function defaultGit(repo) {
   });
 }
 
-// Same reading land-writeback uses: the merge's first two parents.
+// What the merge itself introduced: first parent -> merge commit. Comparing
+// the two parents instead would blame this merge for showcase/ edits the
+// target branch made on its own. -z gives raw NUL-separated paths, so
+// non-ASCII names are not quoted/escaped by git and survive unparsed.
 function changedFilesForMerge({ repo, mergeSha, git } = {}) {
   if (!repo || !mergeSha) return [];
   try {
     const runGit = git || defaultGit(repo);
-    const listed = runGit(['diff', '--name-only', `${mergeSha}^1`, `${mergeSha}^2`]);
+    const listed = runGit(['diff', '--name-only', '-z', `${mergeSha}^1`, mergeSha]);
     if (!listed || listed.status !== 0) return [];
-    return String(listed.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean);
+    return String(listed.stdout || '').split('\0').filter(Boolean);
   } catch {
     return [];
   }
@@ -148,7 +151,7 @@ function publishShowcase({ repo, mergeSha, run = defaultRun, git, env = process.
       }
       const status = result.status === null ? 1 : result.status;
       if (status !== 0) {
-        const detail = tailLines(result.stderr || '') || tailLines(result.stdout || '') || `showcase-publish exited ${status}`;
+        const detail = fullText(result.stderr) || fullText(result.stdout) || `showcase-publish exited ${status}`;
         return { status: 'failed', detail, dirs };
       }
       const url = extractUrl(`${result.stdout || ''}\n${result.stderr || ''}`);
@@ -166,7 +169,7 @@ function publishShowcase({ repo, mergeSha, run = defaultRun, git, env = process.
 }
 
 module.exports = {
-  tailLines,
+  fullText,
   resolvePublisherBin,
   affectedShowcaseDirs,
   changedFilesForMerge,

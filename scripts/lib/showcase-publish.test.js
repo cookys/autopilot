@@ -116,6 +116,55 @@ test('publisher exit 1 -> failed with the original stderr verbatim', () => {
   assert.deepStrictEqual(result.dirs, ['showcase']);
 });
 
+test('changedFilesForMerge diffs first parent against the merge commit with -z', () => {
+  const mergeSha = 'b'.repeat(40);
+  const seen = [];
+  const files = showcase.changedFilesForMerge({
+    repo: '/repo',
+    mergeSha,
+    git: (args) => {
+      seen.push(args);
+      return { status: 0, stdout: 'showcase/展示.html\0scripts/x.js\0', stderr: '' };
+    },
+  });
+  assert.deepStrictEqual(seen, [['diff', '--name-only', '-z', `${mergeSha}^1`, mergeSha]]);
+  assert.deepStrictEqual(files, ['showcase/展示.html', 'scripts/x.js']);
+});
+
+test('changedFilesForMerge does not compare the two parents (target-side showcase/ edit must not republish)', () => {
+  const seen = [];
+  showcase.changedFilesForMerge({
+    repo: '/repo',
+    mergeSha: 'c'.repeat(40),
+    git: (args) => { seen.push(args); return { status: 0, stdout: '', stderr: '' }; },
+  });
+  assert.ok(!seen[0].some((a) => a.endsWith('^2')), `must not diff ^2: ${JSON.stringify(seen)}`);
+});
+
+test('publisher failure keeps the full stderr, not just the last 20 lines', () => {
+  const lines = Array.from({ length: 25 }, (_, i) => `line-${String(i + 1).padStart(2, '0')}`);
+  const result = showcase.publishShowcase({
+    repo: tempRepo(),
+    mergeSha: 'a'.repeat(40),
+    changedFiles: ['showcase/SHOWCASE.json'],
+    env: { SHOWCASE_PUBLISH_BIN: fakeBin() },
+    run: () => ({ status: 1, stdout: '', stderr: `${lines.join('\n')}\n` }),
+  });
+  assert.strictEqual(result.status, 'failed');
+  assert.ok(result.detail.includes('line-01'), 'first line must survive');
+  assert.ok(result.detail.includes('line-25'), 'last line must survive');
+});
+
+test('showcase skill states auto-generated progress and completed-results-only, in both copies', () => {
+  for (const rel of ['skills/showcase/SKILL.md', 'platforms/codex/plugin/skills/showcase/SKILL.md']) {
+    const text = fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+    assert.match(text, /進度由單子自動產生/, rel);
+    assert.match(text, /席位不手寫進度/, rel);
+    assert.match(text, /只發完成結果/, rel);
+    assert.match(text, /最多三項/, rel);
+  }
+});
+
 test('PORTAL_* unset in env -> not injected, so the publisher reads client.toml itself', () => {
   const repo = tempRepo();
   let seenEnv;

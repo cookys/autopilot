@@ -261,7 +261,8 @@ test('dispatch G01: v7.4 top fleet-lines summary shows full 4-class counts, acti
   expect(conAll).toContain('◉14')
   expect(conAll).toContain('✗1')
   expect(conAll).toContain('⋯3')
-  expect(conAll).toContain('pm offline')
+  expect(conAll).toContain('產線資料暫時讀不到')
+  expect(conAll).not.toContain('pm offline')
   expect(conAll).toContain('console 產線來源過期')
 
   // 3. fleetNow fallback when pmFeed & consoleSnap are both null
@@ -283,7 +284,8 @@ test('dispatch G01: v7.4 top fleet-lines summary shows full 4-class counts, acti
   expect(fleetAll).toContain('◉7')
   expect(fleetAll).toContain('✗3')
   expect(fleetAll).toContain('⋯2')
-  expect(fleetAll).toContain('pm timeout')
+  expect(fleetAll).toContain('產線資料暫時讀不到')
+  expect(fleetAll).not.toContain('pm timeout')
   expect(fleetAll).toContain('已過期')
 
   // 4. All three sources missing (even with live === null) still renders header, em-dash counts, threshold, and reasons
@@ -297,8 +299,10 @@ test('dispatch G01: v7.4 top fleet-lines summary shows full 4-class counts, acti
   expect(missAll).toContain('◉—')
   expect(missAll).toContain('✗—')
   expect(missAll).toContain('⋯—')
-  expect(missAll).toContain('pm down')
-  expect(missAll).toContain('bus err')
+  // 01MB34RQ: the two CLI errors are one plain line
+  expect(missAll.split('產線資料暫時讀不到').length - 1).toBe(1)
+  expect(missAll).not.toContain('pm down')
+  expect(missAll).not.toContain('bus err')
   expect(missAll).toContain('派工：無來源')
 
   // 5. English locale + fixed frame height & width at 80/120/209

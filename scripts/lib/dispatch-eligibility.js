@@ -31,6 +31,8 @@
 // Return shape: { ok: true } when pickable, otherwise { ok: false, reason, ...extra }.
 // `extra` carries exactly what the callers' output formats need: `state` for
 // state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
+// `detail` for no_refill_optin (the WHY: refill_ok_unmarked / refill_ok_false /
+// refill_ok_non_boolean / refill_optin_unavailable),
 // and `skip` (the raw refillPickSkip object) for formatters that render from it.
 // The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
 // through for the self-opened window. The module also hosts readFleetApprovals() at the
@@ -71,6 +73,16 @@ function rowTitleReason(r) {
   if (r.wait_opened_at_ms != null) return 'wait_expired'
   if (String(last?.text || '').startsWith('[fail:')) return 'last_fail'
   return null
+}
+
+// The no_refill_optin reason alone is a verdict, not a diagnosis: the sweep's
+// stderr reasons list and the seat's operator both need to say WHY the row was
+// charged (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C). The reason name is a
+// contract the existing tests rely on, so the WHY rides on `detail`.
+function noRefillOptinDetail(mark) {
+  if (mark === 'out') return 'refill_ok_false'
+  if (mark === 'weird') return 'refill_ok_non_boolean'
+  return 'refill_ok_unmarked' // 'unmarked', or a mark we do not special-case
 }
 
 function eligibilityVerdict(row, ctx) {
@@ -114,12 +126,12 @@ function eligibilityVerdict(row, ctx) {
   // show row when that fetch fails or omits the task.
   let decidedMark = null
   if (!c.manual) {
-    if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
+    if (!c.optin) return { ok: false, reason: 'no_refill_optin', detail: 'refill_optin_unavailable' } // fail closed: no opt-in evidence
     const mark = refillMark(row, c.optin.list)
     decidedMark = mark
-    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin' }
+    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin', detail: noRefillOptinDetail(mark) }
     if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
-      return { ok: false, reason: 'no_refill_optin' } // broken list must not swallow a `no`
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' } // broken list must not swallow a `no`
     }
     let effRow = row
     let shown = null
@@ -137,10 +149,10 @@ function eligibilityVerdict(row, ctx) {
       }
       effRow = { ...shown, ...effRow }
     } else if (mark === 'unmarked') {
-      return { ok: false, reason: 'no_refill_optin' }
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
     if (mark === 'unmarked' && !defaultRefillEligible(row, shown, c.optin.listStatus)) {
-      return { ok: false, reason: 'no_refill_optin' }
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
     if (typeof c.approvals === 'function') {
       // Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded

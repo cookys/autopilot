@@ -165,7 +165,7 @@ test('real table shape: agy (6% left, ~3.5 h to reset) scores above codex (97% l
     pools,
     // agy sits at 94% used — above the default 85 ceiling — so this ranking test raises it.
     roles: { ...roles, PACE_CEILING_PCT: 96 },
-    role: 'implementer', checkEndpoint: allReady, now: new Date(REAL_NOW), exclude: 'kimi,minimax,deepseek-flash,glm-go,grok',
+    role: 'implementer', checkEndpoint: allReady, now: new Date(REAL_NOW), exclude: 'kimi,minimax,deepseek-flash,glm-go,glm,grok',
   };
   const repo = repoWithOrigin('https://github.com/cookys/autopilot.git');
   // Hermetic host state (same isolation as the paid-sub tests below): without a temp
@@ -282,7 +282,10 @@ test('no readings: the paid subscription still dispatches up to its concurrent c
     scope: 'mechanical',
     checkEndpoint: allReady,
     now: new Date(NOW),
-    env: { AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+    // Hermetic host state (same sentinel as pace-select.test.js): without an explicit
+    // runs dir the three_discards stop rule reads the ambient dispatch records — a
+    // host whose last three minimax dispatches failed stops it and the pick goes null.
+    env: { AUTOPILOT_TEST_CN_GATE_OFF: '1', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
     cwd: repo,
     files: [codeBrief(repo)],
   };

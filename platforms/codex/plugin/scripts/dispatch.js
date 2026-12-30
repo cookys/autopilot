@@ -176,7 +176,11 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   const fd = fs.openSync(log, 'w');
-  const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd] });
+  // AUTOPILOT_ENTRY_AUTO_PUBLISH: the entry owns the branch lifecycle, so the rail may
+  // auto-push a committed branch to origin (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0). This is
+  // the flag, NOT --publish-branch: an explicit --publish-branch makes a failed push a
+  // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
+  const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } });
   fs.closeSync(fd);
   let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
@@ -260,7 +264,11 @@ async function dispatch(o, repo, base, text, engines, redFile) {
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir }));
+  // The rail reports a commit that never reached origin as publish_unpublished (the auto-push
+  // path keeps status=committed, so the summary line alone would hide it).
+  const publishUnpublished = last.result?.publish_unpublished === true;
+  if (publishUnpublished) console.log(`警告：有提交未推（分支 ${usedBranch}）— 見單上留言`);
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}) }));
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

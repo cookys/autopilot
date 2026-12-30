@@ -12967,6 +12967,19 @@
       "note": "Set to off to disable the throttled dispatch-board publish trigger entirely; used by tests and probes."
     },
     {
+      "name": "AUTOPILOT_ENTRY_AUTO_PUBLISH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
+    },
+    {
       "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",
       "kind": "env",
       "audience": "internal",

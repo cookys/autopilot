@@ -1837,6 +1837,12 @@ git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_T2" 2>/dev
 out="$(handin_run --json 2>/dev/null)"
 assert_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T2:0:8}" 'H-6b: the new merge commit is named'
 assert_not_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T1:0:8}" 'H-6b: the commit already reminded is not named again'
+# H-6c: the ledger is lost, but the ticket already carries the reminder comment: nothing is posted again.
+rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
+handin_show "$HANDIN_TICKET" "[refill] 已合併待交件：合併提交 $HANDIN_T1,$HANDIN_T2；還缺收件條件：無。"
+out="$(handin_run --json 2>/dev/null)"
+assert_eq "$(handin_comments)" '0' 'H-6c: a reminder already on the ticket is not posted again'
+git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_MERGE2" 2>/dev/null
 # H-7 (counter-example): the progress text names a commit that is NOT on origin/develop. That is
 # not a merge: no merged reason, no reminder, the ticket keeps the original flow.
 : > "$HANDIN_DIR/comments"

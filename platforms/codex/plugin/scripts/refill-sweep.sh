@@ -2219,6 +2219,14 @@ handin_remind() { # <id> <seat> <commits-csv>
   commits="$fresh"
   show="$(task_show_cached "$id")" || show_rc=$?
   if [ "$show_rc" -ne 0 ] || [ -z "$show" ]; then return 0; fi
+  # The ticket itself is the durable record: a reminder already on it counts even when the ledger was lost.
+  local told="" left=""
+  told="$(printf '%s' "$show" | grep -oE '已合併待交件：合併提交 [^；]*' || true)"
+  IFS=','
+  for sha in $commits; do case "$told" in *"$sha"*) ;; *) left="${left:+$left,}$sha" ;; esac; done
+  IFS="$oldifs"
+  [ -n "$left" ] || return 0
+  commits="$left"
   show_file="$(refill_json_spill "handin-$id" "$show")" || show_file=""
   [ -n "$show_file" ] || return 0
   text="$(refill_node_retry node -e "$HANDIN_REMIND_NODE" "$show_file" "$id" "$seat" "$commits")" || node_rc=$?

@@ -45,12 +45,12 @@ const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線�
 // The hardware and delete classes are LINE-scoped and exclusion-guarded: a mention is not a
 // request. 「修時脈顯示的錯字」 carries 時脈 but asks for a text fix, and a line about reading a
 // branch back carries 分支 but deletes nothing — both stay pickable.
-const HARDWARE_RE = /(時脈|頻率|電壓|\bclocks?\b|\bfreq(uency)?\b|voltage|\btdp\b|功耗上限)/i
+const HARDWARE_RE = /時脈|功耗上限|\btdp\b|\b[sm]clk\b|(顯示卡|顯存|處理器|\bgpu|\bcpu|\bprocessor).*(頻率|電壓|clock|freq|voltage)|(頻率|電壓|clock|freq|voltage).*(顯示卡|顯存|處理器|\bgpu|\bcpu|\bprocessor)/i
 // Naming the hardware is not enough: the clause has to ask for a change.
 const HARDWARE_CHANGE_RE = /(改|調|降|升|設|鎖|提高|拉高|壓低|\bset\b|change|lower|raise|\block\b|adjust|tune)/i
 const OVERCLOCK_RE = /(超頻|降頻|overclock|underclock|undervolt)/i
 // One line can ask for two things (刪除工作樹並更新文件), so each clause is judged alone.
-const CLAUSE_SPLIT_RE = /[，,。；;、]|並|以及|\band\b/i
+const CLAUSE_SPLIT_RE = /[，,。；;、]|並|以及|然後|後|再|同時|順便|\band\b|\bthen\b/i
 // A line that is about WORDS, not hardware: the typo/text control class.
 const TEXT_FIX_RE = /(錯字|錯別字|typo|文案|字卡|拼寫|spelling|錯譯|翻譯|註解|注釋|說明文字|字串|文件名|readme|文件|doc\b)/i
 const DELETE_RE = /(刪|移除|清除|清掉|去除|delete|remove|prune|\bdrop\b|(?:^|\s)rm\s+-)/i

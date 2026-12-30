@@ -250,9 +250,12 @@ test('normalize show keeps inner-only fields readable, outer wins on conflict', 
 
 test('humanOnlyKind: naming hardware without changing it stays pickable', () => {
   assert.equal(humanOnlyKind({ title: 'Add GPU status telemetry', body: '讀出顯示卡時脈寫進面板' }), null)
+  assert.equal(humanOnlyKind({ title: '調整輪詢頻率', body: 'change the polling frequency; set the clock skew' }), null)
 })
 
 test('humanOnlyKind: a text clause does not hide a second request on the same line', () => {
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹並更新文件' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '調低顯示卡時脈，並更新文件' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調整顯示卡時脈後更新文件' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹後更新文件' }), 'branch_or_worktree_delete')
 })

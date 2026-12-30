@@ -15,8 +15,8 @@
 //   1. the merge field — a merge-shaped field on the task, else the `merge=<hex>` of the `[land]` line
 //      land-writeback.js posts. A sha here counts only when it resolves AND is an ancestor of --target.
 //   2. the progress text — only when the merge field is EMPTY. A line counts only when it says 併 or
-//      merge; from a qualifying line only the sha after 合併提交 / `merge commit` is read, else every sha on the
-//      line in order. The first sha that resolves and is an ancestor of --target is the merge commit.
+//      merge; from a qualifying line only the sha it claims is read (after 合併提交 / `merge commit`, else
+//      right after 已併 <branch>： / `merged as`). The first sha that resolves and is an ancestor of --target is the merge commit.
 // A sha that does not resolve, a sha that is not on --target, and a text with no 併/merge wording are
 // all "not merged": the caller keeps its original flow. Nothing here ever trusts prose alone.
 //
@@ -54,6 +54,7 @@ const MERGE_WORDING_RE = /(併|merge|merged)/i;
 const NOT_MERGED_RE = /(未|沒|沒有|還沒|尚未|待|不|別|等|可以|準備|才能)再?(合)?併|(not|never)\s+(yet\s+)?(been\s+)?merged|unmerged|to be merged|before merge/i;
 // The sha that follows this marker on the line is THE merge commit, ahead of any other sha on it.
 const MERGE_COMMIT_MARKER_RE = /(合併提交|合併 commit|merge commit|merged commit)\s*[:：]?\s*([0-9a-f]{7,40})/i;
+const MERGED_CLAIM_RE = /(已合?併(?:進|入|到)?\s*(?:(?:origin\/)?[a-z][\w./-]*)?|merged\s+(?:as|at|in))\s*[:：]?\s*([0-9a-f]{7,40})\b/i;
 
 function oneLine(text) {
   return String(text).replace(/[\r\n]+/g, ' ').trim();
@@ -86,33 +87,33 @@ function showTextParts(show) {
 }
 
 // The registered merge sha, or '' when the ticket never registered one: a merge-shaped field on the
-// task first, then the `merge=<hex>` of its `[land]` line.
+// task first, then the `merge=<hex>` of its `[land]` line. null = the field holds something that is no sha.
 function registeredMergeSha(show) {
   const task = show && typeof show === 'object' && show.task && typeof show.task === 'object' ? show.task : show;
   if (!task || typeof task !== 'object') return '';
+  let filled = false; // a value that is no sha (`pending`): not a merge, and not an empty field either
   for (const key of MERGE_FIELD_KEYS) {
     const v = task[key];
     if (typeof v === 'string' && SHA_ONLY_RE.test(v.trim())) return v.trim();
+    if (typeof v === 'string' && v.trim() && v.trim() !== '-') filled = true;
   }
   for (const part of showTextParts(show)) {
     const m = LAND_MERGE_RE.exec(part);
     if (m) return m[1];
   }
-  return '';
+  return filled ? null : '';
 }
 
-// Candidate merge shas from the progress text, most likely first. A line only contributes when it
-// says 併 or merge; on such a line the sha after 合併提交 / `merge commit` is the only one
-// taken; without that marker every sha on the line is, in order, then the following lines'. Duplicates collapse, order is kept.
+// Merge shas the progress text CLAIMS. Only two wordings count: the sha right after 合併提交 /
+// `merge commit`, else the sha right after 已併 / 已合併 (with an optional branch name) or
+// `merged as|at|in`. Any other sha on the line (a base, a branch tip) proves nothing, and a line
+// that says the merge has not happened contributes none.
 function progressMergeShas(text) {
   const out = [];
-  const push = (sha) => { if (sha && !out.includes(sha)) out.push(sha); };
   for (const line of String(text || '').split(/\r?\n/)) {
     if (!MERGE_WORDING_RE.test(line) || NOT_MERGED_RE.test(line)) continue;
-    const marked = MERGE_COMMIT_MARKER_RE.exec(line);
-    // An explicit merge commit is the claim: the other shas on that line (the base) prove nothing.
-    if (marked) { push(marked[2]); continue; }
-    for (const m of line.match(SHA_RE) || []) push(m);
+    const m = MERGE_COMMIT_MARKER_RE.exec(line) || MERGED_CLAIM_RE.exec(line);
+    if (m && !out.includes(m[2])) out.push(m[2]);
   }
   return out;
 }
@@ -220,9 +221,7 @@ function main(argv) {
       const text = showTextParts(show).join('\n');
       // 1. the merge field; 2. only when it is empty, the progress text.
       const registered = registeredMergeSha(show);
-      const candidates = registered
-        ? [registered]
-        : progressMergeShas(text);
+      const candidates = registered === '' ? progressMergeShas(text) : [registered].filter(Boolean);
       for (const sha of candidates) {
         const placed = shaOnTarget(repo, target, sha);
         if (placed.verdict === 'yes') {

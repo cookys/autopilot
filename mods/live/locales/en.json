@@ -1136,7 +1136,7 @@
   "trace.hygiene_flags_total": "Source flags ({n}): {flags}",
   "trace.fleet_live_age_stale": "Fleet runs snapshot stale: updated {age} ago (threshold {limit}m, watcher valid {validS}s)",
   "trace.fleet_lines_sec": "Lines ({source})",
-  "trace.fleet_pm_error": "fleet pm status failed: {error}",
+  "trace.lines_unreadable": "Lines cannot be read right now; retrying",
   "trace.fleet_cards_stale": "Decision cards stale: updated {age} ago (threshold {limit}m)",
   "trace.dispatch_lines_head": "Fleet lines · {source}",
   "trace.dispatch_lines_thr": ">{limit}m stale",

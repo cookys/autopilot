@@ -81,11 +81,9 @@ test('prior manifest missing runner field => refuse (unknown house treated as sa
   assert.match(r.stdout, /already_reviewed/);
 });
 
-test('same runner different model => refuse (house is the runner)', () => {
+test('same runner different model => allow (house is runner+model)', () => {
   const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
-  const r = run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-other']);
-  assert.equal(r.status, 3, r.stdout + r.stderr);
-  assert.match(r.stdout, /already_reviewed/);
+  assert.equal(run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-other']).status, 0);
 });
 
 test('different runner same model => allow', () => {

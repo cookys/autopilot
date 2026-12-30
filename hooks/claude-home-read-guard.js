@@ -5355,8 +5355,8 @@ function fdExecHit(ws, payload, cwd, homes) {
 
 // Values known at each segment. A straight-line command (no control flow, grouping or here-doc) that assigns a
 // name again gets per-segment values, so a replaced value no longer counts; anything else keeps every value seen.
-// Without a loop, function or trap nothing runs twice or later than written, so a name first assigned in a later
-// segment is still unset in this one.
+// Without a loop, function or trap nothing runs twice or later than written, so a value assigned in a later
+// segment does not count in this one.
 const FLOW_WORD_RE = /^(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function|!)(?:\s|$)/;
 const ASSIGN_ONLY_RE = /^(?:(?:export|readonly|declare|typeset)\s+)?(?:[A-Za-z_]\w*=(?:"[^"`]*"|'[^']*'|[^\s"'`\\])*(?:\s+|$))+$/;
 // `NAME=value command`: the value reaches that command only. 'run' when the command may itself run shell text that
@@ -5378,32 +5378,40 @@ function literalVarsBySegment(command, parts, given, inherited) {
   if (!gone.size) return at;
   return (i) => new Map([...at(i)].filter(([name]) => !gone.has(name)));
 }
+// The command without the text that cannot steer it: ${...}, a one-command $(...) (a subshell, so it changes no
+// variable here) and quoted words with no other substitution in them. `echo "(ok) for now"` is not a loop.
+function controlText(command) {
+  return String(command).replace(/\$\{[^{}]*\}/g, '').replace(/\$\([^()`;&|\n]*\)/g, 'Q')
+    .replace(/\\[\s\S]|'[^']*'|"(?:[^"\\`$]|\$(?!\()|\\[\s\S])*"/g, 'Q');
+}
 function literalVarsFollowed(command, parts, given, inherited) {
-  const repeats = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap|eval)\s|\(\s*\)/.test(command);
+  const repeats = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap|eval)\s|\(\s*\)/.test(controlText(command));
   const temp = given.map((s) => (repeats ? null : tempAssignKind(s)));
   const lasting = literalVarsLasting(command, parts, given, given.map((s, i) => (temp[i] ? '' : s)), inherited, repeats);
   return (i) => (temp[i] === 'run' ? collectLiteralVars([given[i]], lasting(i)) : lasting(i));
 }
 function literalVarsLasting(command, parts, given, segments, inherited, repeats) {
-  const all = collectLiteralVars(segments, inherited);
-  const first = new Map();
-  segments.forEach((s, i) => { for (const m of s.matchAll(/([A-Za-z_]\w*)\+?=/g)) if (!first.has(m[1])) first.set(m[1], i); });
-  const every = repeats ? () => all : (i) => {
-    const later = [...given[i].matchAll(/\$\{?!?([A-Za-z_]\w*)/g)].map((m) => m[1]).filter((n) => first.get(n) > i && !inherited?.has(n));
-    if (!later.length) return all;
-    const vars = new Map(all);
-    for (const n of later) vars.delete(n);
-    return vars;
-  };
-  if (segments.length > 200 || /<</.test(command) || given.some((s) => FLOW_WORD_RE.test(s)) || /[(){}]/.test(command.replace(/\$\{[^{}]*\}/g, ''))) return every;
-  const names = segments.flatMap((s) => (ASSIGN_ONLY_RE.test(s) ? [...s.matchAll(/(?:^|\s)([A-Za-z_]\w*)=/g)].map((m) => m[1]) : []));
-  if (new Set(names).size === names.length && !names.some((n) => inherited?.has(n))) return every;
+  if (repeats || segments.length > 200) {
+    const all = collectLiteralVars(segments, inherited);
+    if (repeats) return () => all;
+    // Too many segments to keep a table for each: only a name first assigned later is dropped.
+    const first = new Map();
+    segments.forEach((s, i) => { for (const m of s.matchAll(/([A-Za-z_]\w*)\+?=/g)) if (!first.has(m[1])) first.set(m[1], i); });
+    return (i) => {
+      const later = [...given[i].matchAll(/\$\{?!?([A-Za-z_]\w*)/g)].map((m) => m[1]).filter((n) => first.get(n) > i && !inherited?.has(n));
+      if (!later.length) return all;
+      const vars = new Map(all);
+      for (const n of later) vars.delete(n);
+      return vars;
+    };
+  }
+  const straight = !/<<|[(){}]/.test(controlText(command)) && !given.some((s) => FLOW_WORD_RE.test(s));
   const opAfter = (i) => { const op = command.slice(parts[i].end, parts[i].end + 2); return op === '&&' ? op : parts[i].sep; };
   const at = []; let running = inherited || new Map(); let sure = false;
   for (let i = 0; i < segments.length; i++) {
     const prev = i ? opAfter(i - 1) : ';';
     const next = opAfter(i);
-    sure = ASSIGN_ONLY_RE.test(segments[i]) && (prev === ';' || prev === '\n' || (prev === '&&' && (sure))) && ['', ';', '\n', '&&'].includes(next);
+    sure = straight && ASSIGN_ONLY_RE.test(segments[i]) && (prev === ';' || prev === '\n' || (prev === '&&' && (sure))) && ['', ';', '\n', '&&'].includes(next);
     if (segments[i].includes('=')) running = collectLiteralVars([segments[i]], running, { replace: sure });
     at.push(running);
   }

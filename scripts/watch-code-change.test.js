@@ -162,6 +162,12 @@ test('process: a real watcher exits cleanly and frees its lock after its code ch
   }
   const bin = path.join(copy, 'bin', 'autopilot.js');
   const lock = path.join(f.live, 'runs', `${f.key}.lock`);
+  // With no dispatch running the watcher leaves at once ("nothing to watch"), so hold one live run open.
+  const hold = path.join(f.base, 'hold.lock'); fs.writeFileSync(hold, '');
+  const holder = spawn('flock', [hold, 'sleep', '120'], { stdio: 'ignore', detached: true });
+  assert.ok(spawnSync('sleep', ['0.5']).status === 0);
+  const now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(path.join(f.env.AUTOPILOT_DISPATCH_RUNS_DIR, 'live-1.manifest.json'), `${JSON.stringify({ schema: 1, run_id: 'live-1', role: 'implementer', runner: 'codex', model: 'm', started_at: new Date(now * 1000).toISOString(), started_epoch: now, ended_at: null, ended_epoch: null, final_status: null, log_path: '/nonexistent', lock_path: hold, pid: null, scope_unit: null, log_format: 'plain', ledger: null, stage: null, repo_identity: scopeFromCwd(f.repo).repo_identity, root_run_id: 'root-1', parent_run_id: null, depth: 0 })}\n`);
   const child = spawn('node', [bin, 'status', 'runs', '--watch', '--project', f.key, '--interval', '1', '--idle-exit', '3600'], { cwd: f.repo, env: f.env, stdio: 'ignore', detached: true });
   const waitFor = (cond, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (cond()) return true; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } return cond(); };
   // the sync wait loop never lets node reap the child, so "exited" = gone or a zombie (state Z in /proc/<pid>/stat)
@@ -175,5 +181,5 @@ test('process: a real watcher exits cleanly and frees its lock after its code ch
     assert.match(logOf(f), /code changed, exiting/);
     const r = spawnSync('flock', ['-n', lock, 'true']);
     assert.equal(r.status, 0, 'the lock is free');
-  } finally { try { process.kill(-child.pid, 'SIGKILL'); } catch (_e) { /* gone */ } try { process.kill(child.pid, 'SIGKILL'); } catch (_e) { /* gone */ } }
+  } finally { try { process.kill(-holder.pid, 'SIGKILL'); } catch (_e) { /* gone */ } try { process.kill(-child.pid, 'SIGKILL'); } catch (_e) { /* gone */ } try { process.kill(child.pid, 'SIGKILL'); } catch (_e) { /* gone */ } }
 });

@@ -47,6 +47,7 @@
     "seat-statx-measure.sh",
     "seat-swap.sh",
     "seat-sweep.sh",
+    "seat-switch",
     "seat-temp.sh",
     "seat-tools-sync.sh"
   ]

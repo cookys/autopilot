@@ -186,6 +186,8 @@ node scripts/claude-account.js set-default --restore <accounts-dir>/registry.jso
 
 PM 席用 `bash scripts/pm-plugin-source.sh <輸出目錄>` 產出安裝來源時，`plugins/known_marketplaces.json` 與 `settings.json` 的 `extraKnownMarketplaces.autopilot.source` 兩處都要指向同一個輸出目錄。只改其中一處的話，重開 Claude Code 後會以 `settings.json` 的值蓋回另一處。改動前先備份這兩個檔案。重開後要確認面板有載入這個 plugin 來源。
 
+**PM 席換版只用匯出包，不用 git checkout**：PM 席的 plugin 是目錄型匯出包，來源只能是私有分支 `fleet-release`（帶守門私有層）。公開 `develop` 的提交沒帶私有層，換上去會掉守門。換法：1) autopilot 席把目標提交併進 `fleet-release`（本機私有分支，不推 origin），跑 `bash scripts/pm-plugin-source.sh <輸出目錄>`，驗 `claude plugin validate` 通過，附版本號、輸出目錄 sha、與前一版比多的提交清單、守門檔指紋；包超過 50MB 時拆 19MB 分片，附 `SHA256SUMS.txt` 經 fleet upload 傳 PM 席。2) PM 席 `fleet fetch` 各分片，重組後逐片 `sha256sum -c`，舊包整個留著當回滾（改名加日期，不刪）。3) 把 `plugins/known_marketplaces.json` 與 `settings.json` 的 `extraKnownMarketplaces.autopilot.source` 兩處都改指向新目錄（改前備份兩檔），重開 Claude Code，確認面板載入新來源。4) 截圖驗收要用同一包（`claude --plugin-dir <輸出目錄>`），先拍給 autopilot 席看過再換。
+
 - `apply` 只補缺的連結；遇到已存在的非連結項目會拒絕並印出手動處理程序（快照、影響範圍、還原指令、操作員自行確認），不取代、不重連、沒有 `--adopt`。每次 run 記在 `<profile>/.profile-links.json`（只含連結名稱、目標與連結前狀態，不含任何憑證）。
 - `status --profile <sub>` 列出每個連結、目標與是否可解析。
 - `rollback --profile <sub>` 回復最新一次 run（`--all` 回復全部，由新到舊）：只在該項目仍是符號連結且目標與紀錄相同時才移除，不符的略過並回報（結束碼 1）；目標不動，profile 目錄即使是空的也保留，移除目錄是操作員的手動步驟。

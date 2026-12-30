@@ -1570,8 +1570,8 @@ candidate_is_startable() { # <id> [task-show json]
   # candidate (rc 3) is skipped as already_merged, any other non-clear rc (git failure,
   # usage, timeout) as merged_check_unreadable — the same fail-closed skip, now visible.
   # A caller that already holds the ticket's `task show` passes it as $2 (the pinned path
-  # does): the merged-check then also reads the ticket's OWN record, so a merge whose commit
-  # was registered only in the progress text is not re-dispatched as "not done"
+  # does): the merged-check then also reads the ticket's merge_sha field, so a registered merge
+  # whose commit carries no Fleet-Task trailer is not re-dispatched as "not done"
   # (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174). No extra fleet call: the show is the caller's.
   local mc_rc=0
   # shellcheck disable=SC2086 — ${show:+…} is two words on purpose

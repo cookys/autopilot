@@ -240,10 +240,13 @@ function humanOnlyKind(row) {
   const titleOf = (r) => String((r && (r.title ?? (r.task && r.task.title))) || '')
   if (HETERO_OFFLOAD_TITLE_RE.test(titleOf(row)) || HETERO_OFFLOAD_TITLE_RE.test(titleOf(row.task))) return 'hetero_offload_title'
   const lines = liveServiceText(row).split('\n')
-  for (const line of lines.flatMap((l) => l.split(CLAUSE_SPLIT_RE))) {
-    if (TEXT_FIX_RE.test(line)) continue
-    if (OVERCLOCK_RE.test(line) || (HARDWARE_RE.test(line) && HARDWARE_CHANGE_RE.test(line))) return 'display_or_clock'
-    if (DELETE_RE.test(line) && BRANCH_OBJECT_RE.test(line)) return 'branch_or_worktree_delete'
+  for (const line of lines) {
+    // Clauses that ask for a text fix drop out; the rest of the line still counts.
+    const asks = line.split(CLAUSE_SPLIT_RE).filter((c) => !TEXT_FIX_RE.test(c))
+    if (asks.some((c) => OVERCLOCK_RE.test(c) || (HARDWARE_RE.test(c) && HARDWARE_CHANGE_RE.test(c)))) return 'display_or_clock'
+    // The verb and its object may sit on both sides of a split word (刪除合併後的分支): judge them together.
+    const rest = asks.join(' ')
+    if (DELETE_RE.test(rest) && BRANCH_OBJECT_RE.test(rest)) return 'branch_or_worktree_delete'
   }
   return null
 }

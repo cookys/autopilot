@@ -1722,24 +1722,24 @@ printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44G","state":"open","title":"
 out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
 assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-8: outer-layer 不要自動開 refuses an opted-in ticket'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44G'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-8: outer-deny ticket is not a candidate'; fi
-# ---- hand-in reminder for a merged ticket, and the progress-text merge (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -----
+# ---- hand-in reminder for a merged ticket, and the merge_sha field (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -----
 # A ticket the merged-check calls merged while its status has NOT ended is work the responsible
 # seat still owes, and this sweep used to record one `merged` reason and move on: 2026-12-31, six
 # seats swept 33 such tickets and no seat ever heard. The seat walk now leaves one comment on the
 # ticket naming the merge commit and the receipt conditions still missing.
 #   · the pair (ticket, merge commit) is reminded once EVER — the ledger is the memory.
 #   · --dry-run posts NOTHING and writes no ledger row; it only lists who would be reminded.
-#   · a merge registered only in the progress text counts only when the commit is genuinely on
-#     origin/develop; a commit that is not there is "not merged" and the original flow continues.
+#   · a merge registered only in merge_sha counts only when the commit is genuinely on
+#     origin/develop; ticket prose never counts; a commit that is not there is "not merged" and the original flow continues.
 # Negative controls (each one measured red, then green again):
 #   · drop the handin_remind call from the merged branch  -> H-2 red (and everything after it)
 #   · drop the `return 0` under the dry-run listing        -> H-3 red (the dry run posts for real)
 #   · key the ledger on the id instead of (id, commit)     -> H-5 red (a repeat round re-posts)
-#   · let the progress text count a sha off origin/develop -> H-7 red
+#   · let merge_sha count when it is off origin/develop -> H-7 red
 HANDIN_DIR="$TEST_TMP/handin"
 mkdir -p "$HANDIN_DIR/state"
 HANDIN_TICKET=01HHHHHHHHHHHHHHHHHHHHHHHH
-# The merged-check must be the REAL one here: the progress-text reading is the thing under test.
+# The merged-check must be the REAL one here: the merge_sha reading is the thing under test.
 HANDIN_CHECK="${HANDIN_CHECK_OVERRIDE:-$REPO_ROOT/scripts/check-fleet-task-merged.js}"
 # A bare repo is enough — the check reads objects and refs, never a working tree.
 HANDIN_REPO="$TEST_TMP/handin-repo.git"
@@ -1778,8 +1778,8 @@ STUB
 chmod +x "$HANDIN_DIR/fleet"
 printf '%s\n' '[{"task_id":"'"$HANDIN_TICKET"'","state":"open","priority":"P1","title":"merged, not handed in","refill_ok":true}]' > "$HANDIN_DIR/queue"
 : > "$HANDIN_DIR/comments"
-handin_show() { # <id> <progress line> [state] -> the ticket's show json (no [land], no Pinned:, no Used:)
-  printf '%s\n' '{"task":{"id":"'"$1"'","state":"'"${3:-in_progress}"'","title":"merged, not handed in","comments":[{"text":"'"$2"'"}]}}' > "$HANDIN_DIR/show"
+handin_show() { # <id> <comment text> [state] [merge_sha] -> the ticket's show json
+  printf '%s\n' '{"task":{"id":"'"$1"'","state":"'"${3:-in_progress}"'","title":"merged, not handed in","merge_sha":"'"${4:-}"'","comments":[{"text":"'"$2"'"}]}}' > "$HANDIN_DIR/show"
 }
 handin_run() { # <extra args...> -> one sweep against the hand-in repo, with its own state dir
   AUTOPILOT_FLEET_BIN="$HANDIN_DIR/fleet" \
@@ -1791,11 +1791,11 @@ handin_run() { # <extra args...> -> one sweep against the hand-in repo, with its
 }
 handin_comments() { grep -c "$HANDIN_TICKET" "$HANDIN_DIR/comments" 2>/dev/null || true; }
 printf 'alpha\t%s\n' "$HANDIN_REPO" > "$HANDIN_DIR/state/refill-sweep-seats.tsv"
-handin_show "$HANDIN_TICKET" "已併 develop：$HANDIN_SHORT → 合併提交 $HANDIN_SHORT"
-# H-1: the progress text alone (no merge field anywhere) is enough to judge this ticket merged.
+handin_show "$HANDIN_TICKET" ok in_progress "$HANDIN_SHORT"
+# H-1: merge_sha alone (no Fleet-Task trailer anywhere) is enough to judge this ticket merged.
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h1.err")"; handin_rc=$?
 assert_eq "$handin_rc" '0' 'H-1: dry-run exits 0'
-assert_contains "$out" '"reason":"merged"' 'H-1: a progress-text merge with no merge field reads as merged'
+assert_contains "$out" '"reason":"merged"' 'H-1: a registered merge_sha with no trailer reads as merged'
 # H-2: the listing names the ticket, the responsible seat and the merge commit.
 assert_contains "$(cat "$HANDIN_DIR/h1.err")" "handin reminder listed (dry run, not posted) task=$HANDIN_TICKET" 'H-2: the dry run lists who would be reminded'
 assert_contains "$(cat "$HANDIN_DIR/h1.err")" "commits=$HANDIN_SHORT" 'H-2: the listing names the merge commit'
@@ -1819,7 +1819,7 @@ assert_eq "$(handin_comments)" '1' 'H-5: a repeat round with the same merge comm
 HANDIN_MERGE2="$(handin_commit "merge second lane" "$HANDIN_LANE")"
 git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_MERGE2" 2>/dev/null
 HANDIN_SHORT2="${HANDIN_MERGE2:0:8}"
-handin_show "$HANDIN_TICKET" "已併 develop：$HANDIN_SHORT2 → 合併提交 $HANDIN_SHORT2"
+handin_show "$HANDIN_TICKET" ok in_progress "$HANDIN_SHORT2"
 out="$(handin_run --json 2>/dev/null)"
 assert_eq "$(handin_comments)" '2' 'H-6: a new merge commit reminds again'
 assert_eq "$(grep -c "$HANDIN_SHORT2" "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv" 2>/dev/null || true)" '1' 'H-6: the new pair is recorded in the ledger'
@@ -1843,25 +1843,30 @@ handin_show "$HANDIN_TICKET" 'Pinned:\nUsed:'
 out="$(handin_run --json 2>/dev/null)"
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b2: an empty Pinned: is still missing'
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Used: 使用證據' 'H-6b2: an empty Used: is still missing'
+# H-6b3: an earlier reminder that lists the missing pin is not itself pin evidence.
+rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
+handin_show "$HANDIN_TICKET" '[refill] 已合併待交件：合併提交 0000000；還缺收件條件：Pinned:/Pin: not-needed 上線讀回。'
+out="$(handin_run --json 2>/dev/null)"
+assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b3: the pin is still listed as missing'
 # H-6c: the ledger is lost, but the ticket already carries the reminder comment: nothing is posted again.
 rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_TICKET" "[refill] 已合併待交件：合併提交 $HANDIN_T1,$HANDIN_T2；還缺收件條件：無。"
 out="$(handin_run --json 2>/dev/null)"
 assert_eq "$(handin_comments)" '0' 'H-6c: a reminder already on the ticket is not posted again'
 git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_MERGE2" 2>/dev/null
-# H-7 (counter-example): the progress text names a commit that is NOT on origin/develop. That is
+# H-7 (counter-example): merge_sha names a commit that is NOT on origin/develop. That is
 # not a merge: no merged reason, no reminder, the ticket keeps the original flow.
 : > "$HANDIN_DIR/comments"
-handin_show "$HANDIN_TICKET" "已併 develop：$HANDIN_OFF_SHORT → 合併提交 $HANDIN_OFF_SHORT"
+handin_show "$HANDIN_TICKET" ok in_progress "$HANDIN_OFF_SHORT"
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h7.err")"
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.reasons.some(r=>r.reason==="merged")?1:0)' "$out"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'H-7: a commit off origin/develop is not merged'; fi
 assert_not_contains "$(cat "$HANDIN_DIR/h7.err")" 'handin reminder' 'H-7: a commit off origin/develop reminds nobody'
 assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-7: a commit off origin/develop posts nothing'
-# H-8 (counter-example): merge prose with no sha at all is also not a merge.
-handin_show "$HANDIN_TICKET" "等 reviewer 併進去再說"
+# H-8 (counter-example): prose naming a commit that IS on origin/develop is not a merge without merge_sha.
+handin_show "$HANDIN_TICKET" "已併 develop：合併提交 $HANDIN_SHORT2"
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h8.err")"
-if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.reasons.some(r=>r.reason==="merged")?1:0)' "$out"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'H-8: merge prose with no sha is not merged'; fi
-assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-8: merge prose with no sha posts nothing'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.reasons.some(r=>r.reason==="merged")?1:0)' "$out"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'H-8: merge prose alone is not merged'; fi
+assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-8: merge prose alone posts nothing'
 # H9 — no hyphen on purpose: the hyphenated spelling of this label is a retired
 # stage-graph id, and check-stage-vocab.js (run by check-canonical-invariants.sh)
 # flags it in every shipped file, test label included. The other hand-in labels
@@ -1871,12 +1876,12 @@ assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-8: merge prose 
 HANDIN_ENDED=01KKKKKKKKKKKKKKKKKKKKKKKK
 printf '%s\n' '[{"task_id":"'"$HANDIN_ENDED"'","state":"open","priority":"P1","title":"ended ticket","refill_ok":true}]' > "$HANDIN_DIR/queue"
 : > "$HANDIN_DIR/comments"
-handin_show "$HANDIN_ENDED" "已併 develop：$HANDIN_SHORT2 → 合併提交 $HANDIN_SHORT2" done
+handin_show "$HANDIN_ENDED" ok done "$HANDIN_SHORT2"
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h9.err")"
 assert_contains "$out" '"reason":"merged"' 'H9: an ended ticket still reads as merged (the check is about the commit)'
 assert_not_contains "$(cat "$HANDIN_DIR/h9.err")" 'handin reminder' 'H9: an ended ticket is not reminded'
 # Control: the SAME ticket with a status that has not ended IS reminded, on the same commit.
-handin_show "$HANDIN_ENDED" "已併 develop：$HANDIN_SHORT2 → 合併提交 $HANDIN_SHORT2" in_progress
+handin_show "$HANDIN_ENDED" ok in_progress "$HANDIN_SHORT2"
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h10.err")"
 assert_contains "$(cat "$HANDIN_DIR/h10.err")" "task=$HANDIN_ENDED" 'H-10: the same ticket with an unended status is listed for a reminder'
 finalize_test

@@ -93,32 +93,6 @@ function showJson(over) {
 
 // ---- the pure text parsers --------------------------------------------------------------------------------
 
-test('progressMergeShas: 合併提交 is the only sha taken from its line, order is kept, duplicates collapse', () => {
-  assert.deepEqual(
-    mod.progressMergeShas('已併 develop：50dbb397 → 合併提交 98a083cf'),
-    ['98a083cf'],
-    'an explicit merge commit is the only claim on its line; the base sha proves nothing',
-  );
-  assert.deepEqual(mod.progressMergeShas('已併進 develop：abc1234\nmerged as def5678'), ['abc1234', 'def5678']);
-  assert.deepEqual(mod.progressMergeShas('merge abc1234 then def5678'), [], 'no claim that it happened');
-  // The same sha twice is one candidate; a line without 併/merge contributes nothing.
-  assert.deepEqual(mod.progressMergeShas('已併 98a083cf；再次合併提交 98a083cf'), ['98a083cf']);
-  assert.deepEqual(mod.progressMergeShas('分支 50dbb397 還在審查'), [], 'no 併/merge wording: nothing counts');
-  assert.deepEqual(mod.progressMergeShas(''), []);
-});
-
-test('registeredMergeSha: the merge field wins over the [land] line, and an absent field is empty', () => {
-  assert.equal(mod.registeredMergeSha({ task: { merge_commit: '98a083cf' } }), '98a083cf');
-  assert.equal(
-    mod.registeredMergeSha({ task: { comments: [{ text: '[land] merge=98a083cf target=develop cleanup=ok train=none' }] } }),
-    '98a083cf',
-  );
-  // A filled field that is no sha (`pending`) is not a merge, but it is not empty either: no progress fallback.
-  assert.equal(mod.registeredMergeSha({ task: { merge_commit: 'not-a-sha' } }), null);
-  assert.equal(mod.registeredMergeSha({ task: {} }), '');
-  assert.equal(mod.registeredMergeSha(null), '');
-});
-
 // ---- the git-backed answer ----------------------------------------------------------------------------------
 
 test('the trailer answer is unchanged: a Fleet-Task commit on the target is merged', (t) => {
@@ -132,41 +106,12 @@ test('the trailer answer is unchanged: a Fleet-Task commit on the target is merg
   assert.ok(j.commits.includes(sha.slice(0, 7)), j.commits.join());
 });
 
-test('progress text with the merge sha on develop reads merged', (t) => {
-  const repo = initRepo(t);
-  const sha = commitOn(repo, 'landed.txt', 'land it without any trailer');
-  const file = path.join(HOME, 'cfm-progress.json');
-  writeFileSync(file, JSON.stringify({
-    task: { task_id: TASK, comments: [{ text: `已併 develop：${sha.slice(0, 8)} → 合併提交 ${sha.slice(0, 8)}` }] },
-  }));
-  t.after(() => rmSync(file, { force: true }));
-  const r = run(repo, ['--task-show', file]);
-  assert.equal(r.status, 3, r.stderr);
-  const j = JSON.parse(r.stdout);
-  assert.equal(j.merged, true);
-  assertShape(j, true);
-  assert.ok(j.commits.includes(sha), j.commits.join());
-});
-
 test('反例 1: a sha the target does not carry is NOT merged', (t) => {
   const repo = initRepo(t);
   const sha = commitOffDevelop(repo, 'unlanded.txt', 'work on a branch that never landed');
   const show = { task_id: TASK, progress: `已併 develop：${sha.slice(0, 8)} → 合併提交 ${sha.slice(0, 8)}` };
   const file = path.join(HOME, `cfm-unlanded-${sha.slice(0, 8)}.json`);
   writeFileSync(file, JSON.stringify({ task: show }));
-  t.after(() => rmSync(file, { force: true }));
-  const r = run(repo, ['--task-show', file]);
-  assert.equal(r.status, 0, r.stdout);
-  const j = JSON.parse(r.stdout);
-  assertShape(j, false);
-  assert.deepEqual(j.commits, []);
-});
-
-test('反例 2: a sha with no 併/merge wording is NOT merged even when it is on the target', (t) => {
-  const repo = initRepo(t);
-  const sha = commitOn(repo, 'landed.txt', 'land it');
-  const file = path.join(HOME, 'cfm-nowording.json');
-  writeFileSync(file, JSON.stringify({ task: { task_id: TASK, progress: `提交 ${sha.slice(0, 8)} 處理中` } }));
   t.after(() => rmSync(file, { force: true }));
   const r = run(repo, ['--task-show', file]);
   assert.equal(r.status, 0, r.stdout);
@@ -191,7 +136,7 @@ test('the registered merge field counts when it sits on the target', (t) => {
   const repo = initRepo(t);
   const sha = commitOn(repo, 'landed.txt', 'land it');
   const file = path.join(HOME, 'cfm-field.json');
-  writeFileSync(file, JSON.stringify({ task: { task_id: TASK, merge_commit: sha } }));
+  writeFileSync(file, JSON.stringify({ task: { task_id: TASK, merge_sha: sha } }));
   t.after(() => rmSync(file, { force: true }));
   const r = run(repo, ['--task-show', file]);
   assert.equal(r.status, 3, r.stdout);
@@ -232,27 +177,23 @@ test('shaOnTarget answers yes / no / unknown and never merges on unknown', (t) =
   assert.equal(mod.shaOnTarget(repo, 'develop', offSha).verdict, 'no');
 });
 
-test('a base on develop never stands in for a merge commit that is not there', (t) => {
+test('registeredMergeSha reads merge_sha and nothing else', () => {
+  assert.equal(mod.registeredMergeSha({ task: { merge_sha: '98a083cf' } }), '98a083cf');
+  assert.equal(mod.registeredMergeSha({ merge_sha: '98a083cf' }), '98a083cf');
+  for (const v of [{ merge_sha: 'pending' }, { merge_sha: null }, { progress: '已併 develop：98a083cf' }, null]) {
+    assert.equal(mod.registeredMergeSha({ task: v }), '');
+  }
+});
+
+test('ticket prose is never a merge, even when it names a commit on the target', (t) => {
   const repo = initRepo(t);
-  const base = commitOn(repo, 'base.txt', 'base').slice(0, 8);
-  const off = commitOffDevelop(repo, 'off.txt', 'off develop').slice(0, 8);
-  const file = path.join(HOME, 'cfm-base.json');
+  const sha = commitOn(repo, 'landed.txt', 'land it').slice(0, 8);
+  const file = path.join(HOME, 'cfm-prose.json');
   t.after(() => rmSync(file, { force: true }));
-  for (const text of [`已併 develop：${base} → 合併提交 ${off}`, `還沒併，底 ${base}`, `預計合併提交 ${base}，等待審查`, `not merged yet, base ${base}`, `merge blocked, base ${base}, branch ${off}`]) {
-    writeFileSync(file, JSON.stringify({ task: { task_id: TASK, progress: text } }));
+  for (const text of [`已併 develop：合併提交 ${sha}`, `請確認合併提交 ${sha} 是否包含此修改`, `還沒併，底 ${sha}`]) {
+    writeFileSync(file, JSON.stringify({ task: { task_id: TASK, merge_sha: null, progress: text, comments: [{ text }] } }));
     const r = run(repo, ['--task-show', file]);
     assert.equal(r.status, 0, text);
     assertShape(JSON.parse(r.stdout), false);
   }
-});
-
-test('a filled merge field that is not a sha blocks the progress fallback', (t) => {
-  const repo = initRepo(t);
-  const sha = commitOn(repo, 'landed.txt', 'land it').slice(0, 8);
-  const file = path.join(HOME, 'cfm-pending.json');
-  t.after(() => rmSync(file, { force: true }));
-  writeFileSync(file, JSON.stringify({ task: { task_id: TASK, merge_commit: 'pending', progress: `已併 develop：${sha}` } }));
-  const r = run(repo, ['--task-show', file]);
-  assert.equal(r.status, 0, r.stdout);
-  assertShape(JSON.parse(r.stdout), false);
 });

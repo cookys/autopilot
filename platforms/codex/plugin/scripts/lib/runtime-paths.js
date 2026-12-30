@@ -568,24 +568,28 @@ function _procReferences(candidates, ctx, deps) {
   const note = (target, pid, why) => {
     const t = canonical(target);
     if (!t) return false;
+    let any = false;
     for (const p of candidates) {
       const r = real.get(p);
-      if ((t === r || t.startsWith(r + P.sep)) && !byPath.has(p)) { byPath.set(p, { pid, why }); return true; }
+      if ((t === r || t.startsWith(r + P.sep)) && !byPath.has(p)) { byPath.set(p, { pid, why }); any = true; }
     }
-    return false;
+    return any;
   };
   // A text field (cmdline, environ) can only be compared by spelling — whatever the process
-  // wrote, raw or canonical, without resolution.
+  // wrote, raw or canonical, without resolution. EVERY candidate the text names is returned
+  // (at most one entry each; the raw spelling is preferred when both are spelled): one field
+  // can name more than one live sandbox, and a missed second name would reap it.
   const named = (text) => {
     const t = String(text || '');
-    if (!t) return null;
+    if (!t) return [];
+    const hits = [];
     for (const p of candidates) {
       if (byPath.has(p)) continue;
       for (const spell of [p, real.get(p)]) {
-        if (spell && t.includes(spell)) return { p, spell };
+        if (spell && t.includes(spell)) { hits.push({ p, spell }); break; }
       }
     }
-    return null;
+    return hits;
   };
   const readField = (file) => { try { return f.readFileSync(file, 'utf8'); } catch (_e) { return null; } };
   // The kernel escapes four characters in mountinfo's two path fields (the mount root and the
@@ -704,7 +708,7 @@ function _procReferences(candidates, ctx, deps) {
         for (const p of candidates) {
           if (byPath.has(p)) continue;
           const key = (hostKeys.get(p) || []).find((k) => k.device === m.device && atOrUnder(m.root, k.root));
-          if (key) { byPath.set(p, { pid, why: `its bind mount root ${m.root} on device ${key.device}` }); break; }
+          if (key) { byPath.set(p, { pid, why: `its bind mount root ${m.root} on device ${key.device}` }); }
         }
       }
     }
@@ -718,9 +722,9 @@ function _procReferences(candidates, ctx, deps) {
     // cmdline and environ reference the directory by spelling: the arm's own command line
     // names the bind source, its environment names the scratch TMPDIR.
     const cmd = readField(P.join(base, 'cmdline'));
-    if (cmd !== null) { answered = true; const hit = named(cmd); if (hit) byPath.set(hit.p, { pid, why: `its command line names ${hit.spell}` }); }
+    if (cmd !== null) { answered = true; for (const hit of named(cmd)) byPath.set(hit.p, { pid, why: `its command line names ${hit.spell}` }); }
     const env = readField(P.join(base, 'environ'));
-    if (env !== null) { answered = true; const hit = named(env); if (hit) byPath.set(hit.p, { pid, why: `its environment names ${hit.spell}` }); }
+    if (env !== null) { answered = true; for (const hit of named(env)) byPath.set(hit.p, { pid, why: `its environment names ${hit.spell}` }); }
     try {
       for (const fd of f.readdirSync(P.join(base, 'fd'))) {
         let target;

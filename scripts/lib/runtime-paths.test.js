@@ -888,6 +888,63 @@ test('reapStaleSandboxTmpdirs: a directory spelled in a pid\'s cmdline or enviro
   assert.match(r.skipped.find((s) => s.path === byEnv).reason, /environment/);
 });
 
+// ---- review round b9 MUST-FIX: named-all-hits ----
+// ONE text field can name MORE THAN ONE live sandbox candidate (a cmdline that binds two
+// scratch dirs, an environ that carries two): the old first-hit scan recorded only the first
+// and the sweep reaped the second, still live, directory from under its process.
+test('reapStaleSandboxTmpdirs: a cmdline that names two candidates keeps both, each named by the pid', () => {
+  const root = fixture();
+  const byCmd1 = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const byCmd2 = path.join(root, 'dispatch-hetero-sandbox-CMD2');
+  fs.mkdirSync(byCmd1, { mode: 0o700 });
+  fs.mkdirSync(byCmd2, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd1}\0${byCmd1}\0--bind\0${byCmd2}\0${byCmd2}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one cmdline are referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd1, byCmd2].sort());
+  for (const s of r.skipped) {
+    assert.match(s.reason, /4242/, s.reason);
+    assert.match(s.reason, /command line/, s.reason);
+  }
+});
+
+test('reapStaleSandboxTmpdirs: an environ that names two candidates keeps both, each named by the pid', () => {
+  const root = fixture();
+  const byEnv1 = path.join(root, 'dispatch-hetero-examseal-ENV1');
+  const byEnv2 = path.join(root, 'dispatch-hetero-examseal-ENV2');
+  fs.mkdirSync(byEnv1, { mode: 0o700 });
+  fs.mkdirSync(byEnv2, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv1}\0EXTRA=${byEnv2}\0TERM=xterm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one environ are referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byEnv1, byEnv2].sort());
+  for (const s of r.skipped) {
+    assert.match(s.reason, /4243/, s.reason);
+    assert.match(s.reason, /environment/, s.reason);
+  }
+});
+
+// The negative of the same shape: naming one candidate must not shield a sibling.
+test('reapStaleSandboxTmpdirs: a cmdline that names one candidate reaps the other unnamed one', () => {
+  const root = fixture();
+  const byCmd = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEAD');
+  fs.mkdirSync(byCmd, { mode: 0o700 });
+  fs.mkdirSync(stale, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'the candidate the cmdline does not spell is not referenced');
+  assert.strictEqual(fs.existsSync(byCmd), true);
+  assert.deepStrictEqual(r.skipped.map((s) => s.path), [byCmd]);
+  assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
+});
+
 // ---- review round 3 MUST-FIX: proc-self-masks-eperm ----
 // The reaper's own pid is always readable, so `inspected` is always >= 1 and a same-uid peer
 // whose cwd/fd an LSM or container policy hides (EACCES/EPERM) read as inspected-and-idle:
@@ -925,7 +982,7 @@ test('reapStaleSandboxTmpdirs: an EACCES foreign-uid daemon is ignored (not ours
   fs.mkdirSync(daemon, { mode: 0o700 });
   const denied = new Error(`EACCES: permission denied, readlink '${path.join(daemon, 'cwd')}'`);
   denied.code = 'EACCES';
-  const o = overlay({ [daemon]: { uid: 0 } }); // a root daemon: its uid is not ours
+  const o = overlay({ [daemon]: { uid: OTHER } }); // a foreign daemon: OTHER is never this process's uid, root or not
   const masked = Object.assign(Object.create(o.fs), {
     readlinkSync: (p) => { if (p === path.join(daemon, 'cwd')) throw denied; return o.fs.readlinkSync(p); },
   });

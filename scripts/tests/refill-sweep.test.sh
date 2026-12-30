@@ -540,6 +540,23 @@ for reason in no_title escalation_template wait_expired last_fail; do
 done
 assert_not_contains "$out" '"reason":"umbrella"' 'parent with completed child is eligible'
 assert_not_contains "$out" '"reason":"open_child"' 'parent with running child is eligible'
+# ---- refused admission: the ticket was not started, so the next round may still start it ----
+# 2026-12-31: one refused water-level round recorded the version as failed; every later round then read it as settled.
+NS_DIR="$TEST_TMP/not-started"; mkdir -p "$NS_DIR"
+NS_TICKET=01NNNNNNNNNNNNNNNNNNNNNNNN
+for f in queue locks board; do cp "$FAKE_DIR/$f" "$NS_DIR/$f.keep"; done
+cp -r "$AUTOPILOT_STATE_DIR" "$NS_DIR/state"
+printf '%s\n' "[{\"task_id\":\"$NS_TICKET\",\"state\":\"queued\",\"size\":\"S\",\"title\":\"refused once\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
+make_locks 0; board_live 0
+printf '#!/usr/bin/env bash\necho "refill: skip task=x reason=merged_check_unreadable"\necho "TARGET_NOT_STARTED reason=no_eligible"\n' > "$NS_DIR/refuse"; chmod +x "$NS_DIR/refuse"
+ns_sweep() { AUTOPILOT_STATE_DIR="$NS_DIR/state" REFILL_SWEEP_REFILL_SH="$1" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json 2>&1; }
+out="$(ns_sweep "$NS_DIR/refuse")"
+assert_contains "$out" "no start task=$NS_TICKET" 'not-started: the first round is refused'
+assert_contains "$out" 'reason=merged_check_unreadable' 'not-started: the refusal names its reason'
+out="$(ns_sweep "$FAKE_DIR/refill")"
+assert_not_contains "$out" '"reason":"settled"' 'not-started: a refused ticket is not settled'
+assert_contains "$out" "started task=$NS_TICKET" 'not-started: the next round starts it'
+for f in queue locks board; do cp "$NS_DIR/$f.keep" "$FAKE_DIR/$f"; done
 # ---- queued candidacy (PM 01MA0PMT7K point 4): task_requeue returns a ticket to `queued`, and the
 # sweep must pick it up alongside `open` in the same P0/P1/oldest order. The assignee read already
 # returns every state, so no separate queued-by-state query exists — only the candidate filter and

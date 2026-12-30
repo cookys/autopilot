@@ -75,6 +75,10 @@ test('no denied records prints all zero, exit 0', () => {
 
 test('bad arguments exit 2', () => {
   assert.equal(run(['--old', 'x']).status, 2);
+  const { d, oldG, newG } = setup();
+  const r = run(['--projects-dir', d, '--old', oldG, '--new', newG, '--samples', '--json']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--samples needs a value/);
   assert.equal(run(['--projects-dir', '/nonexistent-xyz', '--old', 'x', '--new', 'y']).status, 2);
 });
 

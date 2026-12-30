@@ -25,7 +25,7 @@ function parseArgs(argv) {
   const o = { days: 14, json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    const next = () => { if (i + 1 >= argv.length || argv[i + 1] === undefined) usageError(`${a} needs a value`); return argv[++i]; };
+    const next = () => { if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) usageError(`${a} needs a value`); return argv[++i]; };
     if (a === '--projects-dir') o.projectsDir = next();
     else if (a === '--days') { o.days = Number(next()); if (!Number.isFinite(o.days) || o.days <= 0) usageError('--days must be positive'); }
     else if (a === '--old') o.old = next();

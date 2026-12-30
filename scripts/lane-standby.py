@@ -53,7 +53,11 @@ def atomic_write(path, text):
 
 def try_lock(path, timeout=0):
     """fcntl.flock 排他鎖；鎖檔建好後永不刪除、永不被 os.replace 換走，
-    故 flock 始終作用在同一 inode。回傳 fd 或 None。"""
+    故 flock 始終作用在同一 inode。回傳 fd 或 None。
+
+    queue 寫入協定：本 repo 唯一 queue 寫入者是 lane-standby 本身，
+    一律先取 queue_lock_path 穩定鎖檔再讀寫 queue；任何外部寫入者
+    也必須走同一 queue_lock_path，不得直接改 queue 檔。"""
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
@@ -157,21 +161,19 @@ def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-def _has_pending_work(cfg, state):
-    """pending 空時，仍需跑完整輪的例外：未算過且已終態的 placed、或新進
-    bad_path 的自家件。沒有就零副作用直接退出。"""
-    for short in state.get("placed", {}):
-        if short in state.get("counted", {}):
-            continue
-        data = load_json(os.path.join(cfg.get("results_dir", ""), short + ".impl.json"), None)
-        if isinstance(data, dict) and data.get("status") and data["status"] not in NON_TERMINAL:
-            return True
-    if cfg.get("bad_path"):
-        bad = read_lines(cfg["bad_path"])
-        new = bad[state.get("bad_count", 0):] if len(bad) > state.get("bad_count", 0) else []
-        if any((ln.split() or [""])[0] in state.get("placed", {}) for ln in new):
-            return True
-    return False
+def reconcile_intents(state, state_path):
+    """崩潰補登：只以 state 的持久化意圖清單補登 placed，絕不以 queue
+    現有列推論擁有權（queue 列可能已被消費者移除、或屬其他 producer）。
+    意圖清單空時完全不碰任何檔案。回傳是否寫了 state。"""
+    intents = state.get("intents") or []
+    if not intents:
+        return False
+    for it in intents:
+        if isinstance(it, dict) and it.get("short") and it["short"] not in state.setdefault("placed", {}):
+            state["placed"][it["short"]] = {"engine": it.get("engine"), "placed_at": it.get("placed_at") or now_iso()}
+    state["intents"] = []
+    atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1) + "\n")
+    return True
 
 
 def main():
@@ -190,7 +192,7 @@ def main():
     state.setdefault("placed", {}); state.setdefault("counted", {})
     state.setdefault("fail_streak", 0); state.setdefault("fail_buffer", [])
     state.setdefault("bad_count", 0); state.setdefault("notified", {})
-    state.setdefault("last_run", None)
+    state.setdefault("intents", []); state.setdefault("last_run", None)
 
     if o.status:
         stopped = os.path.exists(cfg["stop_path"]) if cfg.get("stop_path") else False
@@ -221,10 +223,18 @@ def main():
 
     if o.dry_run:
         return run_round(cfg, state, True, state_path, None)
-    # 零副作用快退：停止檔存在或 pending 空且無待算工作時，不建鎖檔/狀態/日誌、不跑 harvest。
+    # 例外：有未補登意圖時只做意圖補登（只存 state，不跑 harvest、不建
+    # queue 鎖），然後退出；意圖清單空時完全不碰任何檔案。
+    if state.get("intents"):
+        try:
+            reconcile_intents(state, state_path)
+        except OSError:
+            return 1
+        return 0
+    # 零副作用快退：停止檔存在或 pending 空時，不建鎖檔/狀態/日誌、不跑 harvest。
     if cfg.get("stop_path") and os.path.exists(cfg["stop_path"]):
         return 0
-    if cfg.get("pending_path") and not read_lines(cfg["pending_path"]) and not _has_pending_work(cfg, state):
+    if cfg.get("pending_path") and not read_lines(cfg["pending_path"]):
         return 0
     lock_fd = try_lock(state_path + ".lock")
     if lock_fd is None:
@@ -244,13 +254,15 @@ def run_round(cfg, state, dry, state_path, lock_fd):
     errors = []
     now_dt = datetime.datetime.now(datetime.timezone.utc).astimezone()
 
-    # 崩潰補登：queue 已寫但 placed 未存時，重跑以 queue 為準補登（queue 是
-    # 放件事實的落盤憑據），避免自家件被退卻不觸發停機。
-    if not dry and cfg.get("queue_path"):
-        for ln in read_lines(cfg["queue_path"]):
-            f = ln.split()
-            if len(f) >= 5 and f[0] not in state["placed"]:
-                state["placed"][f[0]] = {"engine": f[4], "placed_at": now_iso()}
+    # 崩潰補登：只以持久化意圖清單補登 placed（放件前已落盤），
+    # 絕不以 queue 現有列推論擁有權。
+    if not dry:
+        state.setdefault("intents", [])
+        try:
+            reconcile_intents(state, state_path)
+        except OSError as e:
+            errors.append({"cmd": "intent_reconcile", "rc": None, "error": str(e)})
+            return finish(save=False)
 
     def persist_flag(key):
         """通知去重旗標先落盤再通知；寫入失敗回 False，呼叫端不得通知/宣告成功。"""
@@ -464,21 +476,35 @@ def run_round(cfg, state, dry, state_path, lock_fd):
         if dry:
             qlines = read_lines(cfg["queue_path"]) if cfg.get("queue_path") else []
         chosen, drop_idx, bad_idx = select(pend, qlines)
+        bad_retained = False
         if bad_idx and not dry:
-            # 去重旗標先落盤再追加 .bad：追加後崩潰重跑憑旗標不重複追加/通知；
-            # 旗標寫不下時不追加、不通知，finish 會回非零。
+            # 可回復搬移：先 append 到 .bad 並 fsync，再存去重旗標；
+            # 旗標存失敗時不得移除 pending 列（pending 移除只在下方
+            # pending 寫回路徑，且 .bad append 成功後才算數）。
+            # 重跑時以 .bad 內容比對：已在 .bad 中的列不重複 append/通知，
+            # 旗標（批次內容雜湊）只作加速提示，不單獨抑制。
             bad_rows = [pend[i] for i in bad_idx]
+            existing_bad = set(read_lines(cfg["pending_path"] + ".bad"))
+            fresh = [r for r in bad_rows if r not in existing_bad]
             bkey = "bad_moved:" + hashlib.sha256("\n".join(bad_rows).encode()).hexdigest()
-            if not state["notified"].get(bkey) and persist_flag(bkey):
+            if fresh:
                 try:
                     with open(cfg["pending_path"] + ".bad", "a", encoding="utf-8") as bf:
-                        for row in bad_rows: bf.write(row + "\n")
+                        for row in fresh: bf.write(row + "\n")
+                        bf.flush(); os.fsync(bf.fileno())
                 except OSError as e:
                     errors.append({"cmd": "bad_append", "rc": None, "error": str(e)})
-                    state["notified"].pop(bkey, None)
+                    bad_retained = True  # append 失敗：保留 pending 列
                 else:
-                    do_notify("bad format rows moved to pending.bad")
-        drop_idx.update(i for i, _ in chosen); drop_idx.update(bad_idx)
+                    if persist_flag(bkey):
+                        do_notify("bad format rows moved to pending.bad")
+                    else:
+                        bad_retained = True  # 旗標存失敗：不得移除 pending 列
+            elif not state["notified"].get(bkey):
+                persist_flag(bkey)  # 已在 .bad 中：不重複 append/通知，旗標僅補記
+        drop_idx.update(i for i, _ in chosen)
+        if not bad_retained:
+            drop_idx.update(bad_idx)
         remaining_lines = [ln for j, ln in enumerate(pend) if j not in drop_idx]
         if not chosen:
             if drop_idx and not dry:
@@ -487,15 +513,29 @@ def run_round(cfg, state, dry, state_path, lock_fd):
         if dry:
             print(json.dumps({"dry_run": True, "would_place": [[f[0], f[4]] for _, f in chosen]}))
             return finish(save=False)
+        # 放件前先把意圖（短名、引擎）以 atomic_write 寫入 state；寫不下
+        # 不得放件。queue/pending 落盤後再把意圖轉 placed 並存檔。
+        state["intents"] = [{"short": f[0], "engine": f[4], "placed_at": now_iso()}
+                             for _, f in chosen]
+        try:
+            atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1) + "\n")
+        except OSError as e:
+            errors.append({"cmd": "intent_save", "rc": None, "error": str(e)})
+            state["intents"] = []  # 意圖未落盤：不留未放件的意圖
+            return finish()
         for _, f in chosen:
             shutil.copyfile(os.path.join(cfg["briefs_src_dir"], f[0] + ".md"),
                             os.path.join(cfg["briefs_dst_dir"], f[0] + ".md"))
         atomic_write(cfg["queue_path"], "\n".join(qlines + [pend[i] for i, _ in chosen]) + "\n")
         atomic_write(cfg["pending_path"], "".join(ln + "\n" for ln in remaining_lines))
-        # queue/pending 落盤後立即存 placed，把崩潰窗口縮到兩次寫入之間；
-        # 窗口內崩潰由開頭的 queue 補登兜底。
+        # 僅測試用停頓點：queue/pending 已落盤、placed 未存時停住，
+        # 供 SIGKILL 崩潰窗口 probe 抓取。LANE_STANDBY_PAUSE_AFTER_QUEUE=秒數
+        if os.environ.get("LANE_STANDBY_PAUSE_AFTER_QUEUE"):
+            try: time.sleep(float(os.environ["LANE_STANDBY_PAUSE_AFTER_QUEUE"]))
+            except ValueError: pass
         for _, f in chosen:
             state["placed"][f[0]] = {"engine": f[4], "placed_at": now_iso()}
+        state["intents"] = []
         try:
             atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1) + "\n")
         except OSError as e:

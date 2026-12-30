@@ -63,9 +63,12 @@ class Env:
     def brief(self, short):
         (self.d / "src" / f"{short}.md").write_text(f"# {short}\n", encoding="utf-8")
 
-    def run(self, *args):
+    def run(self, *args, env=None):
+        import os as _os
+        e = dict(_os.environ)
+        if env: e.update(env)
         return subprocess.run([sys.executable, str(SCRIPT), "--config", str(self.d / "cfg.json"), *args],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env=e)
 
     def queue(self):
         p = self.d / "queue.txt"
@@ -80,7 +83,7 @@ class Env:
 
     def seed_placed(self, shorts, results):
         st = {"placed": {s: "a3b" for s in shorts}, "counted": {}, "fail_streak": 0,
-              "fail_buffer": [], "bad_count": 0, "notified": {}, "last_run": None}
+              "fail_buffer": [], "bad_count": 0, "notified": {}, "intents": [], "last_run": None}
         (self.d / "state.json").write_text(json.dumps(st))
         for s, status in results.items():
             (self.d / "results" / f"{s}.impl.json").write_text(json.dumps({"status": status}))
@@ -163,6 +166,7 @@ class StandbyTest(unittest.TestCase):
         e = self.env
         e.seed_placed([f"f{i}" for i in range(5)],
                       {f"f{i}": "failed" for i in range(4)} | {"f4": "committed"})
+        e.brief("pend1"); e.add_pending([e.row("pend1")])
         e.run(); self.assertFalse((e.d / "stop").exists())  # 只有一輪不止
         e.seed_placed([f"f{i}" for i in range(5)] + [f"g{i}" for i in range(5)],
                       {f"f{i}": "failed" for i in range(4)} | {"f4": "committed",
@@ -170,11 +174,13 @@ class StandbyTest(unittest.TestCase):
         # counted 已被上一輪算過的 f* 需重置：直接重寫 counted 為空、保留 placed
         st = e.state(); st["fail_streak"] = 1  # 上一輪留下的連續超標計數
         (e.d / "state.json").write_text(json.dumps(st))
+        e.brief("pend2"); e.add_pending([e.row("pend2")])
         e.run(); self.assertTrue((e.d / "stop").exists())
 
     def test_fail_min_samples_merges(self):
         e = self.env
         e.seed_placed(["a1", "a2", "a3"], {"a1": "failed", "a2": "failed", "a3": "failed"})
+        e.brief("pend1"); e.add_pending([e.row("pend1")])
         e.run()
         self.assertEqual(e.state()["fail_streak"], 0)
         self.assertEqual(len(e.state()["fail_buffer"]), 3)
@@ -183,6 +189,7 @@ class StandbyTest(unittest.TestCase):
         (e.d / "state.json").write_text(json.dumps(st))
         for s in ("a4", "a5"):
             (e.d / "results" / f"{s}.impl.json").write_text(json.dumps({"status": "failed"}))
+        e.brief("pend2"); e.add_pending([e.row("pend2")])
         e.run()
         self.assertEqual(e.state()["fail_streak"], 1)
         self.assertFalse((e.d / "stop").exists())
@@ -190,9 +197,11 @@ class StandbyTest(unittest.TestCase):
     def test_bad_own_stops_other_not(self):
         e = self.env
         e.seed_placed(["own1"], {})
+        e.brief("pend1"); e.add_pending([e.row("pend1")])
         (e.d / "bad.txt").write_text("other1 /c x 01M x a3b M s\n")
         e.run(); self.assertFalse((e.d / "stop").exists())
         with open(e.d / "bad.txt", "a") as f: f.write("own1 /c x 01M x a3b M s\n")
+        e.brief("pend2"); e.add_pending([e.row("pend2")])
         e.run(); self.assertTrue((e.d / "stop").exists())
 
     def test_duplicate_dropped(self):
@@ -356,19 +365,98 @@ class StandbyTest(unittest.TestCase):
         (e.d / "state.json").write_text(json.dumps(st))
         (e.d / "results" / "old1.impl.json").write_text(
             json.dumps({"status": "failed", "ended_at": (start + timedelta(minutes=30)).isoformat()}))
-        e.add_pending([])
+        e.brief("pend1"); e.add_pending([e.row("pend1")])
         e.run(); e.run()
         self.assertEqual((e.d / "pending.txt.replay").read_text().splitlines(), ["old1"])
         self.assertEqual(e.state()["fail_buffer"], [])
         self.assertFalse((e.d / "stop").exists())
 
-    def test_crash_after_queue_reconciles_placed(self):
-        # 1: queue 已寫、placed 未存時崩潰，重跑補登 placed。
+    def test_crash_after_queue_reconciles_placed_from_intents(self):
+        # 1: queue 已寫、placed 未存但意圖已落盤時，重跑只以意圖補登 placed。
         e = self.env; e.brief("j1")
         e.add_pending([e.row("j1")])
         (e.d / "queue.txt").write_text(e.row("j1") + "\n")
+        (e.d / "state.json").write_text(json.dumps(
+            {"placed": {}, "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0,
+             "notified": {}, "last_run": None,
+             "intents": [{"short": "j1", "engine": "a3b", "placed_at": "2026-12-30T00:00:00+00:00"}]}))
         e.run()
         self.assertEqual(e.state().get("placed", {}).get("j1", {}).get("engine"), "a3b")
+        self.assertEqual(e.state().get("intents"), [])
+        self.assertEqual(len(e.queue()), 1)
+
+    def test_queue_row_without_intent_not_owned(self):
+        # 1: queue 有列但無意圖（屬其他 producer）不得被推論為自家 placed。
+        e = self.env
+        (e.d / "queue.txt").write_text(e.row("foreign1") + "\n")
+        e.add_pending([])
+        e.run()
+        self.assertNotIn("foreign1", e.state().get("placed", {}))
+
+    def test_intent_reconcile_empty_pending_no_harvest(self):
+        # 2: pending 空但有未補登意圖：只存 state 補登，不跑 harvest、不建 queue 鎖。
+        e = self.env; e.add_pending([])
+        e.cfg["harvest_cmd"] = [sys.executable, "-c",
+                                "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('x')", str(e.d / "harvest.ran")]
+        e.write_cfg()
+        (e.d / "state.json").write_text(json.dumps(
+            {"placed": {}, "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0,
+             "notified": {}, "last_run": None,
+             "intents": [{"short": "j9", "engine": "glm", "placed_at": "2026-12-30T00:00:00+00:00"}]}))
+        e.run()
+        self.assertEqual(e.state()["placed"]["j9"]["engine"], "glm")
+        self.assertFalse((e.d / "harvest.ran").exists())
+        self.assertFalse((e.d / "queue.lock").exists())
+        self.assertFalse((e.d / "log.jsonl").exists())
+
+    def test_sigkill_after_queue_reconciles_intent_no_duplicate(self):
+        # 6: 子行程在 queue 落盤後 placed 存檔前 SIGKILL，重跑補登且不重複放件。
+        import signal
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        import os as _os
+        env = dict(_os.environ); env["LANE_STANDBY_PAUSE_AFTER_QUEUE"] = "30"
+        p = subprocess.Popen([sys.executable, str(SCRIPT), "--config", str(e.d / "cfg.json")],
+                             stdout=subprocess.PIPE, text=True, env=env)
+        deadline = time.time() + 20
+        while time.time() < deadline and not (e.d / "queue.txt").exists():
+            time.sleep(0.1)
+        self.assertTrue((e.d / "queue.txt").exists(), "queue 未在停頓點前落盤")
+        time.sleep(0.3)  # 確保已進入 placed 存檔前的停頓點
+        p.send_signal(signal.SIGKILL); p.wait(timeout=10)
+        self.assertEqual(len(e.queue()), 1)
+        self.assertTrue(e.state().get("intents"), "崩潰時意圖應仍在 state")
+        self.assertNotIn("j1", e.state().get("placed", {}))
+        e.run()  # pending 空：只做意圖補登
+        self.assertEqual(e.state()["placed"]["j1"]["engine"], "a3b")
+        self.assertEqual(len(e.queue()), 1)
+        e.brief("j2"); e.add_pending([e.row("j2")]); e.run()
+        self.assertEqual(sorted(q.split()[0] for q in e.queue()), ["j1", "j2"])
+
+    def test_intent_save_failure_no_place(self):
+        # 1: 意圖寫不下時不得放件。
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        (e.d / "state.json").mkdir()
+        r = e.run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((e.d / "queue.txt").exists())
+
+    def test_queue_lock_second_try_fails_inode_stable(self):
+        # 4: 持有鎖期間第二次 try_lock 失敗；queue 換檔後 queue_lock_path inode 不變。
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        holder = self.lock_holder(e.d / "queue.lock", 3)
+        try:
+            time.sleep(0.4)
+            code = ("import fcntl,sys; f=open(sys.argv[1],'a+'); "
+                    "fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)")
+            r = subprocess.run([sys.executable, "-c", code, str(e.d / "queue.lock")],
+                               capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(r.returncode, 0)  # 第二次取得失敗
+        finally:
+            holder.terminate(); holder.wait()
+        before = (e.d / "queue.lock").stat().st_ino
+        e.run()
+        self.assertEqual((e.d / "queue.lock").stat().st_ino, before)
+        self.assertEqual(len(e.queue()), 1)
 
     def test_same_batch_duplicate_short_placed_once(self):
         # 2: 同批兩列同短名只放一次。
@@ -424,14 +512,36 @@ class StandbyTest(unittest.TestCase):
         self.assertEqual(len((e.d / "pending.txt.bad").read_text().splitlines()), 1)
         self.assertFalse(e.notify_log.exists())
 
-    def test_bad_move_state_save_failure_no_append(self):
-        # 6: 旗標寫入失敗不得靜默宣告成功：不追加 .bad、不通知、回非零。
+    def test_bad_move_flag_save_failure_keeps_pending(self):
+        # 3: append 先行，旗標存失敗時 .bad 已有列、pending 列保留、不通知、回非零。
         e = self.env; e.brief("bad1")
-        e.add_pending(["bad1 /c short 01M a3b M s"])
+        bad_row = "bad1 /c short 01M a3b M s"
+        e.add_pending([bad_row])
         (e.d / "state.json").mkdir()  # atomic_write(state) 必然失敗
         r = e.run()
         self.assertNotEqual(r.returncode, 0)
-        self.assertFalse((e.d / "pending.txt.bad").exists())
+        self.assertEqual((e.d / "pending.txt.bad").read_text().splitlines(), [bad_row])
+        self.assertEqual(e.pending(), [bad_row])
+        self.assertFalse(e.notify_log.exists())
+
+    def test_bad_already_in_bad_content_no_duplicate(self):
+        # 3: 列已在 .bad（無旗標）重跑：以內容比對不重複 append/通知，pending 清掉。
+        e = self.env; e.brief("bad1")
+        bad_row = "bad1 /c short 01M a3b M s"
+        e.add_pending([bad_row])
+        (e.d / "pending.txt.bad").write_text(bad_row + "\n")
+        e.run()
+        self.assertEqual(len((e.d / "pending.txt.bad").read_text().splitlines()), 1)
+        self.assertEqual(e.pending(), [])
+        self.assertFalse(e.notify_log.exists())
+
+    def test_state_save_failure_no_notify(self):
+        # 5: state 存失敗不得通知（旗標先存再通知）。
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        e.cfg["disk_min_gib"] = 10 ** 9; e.write_cfg()
+        (e.d / "state.json").mkdir()
+        r = e.run()
+        self.assertNotEqual(r.returncode, 0)
         self.assertFalse(e.notify_log.exists())
 
     def test_status_shows_pause(self):

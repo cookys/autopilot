@@ -10357,40 +10357,48 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       fi
       unset _digest_recheck _digest_recheck_ok
     fi
-    # Queue (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): re-acquire until the wall-clock
-    # deadline, then exit 75 naming the holder. The deadline is checked BEFORE every
-    # retry acquire, so a passed deadline never buys one more acquire RPC; the first
-    # attempt always runs (WAIT=0: deadline == SECONDS, one attempt, then exit 75).
-    _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"
-    [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
+    _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"; [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
     _digest_deadline=$((SECONDS + _digest_wait))
-    _digest_tried=0 _digest_last_holder=""
+    _digest_pre_holder_rc=0
+    _digest_pre_holder="$(printf '%s\n' "${_digest_pre:-}" | node -e '
+  const s = require("fs").readFileSync(0, "utf8");
+  const want = "digest:" + process.argv[1];
+  let held = null;
+  for (const line of s.split(/\n/)) {
+    if (!line.trim()) continue;
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.name === want && (!o.state || o.state === "ACTIVE")) held = o;
+  }
+  if (!held) { try { const v = JSON.parse(s); for (const o of Array.isArray(v) ? v : [v]) { if (o && o.name === want && (!o.state || o.state === "ACTIVE")) held = o; } } catch {} }
+  if (!held) process.exit(1);
+  const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+  process.stdout.write(one(held.holder));
+' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_pre_holder_rc=$?
+    if [ "$_digest_pre_holder_rc" -eq 0 ] && [ -n "$_digest_pre_holder" ]; then
+      _digest_confirmed=1
+      _digest_last_holder="$_digest_pre_holder"
+    fi
+    unset _digest_pre_holder _digest_pre_holder_rc
     while :; do
-      if [ "$_digest_tried" -eq 1 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
-        echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_last_holder}; the ticket is already being dispatched — refusing to start" >&2
-        printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_last_holder"
-        exit 75
-      fi
-    # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
-    # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
-    # how long a leaked name blocks a refill.
-    _digest_out="$(_fleet_run_nolock timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
-    case "$_digest_out" in
-      "acquired:"*)
-        DIGEST_LOCK_NAME="digest:${FLEET_TASK_RESOLVED}"
-        DIGEST_LOCK_HOLDER="${_digest_out#*holder=}"
-        [ "$DIGEST_LOCK_HOLDER" != "$_digest_out" ] || DIGEST_LOCK_HOLDER=""
-        DIGEST_LOCK_HOLDER="${DIGEST_LOCK_HOLDER%% *}"
-        # Early signals must exit through the existing EXIT cleanup, before abort_dispatch exists.
-        # AFTER_RUN_SIGNALLED marks the interrupt so the lane hook writes unknown, never calls.
-        trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
-        trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
-        trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
-        break
-        ;;
-      *)
-        _digest_holder_rc=0
-        _digest_holder="$(printf '%s\n' "$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" | node -e '
+      _digest_out="$(_fleet_run_nolock timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
+      case "$_digest_out" in
+        "acquired:"*)
+          DIGEST_LOCK_NAME="digest:${FLEET_TASK_RESOLVED}"
+          DIGEST_LOCK_HOLDER="${_digest_out#*holder=}"
+          [ "$DIGEST_LOCK_HOLDER" != "$_digest_out" ] || DIGEST_LOCK_HOLDER=""
+          DIGEST_LOCK_HOLDER="${DIGEST_LOCK_HOLDER%% *}"
+          # Early signals must exit through the existing EXIT cleanup, before abort_dispatch exists.
+          # AFTER_RUN_SIGNALLED marks the interrupt so the lane hook writes unknown, never calls.
+          trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+          trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+          trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
+          break
+          ;;
+        *)
+          _digest_list_rc=0
+          _digest_list_raw="$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_list_rc=$?
+          _digest_holder_rc=0
+          _digest_holder="$(printf '%s\n' "$_digest_list_raw" | node -e '
   const s = require("fs").readFileSync(0, "utf8");
   const want = "digest:" + process.argv[1];
   let held = null;
@@ -10404,21 +10412,43 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(one(held.holder));
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
-        if [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
-          _digest_last_holder="$_digest_holder"
-          # Held: retry until _digest_deadline (checked at the loop top before the
-          # next acquire); past the deadline the loop top exits 75 naming this holder.
-          [ "$SECONDS" -lt "$_digest_deadline" ] && sleep 2
-          _digest_tried=1
-          continue
-        fi
-        echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
-        break
-        ;;
-    esac
+          unset _digest_list_raw
+          if [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
+            _digest_confirmed=1
+            _digest_last_holder="$_digest_holder"
+            if [ "$_digest_waiting" -eq 0 ]; then
+              echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
+              # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
+              # NO inline call here (review r2 fix): the parent STILL HOLDS the ticket flock on
+              # _ticket_lock_fd and the EXIT trap has not run yet, so a child closing its own copy
+              # of the fd cannot release the parent's lock — and the one inline call would set
+              # FLEET_RELAY_DONE, making cleanup skip the relay after it closes the fds for real.
+              # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
+              # ticket fds close: the relay's flock -n probe then sees the lock free.
+              printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
+              exit 75
+            fi
+            # Waiting on confirmed contention: a readable holder only refreshes the
+            # last-known holder; keep waiting until the deadline below.
+          elif [ "$_digest_confirmed" -ne 1 ]; then
+            echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
+            break
+          fi
+          # Confirmed contention with an unusable list answer (or a refreshed holder
+          # while waiting): treat as still held — retry the acquire until the deadline.
+          _digest_waiting=1
+          if [ "$SECONDS" -ge "$_digest_deadline" ]; then
+            echo "digest-lock: digest:${FLEET_TASK_RESOLVED} still held by ${_digest_last_holder:-unknown}; refusing to start (reason: digest_lock_held)" >&2
+            printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","reason":"digest_lock_held"}\n' "$FLEET_TASK_RESOLVED" "$_digest_last_holder"
+            exit 75
+          fi
+          sleep "$_digest_poll"
+          ;;
+      esac
     done
   fi
 fi
+
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" ] && . "$_HETERO_AEE_DIR/lib/agent-event-emit.sh" && {
@@ -17274,6 +17304,37 @@ _wt_creation_test_checkpoint() {
   esac
 }
 
+# Re-judge a branch whose `git worktree add -b` failed with "already exists": the ref
+# may have appeared (a concurrent dispatch created it) between the pre-check and the
+# add. Sets _WT_REJUDGE_STATE to free|held|missing and, for held, _WT_REJUDGE_HOLDER
+# to the worktree path checking the branch out. Occupancy is decided ONLY by the
+# porcelain `branch refs/heads/<branch>` line, never by a localized git error string.
+_wt_rejudge_existing_branch() { # $1 branch
+  _WT_REJUDGE_STATE="missing"
+  _WT_REJUDGE_HOLDER=""
+  git show-ref --verify --quiet "refs/heads/$1" 2>/dev/null || return 0
+  local _wt_rj_path="" _wt_rj_record
+  while IFS= read -r -d '' _wt_rj_record; do
+    case "$_wt_rj_record" in
+      'worktree '*) _wt_rj_path="${_wt_rj_record#worktree }" ;;
+      "branch refs/heads/$1") _WT_REJUDGE_STATE="held"; _WT_REJUDGE_HOLDER="$_wt_rj_path"; return 0 ;;
+    esac
+  done < <(git worktree list --porcelain -z 2>/dev/null)
+  _WT_REJUDGE_STATE="free"
+}
+
+# Attach to a pre-existing branch WITHOUT -b (the ref is never re-created or deleted:
+# REUSE_BRANCH_TIP_RESOLVED guards _wt_lock_fail's ref cleanup, and the per-attempt
+# base becomes the branch tip, as on the --reuse-branch attach path).
+_wt_add_existing_branch() { # $1 branch
+  REUSE_BRANCH_PRE_TIP="$(git rev-parse --verify --quiet "refs/heads/$1^{commit}" 2>/dev/null || true)"
+  [ -n "$REUSE_BRANCH_PRE_TIP" ] || _wt_lock_fail "branch vanished before worktree attach: $1"
+  REUSE_BRANCH_TIP_RESOLVED=1
+  if ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$1"; then
+    _wt_lock_fail "git worktree add failed"
+  fi
+}
+
 _wt_lock_fail() {
   # This path runs before the worker starts, but external state can still race
   # marker/lock setup. Never force-remove newly dirty data, and delete the ref
@@ -17877,52 +17938,38 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ]; then
-  _wt_add_out=""
   _wt_add_rc=0
   _wt_add_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" 2>&1)" || _wt_add_rc=$?
   if [ "$_wt_add_rc" -ne 0 ]; then
-    # Occupancy wait (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): while another worktree
-    # checks the branch out, every -b retry fails forever. Wait up to
-    # AUTOPILOT_WORKTREE_WAIT (default 60 s, 0 = immediate die with the old message),
-    # re-probing every 2 s; once the branch is free, attach without -b (the reuse
-    # path's shape). Still held at the deadline: die naming the holder worktree.
-    _wt_wait="${AUTOPILOT_WORKTREE_WAIT:-60}"
-    [[ "$_wt_wait" =~ ^[0-9]+$ ]] || _wt_wait=60
-    _wt_holder="" _wt_path=""
-    while IFS= read -r -d '' _wt_rec; do
-      case "$_wt_rec" in
-        'worktree '*) _wt_path="${_wt_rec#worktree }" ;;
-        "branch refs/heads/$BRANCH") _wt_holder="$_wt_path"; break ;;
-      esac
-    done < <(git worktree list --porcelain -z 2>/dev/null)
-    _wt_waited=0
-    if [ "$_wt_wait" -gt 0 ] && { [ -n "$_wt_holder" ] || printf '%s' "$_wt_add_out" | grep -q "already checked out"; }; then
-      _wt_waited=1
-      _wt_deadline=$((SECONDS + _wt_wait))
-      while [ "$SECONDS" -lt "$_wt_deadline" ]; do
-        sleep 2
-        _wt_holder="" _wt_path=""
-        while IFS= read -r -d '' _wt_rec; do
-          case "$_wt_rec" in
-            'worktree '*) _wt_path="${_wt_rec#worktree }" ;;
-            "branch refs/heads/$BRANCH") _wt_holder="$_wt_path"; break ;;
-          esac
-        done < <(git worktree list --porcelain -z 2>/dev/null)
-        if [ -z "$_wt_holder" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-          if sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" >/dev/null 2>&1; then
-            _wt_add_rc=0
-            break
-          fi
+    # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
+    # even when dir creation fails (verified 2026-06-22). Reap it before bailing —
+    # unless the failure is "already exists": a concurrent dispatch may have created
+    # the branch since the pre-check, and that pre-existing ref is not ours to reap.
+    if printf '%s' "$_wt_add_out" | grep -qi 'already exists'; then
+      _wt_rejudge_existing_branch "$BRANCH"
+      if [ "$_WT_REJUDGE_STATE" = "free" ]; then
+        _wt_add_existing_branch "$BRANCH"
+      elif [ "$_WT_REJUDGE_STATE" = "held" ]; then
+        _wt_wait="${AUTOPILOT_WORKTREE_WAIT:-60}"; [[ "$_wt_wait" =~ ^[0-9]+$ ]] || _wt_wait=60
+        sleep "$_wt_wait"
+        _wt_rejudge_existing_branch "$BRANCH"
+        if [ "$_WT_REJUDGE_STATE" = "free" ]; then
+          _wt_add_existing_branch "$BRANCH"
+        elif [ "$_WT_REJUDGE_STATE" = "held" ]; then
+          # The branch is pre-existing (checked out elsewhere): guard its ref
+          # from _wt_lock_fail's fresh-branch ref cleanup before dying.
+          REUSE_BRANCH_PRE_TIP="$(git rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
+          REUSE_BRANCH_TIP_RESOLVED=1
+          _wt_lock_fail "branch $BRANCH is checked out in worktree $_WT_REJUDGE_HOLDER; refusing to attach a second worktree"
+        elif ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+          # Ref vanished during the wait: retry -b once, as first attempted.
+          _wt_lock_fail "git worktree add failed"
         fi
-      done
-    fi
-    if [ "$_wt_add_rc" -ne 0 ]; then
-      # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
-      # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
-      [ -n "$_wt_add_out" ] && printf '%s\n' "$_wt_add_out" >&2
-      if [ "$_wt_waited" -eq 1 ] && [ -n "$_wt_holder" ]; then
-        die_precondition "git worktree add failed: $BRANCH already checked out in $_wt_holder (waited ${_wt_wait}s)"
+      elif ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+        # Ref not visible at the first probe: retry -b once, as first attempted.
+        _wt_lock_fail "git worktree add failed"
       fi
+    else
       _wt_lock_fail "git worktree add failed"
     fi
   fi

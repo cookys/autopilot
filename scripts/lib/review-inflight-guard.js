@@ -7,9 +7,13 @@
 // reviewer every time (2026-12-30: task 01MAKR2MQWD241R4T6S3KGD50Q reviewed
 // 21 times in ~2h; each re-dispatch used fresh prompt/diff temp files, so the
 // prompt_file-keyed duplicate count in wait-dispatch-results.js never matched).
-// The dedup key is fleet_task + reviewed head (the manifest `head`/`read_sha`),
-// NOT the prompt file. A new head after a fix is a different review and is
-// allowed; the same head is not.
+// The dedup key is fleet_task + reviewed head + reviewing house
+// (runner+model, the manifest `runner`/`model`), NOT the prompt file. A
+// second house reviewing the same head is independent evidence (root tools
+// need two non-author houses), so it is allowed; the same house re-reviewing
+// the same head is not. A new head after a fix is a different review and is
+// allowed; the same head is not. Callers that pass no --runner/--model fall
+// back to the task+head key.
 //
 // Refuse (exit 3, reason on stdout) when a prior manifest for the same
 // fleet_task+head is either:
@@ -21,7 +25,7 @@
 // Unreadable manifests are skipped, never fatal. No fleet_task or no head
 // => no key to dedup on => allow (exit 0).
 // Usage: node review-inflight-guard.js --runs-dir D --fleet-task T --head H
-//          [--self-pid P] [--self-run-id R]
+//          [--self-pid P] [--self-run-id R] [--runner R] [--model M]
 const fs = require('fs');
 const path = require('path');
 
@@ -34,6 +38,8 @@ function parse(argv) {
     else if (k === '--head') out.head = argv[++i];
     else if (k === '--self-pid') out.selfPid = Number(argv[++i]);
     else if (k === '--self-run-id') out.selfRunId = argv[++i];
+    else if (k === '--runner') out.runner = argv[++i];
+    else if (k === '--model') out.model = argv[++i];
     else { process.stderr.write(`review-inflight-guard: unknown argument ${k}\n`); process.exit(2); }
   }
   return out;
@@ -62,6 +68,11 @@ function main() {
     if (o.selfRunId && row.run_id === o.selfRunId) continue;
     if (row.role !== 'reviewer') continue;
     if (row.fleet_task !== o.task || headOf(row) !== o.head) continue;
+    // Per-house key: a prior run by a different runner/model is independent
+    // evidence, not a duplicate. Rows without the named field cannot prove
+    // they are the same house, so they do not block.
+    if (o.runner && row.runner !== o.runner) continue;
+    if (o.model && row.model !== o.model) continue;
     const ended = row.ended_epoch;
     const inFlight = ended === null || ended === undefined || ended === '' || Number(ended) === 0;
     if (inFlight && Number.isInteger(row.pid) && row.pid !== o.selfPid && pidAlive(row.pid)) {

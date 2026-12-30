@@ -3627,6 +3627,11 @@ remove_own_worktree_after_release() {
 preserve_committed_in_main_repo() {
   local wt="$1" commit="$2" ref="$3" wt_common="$4"
   local main="" main_common="" main_src="" wt_src="" resolved=""
+  # Clear the object-store env too: an inherited GIT_OBJECT_DIRECTORY /
+  # GIT_ALTERNATE_OBJECT_DIRECTORIES (e.g. pointing at the disposable tree's
+  # objects) would let fetch/verification "succeed" against objects outside
+  # the main repo's own store, then the tree removal would lose the commit.
+  local -a penv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
   _DISPATCH_REMOVE_REASON=commit_unreadable_in_main_repo
   [ -n "$commit" ] && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
   [ -n "$wt_common" ] || return 1
@@ -3638,10 +3643,10 @@ preserve_committed_in_main_repo() {
   [ -n "$main_common" ] || return 1
   if [ "$main_common" = "$wt_common" ]; then
     # Same object store: the archive ref already lives in the main repo.
-    [ "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
-    resolved="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$main" rev-parse --verify "$ref^{commit}" 2>/dev/null)" || resolved=""
+    [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+    resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "$ref^{commit}" 2>/dev/null)" || resolved=""
     if [ "$resolved" != "$commit" ]; then
-      resolved="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" || resolved=""
+      resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" || resolved=""
     fi
     [ "$resolved" = "$commit" ] || return 1
     return 0
@@ -3649,13 +3654,13 @@ preserve_committed_in_main_repo() {
   # Separate clones: pull ONLY the archive ref into a local ref of the main repo.
   main_src="$(cd "$main" 2>/dev/null && pwd -P)" || main_src="$main_common"
   wt_src="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_src="$wt"
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  "${penv[@]}" \
     GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
     git -C "$main" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
     fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
     "$wt_src" "$ref:refs/autopilot-preserved/${commit}" >/dev/null 2>&1 || return 1
-  [ "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
-  [ "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" = "$commit" ] || return 1
+  [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+  [ "$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" = "$commit" ] || return 1
   return 0
 }
 
@@ -23959,7 +23964,7 @@ _emit_question_waiting_event() {
 _repo_root_common_git_dir() {
   local d="$1" g=""
   [ -n "$d" ] && [ -d "$d" ] || return 1
-  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
     git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
   [ -n "$g" ] || return 1
   case "$g" in

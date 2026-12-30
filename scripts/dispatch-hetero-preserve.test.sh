@@ -120,5 +120,24 @@ check "no-main rc" "1" "$rc"
 check "no-main reason" "$REASON" "${_DISPATCH_REMOVE_REASON:-}"
 check "no-main: tree kept" "1" "$([ -d "$wt" ] && echo 1 || echo 0)"
 
+# --- case 5: inherited object-store env must not fool the verification ---------
+# GIT_OBJECT_DIRECTORY / GIT_ALTERNATE_OBJECT_DIRECTORIES pointing at the
+# disposable tree's object store would let an unguarded fetch/verify "succeed"
+# against objects outside the main repo; the preserve step clears both, so a
+# fresh commit must land in the MAIN repo's OWN object store.
+printf 'second\n' > "$wt/second.txt"
+git -C "$wt" add second.txt
+git -C "$wt" commit -q -m "second commit that must survive too"
+sha2="$(git -C "$wt" rev-parse HEAD)"
+git -C "$wt" update-ref "$ref" "$sha2"
+REPO_ROOT="$main" MAIN_CHECKOUT="" IDENTITY_REPO_ROOT="" CONSUMING_REPO_ROOT=""
+export GIT_OBJECT_DIRECTORY="$wt_common/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$wt_common/objects"
+_DISPATCH_REMOVE_REASON=""
+preserve_committed_in_main_repo "$wt" "$sha2" "$ref" "$wt_common"; rc=$?
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+check "inherited-object-store rc" "0" "$rc"
+check "inherited-object-store: main OWN store has the commit" "commit" \
+  "$(env -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$main" cat-file -t "$sha2" 2>/dev/null || echo missing)"
+
 if [ "$fail" -eq 0 ]; then echo "PASS: dispatch-hetero preserve_committed_in_main_repo"; fi
 exit "$fail"

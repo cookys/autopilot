@@ -453,6 +453,37 @@ test('an explicitly empty slots URL disables the gateway query', async () => {
   } finally { srv.close(); }
 });
 
+test('the slots query carries the endpoint key: 401 without it, the free count with it (PM 01MB32HSAFDVT5KP5W6M9Y79KF (B))', async () => {
+  const TOKEN = 'slots-test-token';
+  const requests = [];
+  const srv = http.createServer((req, res) => {
+    requests.push({ auth: req.headers.authorization || '', apiKey: req.headers['x-api-key'] || '' });
+    const gated = req.headers.authorization === `Bearer ${TOKEN}` && req.headers['x-api-key'] === TOKEN;
+    if (!gated) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"unauthorized"}'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"free":2,"draining":false}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const env = envAt(srv, { AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: TOKEN });
+    const ok = await slotDecision({ env, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(ok.choose, true, 'the key-carrying read answers the auth-gated gateway');
+    assert.equal(ok.local_slots.free, 2);
+    assert.equal(ok.local_slots.source, 'gateway');
+    assert.equal(requests[0].auth, `Bearer ${TOKEN}`, 'the query sent the key as Bearer');
+    assert.equal(requests[0].apiKey, TOKEN, '...and as x-api-key');
+    // Reverse: the named env var holds no key -> the query is a bare GET -> the
+    // gateway's 401 is the query failure, not a free count.
+    const noKey = { ...env };
+    delete noKey.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN;
+    const denied = await slotDecision({ env: noKey, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(denied.choose, false);
+    assert.equal(denied.reason, 'no_free_slot');
+    assert.equal(denied.detail, 'slot_query_failed:http_401');
+    assert.equal(denied.local_slots.free, null);
+  } finally { srv.close(); }
+});
+
 test('local_slots_cmd may print the gateway JSON', async () => {
   const payload = JSON.stringify({
     endpoints: [{ id: 'gpu-cmd', state: 'up', free_for_caller: 1, models: { qwen: {} } }],

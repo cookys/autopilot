@@ -74,8 +74,9 @@
 # a hangar-seat ticket unreadable through `task show` must not leave every seat without a
 # dispatchable list). When AUTOPILOT_REFILL_PER_SEAT is unset the per-seat cap is the local
 # gateway's free-slot count, read per seat via scripts/lib/local-impl-slot.js (the same reader
-# the dispatch-refill --target path uses); gateway unreadable = no starts for that seat
-# (slots_unreadable). An explicitly set env still wins.
+# the dispatch-refill --target path uses); gateway unreadable no longer stops the seat (PM
+# ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): it opens at its cap (slots_unreadable_fallback) and
+# the gateway lease at dispatch time decides. An explicitly set env still wins.
 # AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
 # A dry run prints measured running, up to three candidates and rejection reasons.
 #
@@ -1867,6 +1868,7 @@ read_live_children() { # once per sweep: every task id with an unfinished child 
   if [ "$raw_rc" -ne 0 ]; then
     live_child_unreadable=1
     live_child_ids=""
+    echo "refill-sweep: child live unreadable (rc=$raw_rc); live_child reported as null, not 0" >&2
     return 0
   fi
   parse_rc=0
@@ -1875,6 +1877,7 @@ read_live_children() { # once per sweep: every task id with an unfinished child 
     refill_record_node_fail shared "node child live" "$parse_rc"
     live_child_unreadable=1
     live_child_ids=""
+    echo "refill-sweep: child live unreadable (rc=$parse_rc); live_child reported as null, not 0" >&2
   fi
 }
 live_child_hit() { # <id> -> 0 when a live child record carries this task id
@@ -2017,7 +2020,7 @@ seat_queue_rows() {
           ? { optin: { list: optinList, listStatus: optinListStatus }, refillSeat, selfOpenedSkipMinutes }
           : { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
-          if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
+          if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason, ...(verdict.detail ? { detail: verdict.detail } : {}) });
           continue;
         }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
@@ -2157,7 +2160,7 @@ prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row o
     // large queue must not pay for a full scan).
     if ((listRes.status === "ok" || listRes.status === "missing") && unmarked > 0) process.exit(0);
     const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-    process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
+    process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, no_refill_optin_unmarked: Number(unmarked) || 0, list_status: listRes.status || "ok" }) + "\n");
     process.exit(10);
   ' "$REFILL_OPTIN_JS" "$queue_file" "$seat"
 }
@@ -2184,43 +2187,22 @@ prescan_no_optin() { # <seat> -> prints no-marked row, rc 0 proceed / 10 early /
 
 # The local gateway's FREE slot count for the sweep's unset-AUTOPILOT_REFILL_PER_SEAT default
 # (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C, config fallback Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS).
-# Same reader as dispatch-refill's target_gateway_free, but with NO env seam set it falls
-# through to the config file via the module's own readConfig/slotsUrl path: local_slots_cmd,
-# then local_slots_url, then the qwen_local origin + /v1/local/slots. An explicitly set env
-# (including an empty AUTOPILOT_LOCAL_SLOTS_URL, per slotsUrl) still wins. Prints the free
-# count and exits 0; unreadable (no seam and no config answer, command/http failure,
-# non-numeric) exits 1 — the caller treats that as slots_unreadable, starts nothing for the
-# seat, and calls the PM (sweep_notify_pm_slots_unreadable) instead of failing silently.
+# The ONE slots reader — the module's acquireLocalSlot (the same read the local dispatch path
+# owns, readConfig for the config fallback): AUTOPILOT_LOCAL_SLOTS_CMD (env, else config
+# local_slots_cmd) first, then the slots URL (env, else config local_slots_url, else the
+# resolved endpoint origin + /v1/local/slots) — the HTTP read carries the endpoint's key, so
+# an auth-gated gateway answers it. Prints the free count and exits 0; unreadable (no read
+# source, command/http failure, non-numeric) exits 1 — the caller then opens the seat at its
+# cap and lets the gateway lease decide at dispatch time (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF
+# (A): an unreadable read no longer starts nothing for the seat; it is a FORECAST, not the gate).
 sweep_gateway_free() {
   node -e '
     const mod = require(process.argv[1]);
     const env = process.env;
-    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
+    // The config file this fallback exists for (local_slots_cmd / local_slots_url):
+    // read through the module so the seam and the read share one config read.
     const cfg = mod.readConfig(env);
-    // Precedence mirrors acquireLocalSlot/slotsUrl: env CMD, then env URL, then
-    // config local_slots_cmd, then config local_slots_url / qwen_local origin.
-    // A config command must never shadow an explicitly set env URL.
-    const envCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : "";
-    const cfgCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? "" : String(cfg.local_slots_cmd || "").trim();
-    const cmd = envCmd || cfgCmd;
-    let read;
-    if (envCmd) {
-      read = Promise.resolve(mod.slotsFromCmd(envCmd, env));
-    } else if (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL")) {
-      const url = String(env.AUTOPILOT_LOCAL_SLOTS_URL).trim();
-      read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
-    } else if (cfgCmd) {
-      read = Promise.resolve(mod.slotsFromCmd(cfgCmd, env));
-    } else {
-      const direct = mod.slotsUrl(cfg, env, "");
-      if (direct) read = mod.slotsFromHttp(direct, env);
-      else {
-        const info = mod.endpointInfo(env, "qwen_local");
-        const url = info && info.baseUrl ? mod.slotsUrl(cfg, env, info.baseUrl) : "";
-        read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
-      }
-    }
-    read.then((slot) => {
+    mod.acquireLocalSlot({ env, cfg }).then((slot) => {
       const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
       if (free === null) process.exit(1);
       process.stdout.write(String(free) + "\n");
@@ -2230,13 +2212,16 @@ sweep_gateway_free() {
 
 # slots_unreadable must not pass silently: one fleet send to :pm naming the seat and the
 # verbatim slots_unreadable text (Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS). Best effort —
-# a failed notify never changes the fail-closed outcome. De-duplicated per sweep process
-# (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line per seat.
+# a failed notify never changes the sweep's outcome. Since the PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A) the seat no longer stops: the line reports the unreadable
+# read and that the seat opened at its cap with the gateway lease deciding. De-duplicated
+# per sweep process (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line
+# per seat.
 sweep_notify_pm_slots_unreadable() { # <seat> <rc>
   local seat="$1" rc="$2"
   case ",${SWEEP_PM_NOTIFIED_SEATS:-}," in *",$seat,"*) return 0 ;; esac
   SWEEP_PM_NOTIFIED_SEATS="${SWEEP_PM_NOTIFIED_SEATS:+$SWEEP_PM_NOTIFIED_SEATS,}$seat"
-  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); no starts this round" >/dev/null 2>&1 || true
+  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); seat opens at its cap, the lease decides" >/dev/null 2>&1 || true
 }
 
 sweep_seat() { # <member>
@@ -2270,7 +2255,21 @@ sweep_seat() { # <member>
   if [ "$_prescan_rc" -eq 10 ]; then
     local _prescan_skipped="${_prescan_out#*\"no_refill_optin_skipped\":}"
     _prescan_skipped="${_prescan_skipped%%[!0-9]*}"
-    echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
+    # The no-marked row names how many of the skipped rows are UNMARKED (the rest are
+    # refill_ok:false / non-boolean): the diagnosis the reasons list gives per row,
+    # collapsed to the seat (01MATKAC9X5G9PBB9PMWDXQ44C).
+    local _prescan_unmarked=""
+    case "$_prescan_out" in
+      *'"no_refill_optin_unmarked":'*)
+        _prescan_unmarked="${_prescan_out#*\"no_refill_optin_unmarked\":}"
+        _prescan_unmarked="${_prescan_unmarked%%[!0-9]*}"
+        ;;
+    esac
+    if [ -n "$_prescan_unmarked" ]; then
+      echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0} unmarked=${_prescan_unmarked}); no scan performed" >&2
+    else
+      echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
+    fi
     [ -n "$_prescan_out" ] && printf '%s\n' "$_prescan_out"
     return 0
   fi
@@ -2506,10 +2505,12 @@ sweep_seat() { # <member>
   # Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C: an unset AUTOPILOT_REFILL_PER_SEAT resolves this
   # seat's cap to capacity_live + the local gateway's FREE slots (same reader as the --target
   # path) — the free count is headroom ON TOP of what is already running, so the in-flight
-  # runs are not deducted twice. Unreadable = slots_unreadable: the seat starts nothing this
-  # round (fail closed) and the row's reasons say why. A seat with an explicitly set cap never
-  # pays for the read. The free count is read here but only folded into cap once capacity_live
-  # is known, below.
+  # runs are not deducted twice. Unreadable no longer starts nothing (PM ruling
+  # 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the seat opens at its cap — capacity_live + MAX_PER_SEAT,
+  # the seat's own headroom bound — and whether it is really full is decided by the gateway
+  # lease at dispatch time; the row's reasons say the forecast was absent. A seat with an
+  # explicitly set cap never pays for the read. The free count is read here but only folded
+  # into cap once capacity_live is known, below.
   local cap="$PER_SEAT" gateway_free="" gateway_rc=0
   if [ -z "$cap" ]; then
     gateway_free="$(sweep_gateway_free)" || gateway_rc=$?
@@ -2527,9 +2528,11 @@ sweep_seat() { # <member>
     if [ -n "$gateway_free" ]; then
       cap=$((capacity_live + gateway_free))
     else
-      cap=""
-      [ -n "$notes" ] || notes="slots_unreadable"
-      echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); no starts this round" >&2
+      # Gateway unreadable: open at the seat cap. cap is NEVER left empty — the lease at
+      # dispatch time is the gate, the forecast is only a forecast.
+      cap=$((capacity_live + MAX_PER_SEAT))
+      [ -n "$notes" ] || notes="slots_unreadable_fallback"
+      echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); seat opens at its cap, the lease decides" >&2
       sweep_notify_pm_slots_unreadable "$seat" "$gateway_rc"
     fi
   fi
@@ -2565,8 +2568,9 @@ sweep_seat() { # <member>
   [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # A capped seat starts nothing this round — the same gate the retired fill loop's
   # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
-  # "no headroom" apart from "no startable ticket". An empty cap (gateway unreadable) fails
-  # closed the same way — unreachable in practice, since that path already named a note.
+  # "no headroom" apart from "no startable ticket". A gateway-unreadable seat already named
+  # a note (slots_unreadable_fallback) and carries a concrete cap, so it never reaches here
+  # with an empty cap.
   if [ -z "$notes" ] && { [ -z "$cap" ] || [ "$capacity_live" -ge "$cap" ]; }; then
     notes="per_seat_cap"
   fi
@@ -2833,17 +2837,24 @@ sweep_seat() { # <member>
       reason_json="$notes_next"
     fi
   fi
+  # The row's live_child is the READ value, not a floor: when the child live read is
+  # unreadable the row reports null with live_child_unreadable (never 0 — a 0 would claim
+  # "no children" on evidence that could not be read). read_live_children is once per sweep,
+  # so calling it here costs nothing when the queue walk already triggered it, and makes the
+  # flag valid even when that walk never did (empty queue).
+  read_live_children
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
-      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
+      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: childUnreadable === "1" ? null : Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
       running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: perSeat === "" ? null : Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
+      ...(childUnreadable === "1" ? { live_child_unreadable: true } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" \
     2>/dev/null
 }
 

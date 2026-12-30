@@ -349,7 +349,12 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const foldHot = docked && !used.has('w')
       ? [<Box key={'hk:w'} width={0} height={0} overflow="hidden"><Button key={'pn:w' + ep} plain hotkey="w" onPress={() => frame.onKey?.({ kind: 'toggle_expand' })}>w</Button></Box>]
       : []
-    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...scrollHot] : null}</Box>
+    // 01MB34RQ: a sent or counting-down card draws no option Button (nor does a letter past its last option), and the host types an
+    // unbound letter into the prompt box, taking the keyboard with it. The boxed frame binds these on its bottom border; so does the dock.
+    const cardHot = docked && page.id === 'decide'
+      ? (['a', 'b', 'c', 'd', 'e'] as const).filter(l => !used.has(l)).map(l => <Box key={'ck:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l} onPress={() => frame.onKey?.(keys[l])}>{l}</Button></Box>)
+      : []
+    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...cardHot, ...scrollHot] : null}</Box>
   }
   if (!box) return <Box {...(epoch > 0 ? { key: 'frame:' + epoch } : {})} flexDirection="column" height={frame.rows}>{rows.map(drawRow)}</Box>
   const rule = GLYPHS.structure.rule

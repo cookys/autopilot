@@ -659,3 +659,15 @@ test('inline class_sites with a bracket inside a quoted path parses whole', () =
   assert.equal(result.ok, true, result.reason);
   assert.deepEqual(result.findings[0].class_sites, ['src/a]b.js:10']);
 });
+
+test('prose mentioning class: does not shadow the standalone class field', () => {
+  const text = [
+    '🟠 [prose-class-shadowing] MUST-FIX the claim says `the class: broken; crashes`',
+    'class: incorrect-crash',
+    'class_sites: a.js:1',
+    'failure_scenario: prose first match would pick broken.',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings[0].class, 'incorrect-crash');
+});

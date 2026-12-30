@@ -175,7 +175,10 @@ function parseClassBlock(block) {
   // class / class_sites may sit inline after prose on the same line
   // ("... prose. class: x; class_sites: [...]; failure_scenario: ..."),
   // not only at line start.
-  const classMatch = /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/i.exec(block);
+  // Prefer a standalone class field at line start; only fall back to an
+  // inline one so prose mentioning "class:" cannot shadow the real field.
+  const classMatch = /(?:^|\n)\s*class\s*[:=]\s*([^\n;]+)/i.exec(block)
+    || /(?:^|[;\s])class\s*[:=]\s*([^\n;]+)/i.exec(block);
   let sites = [];
   const sitesMatch = /class_sites\s*[:=]\s*([^\n]+)/i.exec(block);
   if (sitesMatch) {

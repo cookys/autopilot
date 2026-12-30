@@ -2523,6 +2523,19 @@
       "note": "Path of the fleet binary used by fleet-decision.js, profile-health.js, quota-provider-sync.js and noncq.js send/upload (default: fleet on PATH). Tests point it at a stub."
     },
     {
+      "name": "AUTOPILOT_FLEET_TMUX_ENV_SH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/session-start.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Override path of the fleet online edition's plugins/claude/hooks/tmux-env.sh called by SessionStart (default: resolved by walking the fleet binary realpath ancestors). Tests point it at a stub; a missing file skips silently."
+    },
+    {
       "name": "AUTOPILOT_SEAT_PREFIX",
       "kind": "env",
       "audience": "internal",

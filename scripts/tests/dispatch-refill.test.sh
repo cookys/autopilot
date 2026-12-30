@@ -883,9 +883,10 @@ assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-race (last slot): exac
 assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '2' 'target-race (last slot): both entries wrote their census row'
 # ---- target-gateway-slots: the cap also clamps to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C)
 # cap = min(max(0, N - active - reserved), S, free). The free count comes from the ONE slots
-# reader (scripts/lib/local-impl-slot.js) over the module's own AUTOPILOT_LOCAL_SLOTS_CMD seam;
-# an unreadable read refuses the round (slots_unreadable, fail closed) and a free 0 is a full
-# gateway (slots_full). Negative controls: free 0 and an unreadable read must both stop the round.
+# reader (scripts/lib/local-impl-slot.js) over the module's own seams (env/config command,
+# then the slots URL — the key-carrying read); an unreadable read no longer refuses the round
+# (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)) — the cap stands on headroom / S and the gateway
+# lease at dispatch time decides; a free 0 is a full gateway (slots_full).
 GS1="01T${T22}X" ; GS2="01T${T22}Y" ; GS3="01T${T22}Z"
 install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$GS2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$GS3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
@@ -908,14 +909,19 @@ assert_file_absent "$HOME/target-calls" 'target-gateway (free 0): nothing reache
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-b --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --task "$GS1" 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'target-gateway (pinned, free 0): the round exits 0'
 assert_contains "$out" 'TARGET_NOT_STARTED reason=slots_full' 'target-gateway (pinned, free 0): the pin is refused with the gateway reason'
-# (c) reverse control: an unreadable gateway refuses the whole round — slots_unreadable.
+# (c) reverse control: an unreadable gateway no longer refuses the round (PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the cap stands on headroom / S (here min(5,4)=4), the
+# forecast gap is named on stderr, and the gateway lease at dispatch time decides.
 printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-c --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'target-gateway (unreadable): the round exits 0'
-assert_contains "$out" 'cap=0 started=0 reason=slots_unreadable' 'target-gateway (unreadable): an unreadable free count starts nothing (fail closed)'
-assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"slots_unreadable"' 'target-gateway (unreadable): the census row names it'
-assert_file_absent "$HOME/target-calls" 'target-gateway (unreadable): nothing reached ticket-run'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4 started=0' 'target-gateway (unreadable): the round proceeds on the target cap, not a clamped zero'
+assert_contains "$out" 'reason=ok' 'target-gateway (unreadable): an unreadable forecast is not a refusal'
+assert_not_contains "$out" 'slots_unreadable' 'target-gateway (unreadable): the old fail-closed reason is gone'
+assert_contains "$out" 'gateway free unreadable; proceeding on target cap (lease decides)' 'target-gateway (unreadable): the forecast gap is named on stderr'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"ok"' 'target-gateway (unreadable): the census row is a normal round'
+assert_file_absent "$HOME/target-calls" 'target-gateway (unreadable): dry-run starts nothing'
 # (e) two eligible tickets, gateway free 1: the first starts, the second names
 # slots_full — an eligible ticket the cap leaves behind is never silent.
 printf '%s\n' '{"free":1,"draining":false}' > "$GW_SLOTS_JSON"
@@ -2236,8 +2242,9 @@ STUB
   done
 done
 # ---- single-shot gateway admission: a classic --task start reads the gateway before the lease ----
-# free 0 -> slots_full, exit 0, nothing dispatched; unreadable -> slots_unreadable, exit 0,
-# nothing dispatched; a readable free count dispatches as before (the control).
+# free 0 -> slots_full, exit 0, nothing dispatched; unreadable no longer refuses (PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A)) — the forecast gap is named and the start proceeds to the
+# admission lease, which decides; a readable free count dispatches as before (the control).
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"; rm -f "$HOME/target-calls"
 printf '%s\n' '{"free":0,"draining":false}' > "$TEST_TMP/gw-default.json"
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
@@ -2246,11 +2253,14 @@ assert_eq "$rc" '0' 'single-shot (free 0): exits 0'
 assert_contains "$out" 'refill: slots_full' 'single-shot (free 0): a full gateway names slots_full'
 assert_file_absent "$HOME/target-calls" 'single-shot (free 0): nothing reaches ticket-run'
 rm -f "$HOME/target-calls"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 export AUTOPILOT_LOCAL_SLOTS_CMD="false"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01CCCCCCCCCCCCCCCCCCCCCCCC 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'single-shot (unreadable): exits 0'
-assert_contains "$out" 'refill: slots_unreadable' 'single-shot (unreadable): an unreadable gateway names slots_unreadable'
-assert_file_absent "$HOME/target-calls" 'single-shot (unreadable): nothing reaches ticket-run'
+assert_contains "$out" 'gateway free unreadable; proceeding to lease admission' 'single-shot (unreadable): the forecast gap is named, the lease decides'
+assert_not_contains "$out" 'slots_unreadable' 'single-shot (unreadable): the old fail-closed refusal is gone'
+wait_lines "$HOME/target-calls" 1 || fail 'single-shot (unreadable): the start never reached ticket-run'
+assert_contains "$(cat "$HOME/target-calls")" '01CCCCCCCCCCCCCCCCCCCCCCCC' 'single-shot (unreadable): the admission lease admitted the start'
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-default.json\""
 printf '%s\n' '{"free":9,"draining":false}' > "$TEST_TMP/gw-default.json"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"; rm -f "$HOME/target-calls"

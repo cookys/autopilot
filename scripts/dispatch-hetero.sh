@@ -9834,14 +9834,14 @@ elif declare -F dispatch_size_value >/dev/null 2>&1; then
 fi
 # Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): --size wins, then the
 # task book (the brief header the resolver just read), then the task ticket. When nothing
-# names one, the record says "unknown" with one stderr line — the dispatch itself is never
-# blocked, and the hub-facing sends below keep the empty value (the hub only takes XS|S|M|L|XL).
+# names one, the size falls back to S with one stderr line — the dispatch itself is never
+# blocked, and S is always a hub-valid value.
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
 fi
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
-  DISPATCH_SIZE_VALUE="unknown"
-  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; recording size=unknown" >&2
+  DISPATCH_SIZE_VALUE="S"
+  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; falling back to size=S" >&2
 fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"

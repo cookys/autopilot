@@ -148,7 +148,7 @@ function promptLines(stderr) {
   return String(stderr).split('\n').filter((l) => /已觸發/.test(l) || /不會擋你/.test(l));
 }
 
-test('(b) & (c) the Stop gate PROMPTS twice per session per tier, then stores a machine handoff (never blocks)', () => {
+test('(b) & (c) the Stop gate PROMPTS once per session per tier and never blocks (no hard-block setting exists)', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ context_budget: {} }));
@@ -172,17 +172,14 @@ test('(b) & (c) the Stop gate PROMPTS twice per session per tier, then stores a 
     assert.strictEqual(first.status, 0, first.stderr);
     assert.strictEqual(first.stdout.trim(), '', 'the gate never decides: stdout stays empty');
     assert.match(first.stderr, /已觸發/);
-    // Stop #2: prompts again (Fleet-Task 01MB11SHSSQ9JVTKN1QJVKE63K); Stop #3: machine handoff, silent.
-    const second = runGate();
-    assert.strictEqual(second.status, 0);
-    assert.strictEqual(second.stdout.trim(), '', 'Stop #2 never blocks');
-    assert.ok(promptLines(second.stderr).length >= 1, 'second Stop prompts again');
-    const third = runGate();
-    assert.strictEqual(third.status, 0);
-    assert.strictEqual(third.stdout.trim(), '', 'Stop #3 never blocks');
-    assert.strictEqual(promptLines(third.stderr).length, 0, 'third Stop stores a machine handoff, no prompt');
-    const st = JSON.parse(fs.readFileSync(path.join(stateDir, `${sid}.json`), 'utf8'));
-    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true, 'machine handoff recorded');
+    assert.match(first.stderr, /不會擋你/);
+    // Stops #2..#3: same tier, same session — silent, still never a block.
+    for (let i = 2; i <= 3; i++) {
+      const r = runGate();
+      assert.strictEqual(r.status, 0);
+      assert.strictEqual(r.stdout.trim(), '', `Stop #${i} never blocks`);
+      assert.strictEqual(promptLines(r.stderr).length, 0, `Stop #${i}: the same tier prompts only once`);
+    }
 
     fs.mkdirSync(handoffDir, { recursive: true });
     fs.writeFileSync(path.join(handoffDir, `${sid}.md`), '# handoff\n');
@@ -197,7 +194,7 @@ test('(b) & (c) the Stop gate PROMPTS twice per session per tier, then stores a 
   });
 });
 
-test('(d) with no per-seat setting either, the same prompt-twice then machine handoff applies (no block ladder)', () => {
+test('(d) with no per-seat setting either, the same prompt-once behavior applies (no block ladder)', () => {
   withSandbox((sb) => {
     const configFile = path.join(sb.home, '.autopilot', 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ context_budget: {} }));
@@ -218,15 +215,14 @@ test('(d) with no per-seat setting either, the same prompt-twice then machine ha
     assert.strictEqual(first.status, 0);
     assert.strictEqual(first.stdout.trim(), '', 'the gate never decides: stdout stays empty');
     assert.match(first.stderr, /已觸發/);
+    assert.match(first.stderr, /不會擋你/);
     const second = runGate();
     assert.strictEqual(second.status, 0);
     assert.strictEqual(second.stdout.trim(), '');
-    assert.ok(promptLines(second.stderr).length >= 1, 'second Stop prompts again');
+    assert.strictEqual(promptLines(second.stderr).length, 0, 'the same tier prompts only once');
     const third = runGate();
     assert.strictEqual(third.status, 0);
     assert.strictEqual(third.stdout.trim(), '');
-    assert.strictEqual(promptLines(third.stderr).length, 0, 'third Stop writes the machine handoff file');
-    const st = JSON.parse(fs.readFileSync(path.join(stateDir, `${sid}.json`), 'utf8'));
-    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true, 'machine handoff recorded');
+    assert.strictEqual(promptLines(third.stderr).length, 0);
   });
 });

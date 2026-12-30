@@ -25,13 +25,12 @@ test('cloud selection respects quota and skip order', () => {
     assert.equal(run(80, 20).runner, 'codex');
     assert.equal(run(20, 80).runner, 'agy');
     assert.equal(run(100, 100).runner, 'grok');
-    assert.equal(run(20, 20, 'agy,codex,grok,minimax,kimi,glm').model, 'claude-sonnet-5-6');
+    assert.equal(run(20, 20, 'agy,codex,grok,minimax,kimi').model, 'claude-sonnet-5-6');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('local chains begin with the configured endpoint for each size', () => {
-  // PM 2026-12-30 分流（01MASSMV6GZ）：M 首選 27B（qwen_local）、L 首選 Glimmer（llmgw）。
-  for (const [size, endpoint] of Object.entries({ S: 'qwen4_35b_local', M: 'qwen_local', L: 'llmgw', S_compile: 'qwen_local' })) {
+  for (const [size, endpoint] of Object.entries({ S: 'qwen4_35b_local', M: 'llmgw', L: 'glm_local', S_compile: 'qwen_local' })) {
     assert.equal(switchChainForSize(size, table)[0], endpoint);
   }
 });
@@ -69,11 +68,11 @@ test('most remaining seat is first', () => {
   assert.equal(resolve(100, 100).runner, 'grok');
 });
 test('skipping cloud seats reaches claude', () => {
-  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agy,codex,grok,minimax,kimi,glm' }).model, 'claude-sonnet-5-6');
+  assert.equal(resolve(20, 80, { AUTOPILOT_IMPLEMENTER_SKIP: 'agy,codex,grok,minimax,kimi' }).model, 'claude-sonnet-5-6');
 });
 test('switch chain respects size', () => {
   const table = routing.load();
-  for (const [size, expected] of Object.entries({ S: 'qwen4_35b_local', M: 'qwen_local', L: 'llmgw', S_compile: 'qwen_local' })) assert.equal(switchChainForSize(size, table)[0], expected);
+  for (const [size, expected] of Object.entries({ S: 'qwen4_35b_local', M: 'llmgw', L: 'glm_local', S_compile: 'qwen_local' })) assert.equal(switchChainForSize(size, table)[0], expected);
 });
 
 }
@@ -83,10 +82,9 @@ test('L and S_compile name their own local engine, not whatever the published li
   const { spawnSync } = require('node:child_process');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'io-local-'));
   const slots = path.join(dir, 'slots.sh');
-  fs.writeFileSync(slots, `#!/bin/sh\necho '{"endpoints":[{"id":"llmgw","state":"up","free":3},{"id":"glm_local","state":"up","free":3},{"id":"qwen_local","state":"up","free":3}]}'\n`, { mode: 0o755 });
+  fs.writeFileSync(slots, `#!/bin/sh\necho '{"endpoints":[{"id":"glm_local","state":"up","free":3},{"id":"qwen_local","state":"up","free":3}]}'\n`, { mode: 0o755 });
   const root = path.resolve(__dirname, '../..');
-  // L 首選 Glimmer（llmgw，PM 2026-12-30 分流）；S_compile 首選 qwen-local。
-  for (const [size, model] of [['L', 'glimmer-1.5'], ['S_compile', 'qwen-local']]) {
+  for (const [size, model] of [['L', 'GLM-5.3-Flash'], ['S_compile', 'qwen-local']]) {
     const r = spawnSync('bash', [path.join(root, 'scripts/resolve-dispatch.sh'), '--role', 'implementer', '--size', size], { cwd: root, encoding: 'utf8',
       env: { ...process.env, HOME: dir, AUTOPILOT_HOME: dir, AUTOPILOT_FLEET_BIN: '/nonexistent', AUTOPILOT_LOCAL_SLOTS_CMD: slots, MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null' } });
     assert.equal(r.status, 0, r.stderr);

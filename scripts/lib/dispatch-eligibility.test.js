@@ -259,25 +259,3 @@ test('no_refill_optin carries the diagnosis on detail (01MATKAC9X5G9PBB9PMWDXQ44
   // the reason name is unchanged — the sweep reasons list relies on it
   assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).reason, 'no_refill_optin')
 })
-
-test('show details refuse explicit denials and invalid task shells for every mark', () => {
-  const { normalizeShowRow } = require('./refill-optin.js')
-  const cases = [
-    [true, { task: { body: '不要自動開' } }, 'no_refill_optin', 'auto_open_denied'],
-    [true, { refill_ok: false, task: { body: 'ok' } }, 'no_refill_optin', 'refill_ok_false'],
-    [undefined, { refill_ok: false, task: { body: 'ok' } }, 'no_refill_optin', 'refill_ok_false'],
-    [true, { title: '不要自動開', task: { body: 'ok' } }, 'no_refill_optin', 'auto_open_denied'],
-    [true, { task: {}, title: 'outer' }, 'show_unreadable'],
-    [true, { task: null, title: 'outer' }, 'show_unreadable'],
-  ]
-  for (const [mark, shown, reason, detail] of cases) {
-    const v = eligibilityVerdict(row(mark === undefined ? {} : { refill_ok: mark }), defCtx(null, {
-      optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow(shown) },
-    }))
-    assert.equal(v.reason, reason)
-    if (detail) assert.equal(v.detail, detail)
-  }
-  assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx(null, {
-    optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow({ task: { body: 'ok' } }) },
-  })).ok, true)
-})

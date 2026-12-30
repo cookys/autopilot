@@ -63,7 +63,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isLiveService, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
+const { isLiveService, refillMark, isAutoOpenDenied } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -155,16 +155,14 @@ function eligibilityVerdict(row, ctx) {
     // cannot be verified and the row stays unmarked.
     if (c.optin.show) {
       try { shown = c.optin.show(row) } catch { shown = null }
-      shown = normalizeShowRow(shown)
-      if (!shown) {
+      if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
         return { ok: false, reason: 'show_unreadable' }
       }
       effRow = { ...shown, ...effRow }
     } else if (mark === 'unmarked') {
       return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
-    if (shownRefillOkDenied(shown)) return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_false' }
-    if (isAutoOpenDenied(row, shown)) {
+    if (mark === 'unmarked' && isAutoOpenDenied(row, shown)) {
       return { ok: false, reason: 'no_refill_optin', detail: 'auto_open_denied' }
     }
     if (typeof c.approvals === 'function') {

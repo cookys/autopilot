@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
 const SCRIPT = path.join(__dirname, '../seat-unused-tools.js');
@@ -330,4 +330,105 @@ test('server names containing __, symlinked skill dirs, --apply initializes miss
 test('missing transcripts-dir exits 2', () => {
   const r = run(['--seat', 's', '--transcripts-dir', '/definitely/not/here']);
   assert.equal(r.rc, 2);
+});
+
+test('default 30 days, last-used dates incl subdir, and short record reports actual days', () => {
+  const { transcripts, skills } = mkFixture();
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,grok,unused-one', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.equal(j.days, 30, 'default lookback is 30 days');
+  assert.equal(j.record_days, 11, 'earliest record 2026-12-20 -> now 2026-12-30');
+  assert.equal(j.effective_days, 11, 'insufficient history reports actual days, not 30');
+  assert.equal(j.earliest_record, '2026-12-20T10:00:00.000Z');
+  assert.deepEqual(j.last_used_mcp, { fleet: '2026-12-29', grok: '2026-12-29' }, 'subdir/subagent call counted');
+  assert.deepEqual(j.last_used_skills, { alpha: '2026-12-29', beta: '2026-12-20' });
+  assert.deepEqual(j.unused_mcp, ['unused-one']);
+  assert.deepEqual(j.unused_skills, ['gamma'], 'beta within default 30-day window');
+  assert.ok(!r.out.includes('secret'));
+});
+
+test('last-used date is the latest, not first, occurrence', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const line = (ts, content) => JSON.stringify({ timestamp: ts, message: { content } });
+  fs.appendFileSync(path.join(transcripts, 'a.jsonl'),
+    line('2026-12-28T09:00:00.000Z', [{ type: 'tool_use', name: 'mcp__fleet__again', input: {} }]) + '\n');
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet', '--days', '30', '--now', '2026-12-30T12:00:00.000Z', '--json']);
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(JSON.parse(r.out).last_used_mcp.fleet, '2026-12-29');
+});
+
+test('kept: mandatory fleet/autopilot + handoff/closing/review, and source-referenced items with source', () => {
+  const { root, transcripts, skills } = mkFixture();
+  for (const name of ['handoff', 'finish-flow', 'hetero-review']) {
+    fs.mkdirSync(path.join(skills, name), { recursive: true });
+    fs.writeFileSync(path.join(skills, name, 'SKILL.md'), '# x\n');
+  }
+  const refs = path.join(root, 'refs');
+  fs.mkdirSync(path.join(refs, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(refs, 'hooks', 'hook.js'), '// calls mcp__referenced__ping\n');
+  fs.writeFileSync(path.join(refs, 'rule.md'), '交接用 skills/gamma/ 與 autopilot:beta\n');
+  const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,autopilot,referenced,unused-one', '--days', '7',
+    '--now', '2026-12-30T12:00:00.000Z', '--keep-source-dir', refs, '--json']);
+  assert.equal(r.rc, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.deepEqual(j.unused_mcp, ['unused-one']);
+  assert.deepEqual(j.unused_skills, [], 'all skills used/kept');
+  assert.ok(j.kept_mcp.includes('fleet') && j.kept_mcp.includes('autopilot') && j.kept_mcp.includes('referenced'));
+  assert.ok(j.kept_skills.includes('handoff') && j.kept_skills.includes('finish-flow') && j.kept_skills.includes('hetero-review'));
+  assert.ok(j.kept_skills.includes('gamma') && j.kept_skills.includes('beta'));
+  assert.match(j.kept.mcp.referenced, /hooks[\\/]hook\.js/);
+  assert.match(j.kept.skills.gamma, /rule\.md/);
+  assert.equal(j.kept.mcp.fleet, 'built-in:must-keep-mcp');
+  // --apply must not disable kept items
+  const settings = path.join(root, 'settings.local.json');
+  fs.writeFileSync(settings, '{}');
+  const a = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,autopilot,referenced,unused-one', '--days', '7',
+    '--now', '2026-12-30T12:00:00.000Z', '--keep-source-dir', refs, '--settings', settings,
+    '--account-base', path.join(root, 'account'), '--apply']);
+  assert.equal(a.rc, 0, a.out);
+  const written = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.deepEqual(written.permissions.deny, ['mcp__unused-one__*']);
+  assert.deepEqual(written.skillOverrides, {});
+});
+
+test('--apply backs up old file, prints restore command, and restore works', () => {
+  const { root, transcripts, skills } = mkFixture();
+  const settings = path.join(root, 'settings.local.json');
+  const original = JSON.stringify({ env: { K: 'v' } }, null, 2) + '\n';
+  fs.writeFileSync(settings, original);
+  // run() only captures stdout on success; spawnSync captures stderr too.
+  const cp = spawnSync(process.execPath, [SCRIPT, '--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'unused-one', '--settings', settings, '--days', '7',
+    '--now', '2026-12-30T12:00:00.000Z', '--account-base', path.join(root, 'account'), '--apply'],
+    { encoding: 'utf8', timeout: 15000, env: { ...process.env, CLAUDE_CONFIG_DIR: undefined } });
+  const r = { rc: cp.status ?? 1, out: (cp.stdout || '') + (cp.stderr || '') };
+  assert.equal(r.rc, 0, r.out);
+  const backups = fs.readdirSync(root).filter((n) => n.startsWith('settings.local.json.bak-'));
+  assert.equal(backups.length, 1);
+  const backupPath = path.join(root, backups[0]);
+  assert.equal(fs.readFileSync(backupPath, 'utf8'), original, 'backup holds pre-apply bytes');
+  assert.match(r.out, new RegExp(`restore: cp '${backupPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' '${settings.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
+  // Run the printed restore command verbatim.
+  const restoreLine = r.out.split('\n').find((l) => l.startsWith('restore: ')).slice('restore: '.length);
+  execFileSync('sh', ['-c', restoreLine], { encoding: 'utf8' });
+  assert.equal(fs.readFileSync(settings, 'utf8'), original);
+});
+
+test('--snippet and --json settings_snippet carry only unused items', () => {
+  const { transcripts, skills } = mkFixture();
+  const base = ['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
+    '--mcp-servers', 'fleet,unused-one', '--days', '7', '--now', '2026-12-30T12:00:00.000Z'];
+  const s = run([...base, '--snippet']);
+  assert.equal(s.rc, 0, s.out);
+  assert.deepEqual(JSON.parse(s.out), {
+    permissions: { deny: ['mcp__unused-one__*'] },
+    skillOverrides: { beta: 'off', gamma: 'off' },
+  });
+  const j = run([...base, '--json']);
+  assert.deepEqual(JSON.parse(j.out).settings_snippet, JSON.parse(s.out));
 });

@@ -16668,14 +16668,10 @@ _hf_cn=0
 case "$(printf '%s %s' "${ENDPOINT:-}" "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
   *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) _hf_cn=1 ;;
 esac
-case "${RUNNER:-}" in
-  codex|agy)
-    if [ "$_hf_cn" -eq 0 ]; then
-      printf 'outbound-scan: host_fact skipped for %s (non-China model; key checks unchanged)\n' "$RUNNER" >&2
-      _hf_local=1
-    fi
-    ;;
-esac
+if [ "$_hf_cn" -eq 0 ] && [ "$_hf_local" -eq 0 ]; then
+  printf 'outbound-scan: host_fact skipped for %s/%s (non-China model; key checks unchanged)\n' "${RUNNER:-}" "${MODEL:-}" >&2
+  _hf_local=1
+fi
 unset _hf_cn
 _HF_FLAGS=""; [ "$_hf_local" -eq 0 ] && _HF_FLAGS="--host-facts"
 unset _hf_local

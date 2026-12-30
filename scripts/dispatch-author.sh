@@ -2377,14 +2377,10 @@ _hf_cn=0
 case "$(printf '%s %s' "${ENDPOINT:-}" "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
   *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) _hf_cn=1 ;;
 esac
-case "${RUNNER:-}" in
-  codex|agy)
-    if [ "$_hf_cn" -eq 0 ]; then
-      printf 'outbound-scan: host_fact skipped for %s (non-China model; key checks unchanged)\n' "$RUNNER" >&2
-      _hf_local=1
-    fi
-    ;;
-esac
+if [ "$_hf_cn" -eq 0 ] && [ "$_hf_local" -eq 0 ]; then
+  printf 'outbound-scan: host_fact skipped for %s/%s (non-China model; key checks unchanged)\n' "${RUNNER:-}" "${MODEL:-}" >&2
+  _hf_local=1
+fi
 unset _hf_cn
 _hf_flags=""; [ "$_hf_local" -eq 0 ] && _hf_flags="--host-facts"
 outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_hf_flags"; _os_rc=$?

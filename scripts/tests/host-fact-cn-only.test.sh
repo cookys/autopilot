@@ -48,6 +48,7 @@ for pair in \
   check "$f" cc-shim MiniMax-M4 minimax "--host-facts" "" "$name minimax blocked"
   check "$f" kimi kimi-k2 kimi "--host-facts" "" "$name kimi blocked"
   check "$f" cc-shim GLM-5 glm "--host-facts" "" "$name glm blocked"
+  check "$f" cc-shim claude-opus-5-5 anthropic "" "host_fact skipped for cc-shim" "$name non-china cc-shim passes"
   check "$f" codex glm-5 codex "--host-facts" "" "$name china-model-name blocked even on codex runner"
 done
 

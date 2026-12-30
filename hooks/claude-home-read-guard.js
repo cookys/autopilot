@@ -23,7 +23,9 @@ const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const SCRIPT_SCAN_BYTES = 256 * 1024;
 // Hangar bin seat tools (hooks/lib/seat-tool-allowlist.json). Executing one of these from
 // */hangar/bin/<name> does not deny on what the script body might read. The command line itself is still judged.
+// `pinned` tools are exempt only while the script and every file it sources still have the published sha256.
 let seatToolNames = null;
+let pinnedTools = {};
 function seatToolAllowlist() {
   if (seatToolNames) return seatToolNames;
   seatToolNames = new Set();
@@ -31,6 +33,7 @@ function seatToolAllowlist() {
     const raw = fs.readFileSync(path.join(__dirname, 'lib', 'seat-tool-allowlist.json'), 'utf8');
     const json = JSON.parse(raw.replace(/^(?:\/\/[^\n]*\n)+/, ''));
     for (const name of json.tools || []) seatToolNames.add(String(name));
+    pinnedTools = json.pinned || {};
   } catch { /* missing list: no exemption */ }
   return seatToolNames;
 }
@@ -40,6 +43,35 @@ function hangarBinSeatTool(resolved) {
   if (!seatToolAllowlist().has(base)) return false;
   const binDir = path.dirname(resolved);
   return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
+}
+// A pinned tool is exempt only when the whole command is one plain call of it: [cd DIR &&] [bash] TOOL ARGS [2>&1]
+// [| head/tail]. No assignment, wrapper, expansion, glob, redirect or second command fits that shape, so nothing
+// can swap the tool, a lib it sources or its environment between this hash check and the run. The tool finds its
+// libs beside the path it was called by, so that path and every pinned file must be the real ones, not links.
+// Only the body scan is skipped: the arguments are judged like any other command's.
+const PIN_WORD = '[A-Za-z0-9_./:@%+,=~-]+';
+const PIN_ARG = `(?:${PIN_WORD}|"${PIN_WORD}"|'${PIN_WORD}')`;
+const PINNED_CALL_RE = new RegExp(`^[ \\t]*(cd[ \\t]+${PIN_ARG}[ \\t]*&&[ \\t]*)?(?:bash[ \\t]+)?([A-Za-z0-9_./~-]+)(?:[ \\t]+${PIN_ARG})*(?:[ \\t]+2>&1)?(?:[ \\t]*\\|[ \\t]*(?:head|tail)(?:[ \\t]+-[0-9n]+)?(?:[ \\t]+[0-9]+)?)?[ \\t]*\\n?$`);
+function pinnedSeatTool(resolved, command, cwd) {
+  if (!resolved || isUnresolvedPath(resolved)) return false;
+  seatToolAllowlist();
+  const base = path.basename(resolved);
+  const pins = Object.hasOwn(pinnedTools, base) ? pinnedTools[base] : null;
+  const call = pins && PINNED_CALL_RE.exec(String(command));
+  if (!call || !Object.hasOwn(pins, base) || (call[1] && !/^[/~]/.test(call[2]))) return false;
+  const binDir = path.dirname(resolved);
+  if (path.basename(binDir) !== 'bin' || path.basename(path.dirname(binDir)) !== 'hangar') return false;
+  // Compared as written, never normalised: the kernel follows a link before `..`, and a name without a slash is
+  // looked up in PATH, so either could run another file than the one hashed here.
+  const word = expandHomeVars(call[2]);
+  if (!word.includes('/') || (word[0] === '/' ? word : `${cwd}/${word.replace(/^\.\//, '')}`) !== resolved) return false;
+  if (Object.keys(process.env).some((k) => /^(?:BASH_ENV$|BASH_FUNC_|GRD_|LD_)/.test(k))) return false;
+  try {
+    return Object.entries(pins).every(([rel, sha]) => {
+      const file = path.join(binDir, rel);
+      return fs.realpathSync(file) === file && require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex') === sha;
+    });
+  } catch { return false; }
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
@@ -2142,11 +2174,13 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
       // that kind is not the seat home the exemption serves.) Judged on the existing protection
       // list through the existing configRoot and cachedStat, without new path matching.
       inCfgDir: (p) => Boolean(configRoot(p, homes, cfgDirs)),
+      // 01MB2472W6: an account home counts even when its default config dir is absent or a dangling link
+      // (a recursive read of `~/.tmux*` on such a seat was denied). A homes root is excluded: it holds homes.
       cfgStrictParent: (p) => cfgDirs.some((cfg) => {
         if (path.dirname(cfg) !== p) return false;
         const st = cachedStat(cfg);
         return Boolean(st && st.isDirectory());
-      }),
+      }) || (homes.includes(p) && !homes.some((h) => h.startsWith(`${p}/`))),
       // 01MAKP7V4X40WFAHKSXPHECZT1: the protected names a following pattern segment could hit.
       cfgNamesAt: makeCfgNamesAt(cfgDirs),
     };
@@ -2492,14 +2526,19 @@ function resolveHomeOverride(rawVal, cwd) {
   const val = rawVal.startsWith('~') ? expandHomeVars(rawVal) : rawVal;
   if (!path.isAbsolute(val)) return null;
   const resolved = realOrLexical(val, cwd);
-  return isUnresolvedPath(resolved) ? null : resolved;
+  if (isUnresolvedPath(resolved)) return null;
+  // A home that does not exist on disk cannot be judged as outside the protected homes.
+  try { if (!fs.statSync(resolved).isDirectory()) return null; } catch { return null; }
+  return resolved;
 }
 function unwrapCommand(ws, depth = 0) {
   let i = 0;
   let homeOverride = null;
+  let cfgCleared = null; // null: untouched, true: removed or emptied, false: set to a value
   const recordAssign = (tok) => {
     const eq = tok.indexOf('=');
     if (tok.slice(0, eq) === 'HOME') homeOverride = tok.slice(eq + 1);
+    if (tok.slice(0, eq) === 'CLAUDE_CONFIG_DIR') cfgCleared = tok.slice(eq + 1) === '';
   };
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
   let cmd = path.basename(ws[i] || '');
@@ -2509,10 +2548,10 @@ function unwrapCommand(ws, depth = 0) {
       while (i < ws.length && ws[i].startsWith('-')) {
         const opt = ws[i++];
         if (opt === '--') break;
-        if (opt === '-i' || opt === '--ignore-environment' || opt === '-') homeOverride = null;
-        else if (opt === '-u' || opt === '--unset') { if (ws[i] === 'HOME') homeOverride = null; i++; }
-        else if (opt.startsWith('--unset=')) { if (opt.slice(8) === 'HOME') homeOverride = null; }
-        else if (opt.startsWith('-u') && opt.length > 2) { if (opt.slice(2) === 'HOME') homeOverride = null; }
+        if (opt === '-i' || opt === '--ignore-environment' || opt === '-') { homeOverride = null; cfgCleared = true; }
+        else if (opt === '-u' || opt === '--unset') { if (ws[i] === 'HOME') homeOverride = null; if (ws[i] === 'CLAUDE_CONFIG_DIR') cfgCleared = true; i++; }
+        else if (opt.startsWith('--unset=')) { if (opt.slice(8) === 'HOME') homeOverride = null; if (opt.slice(8) === 'CLAUDE_CONFIG_DIR') cfgCleared = true; }
+        else if (opt.startsWith('-u') && opt.length > 2) { if (opt.slice(2) === 'HOME') homeOverride = null; if (opt.slice(2) === 'CLAUDE_CONFIG_DIR') cfgCleared = true; }
         else if (opt === '-C' || opt === '--chdir') i++;
       }
       while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
@@ -2537,7 +2576,7 @@ function unwrapCommand(ws, depth = 0) {
     while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
     cmd = path.basename(ws[i] || '');
   }
-  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i, homeOverride };
+  return { cmd, args: ws.slice(i + 1), raw: ws[i], depth, commandIndex: i, homeOverride, cfgCleared };
 }
 const HOME_EXPR_RE = /\b(?:process\.env\.HOME|homedir\s*\(\s*\)|os\.environ(?:\.get)?\s*[\[(]\s*['"]HOME['"]|Path\.home\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|ENV\s*\[\s*['"]HOME['"]\s*\])/;
 const HOME_JOIN_RE = /(?:(?:os\.path\.join|path\.join)\s*\([^)\n]*(?:HOME|homedir\s*\(\s*\)|expanduser\s*\(\s*['"]~['"]\s*\)|Path\.home\s*\(\s*\))[^)\n]*,\s*|Path\.home\s*\(\s*\)\s*\/\s*)(['"])([^'"\n\r]{1,256})\1/g;
@@ -4650,6 +4689,7 @@ function ownTranscriptData(segment, here) {
 const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
 const DOC_MENTION_SCRIPT_SHA256 = new Set([
   'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
+  '36e4059688935370d6212f5174ac6f86f77a1ed7efbce86a3910d4ba00792815', // develop aade11f9c：只改 SKIP 行辨識
 ]);
 // 本席對話檔當資料交給腳本時，整段唯一的寫入字樣若只是重導向（2>&1、> 別的檔），那個檔沒有被寫：
 // 重導向的目標本來就不在 ownData 裡。回傳可略過寫入判定的檔；其他路徑照舊判。
@@ -4691,7 +4731,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   for (let i = 0; i < cands.length; i++) {
     if (isShell(cands[i], i)) continue;
     const p = expand(cands[i], cwd);
-    const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
+    const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !(depth === 0 && pinnedSeatTool(p, fullCommand, cwd)) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd, fullCommand, runnerPins));
   const viaVar = literalVarScript(segment, fullCommand, cwd);
@@ -5639,6 +5679,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
+      if (scriptPath && depth === 0 && pinnedSeatTool(scriptPath, command, cwd)) {
+        // Neither a shell's operands nor an unlisted command's are judged further down: judge them here.
+        for (const a of ws.slice(1)) {
+          const t = targetDecision(a.replace(/^--?[\w-]+=/, ''), here); if (t) return t;
+        }
+        skipBodyScan = true;
+      }
       if (scriptPath && depth === 0 && command === payload.tool_input?.command) {
         skipBodyScan ||= registeredCounter(command, scriptPath, here, pins);
       }
@@ -5668,6 +5715,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const isPyScript = !isShellScript && !isJsScript
           && (/^python3?(?:\.\d+)?$/.test(cmd) || /^#!\s*\S*(?:env(?:\s+-\S+)*\s+)?python3?(?:\.\d+)?(?:\s|$)/.test(text));
         const childHome = pinnedEnvPrefixed ? null : !isShellScript && parsed.homeOverride !== null
+          && (parsed.cfgCleared ?? !process.env.CLAUDE_CONFIG_DIR)
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
         // redirectScriptDecision may just have judged this same script with the same cwd and dotglob state: same key, same rule
@@ -5745,13 +5793,14 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const contentAction = args.some((a) => ['-exec', '-execdir', '-ok', '-okdir'].includes(a));
         const patterns = [];
         let pendingPattern = false;
+        let pendingNegated = false;
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
-          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) {
+          if (pendingPattern) { const negated = pendingNegated; pendingPattern = false; pendingNegated = false; if (!a.startsWith('-')) {
             // An unquoted glob operand is expanded by the shell in the current directory before find runs;
             // judge it as a path word, not as a find pattern filter.
             if (rawHasUnquotedGlob(rawFindArgs && rawFindArgs[i])) pathArgs.push(a);
-            else patterns.push(a);
+            else if (!negated) patterns.push(a);
             continue;
           } }
           if (a === '-D') { i++; continue; }
@@ -5774,6 +5823,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             const eq = a.indexOf('=');
             if (eq >= 0) continue;   // `-name=pat` form: the value is part of the option token
             pendingPattern = true;
+            pendingNegated = args[i - 1] === '-not' || args[i - 1] === '!';
             continue;
           }
           if (!a.startsWith('-') && !['!', '(', ')', ';', '+'].includes(a)) pathArgs.push(a);
@@ -6137,7 +6187,11 @@ function denyPresentation(payload, hit, rule) {
   const tagParts = [`規則 ${rule}`];
   if (payload.tool_name === 'Bash') {
     const seg = commandSegmentOf(String((payload.tool_input || {}).command || ''), shown || fileWord);
-    if (seg) tagParts.push(`第 ${seg} 段`);
+    if (seg) {
+      const segText = splitCommandsWithSeps(String((payload.tool_input || {}).command || ''))[seg - 1]?.text || '';
+      let redact = (s) => s; try { redact = require('./_shared/secret-patterns.js').redactOutput; } catch { /* copied-alone guard: fall back to raw segment text */ }
+      tagParts.push(`第 ${seg} 段：${redact(segText).replace(/\r?\n/g, ' ').slice(0, 100)}`);
+    }
   }
   return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown, trigger, hitSha: shown ? pathText : (trigger ? trigger.file : 'file-content') };
 }

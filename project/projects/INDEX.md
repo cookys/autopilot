@@ -976,3 +976,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-24 | [keepcollapse](../plans/2026-12-24-keepcollapse.md) | active | — | [plan](../plans/2026-12-24-keepcollapse.md) |
 | 2026-12-24 | [obseatsq10-1224](../plans/2026-12-24-obseatsq10-1224.md) | active | — | [plan](../plans/2026-12-24-obseatsq10-1224.md) |
 | 2026-12-30 | [usage-metrics-push](../plans/2026-12-30-usage-metrics-push.md) | active | — | [plan](../plans/2026-12-30-usage-metrics-push.md) |
+| 2026-12-30 | [usage-metrics-push-3](../plans/2026-12-30-usage-metrics-push-3.md) | active | — | [plan](../plans/2026-12-30-usage-metrics-push-3.md) |

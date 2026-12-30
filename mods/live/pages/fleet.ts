@@ -127,7 +127,7 @@ function lineSummaryBlock(ctx: FleetCtx, wide: boolean): Row[] {
       { text: ' ' + GLYPHS.state.stalled + String(idle) + ' ' + GLYPHS.state.running + String(ok) + (unknown > 0 ? ' ' + GLYPHS.state.waiting + String(unknown) : '') },
     ])
   } else if (pmErr !== '') {
-    out.push(...missRows(t('trace.fleet_pm_error', { error: pmErr }), size.cols))
+    out.push(...missRows(t('trace.lines_unreadable'), size.cols))
   }
 
   if (pm === null && con !== null) {
@@ -152,8 +152,8 @@ function lineSummaryBlock(ctx: FleetCtx, wide: boolean): Row[] {
     ])
   }
 
-  if (fleetErr !== '') {
-    out.push(...missRows(t('fleet.error', { error: fleetErr }), size.cols))
+  if (fleetErr !== '' && !(pm === null && pmErr !== '')) {
+    out.push(...missRows(t('trace.lines_unreadable'), size.cols))
   }
 
   if (pm === null && con === null && fleetInfo?.totals != null && fleetInfo.fetchedMs !== null) {

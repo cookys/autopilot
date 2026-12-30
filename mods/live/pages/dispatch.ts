@@ -169,7 +169,7 @@ function fleetLineSummaryRows(ctx: PageCtx): Row[] {
     return out
   }
 
-  const pmMiss = pmErr !== '' ? t('trace.fleet_pm_error', { error: pmErr }) : t('v74.c.pm_missing')
+  const pmMiss = t(pmErr !== '' ? 'trace.lines_unreadable' : 'v74.c.pm_missing')
   if (con !== null) {
     const fc = consoleFleetCounts(con, t)
     const tasksSrc = con.sources.tasks
@@ -211,8 +211,9 @@ function fleetLineSummaryRows(ctx: PageCtx): Row[] {
 
   out.push(sectionRule(t('trace.dispatch_lines_missing', { limit: TRACE_STALE_MIN }), cols))
   out.push(countRow(null, null, null, null, null))
-  const whyParts = [t('page.now.nosrc_console'), fleetErr !== '' ? t('fleet.error', { error: fleetErr }) : t('fleet.source_cmd') + ' ' + t('fleet.never')]
-  out.push(...brokenRows(GLYPHS.state.failed + ' ' + [pmMiss, t('trace.now_no_fallback', { why: whyParts.join(t('sep.list')) })].join(t('sep.list')), cols))
+  const whyParts = [t('page.now.nosrc_console'), t('fleet.source_cmd') + ' ' + t('fleet.never')]
+  const why = pmErr !== '' || fleetErr !== '' ? t('trace.lines_unreadable') : [pmMiss, t('trace.now_no_fallback', { why: whyParts.join(t('sep.list')) })].join(t('sep.list'))
+  out.push(...brokenRows(GLYPHS.state.failed + ' ' + why, cols))
   return out
 }
 

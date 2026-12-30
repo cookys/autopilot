@@ -471,7 +471,8 @@ test('pane boxed statusRow: last body row is visible when no statusRow is drawn;
   // Failed source -> statusRow IS drawn on inner row 0 -> total inner rows stay 6 (8 total box rows)
   const withStatus = drawBox({ pm: okPm, pmFetchedMs: NOW - 10_000, pmError: 'pm rpc fail', decide: [], todo: null, nav, ages: { now: NOW - 10_000 }, errors: { now: 'pm rpc fail' } })
   expect(withStatus.length).toBe(6)
-  expect(withStatus[0]).toContain('讀取失敗：pm rpc fail')
+  expect(withStatus[0]).toContain('讀取失敗')
+  expect(withStatus[0], 'the CLI error text is not drawn').not.toContain('pm rpc fail')
 })
 
 test('askRows: the band sits directly above the action rows, the height stays fixed, and a short surface drops it', () => {

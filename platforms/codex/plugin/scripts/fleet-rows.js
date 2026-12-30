@@ -14,7 +14,8 @@
 // spawn failure, unparsable output or a non-array is one reason line on stderr and exit 1.
 const { spawnSync } = require('node:child_process');
 
-const FLEET_TASKS_ARGV = ['tasks', '--tree', '--json']; // fixed argv; only the binary is overridable
+// --no-comments: the pane reads no comment, and without it the hub sends the whole table (25 MB against 1.6 MB with the same rows and fields).
+const FLEET_TASKS_ARGV = ['tasks', '--tree', '--json', '--no-comments']; // fixed argv; only the binary is overridable
 const TIMEOUT_MS = 20_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
 const FIELD_MAX_CHARS = 400;

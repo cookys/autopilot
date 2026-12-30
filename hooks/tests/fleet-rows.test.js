@@ -15,6 +15,7 @@ const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'fleet-rows.js');
 
 // The fake `fleet`: prints a >2 MB tasks tree, or exits 3 with a two-line stderr under FAKE_EXIT=3.
 const FAKE_SOURCE = `#!/usr/bin/env node
+if (process.env.FAKE_SUMMARY_ONLY === '1' && !process.argv.includes('--no-comments')) { process.stderr.write('the whole table was read\\n'); process.exit(9); }
 if (process.env.FAKE_EXIT === '3') { process.stderr.write('boom\\nsecond line\\n'); process.exit(3); }
 const rows = [];
 for (let i = 0; i < 300; i++) {
@@ -92,4 +93,11 @@ test('fleet-rows: the fake fleet exit code passes through, with its stderr first
   assert.equal(r.status, 3);
   assert.equal(r.stdout, '');
   assert.equal(r.stderr.trim(), 'boom');
+});
+
+// 01MB34RQ: the pane refuses a read over 2 MB, so the hub is asked for the comment-less table, not the whole one (25 MB).
+test('fleet-rows: reads the comment-less table, never the whole one', () => {
+  const run = runScript({ FLEET_BIN: fakeFleet, FAKE_SUMMARY_ONLY: '1' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(Buffer.byteLength(run.stdout, 'utf8') < 2_000_000);
 });

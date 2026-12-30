@@ -1136,7 +1136,7 @@
   "trace.hygiene_flags_total": "來源旗標共 {n} 項：{flags}",
   "trace.fleet_live_age_stale": "艦隊任務快照已過期：{age}前更新（閾值 {limit} 分，watcher 有效 {validS} 秒）",
   "trace.fleet_lines_sec": "產線總覽（{source}）",
-  "trace.fleet_pm_error": "fleet pm status 讀取失敗：{error}",
+  "trace.lines_unreadable": "產線資料暫時讀不到，會自動重試",
   "trace.fleet_cards_stale": "待決卡資料已過期：{age}前更新（閾值 {limit} 分）",
   "trace.dispatch_lines_head": "全艦隊產線 · {source}",
   "trace.dispatch_lines_thr": ">{limit} 分過舊",

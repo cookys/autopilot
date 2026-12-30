@@ -78,6 +78,21 @@ class TestStatusEntriesZ(unittest.TestCase):
             self.assertIsNotNone(entries)
             self.assertIn(("??", "my file 檔案.txt"), entries)
 
+    def test_non_utf8_filename_surrogateescape(self):
+        # Real repo with a raw 0xff byte in the filename: strict UTF-8
+        # decoding of `git status -z` would raise UnicodeDecodeError.
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            git(repo, "init", "-q")
+            bad = os.fsencode(repo) + b"/bad\xffname.txt"
+            with open(bad, "wb") as f:
+                f.write(b"x\n")
+            entries = mod.status_entries(str(repo))
+            self.assertIsNotNone(entries)
+            self.assertIn(("??", "bad\udcffname.txt"), entries)
+            # Surrogate path must not crash secret_scan (unscannable/clean path).
+            self.assertEqual("", mod.secret_scan(str(repo), entries))
+
 
 class TestBuildOnly(unittest.TestCase):
     def test_dispatch_source_files_not_build_only(self):
@@ -215,6 +230,20 @@ class TestFreshLiveness(unittest.TestCase):
                 procs, fd_map = mod.fresh_liveness(str(proc_root))
             self.assertEqual([], procs)
             self.assertEqual({}, fd_map)
+
+    def test_self_pid_fd_included_but_cwd_excluded(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc_root = Path(d) / "proc"
+            work = Path(d) / "work"
+            work.mkdir()
+            held = Path(d) / "held.txt"
+            held.write_text("x")
+            self._make_fake_pid(proc_root, os.getpid(), work, [held])
+            procs, fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertNotIn(os.getpid(), [pid for pid, _, _ in procs])
+            self.assertIn(os.getpid(), fd_map)
+            self.assertEqual([os.path.realpath(str(held))], fd_map[os.getpid()][1])
+            self.assertTrue(mod.in_use(str(d), procs, fd_map))
 
     def test_fresh_liveness_cwd_hit(self):
         with tempfile.TemporaryDirectory() as d:

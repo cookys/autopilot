@@ -27,8 +27,8 @@ SECRET_CONTENT = re.compile(r"(BEGIN [A-Z ]*PRIVATE KEY|aws_secret_access_key|ap
 BUILD_DIR = re.compile(r"(^|/)(node_modules|dist|build|target|__pycache__|\.pytest_cache|\.cache|coverage|\.next|\.autopilot|vendor)(/|$)")
 BUILD_FILE = re.compile(r"\.(log|pyc|pyo|tmp|bak)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$", re.I)
 
-def run(args, **kw):
-    return subprocess.run(args, capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw)
+def run(args, errors="strict", **kw):
+    return subprocess.run(args, capture_output=True, text=True, errors=errors, timeout=kw.pop("timeout", 60), **kw)
 
 def is_excluded_remote(url):
     """True iff the URL's final segment (split on '/' or ':') is fleet/hangar,
@@ -112,15 +112,22 @@ def fresh_liveness(proc_root="/proc"):
 
     procs, fd_map = [], {}
     for pid in pids:
-        if not pid.isdigit() or int(pid) == os.getpid():
+        if not pid.isdigit():
             continue
+        # Own PID: exclude its cwd from procs (caller's own cwd must not
+        # block cleanup), but still scan its fds into fd_map -- inherited
+        # open descriptors must not be invisible to --apply.
+        is_self = int(pid) == os.getpid()
         try:
             cwd = os.readlink(f"{proc_root}/{pid}/cwd")
             cmd = Path(f"{proc_root}/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="ignore")
         except Exception as e:
             if not pid_still_there(pid):
                 continue  # confirmed gone between enumeration and read
-            raise RuntimeError(f"incomplete liveness scan: pid {pid} still present but cwd/cmdline unreadable: {e}") from e
+            if is_self:
+                cwd, cmd = None, ""
+            else:
+                raise RuntimeError(f"incomplete liveness scan: pid {pid} still present but cwd/cmdline unreadable: {e}") from e
         try:
             fds = os.listdir(f"{proc_root}/{pid}/fd")
         except Exception as e:
@@ -137,7 +144,8 @@ def fresh_liveness(proc_root="/proc"):
                 raise RuntimeError(f"incomplete liveness scan: pid {pid} fd {fd} unreadable: {e}") from e
             if t.startswith("/"):
                 tgts.append(os.path.realpath(t))
-        procs.append((int(pid), os.path.realpath(cwd), cmd))
+        if not is_self:
+            procs.append((int(pid), os.path.realpath(cwd), cmd))
         if tgts:
             fd_map[int(pid)] = (cmd, tgts)
     return procs, fd_map
@@ -194,7 +202,10 @@ def reachable(repo, head):
 def status_entries(path):
     # -z: NUL-delimited, paths are literal (no quoting/escaping). A rename
     # emits two NUL records (new path, then source path); skip the source.
-    r = run(["git", "-C", path, "status", "--porcelain=v1", "-z", "-uall"])
+    # surrogateescape: non-UTF-8 filename bytes survive as surrogates
+    # instead of raising UnicodeDecodeError and crashing the cleanup.
+    r = run(["git", "-C", path, "status", "--porcelain=v1", "-z", "-uall"],
+            errors="surrogateescape")
     if r.returncode != 0:
         return None
     entries = []

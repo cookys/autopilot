@@ -155,6 +155,19 @@ test('publisher failure keeps the full stderr, not just the last 20 lines', () =
   assert.ok(result.detail.includes('line-25'), 'last line must survive');
 });
 
+test('publisher failure keeps both stdout and stderr diagnostics', () => {
+  const result = showcase.publishShowcase({
+    repo: tempRepo(),
+    mergeSha: 'a'.repeat(40),
+    changedFiles: ['showcase/SHOWCASE.json'],
+    env: { SHOWCASE_PUBLISH_BIN: fakeBin() },
+    run: () => ({ status: 1, stdout: 'diagnostic context from stdout\n', stderr: 'ERROR: portal 503\n' }),
+  });
+  assert.strictEqual(result.status, 'failed');
+  assert.ok(result.detail.includes('diagnostic context from stdout'), 'stdout diagnostic must survive');
+  assert.ok(result.detail.includes('ERROR: portal 503'), 'stderr diagnostic must survive');
+});
+
 test('showcase skill states auto-generated progress and completed-results-only, in both copies', () => {
   for (const rel of ['skills/showcase/SKILL.md', 'platforms/codex/plugin/skills/showcase/SKILL.md']) {
     const text = fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');

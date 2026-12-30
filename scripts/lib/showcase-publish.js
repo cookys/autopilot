@@ -151,7 +151,7 @@ function publishShowcase({ repo, mergeSha, run = defaultRun, git, env = process.
       }
       const status = result.status === null ? 1 : result.status;
       if (status !== 0) {
-        const detail = fullText(result.stderr) || fullText(result.stdout) || `showcase-publish exited ${status}`;
+        const detail = [fullText(result.stdout), fullText(result.stderr)].filter(Boolean).join('\n') || `showcase-publish exited ${status}`;
         return { status: 'failed', detail, dirs };
       }
       const url = extractUrl(`${result.stdout || ''}\n${result.stderr || ''}`);

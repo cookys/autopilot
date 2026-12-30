@@ -43,13 +43,13 @@
       "aliases": ["qwen_local", "qwen-local"]
     },
     "llmgw": {
-      "models": ["glimmer-1.5"],
+      "models": ["glimmer-1.5", "inkling2"],
       "max_running": 39,
       "no_token": true,
       "private_lane_ok": true,
       "bench_window": false,
       "kind": "engine",
-      "aliases": ["llmgw", "glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"],
+      "aliases": ["llmgw", "glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw", "inkling2"],
       "sampling": { "temperature": 1.0, "top_p": 0.95 }
     }
   },
@@ -57,6 +57,6 @@
     "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash"] },
     "qwen4_35b_local": { "kind": "engine", "expected_models": ["qwen4-a3b", "Qwen4-35B-A3B", "qwen4-35b"] },
     "qwen_local": { "kind": "engine", "expected_models": ["Qwen3.8-27B-QUASAR-NVFP4", "qwen-local"] },
-    "llmgw": { "kind": "engine", "expected_models": ["glimmer-1.5"] }
+    "llmgw": { "kind": "engine", "expected_models": ["glimmer-1.5", "inkling2"] }
   }
 }

@@ -3122,6 +3122,17 @@ if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
   _guard_head="${HEAD_SHA:-${HEADLOCK_CALLER_HEAD:-}}"
   [ -n "$_guard_head" ] || _guard_head="$(git rev-parse HEAD 2>/dev/null || true)"
   if [ -n "$_guard_head" ]; then
+    # Serialize the guard scan and the first manifest write per task+head:
+    # without a lock, two concurrent dispatches both scan before either
+    # writes and both pass. FD 9 is held until just after write_review_manifest
+    # below; if flock is unavailable the guard still runs unlocked.
+    _guard_lock_file="$RUNS_DIR_ENSURED/.review-inflight-$(printf '%s' "$REVIEW_FLEET_TASK_ID" | tr -c 'A-Za-z0-9._-' '-')-$(printf '%s' "$_guard_head" | tr -c 'A-Za-z0-9._-' '-').lock"
+    _guard_lock_held=""
+    if command -v flock >/dev/null 2>&1 && exec 9>"$_guard_lock_file" 2>/dev/null && flock -x 9 2>/dev/null; then
+      _guard_lock_held=1
+    else
+      exec 9>&- 2>/dev/null || true
+    fi
     _guard_reason="$(node "$_REVIEW_SELF_DIR/lib/review-inflight-guard.js" \
       --runs-dir "$RUNS_DIR_ENSURED" --fleet-task "$REVIEW_FLEET_TASK_ID" \
       --head "$_guard_head" --self-pid $$ --self-run-id "$REVIEW_RUN_ID" 2>/dev/null)" \
@@ -3131,9 +3142,10 @@ if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
       exit 3
     fi
   fi
-  unset _guard_head _guard_reason _guard_rc
+  unset _guard_head _guard_reason _guard_rc _guard_lock_file
 fi
 write_review_manifest
+if [ -n "${_guard_lock_held:-}" ]; then exec 9>&-; unset _guard_lock_held; fi
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-review: run_id=${REVIEW_RUN_ID} manifest=${REVIEW_MANIFEST_FILE:-none} (watch: scripts/dispatch-status.js --run ${REVIEW_RUN_ID})" >&2
 # Generated code (gen/**, *_pb.ts, linguist-generated=true ...) is dropped from the outbound diff and named in a
 # "生成碼略過" line: a committed protobuf descriptor is one huge base64 line the outbound scan would otherwise refuse

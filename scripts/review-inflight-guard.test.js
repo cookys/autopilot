@@ -66,3 +66,36 @@ test('no runs dir / no task => allow', () => {
   const r = spawnSync('node', [GUARD, '--runs-dir', os.tmpdir()], { encoding: 'utf8' });
   assert.equal(r.status, 0);
 });
+
+// Concurrent-dispatch protocol (dispatch-review.sh holds an flock on
+// .review-inflight-<task>-<head>.lock across the guard scan AND the first
+// manifest write): two contenders racing the same task+head must serialize,
+// so the second scans after the first wrote its in-flight manifest and is
+// refused. Without the lock both scans pass before either writes.
+test('concurrent contenders for same task+head: exactly one passes', async () => {
+  const { spawn } = require('node:child_process');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-guard-race-'));
+  const lock = path.join(d, '.review-inflight.lock');
+  const contender = (rid) => new Promise((resolve) => {
+    const script = `
+      exec 9>"$1"; flock -x 9
+      node "$2" --runs-dir "$3" --fleet-task "$4" --head "$5" --self-pid $$ --self-run-id "$6"
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        printf '{"role":"reviewer","fleet_task":"%s","head":"%s","run_id":"%s","pid":%s,"ended_epoch":null}' "$4" "$5" "$6" "$$" > "$3/review-$6.manifest.json"
+        # Release the lock first (like dispatch-review.sh after the first
+        # manifest write), then keep the pid alive like a real reviewer.
+        exec 9>&-
+        sleep 3
+      fi
+      exit $rc`;
+    const child = spawn('bash', ['-c', script, 'bash', lock, GUARD, d, TASK, HEAD, rid]);
+    let out = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.on('close', (code) => resolve({ rid, code, out }));
+  });
+  const results = await Promise.all([contender('race-a'), contender('race-b')]);
+  assert.deepEqual(results.map((r) => r.code).sort(), [0, 3], JSON.stringify(results));
+  const manifests = fs.readdirSync(d).filter((f) => f.endsWith('.manifest.json'));
+  assert.equal(manifests.length, 1, 'exactly one first manifest written');
+});

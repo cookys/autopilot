@@ -2796,7 +2796,8 @@ async function fillOnce($: EngineInterface, text: string): Promise<void> {
   const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
   if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr(headBelow(draft) ? 'shell.fill_after_draft' : 'shell.fill_already')); return }
   // an empty box is appended to, not replaced: a letter typed since the read stays
-  const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: (draft.endsWith('\n') ? '' : '\n') + body, mode: 'append' })
+  // under a draft the line break is always added: a draft ending in one still gets letters typed since the read, and the card line must start its own line (01MB34RQ)
+  const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: '\n' + body, mode: 'append' })
   if (!out.isFilled) { refused(out.refusal ?? '-'); return }
   lastFill = fresh ? text : null
   // judged on the box as it is now: a letter typed during the fill also pushes the head off the first line

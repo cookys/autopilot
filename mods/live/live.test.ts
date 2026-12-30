@@ -8351,6 +8351,18 @@ for (const surface of SURFACES) {
     expect(w.submits, 'the band never submits for the owner').toEqual([])
   })
   // Fleet 01MAMYW4: a fill never overwrites what the owner typed. The relay closes a card only when the reply head is the FIRST line.
+  test('bandinput: a draft ending in a line break plus a letter typed during the fill still leaves the card line on its own line (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    w.box.text = 'half typed draft\n'
+    w.box.typed = 'q'
+    await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
+    expect(w.box.text).toBe('half typed draft\nq\n' + OPT_FILL)
+    w.box.text = '[待決回覆]\nd-old｜x → y\n'
+    await drawShell($, 160, ['next', 'fill'], 40)
+    expect(w.box.text?.split('\n').some(l => l.startsWith('d-c24ecfd9｜')), 'the added card line starts a line').toBe(true)
+  })
   test('bandinput: a fill keeps the draft in the box: under other words it says the card will not close, in a reply it adds the card line only (' + surface + ')', async ($, on) => {
     const w = fillWorld(on)
     await start($, surface)

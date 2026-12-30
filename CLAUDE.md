@@ -34,3 +34,5 @@
 寫新腳本或技能前先查清單，有八成像的就改現有的。
 
 嚴重度詞彙：🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion（不新增嚴重度詞彙）。
+
+34 skills, 3 methodology agents、59 hooks (58 wired, 1 disabled)。

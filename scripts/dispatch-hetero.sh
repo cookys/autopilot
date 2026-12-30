@@ -9972,46 +9972,54 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   _ticket_lock_path="${_ticket_lock_dir}/autopilot-ticket-${FLEET_TASK_RESOLVED}.lock"
   # Serialize lock acquisition and PID publication so a contender never reads
   # the previous owner's PID in the acquisition-to-write interval.
-  exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"
-  # An assignment inside an `if !` condition is temporary and never reaches the taken branch
-  # (bash probes on 5.3.9), so capture via `|| rc=$?` instead — safe here because this script
-  # runs `set -uo pipefail` WITHOUT -e, so a nonzero rc does not abort the shell.
-  _tl_meta_rc=0
-  flock -x "$_ticket_meta_fd" || _tl_meta_rc=$?
-  if [ "$_tl_meta_rc" -ne 0 ]; then
-    die_precondition "cannot lock ticket metadata (flock exit ${_tl_meta_rc})"
-  fi
-  exec {_ticket_lock_fd}<>"$_ticket_lock_path" || die_precondition "cannot open ticket lock"
   # util-linux flock: EXACTLY exit 1 is a lock conflict (lane_busy, exit 75). Every other
   # nonzero exit is an acquisition failure (bad descriptor, ...) and must FAIL the dispatch
   # (die_precondition, exit 2), never masquerade as a busy lane.
-  # Queue (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): on a conflict, re-probe flock -n until
-  # the wall-clock deadline, then fall through to the lane_busy refusal below. The metadata
-  # flock -x above stays blocking by design — the acquirer only briefly holds it — so only
-  # this short probe is deadline-bounded. WAIT=0 keeps the old immediate refusal: the
-  # deadline equals SECONDS now, so the first probe is the only attempt.
+  # Queue (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): each attempt takes the metadata
+  # flock only to serialize the probe and PID publication, then RELEASES both fds before
+  # sleeping — a waiting contender never holds the metadata lock, so a later contender's
+  # deadline is measured from its own first probe. The deadline is checked BEFORE every
+  # retry probe (never after a sleep), so a passed deadline never buys one more probe;
+  # WAIT=0 keeps the old immediate refusal (one probe, then exit 75).
   _ticket_wait="${AUTOPILOT_TICKET_LOCK_WAIT_SECONDS:-120}"
   [[ "$_ticket_wait" =~ ^[0-9]+$ ]] || _ticket_wait=120
   _ticket_deadline=$((SECONDS + _ticket_wait))
+  _tl_lock_rc=1
   while :; do
+    # An assignment inside an `if !` condition is temporary and never reaches the taken branch
+    # (bash probes on 5.3.9), so capture via `|| rc=$?` instead — safe here because this script
+    # runs `set -uo pipefail` WITHOUT -e, so a nonzero rc does not abort the shell.
+    exec {_ticket_meta_fd}<>"${_ticket_lock_path}.meta" || die_precondition "cannot open ticket lock metadata"
+    _tl_meta_rc=0
+    flock -x "$_ticket_meta_fd" || _tl_meta_rc=$?
+    if [ "$_tl_meta_rc" -ne 0 ]; then
+      die_precondition "cannot lock ticket metadata (flock exit ${_tl_meta_rc})"
+    fi
+    exec {_ticket_lock_fd}<>"$_ticket_lock_path" || die_precondition "cannot open ticket lock"
     _tl_lock_rc=0
     flock -n "$_ticket_lock_fd" || _tl_lock_rc=$?
     if [ "$_tl_lock_rc" -eq 0 ]; then break; fi
+    # Release both fds BEFORE sleeping: flock lives on the open descriptor, so closing
+    # them is what frees the metadata lock for the next contender.
+    flock -u "$_ticket_meta_fd" 2>/dev/null || true
+    exec {_ticket_meta_fd}>&-; _ticket_meta_fd=""
+    exec {_ticket_lock_fd}>&-; _ticket_lock_fd=""
     if [ "$_tl_lock_rc" -ne 1 ] || [ "$SECONDS" -ge "$_ticket_deadline" ]; then break; fi
-    sleep 2
+    _tl_remain=$((_ticket_deadline - SECONDS)); [ "$_tl_remain" -gt 2 ] && _tl_remain=2
+    [ "$_tl_remain" -gt 0 ] || _tl_remain=1
+    sleep "$_tl_remain"
   done
   if [ "$_tl_lock_rc" -ne 0 ]; then
     if [ "$_tl_lock_rc" -eq 1 ]; then
       _ticket_holder="$(cat "$_ticket_lock_path" 2>/dev/null || true)"
       [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
-      flock -u "$_ticket_meta_fd"
-      exec {_ticket_meta_fd}>&-
-      _ticket_meta_fd=""
+      # The loop already closed both fds on every failed probe; nothing to close here.
       # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE,
       # detached, AFTER both of this process's lock fds are closed — the contender's flock -n
       # probe from the relay MUST succeed, so no held fd may survive into the spawn.
       fleet_relay_step || true
-      printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder"
+      printf 'lane_busy: ticket lock %s held by pid %s; waited %ss (AUTOPILOT_TICKET_LOCK_WAIT_SECONDS)\n' "$_ticket_lock_path" "$_ticket_holder" "$((SECONDS - (_ticket_deadline - _ticket_wait)))" >&2
+      printf '{"status":"lane_busy","task":"%s","holder_pid":%s,"reason":"ticket_lock_held","lock":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder" "$_ticket_lock_path"
       exit 75
     fi
     die_precondition "cannot acquire ticket lock (flock exit ${_tl_lock_rc})"

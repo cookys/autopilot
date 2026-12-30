@@ -561,6 +561,24 @@ test('pane-draft: a key wiped by the emptying itself joins the parked draft and 
   expect(box.text, 'closing the pane gives the key back').toBe('半句漏')
 })
 
+test('pane-draft: the same letter typed just before and just after the emptying - the first one is kept too', async () => {
+  let onEdit: any
+  registerLive(((name: string, ...rest: any[]) => { if (name === 'prompt.edit') onEdit = rest[rest.length - 1] }) as never)
+  const box = { text: '半句', cursor: 2 }
+  const engine = { ui: { invalidate: () => {}, toast: () => {} }, prompt: { read: async () => ({ ...box }), fill: async (e: any) => {
+    if (e.mode === 'append') { box.text += e.text; return { isFilled: true } }
+    await onEdit(engine, { inputText: 'a' }, async () => ({})) // wiped by the replace
+    box.text = e.text
+    await onEdit(engine, { inputText: 'a' }, async () => ({})) // typed after it, stays in the box
+    box.text += 'a'
+    return { isFilled: true }
+  } } } as never
+  expect(await stashPromptDraft(engine)).toBe(true)
+  expect(box.text).toBe('a')
+  await restoreParked(engine)
+  expect(box.text).toBe('a\n半句a')
+})
+
 test('pane-draft: widening a narrow open panel parks the draft before the pane takes the keyboard', async ($: any, on: any) => {
   const h = await wideHost($, on)
   await h.drawBand(120)

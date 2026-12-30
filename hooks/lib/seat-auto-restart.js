@@ -193,11 +193,34 @@ function boundaryDecision(config, contextTokens) {
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
 }
 
-// Which running background_tasks rows hold a clear. A shell or in-session subagent survives `seat clear` and its
-// completion notice lands in the new conversation (hangar readback 2026-12-26 00:51, one seat, once; Fleet-Task
-// 01MAPK8T7Z66BY1H4NH3ZA7KK6). That only covers the clear AFTER a landed handoff (`survivesClear`): a restart ends the
-// process and the task-boundary clear has no handoff, so both still hold every running row. Any other or missing
-// type counts as bound (conservative).
+// Which running background_tasks rows hold a clear — and the subagent decision (Fleet-Task
+// 01MAPK8T7Z66BY1H4NH3ZA7KK6, pinned by the tests in seat-auto-restart.test.js and by the
+// background-timeout tests in hooks/context-land-gate.test.js):
+//
+// A shell or in-session subagent survives `seat clear` and its completion notice lands in the new
+// conversation (hangar readback 2026-12-26 00:51, one seat, once). That only covers the clear AFTER
+// a landed handoff (`survivesClear`): a restart ends the process and the task-boundary clear has no
+// handoff, so both still hold every running row. Any other or missing type counts as bound
+// (conservative — never guess that unknown work survives).
+//
+// The 10-minute FORCE clear (context_budget.defer_max_s, default 600 s) is KEPT, but only as the
+// backstop of the deferral machinery: context-land-gate deferClear hands the wait to the detached
+// deferred-clear.js worker, which forces the clear after maxS ('background-timeout'); rolling-input
+// deferDecision's max-defer cap and the hard trigger (260k) release it too. It NEVER applies to
+// shell/bash/subagent rows on a landed-handoff clear: those do not block, so there is no 10-minute
+// wait to force out of. (Not to be confused with this module's own 10 minutes: COOLDOWN_MS skips a
+// SECOND dispatch inside 10 min of the last one — a hold, not a force.)
+//
+// 交件 (deliver now): handoff landed AND every running work survives the clear → the clear goes on
+// this Stop with no wait; the handoff names the still-running work (BACKGROUND.json via
+// backgroundList) and their results arrive in the new conversation. A running subagent is never a
+// reason to hold the seat.
+// 先交接 (hand off first): handoff not landed → no clear is attempted at all; the Stop gate prompts
+// (once per tier) until the handoff lands. Landed but bound work — unknown/missing type, or a
+// subagent stamp the payload cannot enumerate (BACKGROUND.json lists from payload.background_tasks,
+// so a stamp with no field to judge from cannot be named in the handoff) — defers the clear until
+// the work ends, with the 10-minute backstop above as the outer bound: a stuck row never holds the
+// seat past defer_max_s.
 const BG_CLEAR_SURVIVES = new Set(['shell', 'bash', 'subagent']);
 const BG_DONE = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
 const rowType = (row) => String((row && row.type) || '').trim().toLowerCase();
@@ -419,6 +442,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     } catch { /* no recent failure */ }
     const handoff = tier !== 'boundary';
     const survivesClear = handoff && action === 'clear';
+    // The 交件/先交接 decision is written out at BG_CLEAR_SURVIVES above: surviving work on a
+    // landed-handoff clear never counts as bound, so it never reaches this defer. forceBackground
+    // is the defer_max_s (10-minute) backstop arriving from context-land-gate as 'background-timeout'.
     const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear });
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
     // A reply that may have been a press is resent only for the same trigger, and only while still over its threshold.

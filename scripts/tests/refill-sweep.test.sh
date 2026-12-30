@@ -1218,6 +1218,7 @@ assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
 # refused with no_refill_optin — but the seat is no longer early-exited.
 assert_not_contains "$out" '"no_scan":true' 'optin-absent: missing list proceeds to the eligibility check'
 assert_contains "$out" "\"id\":\"$OPTIN_TICKET\",\"reason\":\"no_refill_optin\"" 'optin-absent: unmarked ticket without a show cmd condition is refused'
+assert_contains "$out" "\"detail\":\"refill_ok_unmarked\"" 'optin-absent: the no_refill_optin reason carries the diagnosis'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -1541,4 +1542,103 @@ STUB
   assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no approvals_unreadable reason remains"
   assert_not_contains "$(cat "$APR_DIR/stderr")" 'approvals_unreadable' "approvals-rc$APR_RC: no approvals_unreadable line on stderr either"
 done
+# ---- slots-unreadable fallback: PER_SEAT unset + unreadable read opens the seat at its cap ------------
+# 01MATKAC9X5G9PBB9PMWDXQ44C + PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A): an unreadable
+# gateway free count no longer starts nothing for the seat. The seat opens at its cap
+# (capacity_live + MAX_PER_SEAT) and the diagnostic is a dedicated row field
+# (slots_unreadable_fallback:true) — NEVER a notes/reasons entry, because notes non-empty
+# is the start gate: naming the fallback there handed the seat a cap that never starts
+# (review 01MATKAC9X5G9PBB9PMWDXQ44C). The gateway lease at dispatch time decides whether
+# it is really full. Negative control: putting the diagnostic back into notes turns the
+# machine_cap assertion below red (the fallback note suppresses the cap check) and puts
+# the reason string back in the row.
+FALLBACK_DIR="$TEST_TMP/slots-fallback"
+mkdir -p "$FALLBACK_DIR"
+printf '[{"task_id":"01H2H2H2H2H2H2H2H2H2H2H2H2","state":"open","title":"fallback ticket","priority":"P1","refill_ok":true}]\n' > "$FALLBACK_DIR/queue"
+cat > "$FALLBACK_DIR/fleet" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FALLBACK_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$FALLBACK_DIR/fleet"
+make_locks 0
+board_live 0
+out="$(env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_LOCAL_SLOTS_CMD='false' AUTOPILOT_FLEET_BIN="$FALLBACK_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$FALLBACK_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'slots-fallback: the dry-run sweep exits 0'
+assert_contains "$out" '"startable":1' 'slots-fallback: the unreadable read leaves the seat startable (the cap opens, not the note)'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'slots-fallback: the diagnostic is a dedicated row field'
+assert_not_contains "$out" '"reason":"slots_unreadable_fallback"' 'slots-fallback: the diagnostic never enters the notes/reasons start gate'
+assert_contains "$out" '"title":"fallback ticket"' 'slots-fallback: the opted-in ticket stays a candidate'
+assert_contains "$out" '"per_seat_cap":2' 'slots-fallback: the seat opens at its cap (capacity 0 + MAX_PER_SEAT 2)'
+assert_contains "$(cat "$FALLBACK_DIR/stderr")" 'seat opens at its cap' 'slots-fallback: the forecast gap is named on stderr'
+# The machine cap is fleet-wide and independent of the gateway read: with the census at the
+# cap, a fallback seat still names machine_cap (the old fallback note suppressed it).
+make_locks 1
+out="$(env -u AUTOPILOT_REFILL_PER_SEAT AUTOPILOT_REFILL_MACHINE_CAP=1 AUTOPILOT_LOCAL_SLOTS_CMD='false' AUTOPILOT_FLEET_BIN="$FALLBACK_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"; rc=$?
+assert_eq "$rc" '0' 'slots-fallback+machine_cap: the dry-run sweep exits 0'
+assert_contains "$out" '"reason":"machine_cap"' 'slots-fallback+machine_cap: the machine cap still names the round on a fallback seat'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'slots-fallback+machine_cap: the diagnostic field survives beside the cap reason'
+make_locks 0
+# ---- child live unreadable: the row reports null, never 0 ---------------------------------------------
+# An unreadable `fleet child live` must not print live_child 0 (a 0 would claim "no
+# children" on evidence that could not be read): the row carries "live_child":null and
+# live_child_unreadable, and the failure is named on stderr.
+CHILD_DIR="$TEST_TMP/child-live-fail"
+mkdir -p "$CHILD_DIR"
+printf '[{"task_id":"01H3H3H3H3H3H3H3H3H3H3H3H3","state":"open","title":"child ticket","priority":"P1","refill_ok":true}]\n' > "$CHILD_DIR/queue"
+cat > "$CHILD_DIR/fleet" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '\n' ;;
+  'child live') exit 1 ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$CHILD_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$CHILD_DIR/fleet"
+make_locks 0
+board_live 0
+out="$(AUTOPILOT_FLEET_BIN="$CHILD_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$CHILD_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'child-live (unreadable): the dry-run sweep exits 0'
+assert_contains "$out" '"live_child":null' 'child-live (unreadable): the row reports null'
+assert_contains "$out" '"live_child_unreadable":true' 'child-live (unreadable): the flag is set'
+assert_not_contains "$out" '"live_child":0' 'child-live (unreadable): an unreadable read is never printed as 0'
+assert_contains "$(cat "$CHILD_DIR/stderr")" 'child live unreadable' 'child-live (unreadable): the failure is named on stderr'
+# live_source names the BOARD read's source (gateway/unreadable), never the child read's:
+# a failed child read with a healthy board still reports live_source gateway — the two
+# sources stay separate (review 01MATKAC9X5G9PBB9PMWDXQ44C item 3).
+assert_contains "$out" '"live_source":"gateway"' 'child-live (unreadable): live_source still reflects the board read, not the child failure'
+# Control: a readable EMPTY child list is a real read — 0, no flag.
+CONTROL_DIR="$TEST_TMP/child-live-ok"
+mkdir -p "$CONTROL_DIR"
+printf '[{"task_id":"01H4H4H4H4H4H4H4H4H4H4H4H4","state":"open","title":"child control","priority":"P1","refill_ok":true}]\n' > "$CONTROL_DIR/queue"
+cat > "$CONTROL_DIR/fleet" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$CONTROL_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$CONTROL_DIR/fleet"
+make_locks 0
+board_live 0
+out="$(AUTOPILOT_FLEET_BIN="$CONTROL_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$CONTROL_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'child-live (control): the dry-run sweep exits 0'
+assert_contains "$out" '"live_child":0' 'child-live (control): a readable empty list is 0'
+assert_not_contains "$out" 'live_child_unreadable' 'child-live (control): no unreadable flag on a real read'
 finalize_test

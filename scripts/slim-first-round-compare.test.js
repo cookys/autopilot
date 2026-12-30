@@ -210,6 +210,22 @@ test('--out naming a symlink to an input file is refused, target untouched', () 
   assert.ok(fs.lstatSync(link).isSymbolicLink());
 });
 
+test('--out naming a hard link to an input file is refused, ledger untouched', () => {
+  const d = mk();
+  const f = write(d, 'dispatch-usage-202612.jsonl', [
+    ledgerRow('h1', 'ns/c/a', 'grok', CUT_SEC - 10, [{ input_tokens: 10, cached_input_tokens: 1, output_tokens: 1 }]),
+  ]);
+  const before = fs.readFileSync(f, 'utf8');
+  const link = path.join(d, 'hardlink.jsonl');
+  fs.linkSync(f, link);
+  assert.strictEqual(fs.statSync(link).ino, fs.statSync(f).ino);
+  const r = run(['--cutoff', CUT, '--ledger', f, '--out', link]);
+  assert.notStrictEqual(r.status, 0);
+  assert.ok(r.stderr.includes('--out'));
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), before);
+  assert.strictEqual(fs.readFileSync(link, 'utf8'), before);
+});
+
 test('exports: parseArgs and buildComparison are pure', () => {
   const a = parseArgs(['--cutoff', CUT, '--ledger', 'x.jsonl', '--exclude', 'extra-seat']);
   assert.deepStrictEqual(a.ledgers, ['x.jsonl']);

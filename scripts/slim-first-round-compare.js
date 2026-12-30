@@ -243,12 +243,22 @@ function resolveCompare(p) {
 }
 
 // Returns the input path that --out would clobber, or null. Compared by
-// realpath so a symlink alias of an input file counts as the same path.
+// realpath so a symlink alias of an input file counts as the same path, and
+// by dev+ino when both exist so a hard link to an input file counts too
+// (realpath cannot distinguish two names for the same inode).
 function outClobbersInput(args) {
   if (!args.out) return null;
   const outKey = resolveCompare(args.out);
+  let outStat = null;
+  try { outStat = fs.statSync(args.out); } catch { /* --out does not exist yet */ }
   for (const f of [...args.ledgers, ...args.firstRounds]) {
     if (resolveCompare(f) === outKey) return f;
+    if (outStat) {
+      try {
+        const inStat = fs.statSync(f);
+        if (inStat.dev === outStat.dev && inStat.ino === outStat.ino) return f;
+      } catch { /* input unreadable: collect* reports it */ }
+    }
   }
   return null;
 }
@@ -261,8 +271,10 @@ function main(argv) {
   const samples = [];
   let skipped = 0;
   try {
-    if (args.ledgers.length) { const r = collectLedgers(args.ledgers); samples.push(...r.samples); skipped += r.skipped; }
-    for (const f of args.firstRounds) { const r = collectFirstRound(f); samples.push(...r.samples); skipped += r.skipped; }
+    // Append one sample at a time: spreading a whole (possibly huge) array
+    // into push() can hit the engine's argument-count limit.
+    if (args.ledgers.length) { const r = collectLedgers(args.ledgers); for (const s of r.samples) samples.push(s); skipped += r.skipped; }
+    for (const f of args.firstRounds) { const r = collectFirstRound(f); for (const s of r.samples) samples.push(s); skipped += r.skipped; }
   } catch (e) { process.stderr.write(`slim-first-round-compare: ${e.message}\n`); return 2; }
   const { rows, summary } = buildComparison(samples, args.cutoffSec, args.excludes);
   summary.skipped = skipped;

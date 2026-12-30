@@ -99,6 +99,12 @@
 //            pin-evidence-anchors.js apply --exclude-ref <each>, then
 //            the shared rule's compare-and-swap delete (scripts/lib/safe-delete.js).
 //            Without the flag the branch stays in branches_kept (why delete_branches_off, plus tip).
+//            Repeatable --delete-branch <name> narrows the deletion to the named branches (an
+//            unnamed integrated candidate stays in branches_kept, why not_in_delete_branch_allowlist);
+//            repeatable --keep-branch <name> excludes a branch from deletion (why keep_branch_excluded)
+//            and wins over a same-named --delete-branch. Both names belong to reap only and NEVER
+//            open deletion by themselves: without --delete-branches (or residue.delete_branches)
+//            everything still stays under why delete_branches_off.
 //            main, master, develop, the integration ref, the main checkout's current branch,
 //            and any branch checked out in a live worktree are never deleted. That report is
 //            written when the branch is excluded, including when it is already checked out:
@@ -361,7 +367,7 @@ const AUTO_DEADLINE_MS = 600000;
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
+  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--delete-branch <name>]... [--keep-branch <name>]... [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
   process.exit(2);
 }
 
@@ -385,7 +391,7 @@ function parseTmpArgs(argv) {
 
 function parseArgs(argv) {
   if (argv[0] === 'tmp') return parseTmpArgs(argv);
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deleteBranchesOnly: [], keepBranches: [], deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session|tmp (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -402,6 +408,8 @@ function parseArgs(argv) {
     else if (k === '--auto') out.auto = true;
     else if (k === '--dry-run') out.dryRun = true;
     else if (k === '--delete-branches') out.deleteBranches = true;
+    else if (k === '--delete-branch') out.deleteBranchesOnly.push(need());
+    else if (k === '--keep-branch') out.keepBranches.push(need());
     else if (k === '--sizes') out.sizes = true;
     else if (k === '--preserve-dir') out.preserveDir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
@@ -424,19 +432,22 @@ function parseArgs(argv) {
     if (cmd === 'preserve') {
       if (out.hostLine) usage('--host-line belongs to scan');
       if (!out.out) usage('preserve --root requires --out <dir>');
-      if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.tmpdir !== null || out.integrationRef) usage('preserve --root takes only --out and --json');
+      if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.deleteBranchesOnly.length || out.keepBranches.length || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.tmpdir !== null || out.integrationRef) usage('preserve --root takes only --out and --json');
       return out;
     }
-    if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.tmpdir !== null || out.integrationRef) usage('--host-line/--root take only --json and --deadline-ms');
+    if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.deleteBranchesOnly.length || out.keepBranches.length || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.tmpdir !== null || out.integrationRef) usage('--host-line/--root take only --json and --deadline-ms');
     return out;
   }
   if (!out.repo) usage('--repo is required');
   if (out.session !== null && cmd !== 'close-session') usage('--session belongs to close-session');
   if (cmd === 'close-session') {
     if (!out.session || !/^[A-Za-z0-9._-]+$/.test(out.session)) usage('close-session requires --session <sid> ([A-Za-z0-9._-]+)');
-    if (out.auto || out.sizes || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.worktrees.length) usage('close-session takes only --session --yes --delete-branches --repo --integration-ref --json');
+    if (out.auto || out.sizes || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.worktrees.length || out.deleteBranchesOnly.length > 0 || out.keepBranches.length > 0) usage('close-session takes only --session --yes --delete-branches --repo --integration-ref --json');
   }
   if (out.deleteBranches && cmd !== 'reap' && cmd !== 'close-session') usage('--delete-branches belongs to reap and close-session');
+  // The narrowing/exclusion names belong to reap (manual and --auto) only: scan, preserve and
+  // close-session refuse them, and neither name opens deletion by itself (branchDeleteOn is unchanged).
+  if ((out.deleteBranchesOnly.length > 0 || out.keepBranches.length > 0) && cmd !== 'reap') usage('--delete-branch/--keep-branch belong to reap');
   if (out.worktrees.length && cmd !== 'preserve' && !(cmd === 'reap' && !out.auto)) usage('--worktree belongs to preserve and to reap without --auto');
   if (cmd === 'preserve' && !out.out) usage('preserve requires --out <dir>');
   if (cmd === 'reap' && !out.yes && !out.dryRun) usage('reap requires --yes (or --dry-run with --auto)');
@@ -1334,7 +1345,12 @@ function annotateWorktrees(rows, cfg, nowMs, procs, repo, deadline = null) {
     const use = worktreeInUse(procs, w.path);
     w.in_use = use;
     w.cwd_busy = use.busy ? (use.unknown ? null : true) : false;
-    if (use.busy && !use.unknown && (w.class === 'clean-integrated' || w.class === 'clean-unintegrated')) { w.class_before_busy = w.class; w.class = 'busy'; w.reason = `${w.reason}${w.reason ? '; ' : ''}${use.why}`; }
+    // Unknown is a keep, not a free: when the /proc leg cannot read (use.unknown), reap's
+    // delete-time re-read keeps the tree (proc_unavailable / needs_root_query), so the scan must
+    // not still call it clean-integrated. The unknown row demotes exactly like a known-busy one:
+    // class_before_busy keeps the original class, the reason carries use.why, cwd_busy stays null.
+    // Deletion never gets looser — an unknown stays a keep on every path.
+    if (use.busy && (w.class === 'clean-integrated' || w.class === 'clean-unintegrated')) { w.class_before_busy = w.class; w.class = 'busy'; w.reason = `${w.reason}${w.reason ? '; ' : ''}${use.why}`; }
     w.detached = !w.branch;
     if (w.branch) { const t = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${w.branch}`]); w.head_is_branch_tip = t.ok && t.out.trim() === w.head; }
     const m = w.marker_strict;
@@ -1385,6 +1401,16 @@ function archiveRefLeaf(wtPath, head) {
 // Branch deletion is off unless the CLI flag or residue.delete_branches says otherwise.
 function branchDeleteOn(o, cfg) {
   return o.deleteBranches === true || cfg.delete_branches === true;
+}
+// The shared --delete-branch / --keep-branch rule (manual reap candidate loop and the auto
+// doomedIntegrated delete loop): an exclusion always wins over an allowlist entry of the same
+// name; with a non-empty allowlist, every unnamed branch keeps (not_in_delete_branch_allowlist).
+// The flags narrow or exclude only — they never open deletion (branchDeleteOn decides that),
+// and protected / checked-out / not-integrated keeps keep their own why codes (judged first).
+function branchFilterDecision(name, o) {
+  if (o.keepBranches.includes(name)) return 'keep_branch_excluded';
+  if (o.deleteBranchesOnly.length > 0 && !o.deleteBranchesOnly.includes(name)) return 'not_in_delete_branch_allowlist';
+  return 'allow';
 }
 // Exact short name only. refs/heads/develop and develop match; develop-x and feat/develop do not.
 const PROTECTED_BRANCH_NAMES = Object.freeze(['main', 'master', 'develop']);
@@ -1796,14 +1822,16 @@ function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, de
 }
 
 // ------------------------------------------------------------------ auto reap
-// Porcelain cleanliness for an unmarked auto-reap candidate: untracked non-ignored files count,
-// ignored files do not. Distinct clean / dirty / error so a git failure is not an ordinary dirty keep.
+// Porcelain cleanliness for an unmarked auto-reap candidate: the SAME autoCleanStatus rule as
+// the release condition (one copy, in safe-delete.js) — an ignored NON-exempt file (a gitignored
+// secret.env, a personal config) is dirt and keeps the tree; only the two lifecycle files and an
+// entire ignored top-level build-output directory are exempt. Distinct clean / dirty / error so
+// a git failure is not an ordinary dirty keep (status_unreadable = error, never clean).
 function noMarkerWorktreeClean(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return { state: 'error', why: 'git status failed: worktree absent' };
-  const st = git(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=no']);
-  if (!st.ok) return { state: 'error', why: `git status failed: ${(st.err || '').trim().slice(0, 200)}` };
-  const lines = st.out ? st.out.split('\n').filter((l) => l) : [];
-  return { state: lines.length === 0 ? 'clean' : 'dirty' };
+  const st = autoCleanStatus(worktree);
+  if (st.why === 'status_unreadable') return { state: 'error', why: st.offenders.join(', ') };
+  return { state: st.clean ? 'clean' : 'dirty' };
 }
 // The recent-activity window no longer gates the unmarked path: a clean-integrated unmarked
 // tree is removed regardless of age (Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK), and an unmarked
@@ -2411,12 +2439,14 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
         row.reason += (row.reason ? '; ' : '') + 'merge-base could not run';
         return false;
       }
+      // annotateWorktrees may have already demoted this row to 'busy' (a known or UNKNOWN process
+      // user); the clean class must never cover that demotion back.
       assignIntegrated(row, verdict);
       if (verdict.integrated) {
-        row.class = 'clean-integrated';
+        if (row.class !== 'busy') row.class = 'clean-integrated';
         row.reason += (row.reason ? '; ' : '') + (row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref');
       } else {
-        row.class = 'clean-unintegrated';
+        if (row.class !== 'busy') row.class = 'clean-unintegrated';
         row.reason += (row.reason ? '; ' : '') + 'clean, but HEAD is not integrated';
       }
       return true;
@@ -2424,19 +2454,26 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
     // The expensive `git status` leg: called ONLY once the cheap judgements did not already keep
     // the worktree. Returns false when status decided a keep (unverifiable/dirty/recent live).
     const statusAndClass = () => {
-      const st = git(p, ['status', '--porcelain', '--untracked-files=all', '--ignored=no']);
-      if (!st.ok) {
+      // The SAME full-cleanliness rule as the release condition (autoCleanStatus in safe-delete.js):
+      // an ignored NON-exempt file is dirt, the two lifecycle files and a whole ignored top-level
+      // build directory are exempt, an unreadable status is unverifiable (never clean).
+      const st = autoCleanStatus(p);
+      if (st.why === 'status_unreadable') {
         row.class = 'unverifiable';
-        row.reason += (row.reason ? '; ' : '') + `git status failed: ${st.err.trim()}`;
+        row.reason += (row.reason ? '; ' : '') + `git status failed: ${st.offenders.join(', ')}`;
         keepRow(row, 'unverifiable');
         return false;
       }
-      const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
-      row.dirty_lines = lines.length;
-      if (lines.length > 0) {
+      row.dirty_lines = st.offenders.length;
+      if (st.offenders.length > 0) {
+        // The keep why keeps the release rule's vocabulary for this state: dirt that is ONLY
+        // ignored (non-exempt) files is not an uncommitted change — the in-lock rule and the
+        // removal verdict (line ~2111) both read that state as unmerged_content. Genuine
+        // uncommitted/untracked dirt keeps 'dirty', exactly as the pre-shared-rule scan did.
+        const why = st.offenders.every((s) => s.startsWith('!! ')) ? 'unmerged_content' : 'dirty';
         row.class = 'dirty';
-        row.reason += `${lines.length} uncommitted path(s)`;
-        keepRow(row, 'dirty');
+        row.reason += `${st.offenders.length} uncommitted path(s)`;
+        keepRow(row, why);
         return false;
       }
       if (!ensureClass()) { keepRow(row, 'unverifiable'); return false; }
@@ -2964,6 +3001,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
             kept.push(protectedSkip(item.b.branch));
             continue;
           }
+          // The same shared rule as the manual reap candidate loop: exclusion wins over the
+          // allowlist; a protected branch keeps its protected why above, a branch that never
+          // qualified for deletion above keeps its original why.
+          const filter = branchFilterDecision(item.b.branch, o);
+          if (filter !== 'allow') { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: filter }); continue; }
           const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
           if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
           if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
@@ -3046,7 +3088,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
     checked_at: new Date(e.checked_at_ms).toISOString(),
     checked_at_epoch: Math.floor(e.checked_at_ms / 1000),
   }));
-  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0, proc_unreadable_system: lastProcMeta.proc_unreadable_system || 0, processed, deferred, worktree_checks };
+  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, branch_filter: { only: o.deleteBranchesOnly, keep: o.keepBranches }, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0, proc_unreadable_system: lastProcMeta.proc_unreadable_system || 0, processed, deferred, worktree_checks };
   if (dryRun) report.dry_run = true;
   if (deferredBranches) report.deferred_branches = true;
   const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDeleteOn(o, cfg), common };
@@ -4381,7 +4423,7 @@ function main() {
 
   // reap
   const tooYoung = (ageDays) => o.olderThanDays !== null && (ageDays === null || ageDays < o.olderThanDays);
-  const actions = { worktrees_removed: [], worktrees_kept: [], branches_deleted: [], branches_kept: [], final_panel_seats_removed: [], final_panel_seats_kept: [], anchors: null };
+  const actions = { worktrees_removed: [], worktrees_kept: [], branches_deleted: [], branches_kept: [], branch_filter: { only: o.deleteBranchesOnly, keep: o.keepBranches }, final_panel_seats_removed: [], final_panel_seats_kept: [], anchors: null };
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
   const removeManualWorktree = (w) => {
@@ -4558,6 +4600,11 @@ function main() {
         actions.branches_kept.push(protectedSkip(b.branch));
         continue;
       }
+      // The shared --delete-branch/--keep-branch rule (same helper as the auto doomedIntegrated
+      // loop): exclusion wins over the allowlist; a protected branch keeps its protected why
+      // above, a non-integrated / checked-out branch never reaches this loop (candidate filter).
+      const filter = branchFilterDecision(b.branch, o);
+      if (filter !== 'allow') { actions.branches_kept.push({ branch: b.branch, class: b.class, why: filter, tip: b.tip }); continue; }
       const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]);
       if (!nowTip.ok || nowTip.out.trim() !== b.tip) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'tip_changed' }); continue; }
       if (listWorktrees(mainPath).some((w) => w.branch === b.branch)) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'checked_out_late' }); continue; }

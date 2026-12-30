@@ -128,6 +128,10 @@ function selectEngine(options = {}) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
   if (options.cwd === undefined) options.cwd = suiteRepoDir;
+  // Hermetic paid-subscription state: the live table now carries a zai seat too
+  // (01MB3F41ZC13C0WNHN7XPHD1HY), so tests that do not pin paidSubs explicitly get
+  // the pre-zai three-subscription state instead of whatever the host table holds.
+  if (!options.paidSubs && !env.AUTOPILOT_ROUTING_TABLE_PATH) options.paidSubs = paidSubsState({});
   // The cn-limit gate is exercised explicitly (cnLimitChecked:false); the rest of
   // the suite tests routing itself, so default to the checked state here.
   if (!Object.prototype.hasOwnProperty.call(options, 'cnLimitChecked')) options.cnLimitChecked = true;
@@ -200,7 +204,13 @@ function cli(args, envExtra = {}) {
   delete env.AUTOPILOT_PACE_FILE;
   delete env.AUTOPILOT_NONCQ_POOLS;
   const rolesFile = path.join(quotaFixture, 'roles.json');
-  fs.writeFileSync(rolesFile, JSON.stringify({ ...loadRoles(), implementer_tiers: undefined }));
+  // Hermetic CLI ranking tests: drop the zai paid seat (01MB3F41ZC13C0WNHN7XPHD1HY)
+  // from the roles copy so a free glm slot cannot outrank the quota rows under test;
+  // zai behaviour is pinned by the wrapper tests that pass paidSubs explicitly.
+  const cliRoles = { ...loadRoles(), implementer_tiers: undefined };
+  if (cliRoles.paid_subscriptions) cliRoles.paid_subscriptions = { ...cliRoles.paid_subscriptions };
+  delete cliRoles.paid_subscriptions?.zai;
+  fs.writeFileSync(rolesFile, JSON.stringify(cliRoles));
   env.AUTOPILOT_PACE_ROLES = rolesFile;
   delete env.ANTHROPIC_COMPATIBLE_BASE_URL;
   delete env.ANTHROPIC_COMPATIBLE_AUTH_TOKEN;
@@ -357,6 +367,9 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.paid_subscriptions.minimax, { cap: 1, engines: ['minimax', 'minimax-m4'], expiry_window: 'weekly' });
   assert.deepEqual(roles.paid_subscriptions.kimi, { cap: 2, engines: ['kimi'] });
   assert.deepEqual(roles.paid_subscriptions['opencode-go'], { cap: 2, engines: ['deepseek-flash', 'glm-go'] });
+  // z.ai Coding Plan (01MB3F41ZC13C0WNHN7XPHD1HY): direct cc-shim --endpoint glm seat,
+  // cap 1, weekly — parallel with the other paid subscriptions, not a fallback.
+  assert.deepEqual(roles.paid_subscriptions.zai, { cap: 1, engines: ['glm'], expiry_window: 'weekly' });
   assert.deepEqual(roles.paid_subscriptions['qoder-cn'], { cap: 1, engines: [] });
 
   assert.deepEqual(roles.pools, {
@@ -1101,6 +1114,28 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
   });
   assert.equal(atCap.engine, 'codex', 'a subscription at its cap is not admitted through its reading');
   assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
+});
+
+test('zai paid subscription (01MB3F41ZC13C0WNHN7XPHD1HY): glm free slot outranks a reading; at cap 1 the reading wins', () => {
+  const withZai = (running) => paidSubsState(running, {
+    caps: new Map([['minimax', 1], ['kimi', 2], ['opencode-go', 2], ['zai', 1]]),
+    engines: new Map([['minimax', 'minimax'], ['kimi', 'kimi'], ['deepseek-flash', 'opencode-go'], ['glm-go', 'opencode-go'], ['glm', 'zai']]),
+  });
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  // Only zai has a free slot (others at cap): glm is picked despite codex's reading.
+  const free = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: withZai({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+  });
+  assert.equal(free.engine, 'glm');
+  assert.equal(free.reason, 'paid_subscription_free_slot');
+  // zai at its cap of 1: no paid seat is free, the reading wins.
+  const atCap = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: withZai({ minimax: 1, kimi: 2, 'opencode-go': 2, zai: 1 }),
+  });
+  assert.equal(atCap.engine, 'codex');
+  assert.equal(atCap.candidates.find((c) => c.engine === 'glm').reason, 'subscription_at_cap');
 });
 
 test('five-hour-only reading: no weekly window walks the paid-sub rules; 100% unreset blocks the seat', () => {
@@ -2228,7 +2263,10 @@ const dsRolesDated = (fileOrNull) => {
   const deepseek = { ...roles.pools.deepseek };
   if (fileOrNull === null) delete deepseek.available_dates_file;
   else deepseek.available_dates_file = fileOrNull;
-  return { ...roles, pools: { ...roles.pools, deepseek } };
+  // Deepseek-gate tests pin the gate, not the zai paid seat (01MB3F41ZC13C0WNHN7XPHD1HY).
+  const paid = roles.paid_subscriptions ? { ...roles.paid_subscriptions } : undefined;
+  if (paid) delete paid.zai;
+  return { ...roles, pools: { ...roles.pools, deepseek }, paid_subscriptions: paid };
 };
 const DS_OTHERS = ['glm', 'codex', 'grok', 'agyclaude'];
 const dsCandidate = (res) => res.candidates.find((c) => c.engine === 'deepseek');

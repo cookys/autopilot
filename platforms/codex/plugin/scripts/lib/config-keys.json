@@ -4737,7 +4737,6 @@
       "default": null,
       "readers": [
         "scripts/dispatch-foreman.sh",
-        "scripts/dispatch-hetero.sh",
         "scripts/lib/main-checkout-boundary.sh"
       ],
       "doc": null,

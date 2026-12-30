@@ -3004,6 +3004,56 @@ function pinDetachedHead(owner, wt, judgment) {
 // worktree whose commit is not an ancestor of the remote mainline is judged
 // not_merged and kept — listed only, never deleted.
 
+// Post-delay merge re-check for deleteWorktree: re-run the remote-trunk
+// merge leg for the FIRST judgment's tips on cleared caches, so a trunk
+// moved or force-pushed during the delay keeps the tree. It deliberately
+// does not re-read HEAD, branch, cleanliness, use or root queries — those
+// are re-checked by preDeleteRecheck, and judging them here would mask
+// that guard (and its mutant proofs). Returns a fresh {head, branch} for
+// the caller's identity re-check, or {keep} when the merge leg fails.
+function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {
+  if (registeredMode || !judgment0.head) return null;
+  const tips = [judgment0.head];
+  if (judgment0.branch) {
+    const tipProbe = classifiedRefProbe(owner, `refs/heads/${judgment0.branch}`);
+    if (tipProbe.state === 'ok') tips.push(tipProbe.sha);
+    else if (tipProbe.state === 'missing') {
+      return { keep: { ...judgment0, deletable: false, reasons: ['git_metadata_missing'], removed: false } };
+    } else {
+      return { keep: { ...judgment0, deletable: false, reasons: ['status_unknown'], removed: false } };
+    }
+  }
+  const originState = repoOriginState(owner);
+  if (originState === 'unknown') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['merge_unknown'], removed: false } };
+  }
+  if (originState === 'no') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['no_remote_backup'], removed: false } };
+  }
+  const merge = checkMerged(owner, tips, freshCtx);
+  if (merge.status === 'not_merged') {
+    return {
+      keep: {
+        ...judgment0,
+        deletable: false,
+        reasons: ['not_merged'],
+        unmerged: merge.unmerged || emptyUnmerged(),
+        removed: false,
+      },
+    };
+  }
+  if (merge.status !== 'merged') {
+    return { keep: { ...judgment0, deletable: false, reasons: ['merge_unknown'], removed: false } };
+  }
+  // Fresh HEAD/branch for the identity re-check only (no judgment here).
+  const headRun = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  return {
+    head: headRun.status === 0 && headRun.stdout ? headRun.stdout : judgment0.head,
+    branch: branchRun.status === 0 && branchRun.stdout ? normalizeBranch(branchRun.stdout) : judgment0.branch,
+  };
+}
+
 function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
@@ -3119,35 +3169,33 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // Gap between the judgment above and the pre-delete re-check below:
     // seconds, not milliseconds, so a state change can surface there.
     awaitRecheckDelay(freshCtx);
-    // Re-judge on fresh remote evidence after the gap: the first judgment
-    // cached the trunk, and a trunk moved or force-pushed during the delay
-    // must keep the tree even when HEAD, cleanliness and use are unchanged.
+    // Re-check the merge leg on fresh remote evidence after the gap: the
+    // first judgment cached the trunk, and a trunk moved or force-pushed
+    // during the delay must keep the tree. Cleanliness, lock and use are
+    // re-checked exclusively by preDeleteRecheck below.
     if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
     if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
-    if (!judgment.deletable) return { ...judgment, removed: false };
-    if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
-      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
-    }
+    const mergeRecheck = recheckMergeAfterDelay(wt, structure.owner, freshCtx, registeredMode, judgment0);
+    if (mergeRecheck && mergeRecheck.keep) return { ...mergeRecheck.keep, removed: false };
     // Identity (branch / marker) was checked before the delay; a branch
     // switch at the same commit during the gap must also keep the tree.
-    if (expectedIdentityMismatch(expect, judgment, wt)) {
+    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
         removed: false,
         error: 'identity_changed',
       };
     }
-    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
+    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
     if (gitDirRun.status !== 0 || !gitDirRun.stdout) {
-      return { ...judgment, removed: false, error: 'exclude_unavailable' };
+      return { ...judgment0, removed: false, error: 'exclude_unavailable' };
     }
     const exclude = writeRemoveExcludes(gitDirRun.stdout, wt, freshCtx);
-    if (exclude.error) return { ...judgment, removed: false, error: exclude.error };
+    if (exclude.error) return { ...judgment0, removed: false, error: exclude.error };
     let outcome;
     try {
       // Final fast cwd re-scan, ahead of the mount check: between the full
@@ -3159,10 +3207,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);
       if (cwdInside !== false) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
           reasons: dedupeReasons([
-            ...judgment.reasons,
+            ...judgment0.reasons,
             ...(cwdInside === true ? ['in_use'] : []),
             ...(cwdInside === null ? ['use_unknown'] : []),
           ]),
@@ -3176,10 +3224,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       const mountInside = ownMountInsideTarget(freshCtx.procRoot, wt);
       if (mountInside === true || mountInside === null) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
           reasons: dedupeReasons([
-            ...judgment.reasons,
+            ...judgment0.reasons,
             ...(mountInside === true ? ['in_use'] : []),
             ...(mountInside === null ? ['use_unknown'] : []),
           ]),
@@ -3188,12 +3236,12 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
       }
       // Pin a detached or non-tip HEAD under a create-only archive ref
       // before anything is removed; a pin failure keeps the worktree.
-      const pin = pinDetachedHead(owner, wt, judgment);
+      const pin = pinDetachedHead(owner, wt, judgment0);
       if (pin.error) {
         return {
-          ...judgment,
+          ...judgment0,
           deletable: false,
-          reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+          reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
           removed: false,
           error: `archive_pin_failed:${pin.error}`,
         };
@@ -3202,7 +3250,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     } finally {
       try { fs.unlinkSync(exclude.file); } catch { /* removed with admin dir or already gone */ }
     }
-    if (outcome.state === 'removed') return { ...judgment, removed: true };
+    if (outcome.state === 'removed') return { ...judgment0, removed: true };
     // From here on the removal has STARTED: git may already have deleted
     // tracked files or dropped its own registration even when it exits
     // nonzero or is killed on the timeout. A remaining directory must
@@ -3212,10 +3260,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     })();
     if (outcome.state === 'unknown') {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
         reasons: dedupeReasons([
-          ...judgment.reasons,
+          ...judgment0.reasons,
           'use_unknown',
           ...(dirRemains ? ['partial_removal'] : []),
         ]),
@@ -3226,15 +3274,15 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     }
     if (dirRemains) {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'partial_removal']),
+        reasons: dedupeReasons([...judgment0.reasons, 'partial_removal']),
         removed: false,
         partialPath: wt,
         error: outcome.stderr || outcome.stdout || 'worktree_remove_failed',
       };
     }
-    return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
+    return { ...judgment0, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
   } finally {
     held.release();
   }

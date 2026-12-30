@@ -1596,9 +1596,13 @@ test('round4: delete checks expected head, branch and marker sha256 after lockin
     assert.equal(fs.existsSync(c.wt), true, `${kind}: kept`);
   }
 
-  const mutant = mutantSafeDelete(t, 'r4-exp',
-    '    if (expectedIdentityMismatch(expect, judgment, wt)) {\n',
-    '    if (false) {\n');
+  // Both identity checks (pre-delay and post-delay recheck) must go for the
+  // negative control: the delay recheck re-reads HEAD/branch and would
+  // otherwise catch the same wrong expectation.
+  const mutant = mutantSafeDeleteMutations(t, 'r4-exp', [
+    ['    if (expectedIdentityMismatch(expect, judgment0, wt)) {\n', '    if (false) {\n'],
+    ['    if (mergeRecheck && expectedIdentityMismatch(expect, mergeRecheck, wt)) {\n', '    if (false) {\n'],
+  ]);
   const m = setup('r4-exp-mut', 'feat/r4-exp-mut');
   const mRes = mutant.deleteWorktree({
     path: m.wt,
@@ -2932,11 +2936,12 @@ test('rule 6: a process entering after the first judgment blocks deleteWorktree'
   assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
   assert.equal(fs.existsSync(wt), true);
 
-  // Mutant: drop the re-scan; the late process then no longer protects.
-  // The late pid enters on the SECOND ls-remote (after the first scan,
-  // before the re-scan), so only the re-scan can catch it.
-  const mutant = mutantSafeDelete(t, 'r6-recheck',
-    '    refreshProcSnapshot(freshCtx);\n', '');
+  // Mutant: drop the pre-delete re-scan and the post-delay merge re-check
+  // (the latter would issue the second ls-remote that creates the late pid).
+  const mutant = mutantSafeDeleteMutations(t, 'r6-recheck', [
+    ['  refreshProcSnapshot(freshCtx);\n', ''],
+    ['function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {', 'function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) { return null;'],
+  ]);
   const fx2 = fixture(t, 'r6-recheck-mut');
   const wt2 = addWorktree(fx2, 'r6-recheck-mut', 'feat/r6-recheck-mut');
   const proc2 = emptyProc(fx2.base);
@@ -3458,7 +3463,7 @@ test('pre-delete re-check: an ignored file written during the root query keeps t
   // Negative control: drop the pre-delete re-check; the first judgment
   // (before the mutation) clears and the worktree is removed.
   const mutant = mutantSafeDelete(t, 'pdq-ignored',
-    '    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);', '    const preDelete = { ok: true };');
+    '    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);', '    const preDelete = { ok: true };');
   const fx2 = fixture(t, 'pdq-ignored-mut', { ignore: ['data/'] });
   const wt2 = addWorktree(fx2, 'pdq-ignored-mut', 'feat/pdq-ignored-mut');
   const proc2 = fakeProc(fx2.base, 'pdq-ignored-mut', [
@@ -3551,7 +3556,7 @@ test('pre-delete re-check: a process entering during the root query keeps the wo
   // re-scan; the first judgment clears and the worktree is removed
   // despite the late process.
   const mutant = mutantSafeDeleteMutations(t, 'pdq-cwd', [
-    ['    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);', '    const preDelete = { ok: true };'],
+    ['    const preDelete = preDeleteRecheck(wt, freshCtx, judgment0);', '    const preDelete = { ok: true };'],
     ['      const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);', '      const cwdInside = false;'],
   ]);
   const fx2 = fixture(t, 'pdq-cwd-mut');
@@ -3717,7 +3722,9 @@ test('pre-delete re-check: HEAD moving during the root query keeps the worktree'
     const command = writeHeadMutatingQuery(t, fx, mode, wt);
     const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
     assert.equal(res.removed, false, `${mode}: ${JSON.stringify(res)}`);
-    assert.ok(res.reasons.includes('head_changed'), `${mode}: ${JSON.stringify(res)}`);
+    // head_changed (pre-delete re-read) or not_merged (post-delay merge
+    // re-check sees the late commit on the branch tip): either keeps it.
+    assert.ok(res.reasons.includes('head_changed') || res.reasons.includes('not_merged'), `${mode}: ${JSON.stringify(res)}`);
     assert.equal(fs.existsSync(wt), true, `${mode}: worktree survives`);
     assert.notEqual(git(wt, ['rev-parse', 'HEAD']), headBefore, `${mode}: the late commit is preserved`);
 
@@ -3725,6 +3732,7 @@ test('pre-delete re-check: HEAD moving during the root query keeps the worktree'
     // re-reads that follow it) lets the same mutation through and the
     // worktree (with the late commit) is removed.
     const mutant = mutantSafeDeleteMutations(t, `pdh-${mode}`, [
+      ['function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) {', 'function recheckMergeAfterDelay(wt, owner, freshCtx, registeredMode, judgment0) { return null;'],
       ["  const headNow = git(wt, ['rev-parse', '--verify', 'HEAD']);", '  const headNow = { status: 0, stdout: judgment.head };'],
       ["  const branchNow = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);", '  const branchNow = { status: judgment.branch ? 0 : 1, stdout: judgment.branch || "" };'],
       ["    const tipNow = git(wt, ['rev-parse', '--verify', `refs/heads/${judgment.branch}`]);", '    const tipNow = { status: 0, stdout: headNow.stdout };'],
@@ -4635,7 +4643,7 @@ test('residueb1b negative control: dropping the archive pin leaves a detached HE
   assert.ok(pinsBefore.some((line) => line.endsWith(` ${head}`)), JSON.stringify(pinsBefore));
   const wt2 = addWorktree(fx, 'nc-pin-drop-2', 'feat/nc-pin-drop-2', { detach: true });
   const mutant = loadMutant('pin-drop', [
-    ['const pin = pinDetachedHead(owner, wt, judgment);', 'const pin = {};'],
+    ['const pin = pinDetachedHead(owner, wt, judgment0);', 'const pin = {};'],
   ]);
   const del2 = mutant.deleteWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
   assert.equal(del2.removed, true, JSON.stringify(del2));

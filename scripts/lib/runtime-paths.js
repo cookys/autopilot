@@ -512,13 +512,21 @@ function ensureRailTmpdir(env = process.env, deps) {
 //     are left alone and named in `skipped`.
 //   * liveness: /proc is asked for EVERY reference a process can hold on the directory, not
 //     only its cwd. A sandboxed arm binds files under its own scratch while its cwd is the
-//     worktree, so a cwd-only scan reaped a live dispatch's directory from under it. cwd and
-//     every open file descriptor are read per pid, both sides of the prefix test are
-//     canonicalised, and a hit is reported with the pid and the reference that caused it.
-//   * unknown is kept: when /proc cannot be read at all — no /proc, a masked or empty one,
-//     EPERM, or no process at all could be inspected — liveness is NOT "nobody is using it".
-//     The directory stays and the reason is recorded. A pid that vanishes mid-scan is normal
-//     and rules nothing by itself; zero inspectable pids rules nothing at all.
+//     worktree, so a cwd-only scan reaped a live dispatch's directory from under it. Read per
+//     pid: cwd, every open file descriptor (a unix-socket descriptor carries only the inode and
+//     is resolved to the bound path in the pid's net/unix table, with the system-wide table as
+//     fallback), the bind mounts the process's own namespace carries (mountinfo fields 4 mount
+//     root and 5 mount point), its root, and the directory spelled in its cmdline and environ.
+//     Both sides of the prefix test are canonicalised, and a hit is reported with the pid and
+//     the reference that caused it.
+//   * unknown is kept: when /proc cannot be read at all — no /proc, a masked or empty one, or
+//     no process at all could be inspected — liveness is NOT "nobody is using it". The
+//     directory stays and the reason is recorded. An EACCES/EPERM on a pid's cwd or fd is a
+//     policy hiding its references, not a vanished process (ENOENT/ESRCH are): when the pid is
+//     a same-uid peer the scan fails closed, because the reaper's own pid is always readable
+//     and only "zero inspectable pids" would never have caught it. A pid that vanishes
+//     mid-scan is normal and rules nothing by itself; a root or foreign daemon that is not
+//     ours to read is ignored; zero inspectable pids rules nothing at all.
 // Returns { removed, skipped }: `skipped` names every kept candidate and why, so a sweep that
 // kept everything is explainable instead of silent. deps.procDir points the probe at a fake
 // /proc tree in tests; production reads the real /proc.
@@ -557,25 +565,121 @@ function _procReferences(candidates, ctx, deps) {
   if (pids.length === 0) return { unknown: `${procDir} lists no process, so liveness is unknown`, byPath };
   const note = (target, pid, why) => {
     const t = canonical(target);
-    if (!t) return;
+    if (!t) return false;
     for (const p of candidates) {
       const r = real.get(p);
-      if ((t === r || t.startsWith(r + P.sep)) && !byPath.has(p)) byPath.set(p, { pid, why });
+      if ((t === r || t.startsWith(r + P.sep)) && !byPath.has(p)) { byPath.set(p, { pid, why }); return true; }
     }
+    return false;
+  };
+  // A text field (cmdline, environ) can only be compared by spelling — whatever the process
+  // wrote, raw or canonical, without resolution.
+  const named = (text) => {
+    const t = String(text || '');
+    if (!t) return null;
+    for (const p of candidates) {
+      if (byPath.has(p)) continue;
+      for (const spell of [p, real.get(p)]) {
+        if (spell && t.includes(spell)) return { p, spell };
+      }
+    }
+    return null;
+  };
+  const readField = (file) => { try { return f.readFileSync(file, 'utf8'); } catch (_e) { return null; } };
+  // An fd that is a unix socket carries only the inode (socket:[N]): the bound path lives in
+  // the process's unix table (its network namespace), falling back to the system-wide one.
+  const unixSocketPath = (pid, inode) => {
+    for (const table of [P.join(procDir, pid, 'net', 'unix'), P.join(procDir, 'net', 'unix')]) {
+      const text = readField(table);
+      if (text === null) continue;
+      for (const line of text.split('\n')) {
+        // "Num RefCount Protocol Flags Type St Inode Path": Num is the only field that always
+        // carries the colon (older kernels also put one on RefCount); five fields stand
+        // between it and the Inode, and the Path is optional (unnamed sockets).
+        const m = line.match(/^\S+:\s+(?:\S+\s){4}\S+\s+(\d+)(?:\s+(.*))?$/);
+        if (m && m[1] === inode) return m[2] || null;
+      }
+    }
+    return null;
+  };
+  // EACCES/EPERM on a pid's cwd or fd is a policy hiding its references, not a vanished
+  // process (ENOENT/ESRCH are). When the pid is a same-uid peer, its references are exactly
+  // what a wrong "nobody is using it" would destroy: fail closed. A root or foreign daemon
+  // we cannot read is ignored — its uid is not ours.
+  const denied = (error) => !!error && (error.code === 'EACCES' || error.code === 'EPERM');
+  const sameUidPeer = (base) => {
+    let st;
+    try { st = f.lstatSync(base); } catch (_e) { return false; }
+    return st.uid === ctx.uid;
   };
   let inspected = 0;
   for (const pid of pids) {
     const base = P.join(procDir, pid);
     let answered = false;
-    try { const cwd = f.readlinkSync(P.join(base, 'cwd')); answered = true; note(cwd, pid, `its cwd ${cwd}`); } catch (_e) { /* gone, or not ours to read */ }
+    try {
+      const cwd = f.readlinkSync(P.join(base, 'cwd'));
+      answered = true;
+      note(cwd, pid, `its cwd ${cwd}`);
+    } catch (error) {
+      if (denied(error) && sameUidPeer(base)) {
+        return { unknown: `pid ${pid} is owned by our uid ${ctx.uid} but its cwd cannot be read (${errText(error)}), so liveness is unknown`, byPath };
+      }
+      // gone, or a daemon not ours to read
+    }
+    // The bind mounts of the process's own namespace: a bwrap arm binds its scratch while its
+    // cwd is the worktree, so neither cwd nor a regular descriptor names the directory.
+    // mountinfo fields 4 (mount root) and 5 (mount point) are hits when anchored at or inside
+    // a candidate; fields 1..3 and the optional fields 6.. are bounded by the ` - ` separator.
+    const mountinfo = readField(P.join(base, 'mountinfo'));
+    if (mountinfo !== null) {
+      answered = true;
+      for (const line of mountinfo.split('\n')) {
+        const dash = line.indexOf(' - ');
+        if (dash < 0) continue;
+        const head = line.slice(0, dash).trim().split(/\s+/);
+        if (head.length < 5) continue;
+        note(head[3], pid, `its bind mount root ${head[3]}`);
+        note(head.slice(4).join(' '), pid, `its mount point ${head.slice(4).join(' ')}`);
+      }
+    }
+    // The process's root (a chroot) references a candidate the way a mount does — anchored at
+    // or inside it; a plain '/' matches nothing.
+    try {
+      const rootlink = f.readlinkSync(P.join(base, 'root'));
+      answered = true;
+      note(rootlink, pid, `its root ${rootlink}`);
+    } catch (_e) { /* gone, or not ours to read */ }
+    // cmdline and environ reference the directory by spelling: the arm's own command line
+    // names the bind source, its environment names the scratch TMPDIR.
+    const cmd = readField(P.join(base, 'cmdline'));
+    if (cmd !== null) { answered = true; const hit = named(cmd); if (hit) byPath.set(hit.p, { pid, why: `its command line names ${hit.spell}` }); }
+    const env = readField(P.join(base, 'environ'));
+    if (env !== null) { answered = true; const hit = named(env); if (hit) byPath.set(hit.p, { pid, why: `its environment names ${hit.spell}` }); }
     try {
       for (const fd of f.readdirSync(P.join(base, 'fd'))) {
         let target;
-        try { target = f.readlinkSync(P.join(base, 'fd', fd)); } catch (_e) { continue; }
+        try {
+          target = f.readlinkSync(P.join(base, 'fd', fd));
+        } catch (error) {
+          if (denied(error) && sameUidPeer(base)) {
+            return { unknown: `pid ${pid} is owned by our uid ${ctx.uid} but its file descriptor ${fd} cannot be read (${errText(error)}), so liveness is unknown`, byPath };
+          }
+          continue;
+        }
         answered = true;
         note(target, pid, `open file descriptor ${fd} -> ${target}`);
+        const sock = target.match(/^socket:\[(\d+)\]$/);
+        if (sock) {
+          const sockPath = unixSocketPath(pid, sock[1]);
+          if (sockPath) note(sockPath, pid, `its bound unix socket ${sockPath} (descriptor ${fd})`);
+        }
       }
-    } catch (_e) { /* no descriptor directory to read */ }
+    } catch (error) {
+      if (denied(error) && sameUidPeer(base)) {
+        return { unknown: `pid ${pid} is owned by our uid ${ctx.uid} but its file descriptors cannot be read (${errText(error)}), so liveness is unknown`, byPath };
+      }
+      // no descriptor directory to read
+    }
     if (answered) inspected += 1;
   }
   if (inspected === 0) return { unknown: `${procDir} was read but no process in it could be inspected, so liveness is unknown`, byPath };

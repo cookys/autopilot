@@ -730,17 +730,28 @@ test('home-private fallback: manifest is created under home when the fast parent
 });
 
 // A fake /proc tree the reaper reads through deps.procDir: `refs` maps a pid to what that
-// process holds ({ cwd, fds: { <n>: <target> } }). No test here depends on the host's real
-// /proc, so the fail-closed rule can be exercised on a host whose /proc is masked.
+// process holds: `cwd` / `root` as symlink targets, `fds` as { <n>: <target> } symlink
+// targets, and `mountinfo` / `cmdline` / `environ` / `unix` as raw kernel text (the unix
+// table is the pid's net/unix). The shapes are the real Linux /proc spellings, so a test that
+// passes here passes on a host's real /proc. No test depends on the host's real /proc, so the
+// fail-closed rule can be exercised on a host whose /proc is masked.
 function fakeProc(dir, refs) {
   fs.mkdirSync(dir, { mode: 0o700 });
   for (const [pid, ref] of Object.entries(refs)) {
     const base = path.join(dir, pid);
     fs.mkdirSync(base, { mode: 0o700 });
     if (ref.cwd) fs.symlinkSync(ref.cwd, path.join(base, 'cwd'));
+    if (ref.root) fs.symlinkSync(ref.root, path.join(base, 'root'));
+    for (const [name, text] of Object.entries({ mountinfo: ref.mountinfo, cmdline: ref.cmdline, environ: ref.environ })) {
+      if (text !== undefined) fs.writeFileSync(path.join(base, name), text);
+    }
     for (const [fd, target] of Object.entries(ref.fds || {})) {
       fs.mkdirSync(path.join(base, 'fd'), { mode: 0o700 });
       fs.symlinkSync(target, path.join(base, 'fd', fd));
+    }
+    if (ref.unix !== undefined) {
+      fs.mkdirSync(path.join(base, 'net'), { mode: 0o700 });
+      fs.writeFileSync(path.join(base, 'net', 'unix'), ref.unix);
     }
   }
   return dir;
@@ -785,12 +796,13 @@ test('reapStaleSandboxTmpdirs: /proc unreadable means unknown liveness — the d
   assert.deepStrictEqual(r3.removed, [dir]);
 });
 
-// A sandboxed arm binds files under its own scratch directory while its cwd is the worktree,
-// so a cwd-only scan reaped a live dispatch's directory from under it.
+// ---- review round 3 MUST-FIX: proc-liveness-incomplete ----
+// (Round 2's descriptor case, kept with a possible fixture: an ordinary open file inside the
+// directory — the fd target is a real path the kernel resolves, not a socket spelling.)
 test('reapStaleSandboxTmpdirs: a live process holding a descriptor inside the directory keeps it even when its cwd is elsewhere', () => {
   const root = fixture();
   const busy = path.join(root, 'dispatch-hetero-ocseal-BUSY');
-  const payload = path.join(busy, 'state', 'proxy.sock');
+  const payload = path.join(busy, 'state', 'work.state');
   fs.mkdirSync(busy, { mode: 0o700 });
   fs.mkdirSync(path.dirname(payload), { mode: 0o700 });
   fs.writeFileSync(payload, '');
@@ -800,6 +812,125 @@ test('reapStaleSandboxTmpdirs: a live process holding a descriptor inside the di
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
   assert.match(r.skipped[0].reason, /descriptor/, r.skipped[0].reason);
+});
+
+// A live bwrap arm stands with its cwd in the worktree and opens NO ordinary descriptor in its
+// scratch: it holds the scratch through the bind mount its namespace carries and through the
+// proxy socket it listens on. A cwd+fd-path scan sees neither and reaped the live directory.
+test('reapStaleSandboxTmpdirs: a live bwrap arm holding its scratch by bind mount and bound socket keeps it', () => {
+  const root = fixture();
+  const busy = path.join(root, 'dispatch-hetero-sandbox-ARM1');
+  const busy2 = path.join(root, 'dispatch-hetero-ocseal-ARM2');
+  const worktree = path.join(root, 'worktree');
+  for (const d of [busy, busy2, worktree]) fs.mkdirSync(d, { mode: 0o700 });
+  const sock = path.join(busy2, 'proxy.sock');
+  fs.writeFileSync(sock, ''); // a bound socket leaves its path entry in the directory
+  // The arm: cwd is the worktree; its mount namespace bind-mounts its scratch (mountinfo
+  // field 4 is the mount root, field 5 the mount point — the ` - ` separator bounds fields
+  // 1..5, the optional fields 6.. follow it).
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 ${busy} ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+  };
+  // The proxy: no mount of its own and no descriptor inside the scratch — it listens on the
+  // socket, whose fd carries only the inode; the bound path lives in its unix table.
+  const proxy = {
+    cwd: worktree,
+    fds: { 3: 'socket:[7331]' },
+    unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm, '4243': proxy });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'a bind mount and a bound socket are references, with no ordinary fd in the scratch');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [busy, busy2].sort(), 'both live directories are named');
+  assert.match(r.skipped.find((s) => s.path === busy).reason, /mount/, r.skipped.find((s) => s.path === busy).reason);
+  assert.match(r.skipped.find((s) => s.path === busy2).reason, /socket/, r.skipped.find((s) => s.path === busy2).reason);
+});
+
+// The negative of the same shape: a process whose mount and socket live OUTSIDE the candidate
+// holds nothing in it — references must name the candidate, not merely exist.
+test('reapStaleSandboxTmpdirs: an arm whose mount and socket live elsewhere does not hold a foreign candidate', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-DEAD');
+  const worktree = path.join(root, 'worktree');
+  const outside = path.join(root, 'outside');
+  for (const d of [stale, worktree, outside]) fs.mkdirSync(d, { mode: 0o700 });
+  const sock = path.join(outside, 'proxy.sock');
+  fs.writeFileSync(sock, '');
+  const arm = {
+    cwd: worktree,
+    mountinfo: `28 25 8:17 ${worktree} ${worktree} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
+    fds: { 3: 'socket:[7331]' },
+    unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
+  };
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [stale], 'a mount or socket outside the candidate is no reference to it');
+  assert.deepStrictEqual(r.skipped, []);
+});
+
+// The launcher's command line names the bind source and the arm's environment names its
+// scratch TMPDIR: both are text fields compared by spelling, raw or canonical.
+test('reapStaleSandboxTmpdirs: a directory spelled in a pid\'s cmdline or environ is referenced', () => {
+  const root = fixture();
+  const byCmd = path.join(root, 'dispatch-hetero-sandbox-CMD1');
+  const byEnv = path.join(root, 'dispatch-hetero-sandbox-ENV1');
+  fs.mkdirSync(byCmd, { mode: 0o700 });
+  fs.mkdirSync(byEnv, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {
+    '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
+    '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv}\0TERM=xterm\0` },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'the directory spelled in cmdline or environ is referenced');
+  assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd, byEnv].sort());
+  assert.match(r.skipped.find((s) => s.path === byCmd).reason, /command line/);
+  assert.match(r.skipped.find((s) => s.path === byEnv).reason, /environment/);
+});
+
+// ---- review round 3 MUST-FIX: proc-self-masks-eperm ----
+// The reaper's own pid is always readable, so `inspected` is always >= 1 and a same-uid peer
+// whose cwd/fd an LSM or container policy hides (EACCES/EPERM) read as inspected-and-idle:
+// the sweep reaped the very directory the policy was hiding. A same-uid peer that cannot be
+// read fails closed; a root or foreign daemon that cannot be read is ignored.
+test('reapStaleSandboxTmpdirs: an EACCES same-uid peer fails closed even when the reaper\'s own pid is readable', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), {});
+  const self = String(process.pid); // the reaper's own pid is always readable
+  fs.mkdirSync(path.join(proc, self), { mode: 0o700 });
+  fs.symlinkSync(root, path.join(proc, self, 'cwd'));
+  const peer = path.join(proc, '999999'); // a same-uid peer the policy hides
+  fs.mkdirSync(peer, { mode: 0o700 });
+  const denied = new Error(`EACCES: permission denied, readlink '${path.join(peer, 'cwd')}'`);
+  denied.code = 'EACCES';
+  const masked = Object.assign(Object.create(fs), {
+    readlinkSync: (p) => { if (p === path.join(peer, 'cwd')) throw denied; return fs.readlinkSync(p); },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  assert.deepStrictEqual(r.removed, [], 'a masked same-uid peer is not "nobody is using it"');
+  assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
+  assert.strictEqual(r.skipped.length, 1);
+  assert.match(r.skipped[0].reason, /999999/, r.skipped[0].reason);
+  assert.match(r.skipped[0].reason, /liveness is unknown/, r.skipped[0].reason);
+});
+
+test('reapStaleSandboxTmpdirs: an EACCES foreign-uid daemon is ignored (not ours to read, rules nothing)', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root } });
+  const daemon = path.join(proc, '1');
+  fs.mkdirSync(daemon, { mode: 0o700 });
+  const denied = new Error(`EACCES: permission denied, readlink '${path.join(daemon, 'cwd')}'`);
+  denied.code = 'EACCES';
+  const o = overlay({ [daemon]: { uid: 0 } }); // a root daemon: its uid is not ours
+  const masked = Object.assign(Object.create(o.fs), {
+    readlinkSync: (p) => { if (p === path.join(daemon, 'cwd')) throw denied; return o.fs.readlinkSync(p); },
+  });
+  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  assert.deepStrictEqual(r.removed, [dir], 'a daemon we cannot read is ignored, not fail-closed');
 });
 
 // The candidate is spelled through a symlinked root while /proc answers the canonical path:

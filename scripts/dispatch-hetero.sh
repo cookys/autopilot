@@ -9985,7 +9985,12 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   [[ "$_ticket_wait" =~ ^[0-9]+$ ]] || _ticket_wait=120
   _ticket_deadline=$((SECONDS + _ticket_wait))
   _tl_lock_rc=1
+  _ticket_first=1
   while :; do
+    # Deadline first, probe second: a sleep that carried us past the deadline
+    # must not buy one more probe (the first attempt always runs).
+    if [ "$_ticket_first" -eq 0 ] && [ "$SECONDS" -ge "$_ticket_deadline" ]; then break; fi
+    _ticket_first=0
     # An assignment inside an `if !` condition is temporary and never reaches the taken branch
     # (bash probes on 5.3.9), so capture via `|| rc=$?` instead — safe here because this script
     # runs `set -uo pipefail` WITHOUT -e, so a nonzero rc does not abort the shell.
@@ -10368,6 +10373,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"; [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
     _digest_deadline=$((SECONDS + _digest_wait))
     _digest_waiting=0 _digest_confirmed=0 _digest_last_holder=""
+    _digest_poll=5
     _digest_pre_holder_rc=0
     _digest_pre_holder="$(printf '%s\n' "${_digest_pre:-}" | node -e '
   const s = require("fs").readFileSync(0, "utf8");
@@ -10425,7 +10431,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
           if [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
             _digest_confirmed=1
             _digest_last_holder="$_digest_holder"
-            if [ "$_digest_waiting" -eq 0 ]; then
+            if [ "$_digest_waiting" -eq 0 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
               echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
               # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
               # NO inline call here (review r2 fix): the parent STILL HOLDS the ticket flock on
@@ -10451,6 +10457,8 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
             printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","reason":"digest_lock_held"}\n' "$FLEET_TASK_RESOLVED" "$_digest_last_holder"
             exit 75
           fi
+          _digest_remain=$((_digest_deadline - SECONDS)); [ "$_digest_remain" -gt 0 ] || _digest_remain=1
+          [ "$_digest_remain" -gt "$_digest_poll" ] || _digest_poll="$_digest_remain"
           sleep "$_digest_poll"
           ;;
       esac

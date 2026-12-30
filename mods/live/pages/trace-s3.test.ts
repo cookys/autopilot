@@ -303,7 +303,8 @@ test('G09 & G13 now: pm === null falls back to full >99 counts from console or f
     nowMs: NOW,
     v74: { pm: null, pmFetchedMs: null, decide: [], todo: null, nav: NAV, pmError: 'exit 1: bus unreachable' } as V74Ctx,
   }).body)
-  expect(outCon).toContain('exit 1: bus unreachable')
+  expect(outCon).toContain('產線資料暫時讀不到')
+  expect(outCon).not.toContain('exit 1: bus unreachable')
   expect(outCon).toContain('120')
   expect(outCon).toContain('150')
   expect(outCon).toContain('210')
@@ -342,9 +343,10 @@ test('G09 & G13 now: pm === null falls back to full >99 counts from console or f
     nowMs: NOW,
     v74: { pm: null, pmFetchedMs: null, decide: [], todo: null, nav: NAV, pmError: 'timeout 8s', fleetError: 'socket refused' } as V74Ctx,
   }).body)
-  expect(outNone).toContain('timeout 8s')
-  expect(outNone).toContain('socket refused')
-  expect(outNone).toContain('主機／額度池：無來源')
+  // 01MB34RQ: nothing readable at all is one plain line
+  expect(outNone.split('產線資料暫時讀不到').length - 1).toBe(1)
+  expect(outNone).not.toContain('timeout 8s')
+  expect(outNone).not.toContain('socket refused')
 })
 
 // ---- G08 & G10 (hygiene): >5m 過期警示、residue.at / load_source.at 時間戳、needs_human_count 與 ls.flags 口徑一致 ----
@@ -432,8 +434,9 @@ test('G07, G09 & G13 fleet: surfaces others.stale, others.lastError, live >5m, d
     const out = fleetView(ctx)
     const all = join(out.body)
     expect(all, loc).toContain('rsync exit 255')
-    expect(all, loc).toContain('fleet cli timeout')
-    expect(all, loc).toContain('pm exit 2')
+    expect(all.split(t('trace.lines_unreadable')).length - 1, loc + ': one plain line for both failed reads').toBe(1)
+    expect(all, loc).not.toContain('fleet cli timeout')
+    expect(all, loc).not.toContain('pm exit 2')
     expect(all, loc).toContain('102')
     expect(all, loc).toContain('140')
     expect(all, loc).toContain('220')
@@ -489,10 +492,14 @@ test('errors.now unification: PM feed error under v74.errors.now flows to fleet,
     nowMs: NOW,
     v74,
   }
-  expect(join(fleetView(ctx).body), 'fleet reads v74.errors.now').toContain(errMsg)
-  expect(join(nowPage.render(ctx).body), 'now reads v74.errors.now').toContain(errMsg)
-  expect(join(dispatchPage.render(ctx).body), 'dispatch reads v74.errors.now').toContain(errMsg)
+  expect(join(fleetView(ctx).body), 'fleet reads v74.errors.now').toContain(tZh('trace.lines_unreadable'))
+  expect(join(fleetView(ctx).body)).not.toContain(errMsg)
+  expect(join(nowPage.render(ctx).body), 'now reads v74.errors.now').toContain(tZh('trace.lines_unreadable'))
+  expect(join(nowPage.render(ctx).body)).not.toContain(errMsg)
+  expect(join(dispatchPage.render(ctx).body), 'dispatch reads v74.errors.now').toContain(tZh('trace.lines_unreadable'))
+  expect(join(dispatchPage.render(ctx).body)).not.toContain(errMsg)
   const statusRow = v74BodyStatusRow(nowPage, ctx, 120)
   expect(statusRow).not.toBeNull()
-  expect(text(statusRow!), 'v74BodyStatusRow reads v74.errors.now').toContain(errMsg)
+  expect(text(statusRow!), 'v74BodyStatusRow reads v74.errors.now').toContain(tZh('v74.c.title_failed'))
+  expect(text(statusRow!)).not.toContain(errMsg)
 })

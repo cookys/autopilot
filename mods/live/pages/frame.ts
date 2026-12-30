@@ -404,7 +404,7 @@ function v74PageFailure(page: Page, ctx: PageCtx): TitleFailure | null {
   switch (page.id) {
     case 'now': {
       const err = errOf('now') ?? (ctx.v74?.pmError?.trim() || null)
-      if (err !== null) return { kind: 'failed', reason: err }
+      if (err !== null) return { kind: 'failed', reason: null } // the CLI's error text is not for the reader: the page says one plain line
       if (ctx.v74 !== undefined && ctx.v74.pm === null) return { kind: 'failed', reason: null }
       return null
     }
@@ -457,7 +457,7 @@ function v74PageFailure(page: Page, ctx: PageCtx): TitleFailure | null {
     }
     case 'fleet': {
       const err = errOf('fleet') ?? (ctx.v74?.fleetError?.trim() || null)
-      if (err !== null) return { kind: 'failed', reason: err }
+      if (err !== null) return { kind: 'failed', reason: null }
       if (ctx.live === null) return { kind: 'nosrc', reason: ctx.t('v74.c.reason_no_live') }
       if (ctx.live.state !== 'ok' && ctx.live.state !== 'stale') return { kind: 'nosrc', reason: liveWhy() }
       if (ctx.live.rows === null) return { kind: 'nosrc', reason: ctx.t('v74.c.reason_no_runs') }

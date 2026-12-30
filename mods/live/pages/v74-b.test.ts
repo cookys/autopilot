@@ -155,7 +155,8 @@ test('v74-b: pm and decide feeds retain last-good data and fetchedMs on failure 
 
   const nowStatus = v74BodyStatusRow(PAGES[0], baseCtx, 120)
   expect(nowStatus).not.toBeNull()
-  expect(nowStatus!.some(s => s.color === PALETTE.broken && s.text.includes('bus timeout'))).toBe(true)
+  expect(nowStatus!.some(s => s.color === PALETTE.broken && s.text.includes('讀取失敗'))).toBe(true)
+  expect(nowStatus!.map(s => s.text).join(''), 'the CLI error text is not drawn').not.toContain('bus timeout')
   expect(nowStatus!.map(s => s.text).join('')).toContain('上次')
 
   const decStatus = v74BodyStatusRow(PAGES[1], baseCtx, 120)

@@ -32,6 +32,8 @@
 //
 // --exec seeds that same directory, spawns <cmd> with stdio inherited and CLAUDE_CONFIG_DIR set to
 // the seeded dir, then removes the dir when the child exits, is killed, or cannot be spawned.
+// --hard-seconds also bounds the child's lifetime in --exec: at the deadline the child gets
+// SIGTERM, then SIGKILL after a 2 s grace, and the wrapper exits 124 with the dir removed.
 // After a child was actually spawned, and only when the dir still exists, it asks codeforge to
 // collect usage from that dir. Collect is best-effort and never changes the child's status.
 // The collect log goes to stderr unless --collect-err-fd N (3..63, only with --exec) names the fd
@@ -326,6 +328,7 @@ let settled = false;
 function finish(code) {
   if (settled) return;
   settled = true;
+  if (typeof clearDeadlineTimers === 'function') clearDeadlineTimers();
   removeSeeded();
   process.exit(code);
 }
@@ -351,12 +354,34 @@ if (collectErrFd !== null) {
 }
 child = spawn(spawnFile, spawnArgs, { stdio: 'inherit', env: childEnv });
 childSpawned = Boolean(child.pid);
+// Hard deadline: --hard-seconds is not only a login-expiry pre-gate. In --exec it
+// also bounds the child's lifetime: at the deadline the child gets SIGTERM, then
+// SIGKILL after a 2 s grace, and the wrapper exits 124 (the timeout(1) code) with
+// the seeded dir removed. Without this a child could outlive the budget the
+// caller already paid for (e.g. --hard-seconds 3600 never stopped anything).
+let deadlineHit = false;
+let deadlineTimer = null;
+let killTimer = null;
+function clearDeadlineTimers() {
+  if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+  if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+}
+if (typeof seedHardSeconds === 'number' && Number.isFinite(seedHardSeconds) && seedHardSeconds > 0 && child.pid) {
+  deadlineTimer = setTimeout(() => {
+    deadlineHit = true;
+    try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 2000);
+    if (killTimer.unref) killTimer.unref();
+  }, seedHardSeconds * 1000);
+  if (deadlineTimer.unref) deadlineTimer.unref();
+}
 child.on('error', (err) => {
   const detail = err && err.code === 'ENOENT' ? `command not found: ${cmd[0]}` : `could not spawn: ${err.message}`;
   process.stderr.write(`seed-claude-config: ${detail}\n`);
   finish(127);
 });
 child.on('exit', (code, signal) => {
+  if (deadlineHit) { finish(124); return; }
   if (signal) {
     const n = os.constants.signals[signal];
     finish(128 + (typeof n === 'number' ? n : 0));

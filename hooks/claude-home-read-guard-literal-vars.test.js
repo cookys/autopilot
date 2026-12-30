@@ -158,6 +158,13 @@ test('literal-vars: nothing expands inside single quotes', () => {
   denied(`p='${DOT}'; cat ~/$p/settings.json`);
 });
 
+test('literal-vars: an escaped dollar or backtick is plain text', () => {
+  allowed(`x=${DOT}; d=\\$x; cat ~/$d/settings.json`);
+  allowed(`x=${DOT}; d="\\$x"; cat ~/$d/settings.json`);
+  denied(`x=${DOT}; d=$x; cat ~/$d/settings.json`);
+  denied(`d=.cla\\ude; cat ~/$d/settings.json`);
+});
+
 test('literal-vars: a name changed by anything but a plain assignment is not substituted', () => {
   allowed(`d=${DOT}; unset d; cat ~/$d/settings.json`);
   allowed(`d=${DOT}; d+=-notes; cat ~/$d/settings.json`);

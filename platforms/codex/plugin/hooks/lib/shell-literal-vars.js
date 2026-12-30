@@ -13,7 +13,8 @@ function tokenize(segment) {
   const out = [];
   let cur = ''; let quote = ''; let escaped = false;
   for (const c of String(segment || '')) {
-    if (escaped) { cur += c; escaped = false; continue; }
+    // An escaped $ or backtick is plain text to the shell; the escape is dropped here, so keep it from expanding.
+    if (escaped) { cur += c === '$' || c === '`' ? 'UNKNOWN' : c; escaped = false; continue; }
     if (c === '\\' && quote !== "'") { escaped = true; continue; }
     if (quote) { cur += c; if (c === quote) quote = ''; continue; }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }

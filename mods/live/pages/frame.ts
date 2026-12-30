@@ -74,6 +74,14 @@ export function dockFrameRows(bodyRows: number, placement: 'dock' | 'inline' = '
   return Math.min(decideDockRows(bodyRows), paneFrameHeight(bodyRows, placement, viewport))
 }
 
+// Band box rows: the host allocation minus the one band row, capped by the same
+// wide-terminal reservation as paneFrameHeight. The box path previously took
+// maxRows - 1 raw, so at 209x51 (host maxRows 50) it drew 49 rows + the band
+// row and the host cut the box's top border off-screen.
+export function boxFrameRows(maxRows: number, viewport?: { rows?: number; columns?: number }): number {
+  return paneFrameHeight(Math.max(0, maxRows - 1), 'dock', viewport)
+}
+
 export { actionRows }
 // N3: the hanging indent of a body row the frame has to wrap (the cells under the left status-glyph column stay blank); rows.ts owns the number so a page can measure the same way
 export { WRAP_HANG }

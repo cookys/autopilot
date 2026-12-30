@@ -113,7 +113,7 @@ import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
+import { boxFrameRows, dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -3353,7 +3353,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
-      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
+      const height = boxFrameRows(rows, (e as { viewport?: { rows?: number; columns?: number } }).viewport) // box = host allocation minus the band row, capped at viewport.rows - 7 on wide terminals (209x51: 50 -> 44, not 49); total height + 1 is the whole host allocation below the cap
       const showBox = v74Open && height >= V74_FRAME_MIN && !(decideDock && panePage === 'decide')
       const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null

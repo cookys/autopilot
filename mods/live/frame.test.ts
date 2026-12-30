@@ -4,7 +4,7 @@ import { test, expect } from 'claude-code/testing'
 import { FOCUS_ANCHOR_KEY, Pane, pageHotkeys } from './pane'
 import { EN, ZH_TW } from './locales'
 import { makeT } from './i18n'
-import { actionRows, brokenRow, dockFrameRows, frameRows, mostSevere, paneFrameHeight } from './pages/frame'
+import { actionRows, boxFrameRows, brokenRow, dockFrameRows, frameRows, mostSevere, paneFrameHeight } from './pages/frame'
 import type { Page, PageCtx, Row } from './pages/frame'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { NO_NAV } from './pages/decide'
@@ -34,6 +34,15 @@ test('dockFrameRows: the decide dock takes the same wide-terminal cap as the gen
   expect(dockFrameRows(30, 'dock', { rows: 51, columns: 209 })).toBe(30) // smaller allocation never grown
   expect(dockFrameRows(40, 'dock', { rows: 40, columns: 160 })).toBe(40) // narrower terminals keep host allocation
   expect(dockFrameRows(40, 'dock')).toBe(40) // no viewport: unchanged
+})
+
+test('boxFrameRows: the band box takes rows - 1 capped at viewport rows - 7 on wide terminals (209x51 host maxRows 50 -> 44, not the raw 49 that cut the top border off-screen)', () => {
+  expect(boxFrameRows(50, { rows: 51, columns: 209 })).toBe(44)
+  expect(boxFrameRows(48, { rows: 49, columns: 209 })).toBe(42) // 209x49 design: 49 - 7
+  expect(boxFrameRows(30, { rows: 51, columns: 209 })).toBe(29) // smaller allocation never grown, still rows - 1
+  expect(boxFrameRows(40, { rows: 40, columns: 160 })).toBe(39) // narrower terminals keep rows - 1 whole
+  expect(boxFrameRows(40)).toBe(39) // no viewport: unchanged rows - 1
+  expect(boxFrameRows(1, { rows: 51, columns: 209 })).toBe(0)
 })
 
 test('paneFrameHeight: wide terminals reserve 7 rows below the pane (1 band + 6 prompt), so host bodyRows 50 on 209x51 draws 44, not 50 (decide-pane-actual-rows 1229)', () => {

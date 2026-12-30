@@ -2773,7 +2773,8 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
   const inReply = !fresh && reply && draft.split(/\r?\n/, 1)[0] === DECIDE_REPLY_HEAD
   const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
   if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr('shell.fill_already')); return }
-  const out = await $.prompt.fill(fresh ? { text, mode: 'replace' } : { text: (draft.endsWith('\n') ? '' : '\n') + body, mode: 'append' })
+  // an empty box is appended to, not replaced: a letter typed since the read stays
+  const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: (draft.endsWith('\n') ? '' : '\n') + body, mode: 'append' })
   if (!out.isFilled) { refused(out.refusal ?? '-'); return }
   lastFill = fresh ? text : null
   if (!fresh && reply && !inReply) $.ui.toast(tr('shell.fill_after_draft'))

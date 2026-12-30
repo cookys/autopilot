@@ -8342,7 +8342,7 @@ for (const surface of SURFACES) {
     await start($, surface)
     await drawShell($, 160, [], 40)
     await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
-    expect(w.fills).toEqual([{ text: OPT_FILL, mode: 'replace' }])
+    expect(w.fills).toEqual([{ text: OPT_FILL, mode: 'append' }])
     await drawShell($, 160, ['next', 'fill'], 40) // card 2, nothing picked
     expect(w.fills[1].text).toBe('[待決回覆]\nd-c24ecfd9｜U6 要不要把建議也寫進回覆 → 都不選｜補充：')
     await drawShell($, 160, ['next', 'fill'], 40) // the typed card
@@ -8378,7 +8378,7 @@ for (const surface of SURFACES) {
     await drawShell($, 160, [], 40)
     await drawShell($, 160, ['fill'], 40)
     const none = OPT_FILL.replace('完整顯示', '都不選')
-    expect(w.fills).toEqual([{ text: none, mode: 'replace' }])
+    expect(w.fills).toEqual([{ text: none, mode: 'append' }])
     w.box.text = none
     await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
     expect(w.fills[1]).toEqual({ text: OPT_FILL, mode: 'replace' })

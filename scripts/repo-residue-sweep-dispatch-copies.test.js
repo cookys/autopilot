@@ -345,3 +345,47 @@ test('--root and --copy are scanned as a union', (t) => {
   assert.deepEqual(r.copies.map(c => c.path).sort(), [f.dir, other].sort());
   assert.deepEqual(r.copies.map(c => c.decision), ['delete', 'delete']);
 });
+
+test('older stash entry not integrated while tip is integrated keeps clone', (t) => {
+  const f = fixture(t);
+  fs.appendFileSync(f.file, 'old stash');
+  git(f.dir, ['stash', 'push', '-m', 'old wip']);
+  fs.appendFileSync(f.file, 'new stash');
+  git(f.dir, ['stash', 'push', '-m', 'new wip']);
+  // Integrate only the current tip; the earlier reflog entry stays unpushed.
+  git(f.dir, ['push', 'origin', 'refs/stash:refs/heads/stash-tip']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.decision, 'keep');
+  assert.ok(row.reasons.includes('unpushed_stash'), JSON.stringify(row.reasons));
+});
+
+test('side branch with open Fleet-Task keeps clone even when HEAD task is terminal', (t) => {
+  const f = fixture(t);
+  const sideId = '01MB36S142ZEXH61RE5Q1BS99F';
+  git(f.dir, ['branch', 'side']);
+  git(f.dir, ['checkout', 'side']);
+  git(f.dir, ['commit', '--allow-empty', '-m', `side work\n\nFleet-Task: ${sideId}`]);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/side']);
+  git(f.dir, ['checkout', 'develop']);
+  fs.writeFileSync(f.states, JSON.stringify({ [id]: 'done', [sideId]: 'running' }));
+  const [row] = f.report(25).copies;
+  assert.equal(row.decision, 'keep');
+  assert.ok(row.reasons.includes('task_open'), JSON.stringify(row.reasons));
+  assert.ok(row.task_ids.includes(sideId));
+});
+
+test('dispatchCopyAgeMs returns unknown when a required git read fails', () => {
+  const ok = (out) => ({ ok: true, out, err: '', status: 0 });
+  const fail = { ok: false, out: '', err: 'boom', status: 128 };
+  const runFor = (overrides) => (dir, args) => {
+    if (args[0] === 'for-each-ref') return overrides.refs ?? ok('refs/heads/develop 1000\n');
+    if (args[0] === 'log' && args.includes('-g')) return overrides.stash ?? ok('2000\n');
+    if (args[0] === 'log') return overrides.head ?? ok('1500');
+    return fail;
+  };
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({})), 1500 * 1000);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: fail })), null);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ head: fail })), null);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: ok('refs/stash 1000\n'), stash: fail })), null);
+  assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: ok('refs/stash 1000\n'), stash: ok('3000\n') })), 3000 * 1000);
+});

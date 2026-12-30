@@ -118,6 +118,7 @@ function gateForSeat(seat) {
   }
   return _gateMemo.value;
 }
+function invalidateGateMemo() { _gateMemo = { done: false, value: null }; }
 let _sessionHandoff = null;
 function sessionHandoffPath(sid) {
   if (!_sessionHandoff) _sessionHandoff = budgetLib().sessionHandoffPath(sid);
@@ -525,7 +526,7 @@ function main() {
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
     const seatName = seatForSession();
-    const gate = seatName ? gateForSeat(seatName) : null;
+    let gate = seatName ? gateForSeat(seatName) : null;
     let landed = null;
     // The store note must also be at least as new as the fire (its index row ts): an old valid note does not land a new fire.
     const noteFresh = lib.noteCovers(st, gate, newestFireAt);
@@ -537,44 +538,46 @@ function main() {
       }
     }
 
-    if (landed) {
-      // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-      // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
-      // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
-      // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
-      // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
-      const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
-      let backgroundTimedOut = false;
-      if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
-        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
-          st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
-          fs.writeFileSync(stateFile, JSON.stringify(st));
-          // One spelling, one line: the state row and the log both say background-work; the spool line below
-          // (restartDecision) is the same event, not a second deferral record.
-          seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'background-work');
-          restartLog('deferred: background-work');
-          return;
-        }
-        const last = st.clearDeferLast;
-        backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
-          && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
+    function handleLanded(handoffAtOverride) {
+    // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
+    // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
+    // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
+    // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
+    // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
+    const handoffAt = handoffAtOverride !== undefined ? handoffAtOverride : (gate ? Date.parse(gate.ts) : mtimeMs(landed));
+    let backgroundTimedOut = false;
+    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
+      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
+        st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+        // One spelling, one line: the state row and the log both say background-work; the spool line below
+        // (restartDecision) is the same event, not a second deferral record.
+        seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'background-work');
+        restartLog('deferred: background-work');
+        return;
       }
-      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
-      const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
-      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
-      const logDecision = seatAutoRestart().logDecision;
-      const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-      logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
-      if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
-      restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
-      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
-        || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
-      if (!retry) {
-        for (const t of pending) fires[t].done = true;
-      }
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      return;
+      const last = st.clearDeferLast;
+      backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
+        && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
     }
+    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
+    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
+    const logDecision = seatAutoRestart().logDecision;
+    const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
+    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+    if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
+    restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
+    const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
+      || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
+    if (!retry) {
+      for (const t of pending) fires[t].done = true;
+    }
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    return;
+    }
+
+    if (landed) { handleLanded(); return; }
 
     if (retried) return; // asking is a prompt: never on a retried Stop
     // Not landed: the soft trigger's ASK waits until nothing is in flight (hard t2/t3 asks now). A landed handoff
@@ -594,26 +597,61 @@ function main() {
     if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
     const top = pending[0];
     const count = st.tierPrompted[top] === true ? 1 : (Number.isFinite(st.tierPrompted[top]) ? st.tierPrompted[top] : 0);
-    if (st.machineHandoff && st.machineHandoff.tier === top) return;
     if (count >= 2) {
-      let ok = false;
-      if (seatName) {
-        const role = seatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
-        ok = writeMachineHandoff(seatName, role, sid, cwd, top).ok;
+    // Third Stop and beyond (count >= 2): store a machine handoff itself, then take the
+    // landed/clear path in THIS Stop — the session may end here, so waiting for a fourth Stop
+    // would leave the seat occupied. A failed write is retried at most MACHINE_MAX_ATTEMPTS
+    // times in total; after that the existing clear path runs anyway (bounded, never stuck).
+    const MACHINE_MAX_ATTEMPTS = 3;
+    const prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
+    if (prevAttempt && prevAttempt.ok) return; // stored already; the landed path above owns the clear
+    if (prevAttempt && !prevAttempt.ok && (prevAttempt.attempts || 0) >= MACHINE_MAX_ATTEMPTS) {
+      st.machineHandoff = { ...prevAttempt, exhausted: true };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      handleLanded(Date.now());
+      return;
+    }
+    let ok = false;
+    let storeSeatName = seatName || null;
+    if (storeSeatName) {
+      const role = storeSeatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
+      ok = writeMachineHandoff(storeSeatName, role, sid, cwd, top).ok;
+    } else {
+      // No fleet seat from the payload: still go through the handoff-note store flow when an
+      // identity can be resolved; otherwise the session handoff file carries git state plus
+      // whatever in-flight fleet state the local sources can see.
+      const member = lib.ownerMember();
+      if (member && require('../scripts/lib/handoff-store.js').validSeat(member)) {
+        storeSeatName = member;
+        ok = writeMachineHandoff(member, 'worker', sid, cwd, top).ok;
       } else {
-        // No fleet seat: no store to write to, so the session handoff file itself lands (mtime >= fire).
         try {
           const g = collectGitStatus(cwd);
+          let fleetLine = '在途 fleet 狀態：unknown（無 identity）';
+          try {
+            const src = handoffProfiles().inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid });
+            fleetLine = `在途 fleet 狀態：${JSON.stringify(src)}`;
+          } catch { /* keep unknown */ }
           const sessionPath = paths[0];
           fs.mkdirSync(path.dirname(sessionPath), { recursive: true });
-          fs.writeFileSync(sessionPath, `# 機器交接兜底（${top.toUpperCase()} 第三次 Stop）\n\n分支：${g.branch || 'unknown'}\nHEAD：${g.head || 'unknown'}\n未提交：${g.dirty.length ? g.dirty.join('\n') : '（工作樹乾淨）'}\nlanding: none\n`);
+          fs.writeFileSync(sessionPath, `# 機器交接兜底（${top.toUpperCase()} 第三次 Stop）\n\n分支：${g.branch || 'unknown'}\nHEAD：${g.head || 'unknown'}\n未提交：${g.dirty.length ? g.dirty.join('\n') : '（工作樹乾淨）'}\n${fleetLine}\nlanding: none\n`);
           ok = true;
         } catch { ok = false; }
       }
-      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok };
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-      if (!ok) seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed');
-      return;
+    }
+    st.machineHandoff = { tier: top, at: new Date().toISOString(), ok, attempts: (prevAttempt ? (prevAttempt.attempts || 0) : 0) + 1 };
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    if (!ok) { seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed'); return; }
+    // Stored: clear in this same Stop. Re-check the store fresh (the memo predates the write).
+    if (storeSeatName) {
+      invalidateGateMemo();
+      const g2 = gateForSeat(storeSeatName);
+      if (g2 && lib.noteCovers(st, g2, newestFireAt)) { gate = g2; landed = g2.path; handleLanded(); }
+    } else {
+      landed = paths[0];
+      handleLanded();
+    }
+    return;
     }
     const sessionPath = paths[0];
     if (gate) {

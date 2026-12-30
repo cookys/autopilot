@@ -1219,10 +1219,10 @@ test('three Stops: prompt, prompt again, then machine handoff stored and clear p
     const text = fs.readFileSync(gate.path, 'utf8');
     assert.match(text, /機器交接/);
     assert.match(text, /dirty\.txt|未提交/);
-    assert.strictEqual(t.argv().length, 0, 'no clear before the landed Stop');
+    assert.strictEqual(t.argv().length, 3, 'third Stop itself sends pause+clear+resume');
     const r4 = stop(t.sb, 'machine', t.env);
     assert.strictEqual(prompts(r4), 0, 'fourth Stop: landed, no prompt');
-    assert.strictEqual(t.argv().length, 3, 'existing clear path sends pause+clear+resume');
+    assert.strictEqual(t.argv().length, 3, 'no second clear');
   } finally { rm(t.sb); }
 });
 
@@ -1239,5 +1239,36 @@ test('three Stops without a fleet seat: machine handoff file written, fourth Sto
     assert.strictEqual(prompts(stop(sb, sid)), 0, 'fourth Stop landed, silent');
     const st = JSON.parse(fs.readFileSync(path.join(sb.stateDir, `${sid}.json`), 'utf8'));
     assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true);
+    const found = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name.includes(sid)) found.push(f); } };
+    walk(sb.live); walk(sb.runtime);
+    assert.ok(found.length >= 1, 'session handoff file written');
+    const content = found.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    assert.match(content, /fleet|在途/, 'fallback carries in-flight fleet state');
+    assert.match(content, /dirty\.txt/, 'fallback carries git dirty state');
   } finally { rm(sb); }
+});
+
+test('machine handoff write fails: bounded retries, then exhaustion takes the clear path', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const blocker = path.join(t.sb.work, 'blocker-file');
+    fs.writeFileSync(blocker, 'not a directory');
+    const badEnv = { ...t.env, AUTOPILOT_HANDOFF_ROOT: blocker };
+    t.state('fail-machine');
+    assert.ok(prompts(stop(t.sb, 'fail-machine', t.env)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(t.sb, 'fail-machine', t.env)) >= 1, 'second prompt');
+    const attempts = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'fail-machine.json'), 'utf8')).machineHandoff;
+    for (let i = 1; i <= 3; i++) {
+      const r = stop(t.sb, 'fail-machine', badEnv);
+      assert.strictEqual(prompts(r), 0, `failed attempt ${i}: no prompt`);
+      assert.strictEqual(attempts().attempts, i, `attempt ${i} recorded`);
+      assert.strictEqual(attempts().ok, false);
+      assert.strictEqual(t.argv().length, 0, `attempt ${i}: no clear yet`);
+    }
+    const r = stop(t.sb, 'fail-machine', badEnv);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(attempts().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
 });

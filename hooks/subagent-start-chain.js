@@ -89,15 +89,18 @@ function findAgentPrompt(transcriptPath) {
         const content = row.message && Array.isArray(row.message.content) ? row.message.content : [];
         const found = [];
         for (const block of content) {
-          if (block && block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')
-            && block.input && typeof block.input.prompt === 'string' && block.input.prompt.trim()) {
-            found.push(block.input.prompt);
+          if (block && block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')) {
+            // Count every dispatch before judging any prompt: an empty/invalid
+            // prompt still makes a parallel batch ambiguous.
+            found.push(block.input && typeof block.input.prompt === 'string' && block.input.prompt.trim()
+              ? block.input.prompt : null);
           }
         }
         if (found.length) prompts = found; // last dispatching assistant message wins
       }
       if (!prompts) return { prompt: null, ambiguous: false };
-      return prompts.length === 1 ? { prompt: prompts[0], ambiguous: false } : { prompt: null, ambiguous: true };
+      if (prompts.length !== 1) return { prompt: null, ambiguous: true };
+      return { prompt: prompts[0], ambiguous: false }; // null when the single prompt is unusable
     } finally { fs.closeSync(fd); }
   } catch { return { prompt: null, ambiguous: false }; }
 }

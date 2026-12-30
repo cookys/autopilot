@@ -166,6 +166,21 @@ test('knowledge-start parallel dispatches in one message: ambiguous, skipped, no
   assert.strictEqual(records.at(-1).reason, 'ambiguous_prompt');
 });
 
+test('knowledge-start parallel with one empty prompt: still ambiguous, not bound to the nonempty one', () => {
+  const { repo, transcript } = mkKnowledgeRepo('import sys\nsys.stdout.write("- " + open(sys.argv[1]).read().strip() + "\\n")\n');
+  fs.writeFileSync(transcript, JSON.stringify({
+    type: 'assistant',
+    message: { content: [
+      { type: 'tool_use', name: 'Agent', input: { prompt: '' } },
+      { type: 'tool_use', name: 'Agent', input: { prompt: '第二個 agent 的查詢' } },
+    ] },
+  }) + '\n');
+  const { stdout, records } = runKnowledge(repo, transcript, stateTmp());
+  assert.strictEqual(stdout, '');
+  assert.strictEqual(records.at(-1).result, 'skipped');
+  assert.strictEqual(records.at(-1).reason, 'ambiguous_prompt');
+});
+
 test('knowledge-start no prompt in transcript: no stdout, recorded no_prompt', () => {
   const { repo } = mkKnowledgeRepo('print("x")\n');
   const transcript = path.join(repo, 'empty.jsonl');

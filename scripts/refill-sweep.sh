@@ -2165,7 +2165,7 @@ if (Array.isArray(task.comments)) {
     if (!c || typeof c !== "object") continue;
     const t = c.text ?? c.content ?? c.message;
     // An earlier reminder names the missing conditions; it is not evidence for them.
-    if (typeof t === "string" && !t.includes("[refill] 已合併待交件")) parts.push(t);
+    if (typeof t === "string") parts.push(t.split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n"));
   }
 }
 if (typeof task.progress === "string") parts.push(task.progress);

@@ -3081,25 +3081,25 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // sdgap1-1225 #1: the shared rule's own merge verdict is final — the caller's
     // integration-ref verdict is no longer adopted even for a repo with no
     // origin; a no-origin repo keeps with no_remote_backup inside the judgment.
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
+    const judgment0 = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     // The merge leg is the rule's OWN final verdict, never the caller's: not_merged and
     // merge_unknown keep the tree even when the caller (repo-residue-sweep's release
     // condition) already judged the tip against a pinned remote mainline. The caller's
     // verdict is the first gate, not a bypass — a tip that moved or a trunk that moved
     // since the scan is caught here, under the lifetime lock, right before the removal.
-    if (!judgment.deletable) return { ...judgment, removed: false };
-    if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
-      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+    if (!judgment0.deletable) return { ...judgment0, removed: false };
+    if (headAtEntrySha && judgment0.head && judgment0.head !== headAtEntrySha) {
+      return { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false };
     }
-    if (expect && typeof expect.head === 'string' && expect.head && judgment.head && judgment.head !== expect.head
+    if (expect && typeof expect.head === 'string' && expect.head && judgment0.head && judgment0.head !== expect.head
         && expect.branch == null && expect.markerSha256 == null && /^0{40,64}$/.test(expect.head) === false) {
-      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+      return { ...judgment0, deletable: false, reasons: ['head_changed'], removed: false };
     }
-    if (expectedIdentityMismatch(expect, judgment, wt)) {
+    if (expectedIdentityMismatch(expect, judgment0, wt)) {
       return {
-        ...judgment,
+        ...judgment0,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+        reasons: dedupeReasons([...judgment0.reasons, 'status_unknown']),
         removed: false,
         error: 'identity_changed',
       };
@@ -3117,6 +3117,16 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
     // Gap between the judgment above and the pre-delete re-check below:
     // seconds, not milliseconds, so a state change can surface there.
     awaitRecheckDelay(freshCtx);
+    // Re-judge on fresh remote evidence after the gap: the first judgment
+    // cached the trunk, and a trunk moved or force-pushed during the delay
+    // must keep the tree even when HEAD, cleanliness and use are unchanged.
+    if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+    if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
+    if (!judgment.deletable) return { ...judgment, removed: false };
+    if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
+      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+    }
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);

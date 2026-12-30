@@ -750,6 +750,22 @@ test('deleteBranch re-judge re-reads the remote trunk moved during the delay', (
   assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-trunk'], { allowFail: true }).status, 0);
 });
 
+test('deleteWorktree re-judge re-reads the remote trunk moved during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-wt-trunk');
+  const wt = addWorktree(fx, 'delay-wt-trunk', 'feat/delay-wt-trunk');
+  const ctx = ctxFor(emptyProc(fx.base));
+  ctx.recheckDelay = () => {
+    const orphan = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-m', 'orphan trunk']);
+    git(fx.repo, ['push', '-q', '--force', 'origin', `${orphan}:refs/heads/develop`]);
+  };
+  const result = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('not_merged'), JSON.stringify(result));
+  assert.equal(fs.existsSync(wt), true);
+});
+
 test('deleteWorktree re-judges before deleting', (t) => {
   const fx = fixture(t, 'rejudge');
   const wt = addWorktree(fx, 'rejudge', 'feat/rejudge');

@@ -161,13 +161,25 @@ def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-def reconcile_intents(state, state_path):
+def reconcile_intents(state, state_path, pending_path=None):
     """崩潰補登：只以 state 的持久化意圖清單補登 placed，絕不以 queue
     現有列推論擁有權（queue 列可能已被消費者移除、或屬其他 producer）。
-    意圖清單空時完全不碰任何檔案。回傳是否寫了 state。"""
+    意圖清單空時完全不碰任何檔案。回傳是否寫了 state。
+
+    queue/pending 寫入間崩潰補登：對每個意圖短名同時從 pending 移除
+    對應列（atomic_write）；寫不下時（OSError）保留 pending 列、意圖
+    保留待下次補登，不得宣告完成——故 pending 寫回在存 state 前完成，
+    失敗直接拋出、不動 state。補登完成（pending 已清＋state 已存）後
+    意圖清單才清空。"""
     intents = state.get("intents") or []
     if not intents:
         return False
+    shorts = {it["short"] for it in intents if isinstance(it, dict) and it.get("short")}
+    if pending_path and shorts:
+        lines = read_lines(pending_path)
+        remaining = [ln for ln in lines if (ln.split() or [""])[0] not in shorts]
+        if len(remaining) != len(lines):
+            atomic_write(pending_path, "".join(ln + "\n" for ln in remaining))
     for it in intents:
         if isinstance(it, dict) and it.get("short") and it["short"] not in state.setdefault("placed", {}):
             state["placed"][it["short"]] = {"engine": it.get("engine"), "placed_at": it.get("placed_at") or now_iso()}
@@ -223,23 +235,46 @@ def main():
 
     if o.dry_run:
         return run_round(cfg, state, True, state_path, None)
-    # 例外：有未補登意圖時只做意圖補登（只存 state，不跑 harvest、不建
-    # queue 鎖），然後退出；意圖清單空時完全不碰任何檔案。
-    if state.get("intents"):
-        try:
-            reconcile_intents(state, state_path)
-        except OSError:
-            return 1
-        return 0
     # 零副作用快退：停止檔存在或 pending 空時，不建鎖檔/狀態/日誌、不跑 harvest。
-    if cfg.get("stop_path") and os.path.exists(cfg["stop_path"]):
-        return 0
-    if cfg.get("pending_path") and not read_lines(cfg["pending_path"]):
-        return 0
+    # 例外：有未補登意圖時在 state 鎖內補登——先取鎖、鎖內重新讀 state
+    # 再補登、鎖內存檔並釋鎖；取不到鎖時不補登直接退出。禁止用鎖外舊
+    # state 快照覆寫。補登路徑不跑 harvest、不建 queue 鎖。
+    fast_exit = (cfg.get("stop_path") and os.path.exists(cfg["stop_path"])) or \
+        (cfg.get("pending_path") and not read_lines(cfg["pending_path"]))
+    if fast_exit:
+        if not state.get("intents"):
+            return 0
+        lock_fd = try_lock(state_path + ".lock")
+        if lock_fd is None:
+            return 0
+        try:
+            fresh = load_json(state_path, {})
+            if not isinstance(fresh, dict):
+                fresh = {}
+            fresh.setdefault("placed", {}); fresh.setdefault("counted", {})
+            fresh.setdefault("fail_streak", 0); fresh.setdefault("fail_buffer", [])
+            fresh.setdefault("bad_count", 0); fresh.setdefault("notified", {})
+            fresh.setdefault("intents", []); fresh.setdefault("last_run", None)
+            if fresh.get("intents"):
+                try:
+                    reconcile_intents(fresh, state_path, pending_path=cfg.get("pending_path"))
+                except OSError:
+                    return 1
+            return 0
+        finally:
+            unlock(lock_fd, state_path + ".lock")
     lock_fd = try_lock(state_path + ".lock")
     if lock_fd is None:
         print(json.dumps({"ok": False, "reason": "state_lock_busy"})); return 0
     try:
+        # 鎖內重新讀 state：補登與後續寫入不得用鎖外舊快照覆寫。
+        fresh = load_json(state_path, {})
+        if isinstance(fresh, dict):
+            for k, dflt in (("placed", {}), ("counted", {}), ("fail_streak", 0),
+                            ("fail_buffer", []), ("bad_count", 0), ("notified", {}),
+                            ("intents", []), ("last_run", None)):
+                fresh.setdefault(k, dflt)
+            state = fresh
         return run_round(cfg, state, o.dry_run, state_path, lock_fd)
     finally:
         unlock(lock_fd, state_path + ".lock")
@@ -259,7 +294,7 @@ def run_round(cfg, state, dry, state_path, lock_fd):
     if not dry:
         state.setdefault("intents", [])
         try:
-            reconcile_intents(state, state_path)
+            reconcile_intents(state, state_path, pending_path=cfg.get("pending_path"))
         except OSError as e:
             errors.append({"cmd": "intent_reconcile", "rc": None, "error": str(e)})
             return finish(save=False)
@@ -484,8 +519,11 @@ def run_round(cfg, state, dry, state_path, lock_fd):
             # 重跑時以 .bad 內容比對：已在 .bad 中的列不重複 append/通知，
             # 旗標（批次內容雜湊）只作加速提示，不單獨抑制。
             bad_rows = [pend[i] for i in bad_idx]
-            existing_bad = set(read_lines(cfg["pending_path"] + ".bad"))
-            fresh = [r for r in bad_rows if r not in existing_bad]
+            seen_bad = set(read_lines(cfg["pending_path"] + ".bad"))
+            fresh = []
+            for r in bad_rows:
+                if r not in seen_bad:
+                    fresh.append(r); seen_bad.add(r)  # 批次內相同列只 append 一次
             bkey = "bad_moved:" + hashlib.sha256("\n".join(bad_rows).encode()).hexdigest()
             if fresh:
                 try:
@@ -501,7 +539,10 @@ def run_round(cfg, state, dry, state_path, lock_fd):
                     else:
                         bad_retained = True  # 旗標存失敗：不得移除 pending 列
             elif not state["notified"].get(bkey):
-                persist_flag(bkey)  # 已在 .bad 中：不重複 append/通知，旗標僅補記
+                # 已在 .bad 中：不重複 append/通知，旗標僅補記；旗標存
+                # 失敗時不得移除 pending 列（errors 已由 persist_flag 記錄）。
+                if not persist_flag(bkey):
+                    bad_retained = True
         drop_idx.update(i for i, _ in chosen)
         if not bad_retained:
             drop_idx.update(bad_idx)

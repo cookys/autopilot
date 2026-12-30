@@ -544,6 +544,63 @@ class StandbyTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(e.notify_log.exists())
 
+    def test_intent_reconcile_fast_exit_lock_busy_no_write(self):
+        # 1: 空 pending 有意圖但 state 鎖被佔：不補登、state 不被鎖外快照覆寫。
+        e = self.env; e.add_pending([])
+        (e.d / "state.json").write_text(json.dumps(
+            {"placed": {}, "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0,
+             "notified": {}, "last_run": None,
+             "intents": [{"short": "j9", "engine": "glm", "placed_at": "2026-12-30T00:00:00+00:00"}]}))
+        holder = self.lock_holder(e.d / "state.json.lock", 5)
+        try:
+            time.sleep(0.4)
+            r = e.run()
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(e.state()["placed"], {})
+            self.assertTrue(e.state()["intents"])
+            self.assertFalse((e.d / "queue.lock").exists())
+        finally:
+            holder.terminate(); holder.wait()
+
+    def test_reconcile_removes_pending_for_placed_intent(self):
+        # 4: 停止檔快退補登：意圖補登 placed 時同步從 pending 移除對應列。
+        e = self.env; e.brief("j1")
+        (e.d / "stop").write_text("human\n")
+        e.add_pending([e.row("j1")])
+        (e.d / "queue.txt").write_text(e.row("j1") + "\n")
+        (e.d / "state.json").write_text(json.dumps(
+            {"placed": {}, "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0,
+             "notified": {}, "last_run": None,
+             "intents": [{"short": "j1", "engine": "a3b", "placed_at": "2026-12-30T00:00:00+00:00"}]}))
+        r = e.run()
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(e.state()["placed"]["j1"]["engine"], "a3b")
+        self.assertEqual(e.state()["intents"], [])
+        self.assertEqual(e.pending(), [])
+        self.assertEqual(len(e.queue()), 1)
+
+    def test_bad_already_in_bad_flag_save_failure_keeps_pending(self):
+        # 2: .bad 已存在分支旗標存失敗：保留 pending 列、回非零、不通知。
+        e = self.env; e.brief("bad1")
+        bad_row = "bad1 /c short 01M a3b M s"
+        e.add_pending([bad_row])
+        (e.d / "pending.txt.bad").write_text(bad_row + "\n")
+        (e.d / "state.json").mkdir()  # atomic_write(state) 必然失敗
+        r = e.run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((e.d / "pending.txt.bad").read_text().splitlines(), [bad_row])
+        self.assertEqual(e.pending(), [bad_row])
+        self.assertFalse(e.notify_log.exists())
+
+    def test_bad_batch_duplicate_rows_appended_once(self):
+        # 3: 同一 pending 批次內相同壞列只 append 到 .bad 一次。
+        e = self.env; e.brief("bad1")
+        bad_row = "bad1 /c short 01M a3b M s"
+        e.add_pending([bad_row, bad_row])
+        e.run()
+        self.assertEqual((e.d / "pending.txt.bad").read_text().splitlines(), [bad_row])
+        self.assertEqual(e.pending(), [])
+
     def test_status_shows_pause(self):
         e = self.env; until = self.set_pause("a3b", -30, 60)
         out = json.loads(e.run("--status").stdout)

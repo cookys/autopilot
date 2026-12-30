@@ -1063,6 +1063,11 @@
    "file": "scripts/cleanup-orphan-worktrees.py",
    "match": "filled with $TMPDIR/01MB2027",
    "reason": "Comment describing the protection list; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "const dir = fs.mkdtempSync(path.join(base || os.tmpdir(), prefix));",
+   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT and SIGTERM (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
   }
  ]
 }

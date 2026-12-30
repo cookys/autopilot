@@ -1,0 +1,37 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-test-tmp-self-cleanup.md@1f1198abe306ea954351ec86488742c79b1088c4#test-tmp-self-cleanup",
+  "plan_base_sha": "1f1198abe306ea954351ec86488742c79b1088c4",
+  "trio_artifact": "trio-test-tmp-self-cleanup.json",
+  "pm_ruling": "01MB2H06WPKTY87SCXNCKBRS3K",
+  "note": "PM ruling 01MB2H06WPKTY87SCXNCKBRS3K: one single-seat SHIP-AS-IS review (of f3c9c01dfe3cedefeb76a27d0214e1f445d693fd) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "test-tmp-self-cleanup",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "f3c9c01dfe3cedefeb76a27d0214e1f445d693fd",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "verdict": "SHIP-AS-IS",
+      "head_sha": "f3c9c01dfe3cedefeb76a27d0214e1f445d693fd",
+      "run_id": "review-1798603155-225190-575e",
+      "final_status": "reviewed"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/test-tmp.js",
+      "mode": "100644",
+      "before": null,
+      "after": "c607234e24c312a5dfea3a8335a6449cdeef3049"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "1140a68f56369610edffbc7453c381875e17286c",
+      "after": "2752cf6da8547f59ec22d4bf42259c14d578acaa"
+    }
+  ]
+}

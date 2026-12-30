@@ -5,11 +5,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const TOOL = path.join(__dirname, 'seat-close-handoff.js');
 
 function sandbox() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-close-'));
+  const d = mkTestTmp('seat-close-');
   const stub = path.join(d, 'fleet');
   fs.writeFileSync(stub, `#!/bin/sh\necho '[]'\n`, { mode: 0o755 });
   const repo = path.join(d, 'repo');

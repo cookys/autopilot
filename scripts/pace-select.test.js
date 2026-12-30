@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 // Broker observations are test inputs, never the host account's ambient quota rows.
 const quotaFixture = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'pace-quota-test-'));
 process.env.AUTOPILOT_LIVE_DIR = quotaFixture;
@@ -1606,7 +1607,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
 test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', (t) => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
   // The deepseek-flash rung is CN-gated to the allowlisted origins: a throwaway repo with
   // one keeps the chain deterministic on every host (task 01MASSMV6GZ231ZP3GB69SF3RZ).
-  const allowlistedRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-fb-origin-'));
+  const allowlistedRepo = mkTestTmp('seat-fb-origin-');
   fs.writeFileSync(path.join(allowlistedRepo, '.git-keep'), '');
   spawnSync('git', ['-C', allowlistedRepo, 'init', '-q'], { stdio: 'ignore' });
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });

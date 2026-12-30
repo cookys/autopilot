@@ -4130,6 +4130,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
       void $.ui.invalidate('ui.render')
       return {}
     }
+    // 01MB34RQ: the dock draws the cursor card under the list in its own window; a list that did not move hands the
+    // step to that window, so a long background can be read with PgUp / PgDn as in the box.
+    if (panePage === 'decide' && decideDock && !decideLocal.textMode && typeof e.by === 'number' && e.by !== 0) { scrollPendingPane($, e.by); return {} }
     if (typeof e.by === 'number' && scrollBody($, e.by)) return {}
     return scrollHook(decideScroll, e, next, () => { void $.ui.invalidate('ui.render') })
   })

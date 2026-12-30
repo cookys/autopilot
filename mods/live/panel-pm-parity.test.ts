@@ -56,7 +56,7 @@ async function host($: any, on: any, o: Opts) {
   on('ui.panes', () => ({ value: state.listed ? [{ id: 'autopilot-live' }] : [] }))
   on('ui.close', () => ({ value: undefined }))
   on('prompt.read', () => ({ value: { text: state.box, cursor: 3 } }))
-  on('prompt.fill', (_: any, e: any) => { state.fills.push(e.mode + ':' + e.text); state.box = e.mode === 'append' ? state.box + e.text : String(e.text); return { value: { isFilled: true } } })
+  on('prompt.fill', (_: any, e: any) => { state.fills.push(e.mode + ':' + e.text); state.box = e.mode === 'append' ? state.box + e.text : String(e.text); return { isFilled: true } })
   on('prompt.submit', (_: any, e: any) => { state.submits.push(String(e.text)); return { text: e.text } })
   on('process.run', (_: any, e: any) => {
     const argv = e.argv.map(String) as string[]
@@ -81,9 +81,9 @@ async function host($: any, on: any, o: Opts) {
     band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: cols, maxRows: rows }, viewport: { columns: cols, rows: o.dock ? 42 : 50, isFullscreen: true } })
     return await band.drawn()
   }
-  const drawPane = async () => {
+  const drawPane = async (cols = o.cols) => {
     if (pane) await pane.unmount()
-    pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props: { bodyColumns: 94, scroll: { bodyRows: 36, offset: 0 }, isFocused: true, placement: 'dock' }, viewport: { columns: o.cols, rows: 42, isFullscreen: true } })
+    pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props: { bodyColumns: 94, scroll: { bodyRows: 36, offset: 0 }, isFocused: true, placement: 'dock' }, viewport: { columns: cols, rows: 42, isFullscreen: true } })
     return await pane.drawn()
   }
   // the surface the person sees the decide page on: the docked Pane, else the band box
@@ -109,45 +109,70 @@ async function host($: any, on: any, o: Opts) {
   const input = async () => (await nodes()).find(n => n.type === 'Input' && n.props?.key === 'v74-note')
   const type = async (value: string, kind = 'change') => { await draw(); await surface().input({ key: 'v74-note', text: value, kind }); await settle() }
   const shown = async () => text(await draw())
+  // the box sends on s; the dock's send row is the Button that reads 送出已選
+  const send = async () => {
+    if (!o.dock) return key('s')
+    const row = (await nodes()).find(n => n.type === 'Button' && text(n).includes('送出已選'))
+    expect(row !== undefined, 'the send row is a Button').toBe(true)
+    await press(row.props.key)
+  }
   const close = async () => { if (band) await band.unmount(); if (pane) await pane.unmount(); await $.session.end({ reason: 'exit' }) }
   await drawBand()
-  return { state, clock, drawBand, drawPane, draw, key, open, press, nodes, input, type, shown, settle, close, live: () => $.command.run({ command: 'live-pane', args: '' }), pressBand: async (key: string) => { await band.press({ key }); await settle() } }
+  const bandKey = async (letter: string) => {
+    const own = walk(await drawBand()).find(n => n.type === 'Button' && n.props?.hotkey === letter)
+    expect(own !== undefined, 'band hotkey ' + letter).toBe(true)
+    await band.press({ key: own.props.key })
+    await settle()
+  }
+  return { bandKey, send, state, clock, drawBand, drawPane, draw, key, open, press, nodes, input, type, shown, settle, close, live: () => $.command.run({ command: 'live-pane', args: '' }), pressBand: async (key: string) => { await band.press({ key }); await settle() } }
 }
 
 // a / b: the draft survives open, close, collapse and repeats; nothing ever writes the prompt box
-for (const where of [{ cols: 209, dock: true }, { cols: 209 }, { cols: 100 }] as Opts[]) {
+for (const where of [{ cols: 209, dock: true }, { cols: 199 }, { cols: 100 }] as Opts[]) {
   test(`pm-parity ${where.cols}${where.dock ? ' dock' : ''}: a multi-line CJK draft survives repeated open and collapse`, async ($: any, on: any) => {
     const h = await host($, on, where)
+    // 01MB34RQ, PM ruling: in the dock an open panel folds the draft away and folding the panel puts it back; the box never touches it
+    const openBox = where.dock ? '' : DRAFT
+    if (where.dock) { await h.key('w'); await h.settle() } // start from a folded panel, after the band has drawn: the person's order
     for (let i = 0; i < 3; i++) {
-      await h.open()
+      if (where.dock) await h.bandKey('2')
+      else await h.open()
+      expect(h.state.box, 'while open').toBe(openBox)
       await h.key('w')
       await h.settle()
+      expect(h.state.box, 'after folding').toBe(DRAFT)
     }
     await h.live()
     await h.draw()
+    expect(h.state.box, 'reopened by /live-pane').toBe(openBox)
+    await h.key('w')
+    await h.settle()
     await h.close()
     expect(h.state.box).toBe(DRAFT)
-    expect(h.state.fills).toEqual([])
+    if (where.dock) expect(h.state.fills.filter(f => f !== 'replace:' && f !== 'replace:' + DRAFT), 'only park and put back').toEqual([])
+    else expect(h.state.fills).toEqual([])
   })
 }
 
 // c: m, then typing at once
-for (const cols of [209, 100]) {
-  test(`pm-parity ${cols}: m in the band box asks for the note again when the first ask is refused (3285cb58a37)`, async ($: any, on: any) => {
-    const h = await host($, on, { cols, denyFirst: true })
+for (const where of [{ cols: 199 }, { cols: 100 }, { cols: 209, dock: true }] as Opts[]) {
+  const cols = where.dock ? '209 dock' : String(where.cols)
+  const surface = where.dock ? 'autopilot-live' : 'above-prompt'
+  test(`pm-parity ${cols}: m in the ${where.dock ? 'Pane' : 'band box'} asks for the note again when the first ask is refused (3285cb58a37)`, async ($: any, on: any) => {
+    const h = await host($, on, { ...where, denyFirst: true })
     await h.open()
     await h.key('m')
     await realMs(800)
     const note = h.state.asks.filter(a => a.key === 'v74-note')
-    expect(note.some(a => a.accepted && a.requestId === 'above-prompt'), 'an ask after the refused one is accepted: ' + JSON.stringify(note)).toBe(true)
+    expect(note.some(a => a.accepted && a.requestId === surface), 'an ask after the refused one is accepted: ' + JSON.stringify(note)).toBe(true)
     await h.close()
   })
 
   test(`pm-parity ${cols}: the drop-the-typing sink asks again too`, async ($: any, on: any) => {
-    const h = await host($, on, { cols, denyFirst: true })
+    const h = await host($, on, { ...where, denyFirst: true })
     await h.open()
     await h.key('a')
-    await h.key('s')
+    await h.send()
     await h.key('m')
     expect(await h.shown()).toContain('打的字不會留下')
     await realMs(800)
@@ -183,7 +208,7 @@ test('pm-parity dock: a half-typed note survives a repeat /live-pane and a tick 
   await h.close()
 })
 
-for (const cols of [209, 100]) {
+for (const cols of [199, 100]) {
   test(`pm-parity ${cols}: a half-typed note survives a repeat /live-pane in the band box`, async ($: any, on: any) => {
     const h = await host($, on, { cols })
     await h.open()
@@ -227,7 +252,7 @@ test('pm-parity: a half-typed note survives a resize from the band box to the do
   await h.type('keep me')
   await h.drawBand(209)
   await h.drawBand(209)
-  const note = walk(await h.drawBand(209)).find(n => n.type === 'Input' && n.props?.key === 'v74-note')
+  const note = walk(await h.drawPane(209)).find(n => n.type === 'Input' && n.props?.key === 'v74-note')
   expect(note?.props.value).toBe('keep me')
   await h.close()
   expect(h.state.box).toBe(DRAFT)

@@ -126,7 +126,7 @@ class TestFreshLiveness(unittest.TestCase):
             _procs, fd_map = mod.fresh_liveness(str(proc_root))
             self.assertIn(4242, fd_map)
             self.assertGreaterEqual(len(fd_map[4242][1]), 350)
-            hits = mod.in_use(str(work), [], fd_map)
+            hits = mod.in_use(d, [], fd_map)
             self.assertTrue(hits, "fd inside worktree must hit in_use")
 
     @staticmethod

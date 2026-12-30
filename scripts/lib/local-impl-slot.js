@@ -223,7 +223,19 @@ function endpointInfo(env, endpoint = 'qwen_local') {
     const o = JSON.parse(line);
     const meta = endpointFileMeta(env, endpoint);
     if (meta.rejected) return { ready: false, baseUrl: '', tokenEnv: '', rejected: true, error: meta.error };
-    return { model: meta.model || endpoint.replace(/_local$/, ''),
+    // Default model precedence: explicit _MODEL (env / endpoints file) > the registry's
+    // first expected_model for this endpoint > family token. The registry order is the
+    // endpoint's own declaration of which served id to prefer, so a gateway that still
+    // lists a drained legacy alias first in /v1/models does not make the probe send it
+    // (probeLocalHealth keeps the configured id when listed). Unreadable registry: fall
+    // back to the family token, exactly as before.
+    let registryModel = '';
+    try {
+      const doc = require('./local-model-names').load();
+      const list = doc && doc.endpoint_meta && doc.endpoint_meta[endpoint] && doc.endpoint_meta[endpoint].expected_models;
+      if (Array.isArray(list) && typeof list[0] === 'string' && list[0]) registryModel = list[0];
+    } catch { /* registry unreadable: family token below */ }
+    return { model: meta.model || registryModel || endpoint.replace(/_local$/, ''),
       health: !o.token_present && (o.transport_security === 'plaintext_private' ||
         (o.transport_security === 'loopback' && meta.transport === 'plaintext-private')),
       ready: !!(o && o.ready === true), baseUrl: o && typeof o.base_url === 'string' ? o.base_url : '', tokenEnv: o && typeof o.token_env === 'string' ? o.token_env : '' };
@@ -632,7 +644,22 @@ async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS, e
   // otherwise the first served id, so a renamed model file does not take the slot down.
   const ids = Array.isArray(models) ? models.map(m => m?.id).filter(id => typeof id === 'string' && id) : [];
   if (ids.length === 0) return { error: 'model_missing' };
-  return { status: result.status, model: ids.includes(info.model) ? info.model : ids[0] };
+  if (ids.includes(info.model)) return { status: result.status, model: info.model };
+  // Configured id not listed: keep the family token when the gateway serves it
+  // (the pre-registry fallback), then any registry expected_model the gateway
+  // serves, and only then the first served id — so a drained legacy alias that
+  // merely happens to be listed first does not win over the endpoint's declared
+  // names, while an endpoint whose registry ids are all absent still answers.
+  const family = endpoint ? endpoint.replace(/_local$/, '') : '';
+  if (family && ids.includes(family)) return { status: result.status, model: family };
+  try {
+    const doc = require('./local-model-names').load();
+    const list = doc && doc.endpoint_meta && doc.endpoint_meta[endpoint] && doc.endpoint_meta[endpoint].expected_models;
+    if (Array.isArray(list)) {
+      for (const id of list) if (typeof id === 'string' && ids.includes(id)) return { status: result.status, model: id };
+    }
+  } catch { /* registry unreadable: first served id below */ }
+  return { status: result.status, model: ids[0] };
 }
 
 function endpointFamily(endpoint, families = LOCAL_FAMILIES) {

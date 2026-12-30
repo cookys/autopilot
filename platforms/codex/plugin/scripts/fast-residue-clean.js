@@ -114,15 +114,6 @@ function duBytes(p) {
 }
 
 // ---------- lock ----------
-// After a stale lock has been renamed away, is it still ours to delete? The
-// holder may have handed the lock over between our pid read and the rename;
-// deleting a file that now carries a live pid would drop their lock.
-function reclaimedLockIsOurs(pidText) {
-  const pid = Number((pidText || '').trim());
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; }
-}
-
 function acquireLock(auditPath) {
   if (!auditPath) return () => {};
   const lockPath = auditPath + '.lock';
@@ -139,39 +130,35 @@ function acquireLock(auditPath) {
       };
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      const pidText = readTextOrNull(lockPath);
+      let fd;
+      let opened;
+      let pidText;
+      try {
+        fd = fs.openSync(lockPath, 'r');
+        opened = fs.fstatSync(fd);
+        pidText = fs.readFileSync(fd, 'utf8');
+      } catch {
+        if (fd !== undefined) fs.closeSync(fd);
+        continue;
+      }
       const pid = Number((pidText || '').trim());
       // A lock that exists but carries no parseable positive pid is a
       // competitor mid-write (open('wx') done, pid not yet written). It
       // must be treated as held: unlinking it would let two deleters run.
       if (!Number.isInteger(pid) || pid <= 0) {
+        fs.closeSync(fd);
         process.stderr.write(`fast-residue-clean: lock held, pid not yet written (${lockPath})\n`);
         process.exit(1);
       }
-      let alive = false;
-      try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
-      if (alive) { process.stderr.write(`fast-residue-clean: lock held by pid ${pid} (${lockPath})\n`); process.exit(1); }
-      // pid parseable and confirmed dead (ESRCH): reclaim the stale lock.
-      // rename() succeeds for exactly one racer, so a competitor that saw the
-      // same dead pid cannot unlink the lock we create on the next attempt.
-      const reclaimPath = `${lockPath}.reclaim.${process.pid}.${Date.now()}`;
+      let dead = false;
+      try { process.kill(pid, 0); } catch (err) { dead = err.code === 'ESRCH'; }
+      if (!dead) { fs.closeSync(fd); process.stderr.write(`fast-residue-clean: lock held by pid ${pid} (${lockPath})\n`); process.exit(1); }
       try {
-        fs.renameSync(lockPath, reclaimPath);
+        const current = fs.statSync(lockPath);
+        if (opened.dev === current.dev && opened.ino === current.ino) fs.unlinkSync(lockPath);
       } catch {
-        // ENOENT: another racer reclaimed it first — next attempt re-opens.
-        // Any other error: we cannot reclaim, so fall through to the next
-        // attempt and fail closed rather than guess.
-        continue;
-      }
-      // Re-check the renamed file before removing it: it may have changed
-      // hands to a live holder during the race window. Only a file that still
-      // carries a dead pid is stale, and only that one is ours to delete.
-      if (reclaimedLockIsOurs(readTextOrNull(reclaimPath))) {
-        try { fs.unlinkSync(reclaimPath); } catch { /* race: retry will surface */ }
-      } else {
-        process.stderr.write(`fast-residue-clean: lock held, stale lock changed hands (${lockPath})\n`);
-        process.exit(1);
-      }
+        // A missing or inaccessible lock is retried.
+      } finally { fs.closeSync(fd); }
     }
   }
   process.stderr.write(`fast-residue-clean: could not acquire lock ${lockPath}\n`);
@@ -587,6 +574,17 @@ function isProcVisibilityOk(pids, isRealProc) {
   if (!isRealProc) return true;
   return pids.includes(1);
 }
+function procVisibilityRestricted(mountinfo, pids) {
+  if (!pids.includes(1) || typeof mountinfo !== 'string') return true;
+  const mounts = mountinfo.split('\n').map((line) => line.trim().split(/\s+/))
+    .filter((fields) => fields[4] === '/proc' && fields.includes('-'));
+  if (!mounts.length) return true;
+  return mounts.some((fields) => {
+    const separator = fields.indexOf('-');
+    const options = [fields[5], fields[separator + 3]].filter(Boolean).join(',').split(',');
+    return options.includes('hidepid=2') || options.includes('hidepid=invisible');
+  });
+}
 function procPid(pid) { return path.join(procRoot(), String(pid)); }
 function procFile(pid, name) { return path.join(procPid(pid), name); }
 function uidOf(pid, st) {
@@ -624,6 +622,7 @@ function checkInUse(cand) {
   // hidepid: a real /proc listing without pid 1 cannot be trusted (see
   // isProcVisibilityOk). Fail closed rather than delete on a partial list.
   if (!isProcVisibilityOk(pids, procRoot() === '/proc')) return { ok: false, reason: 'unknown:proc' };
+  if (procRoot() === '/proc' && procVisibilityRestricted(readTextOrNull('/proc/self/mountinfo'), pids)) return { ok: false, reason: 'unknown:proc' };
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const pid of pids) {
     if (pid === process.pid) continue;
@@ -998,4 +997,4 @@ function main() {
 // Running the script directly is unchanged: main() runs. Requiring it as a
 // module (node --test) exposes the helpers below without starting a run.
 if (require.main === module) main();
-module.exports = { acquireLock, checkInUse, isProcVisibilityOk };
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted };

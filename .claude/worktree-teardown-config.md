@@ -13,4 +13,6 @@ rail-local reaper was removed at 3.0.0).
 - max_leaf_worktrees_per_root: 4
 
 No `teardown_hook`: this repo provisions no root-owned build artifacts or named
-volumes inside hetero worktrees, so `git worktree remove --force` reclaims everything.
+volumes inside hetero worktrees, so only a clean working tree may be removed.
+If the tree is 不乾淨 — uncommitted changes or untracked files — leave it in
+place and list it for a person to handle; do not remove it forcibly.

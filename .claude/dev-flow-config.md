@@ -83,7 +83,7 @@ fallback changes topology only and must reuse the same policy, graph, and source
 
 ## Knowledge Paths
 
-- **Knowledge files**: autopilot currently has none. If added: `.claude/knowledge/<category>.md` — `.claude/` is gitignored so this would be per-clone only. Prefer capturing autopilot-wide knowledge in the plan doc + CHANGELOG instead.
+- **Knowledge files**: write knowledge in `.claude/knowledge/` and commit it with `git add -f`; see `references/knowledge-routing.md` for the details.
 - **Memory file**: autopilot has no per-repo MEMORY.md. Cross-session learnings about autopilot development belong in the consuming user's memory system (e.g., `~/.claude/projects/<project>/memory/`).
 
 ## Pre-Work Gates

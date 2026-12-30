@@ -1323,3 +1323,26 @@ test('machine handoff written but never confirmed: bounded re-checks, exhaustion
     assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
   } finally { rm(t.sb); }
 });
+
+test('legacy machineHandoff ok:true without confirmed: re-checks bounded, exhaustion clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const future = Date.now() + 3600_000;
+    // State as written by the pre-confirmed version: ok:true, no confirmed / attempts / seat.
+    writeState(t.sb, 'legacy-ok', { calls: 1, lastContext: 200000, tierPrompted: { t2: 2 },
+      machineHandoff: { tier: 't2', at: new Date().toISOString(), ok: true },
+      landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    const mh = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'legacy-ok.json'), 'utf8')).machineHandoff;
+    stop(t.sb, 'legacy-ok', t.env); // must re-check, not return on ok
+    assert.strictEqual(mh().attempts, 1, 'legacy ok without confirmed re-checks');
+    stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(mh().attempts, 2);
+    stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(mh().attempts, 3);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    const r = stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(mh().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
+});

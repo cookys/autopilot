@@ -604,9 +604,10 @@ function main() {
     // times in total; after that the existing clear path runs anyway (bounded, never stuck).
     const MACHINE_MAX_ATTEMPTS = 3;
     const prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
-    // ok alone is not done: a write that the same-Stop re-check did not confirm (confirmed === false)
-    // must keep re-checking on later Stops, bounded by the same attempts cap.
-    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed !== false) return; // confirmed; landed path owns the clear
+    // ok alone is not done: only confirmed === true is done. A write whose same-Stop re-check did not
+    // confirm — including legacy states written before the confirmed field existed — must keep
+    // re-checking on later Stops, bounded by the same attempts cap.
+    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === true) return; // confirmed; landed path owns the clear
     function confirmMachineNote(seat) {
       invalidateGateMemo();
       const g2 = gateForSeat(seat);
@@ -619,7 +620,7 @@ function main() {
       handleLanded(Date.now());
       return;
     }
-    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === false) {
+    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed !== true) {
       const seat = prevAttempt.seat || seatName;
       if (seat && confirmMachineNote(seat)) {
         st.machineHandoff = { ...prevAttempt, confirmed: true };

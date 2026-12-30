@@ -66,6 +66,19 @@ const CASES = [
   { name: 'fast-candidate origin marker ignored (equality alone falls back)', red: 'ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved',
     from: "    const railAssigned = norm(env.AUTOPILOT_FAST_TMPDIR || '') === norm(t) && norm(t) === norm(fastTmp);",
     to: '    const railAssigned = norm(t) === norm(fastTmp); // mutation: equality alone is enough' },
+  // ---- review round 2 (01MAXC1BQV50RAR62NZK2FKSQ0) ----
+  { name: 'fail-closed removed: unreadable liveness treated as "nobody is using it"', red: 'reapStaleSandboxTmpdirs: /proc unreadable means unknown liveness — the directory is kept and the reason recorded',
+    from: '    if (scan.unknown) { kept.skipped.push({ path: p, reason: scan.unknown }); continue; }',
+    to: '    if (false) { kept.skipped.push({ path: p, reason: scan.unknown }); continue; }' },
+  { name: 'liveness scan back to cwd only (open descriptors ignored)', red: 'reapStaleSandboxTmpdirs: a live process holding a descriptor inside the directory keeps it even when its cwd is elsewhere',
+    from: "      for (const fd of f.readdirSync(P.join(base, 'fd'))) {",
+    to: '      for (const fd of []) { /* mutation: cwd only */' },
+  { name: 'prefix test back to raw strings (no canonicalisation)', red: 'reapStaleSandboxTmpdirs: a symlinked root spelling still matches the canonical /proc reference',
+    from: '    if (clean) { try { value = f.realpathSync(clean); } catch (_e) { value = clean; } }',
+    to: '    if (clean) { value = clean; /* mutation: raw strings */ }' },
+  { name: 'reader judges the home fallback by the private verdict alone', red: 'home fallback: a home the writer cannot create in is named by neither side (the records directory does not exist yet)',
+    from: '  try { return ensurePrivateDir(p, deps).ok; } catch (_e) { return false; }',
+    to: "  try { return evaluatePrivateDir(p, deps).decision !== 'refuse'; } catch (_e) { return false; }" },
 ];
 
 function run(modulePath) {

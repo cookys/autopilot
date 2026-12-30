@@ -20,15 +20,17 @@
 //                           <root>/tmp — mkdir -p'd exactly like autopilot_fast_tmp_default — is put
 //                           through the SAME private-directory verdict the writer applies to the RESOLVED
 //                           RUNS DIRECTORY (ensureRunsDir's target): a refusal of the runs leaf or of the
-//                           fast tmp under it degrades to the plain chain with TMPDIR dropped, exactly
-//                           like the writer's fallback, so readers never point where the writer refuses.
+//                           fast tmp under it degrades the same way the writer degrades, so readers never
+//                           point where the writer refuses.
 //   ensureRailRunsDir(env)  ensureRunsDir over the rail chain: when the fast candidate is refused,
 //                           falls back to a private home location (<home>/.autopilot/dispatch-runs,
 //                           then <home>/.autopilot/tmp for TMPDIR) and only then to the plain chain
 //                           (fast-root=off's answer), reporting fallback: { from, why }. The
-//                           home fallback is judged by the SAME private-directory verdict — the
-//                           ownership rules are never loosened; only worktrees and the sandbox
-//                           stay on the fast root. ensureRailTmpdir is the TMPDIR twin.
+//                           home fallback is judged by ONE usable-directory judgment shared with the
+//                           reader (homeCandidateUsable: the private verdict AND whether the directory
+//                           can be created at all) — the ownership rules are never loosened; only
+//                           worktrees and the sandbox stay on the fast root. ensureRailTmpdir is the
+//                           TMPDIR twin.
 //                           A TMPDIR the user chose is never moved. The shell side prints the one
 //                           fallback line; the JS functions only carry the facts.
 //                           The fast candidate is only fallen back from when the RAIL assigned it:
@@ -198,9 +200,19 @@ function homePrivateTmpdir(env = process.env, deps) {
   const home = homeBase(env, deps);
   return home ? path.join(home, '.autopilot', 'tmp') : null;
 }
-function homePrivateVerdictOk(p, deps) {
+// ONE usable-directory judgment for the home fallback, shared by the reader and the writer
+// (fallback-reader-mismatch, Fleet-Task 01MAXC1BQV50RAR62NZK2FKSQ0). The private verdict alone
+// answers 'create' for a location that does not exist yet and says NOTHING about whether it can
+// be created: a read-only home, a full disk or an immutable parent makes the writer's mkdir
+// fail, and the writer then falls to the plain chain. A reader that judged by the verdict alone
+// would keep naming the home path the writer never wrote to, so every manifest would be
+// invisible to the reader that resolved it. Both sides therefore ask the writer's own question
+// through the writer's own function: usable <=> ensurePrivateDir(p).ok. The reader may in turn
+// create the directory it reports — the same directory, the same mode, the same rules — which is
+// the point: neither side can name a directory the other refuses. Never loosened.
+function homeCandidateUsable(p, deps) {
   if (!p) return false;
-  try { return evaluatePrivateDir(p, deps).decision !== 'refuse'; } catch (_e) { return false; }
+  try { return ensurePrivateDir(p, deps).ok; } catch (_e) { return false; }
 }
 
 function railRunsDir(env = process.env, deps) {
@@ -215,7 +227,7 @@ function railRunsDir(env = process.env, deps) {
   const plain = () => { const { TMPDIR: _drop, ...plainEnv } = env; return runsDir(plainEnv, deps); };
   const homeFallback = () => {
     const p = homePrivateRunsDir(env, deps);
-    return p && homePrivateVerdictOk(p, deps) ? p : plain();
+    return homeCandidateUsable(p, deps) ? p : plain();
   };
   // Same private-directory verdict the writer (ensureRailRunsDir) applies to this candidate before
   // writing: mkdir -p + accessSync follow a symlink and accept a foreign-owned or others-writable
@@ -422,8 +434,9 @@ function ensureTmpdir(env = process.env, deps) {
 // The RAIL fallbacks (the fast-root candidate, not a TMPDIR the user chose): when the fast root's
 // parent is owned by another user, the private-directory walk refuses <root>/tmp — degrade to the
 // next candidate instead of failing the run. The next candidate is the home-private location
-// (<home>/.autopilot/dispatch-runs, <home>/.autopilot/tmp), judged by the same verdict; only when
-// home also refuses does the fast-root=off plain chain answer (runsDir's chain for runs, /tmp for
+// (<home>/.autopilot/dispatch-runs, <home>/.autopilot/tmp), judged by homeCandidateUsable — the
+// same usable-directory judgment railRunsDir applies, verdict AND creatability; only when home is
+// not usable does the fast-root=off plain chain answer (runsDir's chain for runs, /tmp for
 // a temp dir). Worktrees and the sandbox stay on the fast root. A fallback is only ever taken for the fast candidate (TMPDIR unset, /tmp,
 // or a rail-assigned <root>/tmp — see AUTOPILOT_FAST_TMPDIR above); any other TMPDIR is the user's
 // own choice and is checked, never moved. Every return carries `fallback: { from, why }` when the
@@ -455,9 +468,11 @@ function ensureRailRunsDir(env = process.env, deps) {
   if (cand === null) return ensureRunsDir(env, deps);
   const attempt = ensureRunsDir({ ...env, TMPDIR: cand.fastTmp }, deps);
   if (attempt.ok) return { ...attempt, fallback: undefined };
-  // Home-private first (same verdict, never loosened): the manifest is small, so a
-  // foreign-owned fast root must not cost the run its record. Only when home also
-  // refuses does the fast-root=off plain chain answer.
+  // Home-private first (the ONE shared judgment, homeCandidateUsable: ensurePrivateDir(p).ok —
+  // verdict AND whether the directory can be created; never loosened): the manifest is small, so
+  // a foreign-owned fast root must not cost the run its record. Only when home is not usable
+  // does the fast-root=off plain chain answer — and railRunsDir degrades the same way, so the
+  // reader never names a home directory this writer could not create.
   const home = homePrivateRunsDir(env, deps);
   if (home) {
     const homeAttempt = ensurePrivateDir(home, deps);
@@ -476,7 +491,8 @@ function ensureRailTmpdir(env = process.env, deps) {
   if (cand === null) return ensureTmpdir(env, deps);
   const attempt = ensureTmpdir({ ...env, TMPDIR: cand.fastTmp }, deps);
   if (attempt.ok) return { ok: true, path: attempt.path, reason: null, fallback: undefined };
-  // Same home-private fallback as the runs dir, then /tmp.
+  // Same home-private fallback and the same shared judgment (homeCandidateUsable) as the runs
+  // dir, then /tmp.
   const home = homePrivateTmpdir(env, deps);
   if (home) {
     const homeAttempt = ensurePrivateDir(home, deps);
@@ -489,37 +505,111 @@ function ensureRailTmpdir(env = process.env, deps) {
 
 // Stale sandbox scratch left under a shared root (e.g. /tmp) when TMPDIR later fell back
 // home-private: the mktemp -t names dispatch-hetero.sh makes for the bwrap/ocseal/examseal
-// arms. Removes only entries that are real directories owned by this uid, matching the
-// mktemp pattern, with NO process cwd inside. Foreign-owned, symlinked, or in-use entries
-// are left alone. deps.inUse(p) may be injected by tests; production scans /proc/*/cwd.
+// arms. The decision is taken PER DIRECTORY and fails CLOSED (active-sandbox-reaped,
+// Fleet-Task 01MAXC1BQV50RAR62NZK2FKSQ0):
+//   * ownership (unchanged, never loosened): a real directory of this uid, never a symbolic
+//     link, matching the mktemp pattern. Foreign-owned, symlinked and non-matching entries
+//     are left alone and named in `skipped`.
+//   * liveness: /proc is asked for EVERY reference a process can hold on the directory, not
+//     only its cwd. A sandboxed arm binds files under its own scratch while its cwd is the
+//     worktree, so a cwd-only scan reaped a live dispatch's directory from under it. cwd and
+//     every open file descriptor are read per pid, both sides of the prefix test are
+//     canonicalised, and a hit is reported with the pid and the reference that caused it.
+//   * unknown is kept: when /proc cannot be read at all — no /proc, a masked or empty one,
+//     EPERM, or no process at all could be inspected — liveness is NOT "nobody is using it".
+//     The directory stays and the reason is recorded. A pid that vanishes mid-scan is normal
+//     and rules nothing by itself; zero inspectable pids rules nothing at all.
+// Returns { removed, skipped }: `skipped` names every kept candidate and why, so a sweep that
+// kept everything is explainable instead of silent. deps.procDir points the probe at a fake
+// /proc tree in tests; production reads the real /proc.
 const STALE_SANDBOX_RE = /^dispatch-hetero-(?:sandbox|ocseal|examseal)-[A-Za-z0-9_.-]+$/;
-function _sandboxInUse(p, deps) {
-  if (deps && typeof deps.inUse === 'function') return !!deps.inUse(p);
-  const f = (deps && deps.fs) || realFs;
+
+// One pass over /proc for every candidate at once: -> { unknown, byPath }.
+// `unknown` is a reason when NO liveness fact could be read (the caller must keep everything);
+// `byPath` maps a candidate to the first { pid, why } that references it.
+function _procReferences(candidates, ctx, deps) {
+  const f = ctx.fs;
+  const P = ctx.path;
+  const procDir = (deps && deps.procDir) || '/proc';
+  const byPath = new Map();
+  // BOTH sides of the prefix test are canonical before comparison, the rule processGroupBusy in
+  // scripts/repo-residue-sweep.js already applies: /proc/<pid>/cwd and an fd target are
+  // kernel symlink-resolved, while the candidate is spelled the way the caller passed root. On a
+  // host where the temp root is a symlink the raw strings differ and a live process standing in
+  // the directory would read as idle. " (deleted)" is stripped; a target that cannot be resolved
+  // is compared as written.
+  const canonCache = new Map(); // the same target recurs across pids and descriptors: one realpath each
+  const canonical = (p) => {
+    const cached = canonCache.get(p);
+    if (cached !== undefined) return cached;
+    const clean = String(p || '').replace(/ \(deleted\)$/, '');
+    let value = clean;
+    if (clean) { try { value = f.realpathSync(clean); } catch (_e) { value = clean; } }
+    canonCache.set(p, value);
+    return value;
+  };
+  const real = new Map(candidates.map((p) => [p, canonical(p)]));
   let names;
-  try { names = f.readdirSync('/proc'); } catch (_e) { return false; }
-  for (const n of names) {
-    if (!/^\d+$/.test(n)) continue;
-    try { const cwd = f.readlinkSync(path.join('/proc', n, 'cwd')); if (cwd === p || cwd.startsWith(p + path.sep)) return true; } catch (_e) { /* dead pid */ }
+  try { names = f.readdirSync(procDir); } catch (error) {
+    return { unknown: `${procDir} cannot be read (${errText(error)}), so no process can be ruled out`, byPath };
   }
-  return false;
+  const pids = names.filter((n) => /^\d+$/.test(n));
+  if (pids.length === 0) return { unknown: `${procDir} lists no process, so liveness is unknown`, byPath };
+  const note = (target, pid, why) => {
+    const t = canonical(target);
+    if (!t) return;
+    for (const p of candidates) {
+      const r = real.get(p);
+      if ((t === r || t.startsWith(r + P.sep)) && !byPath.has(p)) byPath.set(p, { pid, why });
+    }
+  };
+  let inspected = 0;
+  for (const pid of pids) {
+    const base = P.join(procDir, pid);
+    let answered = false;
+    try { const cwd = f.readlinkSync(P.join(base, 'cwd')); answered = true; note(cwd, pid, `its cwd ${cwd}`); } catch (_e) { /* gone, or not ours to read */ }
+    try {
+      for (const fd of f.readdirSync(P.join(base, 'fd'))) {
+        let target;
+        try { target = f.readlinkSync(P.join(base, 'fd', fd)); } catch (_e) { continue; }
+        answered = true;
+        note(target, pid, `open file descriptor ${fd} -> ${target}`);
+      }
+    } catch (_e) { /* no descriptor directory to read */ }
+    if (answered) inspected += 1;
+  }
+  if (inspected === 0) return { unknown: `${procDir} was read but no process in it could be inspected, so liveness is unknown`, byPath };
+  return { unknown: null, byPath };
 }
+
 function reapStaleSandboxTmpdirs(root = '/tmp', deps) {
   const ctx = defaults(deps);
   const f = ctx.fs;
+  const kept = { removed: [], skipped: [] };
   let entries;
-  try { entries = f.readdirSync(root, { withFileTypes: true }); } catch (_e) { return []; }
-  const removed = [];
+  try { entries = f.readdirSync(root, { withFileTypes: true }); } catch (_e) { return kept; }
+  const candidates = [];
   for (const e of entries) {
     if (!STALE_SANDBOX_RE.test(e.name)) continue;
     const p = path.join(root, e.name);
     let st;
     try { st = f.lstatSync(p); } catch (_e) { continue; }
-    if (st.isSymbolicLink() || !st.isDirectory() || st.uid !== ctx.uid) continue;
-    if (_sandboxInUse(p, deps)) continue;
-    try { f.rmSync(p, { recursive: true, force: true }); removed.push(p); } catch (_e) { /* left for the next sweep */ }
+    if (st.isSymbolicLink()) { kept.skipped.push({ path: p, reason: `${p} is a symbolic link; never removed` }); continue; }
+    if (!st.isDirectory()) { kept.skipped.push({ path: p, reason: `${p} is not a directory` }); continue; }
+    if (st.uid !== ctx.uid) { kept.skipped.push({ path: p, reason: `${p} is owned by ${ownerText(st)}, not this user` }); continue; }
+    candidates.push(p);
   }
-  return removed;
+  if (candidates.length === 0) return kept;
+  const scan = _procReferences(candidates, ctx, deps);
+  for (const p of candidates) {
+    if (scan.unknown) { kept.skipped.push({ path: p, reason: scan.unknown }); continue; }
+    const hit = scan.byPath.get(p);
+    if (hit) { kept.skipped.push({ path: p, reason: `pid ${hit.pid} holds ${hit.why} inside ${p}` }); continue; }
+    try { f.rmSync(p, { recursive: true, force: true }); kept.removed.push(p); } catch (error) {
+      kept.skipped.push({ path: p, reason: `cannot remove ${p}: ${errText(error)}` }); // left for the next sweep
+    }
+  }
+  return kept;
 }
 
 module.exports = {
@@ -536,7 +626,10 @@ if (require.main === module) {
     process.exit(2);
   }
   if (what === 'reap-stale-sandbox-tmpdirs') {
-    for (const p of reapStaleSandboxTmpdirs(flags.find((a) => !a.startsWith('--')) || '/tmp')) process.stdout.write(`${p}\n`);
+    const swept = reapStaleSandboxTmpdirs(flags.find((a) => !a.startsWith('--')) || '/tmp');
+    for (const p of swept.removed) process.stdout.write(`${p}\n`);
+    // A fail-closed keep is reported, never silent. The sweep stays best-effort: exit 0 either way.
+    for (const s of swept.skipped) process.stderr.write(`reap: kept ${s.path}: ${s.reason}\n`);
     process.exit(0);
   }
   if (what === 'rail-runs-dir' && (ensure || check)) {

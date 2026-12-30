@@ -24,7 +24,7 @@
 - **測試不碰正式環境**：worktree 和測試一律用沙箱 HOME 或暫存目錄，不讀寫 live 的設定、狀態、憑證。
 - **主 checkout 是 live plugin**：由 hangar pin 住；開發在獨立 clone 進行。
 
-其他 agent：[`AGENTS.md`](../AGENTS.md)；[portability](../references/multi-agent-portability.md)。
+其他 agent：[`AGENTS.md`](../../AGENTS.md)；[portability](../../references/multi-agent-portability.md)。
 
 session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,references,platforms,mods}/CLAUDE.md`；腳本裡組出的路徑不觸發載入，故漏了會出事的規則也留在本檔（原句指根檔，隨本節搬移）。
 
@@ -37,11 +37,11 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 **手寫機械步驟前先查 `scripts/`**（清單位置見根檔對照表）。
 
 - 新關卡：真事故、登記 gates-registry、14 天到期。
-- 每個新增或修改的檢查（gate、hook、scan）附反向對照：故意弄壞的案例先紅後綠（[evidence-discipline §58](../references/evidence-discipline.md)）。
+- 每個新增或修改的檢查（gate、hook、scan）附反向對照：故意弄壞的案例先紅後綠（[evidence-discipline §58](../../references/evidence-discipline.md)）。
 
 ## Skill 演進與嚴重度詞彙
 
-[`skills/CLAUDE.md`](../skills/CLAUDE.md) · [severity vocabulary](_archive/entry-docs/claude-md-detail.md#severity-vocabulary)：🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion
+[`skills/CLAUDE.md`](../../skills/CLAUDE.md) · [severity vocabulary](_archive/entry-docs/claude-md-detail.md#severity-vocabulary)：🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion
 
 ## 版本
 
@@ -54,9 +54,9 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 - 閘門、檢查、hook、審查輪、流程規定：先答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節九條；審查新增檢查時要作者附第 1、5、6 條答案。
 - Mission graphs：node `verification_commands` 保持快且固定，絕不 `bash hooks/tests/run.sh`；改封存過的 graph 會壞掉釘住的 digest。
 - Pre-merge：`affected-suites.js --base develop --fast --run`（上限 5 分鐘，exit 5 = 拆單）；`develop` 有動但 `git merge-tree` 乾淨可免重跑。`scripts/post-merge-suite.sh` 每個 release train 一次，不每張單跑；出現新紅就 revert 引進的那次合併。`QC-Verdict` 只算 first-parent 的 `develop`/`main` 合併，不算 lane commit。慢關卡開 fleet task：砍掉該輪點名的測試。
-- 合併關卡對被合併分支的尖端跑 `check-phase-review-receipt.js`，不是最後受審的 head；審後改產品碼要重審；到輪數上限只有 PM 裁定加 post-head 帳本能過（[`hetero-loops.md`](../skills/dev-flow/references/hetero-loops.md)）。
+- 合併關卡對被合併分支的尖端跑 `check-phase-review-receipt.js`，不是最後受審的 head；審後改產品碼要重審；到輪數上限只有 PM 裁定加 post-head 帳本能過（[`hetero-loops.md`](../../skills/dev-flow/references/hetero-loops.md)）。
 - 沒有 hosted CI（操作員裁定）；suite 與合併關卡都在本機跑。
-- 不讀、不印、不複製憑證；派工子席給一次性 config 目錄，只種 `.credentials.json`，不用真的 `~/.claude`（[`references/hetero-dispatch.md`](../references/hetero-dispatch.md)）；破壞性操作照全域 Red lines 分級。
+- 不讀、不印、不複製憑證；派工子席給一次性 config 目錄，只種 `.credentials.json`，不用真的 `~/.claude`（[`references/hetero-dispatch.md`](../../references/hetero-dispatch.md)）；破壞性操作照全域 Red lines 分級。
 - SHIP-AS-IS 審過的分支在 suite 綠了就合進 `develop`，不批次囤合；逾 1 小時 `check-unmerged-ship.js` 會標。
 - CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；本地名稱要在本地解析。哪些資料能給哪個模型照 `~/.config/fleet-rules/shared-rules.md`「資料能給哪個模型」。
 
@@ -70,5 +70,5 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 - 不加信任機制（hash 鏈、帳本、attestation）；用獨立重新推導驗證（[ADR-0001](adr/0001-verification-over-attestation.md)）。
 - 不複述審查者會讀的內容：code-review.md Invocation § 為準，reviewer.md Workflow §1 引它。
 - Scripts-inventory 不放 release notes；歷史歸 `CHANGELOG.md`（`scripts/CLAUDE.md`）。
-- 不宣稱未驗證的跨平台 env var/CLI 子命令（[doc](../references/multi-agent-portability.md) § "Corrected — previously mislabelled"）。
+- 不宣稱未驗證的跨平台 env var/CLI 子命令（[doc](../../references/multi-agent-portability.md) § "Corrected — previously mislabelled"）。
 - session 轉錄、考試候選對話、原始審查文字不進本 repo（公開）；放 host evidence 目錄，只提交計數、verdict 和 sha。

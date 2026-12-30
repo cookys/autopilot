@@ -18,6 +18,10 @@
     "pptx": "off",
     "xlsx": "off",
     "pdf": "off",
-    "android-widget-builder": "off"
+    "android-widget-builder": "off",
+    "dataviz": "off",
+    "update-config": "off",
+    "keybindings-help": "off",
+    "fewer-permission-prompts": "off"
   }
 }

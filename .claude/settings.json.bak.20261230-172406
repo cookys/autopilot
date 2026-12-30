@@ -1,0 +1,23 @@
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+    "AUTOPILOT_HOOK_WORK_ORDER_ADOPT": "1"
+  },
+  "disableWorkflows": true,
+  "permissions": {
+    "deny": [
+      "Workflow",
+      "ReportFindings",
+      "ScheduleWakeup",
+      "NotebookEdit",
+      "mcp__claude-artifacts__*"
+    ]
+  },
+  "skillOverrides": {
+    "docx": "off",
+    "pptx": "off",
+    "xlsx": "off",
+    "pdf": "off",
+    "android-widget-builder": "off"
+  }
+}

@@ -216,17 +216,21 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
+const shellQuote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+function reviewCommand(o, repo, base, usedBranch, briefPath) {
+  const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
+  return `bash ${shellQuote(reviewScript)} --brief ${shellQuote(briefPath)} --fleet-task ${shellQuote(o.id)} --branch ${shellQuote(usedBranch)} --repo-root ${shellQuote(repo)} --base ${shellQuote(base)} --from-branch ${shellQuote(usedBranch)}`;
+}
 function chainReview(o, repo, base, usedBranch, briefPath, last) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
-  const command = `bash ${reviewScript} --brief ${briefPath} --fleet-task ${o.id} --branch ${usedBranch} --repo-root ${repo} --base ${base} --from-branch ${usedBranch}`;
+  const command = reviewCommand(o, repo, base, usedBranch, briefPath);
   if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
   const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000 });
   if (p.error) return { status: 'failed', exit: null, command };
   return { status: p.status === 0 ? 'ok' : 'failed', exit: p.status, command };
 }
 function reviewNextLine(o, repo, base, usedBranch, briefPath, last) {
-  const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
-  console.log(`下一步（審查）：bash ${reviewScript} --brief ${briefPath} --fleet-task ${o.id} --branch ${usedBranch} --repo-root ${repo} --base ${base} --from-branch ${usedBranch}`);
+  console.log(`下一步（審查）：${reviewCommand(o, repo, base, usedBranch, briefPath)}`);
   console.log(`審查對象：分支 ${usedBranch}，tip ${last.result?.commit || '（tip 未知）'}`);
 }
 async function dispatch(o, repo, base, text, engines, redFile, briefPath) {

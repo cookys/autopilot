@@ -2171,7 +2171,8 @@ if (typeof task.progress === "string") parts.push(task.progress);
 // An earlier reminder names the missing conditions; it is not evidence for them.
 const text = parts.join("\n").split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n");
 const missing = [];
-if (!(typeof task.merge_sha === "string" && task.merge_sha.trim())) missing.push("[land] 合併提交登記");
+const registered = /^\s*\[land\] merge=[0-9a-f]{7,40}\b/m.test(text) || (typeof task.merge_sha === "string" && task.merge_sha.trim());
+if (!registered) missing.push("[land] 合併提交登記");
 if (!/Pinned:[ \t]*\S|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");
 if (!/^\s*Used:[ \t]*\S/m.test(text)) missing.push("Used: 使用證據");
 const who = seat ? `請負責席 ${seat} 交件` : "請負責席交件";

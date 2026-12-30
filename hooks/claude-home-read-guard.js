@@ -5368,7 +5368,16 @@ function tempAssignKind(segment) {
   return !/^[A-Za-z][\w-]*$/.test(word) || SHELLS.has(word)
     || /^(?:eval|source|env|command|builtin|exec|sudo|nohup|timeout|nice|xargs|time|setsid|stdbuf)$/.test(word) ? 'run' : 'plain';
 }
+// A name changed by anything other than a plain `NAME=value` (unset, read, an append, an array element, ...) has a
+// value this module does not follow, so it is never substituted: the text is then judged as written.
+const REBIND_RE = /(?<![\w$])(?:(?:unset|read|mapfile|readarray|getopts|let|printf[ \t]+-v)[ \t]+([^;&|<>\n]*)|([A-Za-z_]\w*)(?:\+=|\[[^\]\n]{0,64}\]\+?=))/g;
 function literalVarsBySegment(command, parts, given, inherited) {
+  const at = literalVarsFollowed(command, parts, given, inherited);
+  const gone = new Set([...String(command).matchAll(REBIND_RE)].flatMap((m) => (m[2] ? [m[2]] : m[1].match(/[A-Za-z_]\w*/g) || [])));
+  if (!gone.size) return at;
+  return (i) => new Map([...at(i)].filter(([name]) => !gone.has(name)));
+}
+function literalVarsFollowed(command, parts, given, inherited) {
   const repeats = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap|eval)\s|\(\s*\)/.test(command);
   const temp = given.map((s) => (repeats ? null : tempAssignKind(s)));
   const lasting = literalVarsLasting(command, parts, given, given.map((s, i) => (temp[i] ? '' : s)), inherited, repeats);

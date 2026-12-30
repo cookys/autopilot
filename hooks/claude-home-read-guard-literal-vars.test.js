@@ -158,6 +158,15 @@ test('literal-vars: nothing expands inside single quotes', () => {
   denied(`p='${DOT}'; cat ~/$p/settings.json`);
 });
 
+test('literal-vars: a name changed by anything but a plain assignment is not substituted', () => {
+  allowed(`d=${DOT}; unset d; cat ~/$d/settings.json`);
+  allowed(`d=${DOT}; d+=-notes; cat ~/$d/settings.json`);
+  allowed(`d=${DOT}; read -r d < /tmp/zz/n; cat ~/$d/settings.json`);
+  allowed(`d=${DOT}; printf -v d %s .tmux; cat ~/$d/settings.json`);
+  denied(`d=${DOT}; unset e; cat ~/$d/settings.json`);
+  denied(`d=${DOT}; while read -r x; do cat ~/$d/settings.json; done < /tmp/zz/n`);
+});
+
 test('literal-vars: a value set for one command does not outlive it', () => {
   allowed(`d=${DOT} true; cat ~/$d/settings.json`);
   allowed(`d=${DOT} bash x.sh; cat ~/$d/settings.json`);

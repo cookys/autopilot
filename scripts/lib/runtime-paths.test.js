@@ -519,23 +519,25 @@ function foreignParentFixture() {
   return { root, fast, mem };
 }
 
-test('ensureRailRunsDir: a fast root under a parent owned by another user falls back to the plain chain', () => {
+test('ensureRailRunsDir: a fast root under a parent owned by another user falls back to the home-private runs dir', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, path.join('/tmp', `autopilot-${ME}`, rp.RUNS_DIR_NAME), 'the fallback is the fast-root=off chain');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'), 'the fallback is the home-private runs dir, not the fast root');
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`), 'the fallback names why the fast candidate was refused');
   assert.ok(!mem.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the foreign parent');
+  // Worktrees still go to the fast root: the fallback touches only records/temp.
+  assert.strictEqual(rp.fastRootRaw(env), fast);
 });
 
-test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent falls back to /tmp', () => {
+test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent falls back to the home-private tmp', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, '/tmp', 'the fallback is the next candidate, like fast-root=off');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`));
 });
@@ -586,7 +588,7 @@ test('ensureRailRunsDir: a rail-assigned fast TMPDIR (marker set) still falls ba
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, path.join('/tmp', `autopilot-${ME}`, rp.RUNS_DIR_NAME), 'the fallback is the fast-root=off chain');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'), 'the fallback is the home-private runs dir');
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
@@ -595,7 +597,7 @@ test('ensureRailTmpdir: a rail-assigned fast TMPDIR (marker set) still falls bac
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
   assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.path, '/tmp');
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
@@ -618,27 +620,29 @@ test('railRunsDir: a fast root under a parent owned by another user degrades wit
   void o;
 });
 
-test('railRunsDir: a writable symlink at <root>/tmp degrades to the plain chain (the writer refuses the leaf link)', () => {
+test('railRunsDir: a writable symlink at <root>/tmp degrades to the home-private runs dir (the writer refuses the leaf link)', () => {
   const { home, fast } = railFixture();
   const real = path.join(home, 'real-tmp');
   fs.mkdirSync(real, { mode: 0o700 });
   fs.symlinkSync(real, path.join(fast, 'tmp'));
-  const r = rp.railRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast });
-  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }), 'reader must not point at <root>/tmp through a link');
-  const w = rp.ensureRailRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast });
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const r = rp.railRunsDir(env);
+  assert.strictEqual(r, path.join(home, '.autopilot', 'dispatch-runs'));
+  const w = rp.ensureRailRunsDir(env);
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(w.path, r, 'reader and writer agree on the fallback');
   assert.strictEqual(w.fallback.from, path.join(fast, 'tmp'));
   assert.match(w.fallback.why, /symbolic link/);
 });
 
-test('railRunsDir: a foreign-owned writable fast root degrades to the plain chain, matching the writer refusal', () => {
+test('railRunsDir: a foreign-owned writable fast root degrades to the home-private runs dir, matching the writer refusal', () => {
   const { home, fast } = railFixture();
   const o = overlay({ [fast]: { uid: OTHER, mode: 0o40777 } });
-  const r = rp.railRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o.fs });
-  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }), 'reader must not point at <root>/tmp the writer refuses');
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const r = rp.railRunsDir(env, { fs: o.fs, home });
+  assert.strictEqual(r, path.join(home, '.autopilot', 'dispatch-runs'));
   assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), false, 'no mkdir under the refused root');
-  const w = rp.ensureRailRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o.fs });
+  const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(w.path, r, 'reader and writer agree on the fallback');
 });
@@ -650,7 +654,7 @@ test('railRunsDir: a foreign-owned writable fast root degrades to the plain chai
 test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades to the plain chain, like the writer', () => {
   const { root, home, fast } = railFixture();
   const o = overlay({ [root]: { uid: OTHER } }); // the fast root's parent reports foreign
-  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
   const r = rp.railRunsDir(env, { fs: o.fs, home });
   const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
@@ -668,7 +672,7 @@ test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades t
 // (ensureRunsDir's <TMPDIR>/<RUNS_DIR_NAME>): a refused leaf there (an existing symbolic
 // link) under a usable fast tmp falls the writer back to the plain chain; the old reader
 // judged only <root>/tmp and returned the refused leaf.
-test('railRunsDir: a refused runs-directory leaf under a usable fast tmp degrades to the plain chain, like the writer', () => {
+test('railRunsDir: a refused runs-directory leaf under a usable fast tmp degrades to the home-private runs dir, like the writer', () => {
   const { home, fast } = railFixture();
   const real = path.join(home, 'real-runs');
   fs.mkdirSync(real, { mode: 0o700 });
@@ -705,4 +709,36 @@ test('rail-runs-dir CLI is print-only: --ensure exits 2 instead of ensuring the 
   const p = spawnSync(process.execPath, [cli, 'rail-runs-dir'], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent/runs' } });
   assert.strictEqual(p.status, 0);
   assert.strictEqual(p.stdout.trim(), '/nonexistent/runs');
+});
+
+// ---- 01MAXC1BQV50RAR62NZK2FKSQ0: foreign-owned fast root -> home-private records/temp ----
+test('home-private fallback: manifest is created under home when the fast parent is foreign-owned; fast root still reported for worktrees', () => {
+  const { fast } = railFixture();
+  const home = fixture(); // separate from the fast root's (foreign) parent
+  const o = overlay({ [path.dirname(fast)]: { uid: OTHER } });
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast };
+  const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(w.path, path.join(home, '.autopilot', 'dispatch-runs'));
+  assert.strictEqual(modeOf(w.path), 0o700);
+  assert.strictEqual(rp.railRunsDir(env, { fs: o.fs, home }), w.path, 'reader agrees with writer');
+  assert.strictEqual(rp.fastRootRaw(env), fast, 'worktrees/sandbox still use the fast root');
+  assert.strictEqual(fs.existsSync(path.join(fast, 'tmp')), false, 'nothing created under the foreign parent');
+  const t = rp.ensureRailTmpdir(env, { fs: o.fs, home });
+  assert.strictEqual(t.ok, true, t.reason);
+  assert.strictEqual(t.path, path.join(home, '.autopilot', 'tmp'));
+});
+
+test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox dirs', () => {
+  const root = fixture();
+  const stale = path.join(root, 'dispatch-hetero-sandbox-ABC123');
+  const busy = path.join(root, 'dispatch-hetero-examseal-BUSY');
+  const foreign = path.join(root, 'dispatch-hetero-ocseal-FOREIGN');
+  const other = path.join(root, 'unrelated-XYZ');
+  for (const d of [stale, busy, foreign, other]) fs.mkdirSync(d, { mode: 0o700 });
+  const o = overlay({ [foreign]: { uid: OTHER } });
+  const removed = rp.reapStaleSandboxTmpdirs(root, { fs: o.fs, inUse: (p) => p === busy });
+  assert.deepStrictEqual(removed, [stale]);
+  assert.strictEqual(fs.existsSync(stale), false);
+  assert.ok(fs.existsSync(busy) && fs.existsSync(foreign) && fs.existsSync(other), 'in-use, foreign, and non-matching dirs stay');
 });

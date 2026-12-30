@@ -128,6 +128,12 @@ if [[ $tip != "$sha" ]]; then
   record "tip_mismatch ${tip:-none} $sha"
   exit 1
 fi
+# With REPO and HETERO_CLONE as separate clones the candidate commit does not exist
+# in REPO: repo_root fell back to the worktree's toplevel (whose gitdir belongs to
+# that other clone), where the branch was pinned. Run ticket-run from THAT tree,
+# never from a REPO checkout that may not know the sha. Single-clone case: repo_root
+# is REPO and this is the same cwd as the cd above.
+cd "$repo_root"
 brief="$STATE/briefs/$n.md"
 if [[ ! -f $brief ]]; then
   {
@@ -163,8 +169,12 @@ elif [[ $terminal == red ]]; then
   record "REGATE-RED rc=1"
   record "review=null"
 elif [[ $terminal == escalated || $terminal == needs_fix ]]; then
-  record "review=FIX-THEN-SHIP"
+  # The recorded review is the terminal ticket-run actually ended in — the ticket
+  # keeps its real state. Never a collapsed repair verdict.
+  record "review=$terminal"
 else
+  # Any other terminal (review_head_moved, precondition_failed, ...) records
+  # itself; an empty answer records null. Never an invented verdict.
   record "review=${terminal:-null}"
 fi
 # The hotpath QC/AB measurement stage (hp-run.sh) is deferred with the

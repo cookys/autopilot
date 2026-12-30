@@ -13619,6 +13619,12 @@ ctl_require_gate_host_before_worker() {
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
+  # This gate child is a separate execution channel from any offload_run in the same
+  # process: reset the close/record funnel state so a prior run's flags never suppress
+  # this gate's record or close (same reset as the offload_run entry).
+  OFFLOAD_RECORD_DONE=""
+  OFFLOAD_CHILD_CLOSED=""
+  OFFLOAD_CORRECTION_DONE=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -15695,24 +15701,23 @@ offload_refuse() { # $1 reason  $2 detail
   # OFFLOAD_RECORD_DONE, so a refusal after the success record point never double-records),
   # the child closed accept → reject --abandon, or — when no task id was ever obtained
   # (dispatch failed / no id) — a dispatch_failed record only, no close (there is no child).
-  # fail-soft by contract: the funnel never changes this run's outcome.
-  if [ "$phase" != "send" ] && [ "${OFFLOAD_CHILD_CLOSED:-0}" != "1" ] && [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+  # With no original task the child still closes: the channel is over either way, and
+  # offload_close_child with an empty original records nothing. fail-soft by contract:
+  # the funnel never changes this run's outcome.
+  if [ "$phase" != "send" ] && [ "${OFFLOAD_CHILD_CLOSED:-0}" != "1" ] \
+    && { [ -n "${HETERO_FLEET_TASK_ID:-}" ] || [ -n "${OFFLOAD_TASK_ID:-}" ]; }; then
     local _cl_engine="${RUNNER:-local}/${MODEL:-unknown}" _cl_bin
     _cl_bin="$(offload_fleet_bin)"
-    # Post-record refusal (receipt recorded, then fetch-back / bundle binding
-    # refused): the receipt record stands (kill-safety), but the FINAL outcome
-    # must also land on the original task — append one correction record
-    # (result=refused:<reason>, commit=-) before closing the child, once only.
-    if [ "${OFFLOAD_RECORD_DONE:-0}" = "1" ] && [ "${OFFLOAD_CORRECTION_DONE:-0}" != "1" ]; then
-      OFFLOAD_CORRECTION_DONE=1
-      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" \
-        "refused:$reason" "-" "${OFFLOAD_TASK_ID:-}" "${detail:-$reason}"
-    fi
-    if [ -n "${OFFLOAD_TASK_ID:-}" ]; then
-      offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
-        "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      if [ -n "${OFFLOAD_TASK_ID:-}" ]; then
+        offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
+          "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+      else
+        offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "${detail:-$reason}"
+      fi
     else
-      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "${detail:-$reason}"
+      offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "" "$_cl_engine" \
+        "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
     fi
   fi
   # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch
@@ -16065,24 +16070,11 @@ process.stdout.write(String((j && j.sha) || ""));
       offload_refuse "offload_receipt_binding_failed" "terminal receipt sha '${receipt_sha}' is not a valid commit sha; refusing to bind an unrecognizable receipt" ;;
   esac
 
-  # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
-  # The child task is the executor channel (offload-intake.js answers on it) and stays;
-  # the run-record lands on the ticket the run was ordered from. Placed HERE, after the
-  # receipt is parsed and its sha cleared for non-committed results, and BEFORE the
-  # fetch-back: a record must never be skipped by a later verification refusal, and must
-  # never be the reason a run is refused.
-  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-    offload_run_record "${HETERO_FLEET_TASK_ID}" \
-      "${RUNNER:-local}/${MODEL:-unknown}" \
-      "${receipt_run_id:-${DISPATCH_RUN_ID:-unknown}}" \
-      "$receipt_status" "${receipt_sha:--}" "$task_id"
-    # The record is on the original task: a post-record refusal (fetch-back, bundle
-    # binding, ...) refuses the run through offload_refuse and the funnel there must
-    # close the child WITHOUT a second record (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
-    OFFLOAD_RECORD_DONE=1
-  else
-    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); offload result not recorded on a task\n' >&2
-  fi
+  # The run-record is written ONCE, at the success record point just before
+  # offload_accept_child (below): every refusal before that point is refused
+  # through offload_refuse, whose funnel records via offload_close_child when
+  # OFFLOAD_RECORD_DONE is still unset. No early record here — a second record
+  # point would double-record or need a correction record.
 
   # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
   # Branch verification runs ONLY for committed receipts: every other status is read back
@@ -16493,6 +16485,21 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+  # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
+  # The child task is the executor channel (offload-intake.js answers on it) and stays;
+  # the run-record lands on the ticket the run was ordered from. This is the ONLY record
+  # point on the success path, just before offload_accept_child: every refusal before
+  # here is refused through offload_refuse, whose funnel records via offload_close_child
+  # (OFFLOAD_RECORD_DONE still unset), so a run records exactly once either way.
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    offload_run_record "${HETERO_FLEET_TASK_ID}" \
+      "${RUNNER:-local}/${MODEL:-unknown}" \
+      "${receipt_run_id:-${DISPATCH_RUN_ID:-unknown}}" \
+      "$receipt_status" "${receipt_sha:--}" "$task_id"
+    OFFLOAD_RECORD_DONE=1
+  else
+    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); offload result not recorded on a task\n' >&2
+  fi
   # The exit status comes from the VALIDATED result, not the raw receipt word: the
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally

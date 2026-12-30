@@ -1628,6 +1628,13 @@
    "owner": "scripts/cap-output.sh",
    "retention_days": 1,
    "reason": "Full command output kept only so judge fields can be printed capped; caller reads the printed path and the file is age-reaped."
+  },
+  {
+    "pattern": "fast-residue-clean-*",
+    "kind": "scratch",
+    "owner": "scripts/fast-residue-clean.test.js",
+    "retention_days": 1,
+    "reason": "Per-run real-git fixture dir of the fast-residue-clean suite; removed by t.after in the test."
   }
  ]
 }

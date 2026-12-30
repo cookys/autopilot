@@ -9269,7 +9269,10 @@ if [ -n "$_dc_task" ] && [ -n "${PROMPT_FILE:-}" ] && [ -f "$PROMPT_FILE" ]; the
   if [ -n "$ITEM_KEY" ] && ! dispatch_is_review_class; then
     _dc_cap="$(node -e 'const dc=require(process.argv[1]); const loaded=require(process.argv[2]).loadModelPool({env:process.env}); const max=dc.maxAttempts({repo:dc.resolveRepo(process.env),poolDoc:loaded.doc}); const n=dc.countRealFailures(process.argv[3], process.env); if(max!=null && n>=max){process.stdout.write("BLOCKED:"+n);}else{process.stdout.write("");}' "$SELF_DIR/lib/dispatch-config.js" "$SELF_DIR/lib/model-pool.js" "$ITEM_KEY" 2>/dev/null || true)"
     if [[ "$_dc_cap" == BLOCKED:* ]]; then
-      die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，請拆單或改寫後換標題"
+      # The cap still dies as precondition_failed (this rail's own ceiling), but the
+      # message names the redispatch: the dispatch entry reads the status and retries
+      # on the next engine, carrying this reason into the new question (01MB34Q1 item 1).
+      die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，換下一顆引擎重派（原因記在新題目）"
     fi
   fi
 fi
@@ -18149,10 +18152,15 @@ if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_R
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   # Only the shared config upgrade is expected here. Preserve the boundary for
   # every other measured component across worktree creation and sparse setup.
-  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
-    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
-    || _wt_lock_fail "main checkout changed during sparse setup"
-  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  # A mismatch retries the measurement ONCE (sparse_fp_stable_accept,
+  # lib/sparse-worktree.sh; 01MB34Q1 item 2): a second reading equal to the first
+  # with `^P cfg `/`^D ` lines stripped is a stabilized change (an outside writer
+  # touched the checkout once and stopped) and becomes the new baseline; only a
+  # still-changing fingerprint fails the dispatch.
+  if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
+    _wt_lock_fail "main checkout changed during sparse setup"
+  fi
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ] \
   && [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
@@ -18166,10 +18174,13 @@ elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_
   # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
   sparse_worktree_disable_inherited "$WT" dispatch-hetero || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
-    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
-    || _wt_lock_fail "main checkout changed during sparse setup"
-  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  # Same retry-once contract as the branch above (sparse_fp_stable_accept,
+  # lib/sparse-worktree.sh; 01MB34Q1 item 2): accept only a stabilized second
+  # reading, fail closed on a still-changing fingerprint.
+  if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
+    _wt_lock_fail "main checkout changed during sparse setup"
+  fi
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 fi
 # Record a continuation on its predecessor only after the new branch exists.

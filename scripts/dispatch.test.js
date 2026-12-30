@@ -48,7 +48,21 @@ test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFile
 test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
 test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
 test('question retries', t => { const f = fixture(t, ['question_suspected', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
-test('precondition failure stops', t => { const f = fixture(t, ['precondition_failed']); const r = f.run(); assert.notEqual(r.status, 0); assert.equal(f.calls().length, 1); assert.match(r.stdout + r.stderr, /test reason/); });
+test('precondition failure retries on the next engine with the reason in the new question', t => { const f = fixture(t, ['precondition_failed', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /## 上次失敗原因（換引擎重派）/); assert.match(prompt, /test reason/); });
+test('boundary rejection retries on the next engine with the reason in the new question', t => { const f = fixture(t, ['boundary_rejected', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /## 上次失敗原因（換引擎重派）/); assert.match(prompt, /test reason/); });
+test('three precondition failures stop and print every attempt reason, not just paths', t => { const f = fixture(t, ['precondition_failed', 'precondition_failed', 'precondition_failed']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/precondition_failed、test reason/g) || []).length, 3); });
+test('reason falls back to the status string when the result carries no error', t => {
+  const f = fixture(t, ['precondition_failed']);
+  // Dedicated rail: a result JSON with NO error field and an empty stderr log — the
+  // printed reason must fall back to the status string, never be empty (01MB34Q1 item 5).
+  const rail = path.join(f.root, 'rail-no-error.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nprintf \'{"status":"precondition_failed"}\\n\'\n');
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--engine', 'codex:gpt-5.2-codex'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(f.calls().length, 3);
+  assert.match(r.stdout, /precondition_failed、precondition_failed、/, 'reason must fall back to the status string, never empty');
+});
+test('dirty main checkout is reported and does not block dispatch', t => { const f = fixture(t, ['committed']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'dirty\n'); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /主 checkout 有未提交變更（\d+ 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工/); assert.equal(f.calls().length, 1); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });

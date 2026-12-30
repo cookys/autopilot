@@ -205,7 +205,10 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const stderr = logText.trim().split('\n').filter(Boolean).at(-1) || '';
   const status = idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
   worktree = result?.worktree || worktree;
-  const reason = result?.error || stderr;
+  // The reason is NEVER empty (01MB34Q1 item 5): a result without `error` may still
+  // carry `boundary_reason` (emit_result's boundary_rejected field); with neither and
+  // an empty log the status string itself is the reason.
+  const reason = result?.error || result?.boundary_reason || stderr || status;
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
@@ -215,17 +218,24 @@ async function dispatch(o, repo, base, text, engines, redFile) {
   const branch = `lane/${name}`;
   if (git(repo, 'check-ref-format', '--branch', branch).status !== 0) { console.error('分支名稱無效 — 更換 --name'); return 2; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-'));
-  const prompt = path.join(dir, 'prompt.md');
-  fs.writeFileSync(prompt, text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n');
+  // One prompt file per attempt (01MB34Q1 item 1): when the previous attempt failed
+  // with a retryable status, the next engine's question carries the previous reason
+  // verbatim, so the redispatch is not blind.
+  const basePrompt = text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n';
   const attempts = [];
-  const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON'];
+  const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON', 'precondition_failed', 'boundary_rejected'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
   let last, usedBranch = branch;
   let counted = 0;
   for (let i = 0; i < Math.min(8, engines.length) && counted < 3; i++) {
     usedBranch = branch + (i ? `-r${i + 1}` : '');
     const logFile = path.join(dir, `attempt-${i + 1}.log`);
-    last = await attempt(engines[i], o, repo, base, usedBranch, prompt, logFile, `${name}-${i + 1}`);
+    const promptFile = path.join(dir, `prompt-${i + 1}.md`);
+    const prev = attempts.at(-1);
+    fs.writeFileSync(promptFile, prev && retry.includes(prev.status)
+      ? basePrompt + `\n## 上次失敗原因（換引擎重派）\n${prev.reason}\n`
+      : basePrompt);
+    last = await attempt(engines[i], o, repo, base, usedBranch, promptFile, logFile, `${name}-${i + 1}`);
     attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
     if (last.status !== 'engine_unavailable') counted++;
     if (last.status === 'verify_failed') {
@@ -289,6 +299,15 @@ async function main() {
     engines = engines.filter(e => !used.includes(familyKey(e)));
     if (!engines.length) { console.log(`沒有可換的引擎：前兩次驗收失敗都用過 ${used.join('、')}，候選裡沒有別家`); return 2; }
     text += `\n\n## 前兩次驗收失敗輸出\n\n${reds.map((r, i) => `### ${i + 1}. ${r.engine}\n\n${r.output || '（無輸出紀錄）'}`).join('\n\n')}\n`;
+  }
+  // Dirty main checkout: print-only, never blocks (01MB34Q1 item 2). The churn is
+  // absorbed by the sparse retry-once (lib/sparse-worktree.sh sparse_fp_stable_accept)
+  // or by the clone-pool fixed copy; the dispatch proceeds either way and the exit
+  // code is unchanged.
+  const dirtyPaths = (git(repo, 'status', '--porcelain').stdout || '').split('\n').filter(Boolean).length;
+  if (dirtyPaths) {
+    console.log(`主 checkout 有未提交變更（${dirtyPaths} 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工`);
+    if (process.env.AUTOPILOT_CLONE_POOL_CONFIG && process.env.AUTOPILOT_CLONE_POOL_NAME) console.log('clone-pool 已啟用（AUTOPILOT_CLONE_POOL_CONFIG＋AUTOPILOT_CLONE_POOL_NAME 皆設定）：派工借用固定副本');
   }
   return dispatch(o, repo, base, text, engines, redFile);
 }

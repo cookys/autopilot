@@ -10457,7 +10457,18 @@ class AutopilotEngine {
         // non-null strands the next intake on campaign_state_lease_open.
         const liveLease = campaignControl.current_state
           && campaignControl.current_state.live_lease;
-        if (liveLease) {
+        // BL-0218: journal LEASE_RELEASED only on an exact zero-effect leaf proof AND
+        // intent-only IMPLEMENTATION_STARTED state. releaseCampaignNoEffect applies the
+        // same gate below, but by then this journal is already durable — journaling
+        // first would record zero_effect:true for a leaf that may have mutated, and
+        // the reducer would carry a released lease it never validated.
+        const journalLeaseRelease = Boolean(liveLease)
+          && isExactZeroEffectLeafProof(finalImplementation)
+          && isIntentOnlyImplementationStartedState(
+            campaignControl.current_state,
+            campaignControl.generation_claim || null,
+          );
+        if (journalLeaseRelease) {
           try {
             recordCampaignEvent({
               eventType: CAMPAIGN_EVENTS.LEASE_RELEASED,

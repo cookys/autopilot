@@ -577,6 +577,8 @@ function execAttempt(ctx, args) {
       const full = prefix.concat(argv);
       const pre = prefix.length ? preflightExec(argv[0], env, cwd) : null;
       if (pre) { result.spawnError = pre; finish(); return; }
+      // BL-0421: --stdin <file> must reach the child; inFd stays null (stdio 'ignore') without this open.
+      if (stdinFile) inFd = fs.openSync(stdinFile, 'r');
       dispose = installSignalForwarding(() => child);
       child = spawn(full[0], full.slice(1), {
         env, cwd: cwd || undefined, stdio: [inFd === null ? 'ignore' : inFd, 'pipe', 'pipe'],

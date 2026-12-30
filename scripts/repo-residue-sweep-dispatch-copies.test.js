@@ -450,3 +450,40 @@ test('dispatchCopyAgeMs returns unknown when a required git read fails', () => {
   assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: ok('refs/stash 1000\n'), stash: fail })), null);
   assert.equal(sweep.dispatchCopyAgeMs('/x', runFor({ refs: ok('refs/stash 1000\n'), stash: ok('3000\n') })), 3000 * 1000);
 });
+
+test('ref moving during final verification (after first snapshot) fails recheck', (t) => {
+  const { dir } = fixture(t);
+  let calls = 0;
+  const row = sweep.judgeDispatchCopy(dir, {
+    minAgeHours: 0, inUse: () => ({ busy: false }),
+    taskState() {
+      // First call is the pre-recheck pass; the second call happens inside
+      // verifyDispatchCopySnapshot, i.e. after the first snapshot capture.
+      // A snapshot captured before verification (old behaviour) cannot see
+      // this move; the post-verification capture must.
+      if (++calls === 2) git(dir, ['commit', '--allow-empty', '-m', 'advanced during verification']);
+      return 'done';
+    },
+  });
+  assert.equal(calls >= 2, true);
+  assert.ok(row.reasons.includes('recheck_failed'), JSON.stringify(row.reasons));
+  assert.notEqual(row.decision, 'delete');
+});
+
+test('snapshot equality compares stash reflog entries even when tip is unchanged', () => {
+  const base = {
+    anchor: 'develop', mainlineOid: '1'.repeat(40), head: '2'.repeat(40),
+    mergeBase: '0'.repeat(40), remote: [['develop', '1'.repeat(40)]],
+    locals: new Map([['refs/heads/develop', { oid: '2'.repeat(40), stamp: 1000 }],
+      ['refs/stash', { oid: '3'.repeat(40), stamp: 2000 }]]),
+    stashTip: '3'.repeat(40),
+    stashEntries: [{ oid: '3'.repeat(40), stamp: 2000 }],
+    headStamp: 1000,
+  };
+  const grown = { ...base, locals: new Map(base.locals),
+    stashEntries: [{ oid: '3'.repeat(40), stamp: 2000 }, { oid: '4'.repeat(40), stamp: 3000 }] };
+  const same = { ...base, locals: new Map(base.locals),
+    stashEntries: [{ oid: '3'.repeat(40), stamp: 2000 }] };
+  assert.equal(sweep.dispatchCopySnapshotRefsEqual(base, same), true);
+  assert.equal(sweep.dispatchCopySnapshotRefsEqual(base, grown), false);
+});

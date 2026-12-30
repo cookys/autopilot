@@ -3992,7 +3992,13 @@ function dispatchCopySnapshotRefsEqual(a, b) {
   if (a.remote.length !== b.remote.length || a.remote.some(([n, o], i) => b.remote[i][0] !== n || b.remote[i][1] !== o)) return false;
   if (a.locals.size !== b.locals.size) return false;
   for (const [name, v] of a.locals) if (b.locals.get(name)?.oid !== v.oid) return false;
-  return true;
+  // Stash reflog entries, in order and content: the stash tip OID alone can
+  // stay put while a new reflog entry appears, which must not pass.
+  if ((a.stashEntries ?? null) === null || (b.stashEntries ?? null) === null) {
+    return (a.stashEntries ?? null) === (b.stashEntries ?? null);
+  }
+  if (a.stashEntries.length !== b.stashEntries.length) return false;
+  return a.stashEntries.every((e, i) => b.stashEntries[i].oid === e.oid && b.stashEntries[i].stamp === e.stamp);
 }
 
 // Judge one snapshot against the git object graph only: ref names / OIDs come
@@ -4004,9 +4010,6 @@ function verifyDispatchCopySnapshot(dir, snapshot, run, {
 } = {}) {
   const reasons = new Set();
   if (!snapshot) return { ok: false, reasons: ['recheck_failed'], task_ids: [] };
-  if (currentSnapshot !== undefined && !dispatchCopySnapshotRefsEqual(snapshot, currentSnapshot)) {
-    return { ok: false, reasons: ['recheck_failed'], task_ids: [] };
-  }
   const remoteOids = snapshot.remote.map(([, oid]) => oid);
   const isAncestorOfRemote = (oid) => {
     if (remoteOids.includes(oid)) return true;
@@ -4066,6 +4069,11 @@ function verifyDispatchCopySnapshot(dir, snapshot, run, {
       else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
     }
   }
+  // A currentSnapshot supplied by the caller is compared only after all
+  // checks above have run, so a ref moving during verification is caught.
+  if (currentSnapshot !== undefined && !dispatchCopySnapshotRefsEqual(snapshot, currentSnapshot)) {
+    reasons.add('recheck_failed');
+  }
   return { ok: !reasons.size, reasons: [...reasons], task_ids: ids };
 }
 
@@ -4117,20 +4125,23 @@ function judgeDispatchCopy(dir, {
   } catch { reasons.add('age_unknown'); }
   if (!reasons.size) {
     try {
-      // Final recheck on one ref snapshot: capture once, then ancestry, age,
-      // task extraction and stash all judge that snapshot (no live ref reads
-      // between checks). A fresh capture afterwards only guards that refs did
-      // not move during the snapshot checks; any movement fails closed.
+      // Final recheck on one ref snapshot: capture once, then run the full
+      // ancestry / age / task extraction / stash verification against that
+      // snapshot, and only afterwards capture again. Refs moving at any
+      // point — including during verification — fail closed.
       const clean = cleanStatus(dir);
       if (!clean.clean) reasons.add('recheck_failed');
       else {
         const snapshot = captureDispatchCopySnapshot(dir, run);
         if (!snapshot) reasons.add('recheck_failed');
         else {
-          const current = captureDispatchCopySnapshot(dir, run);
           const verdict = verifyDispatchCopySnapshot(dir, snapshot, run,
-            { minAgeHours, nowMs, taskState, currentSnapshot: current });
+            { minAgeHours, nowMs, taskState });
           for (const r of verdict.reasons) reasons.add(r);
+          const current = captureDispatchCopySnapshot(dir, run);
+          if (!current || !dispatchCopySnapshotRefsEqual(snapshot, current)) {
+            reasons.add('recheck_failed');
+          }
         }
       }
     } catch { reasons.add('recheck_failed'); }

@@ -54,13 +54,14 @@ const PATTERNS = [
 
 // Legitimate exceptions kept by the ticket's (c) classification, registered per
 // file+pattern. The reason states why the hit is not engine selection.
-// Narrow: `permittedLine` must be a substring of the ONLY body line that hits
-// the pattern in that file; any other hit of the same pattern is an offender.
+// Narrow: `permittedLine` must be the complete, exact text (trimmed) of the
+// ONLY body line that hits the pattern in that file; any other hit — including
+// extra text appended to that line — is an offender.
 const ALLOW = [
   {
     file: 'agents/foreman-slim.md',
     pattern: 'order:grok..terra',
-    permittedLine: '不列 grok/cursor/terra/sonnet 等具體模型名',
+    permittedLine: '- 只經 `scripts/dispatch.js` 或 `scripts/resolve-dispatch.sh` 派工；工頭與實作的引擎順序只在 `scripts/lib/routing-table.json` 的 `foreman_order` / `implementer_order`（resolve-dispatch 依額度與 local_first 決定，先本機）。不自己挑引擎、不在本檔寫死引擎名單（不列 grok/cursor/terra/sonnet 等具體模型名）。',
     reason: '不是選引擎：該行是負例，明令本檔「不列 grok/cursor/terra/sonnet 等具體模型名」，本身不選引擎也不指順序（順序只指 routing-table.json）。',
   },
 ];
@@ -139,10 +140,11 @@ test('no unregistered hardcoded engine-routing pattern in any agents/*.md or ski
         continue;
       }
       // Narrow allowlist: exactly one matching line, and it must be the
-      // permitted line; any other occurrence of the pattern is an offender.
+      // permitted line verbatim; any other occurrence of the pattern is an
+      // offender.
       const re = PATTERNS.find((p) => p.id === id).re;
       const matching = body.split('\n').filter((line) => re.test(line));
-      if (matching.length !== 1 || !matching[0].includes(entry.permittedLine)) {
+      if (matching.length !== 1 || matching[0].trim() !== entry.permittedLine.trim()) {
         offenders.push(`${rel}: ${id} (allowed occurrence missing or extra hits)`);
       }
     }

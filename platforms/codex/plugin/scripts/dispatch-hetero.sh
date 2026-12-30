@@ -1696,6 +1696,7 @@ OFFLOAD_TARGET=""          # resolved target seat address (ns/courier/member); e
 OFFLOAD_TARGET_SOURCE=""   # "env" | "config" | "" (where the target came from; provenance only)
 OFFLOAD_RESOLVED=0         # 1 once offload_resolve_target has run (idempotent guard)
 PUBLISH_BRANCH=""          # --publish-branch <remote>: non-force push the committed branch here before the closeout line
+AUTO_PUBLISH_UNPUBLISHED="" # 1 once auto_publish_committed() failed to push the entry-owned branch (emit reports publish_unpublished)
 GATE_HOST=""               # --gate-host <seat>: ctl tip-verify/suite gates run on this build-host seat
 # offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
 OFFLOAD_TMP_FILE=""
@@ -4256,6 +4257,11 @@ emit() { # status commit files ins del worktree error
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
   local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
   local worktree_removed_json="false" worktree_archive_ref_json="null" worktree_archive_commit_json="null"
+  # publish_unpublished (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0): the entry auto-push could not
+  # land. The receipt still says committed (the operator recovers the sha), so this boolean is
+  # the only machine-readable signal that the branch never reached origin.
+  local publish_unpublished_json="false"
+  [ "${AUTO_PUBLISH_UNPUBLISHED:-}" = "1" ] && publish_unpublished_json="true"
   [ "${WORKTREE_COLLAPSE_REASON:-}" = removed ] && worktree_removed_json=true
   [ -z "${WORKTREE_ARCHIVE_REF:-}" ] || worktree_archive_ref_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_REF")\""
   [ -z "${WORKTREE_ARCHIVE_COMMIT:-}" ] || worktree_archive_commit_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_COMMIT")\""
@@ -4657,7 +4663,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}, \"publish_unpublished\": ${publish_unpublished_json}$(reviewer_booking_fields)")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -24077,6 +24083,60 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   return 0
 }
 
+# auto_publish_committed — the entry-owned auto-push (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0).
+# dispatch.js spawns the rail with AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and never passes
+# --publish-branch, so a committed run's branch would otherwise stay local forever. This
+# helper is the ONLY auto path: it differs from the explicit --publish-branch path in exactly
+# one way — a failed push does NOT downgrade the receipt. OUTCOME_STATUS stays `committed`
+# and OUTCOME_COMMIT stays set (the operator must be able to see the sha to recover it);
+# instead AUTO_PUBLISH_UNPUBLISHED=1 marks the receipt, and the branch/sha are reported on
+# stderr and (when a task is bound) as a task comment.
+# Guards mirror the explicit path's preflight, but every refusal is silent-and-successful
+# (return 0): not being able to auto-publish is never a failure of the run.
+#   - an explicit --publish-branch owns the push (that path already ran and owns the receipt)
+#   - the flag is absent (a direct rail call, a test fixture) => no auto-push at all
+#   - nothing was committed => nothing to publish
+# The push error text is NEVER recorded (it can carry a credential-bearing remote URL): the
+# stderr line names the branch and the short sha only.
+auto_publish_committed() {
+  [ -n "${PUBLISH_BRANCH:-}" ] && return 0
+  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" = "1" ] || return 0
+  [ "${OUTCOME_STATUS:-}" = "committed" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  [ -n "${OUTCOME_COMMIT:-}" ] || return 0
+  # No origin in this checkout => nothing to push to; that is not a failure.
+  git remote get-url --push -- origin >/dev/null 2>&1 || return 0
+  # Public-repo / data-class guard, same fail-closed shape as the explicit path's re-check.
+  declare -F publish_public_guard >/dev/null 2>&1 || return 0
+  local _apc_reason=""
+  _apc_reason="$(publish_public_guard origin 2>/dev/null)" || return 0
+  # A strict contract that forbids `push` binds this auto-push too (read the same way the
+  # preflight at the strict-contract gate reads it). Refusal names nothing: no remote, no URL.
+  if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ] \
+     && declare -F read_contract_array_lines >/dev/null 2>&1; then
+    local _apc_forbidden=""
+    _apc_forbidden="$(read_contract_array_lines "$CONTRACT_FILE" "no_go.forbidden_actions" 2>/dev/null || true)"
+    printf '%s\n' "$_apc_forbidden" | grep -qx 'push' && return 0
+  fi
+  local _apc_err="" _apc_rc=0
+  _apc_err="$(publish_candidate_branch origin "$OUTCOME_COMMIT" 2>&1)" || _apc_rc=$?
+  [ "$_apc_rc" -eq 0 ] && return 0
+  # Failed auto-push: the receipt still says committed (the operator recovers the sha), and
+  # the unpublished state is carried in AUTO_PUBLISH_UNPUBLISHED for emit() to report.
+  AUTO_PUBLISH_UNPUBLISHED=1
+  printf 'dispatch-hetero: warn: 有提交未推 — 分支 %s（提交 %s）推 origin 失敗；提交仍在本地工作樹\n' \
+    "$BRANCH" "${OUTCOME_COMMIT:0:12}" >&2
+  # Bind the recovery to the task when one is known, so the main line sees it without
+  # reading this log. The comment text carries the branch and the sha only — never the
+  # push error, never a URL. `|| true`: a fleet outage must not touch the receipt.
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    timeout 10 "${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}" task comment "$HETERO_FLEET_TASK_ID" \
+      "[dispatch] 有提交未推：分支 ${BRANCH} 推 origin 失敗（提交 ${OUTCOME_COMMIT:0:12} 仍在本地工作樹，未推上 origin），請主線取回重推" \
+      >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
@@ -24307,6 +24367,9 @@ detached_main() {
         printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
       fi
     fi
+    # Auto-push the entry-owned branch (dispatch.js passes AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and
+    # no --publish-branch). No-op when PUBLISH_BRANCH is set — the block above owns that push.
+    auto_publish_committed || true
   fi
   # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
   # has read the tree, the result is settled — fold the released worktree before the
@@ -24492,6 +24555,11 @@ dispatch_detached_run() {
     # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): the detached child owns the
     # committed-outcome publish, so the flag value must cross the setsid boundary with the state.
     declare -p PUBLISH_BRANCH 2>/dev/null || true
+    # AUTO_PUBLISH_UNPUBLISHED crosses the same way (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0): the
+    # detached child owns the auto-push and the emit that reports it, and the state file is how
+    # every other publish variable reaches that child.
+    declare -p AUTO_PUBLISH_UNPUBLISHED 2>/dev/null || true
+    declare -f auto_publish_committed publish_candidate_branch publish_public_guard read_contract_array_lines 2>/dev/null || true
     declare -p GATE_HOST 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
@@ -25216,6 +25284,9 @@ if [ "$OUTCOME_STATUS" = "committed" ]; then
       printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
     fi
   fi
+  # Auto-push the entry-owned branch (dispatch.js passes AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and
+  # no --publish-branch). No-op when PUBLISH_BRANCH is set — the block above owns that push.
+  auto_publish_committed || true
 fi
 # Inline mirror of the detached flow: the target-release sweep reads the tree one last
 # time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.

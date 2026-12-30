@@ -238,3 +238,20 @@ test('acceptance key does not collide when the same lines split across fences', 
   assert.equal(JSON.parse(fs.readFileSync(fileB, 'utf8')).reds.length, 1);
   assert.equal(JSON.parse(fs.readFileSync(fileA, 'utf8')).reds.length, 2);
 });
+// Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0: the entry owns the branch lifecycle, so it hands the
+// rail the AUTOPILOT_ENTRY_AUTO_PUBLISH flag (which lets the rail auto-push a committed branch
+// to origin). It must NOT pass --publish-branch: an explicit flag turns a failed push into a
+// refused receipt, and the public-repo / strict-contract preflight refuses it outright.
+test('dispatch entry sets AUTOPILOT_ENTRY_AUTO_PUBLISH=1 for the rail', t => {
+  const f = fixture(t);
+  // Dedicated rail: records the args AND the auto-publish flag it was spawned with, so the
+  // assertion reads what the rail actually saw rather than what dispatch.js intended.
+  const rail = path.join(f.root, 'rail-autopublish.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\nprintf \'%s\\n\' "AUTOPILOT_ENTRY_AUTO_PUBLISH=${AUTOPILOT_ENTRY_AUTO_PUBLISH:-<unset>}" >> "$CALLS"\necho "$*" >> "$CALLS"\nprintf \'{"status":"committed","commit":"0123456789abcdef0123456789abcdef01234567","tip_verify":{"status":"pass"}}\\n\'\n');
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const calls = f.calls();
+  assert.equal(calls.length, 2, `expected one flag line and one arg line\n${calls.join('\n')}`);
+  assert.ok(calls[0] === 'AUTOPILOT_ENTRY_AUTO_PUBLISH=1', `the rail must be spawned with the flag set to 1, saw: ${calls[0]}`);
+  assert.ok(!calls[1].includes('--publish-branch'), `the entry must not pass --publish-branch\n${calls[1]}`);
+});

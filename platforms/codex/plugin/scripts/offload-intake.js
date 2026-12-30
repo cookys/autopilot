@@ -481,6 +481,16 @@ function validatePayload(p) {
   // run_id: real payloads always carry the round's run id (the ctl generates one when
   // none resolved). Without it the ctl cannot bind the receipt and will refuse the
   // pair there; the run itself is still well-formed, so this is NOT a decline.
+  // Public-destination publish refusal (01MATMAXSK): a --publish-branch push
+  // to a github.com origin must never leave this host — dispatch-hetero's
+  // publish_public_guard is the rail-side choke point, but the intake refuses
+  // at the door too, before any clone/rail work, when the sender's own repo
+  // url names github.com. The result then comes back as a fleet bundle.
+  // The url is never echoed (it may carry credentials). No repo url = no
+  // judgment here; the rail's guard still decides.
+  if (f.publishBranch && f.repo && repoUrlHost(f.repo) === 'github.com') {
+    return { ok: false, reason: 'publish_branch is refused: the payload repo is on github.com (public); drop publish_branch and the result comes back as a bundle' };
+  }
   // --- payload.endpoint: judged against THIS host's registry -------------------
   // Three outcomes:
   //   accept  — isLocalEndpointName(name, model) holds here: the NAME is relayed to
@@ -623,6 +633,25 @@ function urlPathPart(u) {
   const slash = u.indexOf('/');
   if (colon >= 0 && (slash < 0 || colon < slash)) return u.slice(colon + 1);
   return u;
+}
+
+// Lowercased host of a remote url (https://h/…, ssh://user@h/…, scp-style
+// user@h:path, bare h:path), or '' when no host segment can be told apart.
+function repoUrlHost(url) {
+  const raw = String(url || '').trim().replace(/[?#].*$/, '');
+  if (!raw) return '';
+  if (raw.includes('://')) {
+    const rest = raw.slice(raw.indexOf('://') + 3);
+    const authority = rest.split('/')[0] || '';
+    const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0];
+    return host.toLowerCase();
+  }
+  const colon = raw.indexOf(':');
+  const slash = raw.indexOf('/');
+  if (colon >= 0 && (slash < 0 || colon < slash)) {
+    return raw.slice(0, colon).slice(raw.lastIndexOf('@') + 1).toLowerCase();
+  }
+  return '';
 }
 
 // owner/name (lowercased) of a remote url, or null when it has no owner segment.

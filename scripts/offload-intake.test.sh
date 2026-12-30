@@ -501,6 +501,39 @@ else
   fail "a: [offload:json] ref (ref=$REF)"
 fi
 
+# ================= (pub) publish_branch + github.com repo: declined, rail NOT
+# executed (01MATMAXSK; negative control for the intake-side public guard) ====
+STATE_PUB="$(new_state pub)"
+PAYLOAD_PUB="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub",
+  branch: "feat/offload-pub",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com:example/autopilot.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB" "$PAYLOAD_PUB"
+run_intake "$REPO_KNOWN" "$STATE_PUB" "$STATE_PUB/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "pub: publish_branch on github.com repo declines with exit 2"; else fail "pub: publish_branch on github.com repo declines with exit 2 (rc=$RC)"; fi
+check_not "pub: rail stub NOT executed (negative control)" test -f "$STATE_PUB/rail-args.txt"
+if grep -q 'declined sha=- log=-' "$STATE_PUB/comments.jsonl" \
+   && grep -q 'publish_branch is refused' "$STATE_PUB/comments.jsonl"; then
+  pass "pub: declined terminal line + reason on the task"
+else
+  fail "pub: declined terminal line + reason on the task"
+fi
+
 # ================= (b) wrong kind: declined, rail NOT executed (negative control) =
 STATE_B="$(new_state b)"
 PAYLOAD_B="$(node -e '

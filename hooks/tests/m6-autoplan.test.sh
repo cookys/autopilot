@@ -443,8 +443,8 @@ assert_eq "$(jget "$OUT" reason)" "review_head_not_ancestor" "N7: reason=review_
 NO_PLAN_MSG="$TEST_TMP/no-plan-msg.txt"
 printf 'merge without plan trailer\n' > "$NO_PLAN_MSG"
 GATE_NO_PLAN="$(timeout 60 node "$CHECK_GATE" --mech-gate --repo-root "$R1" --base develop --tip "$MERGED_TREE1" --message-file "$NO_PLAN_MSG" --ledger "$LEDGER1" 2>&1)"
-assert_eq "$?" "1" "N8a: gate blocks without Plan trailer"
-assert_contains "$GATE_NO_PLAN" "no_plan" "N8a: reason is no_plan"
+assert_eq "$?" "0" "N8a: gate passes with warning without Plan trailer"
+assert_contains "$GATE_NO_PLAN" "no_plan_warn" "N8a: reason is no_plan_warn"
 
 git -C "$R1" switch -q feat/demo
 printf '// tampered after receipt\n' >> "$R1/scripts/demo.js"
@@ -545,12 +545,8 @@ REV_NOPLAN="$TEST_TMP/rev-n10-noplan.json"
 write_review_json "$REV_NOPLAN" "grok" "grok-4.7" "SHIP-AS-IS" "$UNPLANNED_SHA"
 
 NOPLAN_LAND="$(cd "$WORK10" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/noplan --review-json "$REV_NOPLAN" --fleet-task "$FLEET_ID" --body-file "$BODY1" --review-generation 1 --suites none --push 2>/dev/null)"
-assert_neq "$?" "0" "N10 reverse: land-branch blocks unplanned kind-b branch"
-assert_eq "$(jget "$NOPLAN_LAND" status)" "commit_failed" "N10 reverse: status=commit_failed"
-assert_contains "$(jget "$NOPLAN_LAND" detail)" "no_plan" "N10 reverse: M6 reason=no_plan"
-# Clean up the aborted merge in worktree before positive run
-git -C "$WORK10" merge --abort 2>/dev/null || true
-git -C "$WORK10" checkout -q develop
+assert_eq "$?" "0" "N10 reverse: land-branch passes unplanned kind-b branch with no_plan_warn (err=$(printf '%s' "$NOPLAN_LAND" | head -c 200))"
+git -C "$WORK10" checkout -q develop 2>/dev/null || true
 
 # Positive control: full autoplan -> impl -> receipt -> land-branch -> landed!
 BRIEF10="$TEST_TMP/brief-n10.md"
@@ -623,9 +619,10 @@ assert_eq "$(jget "$OUT" reason)" "code_changed_after_review" "X3: reason=code_c
 RX4="$TEST_TMP/repo-x4"; setup_x "$RX4" x4 codex
 REV_X4="$TEST_TMP/rev-x4.json"; write_review_json "$REV_X4" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
 mk_review_only "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_X4.log"
-OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX4" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x4 --review-json "$REV_X4" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x4.txt" 2>/dev/null)"
-assert_eq "$?" "2" "X4: no impl manifest exits 2"
-assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "X4: reason=no_impl_manifest"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX4" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x4 --review-json "$REV_X4" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x4.txt" 2>"$TEST_TMP/x4.err")"
+assert_eq "$?" "0" "X4: no impl manifest warns and generates receipt (err=$(cat "$TEST_TMP/x4.err"))"
+assert_contains "$(cat "$TEST_TMP/x4.err")" "no_impl_manifest" "X4: warning names no_impl_manifest"
+assert_eq "$(jget "$OUT" m6)" "generated" "X4: m6=generated"
 # X5: no reviewer manifest -> block
 RX5="$TEST_TMP/repo-x5"; setup_x "$RX5" x5 codex
 REV_X5="$TEST_TMP/rev-x5.json"; write_review_json "$REV_X5" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
@@ -652,9 +649,10 @@ M1_MERGE="$(git -C "$RM1" rev-parse HEAD)"
 git -C "$RM1" switch -q develop
 REV_M1="$TEST_TMP/rev-m1.json"; write_review_json "$REV_M1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$M1_MERGE"
 mk_manifests "codex" "gpt-5.5" "$M1_SIDE" "agy" "gemini-2.5-pro" "$M1_MERGE" "SHIP-AS-IS" "$REV_M1.log"
-OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM1" --branch feat/m1 --plan "${PM1_PATH}@${PM1_SHA}" --id m1 --review-json "$REV_M1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m1.txt" 2>/dev/null)"
-assert_eq "$?" "2" "M1: merge commit without implementer manifest exits 2"
-assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "M1: reason=no_impl_manifest"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM1" --branch feat/m1 --plan "${PM1_PATH}@${PM1_SHA}" --id m1 --review-json "$REV_M1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m1.txt" 2>"$TEST_TMP/m1.err")"
+assert_eq "$?" "0" "M1: merge commit without implementer manifest warns and generates receipt (err=$(cat "$TEST_TMP/m1.err"))"
+assert_contains "$(cat "$TEST_TMP/m1.err")" "no_impl_manifest" "M1: warning names no_impl_manifest"
+assert_eq "$(jget "$OUT" m6)" "generated" "M1: m6=generated"
 
 # M2: unrelated historical manifest with unknown family must not abort a valid receipt
 RM2="$TEST_TMP/repo-m2"; setup_x "$RM2" m2 codex
@@ -827,7 +825,8 @@ E2_TIP="$(git -C "$RE2" rev-parse HEAD)"; git -C "$RE2" switch -q develop
 REV_E2="$TEST_TMP/rev-e2.json"; write_review_json "$REV_E2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$E2_TIP"
 mk_manifests "codex" "gpt-5.5" "$E2_IMPL" "agy" "gemini-2.5-pro" "$E2_TIP" "SHIP-AS-IS" "$REV_E2.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RE2" --branch feat/x --plan "${PE2_PATH}@${PE2_SHA}" --id e2 --review-json "$REV_E2" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-e2.txt" 2>"$TEST_TMP/e2.err")"
-assert_eq "$?" "2" "E2: project/plans/helper.js commit without manifest exits 2 (err=$(cat "$TEST_TMP/e2.err"))"
-assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "E2: reason=no_impl_manifest"
+assert_eq "$?" "0" "E2: project/plans/helper.js commit without manifest warns and generates receipt (err=$(cat "$TEST_TMP/e2.err"))"
+assert_contains "$(cat "$TEST_TMP/e2.err")" "no_impl_manifest" "E2: warning names no_impl_manifest"
+assert_eq "$(jget "$OUT" m6)" "generated" "E2: m6=generated"
 
 finalize_test

@@ -100,16 +100,14 @@ function* linesOf(file) {
   }
 }
 
-function jsonLines(file) {
-  const out = [];
+function* jsonLines(file) {
   for (const line of linesOf(file)) {
     if (!line.trim()) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-    out.push(row);
+    yield row;
   }
-  return out;
 }
 
 function epochHourOf(iso) {
@@ -129,18 +127,24 @@ function denyLogPath(env, dir) {
 }
 
 // Hourly rows → per (hour, hook) sums, plus the hooks whose `blocked` is above 0 inside the roster
-// window. `rosterCutoff` is an epoch hour; hours at or after it count toward the roster.
-function readHookUsage(dir, rosterCutoff) {
+// window. `rosterCutoff` is an epoch hour; hours at or after it count toward the roster. Day files
+// before the cutoff day are not opened, and only hours from `firstHour` on are kept.
+function readHookUsage(dir, rosterCutoff, firstHour) {
+  const cutoffDay = new Date(Math.min(rosterCutoff, firstHour) * HOUR_MS).toISOString().slice(0, 10);
   const byHour = new Map();
   const blockedRecent = new Map();
   let names = [];
   try { names = fs.readdirSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   for (const name of names.sort()) {
-    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue;
+    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name) || name.slice(0, 10) < cutoffDay) continue;
     for (const row of jsonLines(path.join(dir, name))) {
       const hour = epochHourOf(row.hour);
-      const hook = typeof row.hook === 'string' ? row.hook : '';
-      if (hour === null || !hook) continue;
+      const hook = row.hook;
+      if (hour === null || typeof hook !== 'string') continue;
+      if (hour >= rosterCutoff) {
+        blockedRecent.set(hook, (blockedRecent.get(hook) || 0) + count(row.blocked));
+      }
+      if (hour < firstHour) continue;
       let byHook = byHour.get(hour);
       if (!byHook) { byHook = new Map(); byHour.set(hour, byHook); }
       let acc = byHook.get(hook);
@@ -148,9 +152,6 @@ function readHookUsage(dir, rosterCutoff) {
       acc.runs += count(row.runs);
       acc.procRuns += count(row.proc_runs);
       acc.blocked += count(row.blocked);
-      if (hour >= rosterCutoff) {
-        blockedRecent.set(hook, (blockedRecent.get(hook) || 0) + count(row.blocked));
-      }
     }
   }
   return { byHour, blockedRecent };
@@ -161,10 +162,9 @@ function readGateDeny(file, firstHour, lastHour) {
   const gates = new Set();
   const byHour = new Map();
   for (const row of jsonLines(file)) {
-    const gate = typeof row.gate === 'string' ? row.gate : '';
-    const rule = typeof row.rule === 'string' ? row.rule : '';
+    const { gate, rule } = row;
     const hour = epochHourOf(row.ts);
-    if (!gate || !rule || hour === null) continue;
+    if (typeof gate !== 'string' || typeof rule !== 'string' || hour === null) continue;
     gates.add(gate);
     if (hour < firstHour || hour > lastHour) continue;
     let byGate = byHour.get(hour);
@@ -183,9 +183,9 @@ function readSkillUsage(dir, firstHour, lastHour) {
   const byHour = new Map();
   for (const ym of [...months].sort()) {
     for (const row of jsonLines(path.join(dir, `skill-usage-${ym}.jsonl`))) {
-      const skill = typeof row.skill === 'string' ? row.skill : '';
+      const { skill } = row;
       const hour = epochHourOf(row.ts);
-      if (!skill || hour === null || hour < firstHour || hour > lastHour) continue;
+      if (typeof skill !== 'string' || hour === null || hour < firstHour || hour > lastHour) continue;
       let bySkill = byHour.get(hour);
       if (!bySkill) { bySkill = new Map(); byHour.set(hour, bySkill); }
       bySkill.set(skill, (bySkill.get(skill) || 0) + 1);
@@ -219,7 +219,7 @@ function collect(opts) {
   roll(env, now);
   const lastHour = Math.floor(now / HOUR_MS);
   const firstHour = lastHour - hours + 1;
-  const hook = readHookUsage(path.join(dir, 'hook-usage'), lastHour - ROSTER_DAYS * 24);
+  const hook = readHookUsage(path.join(dir, 'hook-usage'), lastHour - ROSTER_DAYS * 24, firstHour);
   const deny = readGateDeny(denyLogPath(env, dir), firstHour, lastHour);
   const skills = readSkillUsage(dir, firstHour, lastHour);
 
@@ -303,7 +303,14 @@ function main(argv, opts) {
       i += 1;
     } else { writeErr(USAGE); return 2; }
   }
-  const { rows, skipped } = collect({ env, now, hours });
+  let collected;
+  try { collected = collect({ env, now, hours }); } catch (e) {
+    // Fixed text plus the error code only: a filesystem error message carries local paths.
+    const code = e && /^[A-Z0-9_]{1,32}$/.test(String(e.code)) ? e.code : 'ERROR';
+    writeErr(`usage-metrics-push: cannot read local usage data (${code})\n`);
+    return 1;
+  }
+  const { rows, skipped } = collected;
   if (dryRun) {
     for (const row of rows) write(`${JSON.stringify(row)}\n`);
     return 0;

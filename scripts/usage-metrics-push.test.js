@@ -383,3 +383,32 @@ test('14: extra fields on a deny row are never read, sent or printed', (t) => {
   // or writing a raw deny line to stderr, puts the cmd text on the wire or on a stream and turns
   // this red.
 });
+// 15. A read failure prints a fixed line with the error code, never a path.
+test('15: an unreadable deny log fails without printing its path', (t) => {
+  const s = sandbox(t);
+  fs.mkdirSync(s.env.AUTOPILOT_GATE_DENY_LOG);
+  const sub = spawnSync(process.execPath, [JS], { env: s.env, encoding: 'utf8' });
+  assert.equal(sub.status, 1);
+  assert.equal(sub.stderr, 'usage-metrics-push: cannot read local usage data (EISDIR)\n');
+  assert.equal(sub.stdout, '');
+  // 反例: dropping the try/catch around collect prints Node's uncaught error with the local path.
+});
+
+// 16. An empty name fails the name check like any other bad name.
+test('16: an empty skill name counts as skipped', (t) => {
+  const s = sandbox(t);
+  fs.writeFileSync(path.join(s.auto, `skill-usage-${dayOf(LAST_HOUR).slice(0, 7)}.jsonl`), `${JSON.stringify({ ts: tsInHour(LAST_HOUR, 5), skill: '' })}\n`);
+  assert.equal(run([], s.env).out, 'usage-metrics-push: sent=0 failed=0 skipped=1\n');
+  // 反例: `if (!skill) continue` in readSkillUsage makes this skipped=0.
+});
+
+// 17. Day files older than the roster window are not opened.
+test('17: hook-usage day files before the roster window are not read', (t) => {
+  const s = sandbox(t);
+  fs.mkdirSync(path.join(s.auto, 'hook-usage'), { recursive: true });
+  fs.writeFileSync(path.join(s.auto, 'hook-usage', '2025-01-01.jsonl'), `${JSON.stringify({ hour: hourKey(LAST_HOUR), hook: 'old-file-guard', runs: 1, blocked: 1 })}\n`);
+  const r = run(['--dry-run'], s.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, '');
+  // 反例: without the cutoffDay test the old file is read and old-file-guard is sent.
+});

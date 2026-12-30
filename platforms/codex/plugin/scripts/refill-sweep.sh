@@ -2324,11 +2324,11 @@ sweep_seat() { # <member>
         _prescan_unmarked="${_prescan_unmarked%%[!0-9]*}"
         ;;
     esac
-    if [ -n "$_prescan_unmarked" ]; then
-      echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0} unmarked=${_prescan_unmarked}); no scan performed" >&2
-    else
-      echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
-    fi
+    # Unmarked tickets are scanned, so this line means only: no ticket, or every ticket says no. Say which one,
+    # so an idle seat does not read as a broken sweep (PM 01MB3ZZ6KYZXDWJXF2A23BGGGK).
+    local _prescan_why="這一席名下沒有單"
+    [ "${_prescan_skipped:-0}" -gt 0 ] && _prescan_why="名下 ${_prescan_skipped} 張都標了不要自動開"
+    echo "refill-sweep: seat=$seat no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed：正常，${_prescan_why}" >&2
     [ -n "$_prescan_out" ] && printf '%s\n' "$_prescan_out"
     return 0
   fi

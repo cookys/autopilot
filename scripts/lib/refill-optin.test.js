@@ -261,4 +261,5 @@ test('humanOnlyKind: a text clause does not hide a second request on the same li
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹和更新文件' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後的分支' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後分支' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除快取後檢查分支' }), null)
 })

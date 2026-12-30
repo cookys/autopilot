@@ -50,7 +50,8 @@ const HARDWARE_RE = /時脈|功耗上限|\btdp\b|\b[sm]clk\b|(顯示卡|顯存|�
 const HARDWARE_CHANGE_RE = /(改|調|降|升|設|鎖|提高|拉高|壓低|\bset\b|change|lower|raise|\block\b|adjust|tune)/i
 const OVERCLOCK_RE = /(超頻|降頻|overclock|underclock|undervolt)/i
 // One line can ask for two things (刪除工作樹並更新文件), so each clause is judged alone.
-const CLAUSE_SPLIT_RE = /[，,。；;、]|並|和|與|及|然後|後|再|同時|順便|\band\b|\bthen\b/i
+// 合併後 is no split: in 刪除合併後的分支 it only says which branch.
+const CLAUSE_SPLIT_RE = /[，,。；;、]|並|和|與|及|然後|(?<!併)後|再|同時|順便|\band\b|\bthen\b/i
 // A line that is about WORDS, not hardware: the typo/text control class.
 const TEXT_FIX_RE = /(錯字|錯別字|typo|文案|字卡|拼寫|spelling|錯譯|翻譯|註解|注釋|說明文字|字串|文件名|readme|文件|doc\b)/i
 const DELETE_RE = /(刪|移除|清除|清掉|去除|delete|remove|prune|\bdrop\b|(?:^|\s)rm\s+-)/i
@@ -244,9 +245,7 @@ function humanOnlyKind(row) {
     // Clauses that ask for a text fix drop out; the rest of the line still counts.
     const asks = line.split(CLAUSE_SPLIT_RE).filter((c) => !TEXT_FIX_RE.test(c))
     if (asks.some((c) => OVERCLOCK_RE.test(c) || (HARDWARE_RE.test(c) && HARDWARE_CHANGE_RE.test(c)))) return 'display_or_clock'
-    // The verb and its object may sit on both sides of a split word (刪除合併後的分支): judge them together.
-    const rest = asks.join(' ')
-    if (DELETE_RE.test(rest) && BRANCH_OBJECT_RE.test(rest)) return 'branch_or_worktree_delete'
+    if (asks.some((c) => DELETE_RE.test(c) && BRANCH_OBJECT_RE.test(c))) return 'branch_or_worktree_delete'
   }
   return null
 }

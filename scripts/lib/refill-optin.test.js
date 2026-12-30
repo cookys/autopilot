@@ -247,3 +247,12 @@ test('normalize show keeps inner-only fields readable, outer wins on conflict', 
   const clash = normalizeShowRow({ title: 'outer title', task: { title: 'inner title' } })
   assert.equal(clash.title, 'outer title')
 })
+
+test('humanOnlyKind: naming hardware without changing it stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: 'Add GPU status telemetry', body: '讀出顯示卡時脈寫進面板' }), null)
+})
+
+test('humanOnlyKind: a text clause does not hide a second request on the same line', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹並更新文件' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調低顯示卡時脈，並更新文件' }), 'display_or_clock')
+})

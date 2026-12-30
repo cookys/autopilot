@@ -93,10 +93,11 @@ function showJson(over) {
 
 // ---- the pure text parsers --------------------------------------------------------------------------------
 
-test('progressMergeShas: 合併提交 leads, order is kept, duplicates collapse', () => {
+test('progressMergeShas: 合併提交 is the only sha taken from its line, order is kept, duplicates collapse', () => {
   assert.deepEqual(
     mod.progressMergeShas('已併 develop：50dbb397 → 合併提交 98a083cf'),
-    ['98a083cf', '50dbb397'],
+    ['98a083cf'],
+    'an explicit merge commit is the only claim on its line; the base sha proves nothing',
   );
   assert.deepEqual(mod.progressMergeShas('merge abc1234 then def5678'), ['abc1234', 'def5678']);
   // The same sha twice is one candidate; a line without 併/merge contributes nothing.
@@ -228,4 +229,18 @@ test('shaOnTarget answers yes / no / unknown and never merges on unknown', (t) =
   assert.equal(mod.shaOnTarget(repo, 'no-such-ref', onSha).verdict, 'unknown');
   const offSha = commitOffDevelop(repo, 'off.txt', 'off develop');
   assert.equal(mod.shaOnTarget(repo, 'develop', offSha).verdict, 'no');
+});
+
+test('a base on develop never stands in for a merge commit that is not there', (t) => {
+  const repo = initRepo(t);
+  const base = commitOn(repo, 'base.txt', 'base').slice(0, 8);
+  const off = commitOffDevelop(repo, 'off.txt', 'off develop').slice(0, 8);
+  const file = path.join(HOME, 'cfm-base.json');
+  t.after(() => rmSync(file, { force: true }));
+  for (const text of [`已併 develop：${base} → 合併提交 ${off}`, `還沒併，底 ${base}`, `not merged yet, base ${base}`]) {
+    writeFileSync(file, JSON.stringify({ task: { task_id: TASK, progress: text } }));
+    const r = run(repo, ['--task-show', file]);
+    assert.equal(r.status, 0, text);
+    assertShape(JSON.parse(r.stdout), false);
+  }
 });

@@ -1823,6 +1823,20 @@ handin_show "$HANDIN_TICKET" "已併 develop：$HANDIN_SHORT2 → 合併提交 $
 out="$(handin_run --json 2>/dev/null)"
 assert_eq "$(handin_comments)" '2' 'H-6: a new merge commit reminds again'
 assert_eq "$(grep -c "$HANDIN_SHORT2" "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv" 2>/dev/null || true)" '1' 'H-6: the new pair is recorded in the ledger'
+# H-6b: when an old and a new merge commit are both found, only the new one is named.
+HANDIN_T1="$(handin_commit "land one
+
+Fleet-Task: $HANDIN_TICKET" "$HANDIN_MERGE2")"
+git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_T1" 2>/dev/null
+out="$(handin_run --json 2>/dev/null)"
+HANDIN_T2="$(handin_commit "land two
+
+Fleet-Task: $HANDIN_TICKET" "$HANDIN_T1")"
+git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_T2" 2>/dev/null
+: > "$HANDIN_DIR/comments"
+out="$(handin_run --json 2>/dev/null)"
+assert_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T2:0:8}" 'H-6b: the new merge commit is named'
+assert_not_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T1:0:8}" 'H-6b: the commit already reminded is not named again'
 # H-7 (counter-example): the progress text names a commit that is NOT on origin/develop. That is
 # not a merge: no merged reason, no reminder, the ticket keeps the original flow.
 : > "$HANDIN_DIR/comments"

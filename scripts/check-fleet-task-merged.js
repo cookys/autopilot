@@ -15,7 +15,7 @@
 //   1. the merge field — a merge-shaped field on the task, else the `merge=<hex>` of the `[land]` line
 //      land-writeback.js posts. A sha here counts only when it resolves AND is an ancestor of --target.
 //   2. the progress text — only when the merge field is EMPTY. A line counts only when it says 併 or
-//      merge; from a qualifying line the sha after 合併提交 / `merge commit` wins, else every sha on the
+//      merge; from a qualifying line only the sha after 合併提交 / `merge commit` is read, else every sha on the
 //      line in order. The first sha that resolves and is an ancestor of --target is the merge commit.
 // A sha that does not resolve, a sha that is not on --target, and a text with no 併/merge wording are
 // all "not merged": the caller keeps its original flow. Nothing here ever trusts prose alone.
@@ -50,6 +50,8 @@ const MERGE_FIELD_KEYS = ['merge_commit', 'merged_commit', 'merge_sha', 'merged_
 const LAND_MERGE_RE = /\[land\][^\n]*?\bmerge=([0-9a-f]{7,40})\b/i;
 // A progress line must SAY it merged: 併 (the character) or the word merge. Nothing else counts.
 const MERGE_WORDING_RE = /(併|merge|merged)/i;
+// A line that says the merge has NOT happened yet; its shas (a base, a branch tip) are no evidence.
+const NOT_MERGED_RE = /(未|沒|沒有|還沒|尚未|待|不|別|等|可以|準備|才能)再?(合)?併|(not|never)\s+(yet\s+)?(been\s+)?merged|unmerged|to be merged|before merge/i;
 // The sha that follows this marker on the line is THE merge commit, ahead of any other sha on it.
 const MERGE_COMMIT_MARKER_RE = /(合併提交|合併 commit|merge commit|merged commit)\s*[:：]?\s*([0-9a-f]{7,40})/i;
 
@@ -100,17 +102,17 @@ function registeredMergeSha(show) {
 }
 
 // Candidate merge shas from the progress text, most likely first. A line only contributes when it
-// says 併 or merge; on such a line the sha after 合併提交 / `merge commit` leads, then the rest of
-// that line's shas in order, then the following lines'. Duplicates collapse, order is kept.
+// says 併 or merge; on such a line the sha after 合併提交 / `merge commit` is the only one
+// taken; without that marker every sha on the line is, in order, then the following lines'. Duplicates collapse, order is kept.
 function progressMergeShas(text) {
   const out = [];
   const push = (sha) => { if (sha && !out.includes(sha)) out.push(sha); };
   for (const line of String(text || '').split(/\r?\n/)) {
-    if (!MERGE_WORDING_RE.test(line)) continue;
+    if (!MERGE_WORDING_RE.test(line) || NOT_MERGED_RE.test(line)) continue;
     const marked = MERGE_COMMIT_MARKER_RE.exec(line);
-    if (marked) push(marked[2]);
-    const rest = marked ? line.slice(0, marked.index) + line.slice(marked.index + marked[0].length) : line;
-    for (const m of rest.match(SHA_RE) || []) push(m);
+    // An explicit merge commit is the claim: the other shas on that line (the base) prove nothing.
+    if (marked) { push(marked[2]); continue; }
+    for (const m of line.match(SHA_RE) || []) push(m);
   }
   return out;
 }

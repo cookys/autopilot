@@ -2216,6 +2216,7 @@ handin_remind() { # <id> <seat> <commits-csv>
   done
   IFS="$oldifs"
   [ -n "$fresh" ] || return 0
+  commits="$fresh"
   show="$(task_show_cached "$id")" || show_rc=$?
   if [ "$show_rc" -ne 0 ] || [ -z "$show" ]; then return 0; fi
   show_file="$(refill_json_spill "handin-$id" "$show")" || show_file=""

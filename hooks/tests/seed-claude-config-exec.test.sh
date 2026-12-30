@@ -439,6 +439,9 @@ rm -rf "$PARENT"/claude-config-*
 # p. --hard-seconds bounds the child's lifetime in --exec: a 30 s child with a
 # 1 s budget is stopped by the wrapper itself (exit 124, dir removed), not left
 # to run past the deadline.
+# o left $REAL holding a near-expiry login; restore the fake baseline so
+# p/q see a non-login-copy source again (same restore pattern as after n).
+printf '%s\n' '{"fake":"FAKE-token"}' > "$REAL/.credentials.json"
 export CLAUDE_CONFIG_DIR="$REAL"
 reset_parent
 _p_start="$(date +%s)"

@@ -564,3 +564,94 @@ test('exit 3 without JSON keeps the truncated stderr and a full_reason past 300'
   assert.ok(a.full_reason.endsWith(tail),`full_reason lost the message tail: ${a.full_reason.slice(-40)}`);
   assert.equal(a.reason,'dispatch_failed');
 });
+
+// --- 01MB34Q1TBM2AMESSFGDS80A5H terra review MUST-FIXes (second version @ d8b1258) ---
+
+// Item 1 (allow-list-widening): the second engine may never widen past the caller's existing
+// allow list. Red before the fix: engineSwitchEnv handed out every routing-table key, so a
+// caller allowing only model-a was dispatched model-b after model-a answered no_op.
+test('an existing allow list caps the second engine: the excluded model is never dispatched', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  const cfg=path.join(dir,'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({dispatch:{redo_models:['model-a']}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","model":"model-a","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,AUTOPILOT_CONFIG_FILE:cfg,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1,`a model the caller excluded was dispatched: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op');
+  assert.equal(out.attempts[0].switch_unavailable,true);
+  const allow=fs.readFileSync(path.join(dir,'allow'),'utf8');
+  assert.ok(!allow.includes('model-b'),`the second round saw model-b: ${allow}`);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1,'a widened second dispatch ran');
+  // The intersection still works in the positive direction: with model-a and model-c allowed,
+  // dropping model-a leaves exactly model-c — never model-b.
+  const s2=setup(); t.after(()=>fs.rmSync(s2.dir,{recursive:true,force:true}));
+  const table2=path.join(s2.dir,'routing-table.json');
+  fs.writeFileSync(table2, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{},'model-c':{}}}));
+  const cfg2=path.join(s2.dir,'config.json');
+  fs.writeFileSync(cfg2, JSON.stringify({dispatch:{redo_models:['model-a','model-c']}}));
+  stubDispatch(s2.dir,[
+    {out:'{"status":"no_op","model":"model-a","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-c","commit":"abc123"}',code:0},
+  ]);
+  const r2=run({...s2.env,AUTOPILOT_ROUTING_TABLE_PATH:table2,AUTOPILOT_CONFIG_FILE:cfg2,TASK_STATE:'open'});
+  assert.equal(r2.status,0,r2.stderr);
+  assert.equal(JSON.parse(r2.stdout).attempts.length,2,'the allowed alternative was not dispatched');
+  const allow2=fs.readFileSync(path.join(s2.dir,'allow'),'utf8').trim().split('\n').map(l=>l.split('\t'));
+  assert.equal(allow2[1][1],'model-c',`the second round's allow list widened: ${allow2[1][1]}`);
+});
+
+// Item 2 (engine-switch-fallback): a no_op result without a model leaves the used engine
+// unknown, and an allow list that empties out leaves no alternative — retrying could select
+// the same engine, so no second dispatch happens and the attempt records switch_unavailable.
+// Red before the fix: the second round re-issued with an unchanged allow list.
+test('a no_op without a model records switch_unavailable and never re-dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1,`an unknown engine was retried: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op');
+  assert.equal(out.attempts[0].switch_unavailable,true);
+  assert.ok(out.ended_at_ms,'the switch_unavailable run still carries ended_at_ms');
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1);
+});
+
+// Item 3 (reason-secret-exposure): full_reason survives past the 300-character stderr cut into
+// the completion record and the next engine's brief, so a credential inside it is masked before
+// persistence. Red before the fix: the raw token landed in both.
+test('full_reason redacts a Bearer token past the 300-character cut, record and brief included', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const secret='sk-live-9f3a2b1c-secretvalue';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {err:'X'.repeat(350)+` Bearer ${secret}`,out:'{"status":"no_op","model":"model-a"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.stderr.length<=300 && !a.stderr.includes(secret),'the raw token leaked into the stderr field');
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the token unmasked: ${a.full_reason.slice(-60)}`);
+  assert.ok(!a.full_reason.includes(secret),'the raw token is in full_reason');
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(secret),'the raw token reached the second round brief');
+  assert.ok(brief2.includes('[REDACTED]'),'the second round brief lost the redaction marker');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(secret),'the raw token is in the persisted completion record');
+});

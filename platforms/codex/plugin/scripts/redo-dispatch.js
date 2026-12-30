@@ -97,14 +97,26 @@ function probeReason(probe) {
 // `error`/`boundary_reason` and truncates stderr at STDERR_LIMIT, so the record needs a second,
 // longer field or the path that tripped the gate is lost. Never empty: falls back to `reason`.
 const FULL_REASON_LIMIT = 2000;
+// full_reason persists into the completion record and, on a no_op round two, into the next
+// engine's brief, so it must not carry raw credential values past the 300-character stderr cut
+// (01MB34Q1 terra review item 3). Mask Authorization/Bearer tokens and credential-shaped
+// key=value / key: value pairs before the 2000-character cut. This applies to full_reason only:
+// the stderr field (300-char cut) and the offending_path extraction keep their behaviour.
+function redactSecrets(text) {
+  if (typeof text !== 'string' || !text) return text;
+  return text
+    .replace(/\bAuthorization\s*[:=]\s*(?:Bearer\s+)?[^\s,;'"]+/gi, 'Authorization: [REDACTED]')
+    .replace(/\bBearer\s+[^\s,;'"]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');
+}
 function fullReasonOf(result, run, fallback) {
   const candidates = [result && result.error, result && result.boundary_reason,
     run && typeof run.stderr === 'string' ? run.stderr : ''];
   for (const c of candidates) {
     const s = typeof c === 'string' ? c.trim() : '';
-    if (s) return s.slice(0, FULL_REASON_LIMIT);
+    if (s) return redactSecrets(s).slice(0, FULL_REASON_LIMIT);
   }
-  return String(fallback || '').slice(0, FULL_REASON_LIMIT);
+  return redactSecrets(String(fallback || '')).slice(0, FULL_REASON_LIMIT);
 }
 // The file named in a scope/boundary rejection. Nothing matched: return null and leave the field
 // out of the record rather than write an empty path.
@@ -166,15 +178,29 @@ function envNonNegativeInt(name, fallback) {
   return Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 // Second round after a no_op: keep role-only (no --runner/--model) and let the allow list pick
-// a different engine by dropping the one that already answered. An unusable routing table or a
-// list that empties out leaves the environment untouched — never fail the redo over this.
+// a different engine. The candidate set never widens past what the caller already allows: an
+// existing AUTOPILOT_LOCAL_MODEL_ALLOW is split, deduped and intersected with the routing
+// table's implementer engines BEFORE the model that already answered is dropped (01MB34Q1 terra
+// review item 1). Returns null when switching is unavailable — the used model is unknown, no
+// eligible alternative remains, or the routing table cannot be read — and the caller must then
+// not re-dispatch: re-issuing would select the same engine again (item 2).
 function engineSwitchEnv(baseEnv, usedModel) {
-  const env = { ...baseEnv };
+  const used = typeof usedModel === 'string' ? usedModel.trim() : '';
+  if (!used) return null;
   let keys = [];
   try { keys = Object.keys(require('./lib/routing-table').implementerEngines() || {}); }
-  catch { return env; }
-  const rest = keys.filter(k => k !== usedModel);
-  if (!rest.length) return env;
+  catch { return null; }
+  const existing = typeof baseEnv.AUTOPILOT_LOCAL_MODEL_ALLOW === 'string' ? baseEnv.AUTOPILOT_LOCAL_MODEL_ALLOW.trim() : '';
+  let candidates;
+  if (existing) {
+    const allowed = [...new Set(existing.split(',').map(m => m.trim()).filter(Boolean))];
+    candidates = allowed.filter(m => keys.includes(m));
+  } else {
+    candidates = keys;
+  }
+  const rest = candidates.filter(m => m !== used);
+  if (!rest.length) return null;
+  const env = { ...baseEnv };
   env.AUTOPILOT_LOCAL_MODEL_ALLOW = rest.join(',');
   return env;
 }
@@ -399,18 +425,27 @@ function runRedo(o, start) {
     if (firstAttempt.status === 'no_op') {
       // Two no_op rounds in a row mean the engine picked had nothing to do. Re-issue once: the
       // brief carries the first round's full reason, and the allow list drops the engine that
-      // already answered so a different candidate is chosen. Still role-only.
-      const noOpBrief = path.join(dir, 'brief-2');
-      const why = firstAttempt.full_reason || firstAttempt.reason;
-      fs.writeFileSync(noOpBrief, `${baseBrief}\n## 上次 no_op 原因\n${why}\n`, { mode: 0o600 });
-      const second = dispatch(noOpBrief, engineSwitchEnv(childEnv, firstAttempt.model));
-      if (isLaneBusy(second.result, second.run)) {
+      // already answered so a different candidate is chosen. Still role-only. When no known
+      // eligible alternative remains (engineSwitchEnv returns null: unknown model, a caller
+      // allow list that excludes every candidate, or an unreadable routing table), record
+      // switch_unavailable on the first attempt and stop — a second dispatch would pick the
+      // same engine again (01MB34Q1 terra review item 2).
+      const switchEnv = engineSwitchEnv(childEnv, firstAttempt.model);
+      if (switchEnv === null) {
+        firstAttempt.switch_unavailable = true;
+      } else {
+        const noOpBrief = path.join(dir, 'brief-2');
+        const why = firstAttempt.full_reason || firstAttempt.reason;
+        fs.writeFileSync(noOpBrief, `${baseBrief}\n## 上次 no_op 原因\n${why}\n`, { mode: 0o600 });
+        const second = dispatch(noOpBrief, switchEnv);
+        if (isLaneBusy(second.result, second.run)) {
+          attempts.push(buildAttempt(second.result, second.run));
+          console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, trigger: o.trigger }));
+          process.exitCode = LANE_BUSY_EXIT;
+          return;
+        }
         attempts.push(buildAttempt(second.result, second.run));
-        console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, trigger: o.trigger }));
-        process.exitCode = LANE_BUSY_EXIT;
-        return;
       }
-      attempts.push(buildAttempt(second.result, second.run));
     }
     const resultDoc = { task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger };
     if (!writeCompletionLog(resultDoc)) { emitRecordFailed(); return; }

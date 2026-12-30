@@ -1594,4 +1594,7 @@ module.exports = {
   slotsFromCmd,
   slotsFromHttp,
   runSlotsCmd,
+  readConfig,
+  slotsUrl,
+  endpointInfo,
 };

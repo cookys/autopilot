@@ -4693,6 +4693,7 @@ function ownTranscriptData(segment, here) {
 const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
 const DOC_MENTION_SCRIPT_SHA256 = new Set([
   'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
+  '36e4059688935370d6212f5174ac6f86f77a1ed7efbce86a3910d4ba00792815', // develop aade11f9c：只改 SKIP 行辨識
 ]);
 // 本席對話檔當資料交給腳本時，整段唯一的寫入字樣若只是重導向（2>&1、> 別的檔），那個檔沒有被寫：
 // 重導向的目標本來就不在 ownData 裡。回傳可略過寫入判定的檔；其他路徑照舊判。

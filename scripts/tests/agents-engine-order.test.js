@@ -49,7 +49,7 @@ const PATTERNS = [
     id: 'order:先用...engine',
     re: /先用[^\n]*?(grok|cursor|terra|claude|sonnet|gemini|gpt|glm|kimi|qwen|minimax|codex|agy|opencode)/i,
   },
-  { id: 'order:grok..terra', re: /grok[^。\n]*?terra/ },
+  { id: 'order:grok..terra', re: /grok[^。\n]*?terra/i },
 ];
 
 // Legitimate exceptions kept by the ticket's (c) classification, registered per
@@ -117,6 +117,7 @@ test('scan function hits a synthesized hardcoded sample (negative control)', () 
       '不需要機隊工具的工頭先用 grok / cursor grok / terra 裡有額度的。',
       'Defaults live in references/model-routing.md.',
       'Try grok first with ample quota remaining on this seat before falling back to terra.',
+      'Grok first, then terra.',
     ].join('\n');
     const file = path.join(dir, 'sample.md');
     fs.writeFileSync(file, sample, 'utf8');

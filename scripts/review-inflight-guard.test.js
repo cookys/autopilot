@@ -81,9 +81,22 @@ test('prior manifest missing runner field => refuse (unknown house treated as sa
   assert.match(r.stdout, /already_reviewed/);
 });
 
-test('same runner different model => allow (house is runner+model)', () => {
-  const d = dirWith([{ ...base, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
-  assert.equal(run(d, HEAD, TASK, ['--runner', 'agy', '--model', 'agy-other']).status, 0);
+const reviewedBy = (runner, model) => dirWith([{ ...base, runner, model, ended_epoch: 1798593198, final_status: 'reviewed', verdict: 'SHIP-AS-IS' }]);
+
+test('same house, other model version => refuse', () => {
+  for (const [runner, was, now] of [['codex', 'gpt-6.1-terra', 'gpt-6.1'], ['agy', 'gemini-4-neon-high', 'gemini-4-pro'], ['agy', 'agy-default', 'agy-other']]) {
+    const r = run(reviewedBy(runner, was), HEAD, TASK, ['--runner', runner, '--model', now]);
+    assert.equal(r.status, 3, `${was} -> ${now}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /already_reviewed/);
+  }
+});
+
+test('same family through another runner => refuse', () => {
+  assert.equal(run(reviewedBy('codex', 'gpt-6.1-terra'), HEAD, TASK, ['--runner', 'cc-shim', '--model', 'gpt-6.1']).status, 3);
+});
+
+test('one runner, two families => allow', () => {
+  assert.equal(run(reviewedBy('local', 'glimmer-1.5'), HEAD, TASK, ['--runner', 'local', '--model', 'qwen3.6-27b']).status, 0);
 });
 
 test('different runner same model => allow', () => {

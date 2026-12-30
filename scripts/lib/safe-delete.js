@@ -144,6 +144,11 @@ const REASON_CODES = new Set([
   'not_on_registered_branch',
   'registration_invalid',
   'removal_record_failed',
+  // 01MAW5KDN37R35MB6QM8S6RJ79: the ref resolves (rev-parse is happy) but its tip
+  // object is not a readable COMMIT — `cat-file -t` fails or answers something
+  // else. Deleting such a branch destroys the last record of a commit the main
+  // repo can no longer read (same incident family as the dispatch archive loss).
+  'commit_unreadable_in_main_repo',
 ]);
 
 function gitEnv(opts = {}) {
@@ -2656,6 +2661,16 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
     const tipProbe = classifiedRefProbe(repo, `refs/heads/${branch}`);
     if (tipProbe.state === 'ok') {
       result.head = tipProbe.sha;
+      // 01MAW5KDN37R35MB6QM8S6RJ79: rev-parse can resolve a ref whose tip object
+      // is NOT a readable commit (a ref updated to a non-commit object, or an
+      // object the store can no longer read). Probe the object directly —
+      // `cat-file -t` must answer "commit" — or keep the branch: deleting it
+      // would destroy the last record of a commit the main repo cannot read.
+      // This narrows deletability only; it relaxes no existing condition.
+      const tipType = git(repo, ['cat-file', '-t', result.head]);
+      if (tipType.status !== 0 || tipType.stdout !== 'commit') {
+        reasons.push('commit_unreadable_in_main_repo');
+      }
       // The remote-mainline rule decides only for a proven origin: a no-origin
       // repo already keeps with no_remote_backup above, and an unreadable
       // origin read keeps with merge_unknown (sdgap1-1225).

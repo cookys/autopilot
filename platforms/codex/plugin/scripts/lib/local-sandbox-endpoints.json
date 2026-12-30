@@ -54,7 +54,7 @@
     }
   },
   "endpoint_meta": {
-    "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash"] },
+    "glm_local": { "kind": "engine", "expected_models": ["GLM-5.3-Flash", "glimmer-1.5"] },
     "qwen4_35b_local": { "kind": "engine", "expected_models": ["qwen4-a3b", "Qwen4-35B-A3B", "qwen4-35b"] },
     "qwen_local": { "kind": "engine", "expected_models": ["Qwen3.8-27B-QUASAR-NVFP4", "qwen-local"] },
     "llmgw": { "kind": "engine", "expected_models": ["glimmer-1.5", "inkling2", "DeepSeek-V4.1-Flash"] }

@@ -6,9 +6,11 @@
 # lose the idle verdict (so the assertions above it cannot pass without the real check).
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
-# Keep the stub grandchild in the host PID namespace so the rail cases can check its survival.
+# The home-deny sandbox stays ENABLED (the production gate): the rail cases run
+# under bwrap --unshare-pid, so the stub grandchild's PID is namespace-local and
+# host-side kill -0 / kill on it is meaningless — see gc_alive/gc_reap below.
 # The non-Claude home deny sandbox has its own suites (nonclaude-home-deny*.test.sh).
-export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+unset AUTOPILOT_NONCLAUDE_HOME_DENY
 # The dispatch's private dirs (runs/manifests, worker scratch) go through
 # scripts/lib/runtime-paths.js, which refuses any chain below a parent not owned by this user
 # or root. Some sandboxes make the whole ambient TMPDIR chain unusable (manifest never written,
@@ -62,7 +64,7 @@ export AUTOPILOT_CLOUD_OPERATORS_PATH="$OPS_FIXTURE"
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
 unset AUTOPILOT_REVIEW_IDLE_TIMEOUT AUTOPILOT_IDLE_WATCH_SCRIPT
 
-GC_PID_FILE="$TEST_TMP/gc.pid"; DONE_FILE="$TEST_TMP/done"; export GC_PID_FILE DONE_FILE
+GC_PID_FILE="$TEST_TMP/gc.pid"; GC_HEART_FILE="$TEST_TMP/gc.heart"; GC_STOP_FILE="$TEST_TMP/gc.stop"; DONE_FILE="$TEST_TMP/done"; export GC_PID_FILE GC_HEART_FILE GC_STOP_FILE DONE_FILE
 STUB="$TEST_TMP/grok-idle"
 cat > "$STUB" <<'SEOF'
 #!/usr/bin/env bash
@@ -70,7 +72,17 @@ case " $* " in *" --prompt-file "*) ;; *) exit 0 ;; esac
 case "$STUB_MODE" in
   stall)
     echo "thinking..."
-    sleep 301 > /dev/null 2>&1 < /dev/null &
+    # Grandchild under the home-deny bwrap runs in a private PID namespace, so
+    # its PID is meaningless to the host: it proves liveness with a heartbeat
+    # file (the root is --bind / /, so the host sees it) and stops on a stop
+    # file instead of a host-side signal.
+    (
+      while :; do
+        : > "$GC_HEART_FILE" 2>/dev/null || exit 0
+        [ -e "$GC_STOP_FILE" ] && exit 0
+        sleep 0.2
+      done
+    ) &
     _gc_pid=$!
     echo "$_gc_pid" > "$GC_PID_FILE"
     wait ;;
@@ -82,13 +94,35 @@ chmod +x "$STUB"
 
 run_seat() { # <mode> <extra args...>; sets OUT RC ELAPSED
   local mode="$1"; shift
-  rm -f "$GC_PID_FILE" "$DONE_FILE"
+  rm -f "$GC_PID_FILE" "$GC_HEART_FILE" "$GC_STOP_FILE" "$DONE_FILE"
   local t0=$SECONDS
   OUT="$(STUB_MODE="$mode" env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID timeout 90 "$SCRIPT" --runner grok --model fixture --diff-file "$DIFF" --bin "$STUB" "$@" 2>/dev/null < /dev/null)"
   RC=$?; ELAPSED=$((SECONDS - t0))
 }
 alive() { local p; p="$(cat "$GC_PID_FILE" 2>/dev/null)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 reap() { local p; p="$(cat "$GC_PID_FILE" 2>/dev/null)"; [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; return 0; }
+# Rail (bwrap) grandchild checks: host-side kill -0 on the namespace-local PID
+# would test an unrelated host process, so liveness is the heartbeat file's
+# freshness and reaping is the stop file. Both are no-ops when the namespace
+# already tore the grandchild down.
+gc_alive() {
+  local mt now
+  mt="$(stat -c %Y "$GC_HEART_FILE" 2>/dev/null)" || return 1
+  now="$(date +%s)"
+  [ -n "$mt" ] && [ $((now - mt)) -le 2 ]
+}
+gc_wait_gone() { # 0 once the heartbeat goes stale (namespace torn down), 1 after 5s
+  local _i=0
+  while gc_alive && [ "$_i" -lt 25 ]; do sleep 0.2; _i=$((_i + 1)); done
+  ! gc_alive
+}
+gc_reap() {
+  : > "$GC_STOP_FILE" 2>/dev/null || true
+  local _i=0
+  while gc_alive && [ "$_i" -lt 15 ]; do sleep 0.2; _i=$((_i + 1)); done
+  rm -f "$GC_STOP_FILE" "$GC_HEART_FILE" "$GC_PID_FILE" 2>/dev/null || true
+  return 0
+}
 
 GNU_TIMEOUT=/usr/bin/gnutimeout   # real GNU coreutils timeout (setpgid(0,0), no --foreground): the uutils one on this host is not the reference
 GNU_BIN="$TEST_TMP/gnu-bin"; mkdir -p "$GNU_BIN"
@@ -100,14 +134,15 @@ L="$1"
 # (1) stall after some output: killed at the idle window, correct code, well before the wall cap.
 # psfix4 (9970b3eb0b, Fleet-Task 01MA4B4HHMDXSX763M3ZHN8RHD) made the idle kill LEADER-ONLY to stop
 # the 2026-12-18 mis-kill shape: the group kill and the descendant walk were removed, so a stalled
-# grandchild SURVIVES the kill. The stub grandchild is reaped by `reap` below; the leader itself is gone.
+# grandchild SURVIVES the kill outside a sandbox. Inside the home-deny bwrap (--unshare-pid) the
+# leader is the namespace init, so killing it tears the whole namespace down and the grandchild
+# goes with it — the gate's containment. The heartbeat proves the grandchild is really gone.
 run_seat stall --timeout 60s --idle-timeout 2s
 assert_contains "$OUT" '"status": "no_verdict"' "$L: stalled seat is no_verdict"
 assert_contains "$OUT" 'seat_idle_timeout' "reason code is seat_idle_timeout"
 assert_eq "1" "$RC" "no_verdict exit code"
 [ "$ELAPSED" -lt 30 ]; assert_eq "0" "$?" "killed near the idle window, not the 60s wall cap (took ${ELAPSED}s)"
-sleep 0.5
-alive; assert_eq "0" "$?" "$L: the leader-only idle kill leaves the stub grandchild (psfix4 semantics)"; reap
+gc_wait_gone; assert_eq "0" "$?" "$L: home-deny ns teardown takes the stub grandchild with the leader (within 5s)"; gc_reap
 
 # (2) steady slow output (8s total, 1s gaps) under a 3s idle window: never killed.
 run_seat slow --timeout 60s --idle-timeout 3s
@@ -119,12 +154,12 @@ run_seat stall --timeout 4s
 assert_not_contains "$OUT" 'seat_idle_timeout' "unset knob: no idle verdict"
 assert_contains "$OUT" '"status": "no_verdict"' "unset knob: wall cap still fails closed"
 [ "$ELAPSED" -ge 4 ]; assert_eq "0" "$?" "unset knob: waited for the wall cap (took ${ELAPSED}s)"
-sleep 0.3; reap
+sleep 0.3; gc_reap
 
 # (4) env spelling is the same knob; a bad value is a precondition failure.
 AUTOPILOT_REVIEW_IDLE_TIMEOUT=2 run_seat stall --timeout 60s
 assert_contains "$OUT" 'seat_idle_timeout' "env AUTOPILOT_REVIEW_IDLE_TIMEOUT works"
-sleep 0.3; reap
+sleep 0.3; gc_reap
 run_seat stall --timeout 10s --idle-timeout bogus
 assert_contains "$OUT" 'precondition_failed' "bad --idle-timeout is a precondition failure"
 
@@ -133,15 +168,15 @@ NOOP="$TEST_TMP/noop-watch.sh"
 printf '#!/usr/bin/env bash\nshift 3\nexec "$@"\n' > "$NOOP"; chmod +x "$NOOP"
 AUTOPILOT_IDLE_WATCH_SCRIPT="$NOOP" run_seat stall --timeout 4s --idle-timeout 1s
 assert_not_contains "$OUT" 'seat_idle_timeout' "negative control: without the real watcher the stall is not reported idle"
-sleep 0.3; reap
+sleep 0.3; gc_reap
 
 
 # (7) wall clock first with the knob set: timeout's own 124 survives (reason carries rc=124, not 137).
-# psfix4 (9970b3eb0b): the leader-only kill leaves the stub grandchild behind; reap cleans it.
+# The wall-cap TERM kills the namespace init, so the stub grandchild goes with it (see (1)).
 run_seat stall --timeout 3s --idle-timeout 600s
 assert_contains "$OUT" 'rc=124' "$L: wall-cap TERM path keeps exit 124"
 assert_not_contains "$OUT" 'seat_idle_timeout' "$L: wall cap first is not an idle verdict"
-sleep 0.5; alive; assert_eq "0" "$?" "$L: wall-cap path leaves the stub grandchild (psfix4 semantics)"; reap
+gc_wait_gone; assert_eq "0" "$?" "$L: wall-cap ns teardown takes the stub grandchild (within 5s)"; gc_reap
 
 # (8) watcher under this timeout: exits 125 itself (the marker hides the code from the rail output).
 # psfix4 (9970b3eb0b): the idle kill is leader-only, so the seat's grandchild survives; reap cleans it.

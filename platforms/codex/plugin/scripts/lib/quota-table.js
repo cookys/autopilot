@@ -683,18 +683,22 @@ function manifestTimeMs(v) {
   return Number.isFinite(t) ? t : null;
 }
 
-// Engines whose last three ENDED dispatches are all discards (final_status is a failure
-// class, or the run ended with no commit). Reads the existing dispatch-runs manifests —
-// never writes a record. In-flight runs are not judged and do not break a streak. The
-// streak counts every role: three discarded dispatches say the engine is broken now.
-// The streak is chronological by COMPLETION (route6 point 5): ended_at, falling back to
-// started_at when the record names no end — overlapping runs sorted by started_at read
-// in the wrong order (a success that started early but completed late would vanish
-// between the discards it actually surrounds).
-function threeDiscardStops({ env = process.env, pools } = {}) {
+// Engines whose last three ENDED implementer dispatches are all discards (final_status
+// is a failure class, or the run ended with no commit). Reads the existing dispatch-runs
+// manifests — never writes a record. In-flight runs are not judged and do not break a
+// streak. Only role "implementer" (case-insensitive) enters the streak: reviews never
+// commit by design, so non-implementer (or missing-role) records are skipped outright —
+// they neither count nor break a streak. A stop lifts once the last discard ended at
+// least one hour before `now`, allowing one probe; a successful implementer run then
+// breaks the streak naturally. The streak is chronological by COMPLETION (route6 point
+// 5): ended_at, falling back to started_at when the record names no end — overlapping
+// runs sorted by started_at read in the wrong order (a success that started early but
+// completed late would vanish between the discards it actually surrounds).
+function threeDiscardStops({ env = process.env, pools, now = new Date() } = {}) {
   const stopped = new Map(); // key -> streak length (3)
   const dir = manifestDirOf(env);
   if (!dir || !pools || typeof pools !== 'object') return stopped;
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -713,6 +717,7 @@ function threeDiscardStops({ env = process.env, pools } = {}) {
     if (!m || typeof m !== 'object' || m.artifact_type === 'plan_review_panel_manifest') continue;
     const ended = m.ended_at || (typeof m.final_status === 'string' && m.final_status.length > 0);
     if (!ended) continue;
+    if (typeof m.role !== 'string' || m.role.toLowerCase() !== 'implementer') continue;
     const key = engineKeyOfManifest(m, pools);
     if (!key) continue;
     const commit = typeof m.commit === 'string' && m.commit.trim() !== '';
@@ -724,7 +729,10 @@ function threeDiscardStops({ env = process.env, pools } = {}) {
   for (const [key, rows] of byKey.entries()) {
     rows.sort((a, b) => a.ended - b.ended);
     const last3 = rows.slice(-3);
-    if (last3.length === 3 && last3.every((r) => r.discard)) stopped.set(key, 3);
+    if (last3.length === 3 && last3.every((r) => r.discard)
+      && !(nowMs - last3[2].ended >= 3600000)) {
+      stopped.set(key, 3);
+    }
   }
   return stopped;
 }

@@ -602,7 +602,7 @@ test('three consecutive discarded dispatches stop the engine; the second success
       fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
     }
     const merged = { ...loadRoles().pools, ...pools };
-    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: merged });
+    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: merged, now: new Date('2026-12-27T10:30:00Z') });
     assert.equal(stopped.has('codex'), true, `three discards stop codex (got ${JSON.stringify([...stopped.keys()])})`);
 
     // Negative control: a success between the discards keeps the streak below three.
@@ -633,7 +633,7 @@ test('three consecutive discarded dispatches stop the engine; the second success
       ].entries()) {
         fs.writeFileSync(path.join(mixed, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
       }
-      const stopped2 = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: mixed }, pools: { ...loadRoles().pools, ...pools } });
+      const stopped2 = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: mixed }, pools: { ...loadRoles().pools, ...pools }, now: new Date('2026-12-27T10:30:00Z') });
       assert.equal(stopped2.has('codex'), true, 'the in-flight run does not break the streak; ended without a commit is a discard');
     } finally {
       rm(mixed);
@@ -660,7 +660,7 @@ test('route6: the discard streak orders by completion (ended_at, fallback starte
     ].entries()) {
       fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
     }
-    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: { ...loadRoles().pools, ...pools } });
+    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: { ...loadRoles().pools, ...pools }, now: new Date('2026-12-27T12:15:00Z') });
     assert.equal(stopped.has('codex'), false,
       `the success completed last: the streak is two, not three (got ${JSON.stringify([...stopped.keys()])})`);
 
@@ -677,7 +677,7 @@ test('route6: the discard streak orders by completion (ended_at, fallback starte
       ].entries()) {
         fs.writeFileSync(path.join(fb, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
       }
-      const stoppedFb = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: fb }, pools: { ...loadRoles().pools, ...pools } });
+      const stoppedFb = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: fb }, pools: { ...loadRoles().pools, ...pools }, now: new Date('2026-12-27T12:15:00Z') });
       assert.equal(stoppedFb.has('codex'), true,
         `three completed discards after the success stop it (got ${JSON.stringify([...stoppedFb.keys()])})`);
     } finally {
@@ -697,9 +697,90 @@ test('discard streaks key on the pool engine key: minimax-M4 discards stop minim
     ].entries()) {
       fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
     }
-    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools });
+    const stopped = quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools, now: new Date('2026-12-27T10:30:00Z') });
     assert.equal(stopped.has('minimax-m4'), true, 'the MiniMax-M4 model maps to the minimax-m4 key');
     assert.equal(stopped.has('minimax'), false, 'the M3.1 seat (same endpoint, other model) is untouched');
+  } finally {
+    rm(dir);
+  }
+});
+
+test('three-discard stop counts only implementer roles; reviews and other roles neither count nor break the streak', () => {
+  const writeAll = (dir, list) => {
+    for (const [i, m] of list.entries()) {
+      fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
+    }
+  };
+  const dir = tempDir();
+  try {
+    writeAll(dir, [
+      manifest({ run_id: 'r1', role: 'reviewer', final_status: 'completed', commit: '' }),
+      manifest({ run_id: 'r2', role: 'Reviewer', final_status: 'completed', commit: '' }),
+      manifest({ run_id: 'r3', role: 'reviewer', final_status: 'completed', commit: '' }),
+    ]);
+    const env = { AUTOPILOT_DISPATCH_RUNS_DIR: dir };
+    const merged = { ...loadRoles().pools, ...pools };
+    const reviewOnly = quotaTable.threeDiscardStops({ env, pools: merged, now: new Date('2026-12-27T10:30:00Z') });
+    assert.equal(reviewOnly.has('codex'), false, 'three completed reviews with no commit never stop the engine');
+
+    writeAll(dir, [
+      manifest({ run_id: 'f1', role: 'IMPLEMENTER', final_status: 'failed', commit: '', ended_at: '2026-12-27T09:10:00Z' }),
+      manifest({ run_id: 'rev', role: 'reviewer', final_status: 'completed', commit: '', ended_at: '2026-12-27T09:20:00Z' }),
+      manifest({ run_id: 'auth', role: 'author', final_status: 'failed', commit: '', ended_at: '2026-12-27T09:25:00Z' }),
+      manifest({ run_id: 'norole', role: undefined, final_status: 'failed', commit: '', ended_at: '2026-12-27T09:28:00Z' }),
+      manifest({ run_id: 'f2', role: 'implementer', final_status: 'timeout', commit: '', ended_at: '2026-12-27T09:40:00Z' }),
+      manifest({ run_id: 'f3', role: 'implementer', final_status: 'verify_failed', commit: '', ended_at: '2026-12-27T10:00:00Z' }),
+    ]);
+    const mixedRoles = quotaTable.threeDiscardStops({ env, pools: merged, now: new Date('2026-12-27T10:30:00Z') });
+    assert.equal(mixedRoles.has('codex'), true, 'non-implementer and missing-role records are skipped without breaking three implementer discards');
+  } finally {
+    rm(dir);
+  }
+});
+
+test('three-discard stop lifts one probe after one hour and holds inside the hour', () => {
+  const dir = tempDir();
+  try {
+    for (const [i, m] of [
+      manifest({ run_id: 'f1', final_status: 'failed', commit: '', started_at: '2026-12-27T08:00:00Z', ended_at: '2026-12-27T08:30:00Z' }),
+      manifest({ run_id: 'f2', final_status: 'timeout', commit: '', started_at: '2026-12-27T09:00:00Z', ended_at: '2026-12-27T09:30:00Z' }),
+      manifest({ run_id: 'f3', final_status: 'failed', commit: '', started_at: '2026-12-27T09:40:00Z', ended_at: '2026-12-27T10:00:00Z' }),
+    ].entries()) {
+      fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
+    }
+    const env = { AUTOPILOT_DISPATCH_RUNS_DIR: dir };
+    const merged = { ...loadRoles().pools, ...pools };
+    const insideHour = quotaTable.threeDiscardStops({ env, pools: merged, now: new Date('2026-12-27T10:59:59.999Z') });
+    assert.equal(insideHour.get('codex'), 3, 'less than one hour since the last discard still stops');
+    const atHour = quotaTable.threeDiscardStops({ env, pools: merged, now: new Date('2026-12-27T11:00:00Z') });
+    assert.equal(atHour.has('codex'), false, 'one hour after the last discard lifts the stop for a probe');
+
+    // Probe succeeds: the successful implementer completion breaks the streak naturally.
+    fs.writeFileSync(path.join(dir, 'probe-ok.manifest.json'), JSON.stringify(manifest({
+      run_id: 'probe-ok', final_status: 'completed', commit: 'def5678',
+      started_at: '2026-12-27T11:00:00Z', ended_at: '2026-12-27T11:20:00Z',
+    })));
+    const afterOk = quotaTable.threeDiscardStops({ env, pools: merged, now: new Date('2026-12-27T11:25:00Z') });
+    assert.equal(afterOk.has('codex'), false, 'a successful probe keeps the engine unstopped');
+
+    // Started_at fallback: a discard with ended_at: '' measures the hour from started_at.
+    const fbDir = tempDir();
+    try {
+      for (const [i, m] of [
+        manifest({ run_id: 'n1', final_status: 'failed', commit: '', started_at: '2026-12-27T08:00:00Z', ended_at: '' }),
+        manifest({ run_id: 'n2', final_status: 'failed', commit: '', started_at: '2026-12-27T09:00:00Z', ended_at: '' }),
+        manifest({ run_id: 'n3', final_status: 'failed', commit: '', started_at: '2026-12-27T10:00:00Z', ended_at: '' }),
+      ].entries()) {
+        fs.writeFileSync(path.join(fbDir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
+      }
+      const fbEnv = { AUTOPILOT_DISPATCH_RUNS_DIR: fbDir };
+      assert.equal(quotaTable.threeDiscardStops({ env: fbEnv, pools: merged, now: new Date('2026-12-27T10:30:00Z') }).has('codex'), true,
+        'ended_at fallback to started_at: inside the hour still stops');
+      assert.equal(quotaTable.threeDiscardStops({ env: fbEnv, pools: merged, now: new Date('2026-12-27T11:00:00Z') }).has('codex'), false,
+        'ended_at fallback to started_at: one hour lifts');
+    } finally {
+      rm(fbDir);
+    }
   } finally {
     rm(dir);
   }

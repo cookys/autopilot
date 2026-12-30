@@ -1157,7 +1157,7 @@ test('offload close: a child that stopped without output is closed and the origi
   const records = calls.split('\n').filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
   assert.strictEqual(records.length, 1, `the original ticket gets exactly ONE run-record\n${calls}`);
   const note = records[0].replace(/^task progress \S+ running /, '');
-  assert.match(note, /^\[run-record\] engine=grok\/grok-4\.5 run=\S+ result=refused:offload_remote_failed commit=-$/,
+  assert.match(note, /^\[run-record\] engine=grok\/grok-4\.5 run=\S+ result=refused:offload_remote_failed commit=-( reason=.*)?$/,
     `the record names the no-output refusal and commit=-\n${note}`);
   // (b) accept was tried FIRST, then the reject --abandon fallback closed the child.
   // (The stub logs `task accept <id>` and `task reject <id> <flags>` — match each exactly.)
@@ -1229,7 +1229,7 @@ test('offload close funnel: a wait timeout records commit=- and closes the child
   // BEFORE the close (record-then-close is the funnel's order).
   const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
   assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET}\n${log.join('\n')}`);
-  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-timeout result=refused:offload_wait_timeout commit=-$`),
+  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-timeout result=refused:offload_wait_timeout commit=-(\\s+reason=.*)?$`),
     `the timeout record carries the refusal and commit=-\n${records[0]}`);
   const acceptIdx = log.findIndex((l) => l === 'task accept 01M0FF40ADTESTTASK0000000A --note dispatch-hetero: offload task 01M0FF40ADTESTTASK0000000A produced no terminal receipt line within its bound; timeout shape');
   const rejectIdx = log.findIndex((l) => l.startsWith('task reject 01M0FF40ADTESTTASK0000000A '));

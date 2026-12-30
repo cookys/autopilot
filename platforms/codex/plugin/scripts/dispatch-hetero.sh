@@ -13791,7 +13791,7 @@ process.stdin.on("end", () => {
     # ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, the return below
     # and the JSON stay untouched.
     offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
-      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict"
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
     printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2
@@ -14700,11 +14700,12 @@ _offload_record_field() {
 }
 offload_run_record() {
   local task="${1:-}" engine="${2:-unknown}" run="${3:-unknown}" result="${4:-unknown}"
-  local commit="${5:--}" child="${6:-}"
+  local commit="${5:--}" child="${6:-}" reason="${7:-}"
   [ -n "$task" ] || return 0
   { [ -n "$commit" ] && [ "$commit" != "-" ]; } || commit="-"
   local note
   note="[run-record] engine=$(_offload_record_field "$engine") run=$(_offload_record_field "$run") result=$(_offload_record_field "$result") commit=$(_offload_record_field "$commit")"
+  [ -n "$reason" ] && note="$note reason=$(_offload_record_field "$reason")"
   note="$(printf '%s' "$note" | tr -d '\n\r' | cut -c1-500)"
   local fleet_bin="" rc=0
   fleet_bin="$(offload_fleet_bin)"
@@ -14737,7 +14738,7 @@ offload_close_child() { # $1 fleet bin  $2 child id  $3 original id  $4 engine  
   local result="${6:-unknown}" commit="${7:-}" reason="${8:-}"
   local rc=0
   if [ -n "$original" ] && [ "${OFFLOAD_RECORD_DONE:-0}" != "1" ]; then
-    offload_run_record "$original" "$engine" "$run" "$result" "$commit" "$child"
+    offload_run_record "$original" "$engine" "$run" "$result" "$commit" "$child" "$reason"
     OFFLOAD_RECORD_DONE=1
   fi
   [ -n "$child" ] || return 0

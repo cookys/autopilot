@@ -19704,17 +19704,22 @@ _worker_env_file_write() {
   return 0
 }
 _worker_env_file_cleanup() {
-  if [ -n "${_WEF_DELETER_PID:-}" ]; then kill "${_WEF_DELETER_PID}" 2>/dev/null || true; _WEF_DELETER_PID=""; fi
+  if [ -n "${_WEF_DELETER_PID:-}" ]; then kill -KILL "${_WEF_DELETER_PID}" 2>/dev/null || true; wait "${_WEF_DELETER_PID}" 2>/dev/null || true; _WEF_DELETER_PID=""; fi
   [ -n "${WORKER_ENV_FILE:-}" ] && rm -f -- "$WORKER_ENV_FILE" || true
   WORKER_ENV_FILE=""
 }
 # Detached deleter: survives a SIGKILL of this shell (traps cannot) and
-# removes the file as soon as the parent pid disappears. Normally the
-# loader child deletes the file itself and cleanup() kills this subshell.
+# removes the file as soon as the parent dies. PPID reparenting fires at
+# death, even while the killed shell is still an unreaped zombie (kill -0
+# would keep succeeding). Normally the loader child deletes the file
+# itself and cleanup() kills this subshell.
 _worker_env_file_start_deleter() {
   local _parent=$$ _file="$WORKER_ENV_FILE"
-  ( while kill -0 "$_parent" 2>/dev/null; do sleep 0.2; done; rm -f -- "$_file" ) &
+  ( while [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" = "$_parent" ]; do sleep 0.2; done; rm -f -- "$_file" ) </dev/null >/dev/null 2>&1 &
   _WEF_DELETER_PID=$!
+}
+_worker_env_file_is_ignored() { # $1=saved trap -p line, $2=signal: strict match only
+  [ "$1" = "trap -- '' $2" ]
 }
 _worker_env_file_chain() { # signal-name: delete file, then run the saved handler
   local _sig="$1" _saved="" _cmd=""
@@ -19723,9 +19728,13 @@ _worker_env_file_chain() { # signal-name: delete file, then run the saved handle
     HUP) _saved="${_WEF_OLD_HUP:-}" ;; EXIT) _saved="${_WEF_OLD_EXIT:-}" ;;
   esac
   _worker_env_file_cleanup
-  [ -n "$_saved" ] || return 0
-  case "$_saved" in *"''"*) return 0 ;; esac  # ignored signal: leave ignored
+  if [ -z "$_saved" ]; then
+    # No prior handler: signals keep their default disposition (terminate).
+    case "$_sig" in INT) exit 130 ;; TERM) exit 143 ;; HUP) exit 129 ;; *) return 0 ;; esac
+  fi
+  _worker_env_file_is_ignored "$_saved" "$_sig" && return 0  # ignored: leave ignored
   _cmd="${_saved#*\'}"; _cmd="${_cmd%\'*}"
+  _cmd="${_cmd//\'\\\'\'/\'}"
   [ -n "$_cmd" ] && eval "$_cmd"
 }
 _worker_env_file_arm_traps() {
@@ -19734,9 +19743,9 @@ _worker_env_file_arm_traps() {
   _WEF_OLD_HUP="$(trap -p HUP 2>/dev/null || true)"
   _WEF_OLD_EXIT="$(trap -p EXIT 2>/dev/null || true)"
   # Ignored signals stay ignored; others chain through _worker_env_file_chain.
-  case "$_WEF_OLD_INT" in *"''"*) ;; *) trap '_worker_env_file_chain INT' INT ;; esac
-  case "$_WEF_OLD_TERM" in *"''"*) ;; *) trap '_worker_env_file_chain TERM' TERM ;; esac
-  case "$_WEF_OLD_HUP" in *"''"*) ;; *) trap '_worker_env_file_chain HUP' HUP ;; esac
+  _worker_env_file_is_ignored "$_WEF_OLD_INT" INT || trap '_worker_env_file_chain INT' INT
+  _worker_env_file_is_ignored "$_WEF_OLD_TERM" TERM || trap '_worker_env_file_chain TERM' TERM
+  _worker_env_file_is_ignored "$_WEF_OLD_HUP" HUP || trap '_worker_env_file_chain HUP' HUP
   trap '_worker_env_file_chain EXIT' EXIT
 }
 _worker_env_file_disarm_traps() {

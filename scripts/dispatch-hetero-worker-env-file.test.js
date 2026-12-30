@@ -152,3 +152,39 @@ kill -TERM $$`);
   while (fs.existsSync(envFile) && Date.now() < deadline2) cp.spawnSync('sleep', ['0.1']);
   assert.strictEqual(fs.existsSync(envFile), false, 'trap must delete env file on TERM');
 });
+
+test('armed TERM with no prior handler terminates (143) and deletes env file', () => {
+  const { h } = harness(FILES[0], `
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+kill -TERM $$`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h), fp = path.join(dir, 'filepath');
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(fp));
+  const envFile = fs.readFileSync(fp, 'utf8').trim();
+  child.unref();
+  const d2 = Date.now() + 5000;
+  while (fs.existsSync(envFile) && Date.now() < d2) cp.spawnSync('sleep', ['0.1']);
+  assert.strictEqual(fs.existsSync(envFile), false);
+});
+
+test('armed TERM chains handler containing embedded quotes', () => {
+  const { h } = harness(FILES[0], `
+trap 'printf %s aborted > "$(dirname "$0")/trapped2"; exit 143' TERM
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+kill -TERM $$`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h), tp = path.join(dir, 'trapped2');
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(tp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(tp), 'quoted handler must run');
+  assert.strictEqual(fs.readFileSync(tp, 'utf8'), 'aborted');
+  child.unref();
+});

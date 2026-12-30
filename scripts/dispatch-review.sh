@@ -3092,6 +3092,16 @@ write_review_manifest() {
     process.stdout.write(JSON.stringify(result));
   ' "$_usage")" || _usage='null'
   _rk_ident="$_rk_ident, \"usage\": $_usage"
+  # Memory-cap outcome (Fleet-Task 01MB3WZ5RXJE7DHTN6QEATT5A9): mirror the
+  # result-JSON fields into the manifest so a reader of the manifest alone can
+  # see the cap hit. Empty unless the scope reported oom_kill > 0; the start-time
+  # write (before _review_scope_prepare ran) skips via the function/unit guards.
+  local _mem_fields=""
+  if declare -F _review_scope_read_oom >/dev/null 2>&1 && [ -n "${_RV_SCOPE_UNIT:-}" ]; then
+    [ "${_RV_SCOPE_READ:-0}" -eq 1 ] || _review_scope_read_oom
+    _mem_fields="$(scope_memory_json_fields)"
+  fi
+  _rk_ident="$_rk_ident$_mem_fields"
   {
     printf '{ "schema": 1, "run_id": "%s", "role": "reviewer", "allow_narrative": %s, "runner": "%s", "model": "%s", "branch": null, "base": null, "base_sha": null, "worktree": null, "lock_path": null, "log_path": "%s", "log_format": "%s", "aux_log": %s, "pid": %s, "scope_unit": null, "containment_planned": "scratch", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "lane": %s, "diff_file": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, %s, "session_id": %s, "child_session_id": %s, "child_transcript": %s }\n' \
       "$(json_escape "$REVIEW_RUN_ID")" "$( if [[ -n "$ALLOW_NARRATIVE" ]]; then json_escape "$ALLOW_NARRATIVE"; else printf null; fi )" "$RUNNER" "$(json_escape "$MODEL")" \

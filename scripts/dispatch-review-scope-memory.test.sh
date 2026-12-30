@@ -8,10 +8,11 @@
 # no real engine and no real user bus.
 #
 # Run: bash scripts/dispatch-review-scope-memory.test.sh
-# RED CONTROL: point at a clean HEAD worktree — case (a) scope assertions must
-# be red while (b) stays green:
-#   git worktree add --detach /tmp/base-wt HEAD
-#   AUTOPILOT_REVIEW_UNDER_TEST=/tmp/base-wt/scripts/dispatch-review.sh \
+# RED CONTROL (case c, manifest fields): point at the commit before the
+# manifest fix — result JSON carries the fields but the manifest does not, so
+# only the two (c) manifest assertions go red:
+#   git worktree add --detach /tmp/prev-wt HEAD~1
+#   AUTOPILOT_REVIEW_UNDER_TEST=/tmp/prev-wt/scripts/dispatch-review.sh \
 #     bash scripts/dispatch-review-scope-memory.test.sh
 set -u
 
@@ -61,7 +62,10 @@ exit 0
 EOF
 chmod +x "$FAKE_BIN/grok"
 
-# Fake systemd-run: record argv, then exec everything after `--` (probe runs `true`).
+# Fake systemd-run: record argv, then run everything after `--` (probe runs `true`).
+# FAKE_OOM_KILLS (case c only): after the worker finishes, overwrite the
+# oom-counting shell's countfile (exec_cmd[4]) with that number, simulating a
+# scope whose memory.events reported oom_kill > 0.
 cat > "$FAKE_BIN/systemd-run" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FAKE_SYSTEMD_RUN_LOG:?}"
@@ -71,7 +75,12 @@ for a in "$@"; do
   [ "$a" = "--" ] && seen=1
 done
 [ "${#exec_cmd[@]}" -gt 0 ] || exit 2
-exec "${exec_cmd[@]}"
+"${exec_cmd[@]}"
+rc=$?
+if [ -n "${FAKE_OOM_KILLS:-}" ] && [ "${#exec_cmd[@]}" -ge 5 ] && [ "${exec_cmd[0]}" = "sh" ] && [ "${exec_cmd[1]}" = "-c" ]; then
+  printf '%s' "$FAKE_OOM_KILLS" > "${exec_cmd[4]}" 2>/dev/null || true
+fi
+exit "$rc"
 EOF
 chmod +x "$FAKE_BIN/systemd-run"
 
@@ -83,6 +92,7 @@ run_review() { # $1 tag, $2 cap value
   AUTOPILOT_LIVE_DIR="$TEST_TMP/live-$tag" \
   ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-$tag" \
   AUTOPILOT_DISPATCH_MEM_MAX_GB="$cap" \
+  FAKE_OOM_KILLS="${FAKE_OOM_KILLS:-}" \
   FAKE_GROK_SPAWN_LOG="$GROK_LOG" FAKE_SYSTEMD_RUN_LOG="$SR_LOG" \
   PATH="$FAKE_BIN:$PATH" \
   "$SCRIPT" --runner grok --model grok-4.7 --diff-file "$DIFF" --context-window off \
@@ -115,6 +125,21 @@ assert_eq "0" "$RUN_RC" "(b) uncapped review exits 0"
 assert_eq "reviewed" "$(jget status)" "(b) status reviewed"
 assert_eq "0" "$(wc -c < "$SR_LOG" | tr -d ' ')" "(b) systemd-run never invoked when cap is off"
 assert_eq "1" "$(wc -l < "$GROK_LOG" | tr -d ' ')" "(b) grok ran exactly once, unwrapped"
+
+# (c) cap hit (simulated oom_kill=2): result JSON AND exit-trap manifest both
+# carry memory_limit_hit / memory_max_gb.
+FAKE_OOM_KILLS=2 run_review c 7
+assert_eq "0" "$RUN_RC" "(c) capped review with simulated oom exits 0"
+assert_eq "reviewed" "$(jget status)" "(c) status reviewed"
+assert_eq "true" "$(jget memory_limit_hit)" "(c) result JSON carries memory_limit_hit"
+assert_eq "7" "$(jget memory_max_gb)" "(c) result JSON carries memory_max_gb"
+MANIFEST="$(ls "$TEST_TMP/runs-c"/*.manifest.json 2>/dev/null | head -1)"
+[ -n "$MANIFEST" ]; assert_eq "0" "$?" "(c) manifest file written"
+if [ -n "$MANIFEST" ]; then
+  MJSON="$(cat "$MANIFEST")"
+  assert_contains "$MJSON" '"memory_limit_hit": true' "(c) manifest carries memory_limit_hit"
+  assert_contains "$MJSON" '"memory_max_gb": 7' "(c) manifest carries memory_max_gb"
+fi
 
 echo
 echo "pass=$PASS fail=$FAIL"

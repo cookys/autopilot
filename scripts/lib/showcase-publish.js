@@ -2,8 +2,8 @@
 
 // showcase-publish.js — after a land-branch merge, republish the top-level
 // showcase/ folders the merge touched, through the plugin-embedded publisher
-// (bin/showcase-publish, or SHOWCASE_PUBLISH_BIN). The publisher itself is
-// supplied by portal-glm as a standalone attachment; this module only owns
+// (bin/showcase-publish, or SHOWCASE_PUBLISH_BIN), a thin wrapper over the
+// embedded standalone publisher in bin/portal-standalone/; this module only owns
 // detection, publisher resolution, invocation, and verbatim error capture.
 // A missing publisher or a failed publish never throws and never blocks the
 // land: the caller reports the result object and keeps its own exit code.

@@ -19,9 +19,9 @@ description: >
 - **發**：多步驟的成果、進度表、需要操作員看頁面或做決定的事。
 - **不用發**：一行就能講完的結果——直接回覆，不發頁。
 
-## 進度：由程式從單子自動產生
+## SHOWCASE.json 的 `log`
 
-進度段由程式從 fleet 單子自動產生（`fleet.line-progress`，fleet 步 1），頁面自動更新。席位不填進度 log、不手動去「發」進度：SHOWCASE.json 的 `log` 欄位是自動產生的，席位不寫（欄位定案待 fleet 步 1，定案後同步本技能）。
+`log` 是必填的純字串陣列（3 到 5 條），卡片說明取第一條字串；寫給外行看的白話，不寫術語、單號或提交碼。`images` 也是純字串陣列（資料夾相對路徑，最多 4 個）——`log`、`images` 一律純字串陣列，不要寫成物件。欄位細節見 [references/publish.md](references/publish.md)。
 
 ## 流程
 
@@ -37,5 +37,7 @@ description: >
 bin/showcase-publish <資料夾>
 ```
 
-- 從 autopilot 套件根執行（不是在 portal 的 repo 裡執行）。`PORTAL_URL`、`PORTAL_INTAKE_ADDRESS` 走環境變數或 `client.toml`。
-- 發布器尚未安裝（待 portal-glm 獨立發布器附件）時失敗就在單上回報錯誤原文，不另開網頁服務代替。
+- 發布器已隨外掛內嵌（`bin/portal-standalone/`）；入口 `bin/showcase-publish <含 SHOWCASE.json 的資料夾>`，等同 `./bin/portal showcase <資料夾> --json`。
+- 需求：Python 3.11+、`fleet` 在 PATH、`gitleaks` v8.21.2。設定只用環境變數 `PORTAL_URL` / `PORTAL_INTAKE_ADDRESS` 或 `client.toml`（`$XDG_CONFIG_HOME/portal/client.toml`）；文件與原始碼一律不放實際網址／收件地址值。
+- 成功回 `ok` + 固定網址 `/open/<32 碼 hex>`，同一席重發網址不變；合併動到 `showcase/` 由 land-branch 自動重發。
+- 機密掃描跑不起來時拒絕送出，不要加 `--force`；失敗就在單上回報錯誤原文，不另開網頁服務代替。

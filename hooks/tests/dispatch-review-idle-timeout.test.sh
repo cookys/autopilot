@@ -142,6 +142,7 @@ assert_contains "$OUT" '"status": "no_verdict"' "$L: stalled seat is no_verdict"
 assert_contains "$OUT" 'seat_idle_timeout' "reason code is seat_idle_timeout"
 assert_eq "1" "$RC" "no_verdict exit code"
 [ "$ELAPSED" -lt 30 ]; assert_eq "0" "$?" "killed near the idle window, not the 60s wall cap (took ${ELAPSED}s)"
+assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the idle kill"
 gc_wait_gone; assert_eq "0" "$?" "$L: home-deny ns teardown takes the stub grandchild with the leader (within 5s)"; gc_reap
 
 # (2) steady slow output (8s total, 1s gaps) under a 3s idle window: never killed.
@@ -176,6 +177,7 @@ sleep 0.3; gc_reap
 run_seat stall --timeout 3s --idle-timeout 600s
 assert_contains "$OUT" 'rc=124' "$L: wall-cap TERM path keeps exit 124"
 assert_not_contains "$OUT" 'seat_idle_timeout' "$L: wall cap first is not an idle verdict"
+assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the wall cap"
 gc_wait_gone; assert_eq "0" "$?" "$L: wall-cap ns teardown takes the stub grandchild (within 5s)"; gc_reap
 
 # (8) watcher under this timeout: exits 125 itself (the marker hides the code from the rail output).

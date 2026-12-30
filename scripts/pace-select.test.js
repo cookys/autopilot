@@ -341,7 +341,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi'],
+    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi', 'glm'], // glm seat: 01MB3F41ZC13C0WNHN7XPHD1HY
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -1660,7 +1660,7 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
   const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
   const chainAll = implementerFallbackChain(chainOpts);
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
+  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi', 'glm']);
   assert.equal(chainAll[0].model, 'gemini-helium-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
@@ -2147,7 +2147,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implRepo = allowlistedRepoDir();
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'glm', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -2186,7 +2186,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi', 'glm']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {

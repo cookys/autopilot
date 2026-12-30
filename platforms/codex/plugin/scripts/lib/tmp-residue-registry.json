@@ -1635,6 +1635,13 @@
     "owner": "scripts/fast-residue-clean.test.js",
     "retention_days": 1,
     "reason": "Per-run real-git fixture dir of the fast-residue-clean suite; removed by t.after in the test."
+  },
+  {
+    "pattern": "frc-proc-*",
+    "kind": "scratch",
+    "owner": "scripts/fast-residue-clean.test.js",
+    "retention_days": 1,
+    "reason": "Per-run fake /proc fixture dir (FRC_PROC_ROOT seam) of the fast-residue-clean suite; removed by t.after in the test (chmod-000 fd dirs restored first)."
   }
  ]
 }

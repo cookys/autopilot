@@ -121,16 +121,28 @@ function acquireLock(auditPath) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
       try { fs.writeFileSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
-      return () => { try { fs.unlinkSync(lockPath); } catch { /* ignore */ } };
+      // Release only a lock that still carries our pid: if a competitor
+      // took over (we crashed long enough for our pid to be reused, or the
+      // file was rewritten), deleting it would drop their lock.
+      return () => {
+        try { if ((readTextOrNull(lockPath) || '').trim() === String(process.pid)) fs.unlinkSync(lockPath); }
+        catch { /* ignore */ }
+      };
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       const pidText = readTextOrNull(lockPath);
       const pid = Number((pidText || '').trim());
-      let alive = false;
-      if (Number.isInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
+      // A lock that exists but carries no parseable positive pid is a
+      // competitor mid-write (open('wx') done, pid not yet written). It
+      // must be treated as held: unlinking it would let two deleters run.
+      if (!Number.isInteger(pid) || pid <= 0) {
+        process.stderr.write(`fast-residue-clean: lock held, pid not yet written (${lockPath})\n`);
+        process.exit(1);
       }
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; } catch (err) { alive = err.code === 'EPERM'; }
       if (alive) { process.stderr.write(`fast-residue-clean: lock held by pid ${pid} (${lockPath})\n`); process.exit(1); }
+      // pid parseable and confirmed dead (ESRCH): reclaim the stale lock.
       try { fs.unlinkSync(lockPath); } catch { /* race: retry will surface */ }
     }
   }
@@ -533,69 +545,103 @@ function checkDenylist(cand) {
   return { ok: true };
 }
 
+// ---------- proc readers (FRC_PROC_ROOT / FRC_PROC_UIDS are test seams) ----------
+// Tests point FRC_PROC_ROOT at a fixture dir of fake <pid> entries and
+// FRC_PROC_UIDS (JSON: pid-string -> uid) to mark fixture pids as another
+// user (the fixture dirs' real statSync uid is the test user). With neither
+// set the behavior is exactly the original: /proc and statSync().uid.
+function procRoot() { return process.env.FRC_PROC_ROOT || '/proc'; }
+function procPid(pid) { return path.join(procRoot(), String(pid)); }
+function procFile(pid, name) { return path.join(procPid(pid), name); }
+function uidOf(pid, st) {
+  if (process.env.FRC_PROC_UIDS) {
+    try { const m = JSON.parse(process.env.FRC_PROC_UIDS); const v = m[String(pid)]; if (v !== undefined && v !== null) return Number(v); }
+    catch { /* malformed seam value: fall back to statSync */ }
+  }
+  return st ? st.uid : null;
+}
+
 function commOf(pid) {
-  const txt = readTextOrNull(`/proc/${pid}/comm`);
+  const txt = readTextOrNull(procFile(pid, 'comm'));
   const comm = txt ? txt.trim() : null;
   // The user's service manager is non-dumpable (cwd is /); exempt only that one.
-  if (comm === 'systemd' && /\0--user\0/.test(readTextOrNull(`/proc/${pid}/cmdline`) || '')) return '(sd-pam)';
+  if (comm === 'systemd' && /\0--user\0/.test(readTextOrNull(procFile(pid, 'cmdline')) || '')) return '(sd-pam)';
   return comm;
 }
 // Does an unreadable own process count? Not if it has exited meanwhile.
 function blocks(pid) {
-  const stat = readTextOrNull(`/proc/${pid}/stat`);
-  if (stat === null) return fs.existsSync(`/proc/${pid}`);
+  const stat = readTextOrNull(procFile(pid, 'stat'));
+  if (stat === null) return fs.existsSync(procPid(pid));
   const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
   // f[0] = state, f[6] = task flags; PF_EXITING (0x4) means it is tearing down.
   if ('ZX'.includes(f[0]) || (Number(f[6]) & 4)) return false;
   const comm = commOf(pid);
   if (comm && EXEMPT_COMMS.has(comm)) return false;
-  if (process.env.FRC_DEBUG) process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${readTextOrNull(`/proc/${pid}/cmdline`)}\n`);
+  if (process.env.FRC_DEBUG) process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${readTextOrNull(procFile(pid, 'cmdline'))}\n`);
   return true;
 }
 
 function checkInUse(cand) {
   let pids = [];
-  try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).map(Number); }
+  try { pids = fs.readdirSync(procRoot()).filter((n) => /^\d+$/.test(n)).map(Number); }
   catch { return { ok: false, reason: 'unknown:proc' }; }
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const pid of pids) {
     if (pid === process.pid) continue;
     // cmdline check (any user)
     let cmdBytes;
-    try { cmdBytes = fs.readFileSync(`/proc/${pid}/cmdline`); }
+    try { cmdBytes = fs.readFileSync(procFile(pid, 'cmdline')); }
     catch (e) {
       if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
       if (e.code === 'EACCES' || e.code === 'EPERM') return { ok: false, reason: 'unknown:in-use-proc' };
       continue;
     }
     // A zombie holds no cwd, fd or mapping (its fd dir reads as EACCES).
-    const stat = readTextOrNull(`/proc/${pid}/stat`);
+    const stat = readTextOrNull(procFile(pid, 'stat'));
     if (stat && stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z') continue;
     const cmdText = cmdBytes.toString('utf8');
     if (containsPathFollowed(cmdText, cand.path)) return { ok: false, reason: 'in-use' };
     if (uid === null) continue;
     let st;
-    try { st = fs.statSync(`/proc/${pid}`); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (e.code === 'EACCES' || e.code === 'EPERM') { /* fall through to comm check */ } else continue; }
+    try { st = fs.statSync(procPid(pid)); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (e.code === 'EACCES' || e.code === 'EPERM') { /* fall through to comm check */ } else continue; }
     const unreadable = (err) => err.code === 'EACCES' || err.code === 'EPERM';
     const probeLink = (name) => {
-      try { const target = fs.readlinkSync(`/proc/${pid}/${name}`); if (inside(cand.path, target)) return 'inuse'; }
+      try { const target = fs.readlinkSync(procFile(pid, name)); if (inside(cand.path, target)) return 'inuse'; }
       catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') return null; if (unreadable(e)) return 'unreadable'; }
       return null;
     };
-    if (st && st.uid !== uid) {
-      // Other user's process: cmdline alone is not enough — its cwd may sit
-      // inside the candidate, so probe cwd/root/exe instead of skipping
-      // on uid mismatch. Kernel threads (ppid 2 / empty cmdline) and
-      // init-supervised daemons (ppid 1) are infrastructure. An unreadable
-      // cwd cannot be distinguished from the host's other-user daemons and
-      // watchers (journalctl -f, ...), so it does not fail the whole run
-      // closed; a readable cwd inside the candidate still blocks.
-      const statTxt = readTextOrNull(`/proc/${pid}/stat`);
+    if (st && uidOf(pid, st) !== uid) {
+      // Other user's process: its cwd, root, exe, open fds and mappings can
+      // all sit inside the candidate, so probe all of them. Exempt only init
+      // itself (pid 1) and kernel threads (ppid 2 with no userspace cmdline,
+      // which cannot hold userspace paths). A ppid-1 (init-supervised)
+      // process is probed like any other. A readable probe inside the
+      // candidate is in-use; any unreadable probe (EACCES/EPERM) fails the
+      // whole run closed — an other-user process we cannot inspect may be
+      // holding the path, and guessing "fine" is what loses data.
+      const statTxt = readTextOrNull(procFile(pid, 'stat'));
       const ppid = statTxt ? Number(statTxt.slice(statTxt.lastIndexOf(')') + 2).split(' ')[1]) : null;
-      if (pid === 1 || ppid === 1 || ppid === 2 || cmdBytes.length === 0) continue;
+      if (pid === 1 || (ppid === 2 && cmdBytes.length === 0)) continue;
       for (const name of ['cwd', 'root', 'exe']) {
-        if (probeLink(name) === 'inuse') return { ok: false, reason: 'in-use' };
+        const res = probeLink(name);
+        if (res === 'inuse') return { ok: false, reason: 'in-use' };
+        if (res === 'unreadable') return { ok: false, reason: 'unknown:in-use-proc' };
       }
+      // fd/*
+      let fdEntries = null;
+      try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
+      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no fd dir */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; else continue; }
+      if (fdEntries) {
+        for (const fd of fdEntries) {
+          try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
+          catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+        }
+      }
+      // maps
+      try {
+        const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
+        if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
+      } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no maps */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
       continue;
     }
     for (const name of ['cwd', 'root', 'exe']) {
@@ -607,17 +653,17 @@ function checkInUse(cand) {
     }
     // fd/*
     let fdEntries = null;
-    try { fdEntries = fs.readdirSync(`/proc/${pid}/fd`); }
+    try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
     catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
     if (fdEntries) {
       for (const fd of fdEntries) {
-        try { const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
+        try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
         catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
       }
     }
     // maps
     try {
-      const maps = fs.readFileSync(`/proc/${pid}/maps`, 'utf8');
+      const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
       if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
     } catch (e) {
       if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
@@ -699,7 +745,12 @@ function collectBorrowAndRefs(roots, candidates) {
       { file: path.join(dir, '.git', 'objects', 'info', 'alternates'), base: path.join(dir, '.git', 'objects') },
     ];
     for (const { file: altFile, base: objectsDir } of altLocations) {
-      if (!isFile(altFile)) continue;
+      // An alternates file may be a symlink, which lstat().isFile() reports
+      // false for — never gate on the entry type. Gate only on existence
+      // (lstat null = truly missing, the only skip); otherwise read through
+      // the link. Any read failure (missing target, EACCES, EISDIR, ...)
+      // fails the run closed.
+      if (lstatOrNull(altFile) === null) continue;
       const txt = readTextOrNull(altFile);
       if (txt === null) { scanErrors.push({ path: altFile, error: 'unreadable' }); continue; }
       for (const line of txt.split('\n')) {
@@ -845,12 +896,14 @@ function main() {
   }
 
   if (opts.delete && !globalAbort) {
-    let scannedAt = Date.now() - ctx.borrowScan.durationMs;
     for (const res of eligible) {
       if (auditBlocked) break;
       if (only && !only.has(res.path)) continue;
-      if (Date.now() - scannedAt > Math.max(120000, 3 * ctx.borrowScan.durationMs)) {
-        scannedAt = Date.now();
+      // Re-scan borrower/reference state unconditionally right before each
+      // deletion: a new borrower (alternates, symlink, .git, commondir) may
+      // appear after the first pass and must be seen before anything is
+      // removed. A scan error keeps the rest of the batch.
+      {
         const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
         scanErrors.push(...fresh.scanErrors);
         if (fresh.scanErrors.length) break;

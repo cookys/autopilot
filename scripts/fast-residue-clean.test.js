@@ -79,6 +79,48 @@ function commitFile(dir, name, content, msg) {
   git(['commit', '-m', msg], dir);
 }
 
+// --- proc fixture (test seam FRC_PROC_ROOT / FRC_PROC_UIDS) ---
+// Builds a fake /proc tree so the in-use check never touches the real host.
+// Each pid dir has the minimal files checkInUse reads.
+function makeProcFixture(t, { uids = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot(), 'frc-proc-'));
+  const restored = [];
+  t.after(() => {
+    for (const d of restored) { try { fs.chmodSync(d, 0o755); } catch { /* ignore */ } }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // Create one fake pid entry.
+  const pid = (n, {
+    name = 'proc', state = 'S', ppid = 0,
+    cmdline = '',                       // raw bytes; real cmdline is NUL-separated
+    cwd = null, root = null, exe = null, // symlink targets; null = omit
+    fds = {},                           // fd-number -> symlink target
+    maps = '',                          // maps file content
+    fdMode = null,                      // chmod the fd dir to this (e.g. 0o000)
+  } = {}) => {
+    const p = path.join(dir, String(n));
+    fs.mkdirSync(path.join(p, 'fd'), { recursive: true });
+    // stat: pid (comm) state ppid pgrp session tty_nr tpgid flags minflt ...
+    // After the last ')' the code reads: f[0]=state f[1]=ppid f[6]=flags.
+    fs.writeFileSync(path.join(p, 'stat'),
+      `${n} (${name}) ${state} ${ppid} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`);
+    fs.writeFileSync(path.join(p, 'comm'), name + '\n');
+    fs.writeFileSync(path.join(p, 'cmdline'), cmdline);
+    if (cwd !== null) fs.symlinkSync(cwd, path.join(p, 'cwd'));
+    if (root !== null) fs.symlinkSync(root, path.join(p, 'root'));
+    if (exe !== null) fs.symlinkSync(exe, path.join(p, 'exe'));
+    for (const [fd, target] of Object.entries(fds)) fs.symlinkSync(target, path.join(p, 'fd', fd));
+    if (maps) fs.writeFileSync(path.join(p, 'maps'), maps);
+    if (fdMode !== null) { fs.chmodSync(path.join(p, 'fd'), fdMode); restored.push(path.join(p, 'fd')); }
+    return p;
+  };
+  // Env for a clean run against this fixture (and a HOME with no systemd units).
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = { FRC_PROC_ROOT: dir, FRC_PROC_UIDS: JSON.stringify(uids), HOME: home };
+  return { dir, pid, env, home };
+}
+
 // --- positive cases ---
 
 test('clean pushed clone is deleted with --delete', (t) => {
@@ -378,4 +420,186 @@ test('broken alternates elsewhere do not block the run', (t) => {
   fs.writeFileSync(path.join(other, '.git', 'objects', 'info', 'alternates'), path.join(base.base, 'gone', 'objects') + '\n');
   runCleanDelete(base);
   assert.equal(fs.existsSync(c), false);
+});
+
+// --- re-review MUST-FIX regressions (01MB2KGMFGYM697YT6RDBG1SCQ) ---
+
+// 1. borrow-scan-stale: a borrower that appears after the first pass must be
+// caught by the unconditional pre-delete re-scan.
+//
+// Timing note: the fresh borrow scan snapshots scanRoot's entries with a
+// single readdirSync right after list-out, while the watcher's clone only
+// starts after it polls list-out. So the walk cannot see a directory that
+// the clone creates from scratch. The test therefore pre-creates the
+// (empty) borrower dir so the snapshot includes it, and pads the root's own
+// alternates file with harmless lines so the walk reaches the borrower's
+// .git only well after the watcher's clone+write has finished. The watcher
+// still does the real work (git clone base.remote + write alternates) at
+// list-out time, i.e. after the first pass.
+test('borrower appearing after the first pass is re-scanned before delete', (t) => {
+  const base = makeBase(t);
+  const victim = clone(base, 'victim');
+  const borrower = path.join(base.scanRoot, 'late-borrower');
+  fs.mkdirSync(borrower); // empty dir: in the scan snapshot, repo appears later
+  // Pad the root's alternates so the walk's descent is delayed (the entries
+  // loop only runs after the root's own alternates are fully processed).
+  // Every line resolves to base.base: outside every candidate, harmless.
+  const altDir = path.join(base.scanRoot, 'objects', 'info');
+  fs.mkdirSync(altDir, { recursive: true });
+  fs.writeFileSync(path.join(altDir, 'alternates'),
+    Array(40000).fill(path.resolve(base.base)).join('\n') + '\n');
+  const listOut = path.join(base.base, 'list.jsonl');
+  // The victim path is handed to the watcher via an env var, NOT argv: the
+  // clean script's checkInUse reads every /proc/*/cmdline, so a victim path
+  // in the watcher's argv would be flagged in-use and mask the borrow re-scan.
+  const watcher = spawn(process.execPath, ['-e', `
+    const fs = require('fs'); const path = require('path'); const { spawnSync } = require('child_process');
+    const listOut = process.argv[1]; const borrower = process.argv[2]; const remote = process.argv[3];
+    const victim = process.env.FRC_TEST_VICTIM;
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(listOut)) {
+        const r = spawnSync('git', ['clone', remote, borrower], { encoding: 'utf8' });
+        if (r.status !== 0) process.exit(2);
+        fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\\n');
+        process.exit(0);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    }
+    process.exit(1);
+  `, listOut, borrower, base.remote], { stdio: 'ignore', env: { ...process.env, FRC_TEST_VICTIM: victim } });
+  try {
+    const { summary } = runCleanDelete(base);
+    assert.equal(fs.existsSync(victim), true, 'victim must survive a borrower that appeared after the first pass');
+    assert.equal(summary.deleted, 0, `nothing may be deleted, got ${JSON.stringify(summary)}`);
+    assert.equal(summary.failed, 1, 'the pre-delete re-check must be what kept the victim');
+  } finally { watcher.kill('SIGKILL'); }
+});
+
+// 2. symlinked alternates must be followed; unreadable ones fail closed.
+
+test('symlinked alternates pointing at a real file keeps the victim', (t) => {
+  const base = makeBase(t);
+  const victim = clone(base, 'victim');
+  const borrower = clone(base, 'borrower');
+  fs.writeFileSync(path.join(borrower, 'local.txt'), 'keep borrower around\n'); // untracked -> borrower kept
+  const altTarget = path.join(base.base, 'alt-content.txt');
+  fs.writeFileSync(altTarget, path.join(victim, '.git', 'objects') + '\n');
+  fs.symlinkSync(altTarget, path.join(borrower, '.git', 'objects', 'info', 'alternates'));
+  const { summary, list } = runCleanDelete(base);
+  assert.equal(fs.existsSync(victim), true, 'victim borrowed via symlinked alternates must survive');
+  assert.equal(list.find((e) => e.path === victim).reason, 'borrowed');
+  assert.equal(summary.deleted, 0);
+});
+
+test('dangling symlinked alternates fails the run closed', (t) => {
+  const base = makeBase(t);
+  const victim = clone(base, 'victim');
+  const borrower = clone(base, 'borrower');
+  fs.writeFileSync(path.join(borrower, 'local.txt'), 'keep borrower around\n');
+  fs.symlinkSync(path.join(base.base, 'no-such-target'),
+    path.join(borrower, '.git', 'objects', 'info', 'alternates'));
+  const { summary } = runCleanDelete(base);
+  assert.equal(fs.existsSync(victim), true, 'victim must survive when an unreadable alternates fails the scan closed');
+  assert.equal(summary.deleted, 0);
+  assert.ok(summary.scanErrors.length > 0, `scanErrors must be non-empty, got ${JSON.stringify(summary.scanErrors)}`);
+});
+
+// 3. other-user in-use: fixtures behind FRC_PROC_ROOT / FRC_PROC_UIDS.
+// The fixture dirs' real uid is the test user, so FRC_PROC_UIDS marks the
+// pids as another user; FRC_PROC_ROOT keeps the run away from the host /proc.
+
+test('other-user process with cwd inside the candidate is kept (in-use)', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: 999 } });
+  fix.pid(4242, { name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00', cwd: c, root: '/', exe: '/bin/sleep' });
+  const { list } = runCleanDelete(base, [], fix.env);
+  const entry = list.find((e) => e.path === c);
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'in-use');
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('other-user process supervised by init (ppid 1) is probed, not exempt', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: 999 } });
+  fix.pid(4242, { name: 'svc', ppid: 1, cmdline: '/usr/bin/svc' + '\x00', cwd: c, root: '/', exe: '/usr/bin/svc' });
+  const { list } = runCleanDelete(base, [], fix.env);
+  const entry = list.find((e) => e.path === c);
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'in-use');
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('other-user process with an unreadable fd dir fails the run closed', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: 999 } });
+  fix.pid(4242, {
+    name: 'svc', ppid: 3, cmdline: '/usr/bin/svc' + '\x00',
+    cwd: base.base, root: '/', exe: '/usr/bin/svc', fdMode: 0o000,
+  });
+  const { list } = runCleanDelete(base, [], fix.env);
+  const entry = list.find((e) => e.path === c);
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'unknown:in-use-proc');
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('other-user process holding an fd inside the candidate is kept (in-use)', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: 999 } });
+  fix.pid(4242, {
+    name: 'svc', ppid: 3, cmdline: '/usr/bin/svc' + '\x00',
+    cwd: base.base, root: '/', exe: '/usr/bin/svc', fds: { 3: path.join(c, 'a.txt') },
+  });
+  const { list } = runCleanDelete(base, [], fix.env);
+  const entry = list.find((e) => e.path === c);
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'in-use');
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('own-user clean fixture process does not block deletion', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const fix = makeProcFixture(t, { uids: { 4242: process.getuid() } });
+  fix.pid(4242, {
+    name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00',
+    cwd: fix.home, root: '/', exe: '/bin/sleep', fds: { 0: '/dev/null', 1: '/dev/null', 2: '/dev/null' },
+  });
+  const { summary } = runCleanDelete(base, [], fix.env);
+  assert.equal(fs.existsSync(c), false, 'fixture mode must not blanket-block: clean clone is deleted');
+  assert.equal(summary.deleted, 1);
+});
+
+// 4. lock race: a lock without a parseable pid is held, never unlinked.
+
+test('lock file with no pid written is treated as held (non-zero exit, no unlink)', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const audit = path.join(base.base, 'audit.jsonl');
+  fs.writeFileSync(audit + '.lock', ''); // competitor opened 'wx' but has not written its pid
+  const r = spawnSync(process.execPath, [
+    SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0',
+    '--delete', '--audit', audit,
+  ], { encoding: 'utf8', timeout: 120000, env: { ...process.env } });
+  assert.notEqual(r.status, 0, `expected non-zero exit, got ${r.status}\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+  assert.ok(fs.existsSync(audit + '.lock'), 'lock must not be unlinked');
+  assert.equal(fs.readFileSync(audit + '.lock', 'utf8'), '', 'lock content must be untouched');
+  assert.equal(fs.existsSync(c), true, 'clone must survive');
+});
+
+test('stale lock with a dead pid is reclaimed and deletion proceeds', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const audit = path.join(base.base, 'audit.jsonl');
+  fs.writeFileSync(audit + '.lock', '2147483647\n'); // dead pid: kill(pid, 0) -> ESRCH
+  const { summary } = runCleanDelete(base);
+  assert.equal(summary.deleted, 1, `stale lock must be reclaimable, got ${JSON.stringify(summary)}`);
+  assert.equal(fs.existsSync(c), false, 'clone should be deleted after reclaiming the stale lock');
+  assert.equal(fs.existsSync(audit + '.lock'), false, 'own lock is released at the end');
 });

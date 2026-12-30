@@ -8304,10 +8304,12 @@ for (const surface of SURFACES) {
   const fillWorld = (on: any, extra: Tree = {}) => {
     const fills: { text: string; mode: unknown }[] = []
     const submits: string[] = []
-    shellWorld(on, extra)
+    const { toasts } = shellWorld(on, extra)
+    const box: { text: string | null } = { text: '' } // null: the box cannot be read
+    on('prompt.read', () => { if (box.text === null) throw new Error('no box'); return { value: { text: box.text, cursor: 0 } } })
     on('prompt.fill', ($$: any, e: any) => { fills.push({ text: e.text, mode: e.mode }); return { isFilled: true } })
     on('prompt.submit', ($$: any, e: any) => { submits.push(e.text); return { text: e.text } })
-    return { fills, submits }
+    return { fills, submits, box, toasts }
   }
   const OPT_FILL = '[待決回覆]\nd-4290499d｜P5 殘留分頁要不要把已清掉的也列出來 → 完整顯示｜補充：'
   test('bandinput: an option card has a 附註／其他回答 Button under its options and a typed card has 打字回答 in place of the grey line, at 80, 100 and 160 columns, each within the width and in 12 rows (' + surface + ')', async ($, on) => {
@@ -8347,6 +8349,42 @@ for (const surface of SURFACES) {
     expect(w.fills[2].text).toBe('[待決回覆]\nd-0000free｜這個分支要叫什麼名字？ → ')
     expect(w.fills.length).toBe(3)
     expect(w.submits, 'the band never submits for the owner').toEqual([])
+  })
+  // Fleet 01MAMYW4: a fill never overwrites what the owner typed. The relay closes a card only when the reply head is the FIRST line.
+  test('bandinput: a fill keeps the draft in the box: under other words it says the card will not close, in a reply it adds the card line only (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    w.box.text = 'half typed draft'
+    await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
+    expect(w.fills).toEqual([{ text: '\n' + OPT_FILL, mode: 'append' }])
+    expect(w.toasts.join()).toContain('不會關卡')
+    w.box.text = 'half typed draft\n' + OPT_FILL + 'my note'
+    await drawShell($, 160, ['fill'], 40)
+    expect(w.fills.length, 'the same card again adds nothing').toBe(1)
+    const said = w.toasts.length
+    w.box.text = OPT_FILL + 'my note'
+    await drawShell($, 160, ['next', 'fill'], 40)
+    expect(w.fills[1]).toEqual({ text: '\nd-c24ecfd9｜U6 要不要把建議也寫進回覆 → 都不選｜補充：', mode: 'append' })
+    expect(w.toasts.length, 'a well-formed reply needs no warning').toBe(said)
+    w.box.text = null
+    await drawShell($, 160, ['next', 'fill'], 40)
+    expect(w.fills.length, 'an unreadable box is never overwritten').toBe(2)
+    expect(w.submits).toEqual([])
+  })
+  test('bandinput: an untouched fill gives way to the next one, a changed pick on a typed-in reply does not (' + surface + ')', async ($, on) => {
+    const w = fillWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    await drawShell($, 160, ['fill'], 40)
+    const none = OPT_FILL.replace('完整顯示', '都不選')
+    expect(w.fills).toEqual([{ text: none, mode: 'replace' }])
+    w.box.text = none
+    await drawShell($, 160, ['opt:d-4290499d:1', 'fill'], 40)
+    expect(w.fills[1]).toEqual({ text: OPT_FILL, mode: 'replace' })
+    w.box.text = none + 'my note'
+    await drawShell($, 160, ['fill'], 40)
+    expect(w.fills.length, 'one line per card: the relay reads the first').toBe(2)
   })
   test('bandinput: no Button in the band tree has a digit hotkey (a bare digit in an empty composer presses a band Button, host d.ts): clicks and tab + Enter only; digits live on the pane strip (' + surface + ')', async ($, on) => {
     fillWorld(on)

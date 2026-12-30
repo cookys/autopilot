@@ -124,6 +124,7 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import { recordShowLook as recordShowLookCore } from '../core/show-look'
 import {
+  DECIDE_REPLY_HEAD,
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
   isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
@@ -849,7 +850,7 @@ const consolePaneOf = async ($: EngineInterface, e: Parameters<EngineInterface['
     decide: {
       state: decideState, batch: decideBatch, now, inputs: decideInputs,
       onPress: (id: string) => {
-        if (id.startsWith(FILL_PRESS)) void $.prompt.fill({ text: tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }), mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused')) })
+        if (id.startsWith(FILL_PRESS)) void fillPrompt($, tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }))
         else void decidePress($, id)
       },
       onNote: (key: string, value: string) => { void decideNote($, key, value) },
@@ -2759,9 +2760,23 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
 }
+// Put `text` in the prompt box and never lose what the owner typed there (Fleet 01MAMYW4): a draft stays and the text goes under it. The relay closes a card only when the
+// reply head is the FIRST line (hooks/advisory-relay.js), so a reply added to a box that already is a reply adds its card line only, and one put under other words says so.
+// A box that still holds exactly the last fill has nothing of the owner's in it: the new text takes its place.
+let lastFill: string | null = null
 async function fillPrompt($: EngineInterface, text: string): Promise<void> {
-  const out = await $.prompt.fill({ text, mode: 'replace' })
-  if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused'))
+  const draft = await $.prompt.read().then(d => d.text, () => null)
+  const reply = text.startsWith(DECIDE_REPLY_HEAD + '\n')
+  const refused = (why: string) => $.ui.toast(reply ? tr('shell.fill_refused', { why }) : tr('console.command.fill_refused'))
+  if (draft === null) { refused('-'); return } // unknown content is never overwritten
+  const fresh = draft.trim() === '' || draft === lastFill
+  const inReply = !fresh && reply && draft.split(/\r?\n/, 1)[0] === DECIDE_REPLY_HEAD
+  const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
+  if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr('shell.fill_already')); return }
+  const out = await $.prompt.fill(fresh ? { text, mode: 'replace' } : { text: (draft.endsWith('\n') ? '' : '\n') + body, mode: 'append' })
+  if (!out.isFilled) { refused(out.refusal ?? '-'); return }
+  lastFill = fresh ? text : null
+  if (!fresh && reply && !inReply) $.ui.toast(tr('shell.fill_after_draft'))
 }
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {
@@ -3636,11 +3651,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
             })
           }
           // 附註／其他回答 (an option card) and 打字回答 (a typed one): the button puts the reply line in the prompt box with `$.prompt.fill` (never a submit); the owner types the rest and presses Enter.
-          // The fill is the first thing the press does (nothing awaited before it). A dialog's card (ask_user_question) is answered in its dialog: no button.
+          // A draft in the box is kept (fillPrompt). A dialog's card (ask_user_question) is answered in its dialog: no button.
           const fillText = cur === undefined || curLocked ? null : decideFillText(cur, st)
           const fill = fillText === null ? null : {
             label: t(optN === 0 ? 'shell.fill_type' : 'shell.fill_note'),
-            onPress: () => { void $.prompt.fill({ text: fillText, mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(t('shell.fill_refused', { why: out.refusal ?? '-' })) }) },
+            onPress: () => { void fillPrompt($, fillText) },
           }
           const { note: noteKey, doneId: stepId } = bandCardNote(cur, curLocked, fill)
           const note = noteKey === null ? null : t(noteKey)

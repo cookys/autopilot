@@ -1652,6 +1652,7 @@ case "\$1 \$2" in
       01MATKAC9X5G9PBB9PMWDXQ44D) printf '{"task":{"title":"ok","body":"不要自動開"}}\n' ;;
       01MATKAC9X5G9PBB9PMWDXQ44E) printf '{"task":{"title":"ok","body":"ok","refill_ok":false}}\n' ;;
       01MATKAC9X5G9PBB9PMWDXQ44F) printf '{"assignee":{"member":"alpha"},"task":{"title":"ok","body":"ok","assignee":{"member":"alpha"}}}\n' ;;
+      01MATKAC9X5G9PBB9PMWDXQ44G) printf '{"title":"不要自動開","task":{"title":"ok","body":"ok"}}\n' ;;
       *) printf '{"task":{"title":"ok","body":"ok"}}\n' ;;
     esac ;;
   'tasks --assignee') cat "$MATKAC_DIR/queue" ;;
@@ -1696,4 +1697,10 @@ board_live 92
 out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" AUTOPILOT_REFILL_MACHINE_CAP=92 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
 assert_contains "$out" '"reason":"machine_cap"' 'matkac-7: readable total_in_use 92 at cap is honoured (success read kept)'
 board_live 0
+# matkac-8: show carries the deny only in the OUTER title; the nested task is harmless and
+# the queue row is opted in. showFor must keep the outer layer or the deny is dropped.
+printf '%s\n' '[{"task_id":"01MATKAC9X5G9PBB9PMWDXQ44G","state":"open","title":"outer deny","priority":"P1","refill_ok":true}]' > "$MATKAC_DIR/queue"
+out="$(AUTOPILOT_FLEET_BIN="$MATKAC_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>/dev/null)"
+assert_contains "$out" '"reason":"no_refill_optin"' 'matkac-8: outer-layer 不要自動開 refuses an opted-in ticket'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" '01MATKAC9X5G9PBB9PMWDXQ44G'; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'matkac-8: outer-deny ticket is not a candidate'; fi
 finalize_test

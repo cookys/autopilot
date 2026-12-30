@@ -15,7 +15,7 @@ Registered-but-missing worktrees: git worktree prune in --apply.
 Whole clones (main checkouts) are only listed, never deleted.
 Fleet-Task: 01MB2A36QBZNCD34NX3BHRS4GZ
 """
-import argparse, json, os, re, subprocess, sys
+import argparse, json, os, re, stat, subprocess, sys
 from collections import Counter
 from pathlib import Path
 
@@ -236,15 +236,20 @@ def secret_scan(path, entries):
         if SECRET_NAME.search(p):
             return f"secret-looking filename {p}"
         full = os.path.join(path, p)
-        if os.path.isfile(full):
-            try:
-                if os.path.getsize(full) >= 2_000_000:
-                    return f"unscannable: too large or unreadable: {p}"
-                text = Path(full).read_bytes().decode("utf-8")
-            except Exception:
+        try:
+            st = os.stat(full)
+        except OSError:
+            return f"unscannable: too large or unreadable: {p}"
+        if not stat.S_ISREG(st.st_mode):
+            return f"unscannable: too large or unreadable: {p}"
+        try:
+            if st.st_size >= 2_000_000:
                 return f"unscannable: too large or unreadable: {p}"
-            if SECRET_CONTENT.search(text):
-                return f"secret-looking content in {p}"
+            text = Path(full).read_bytes().decode("utf-8")
+        except Exception:
+            return f"unscannable: too large or unreadable: {p}"
+        if SECRET_CONTENT.search(text):
+            return f"secret-looking content in {p}"
     # tracked modifications content
     try:
         r = subprocess.run(["git", "-C", path, "diff", "--no-color", "--no-textconv"],

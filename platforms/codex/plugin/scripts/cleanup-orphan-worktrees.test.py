@@ -67,6 +67,17 @@ class TestSecretScanUnscannable(unittest.TestCase):
         (self.repo / "a.txt").write_text('password = "secret123"\n')
         self.assertIn("secret", mod.secret_scan(str(self.repo), [("??", "a.txt")]))
 
+    def test_dangling_symlink_is_unscannable(self):
+        os.symlink(self.repo / "missing-target", self.repo / "link.log")
+        result = mod.secret_scan(str(self.repo), [("??", "link.log")])
+        self.assertIn("unscannable", result, result)
+
+    def test_symlink_to_directory_is_unscannable(self):
+        (self.repo / "adir").mkdir()
+        os.symlink(self.repo / "adir", self.repo / "dirlink.log")
+        result = mod.secret_scan(str(self.repo), [("??", "dirlink.log")])
+        self.assertIn("unscannable", result, result)
+
 
 class TestStatusEntriesZ(unittest.TestCase):
     def test_paths_with_space_and_non_ascii(self):

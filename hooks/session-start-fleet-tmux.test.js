@@ -97,6 +97,23 @@ test('tmux-env.sh resolved from the fleet binary tree (app/plugins/claude/hooks)
   } finally { f.cleanup(); }
 });
 
+test('resolveFleetTmuxEnvSh: bare PATH name resolves through PATH, not the cwd', () => {
+  const { resolveFleetTmuxEnvSh } = require('./session-start.js');
+  const f = baseFixture();
+  const binDir = path.join(f.home, 'opt', 'fleet', 'bin');
+  const hooksDir = path.join(f.home, 'opt', 'fleet', 'app', 'plugins', 'claude', 'hooks');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(hooksDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'fleet'), '#!/bin/sh\n', { mode: 0o755 });
+  const inTree = path.join(hooksDir, 'tmux-env.sh');
+  fs.writeFileSync(inTree, '#!/bin/sh\n');
+  try {
+    // No FLEET_BIN, no $HOME/.local/bin/fleet: only the PATH entry can find it.
+    assert.strictEqual(resolveFleetTmuxEnvSh({ HOME: path.join(f.home, 'empty-home'), PATH: binDir }), inTree);
+    assert.strictEqual(resolveFleetTmuxEnvSh({ HOME: path.join(f.home, 'empty-home'), PATH: '/nonexistent' }), null);
+  } finally { f.cleanup(); }
+});
+
 test('resolveFleetTmuxEnvSh: override wins, then binary-tree walk, then null', () => {
   const { resolveFleetTmuxEnvSh } = require('./session-start.js');
   const f = baseFixture();

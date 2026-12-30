@@ -1159,6 +1159,15 @@ function resolveFleetTmuxEnvSh(env) {
       const cand = home ? path.join(home, '.local', 'bin', 'fleet') : '';
       if (cand && fs.existsSync(cand)) bin = cand;
     }
+    // A bare name (the bin() default, or a PATH-style FLEET_BIN) is not a
+    // path: realpathSync would resolve it against the cwd. Resolve it
+    // against PATH first, as the shell would.
+    if (bin && !bin.includes(path.sep)) {
+      const pathDirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+      const found = pathDirs.map((d) => path.join(d, bin)).find((p) => fs.existsSync(p));
+      if (!found) return null;
+      bin = found;
+    }
     if (!bin) return null;
     // The installed fleet bin is a symlink into
     // ~/.local/share/fleet/releases/<sha>/bin/fleet, with the plugin tree at

@@ -28,8 +28,11 @@
 // Only guards are sent, never every hook. The guard list is the union of the gates that ever appear
 // in the deny log and the hooks whose `blocked` sums above 0 over the last 14 days of hook-usage.
 // For each guard, each hour of the window that has runs or denies:
-//   one row rule=total carrying that hour's run count and denies=0;
-//   when the deny log has rows for that hour, one row per rule (runs=0, denies=that rule's count);
+//   one row rule=total carrying that hour's run count and denies=0 (a deny-log rule that is itself
+//     named `total` puts its count here: a second row would share the key and overwrite this one);
+//   when the deny log has rows for that hour, one row per rule (runs=0, denies=that rule's count),
+//     plus rule=unspecified denies=0 when `blocked` is above 0: an earlier run may have sent the
+//     fallback below for this hour, and only a new value for the same key takes it back;
 //   otherwise, when hook-usage `blocked` is above 0, one row rule=unspecified (runs=0, denies=blocked).
 // The deny log wins over `blocked` when both exist: they describe the same event, so adding them
 // would double it. Summing every row's runs and every row's denies therefore gives correct totals.
@@ -238,9 +241,10 @@ function collect(opts) {
       const denied = byRule ? [...byRule.values()].reduce((a, b) => a + b, 0) : 0;
       const blocked = acc ? acc.blocked : 0;
       if (runs === 0 && denied === 0 && blocked === 0) continue;
-      push(guardRow(hour, guard, TOTAL_RULE, runs, 0));
+      push(guardRow(hour, guard, TOTAL_RULE, runs, (byRule && byRule.get(TOTAL_RULE)) || 0));
       if (denied > 0) {
-        for (const rule of [...byRule.keys()].sort()) push(guardRow(hour, guard, rule, 0, byRule.get(rule)));
+        for (const rule of [...byRule.keys()].sort()) if (rule !== TOTAL_RULE) push(guardRow(hour, guard, rule, 0, byRule.get(rule)));
+        if (blocked > 0 && !byRule.has(UNSPECIFIED_RULE)) push(guardRow(hour, guard, UNSPECIFIED_RULE, 0, 0));
       } else if (blocked > 0) {
         push(guardRow(hour, guard, UNSPECIFIED_RULE, 0, blocked));
       }

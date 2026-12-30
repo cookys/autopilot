@@ -268,7 +268,7 @@ test('hook-usage systemd templates run the roll-only path hourly', () => {
   assert.match(service, /ExecStart=\/usr\/bin\/env bash @REPO_PATH@\/scripts\/dispatch-usage-push\.sh --roll-only/);
   // The metrics push rides the same hourly unit. The leading `-` is load-bearing: a failed send must
   // not mark the rollup service failed.
-  assert.match(service, /^ExecStart=-\/usr\/bin\/env node @REPO_PATH@\/scripts\/usage-metrics-push\.js$/m);
+  assert.match(service, /^ExecStart=-\/usr\/bin\/env timeout 60 node @REPO_PATH@\/scripts\/usage-metrics-push\.js$/m);
   assert.match(timer, /^Unit=hook-usage-rollup\.service$/m);
   assert.match(timer, /^OnCalendar=hourly$/m);
   assert.match(timer, /^Persistent=true$/m);

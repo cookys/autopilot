@@ -8,12 +8,13 @@
 // 21 times in ~2h; each re-dispatch used fresh prompt/diff temp files, so the
 // prompt_file-keyed duplicate count in wait-dispatch-results.js never matched).
 // The dedup key is fleet_task + reviewed head + reviewing house
-// (runner+model, the manifest `runner`/`model`), NOT the prompt file. A
-// second house reviewing the same head is independent evidence (root tools
-// need two non-author houses), so it is allowed; the same house re-reviewing
-// the same head is not. A new head after a fix is a different review and is
-// allowed; the same head is not. Callers that pass no --runner/--model fall
-// back to the task+head key.
+// (the manifest `runner` — one house is one runner; model does not
+// distinguish houses), NOT the prompt file. A second house reviewing
+// the same head is independent evidence (root tools need two non-author
+// houses), so it is allowed; the same house re-reviewing the same head
+// is not. A new head after a fix is a different review and is allowed;
+// the same head is not. Callers that pass no --runner fall back to the
+// task+head key.
 //
 // Refuse (exit 3, reason on stdout) when a prior manifest for the same
 // fleet_task+head is either:
@@ -68,12 +69,11 @@ function main() {
     if (o.selfRunId && row.run_id === o.selfRunId) continue;
     if (row.role !== 'reviewer') continue;
     if (row.fleet_task !== o.task || headOf(row) !== o.head) continue;
-    // Per-house key: a prior run by a different runner/model is independent
-    // evidence, not a duplicate. A prior manifest missing the named field
-    // cannot prove it is a different house, so it is treated as the same
-    // house (conservative: refuse) rather than skipped.
+    // Per-house key (runner only): a prior run by a different runner is
+    // independent evidence, not a duplicate. A prior manifest with a
+    // missing/empty runner cannot prove it is a different house, so it
+    // is treated as the same house (conservative: refuse).
     if (o.runner && typeof row.runner === 'string' && row.runner !== '' && row.runner !== o.runner) continue;
-    if (o.model && typeof row.model === 'string' && row.model !== '' && row.model !== o.model) continue;
     const ended = row.ended_epoch;
     const inFlight = ended === null || ended === undefined || ended === '' || Number(ended) === 0;
     if (inFlight && Number.isInteger(row.pid) && row.pid !== o.selfPid && pidAlive(row.pid)) {

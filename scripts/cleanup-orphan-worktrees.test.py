@@ -114,30 +114,20 @@ class TestExcludedRemote(unittest.TestCase):
 class TestFreshLiveness(unittest.TestCase):
     def test_fd_map_no_300_cap(self):
         with tempfile.TemporaryDirectory() as d:
-            files = []
+            proc_root = Path(d) / "proc"
+            work = Path(d) / "work"
+            work.mkdir()
+            targets = []
             for i in range(350):
                 p = Path(d) / f"f{i}.txt"
                 p.write_text("x")
-                files.append(str(p))
-            code = ("import sys, time\n"
-                    "fds = [open(p, 'rb') for p in sys.argv[1:]]\n"
-                    "time.sleep(30)\n")
-            proc = subprocess.Popen([sys.executable, "-c", code, *files],
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
-            try:
-                for _ in range(100):
-                    fd_map = mod.build_fd_map()
-                    if proc.pid in fd_map and len(fd_map[proc.pid][1]) >= 350:
-                        break
-                    import time; time.sleep(0.1)
-                self.assertIn(proc.pid, fd_map)
-                self.assertGreaterEqual(len(fd_map[proc.pid][1]), 350)
-                hits = mod.in_use(d, [], fd_map)
-                self.assertTrue(hits, "fd inside worktree must hit in_use")
-            finally:
-                proc.terminate()
-                proc.wait(timeout=10)
+                targets.append(str(p))
+            self._make_fake_pid(proc_root, 4242, work, targets)
+            _procs, fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertIn(4242, fd_map)
+            self.assertGreaterEqual(len(fd_map[4242][1]), 350)
+            hits = mod.in_use(str(work), [], fd_map)
+            self.assertTrue(hits, "fd inside worktree must hit in_use")
 
     @staticmethod
     def _make_fake_pid(proc_root, pid, cwd_target, fd_targets=()):
@@ -228,17 +218,11 @@ class TestFreshLiveness(unittest.TestCase):
 
     def test_fresh_liveness_cwd_hit(self):
         with tempfile.TemporaryDirectory() as d:
-            proc = subprocess.Popen(["sleep", "30"], cwd=d,
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
-            try:
-                procs, _fd_map = mod.fresh_liveness()
-                self.assertTrue(any(pid == proc.pid for pid, _, _ in procs))
-                self.assertTrue(mod.in_use(d, procs, _fd_map))
-            finally:
-                proc.terminate()
-                proc.wait(timeout=10)
-
+            proc_root = Path(d) / "proc"
+            self._make_fake_pid(proc_root, 4242, d)
+            procs, _fd_map = mod.fresh_liveness(str(proc_root))
+            self.assertTrue(any(pid == 4242 for pid, _, _ in procs))
+            self.assertTrue(mod.in_use(d, procs, _fd_map))
 
 # `python3 -m unittest scripts/cleanup-orphan-worktrees.test.py` converts
 # the path to module attr `...test`; provide it as a callable returning a suite.

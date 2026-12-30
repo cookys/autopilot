@@ -1259,6 +1259,30 @@ test('rollback route: S/M sizes still dispatch the local engines before the paid
   }
 });
 
+test('local fallback: every cloud engine full still lands on an idle local engine', () => {
+  // No pace rows and every paid subscription at its concurrent cap: the quota route
+  // used to return engine null here (178 replay rows); local engines are the fallback.
+  const res = selectEngine({
+    pace: priorityPace([]), role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+    env: { AUTOPILOT_DISPATCH_SIZE: 'S' },
+  });
+  assert.notEqual(res.engine, null, 'local fallback must pick an engine');
+  assert.equal(res.reason, 'local_fallback');
+  assert.equal(res.status, 'local_available');
+  assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine), `local engine, got ${res.engine}`);
+});
+
+test('local fallback: a fresh cloud reading still beats every local engine', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+  });
+  assert.equal(res.engine, 'codex');
+  assert.equal(res.reason, 'quota_score');
+});
+
 test('(h) endpoint readiness: glm has best slack (+30) but endpoint_not_ready -> another engine is chosen', () => {
   const pace = readFixture('glm-best-slack.json');
   const pools = loadPools();
@@ -3676,7 +3700,8 @@ test('unknown grok reading + probe fails -> grok stays unknown and is not select
       AUTOPILOT_GROK_PROBE_FILE: path.join(dir, 'grok.json'),
       HOME: dir,
     }));
-    assert.equal(res.engine, null);
+    assert.equal(res.reason, 'local_fallback', 'no cloud candidate: an idle local engine rescues the pick');
+    assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine));
     const grokCand = res.candidates.find((c) => c.engine === 'grok');
     assert.equal(grokCand.reason, 'unknown');
   } finally {
@@ -3702,7 +3727,8 @@ test('fresh failed grok probe cache -> fake bin is not run again', () => {
       HOME: dir,
     }));
     assert.equal(fs.existsSync(stamp), false);
-    assert.equal(res.engine, null);
+    assert.equal(res.reason, 'local_fallback', 'no cloud candidate: an idle local engine rescues the pick');
+    assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine));
     const grokCand = res.candidates.find((c) => c.engine === 'grok');
     assert.equal(grokCand.reason, 'unknown');
   } finally {
@@ -3714,10 +3740,10 @@ test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', ()
   const res = spawnSync('node', [CLI, '--role', 'implementer', '--pace', MISSING_PACE, '--json'], {
     encoding: 'utf8',
   });
-  assert.equal(res.status, 3);
+  assert.equal(res.status, 0);
   const parsed = JSON.parse(res.stdout);
-  assert.equal(parsed.engine, null);
-  assert.equal(parsed.reason, 'pace_unknown');
+  assert.equal(parsed.reason, 'local_fallback', 'no pace reading at all: an idle local engine rescues the pick');
+  assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(parsed.engine));
 });
 
 // ---- general behind-pace preference (Fleet-Task 01M8NB95C6YD00CKJR5AZ8T52T) ----
@@ -4067,7 +4093,7 @@ test('(route5b 1) a 100% unreset 5-hour window blocks an engine with a weekly re
 
   const blocked = { ...pace(), five_hour: { codex: { used_pct: 100, resets_at_ms: nowMs + 3600 * 1000 } } };
   const res = selectEngine({ ...base, pace: blocked });
-  assert.equal(res.engine, null, 'the 5-hour window is full and unreset: codex is not dispatched either');
+  assert.equal(res.reason, 'local_fallback', 'the 5-hour window is full and unreset: codex is not dispatched either');
   assert.equal(res.candidates.find((c) => c.engine === 'codex').reason, 'five_hour_full');
 
   // Negative controls: not full, or already reset — the engine stays pickable.
@@ -4106,7 +4132,7 @@ test('(route5b 2) a capped subscription at its cap is blocked even when a fresh 
   assert.equal(free.reason, 'paid_subscription_free_slot');
 
   const atCap = selectEngine({ ...base, pace, paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }) });
-  assert.equal(atCap.engine, null, 'the subscription is at its cap of 1: minimax is not picked through its reading');
+  assert.equal(atCap.reason, 'local_fallback', 'the subscription is at its cap of 1: minimax is not picked through its reading');
   assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
 });
 
@@ -4309,7 +4335,7 @@ test('claude-native fallback: no known candidate + unconfirmed -> engine null wi
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       env: { HOME: emptyHome },
     });
@@ -4331,7 +4357,7 @@ test('claude-native fallback: no known candidate + confirmed_at in config -> cla
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       env: { HOME: home },
     });
@@ -4357,7 +4383,7 @@ test('claude-native fallback: no feed and no role_models falls back to claude-so
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
       roles,
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       claudeNativeConfirmed: true,
       env: { HOME: home },
@@ -4382,7 +4408,7 @@ test('claude-native fallback: future confirmed_at stays unconfirmed even when --
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       now: new Date(Date.now() + 2 * 86400000),
       env: { HOME: home },
@@ -4404,7 +4430,7 @@ test('claude-native fallback: excluded claude-native returns engine null with ex
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: `${loadRoles().implementer.join(',')},claude-native`,
+      exclude: `${[...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(',')},claude-native`,
       checkEndpoint: allEndpointsReady,
       env: { HOME: home },
     });
@@ -4433,7 +4459,9 @@ test('claude-native fallback: excludeFamily anthropic bars the confirmed fallbac
   const r = selectEngine({
     pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
     role: 'implementer',
-    exclude: loadRoles().implementer.join(','),
+    // Local engines are a last-resort fallback now; exclude them too so this test
+    // still pins the claude-native family bar, not the local tier.
+    exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
     excludeFamily: 'anthropic',
     checkEndpoint: allEndpointsReady,
     claudeNativeConfirmed: true,

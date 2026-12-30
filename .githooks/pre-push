@@ -222,11 +222,14 @@ fi
 __LL="$REPO_ROOT/scripts/layout-lint.js"
 if [ -r "$__LL" ] && command -v node >/dev/null 2>&1; then
   __ll_run=0
+  __ll_whole=0
+  __ll_all=()
   while read -r __ll_lref __ll_lsha __ll_rref __ll_rsha; do
     [ -z "${__ll_lsha:-}" ] && continue
     echo "$__ll_lsha" | grep -qE '^0+$' && continue
     case "${__ll_rref:-}" in refs/tags/archive/*) continue ;; esac
     __ll_base=""
+    __ll_diff_ok=1
     __ll_known=1
     if echo "${__ll_rsha:-}" | grep -qE '^0+$'; then
       __ll_base="$(git -C "$REPO_ROOT" rev-parse --verify --quiet origin/HEAD 2>/dev/null || true)"
@@ -238,18 +241,49 @@ if [ -r "$__LL" ] && command -v node >/dev/null 2>&1; then
     fi
     if [ "$__ll_known" -eq 0 ]; then
       __ll_run=1
+      __ll_whole=1
       break
     fi
-    __ll_names="$(git -C "$REPO_ROOT" diff --diff-filter=AR --name-only "$__ll_base" "$__ll_lsha" 2>/dev/null)" || __ll_names="__undetermined__"
-    if [ -n "$__ll_names" ]; then
+    # Write the diff to a temp file first: a process substitution's exit
+    # status cannot be checked, so a failed diff would look like an empty
+    # (lint-skipping) range.
+    __ll_tmp="$(mktemp)"
+    if git -C "$REPO_ROOT" -c core.quotepath=false diff --diff-filter=AR --name-only -z "$__ll_base" "$__ll_lsha" > "$__ll_tmp" 2>/dev/null; then
+      while IFS= read -r -d '' __ll_name; do
+        [ -n "$__ll_name" ] && __ll_all+=("$__ll_name")
+      done < "$__ll_tmp"
+      rm -f "$__ll_tmp"
+    else
+      rm -f "$__ll_tmp"
+      __ll_diff_ok=0
+    fi
+    if [ "${__ll_diff_ok:-1}" -eq 0 ]; then
+      # Range undetermined: never judge a sentinel as a file; whole-tree scan.
       __ll_run=1
+      __ll_whole=1
       break
+    fi
+    if [ "${#__ll_all[@]}" -gt 0 ]; then
+      __ll_run=1
     fi
   done <<< "$__PUSH_STDIN"
   if [ "$__ll_run" -eq 1 ]; then
-    if ! __ll_out="$(cd "$REPO_ROOT" && node "$__LL" 2>&1)"; then
-      printf '\n\033[1mlayout-lint: push blocked\033[0m\n%s\n\n' "$__ll_out" >&2
-      exit 1
+    if [ "$__ll_whole" -eq 1 ] || [ "${#__ll_all[@]}" -eq 0 ]; then
+      # Range undetermined (or empty): fall back to the whole-tree scan.
+      if ! __ll_out="$(cd "$REPO_ROOT" && node "$__LL" 2>&1)"; then
+        printf '\n\033[1mlayout-lint: push blocked\033[0m\n%s\n\n' "$__ll_out" >&2
+        exit 1
+      fi
+    else
+      # Only the files this push adds or renames are judged: a pre-existing
+      # un-allowlisted file must not block a push that did not add it.
+      # Deduplicate on NUL boundaries so filenames containing newlines stay
+      # one argument.
+      mapfile -d '' -t __ll_all < <(printf '%s\0' "${__ll_all[@]}" | sort -z -u)
+      if ! __ll_out="$(cd "$REPO_ROOT" && node "$__LL" --only "${__ll_all[@]}" 2>&1)"; then
+        printf '\n\033[1mlayout-lint: push blocked\033[0m\n%s\n\n' "$__ll_out" >&2
+        exit 1
+      fi
     fi
   fi
 fi

@@ -3128,10 +3128,16 @@ if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
     # below; if flock is unavailable the guard still runs unlocked.
     _guard_lock_file="$RUNS_DIR_ENSURED/.review-inflight-$(printf '%s' "$REVIEW_FLEET_TASK_ID" | tr -c 'A-Za-z0-9._-' '-')-$(printf '%s' "$_guard_head" | tr -c 'A-Za-z0-9._-' '-').lock"
     _guard_lock_held=""
-    if command -v flock >/dev/null 2>&1 && exec 9>"$_guard_lock_file" 2>/dev/null && flock -x 9 2>/dev/null; then
-      _guard_lock_held=1
-    else
-      exec 9>&- 2>/dev/null || true
+    if command -v flock >/dev/null 2>&1; then
+      # Save stderr first: `exec 9>file 2>/dev/null` would otherwise
+      # permanently redirect this shell's stderr for the whole dispatch.
+      exec 3>&2
+      if exec 9>"$_guard_lock_file" 2>/dev/null && flock -x 9 2>/dev/null; then
+        _guard_lock_held=1
+      else
+        exec 9>&- 2>/dev/null || true
+      fi
+      exec 2>&3; exec 3>&-
     fi
     _guard_reason="$(node "$_REVIEW_SELF_DIR/lib/review-inflight-guard.js" \
       --runs-dir "$RUNS_DIR_ENSURED" --fleet-task "$REVIEW_FLEET_TASK_ID" \

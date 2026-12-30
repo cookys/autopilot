@@ -181,6 +181,25 @@ test('refresh clear keeps the marker when the target file is not writable, so a 
   assert.ok(!fs.existsSync(path.join(dir, 'operator-line.json')));
 });
 
+test('refresh clear preserves the original file permissions', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const file = path.join(dir, 'SHOWCASE.json');
+  fs.chmodSync(file, 0o600);
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+  });
+  assert.strictEqual(out.cleared, true, JSON.stringify(out));
+  assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.ok(!fs.existsSync(path.join(dir, 'operator-line.json')));
+  assert.ok(!fs.readdirSync(dir).some((n) => n.endsWith('.bak-' + process.pid) || n.includes('.tmp-')),
+    'no temp or marker-backup residue');
+});
+
 test('publishShowcaseDir resolves a relative dir to absolute before setting cwd', () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-rel-'));
   fs.mkdirSync(path.join(parent, 'demo'));

@@ -112,10 +112,8 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
     data = JSON.parse(raw);
   } catch { return { written: false, cleared: false }; }
   let marker;
-  let markerRaw;
   try {
-    markerRaw = fs.readFileSync(sidecar, 'utf8');
-    marker = JSON.parse(markerRaw);
+    marker = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
   } catch { marker = null; }
   if (!data || !Array.isArray(data.log) || data.log.length === 0
     || !marker || data.log[0] !== marker.sentence) {
@@ -129,25 +127,34 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
     return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
   }
   data.log = data.log.slice(1);
-  // Remove the marker BEFORE writing: if the marker cannot be removed, abort
-  // with the file untouched, so a shifted log is never left with its marker
-  // still present (which would let the next clear delete one entry too many).
+  // Move the marker aside BEFORE writing (rename, not delete): if the move
+  // fails, abort with the file untouched, so a shifted log is never left with
+  // its marker still present (which would let the next clear delete one entry
+  // too many). Keeping it as a rename backup also makes restore allocation-free
+  // on a failed write, so a full disk cannot strand the entry markerless.
+  const markerBak = `${sidecar}.bak-${process.pid}`;
   try {
-    fs.rmSync(sidecar);
+    fs.renameSync(sidecar, markerBak);
   } catch (error) {
     return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
   }
   // Atomic write (temp + rename): a failed write never leaves a partially
-  // written file. On failure, restore the marker so the clear can be retried.
+  // written file. Preserve the original permissions on the replacement.
   const tmp = `${file}.tmp-${process.pid}`;
+  let origMode;
+  try { origMode = fs.statSync(file).mode & 0o777; } catch { origMode = null; }
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    if (origMode !== null) fs.chmodSync(tmp, origMode);
     fs.renameSync(tmp, file);
   } catch (error) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    try { fs.writeFileSync(sidecar, markerRaw, 'utf8'); } catch { /* best effort */ }
+    try { fs.renameSync(markerBak, sidecar); } catch { /* best effort */ }
     return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
   }
+  // The entry is already cleared; a leftover backup is inert (nothing reads
+  // *.bak-*), so a removal failure here does not block the clear.
+  try { fs.rmSync(markerBak, { force: true }); } catch { /* best effort */ }
   return { written: true, cleared: true };
 }
 

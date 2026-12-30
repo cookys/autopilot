@@ -1272,3 +1272,54 @@ test('machine handoff write fails: bounded retries, then exhaustion takes the cl
     assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
   } finally { rm(t.sb); }
 });
+
+test('machine handoff written but unconfirmed: later Stop re-checks, confirms, then clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    // Fire in the future: the machine note's ts is always older, so noteCovers never confirms.
+    const future = Date.now() + 3600_000;
+    writeState(t.sb, 'unconfirmed', { calls: 1, lastContext: 200000, landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    assert.ok(prompts(stop(t.sb, 'unconfirmed', t.env)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(t.sb, 'unconfirmed', t.env)) >= 1, 'second prompt');
+    const r3 = stop(t.sb, 'unconfirmed', t.env);
+    assert.strictEqual(prompts(r3), 0, 'third Stop writes machine handoff');
+    let mh = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'unconfirmed.json'), 'utf8')).machineHandoff;
+    assert.strictEqual(mh.ok, true, 'write succeeded');
+    assert.strictEqual(mh.confirmed, false, 'same-Stop re-check did not confirm');
+    assert.strictEqual(t.argv().length, 0, 'no clear while unconfirmed');
+    // Fire moves into the past (e.g. re-recorded): the next Stop must re-check and clear, not return on ok.
+    const file = path.join(t.sb.stateDir, 'unconfirmed.json');
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    st.landFire.t2.at = 1000;
+    fs.writeFileSync(file, JSON.stringify(st));
+    const r4 = stop(t.sb, 'unconfirmed', t.env);
+    assert.strictEqual(prompts(r4), 0, 're-check Stop: no prompt');
+    const st2 = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.strictEqual(st2.landFire.t2.done, true, 'fire closed by the clear');
+    assert.strictEqual(t.argv().length, 3, 'later Stop takes the clear path instead of returning on ok');
+  } finally { rm(t.sb); }
+});
+
+test('machine handoff written but never confirmed: bounded re-checks, exhaustion clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const future = Date.now() + 3600_000;
+    writeState(t.sb, 'never-confirmed', { calls: 1, lastContext: 200000, landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    stop(t.sb, 'never-confirmed', t.env);
+    stop(t.sb, 'never-confirmed', t.env);
+    const mh = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'never-confirmed.json'), 'utf8')).machineHandoff;
+    stop(t.sb, 'never-confirmed', t.env); // write, attempts 1, unconfirmed
+    assert.strictEqual(mh().attempts, 1);
+    assert.strictEqual(mh().confirmed, false);
+    stop(t.sb, 'never-confirmed', t.env); // re-check, attempts 2
+    assert.strictEqual(mh().attempts, 2);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    stop(t.sb, 'never-confirmed', t.env); // re-check, attempts 3
+    assert.strictEqual(mh().attempts, 3);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    const r = stop(t.sb, 'never-confirmed', t.env);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(mh().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
+});

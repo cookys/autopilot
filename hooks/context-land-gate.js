@@ -604,11 +604,31 @@ function main() {
     // times in total; after that the existing clear path runs anyway (bounded, never stuck).
     const MACHINE_MAX_ATTEMPTS = 3;
     const prevAttempt = st.machineHandoff && st.machineHandoff.tier === top ? st.machineHandoff : null;
-    if (prevAttempt && prevAttempt.ok) return; // stored already; the landed path above owns the clear
-    if (prevAttempt && !prevAttempt.ok && (prevAttempt.attempts || 0) >= MACHINE_MAX_ATTEMPTS) {
+    // ok alone is not done: a write that the same-Stop re-check did not confirm (confirmed === false)
+    // must keep re-checking on later Stops, bounded by the same attempts cap.
+    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed !== false) return; // confirmed; landed path owns the clear
+    function confirmMachineNote(seat) {
+      invalidateGateMemo();
+      const g2 = gateForSeat(seat);
+      if (g2 && lib.noteCovers(st, g2, newestFireAt)) { gate = g2; landed = g2.path; return true; }
+      return false;
+    }
+    if (prevAttempt && (prevAttempt.attempts || 0) >= MACHINE_MAX_ATTEMPTS) {
       st.machineHandoff = { ...prevAttempt, exhausted: true };
       fs.writeFileSync(stateFile, JSON.stringify(st));
       handleLanded(Date.now());
+      return;
+    }
+    if (prevAttempt && prevAttempt.ok && prevAttempt.confirmed === false) {
+      const seat = prevAttempt.seat || seatName;
+      if (seat && confirmMachineNote(seat)) {
+        st.machineHandoff = { ...prevAttempt, confirmed: true };
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+        handleLanded();
+        return;
+      }
+      st.machineHandoff = { ...prevAttempt, attempts: (prevAttempt.attempts || 0) + 1 };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
     let ok = false;
@@ -639,15 +659,27 @@ function main() {
         } catch { ok = false; }
       }
     }
-    st.machineHandoff = { tier: top, at: new Date().toISOString(), ok, attempts: (prevAttempt ? (prevAttempt.attempts || 0) : 0) + 1 };
-    fs.writeFileSync(stateFile, JSON.stringify(st));
-    if (!ok) { seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed'); return; }
-    // Stored: clear in this same Stop. Re-check the store fresh (the memo predates the write).
+    const attempts = (prevAttempt ? (prevAttempt.attempts || 0) : 0) + 1;
+    if (!ok) {
+      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok, confirmed: false, attempts, seat: storeSeatName };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
+      seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'machine-handoff-failed');
+      return;
+    }
+    // Stored: clear in this same Stop when a fresh re-check confirms a covering note;
+    // otherwise record unconfirmed and let later Stops re-check within the attempts cap.
     if (storeSeatName) {
-      invalidateGateMemo();
-      const g2 = gateForSeat(storeSeatName);
-      if (g2 && lib.noteCovers(st, g2, newestFireAt)) { gate = g2; landed = g2.path; handleLanded(); }
+      if (confirmMachineNote(storeSeatName)) {
+        st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: true, attempts, seat: storeSeatName };
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+        handleLanded();
+      } else {
+        st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: false, attempts, seat: storeSeatName };
+        fs.writeFileSync(stateFile, JSON.stringify(st));
+      }
     } else {
+      st.machineHandoff = { tier: top, at: new Date().toISOString(), ok: true, confirmed: true, attempts, seat: null };
+      fs.writeFileSync(stateFile, JSON.stringify(st));
       landed = paths[0];
       handleLanded();
     }

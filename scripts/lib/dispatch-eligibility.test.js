@@ -178,6 +178,8 @@ test('live_service: title/body/done_when keyword refuses even when opted in; nev
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '輪換憑證' }), ctx).reason, 'live_service', '憑證 is a live_service keyword')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: 'root 設定' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, done_when: '線上寫入完成' }), ctx).reason, 'live_service')
+  assert.deepEqual(eligibilityVerdict(row({ refill_ok: true, done_when: ['重啟線上服務後讀回'] }), ctx), { ok: false, reason: 'live_service' }, 'array done_when keyword refuses (ok:false)')
+  assert.deepEqual(eligibilityVerdict(row({ refill_ok: true, done_when: [{ text: '重啟線上服務後讀回' }] }), ctx), { ok: false, reason: 'live_service' }, 'array of {text} done_when refuses (ok:false)')
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }), ctx).reason, 'no_refill_optin', 'opt-in is checked before live_service')
 })
 

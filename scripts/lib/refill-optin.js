@@ -166,7 +166,7 @@ function refillOkFilePath(env) {
 // to REFUSE. `row` may carry them at top level or under row.task.
 function liveServiceText(row) {
   const r = row && typeof row === 'object' ? (row.task && typeof row.task === 'object' ? row.task : row) : {}
-  return [r.title, r.body, r.done_when, r.doneWhen].filter((v) => typeof v === 'string').join('\n')
+  return [r.title, r.body].filter((v) => typeof v === 'string').concat(doneWhenItemTexts(row)).join('\n')
 }
 
 function isLiveService(row) {

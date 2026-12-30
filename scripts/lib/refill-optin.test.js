@@ -105,6 +105,14 @@ test('live_service scans title, body, done_when only', () => {
   assert.equal(isLiveService({ task: { title: '動線上服務', body: '' } }), true)
 })
 
+test('live_service scans structured (array / {items}) done_when, not just strings', () => {
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['重啟線上服務後讀回'] }), true, 'array done_when item refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: [{ text: '重啟線上服務後讀回' }] }), true, 'array of {text} items refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', doneWhen: { items: [{ text: '重啟線上服務後讀回' }] } }), true, '{items} doneWhen refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok', done_when: ['重啟線上服務'] } }), true, 'nested task array done_when refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['純讀回檢查'] }), false, 'clean array done_when never refuses')
+})
+
 test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(refillMark({ task_id: ID, refill_ok: false }, new Map([[ID, 'yes']])), 'out')
   assert.equal(refillMark({ task_id: ID }, new Map([[ID, 'no']])), 'out')

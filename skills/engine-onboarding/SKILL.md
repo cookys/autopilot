@@ -6,7 +6,6 @@ description: >
   Not for: scorecard scripts, new routing policies, model-family fit.
 ---
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # Engine Onboarding (heterogeneous lifecycle)
 

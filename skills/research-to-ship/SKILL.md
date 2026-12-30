@@ -6,7 +6,6 @@ description: >
   Not for: hands-off (→ ceo-agent), quick fix (→ dev-flow), research only (→ survey), stalemate (→ think-tank-dialectic).
 ---
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # research-to-ship — a topic → researched, reviewed, shipped
 

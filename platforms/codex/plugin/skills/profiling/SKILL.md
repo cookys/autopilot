@@ -6,7 +6,6 @@ description: >
   Not for: crashes (→ debug), slow test design (→ test-strategy).
 ---
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # Evidence-First Profiling
 

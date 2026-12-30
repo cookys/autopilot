@@ -6,7 +6,6 @@ description: >
   Not for: opinions (→ consult), hetero review (→ hetero-review), new workers (→ /l4–/l6).
 ---
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # Agent Call — persistent peer routing
 

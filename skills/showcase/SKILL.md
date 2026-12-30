@@ -6,7 +6,6 @@ description: >
   Not for: 一行就能講完的結果（直接回覆）；內部證據與 log（記在單上）。
 ---
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # showcase — 成果書架
 

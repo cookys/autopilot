@@ -44,7 +44,6 @@ Codex in this package does not provide `TaskCreate`, `TaskUpdate`, `TaskStop`, n
 branch/session, or a replacement graph. If an exact mapping is unavailable, stop with the existing
 precondition or abort receipt; do not invent another lifecycle authority.
 
-> 不選引擎：派工由呼叫端經 scripts/dispatch.js 或 scripts/resolve-dispatch.sh 依 scripts/lib/routing-table.json 決定，本檔不寫死引擎或順序。
 
 # finish-flow — the `finish` node checklist
 

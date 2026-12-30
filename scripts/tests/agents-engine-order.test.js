@@ -1,11 +1,12 @@
 'use strict';
 // Fleet-Task: 01MB00Q4N1XYQC8Z3HES2QKA5Y — engine-routing single path.
 //
-// Every agents/*.md and skills/*/SKILL.md body must route engine selection only
-// through scripts/dispatch.js or scripts/resolve-dispatch.sh, with the order
-// pointed only at scripts/lib/routing-table.json (foreman_order /
-// implementer_order). No body hardcodes engine/model lists, a custom routing
-// source table, or a hardcoded engine order.
+// No agents/*.md or skills/*/SKILL.md body hardcodes engine/model lists, a
+// custom routing source table, or a hardcoded engine order. Permitted sources
+// are scripts/lib/routing-table.json (foreman_order / implementer_order, and
+// the trio field used via scripts/resolve-dispatch.sh --role trio) reached
+// through scripts/dispatch.js or scripts/resolve-dispatch.sh. Files that do
+// not pick engines need no declaration.
 //
 // This test is read-only: it never modifies scripts/lib/routing-table.json or
 // references/model-routing.md (the latter is sync-model-routing.sh's canonical
@@ -22,10 +23,6 @@ const root = path.resolve(__dirname, '../..');
 
 const ROUTING_TABLE = 'scripts/lib/routing-table.json';
 const REF_MODEL_ROUTING = 'references/model-routing.md';
-
-// A body is compliant when it routes through one of the sanctioned paths, or
-// carries the standard 「不選引擎」note for files that do not pick engines.
-const ROUTER_MARKERS = ['resolve-dispatch.sh', 'dispatch.js', '不選引擎'];
 
 // Hardcoded engine-selection patterns forbidden in any scanned body.
 //  - model:*  the engine/model string list from the ticket.
@@ -153,13 +150,11 @@ test('no unregistered hardcoded engine-routing pattern in any agents/*.md or ski
   assert.deepStrictEqual(offenders, [], `unregistered hardcoded routing hits: ${offenders.join('; ')}`);
 });
 
-test('every scanned body routes through the sanctioned path or carries the 不選引擎 note', () => {
-  const missing = [];
-  for (const rel of scannedFiles()) {
-    const body = bodyOfRel(rel);
-    if (!ROUTER_MARKERS.some((m) => body.includes(m))) missing.push(rel);
+test('think-tank trio is a permitted routing-table source via --role trio', () => {
+  const body = bodyOfRel('skills/think-tank/SKILL.md');
+  for (const needle of ['scripts/resolve-dispatch.sh --role trio', 'scripts/lib/routing-table.json', 'trio', 'available:true']) {
+    assert.ok(body.includes(needle), `skills/think-tank/SKILL.md body must reference permitted source ${needle}`);
   }
-  assert.deepStrictEqual(missing, [], `bodies with no resolver/dispatch reference and no 不選引擎 note: ${missing.join(', ')}`);
 });
 
 test('ALLOW entries are live: file scanned and pattern registered', () => {

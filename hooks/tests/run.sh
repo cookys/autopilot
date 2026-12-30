@@ -1213,6 +1213,21 @@ if [ "${#SKIPPED_TESTS[@]}" -gt 0 ]; then
   echo "⚠️  ${#SKIPPED_TESTS[@]} suite(s) reported a SKIP (ran but asserted nothing; green here is not coverage):"
   for t in "${SKIPPED_TESTS[@]}"; do echo "   - $t"; done
 fi
+# A bwrap SKIP means the sandbox-backed cases never ran on this host: that is
+# "not executed", not a pass. Failing here (one place, for every suite that
+# prints a `SKIP [...] bwrap ...` line, however it exited) stops a host that
+# cannot create namespaces from reporting those suites green. Non-bwrap
+# SKIPs keep the warning-only behaviour above.
+BWRAP_SKIPPED=()
+for t in "${SKIPPED_TESTS[@]}"; do
+  case "$t" in *[Bb]wrap*) BWRAP_SKIPPED+=("$t");; esac
+done
+if [ "${#BWRAP_SKIPPED[@]}" -gt 0 ]; then
+  echo "❌ ${#BWRAP_SKIPPED[@]} suite(s) SKIPped on bwrap (not executed, not a pass):" >&2
+  for t in "${BWRAP_SKIPPED[@]}"; do echo "   - $t" >&2; done
+  FAILED=$((FAILED + ${#BWRAP_SKIPPED[@]}))
+  FAILED_TESTS+=("BWRAP SKIP (not executed, not a pass): ${BWRAP_SKIPPED[*]}")
+fi
 if [ "$FAILED" -eq 0 ]; then
   echo "✅ ALL TESTS PASSED ($TOTAL test files)"
   exit 0

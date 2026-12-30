@@ -78,9 +78,9 @@ the `quality-pipeline` doc step.
 
 Read `.claude/dispatch-config.md` → `## Doc Drift Audit` chain. Pick the first available entry.
 
-1. **A project-supplied auditor** (e.g. a Claude-Code `Workflow` script the project ships at
-   `.claude/workflows/doc-*.js`, or a project skill). Use it only if its tool is available —
-   the `Workflow` tool is **Claude-Code-only**, so this is a fast path, not a requirement.
+1. **A project-supplied auditor** (e.g. a project-provided skill or a dispatch check script
+   the project ships). Only portable, native/scripted checks qualify — do NOT depend on the
+   `Workflow` tool, which is **disabled** (`disableWorkflows` + `permissions.deny`).
 2. **`native`** (always available, the portable default): fan out subagents yourself via the
    `## Parallel Dispatch` chain (or one Task call per domain). This is the canonical path and
    works on every platform.
@@ -137,7 +137,7 @@ Apply fixes as a normal edit + review pass (this skill does not edit for you).
 |-------|-------|
 | Run **full** mode on every commit | full is periodic / big-change only; default to scoped |
 | Make doc accuracy a blocking quality gate | it's a doc-sync aid, orthogonal to build/test |
-| Hard-depend on the `Workflow` tool | `Workflow` is CC-only; `native` dispatch is the portable default |
+| Depend on a disabled tool (`Workflow` / `ReportFindings` / `ScheduleWakeup` / `NotebookEdit`) | `native` dispatch / fleet watch — these tools are disabled (`disableWorkflows` + `permissions.deny`) |
 | Trust finder output without the verify step | adversarial verify kills false positives — never skip it |
 | Auto-edit specs to match code | specs may encode intent — STALE → fix, design-target → mark + BACKLOG |
 | Report raw findings without grading | group by WRONG/STALE/MISSING; surface uncertain separately |

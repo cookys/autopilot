@@ -16660,6 +16660,23 @@ _hf_local=0
 [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _hf_local=1
 if [ "$_hf_local" -eq 0 ] && [ -n "${ENDPOINT:-}" ] && local_sandbox_endpoint_listed "$ENDPOINT"; then _hf_local=1; fi
 case "${ENDPOINT_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+
+# host_fact (主機事實) blocks only China models (PM boundary 01MB00808BXXEPXXXA2M7PFBYX):
+# kimi/minimax/glm/deepseek/qwen by endpoint or model name. codex/agy are not China
+# models: pass, one log line. Key/secret categories are untouched either way.
+_hf_cn=0
+case "$(printf '%s %s' "${ENDPOINT:-}" "${MODEL:-}" | tr '[:upper:]' '[:lower:]')" in
+  *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) _hf_cn=1 ;;
+esac
+case "${RUNNER:-}" in
+  codex|agy)
+    if [ "$_hf_cn" -eq 0 ]; then
+      printf 'outbound-scan: host_fact skipped for %s (non-China model; key checks unchanged)\n' "$RUNNER" >&2
+      _hf_local=1
+    fi
+    ;;
+esac
+unset _hf_cn
 _HF_FLAGS=""; [ "$_hf_local" -eq 0 ] && _HF_FLAGS="--host-facts"
 unset _hf_local
 outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_HF_FLAGS"; _os_rc=$?

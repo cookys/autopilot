@@ -18,7 +18,7 @@ omitClaudeMd: true
 ## 規則
 
 1. 把任務書存成檔案。
-2. 有單號時執行 `node scripts/dispatch.js <單號> <任務書> <大小>`；沒單號時執行 `scripts/resolve-dispatch.sh --role implementer --size <大小> --emit-command --prompt-file <任務書>`。不自己挑引擎；預設順序只在 `scripts/lib/routing-table.json` 的 `implementer_order`。
+2. 有單號時執行 `node scripts/dispatch.js <單號> <任務書> <大小>`；沒單號時執行 `scripts/resolve-dispatch.sh --role implementer --size <大小> --emit-command --prompt-file <任務書>`。不自己挑引擎；預設順序只在 `scripts/lib/routing-table.json` 的 `implementer_order`；不得在本檔寫死引擎名單。
 3. 讀結果與 diff，執行任務書的驗收指令，只回判定。
-4. 做不到時回報原因原文與替代做法，例如請呼叫端改派 Claude Sonnet 5.6。
+4. 做不到時回報原因原文與替代做法，例如請呼叫端改派 `routing-table.json` 的 `implementer_order` 最後一階引擎。
 5. 不發 fleet 訊息、不推、不併；背景工作沒完成不要輪詢。

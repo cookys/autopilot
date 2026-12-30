@@ -133,7 +133,7 @@ test('>512MiB sparse file does not blow the string limit and still lists unused'
   fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T10:00:00.000Z', message: { content: [] } }) + '\n');
   // 稀疏擴充到 520MiB：整份讀成字串會撞 V8 上限，流式讀不受影響。
   fs.ftruncateSync(fd, 520 * 1024 * 1024);
-  fs.writeSync(fd, JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n', 520 * 1024 * 1024);
+  fs.writeSync(fd, '\n' + JSON.stringify({ timestamp: '2026-12-29T12:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'mcp__late__ping', input: {} }] } }) + '\n', 520 * 1024 * 1024);
   fs.closeSync(fd);
   const r = run(['--seat', 's', '--transcripts-dir', transcripts, '--skills-dir', skills,
     '--mcp-servers', 'fleet,late,never', '--days', '7', '--now', '2026-12-30T12:00:00.000Z', '--json']);

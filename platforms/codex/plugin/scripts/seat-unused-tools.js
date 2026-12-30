@@ -269,7 +269,7 @@ async function main(argv) {
   if (!Number.isFinite(nowMs)) throw new Error(`bad --now: ${args.now}`);
   const cutoffMs = nowMs - args.days * 24 * 60 * 60 * 1000;
 
-  const settings = loadSettings(args.settings);
+  const settings = args.settings && fs.existsSync(args.settings) ? loadSettings(args.settings) : {};
   const mcpUniverse = new Set(args.mcpServers || []);
   for (const k of Object.keys(settings.mcpServers || {})) mcpUniverse.add(k);
   const disabled = disabledFromSettings(settings);

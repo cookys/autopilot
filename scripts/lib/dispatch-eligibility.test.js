@@ -55,7 +55,11 @@ test('title and history classes come in order: no_title, escalation, wait_expire
   assert.equal(eligibilityVerdict(row({ title: '' }), CTX).reason, 'no_title')
   assert.equal(eligibilityVerdict(row({ title: '-- bad' }), CTX).reason, 'no_title')
   assert.equal(eligibilityVerdict(row({ title: 'Escalation: template', wait_opened_at_ms: 1 }), CTX).reason, 'escalation_template')
-  assert.equal(eligibilityVerdict(row({ wait_opened_at_ms: 1, comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'wait_expired')
+  assert.equal(eligibilityVerdict(row({ state: 'queued', wait_opened_at_ms: 1, waiting_on: 'task:01AAAAAAAAAAAAAAAAAAAAAAAA', comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'wait_expired')
+  // A historical wait stamp with the wait resolved (waiting_on empty) is not an
+  // active wait: the row stays pickable instead of being excluded forever.
+  assert.equal(eligibilityVerdict(row({ wait_opened_at_ms: 1, waiting_on: null }), CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ state: 'queued', wait_opened_at_ms: 1, waiting_on: null }), CTX).ok, true)
   assert.equal(eligibilityVerdict(row({ comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'last_fail')
 })
 

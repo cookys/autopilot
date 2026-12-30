@@ -70,7 +70,12 @@ function rowTitleReason(r) {
   const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null
   if (!title || title.startsWith('--')) return 'no_title'
   if (title.startsWith('Escalation:')) return 'escalation_template'
-  if (r.wait_opened_at_ms != null) return 'wait_expired'
+  // wait_opened_at_ms is a historical stamp: the hub writes it when a row first
+  // entered `waiting` and leaves it after the wait resolves (waiting_on cleared).
+  // A stamp alone is history, not an active wait — only a row still carrying a
+  // wait (waiting_on) is wait_expired. (01MATKAC9X5G9PBB9PMWDXQ44C: stamp-only
+  // rows were excluded forever, 18 live tickets including refill_ok=true ones.)
+  if (r.wait_opened_at_ms != null && hasWait(r.waiting_on)) return 'wait_expired'
   if (String(last?.text || '').startsWith('[fail:')) return 'last_fail'
   return null
 }

@@ -2329,4 +2329,67 @@ for n in 1 2 3 4 5 6 7; do
     assert_not_contains "$out" 'started=1' "seven pinned $n not started"
   fi
 done
+# ---- the pinned admission reads the ticket's own record (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -------------------
+# The pinned path already fetched `task show` for this ticket, and it now hands that record to the
+# merged-check: a merge whose commit was registered only in the PROGRESS TEXT is seen as merged
+# here too, instead of the ticket being dispatched a second time as "not done". No extra fleet
+# call — the show is the caller's. A sha that is not on origin/develop, and prose with no
+# 併/merge wording, are not merges: the pin stays startable and the round runs as before.
+# Negative controls: drop "$pinned_json" from the pinned candidate_is_startable call and PM-1 goes
+# red; let the merged-check count a sha that is not on origin/develop and PM-2 goes red.
+PM1="01PPPPPPPPPPPPPPPPPPPPPPPP"
+PM_DIR="$TEST_TMP/progress-merge"
+PM_REPO="$PM_DIR/repo"
+mkdir -p "$PM_DIR" "$PM_REPO"
+git -C "$PM_REPO" init -q -b develop
+git -C "$PM_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m initial
+git -C "$PM_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m "landed work"
+git -C "$PM_REPO" update-ref refs/remotes/origin/develop HEAD
+PM_MERGE="$(git -C "$PM_REPO" rev-parse HEAD)"
+PM_MERGE_SHORT="${PM_MERGE:0:8}"
+# A commit that exists but never reaches origin/develop, kept reachable by its own ref.
+PM_TREE="$(printf '' | git -C "$PM_REPO" hash-object -t tree --stdin)"
+PM_OFF="$(git -C "$PM_REPO" -c user.name=test -c user.email=t@t commit-tree -m "off develop" "$PM_TREE")"
+git -C "$PM_REPO" update-ref refs/heads/fix/pm-off "$PM_OFF"
+PM_OFF_SHORT="${PM_OFF:0:8}"
+pm_show() { # <progress line> -> the pinned ticket's show (no merge field, no [land], no Pinned:, no Used:)
+  printf '%s\n' '{"task":{"id":"'"$PM1"'","state":"open","title":"test","waiting_on":null,"refill_ok":true,"comments":[{"text":"'"$1"'"}]}}' > "$PM_DIR/show"
+}
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"'"$PM1"'","title":"test","state":"open","priority":"P0","refill_ok":true}]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') cat "$PM_DIR/show" ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+rm -f "$HOME/target-calls"
+# PM-1: the merge commit lives only in the progress text and IS on origin/develop. The pin is
+# refused as not startable; a pre-fix round would have dispatched it again.
+pm_show "已併 develop：$PM_MERGE_SHORT → 合併提交 $PM_MERGE_SHORT"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-pm --repo-root "$PM_REPO" --task "$PM1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'PM-1: the pinned progress-text merge refuses non-zero'
+assert_contains "$out" 'is not startable' 'PM-1: the refusal names the not-startable verdict'
+assert_file_absent "$HOME/target-calls" 'PM-1: a progress-text merge is not dispatched a second time'
+# PM-2 (counter-example): the same wording, but the commit is NOT on origin/develop. That is not a
+# merge: the pin stays startable and the round dispatches exactly as it did before.
+pm_show "已併 develop：$PM_OFF_SHORT → 合併提交 $PM_OFF_SHORT"
+rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-pm --repo-root "$PM_REPO" --task "$PM1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'PM-2: a commit off origin/develop does not refuse the pin'
+assert_contains "$out" "$PM1" 'PM-2: the off-develop ticket is still dispatched'
+assert_file_exists "$HOME/target-calls" 'PM-2: the off-develop ticket reached ticket-run'
+# PM-3 (counter-example): merge prose with no sha at all is also not a merge.
+rm -f "$HOME/target-calls"
+pm_show "等 reviewer 併進去再說"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-pm --repo-root "$PM_REPO" --task "$PM1" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'PM-3: merge prose with no sha does not refuse the pin'
+assert_file_exists "$HOME/target-calls" 'PM-3: the prose-only ticket reached ticket-run'
 finalize_test

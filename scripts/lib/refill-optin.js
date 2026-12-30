@@ -35,6 +35,23 @@ const path = require('path')
 // rotation (金鑰/憑證) both touch the running service, so both refuse (01MATKAC9X5G9PBB9PMWDXQ44C).
 const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線上', '重啟', '金鑰', '憑證']
 
+// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -------------------------------
+// The ONE non-auto-dispatch judgment (nonAutoDispatchKind below) recognises three more classes on
+// the SAME text pass — no second check, no second gate. Each hit is named on the verdict's
+// `detail` so the operator sees WHICH class refused:
+//   display_or_clock           改顯示卡 / 處理器時脈 — hardware or its clock/voltage setting
+//   branch_or_worktree_delete  刪分支 / 刪工作樹
+//   hetero_offload_title       標題以 hetero offload 開頭
+// The hardware and delete classes are LINE-scoped and exclusion-guarded: a mention is not a
+// request. 「修時脈顯示的錯字」 carries 時脈 but asks for a text fix, and a line about reading a
+// branch back carries 分支 but deletes nothing — both stay pickable.
+const HARDWARE_RE = /(顯示卡|gpu|時脈|時鐘|clock|頻率|freq|電壓|voltage|超頻|降頻|overclock|undervolt|tdp)/i
+// A line that is about WORDS, not hardware: the typo/text control class.
+const TEXT_FIX_RE = /(錯字|錯別字|typo|文案|字卡|拼寫|spelling|錯譯|翻譯|註解|注釋|說明文字|字串|文件名|readme|文件|doc\b)/i
+const DELETE_RE = /(刪|移除|清除|清掉|去除|delete|remove|prune|\bdrop\b|(?:^|\s)rm\s+-)/i
+const BRANCH_OBJECT_RE = /(分支|branch|工作樹|worktree|work\s?tree)/i
+const HETERO_OFFLOAD_TITLE_RE = /^\s*hetero[\s_-]+offload\b/i
+
 // Whether a row opts in. `list` is the parsed list map (id -> 'yes'|'no'|undefined)
 // or null when the list could not be read / is absent. Returns true only on a
 // definite opt-in; every other shape is false.
@@ -209,6 +226,38 @@ function isLiveService(row) {
   return LIVE_SERVICE_KEYWORDS.some((kw) => text.includes(kw))
 }
 
+// Which of the three human-only classes a row's text names, or null. PURE: one text pass,
+// line by line, so a line about WORDS (錯字/typo/文案/文件) never reads as a hardware request
+// and a line that only reads a branch back never reads as a delete. The title prefix is its
+// own class and is checked on the title alone (outer and nested task), never on the body.
+function humanOnlyKind(row) {
+  if (!row || typeof row !== 'object') return null
+  const titleOf = (r) => String((r && (r.title ?? (r.task && r.task.title))) || '')
+  if (HETERO_OFFLOAD_TITLE_RE.test(titleOf(row)) || HETERO_OFFLOAD_TITLE_RE.test(titleOf(row.task))) return 'hetero_offload_title'
+  const lines = liveServiceText(row).split('\n')
+  for (const line of lines) {
+    if (TEXT_FIX_RE.test(line)) continue
+    if (HARDWARE_RE.test(line)) return 'display_or_clock'
+    if (DELETE_RE.test(line) && BRANCH_OBJECT_RE.test(line)) return 'branch_or_worktree_delete'
+  }
+  return null
+}
+
+// THE one non-auto-dispatch judgment, extended (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): it
+// answers 'live_service' for the running-service keywords and one of the three human-only kind
+// names otherwise, or null when nothing refuses. `row` and `shown` are judged separately so an
+// empty field on one cannot hide the other's text — the same rule isLiveService already followed.
+// Callers keep ONE call site and render the kind from the return value.
+function nonAutoDispatchKind(row, shown) {
+  for (const r of [row, shown]) {
+    if (!r || typeof r !== 'object') continue
+    if (isLiveService(r)) return 'live_service'
+    const kind = humanOnlyKind(r)
+    if (kind) return kind
+  }
+  return null
+}
+
 // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): an unmarked ticket may be
 // auto-opened unless it EXPLICITLY says not to. Only this text refuses.
 const AUTO_OPEN_DENY_RE = /不要自動開|不要自動派|no[ _-]?auto[ _-]?refill|do[ _-]?not[ _-]?auto/i
@@ -219,6 +268,7 @@ function isAutoOpenDenied(row, shown) {
 
 module.exports = {
   LIVE_SERVICE_KEYWORDS,
+  HETERO_OFFLOAD_TITLE_RE,
   isRefillOptedIn,
   refillMark,
   hasCmdDoneWhen,
@@ -229,6 +279,8 @@ module.exports = {
   refillOkFilePath,
   liveServiceText,
   isLiveService,
+  humanOnlyKind,
+  nonAutoDispatchKind,
   isAutoOpenDenied,
   shownRefillOkDenied,
 }

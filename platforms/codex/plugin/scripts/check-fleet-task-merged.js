@@ -8,19 +8,50 @@
 // evidence: the id may appear mid-sentence in prose. A commit counts only when its full message carries
 // a line that is exactly `Fleet-Task: <id>`.
 //
-// usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--json]
+// The registered-merge fallback (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): a merge whose commit was never
+// registered in the ticket's merge field reads as "not done" and gets dispatched again. When the caller
+// hands the ticket over with `--task-show`, this script reads TWO more sources, in this order, and only
+// after the trailer grep came up empty:
+//   1. the merge field — a merge-shaped field on the task, else the `merge=<hex>` of the `[land]` line
+//      land-writeback.js posts. A sha here counts only when it resolves AND is an ancestor of --target.
+//   2. the progress text — only when the merge field is EMPTY. A line counts only when it says 併 or
+//      merge; from a qualifying line the sha after 合併提交 / `merge commit` wins, else every sha on the
+//      line in order. The first sha that resolves and is an ancestor of --target is the merge commit.
+// A sha that does not resolve, a sha that is not on --target, and a text with no 併/merge wording are
+// all "not merged": the caller keeps its original flow. Nothing here ever trusts prose alone.
+//
+// usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--task-show <file|->] [--json]
 //   --repo / --repo-root   repository to search (default cwd). Only that checkout is read.
 //   --target   branch the commit must be reachable from (default origin/develop)
-//   --json     print {"merged":bool,"task":"<id>","commits":["<sha>",...]} instead of the text line
+//   --task-show  raw `fleet task show <id> --json` stdout (a path, or `-` for stdin). Optional; without
+//              it the answer is the trailer grep alone, exactly as before.
+//   --json     print {"merged":bool,"task":"<id>","commits":["<sha>",...]} instead of the text line.
+//              The shape is byte-for-byte what it always was: the registered-merge fallback adds no
+//              key, so a reader pinned to the old three fields (hooks/tests/check-fleet-task-merged
+//              .test.sh asserts the whole line) stays green. Which source answered is visible
+//              through `commits`: empty means no source produced a merge.
 // exit: 3 merged (stdout lists the hit short shas), 0 not merged, 1 git failed, 2 usage/bad id.
 // A missing target ref is a git failure (exit 1). Callers that dispatch fail open on that.
 //
 // Node built-ins only. git runs through spawnSync with an argv array (never a shell).
 
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 
 const TASK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const DEFAULT_TARGET = 'origin/develop';
+// A git sha as it appears in ticket text: 7-40 hex, never longer (a 41+ run is a id, not a sha).
+const SHA_RE = /\b[0-9a-f]{7,40}\b/g;
+// The whole-value shape of the same token (a field value is the sha or nothing).
+const SHA_ONLY_RE = /^[0-9a-f]{7,40}$/;
+// The merge field shapes on a task row, most specific first.
+const MERGE_FIELD_KEYS = ['merge_commit', 'merged_commit', 'merge_sha', 'merged_sha', 'landed_commit', 'landed_sha', 'land_merge'];
+// The `[land]` line land-writeback.js posts: `[land] merge=<12 hex> target=… cleanup=… train=… …`.
+const LAND_MERGE_RE = /\[land\][^\n]*?\bmerge=([0-9a-f]{7,40})\b/i;
+// A progress line must SAY it merged: 併 (the character) or the word merge. Nothing else counts.
+const MERGE_WORDING_RE = /(併|merge|merged)/i;
+// The sha that follows this marker on the line is THE merge commit, ahead of any other sha on it.
+const MERGE_COMMIT_MARKER_RE = /(合併提交|合併 commit|merge commit|merged commit)\s*[:：]?\s*([0-9a-f]{7,40})/i;
 
 function oneLine(text) {
   return String(text).replace(/[\r\n]+/g, ' ').trim();
@@ -33,15 +64,96 @@ function gitEnv() {
   return env;
 }
 
+// ---- the ticket's own record (pure; no git, no fleet) -------------------------------------------------
+
+// Every string the ticket carries as prose: its comments and its progress field, in order. Ticket
+// text is UNTRUSTED data — it is only ever scanned for a sha, never executed.
+function showTextParts(show) {
+  const parts = [];
+  const task = show && typeof show === 'object' && show.task && typeof show.task === 'object' ? show.task : show;
+  if (!task || typeof task !== 'object') return parts;
+  if (Array.isArray(task.comments)) {
+    for (const c of task.comments) {
+      if (!c || typeof c !== 'object') continue;
+      const t = c.text ?? c.content ?? c.message;
+      if (typeof t === 'string') parts.push(t);
+    }
+  }
+  if (typeof task.progress === 'string') parts.push(task.progress);
+  return parts;
+}
+
+// The registered merge sha, or '' when the ticket never registered one: a merge-shaped field on the
+// task first, then the `merge=<hex>` of its `[land]` line.
+function registeredMergeSha(show) {
+  const task = show && typeof show === 'object' && show.task && typeof show.task === 'object' ? show.task : show;
+  if (!task || typeof task !== 'object') return '';
+  for (const key of MERGE_FIELD_KEYS) {
+    const v = task[key];
+    if (typeof v === 'string' && SHA_ONLY_RE.test(v.trim())) return v.trim();
+  }
+  for (const part of showTextParts(show)) {
+    const m = LAND_MERGE_RE.exec(part);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+// Candidate merge shas from the progress text, most likely first. A line only contributes when it
+// says 併 or merge; on such a line the sha after 合併提交 / `merge commit` leads, then the rest of
+// that line's shas in order, then the following lines'. Duplicates collapse, order is kept.
+function progressMergeShas(text) {
+  const out = [];
+  const push = (sha) => { if (sha && !out.includes(sha)) out.push(sha); };
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!MERGE_WORDING_RE.test(line)) continue;
+    const marked = MERGE_COMMIT_MARKER_RE.exec(line);
+    if (marked) push(marked[2]);
+    const rest = marked ? line.slice(0, marked.index) + line.slice(marked.index + marked[0].length) : line;
+    for (const m of rest.match(SHA_RE) || []) push(m);
+  }
+  return out;
+}
+
+// ---- git: does a sha actually sit on the target? --------------------------------------------------------
+
+// Resolve `sha` in the repo and ask whether it is an ancestor of `target`. Returns
+// { verdict: 'yes'|'no'|'unknown', sha }: `sha` is the resolved FULL object id on 'yes' (the
+// ticket text may carry an abbreviation, and the reminder must name one commit, not a prefix),
+// '' otherwise. An object that does not resolve, a target that cannot be read, or a failing git
+// is 'unknown' and NEVER a merge (the caller keeps its original flow).
+function shaOnTarget(repo, target, sha) {
+  const unknown = { verdict: 'unknown', sha: '' };
+  const rev = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', `${sha}^{commit}`], { encoding: 'utf8', env: gitEnv() });
+  if (rev.error || rev.status !== 0 || rev.signal) return unknown;
+  const full = String(rev.stdout || '').trim();
+  if (!/^[0-9a-f]{40}$/.test(full)) return unknown;
+  const anc = spawnSync('git', ['-C', repo, 'merge-base', '--is-ancestor', full, target], { encoding: 'utf8', env: gitEnv() });
+  if (anc.error || anc.signal) return unknown;
+  if (anc.status === 0) return { verdict: 'yes', sha: full };
+  if (anc.status === 1) return { verdict: 'no', sha: '' };
+  return unknown;
+}
+
 function main(argv) {
   let repo = process.cwd();
   let target = DEFAULT_TARGET;
   let json = false;
+  let taskShowFile = '';
   let taskId = '';
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { json = true; continue; }
+    if (a === '--task-show') {
+      const v = argv[++i];
+      if (v === undefined) {
+        process.stderr.write('check-fleet-task-merged: --task-show needs a value\n');
+        return 2;
+      }
+      taskShowFile = v;
+      continue;
+    }
     if (a === '--repo' || a === '--repo-root' || a === '--target') {
       const v = argv[++i];
       if (v === undefined) {
@@ -58,7 +170,7 @@ function main(argv) {
     positionals.push(a);
   }
   if (positionals.length !== 1) {
-    process.stderr.write('check-fleet-task-merged: usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--json]\n');
+    process.stderr.write('check-fleet-task-merged: usage: check-fleet-task-merged.js <26-char fleet task id> [--repo <dir> | --repo-root <dir>] [--target <ref>] [--task-show <file|->] [--json]\n');
     return 2;
   }
   taskId = positionals[0];
@@ -90,6 +202,35 @@ function main(argv) {
     if (message.split('\n').includes(trailerLine)) commits.push(record.slice(0, sep));
   }
 
+  if (commits.length === 0 && taskShowFile) {
+    // The registered-merge fallback. An unreadable show is simply no evidence: the answer stays
+    // "not merged" and the caller keeps its original flow.
+    let show = null;
+    try {
+      const raw = taskShowFile === '-'
+        ? (fs.readFileSync(0, 'utf8'))
+        : fs.readFileSync(taskShowFile, 'utf8');
+      const start = raw.indexOf('{');
+      const end = raw.lastIndexOf('}');
+      if (start !== -1 && end > start) show = JSON.parse(raw.slice(start, end + 1));
+    } catch { show = null; }
+    if (show && typeof show === 'object') {
+      const text = showTextParts(show).join('\n');
+      // 1. the merge field; 2. only when it is empty, the progress text.
+      const registered = registeredMergeSha(show);
+      const candidates = registered
+        ? [registered]
+        : progressMergeShas(text);
+      for (const sha of candidates) {
+        const placed = shaOnTarget(repo, target, sha);
+        if (placed.verdict === 'yes') {
+          commits.push(placed.sha);
+          break;
+        }
+      }
+    }
+  }
+
   if (commits.length > 0) {
     process.stdout.write(json
       ? JSON.stringify({ merged: true, task: taskId, commits }) + '\n'
@@ -102,4 +243,6 @@ function main(argv) {
   return 0;
 }
 
-process.exit(main(process.argv.slice(2)));
+if (require.main === module) process.exit(main(process.argv.slice(2)));
+
+module.exports = { showTextParts, registeredMergeSha, progressMergeShas, shaOnTarget, main };

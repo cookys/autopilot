@@ -6,7 +6,7 @@ const test = require('node:test')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, refillMark, hasCmdDoneWhen, defaultRefillEligible, isAutoOpenDenied, shownRefillOkDenied } = require('./refill-optin.js')
+const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, humanOnlyKind, nonAutoDispatchKind, refillMark, hasCmdDoneWhen, defaultRefillEligible, isAutoOpenDenied, shownRefillOkDenied } = require('./refill-optin.js')
 
 const ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
 const ID2 = '01BBBBBBBBBBBBBBBBBBBBBBBB'
@@ -111,6 +111,50 @@ test('live_service scans structured (array / {items}) done_when, not just string
   assert.equal(isLiveService({ title: 'ok', body: 'ok', doneWhen: { items: [{ text: '重啟線上服務後讀回' }] } }), true, '{items} doneWhen refuses')
   assert.equal(isLiveService({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok', done_when: ['重啟線上服務'] } }), true, 'nested task array done_when refuses')
   assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['純讀回檢查'] }), false, 'clean array done_when never refuses')
+})
+
+// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) --------------------------------
+// One kind per class, plus the similar-but-pickable control for each: a mention is not a
+// request, so the control stays eligible.
+test('humanOnlyKind: 改顯示卡 / 處理器時脈 refuses as display_or_clock', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '把顯示卡時脈降到預設值' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調整 processor clock 上限' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', done_when: ['降頻後讀回溫度'] }), 'display_or_clock')
+})
+
+test('humanOnlyKind: 「修時脈顯示的錯字」 is a text fix and stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: '修時脈顯示的錯字', body: 'ok' }), null)
+  assert.equal(humanOnlyKind({ title: 'ok', body: '修時脈顯示的錯字' }), null)
+})
+
+test('humanOnlyKind: 刪分支 / 刪工作樹 refuses as branch_or_worktree_delete', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '合併後刪分支' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'remove the stale worktree' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', done_when: ['prune 已併分支'] }), 'branch_or_worktree_delete')
+})
+
+test('humanOnlyKind: reading a branch back is not a delete, stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '讀回分支是否存在' }), null)
+  assert.equal(humanOnlyKind({ title: 'ok', body: '確認 worktree 列表後寫回' }), null)
+})
+
+test('humanOnlyKind: a hetero offload title refuses, a mention inside a sentence does not', () => {
+  assert.equal(humanOnlyKind({ title: 'hetero offload 派工失敗重試', body: 'ok' }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: 'Hetero Offload 收尾', body: 'ok' }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', task: { title: 'hetero offload 結果' } }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: '修 hetero offload 標題的錯字', body: 'ok' }), null)
+  assert.equal(humanOnlyKind({ title: 'offload hetero 派工', body: 'ok' }), null)
+})
+
+test('nonAutoDispatchKind: ONE call answers live_service and the three kinds, and null when clean', () => {
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '重啟線上服務' }, null), 'live_service')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '改顯示卡時脈' }, null), 'display_or_clock')
+  assert.equal(nonAutoDispatchKind(null, { title: 'ok', body: '刪分支' }), 'branch_or_worktree_delete')
+  assert.equal(nonAutoDispatchKind({ title: 'hetero offload x', body: 'ok' }, null), 'hetero_offload_title')
+  // An empty field on the queue row must not hide the show body (the rule isLiveService followed).
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '' }, { title: 'ok', body: '輪換憑證' }), 'live_service')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: 'ok' }, { title: 'ok', body: 'ok' }), null)
+  assert.equal(nonAutoDispatchKind(null, null), null)
 })
 
 test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {

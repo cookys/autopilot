@@ -32,8 +32,10 @@
 // `extra` carries exactly what the callers' output formats need: `state` for
 // state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
 // `detail` for no_refill_optin (the WHY: refill_ok_unmarked / refill_ok_false /
-// refill_ok_non_boolean / refill_optin_unavailable),
-// and `skip` (the raw refillPickSkip object) for formatters that render from it.
+// refill_ok_non_boolean / refill_optin_unavailable), `detail` for human_only (WHICH of the
+// three human-only classes matched: display_or_clock / branch_or_worktree_delete /
+// hetero_offload_title — Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174), and
+// `skip` (the raw refillPickSkip object) for formatters that render from it.
 // The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
 // through for the self-opened window. The module also hosts readFleetApprovals() at the
 // bottom — the ONE `fleet task approvals` reader the three dispatch-refill entries share —
@@ -63,7 +65,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isLiveService, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
+const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -175,9 +177,13 @@ function eligibilityVerdict(row, ctx) {
       // but its verdict never gates eligibility.
       try { c.approvals(effRow) } catch {}
     }
-    // Check the queue row and `task show` separately: an empty-string or null
-    // field on the queue row must not hide a live_service body from `show`.
-    if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
+    // THE one non-auto-dispatch judgment (refill-optin.js nonAutoDispatchKind): the
+    // live_service keywords and the three human-only classes (display card / processor
+    // clock, branch / worktree delete, `hetero offload` title) come out of the SAME call —
+    // no second check. The kind rides on `detail` so the operator sees which one refused.
+    const refusalKind = nonAutoDispatchKind(row, shown)
+    if (refusalKind === 'live_service') return { ok: false, reason: 'live_service' }
+    if (refusalKind) return { ok: false, reason: 'human_only', detail: refusalKind }
   }
   return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
@@ -193,6 +199,10 @@ function formatSkipLine(id, verdict) {
       return `refill: skip task=${id} reason=size_requires_plan size=${verdict.size}`
     case 'self_opened_recent':
       return `refill: skip task=${id} reason=self_opened_recent age_min=${verdict.ageMin}`
+    case 'human_only':
+      // The three human-only classes name themselves (01MB427QRVKEHJ0GDN8M23Z174): a bare
+      // reason=human_only would say a class matched without saying which one.
+      return `refill: skip task=${id} reason=human_only kind=${verdict.detail || 'unknown'}`
     default:
       return `refill: skip task=${id} reason=${verdict.reason}`
   }

@@ -238,7 +238,7 @@ test('a base on develop never stands in for a merge commit that is not there', (
   const off = commitOffDevelop(repo, 'off.txt', 'off develop').slice(0, 8);
   const file = path.join(HOME, 'cfm-base.json');
   t.after(() => rmSync(file, { force: true }));
-  for (const text of [`已併 develop：${base} → 合併提交 ${off}`, `還沒併，底 ${base}`, `not merged yet, base ${base}`, `merge blocked, base ${base}, branch ${off}`]) {
+  for (const text of [`已併 develop：${base} → 合併提交 ${off}`, `還沒併，底 ${base}`, `預計合併提交 ${base}，等待審查`, `not merged yet, base ${base}`, `merge blocked, base ${base}, branch ${off}`]) {
     writeFileSync(file, JSON.stringify({ task: { task_id: TASK, progress: text } }));
     const r = run(repo, ['--task-show', file]);
     assert.equal(r.status, 0, text);

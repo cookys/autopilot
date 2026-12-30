@@ -1837,6 +1837,12 @@ git -C "$HANDIN_REPO" update-ref refs/remotes/origin/develop "$HANDIN_T2" 2>/dev
 out="$(handin_run --json 2>/dev/null)"
 assert_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T2:0:7}" 'H-6b: the new merge commit is named'
 assert_not_contains "$(cat "$HANDIN_DIR/comments")" "${HANDIN_T1:0:7}" 'H-6b: the commit already reminded is not named again'
+# H-6b2: empty Pinned: / Used: placeholders are not evidence.
+rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
+handin_show "$HANDIN_TICKET" 'Pinned:\nUsed:'
+out="$(handin_run --json 2>/dev/null)"
+assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b2: an empty Pinned: is still missing'
+assert_contains "$(cat "$HANDIN_DIR/comments")" 'Used: 使用證據' 'H-6b2: an empty Used: is still missing'
 # H-6c: the ledger is lost, but the ticket already carries the reminder comment: nothing is posted again.
 rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_TICKET" "[refill] 已合併待交件：合併提交 $HANDIN_T1,$HANDIN_T2；還缺收件條件：無。"

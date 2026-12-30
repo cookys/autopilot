@@ -51,7 +51,7 @@ const LAND_MERGE_RE = /\[land\][^\n]*?\bmerge=([0-9a-f]{7,40})\b/i;
 // A progress line must SAY it merged: 併 (the character) or the word merge. Nothing else counts.
 const MERGE_WORDING_RE = /(併|merge|merged)/i;
 // A line that says the merge has NOT happened yet; its shas (a base, a branch tip) are no evidence.
-const NOT_MERGED_RE = /(未|沒|沒有|還沒|尚未|待|不|別|等|可以|準備|才能)再?(合)?併|(not|never)\s+(yet\s+)?(been\s+)?merged|unmerged|to be merged|before merge/i;
+const NOT_MERGED_RE = /(未|沒|沒有|還沒|尚未|待|不|別|等|可以|準備|才能)再?(合)?併|(not|never)\s+(yet\s+)?(been\s+)?merged|unmerged|to be merged|before merge|預計|預定|計畫|planned/i;
 // The sha that follows this marker on the line is THE merge commit, ahead of any other sha on it.
 const MERGE_COMMIT_MARKER_RE = /(合併提交|合併 commit|merge commit|merged commit)\s*[:：]?\s*([0-9a-f]{7,40})/i;
 const MERGED_CLAIM_RE = /(已合?併(?:進|入|到)?\s*(?:(?:origin\/)?[a-z][\w./-]*)?|merged\s+(?:as|at|in))\s*[:：]?\s*([0-9a-f]{7,40})\b/i;

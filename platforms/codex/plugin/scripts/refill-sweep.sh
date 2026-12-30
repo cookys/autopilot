@@ -2173,8 +2173,8 @@ const missing = [];
 const registered = /\[land\][^\n]*\bmerge=[0-9a-f]{7,40}/i.test(text)
   || ["merge_commit", "merged_commit", "merge_sha", "merged_sha"].some((k) => typeof task[k] === "string" && task[k].trim());
 if (!registered) missing.push("[land] 合併提交登記");
-if (!/Pinned:|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");
-if (!/^\s*Used:/m.test(text)) missing.push("Used: 使用證據");
+if (!/Pinned:[ \t]*\S|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");
+if (!/^\s*Used:[ \t]*\S/m.test(text)) missing.push("Used: 使用證據");
 const who = seat ? `請負責席 ${seat} 交件` : "請負責席交件";
 process.stdout.write(`[refill] 已合併待交件：合併提交 ${commits}；還缺收件條件：${missing.length ? missing.join("、") : "無"}。${who}。`);'
 handin_ledger_has() { # <id> <sha> -> 0 when this pair was already reminded

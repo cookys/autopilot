@@ -48,6 +48,8 @@ Classes the scan reports and what reap does with them:
 size with `scan --sizes`); the automatic path still never deletes branches
 without `--delete-branches` / `residue.delete_branches`.
 
+沒合併分支的處置和封存標籤照 PM repo `CLAUDE.md`「自動刪除只限已合併的 worktree 和分支」。`--delete-branches` 目前會先寫 `refs/archive/`；改好前不要用它。
+
 ## Sub-modes (doc pointers, code stays where it is)
 
 - [`scripts/reap-dispatch-branches.sh`](../../scripts/reap-dispatch-branches.sh) — preserve-first dispatch-branch scan/check/reap; deletes only contained branches (contract: `references/hetero-dispatch.md` § Managed root-run lifecycle).

@@ -29,7 +29,7 @@
 
 ## 權責內不到驗收不停
 
-不到驗收不停（全域「Done = used」）：已合併、live 釘在該 SHA、有實際使用證據。閘門類變更另需在 live 做一次反向探測（故意違規，確認擋得住）。
+完成定義照全域「Done = used」（本 repo：live 釘在該 SHA）。閘門類變更另需在 live 做一次反向探測（故意違規，確認擋得住）。
 
 ## How we work
 - 工作狀態只記在 fleet task：每張單只留開工、卡住、交件三則（改期併進當則），同輪多件合一則，小進度不另發訊息。
@@ -51,8 +51,8 @@
 - **平行 worktree 不共用相依目錄**：各自的 node_modules、venv、build 輸出，不用 symlink。
 - **commit 帶 trailer**：每個 commit 加 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 直接 commit 功能改動。
 - **合併**：`git merge --no-ff` 合進 develop，訊息寫審查結論和 tip 綠燈；main 只在 PM 給 go 後合；共用分支禁止 force-push 和改寫歷史。
-- **合併後當場清乾淨**（tier 0）：刪本地與遠端分支（`git branch -d`、`git push origin --delete`），`git worktree remove` 對應 worktree，最後 `git worktree prune`。
-- **不留孤兒**：長期沒 commit 又沒對應活單的分支或 worktree，只自動刪已合併、乾淨、沒人在用的；其餘通知原席，未合併一律不刪，刪前留 `refs/archive/` 本機參照。
+- **合併後當場清乾淨**（tier 0）：刪本地與遠端分支、移除對應 worktree，最後 `git worktree prune`。用共用刪除工具（`scripts/repo-residue-sweep.js`，遠端分支 `scripts/prune-merged-branch.js`，會記帳）；沒裝的地方用 `git worktree remove`，不加 `--force`。
+- **沒合併的分支**：照 PM repo `CLAUDE.md`「自動刪除只限已合併的 worktree 和分支」。
 - **不把 stash 當倉庫**：一輪結束還有未提交的工作，就在分支提交 WIP commit，不留 stash。
 - **live 只跑 pin 住的 sha 或 tag**，不跑分支最新 commit。換版走既有流程：每台主機先備份並記下 sha16，寫好回滾指令。
 - **測試不碰正式環境**：worktree 和測試一律用沙箱 HOME 或暫存目錄，不讀寫 live 的設定、狀態、憑證。
@@ -86,13 +86,13 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 ## Process rules
 
 - 閘門、檢查、hook、審查輪、流程規定：先答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節九條；審查新增檢查時要作者附第 1、5、6 條答案。
-- Mission graphs：node `verification_commands` 保持快且固定，絕不 `bash hooks/tests/run.sh`；整套 suite 在 campaign 合進 `develop` 前單獨跑一次，紅就不合。改封存過的 graph 會壞掉釘住的 digest。
+- Mission graphs：node `verification_commands` 保持快且固定，絕不 `bash hooks/tests/run.sh`；改封存過的 graph 會壞掉釘住的 digest。
 - Pre-merge：`affected-suites.js --base develop --fast --run`（上限 5 分鐘，exit 5 = 拆單）；`develop` 有動但 `git merge-tree` 乾淨可免重跑。`scripts/post-merge-suite.sh` 每個 release train 一次，不每張單跑；出現新紅就 revert 引進的那次合併。`QC-Verdict` 只算 first-parent 的 `develop`/`main` 合併，不算 lane commit。慢關卡開 fleet task：砍掉該輪點名的測試。
 - 合併關卡對被合併分支的尖端跑 `check-phase-review-receipt.js`，不是最後受審的 head；審後改產品碼要重審；到輪數上限只有 PM 裁定加 post-head 帳本能過（[`hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)）。
 - 沒有 hosted CI（操作員裁定）；suite 與合併關卡都在本機跑。
 - 不讀、不印、不複製憑證；派工子席給一次性 config 目錄，只種 `.credentials.json`，不用真的 `~/.claude`（[`references/hetero-dispatch.md`](references/hetero-dispatch.md)）；破壞性操作照全域 Red lines 分級。
 - SHIP-AS-IS 審過的分支在 suite 綠了就合進 `develop`，不批次囤合；逾 1 小時 `check-unmerged-ship.js` 會標。
-- CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；私有 repo 工作拒絕；本地名稱要在本地解析。
+- CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；本地名稱要在本地解析。哪些資料能給哪個模型照 PM repo `CLAUDE.md`「引擎」。
 
 ## Don't
 

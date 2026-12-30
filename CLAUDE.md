@@ -52,7 +52,7 @@
 - **commit 帶 trailer**：每個 commit 加 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 直接 commit 功能改動。
 - **合併**：`git merge --no-ff` 合進 develop，訊息寫審查結論和 tip 綠燈；main 只在 PM 給 go 後合；共用分支禁止 force-push 和改寫歷史。
 - **合併後當場清乾淨**（tier 0）：刪本地與遠端分支、移除對應 worktree，最後 `git worktree prune`。用共用刪除工具（`scripts/repo-residue-sweep.js`，遠端分支 `scripts/prune-merged-branch.js`，會記帳）；沒裝的地方用 `git worktree remove`，不加 `--force`。
-- **沒合併的分支**：照 PM repo `CLAUDE.md`「自動刪除只限已合併的 worktree 和分支」。
+- **沒合併的分支**：照 `~/.config/fleet-rules/shared-rules.md`「分支和 worktree」。
 - **不把 stash 當倉庫**：一輪結束還有未提交的工作，就在分支提交 WIP commit，不留 stash。
 - **live 只跑 pin 住的 sha 或 tag**，不跑分支最新 commit。換版走既有流程：每台主機先備份並記下 sha16，寫好回滾指令。
 - **測試不碰正式環境**：worktree 和測試一律用沙箱 HOME 或暫存目錄，不讀寫 live 的設定、狀態、憑證。
@@ -92,7 +92,7 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 - 沒有 hosted CI（操作員裁定）；suite 與合併關卡都在本機跑。
 - 不讀、不印、不複製憑證；派工子席給一次性 config 目錄，只種 `.credentials.json`，不用真的 `~/.claude`（[`references/hetero-dispatch.md`](references/hetero-dispatch.md)）；破壞性操作照全域 Red lines 分級。
 - SHIP-AS-IS 審過的分支在 suite 綠了就合進 `develop`，不批次囤合；逾 1 小時 `check-unmerged-ship.js` 會標。
-- CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；本地名稱要在本地解析。哪些資料能給哪個模型照 PM repo `CLAUDE.md`「引擎」。
+- CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；本地名稱要在本地解析。哪些資料能給哪個模型照 `~/.config/fleet-rules/shared-rules.md`「資料能給哪個模型」。
 
 ## Don't
 

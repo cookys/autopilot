@@ -8,7 +8,7 @@
 - **一件工作一條分支一個 worktree**：分支命名採 `feat/<slug>`、`fix/<slug>`、`chore/<slug>`、`docs/<slug>`（多階段可用 `<type>/v<version>-<short-name>`），自最新 `develop` 開出。hetero worktree 由派工鐵軌建立於 `<repo>/.claude/worktrees/`，以 `scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 僅供整合，不直接開發；換單時用 `git switch` 重用。
 - **不相依共用**：平行 worktree 各持獨立 `node_modules`、venv 與 build 輸出，不用 symlink。
 - **不把 stash 當倉庫**：一輪結束若有未完改動，提交 WIP commit，不使用 `git stash`。
-- **沒合併的分支**：照 PM repo `CLAUDE.md`「自動刪除只限已合併的 worktree 和分支」。
+- **沒合併的分支**：照 `~/.config/fleet-rules/shared-rules.md`「分支和 worktree」。
 
 ## 2. 合併前與合併後閘門
 
@@ -21,4 +21,4 @@
 ## 3. Live Pin、換版與 CN Gate
 
 - **Live 只跑 pin 住的 sha 或 tag**，不跑分支最新 commit；換版依既有流程先備份、記 sha16 並附回滾指令。
-- **憑證與 CN 閘門**：派工子行程僅給臨時設定目錄（只種子 `.credentials.json`），絕不給真實 `~/.claude`（見 `references/hetero-dispatch.md`）。CN gate 依端點營運商判定：受限雲端須在乾淨非 repo 沙箱內以潔淨簡報執行，本機名稱須本機解析；哪些資料能給哪個模型照 PM repo `CLAUDE.md`「引擎」。
+- **憑證與 CN 閘門**：派工子行程僅給臨時設定目錄（只種子 `.credentials.json`），絕不給真實 `~/.claude`（見 `references/hetero-dispatch.md`）。CN gate 依端點營運商判定：受限雲端須在乾淨非 repo 沙箱內以潔淨簡報執行，本機名稱須本機解析；哪些資料能給哪個模型照 `~/.config/fleet-rules/shared-rules.md`「資料能給哪個模型」。

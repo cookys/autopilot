@@ -76,7 +76,7 @@ function doneWhenItemTexts(src) {
     collect(src.doneWhenItems)
     collect(src.done_when)
     collect(src.doneWhen)
-    if (src.task && typeof src.task === 'object') collect(src.task.done_when_items), collect(src.task.done_when), collect(src.task.doneWhen)
+    if (src.task && typeof src.task === 'object') collect(src.task.done_when_items), collect(src.task.doneWhenItems), collect(src.task.done_when), collect(src.task.doneWhen)
   }
   return texts
 }

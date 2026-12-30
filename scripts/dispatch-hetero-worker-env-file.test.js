@@ -87,21 +87,51 @@ test('kill -9 of parent during worker: env file already deleted by loader child'
   const { h } = harness(FILES[0], `
 WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
 _worker_env_file_write || exit 10
-printf '%s\\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
-env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" bash -c 'sleep 30' &
+_worker_env_file_start_deleter
+printf '%s\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" bash -c 'printf "%s" "$$" > "$1"; sleep 30' _ "$(dirname "$0")/worker.pid" &
 wait`);
-  const child = cp.spawn("bash", [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
-  // wait for filepath record, then kill -9 parent (SIGKILL: no traps can run)
-  const fp = path.join(path.dirname(h), 'filepath');
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h);
+  const fp = path.join(dir, 'filepath'), wp = path.join(dir, 'worker.pid');
   const deadline = Date.now() + 5000;
-  while (!fs.existsSync(fp) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
-  assert.ok(fs.existsSync(fp), 'parent recorded env file path');
+  while ((!fs.existsSync(fp) || !fs.existsSync(wp)) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(fp) && fs.existsSync(wp), 'parent and worker recorded pids');
   const envFile = fs.readFileSync(fp, 'utf8').trim();
-  child.kill('SIGKILL');
-  cp.spawnSync('sleep', ['0.5']);
+  const workerPid = parseInt(fs.readFileSync(wp, 'utf8').trim(), 10);
+  child.kill('SIGKILL'); // SIGKILL: no traps can run in the parent
+  cp.spawnSync('sleep', ['0.6']);
   assert.strictEqual(fs.existsSync(envFile), false, 'env file must be gone after kill -9');
-  // reap any orphaned sleep from the killed parent
-  cp.spawnSync('pkill', ['-f', 'sleep 30']);
+  process.kill(workerPid, 'SIGKILL'); // only the exact worker pid
+});
+
+test('digit-bearing env names (GIT_CONFIG_KEY_0, TOKEN2) reach the worker', () => {
+  const { h } = harness(FILES[0], `
+WORKER_ENV_ARGS=("GIT_CONFIG_KEY_0=user.name" "TOKEN2=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" bash -c 'printf "%s|%s" "$GIT_CONFIG_KEY_0" "$TOKEN2"' _`);
+  const r = run(h);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, `user.name|${FAKE}`);
+});
+
+test('armed TERM chains pre-existing handler and deletes env file', () => {
+  const { h } = harness(FILES[0], `
+trap 'printf trapped > "$(dirname "$0")/trapped"; exit 143' TERM
+WORKER_ENV_ARGS=("FAKE_TOKEN=${FAKE}" "PATH=$PATH")
+_worker_env_file_write || exit 10
+_worker_env_file_arm_traps
+printf '%s\n' "$WORKER_ENV_FILE" > "$(dirname "$0")/filepath"
+kill -TERM $$`);
+  const child = cp.spawn('bash', [h], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: os.tmpdir() } });
+  const dir = path.dirname(h);
+  const fp = path.join(dir, 'filepath'), tp = path.join(dir, 'trapped');
+  const deadline = Date.now() + 5000;
+  while ((!fs.existsSync(fp) || !fs.existsSync(tp)) && Date.now() < deadline) cp.spawnSync('sleep', ['0.1']);
+  assert.ok(fs.existsSync(tp), 'pre-existing TERM handler must run');
+  const envFile = fs.readFileSync(fp, 'utf8').trim();
+  assert.strictEqual(fs.existsSync(envFile), false);
+  child.unref();
 });
 
 test('trap backstop: TERM before loader deletes file', () => {

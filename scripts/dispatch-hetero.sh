@@ -19694,30 +19694,50 @@ _worker_env_file_write() {
   chmod 600 "$WORKER_ENV_FILE" || { rm -f -- "$WORKER_ENV_FILE"; WORKER_ENV_FILE=""; return 1; }
   local _kv _name _val
   for _kv in ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"}; do
+    case "$_kv" in *=*) ;; *) continue ;; esac
     _name="${_kv%%=*}"; _val="${_kv#*=}"
-    case "$_name" in ""|*[!A-Za-z_]*) continue ;; esac
+    # POSIX name: first char letter/underscore, rest letter/digit/underscore
+    # (GIT_CONFIG_KEY_0, TOKEN2, OAUTH2_TOKEN are all valid).
+    case "$_name" in [A-Za-z_]*[!A-Za-z0-9_]*) continue ;; [A-Za-z_]*) ;; *) continue ;; esac
     printf 'export %s=%s\n' "$_name" "$(printf '%q' "$_val")" >> "$WORKER_ENV_FILE" || { rm -f -- "$WORKER_ENV_FILE"; WORKER_ENV_FILE=""; return 1; }
   done
   return 0
 }
 _worker_env_file_cleanup() {
+  if [ -n "${_WEF_DELETER_PID:-}" ]; then kill "${_WEF_DELETER_PID}" 2>/dev/null || true; _WEF_DELETER_PID=""; fi
   [ -n "${WORKER_ENV_FILE:-}" ] && rm -f -- "$WORKER_ENV_FILE" || true
   WORKER_ENV_FILE=""
+}
+# Detached deleter: survives a SIGKILL of this shell (traps cannot) and
+# removes the file as soon as the parent pid disappears. Normally the
+# loader child deletes the file itself and cleanup() kills this subshell.
+_worker_env_file_start_deleter() {
+  local _parent=$$ _file="$WORKER_ENV_FILE"
+  ( while kill -0 "$_parent" 2>/dev/null; do sleep 0.2; done; rm -f -- "$_file" ) &
+  _WEF_DELETER_PID=$!
+}
+_worker_env_file_chain() { # signal-name: delete file, then run the saved handler
+  local _sig="$1" _saved="" _cmd=""
+  case "$_sig" in
+    INT) _saved="${_WEF_OLD_INT:-}" ;; TERM) _saved="${_WEF_OLD_TERM:-}" ;;
+    HUP) _saved="${_WEF_OLD_HUP:-}" ;; EXIT) _saved="${_WEF_OLD_EXIT:-}" ;;
+  esac
+  _worker_env_file_cleanup
+  [ -n "$_saved" ] || return 0
+  case "$_saved" in *"''"*) return 0 ;; esac  # ignored signal: leave ignored
+  _cmd="${_saved#*\'}"; _cmd="${_cmd%\'*}"
+  [ -n "$_cmd" ] && eval "$_cmd"
 }
 _worker_env_file_arm_traps() {
   _WEF_OLD_INT="$(trap -p INT 2>/dev/null || true)"
   _WEF_OLD_TERM="$(trap -p TERM 2>/dev/null || true)"
   _WEF_OLD_HUP="$(trap -p HUP 2>/dev/null || true)"
   _WEF_OLD_EXIT="$(trap -p EXIT 2>/dev/null || true)"
-  trap '_worker_env_file_cleanup; exit 130' INT
-  trap '_worker_env_file_cleanup; exit 143' TERM
-  trap '_worker_env_file_cleanup; exit 129' HUP
-  # EXIT chains the pre-existing handler (usually `trap cleanup EXIT`); when
-  # none was installed, just delete the file.
-  case "${_WEF_OLD_EXIT:-}" in
-    *cleanup*) trap '_worker_env_file_cleanup; cleanup' EXIT ;;
-    *) trap '_worker_env_file_cleanup' EXIT ;;
-  esac
+  # Ignored signals stay ignored; others chain through _worker_env_file_chain.
+  case "$_WEF_OLD_INT" in *"''"*) ;; *) trap '_worker_env_file_chain INT' INT ;; esac
+  case "$_WEF_OLD_TERM" in *"''"*) ;; *) trap '_worker_env_file_chain TERM' TERM ;; esac
+  case "$_WEF_OLD_HUP" in *"''"*) ;; *) trap '_worker_env_file_chain HUP' HUP ;; esac
+  trap '_worker_env_file_chain EXIT' EXIT
 }
 _worker_env_file_disarm_traps() {
   [ -n "${_WEF_OLD_INT:-}" ] && eval "$_WEF_OLD_INT" || trap - INT
@@ -19790,6 +19810,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     AGENT_EXIT=1
     return 0
   fi
+  _worker_env_file_start_deleter
   _worker_env_file_arm_traps
   WORKER_TIMED_OUT=0
   SCOPE_MEMORY_UNIT=""  # systemd scope name of the capped setsid wrap (run_worker); empty = no wrap
@@ -19933,8 +19954,8 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   fi
   # The loader child already deleted the env file before exec; this is the
   # backstop for launches that never spawned it. Restore prior traps first.
-  _worker_env_file_disarm_traps
   _worker_env_file_cleanup
+  _worker_env_file_disarm_traps
   # Dirty / wrapper-commit must not race descendant cleanup (fleet 01MA6R0SP4):
   # wait until the containment cgroup or worker session is empty, then reap leftovers.
   _wait_runner_tree_empty

@@ -600,6 +600,15 @@ if (args[0] === 'task' && args[1] === 'accept') {
   fs.writeFileSync(w.ref + '.accepted', '');
   process.exit(0);
 }
+// The execution-channel close fallback (offload_close_child in the rail): when accept is
+// refused — the child never reported a result, so the result_reported state was never
+// reached — the close falls back to reject --abandon. Default: success (rc 0), logged like
+// every other verb. The rejectFails flag forces the failure the fail-soft warning asserts.
+if (args[0] === 'task' && args[1] === 'reject') {
+  log('task reject ' + args.slice(2).join(' '));
+  if (${JSON.stringify(opts.rejectFails === true)}) { process.stderr.write('refused: hub unreachable\\n'); process.exit(1); }
+  process.exit(0);
+}
 if (args[0] === 'task' && args[1] === 'show') {
   log('task show ' + args.slice(2).join(' '));
   const taskId = args[2];
@@ -1112,6 +1121,176 @@ exec node "${fleetFixture}" "$@"
   assert.match(res.stderr || '', /run-record write on task .* failed/, `the refusal must reach stderr\n${combined}`);
   // ...and the "wrote" line must NOT claim success on a refused write.
   assert.doesNotMatch(res.stderr || '', /run-record: wrote task_progress/, combined);
+});
+
+// ── the execution-channel child auto-close (r2, Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG) ──
+// The --parent offload child (and the --root new ctl-gate child) is a CHANNEL: every terminal
+// shape — success, failure, killed, timeout — must end the child and leave ONE result line on
+// the ORIGINAL ticket; no output is still a result (commit=-). The success path records and
+// closes at its own sites; every post-submission refusal funnels through offload_refuse into
+// offload_close_child (record if not already recorded, accept, else reject --abandon).
+
+// (1) the child stopped without committing: the stub child ends in a terminal state with NO
+// receipt pair — the ctl refuses offload_remote_failed, and the funnel must (a) write exactly
+// one run-record with result=refused:offload_remote_failed and commit=- on the ORIGINAL ticket,
+// and (b) close the child: accept is refused (no result was ever reported → not_result_reported)
+// so the close falls back to reject --abandon — the log proves the degradation.
+test('offload close: a child that stopped without output is closed and the original gets one no-output record', { timeout: 90000 }, () => {
+  const dir = mk('offload-close-child-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  delete env.AUTOPILOT_FLEET_TASK;
+  delete env.AUTOPILOT_UPSTREAM_TASK_ID;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-close-child', { fleetTask: RR_TICKET });
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 3, `a terminal child without the receipt pair refuses\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 30000, `the close must not wait out the bound, elapsed=${elapsed}ms`);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const child = String((parsed.offload || {}).task || '');
+  assert.ok(child, `the refusal JSON must name the child channel task\n${combined}`);
+  // (a) exactly ONE record on the original ticket: the refused result, commit=- (nothing produced).
+  const records = calls.split('\n').filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `the original ticket gets exactly ONE run-record\n${calls}`);
+  const note = records[0].replace(/^task progress \S+ running /, '');
+  assert.match(note, /^\[run-record\] engine=grok\/grok-4\.5 run=\S+ result=refused:offload_remote_failed commit=-$/,
+    `the record names the no-output refusal and commit=-\n${note}`);
+  // (b) accept was tried FIRST, then the reject --abandon fallback closed the child.
+  // (The stub logs `task accept <id>` and `task reject <id> <flags>` — match each exactly.)
+  const acceptIdx = calls.search(new RegExp(`^task accept ${child}$`, 'm'));
+  const rejectIdx = calls.search(new RegExp(`^task reject ${child} `, 'm'));
+  assert.ok(acceptIdx >= 0, `the close must try accept first\n${calls}`);
+  assert.ok(rejectIdx >= 0, `accept was refused (no result was ever reported) — the close must fall back to reject --abandon\n${calls}`);
+  assert.ok(acceptIdx < rejectIdx, `accept precedes the reject fallback\n${calls}`);
+  assert.match(calls.slice(rejectIdx).split('\n')[0], /--abandon/, `the fallback is a reject --abandon\n${calls}`);
+});
+
+// (2) the timeout shape: the wait bound expires without the receipt pair (offload_wait_timeout
+// refusal). Driving the full rail to its wait bound is untestable (bound = wall + 300s courier
+// grace + the remote's tip verify), so the funnel is exercised where the timeout refusal is
+// MADE: offload_refuse with the post-submission state, through a fake fleet that refuses accept
+// (not_result_reported) and answers reject. The extracted functions are the rail's own (same
+// style as the ticket-lock helper tests below): a removed funnel line turns this red.
+test('offload close funnel: a wait timeout records commit=- and closes the child accept→reject --abandon', () => {
+  const dir = mk('offload-close-timeout-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'case "$1 $2" in',
+    '  "task accept") printf \'refused: not_result_reported\\n\' >&2; exit 1 ;;',
+    '  "task reject") exit 0 ;;',
+    '  "task progress") exit 0 ;;',
+    'esac',
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID="01M0FF40ADTESTTASK0000000A"',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-timeout"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'offload_refuse "offload_wait_timeout" "offload task 01M0FF40ADTESTTASK0000000A produced no terminal receipt line within its bound; timeout shape"',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'funnel.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin } });
+  // The refusal still exits 3 and prints the refused JSON: the funnel never changes the outcome.
+  assert.strictEqual(run.status, 3, `the timeout refusal must still exit 3\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /"status": "refused", "reason": "offload_wait_timeout"/, `the refusal JSON is untouched\n${run.stdout}`);
+
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  // Exactly ONE record on the original ticket: the timeout refusal, commit=-, and it lands
+  // BEFORE the close (record-then-close is the funnel's order).
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-timeout result=refused:offload_wait_timeout commit=-$`),
+    `the timeout record carries the refusal and commit=-\n${records[0]}`);
+  const acceptIdx = log.findIndex((l) => l === 'task accept 01M0FF40ADTESTTASK0000000A --note dispatch-hetero: offload task 01M0FF40ADTESTTASK0000000A produced no terminal receipt line within its bound; timeout shape');
+  const rejectIdx = log.findIndex((l) => l.startsWith('task reject 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(acceptIdx > records.length - 1 && acceptIdx >= 0, `accept is tried AFTER the record\n${log.join('\n')}`);
+  assert.ok(rejectIdx > acceptIdx, `accept was refused — the close falls back to reject --abandon\n${log.join('\n')}`);
+  assert.match(log[rejectIdx], /--abandon/, `the fallback is a reject --abandon\n${log[rejectIdx]}`);
+  // One close, one record: no second accept/reject/record after the fallback.
+  assert.strictEqual(log.filter((l) => l.startsWith('task reject ')).length, 1, `the child is closed exactly once\n${log.join('\n')}`);
+});
+
+// (3) a bound original task that was never dispatched (the dispatch itself failed): the funnel
+// has no child id — it records dispatch_failed on the original and closes nothing. Same
+// function-extraction harness as (2): phase submitted, OFFLOAD_TASK_ID still empty.
+test('offload close funnel: a failed dispatch records dispatch_failed on the original and closes nothing', () => {
+  const dir = mk('offload-close-nodispatch-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID=""',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-nodispatch"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'offload_refuse "offload_target_unavailable" "fleet dispatch on ns/build/courier failed (rc=7)"',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'funnel.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin } });
+  assert.strictEqual(run.status, 3, `the refusal still exits 3\n${run.stdout}\n${run.stderr}`);
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE dispatch_failed record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], /result=dispatch_failed commit=-$/, `the record is the dispatch failure with commit=-\n${records[0]}`);
+  // No child exists: no accept, no reject — the close is impossible and must not be attempted.
+  assert.ok(!log.some((l) => l.startsWith('task accept ')), `no accept may be attempted without a child id\n${log.join('\n')}`);
+  assert.ok(!log.some((l) => l.startsWith('task reject ')), `no reject may be attempted without a child id\n${log.join('\n')}`);
 });
 
 // (c) large brief: the payload carries a `fleet upload` artifact ref, never a
@@ -4400,7 +4579,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
     assert.strictEqual(r.doc.status, 'verify_failed', r.all);
     assert.match(r.doc.tip_verify.commands[0].tail, /without a \[ctl-gate\] verdict: offload-intake error: could not check out .*no room/, r.all);
-    assert.deepStrictEqual(fx.children().map((c) => c.state), ['result_reported'], r.all);
+    // r2 (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG): a terminal gate child without a verdict is
+    // CLOSED by the ctl (accept after the intake's own close) and its no_verdict record is
+    // attempted on the ORIGINAL ticket — no longer left result_reported for the hub to chase.
+    assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+    assert.match(r.all, new RegExp(`test-ctl task progress ${WALK_TICKET}`),
+      `the no_verdict record must be attempted on the original ticket\n${r.all}`);
   }
 });
 

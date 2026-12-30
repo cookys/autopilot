@@ -199,14 +199,21 @@ function findImplementerEngine(name, opts = {}) {
   const needle = String(name || '').trim().toLowerCase();
   if (!needle) return null;
   const engines = implementerEngines();
-  for (const [entryName, entry] of Object.entries(engines)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const roster = require('./local-sandbox-roster');
-    const fromRoster = entry.endpoint ? roster.aliasesOf(roster.load(resolveEndpointsPath(opts.endpointsPath)), entry.endpoint) : [];
-    const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : []), ...fromRoster]
-      .filter((x) => typeof x === 'string' && x.trim())
-      .map((x) => x.trim().toLowerCase());
-    if (candidates.includes(needle)) return entry;
+  // Exact names first: an endpoint roster lists every model on that endpoint,
+  // so a second model (inkling2 on llmgw) must not be claimed by the first row.
+  for (const pass of ['exact', 'roster']) {
+    for (const [entryName, entry] of Object.entries(engines)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const own = [entryName, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
+      const candidates = pass === 'exact' ? own : [entry.endpoint];
+      const lower = candidates.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase());
+      if (lower.includes(needle)) return entry;
+      if (pass === 'roster' && entry.endpoint) {
+        const roster = require('./local-sandbox-roster');
+        const fromRoster = roster.aliasesOf(roster.load(resolveEndpointsPath(opts.endpointsPath)), entry.endpoint);
+        if (fromRoster.some((x) => typeof x === 'string' && x.trim().toLowerCase() === needle)) return entry;
+      }
+    }
   }
   return null;
 }
@@ -254,9 +261,13 @@ function implementerEngine(name, opts = {}) {
   const model = envModel || matched.model;
   const foremanEntry = role('foreman');
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
-  const maxRunning = poolRow && poolRow.max_concurrency
+  const maxRunningBase = poolRow && poolRow.max_concurrency
     ? poolRow.max_concurrency
     : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1);
+  // A per-engine cap (e.g. inkling2: one V100 backend) narrows the endpoint cap.
+  const maxRunning = Number.isSafeInteger(matched.max_running) && matched.max_running >= 1
+    ? Math.min(maxRunningBase, matched.max_running)
+    : maxRunningBase;
   const out = {
     engine: matched.key || matched.model,
     model,

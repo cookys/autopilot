@@ -90,6 +90,20 @@ test('glimmer-1.5 with url_env unset is endpoint_unset only when explicit', () =
   assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', env }), null);
 });
 
+test('inkling2 resolves on llmgw capped at 1, family meta, and is not the default implementer', () => {
+  const got = implementerEngine('inkling2', { role: 'implementer', explicit: true, env: envWithUrl() });
+  assert.ok(got);
+  assert.equal(got.engine, 'inkling2');
+  assert.equal(got.endpoint, 'llmgw');
+  assert.equal(got.family, 'meta');
+  assert.equal(got.local, true);
+  assert.equal(got.max_running, 1);
+  assert.equal(implementerEngine('inkling2', { role: 'implementer', env: envWithUrl() }).max_running, 1);
+  assert.equal(require('./routing-table.js').role('implementer').model, 'glimmer-1.5');
+  const glimmer = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
+  assert.equal(glimmer.max_running, 39);
+});
+
 test('glimmer-1.5 with URL set resolves ready', () => {
   const got = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
   assert.ok(got);

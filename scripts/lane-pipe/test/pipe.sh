@@ -544,7 +544,9 @@ if (( rc == 0 )); then
   echo "FAIL fix-cap FIX-THEN-SHIP exited 0"
   exit 6
 fi
-grep -Fx 'gf-x-fx-x review=FIX-THEN-SHIP' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
+# The receipt records the real terminal ticket-run ended in (escalated once the
+# repair cap is spent) — never a collapsed repair verdict.
+grep -Fx 'gf-x-fx-x review=escalated' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
 if grep -E 'fix_round|OWNER_MODE|fix-cap reached' "$P/pipe4.sh"; then
   echo "FAIL pipe4.sh still carries a local repair counter"
   exit 6
@@ -992,3 +994,210 @@ if (( after_reviews <= before_reviews )); then
   exit 12
 fi
 git -C "$REPO" worktree remove --force "$junkwt"
+# Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2 (verdict recording): the recorded review
+# is the terminal ticket-run actually ended in — escalated and needs_fix record
+# themselves (never a collapsed repair verdict), and any other terminal
+# (review_head_moved, ...) records itself too. Stub ticket-run via LANE_TICKET_RUN.
+termstub="$D/term-run.sh"
+cat > "$termstub" <<'VTERM'
+#!/usr/bin/env bash
+out=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --out ]] && out=$a
+  prev=$a
+done
+printf '{"terminal":"%s"}' "${TERM_SEAM:-merged}" > "$out"
+exit "${TERM_RC:-0}"
+VTERM
+chmod +x "$termstub"
+for spec in 'escalated 3 verd-esc' 'needs_fix 1 verd-nfix' 'review_head_moved 1 verd-rhm'; do
+  set -- $spec
+  rc=0
+  TERM_SEAM="$1" TERM_RC="$2" LANE_TICKET_RUN="$termstub" \
+    bash "$P/pipe4.sh" "$3" "$wt" "$PIPE_TASK" >/dev/null 2>&1 || rc=$?
+  grep -Fx "$3 review=$1" "$STATE/pipe.result" || {
+    echo "FAIL verdict: $3 (terminal $1) did not record review=$1 (rc=$rc)"
+    tail -5 "$STATE/pipe.result"
+    exit 13
+  }
+done
+if grep -Fq 'review=FIX-THEN-SHIP' "$STATE/pipe.result"; then
+  echo "FAIL verdict: a FIX-THEN-SHIP receipt was recorded"
+  exit 13
+fi
+if grep -q 'FIX-THEN-SHIP' "$P/pipe4.sh"; then
+  echo "FAIL pipe4.sh still contains FIX-THEN-SHIP"
+  exit 13
+fi
+# Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2 (two-clone review root): with REPO and
+# HETERO_CLONE as separate clones the candidate commit does not exist in REPO;
+# pipe4 must run ticket-run from the worktree's own toplevel, passing it as
+# --repo-root, not from REPO. A distinct clone is the HETERO_CLONE of a second
+# lane-pipe config; ticket-run is stubbed via LANE_TICKET_RUN recording PWD and
+# --repo-root.
+two="$D/clone2"
+rm -rf "$two"
+env -u GIT_ALLOW_PROTOCOL GIT_ALLOW_PROTOCOL=file git clone -q "$REPO" "$two" 2>/dev/null
+git -C "$two" checkout -q -b impl/two develop
+echo two-clone-candidate > "$two/two-feature"
+git -C "$two" add two-feature
+git -C "$two" commit -qm "two clone candidate" -m "Fleet-Task: fixture"
+two_wt="$WORKTREE_ROOT/rewt-two"
+git -C "$two" checkout -q develop
+git -C "$two" worktree add -q "$two_wt" impl/two
+cat > "$D/config-two" <<CFG2
+AP="$D"
+REPO="$D/repo"
+STATE="$D/state"
+WORKTREE_ROOT="$D/work"
+HETERO_CLONE="$two"
+REVIEWERS=agy:model
+SEAT=fixture/test
+SESSION=fixture
+ENDPOINT=fixture
+CFG2
+tr_rec="$D/ticket-run-rec.sh"
+tr_rec_out="$D/tr-rec.out"
+: > "$tr_rec_out"
+cat > "$tr_rec" <<'TRREC'
+#!/usr/bin/env bash
+{
+  printf 'PWD=%s\n' "$PWD"
+  prev=""
+  for a in "$@"; do
+    [[ $prev == --repo-root ]] && printf 'REPO_ROOT=%s\n' "$a"
+    prev=$a
+  done
+} > "${TR_REC_OUT:?}"
+exit 0
+TRREC
+chmod +x "$tr_rec"
+rc=0
+LANE_PIPE_CONFIG="$D/config-two" LANE_TICKET_RUN="$tr_rec" TR_REC_OUT="$tr_rec_out" \
+  bash "$P/pipe4.sh" two-clone "$two_wt" "$PIPE_TASK" >/dev/null 2>&1 || rc=$?
+two_top=$(git -C "$two_wt" rev-parse --show-toplevel)
+rec_pwd=$(sed -n 's/^PWD=//p' "$tr_rec_out")
+rec_root=$(sed -n 's/^REPO_ROOT=//p' "$tr_rec_out")
+[[ $two_top != "$REPO" ]] || { echo "FAIL two-clone fixture: worktree toplevel equals REPO"; exit 14; }
+[[ $rec_pwd == "$two_top" ]] || { echo "FAIL two-clone: ticket-run PWD $rec_pwd, want worktree toplevel $two_top (rc=$rc)"; exit 14; }
+[[ $rec_root == "$two_top" ]] || { echo "FAIL two-clone: --repo-root $rec_root, want worktree toplevel $two_top (rc=$rc)"; exit 14; }
+git -C "$two" worktree remove --force "$two_wt"
+# Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2 (engine swap on signal death): HOOK-mode
+# after-run with a retryable_no_commit closeout swaps the SAME pipeline once to
+# codex when the dispatch died on a signal (137 or 128-160) with no committed
+# tip. A tried swap, a non-signal rc, a missing rc, or a dead codex engine keep
+# the skipped receipt. next_engine lives in common.sh (already sourced above).
+[[ $(next_engine local) == codex ]] || { echo "FAIL next_engine: local must map to codex"; exit 15; }
+[[ $(next_engine codex) == none ]] || { echo "FAIL next_engine: codex must map to none"; exit 15; }
+[[ $(next_engine) == codex ]] || { echo "FAIL next_engine: default (local) must map to codex"; exit 15; }
+swap_ar="$D/ar"
+mkdir -p "$swap_ar"
+cp "$P/after-run.sh" "$swap_ar/after-run.sh"
+cp "$P/common.sh" "$swap_ar/common.sh"
+swap_calls="$D/launch-calls"
+: > "$swap_calls"
+cat > "$swap_ar/launch.sh" <<'ARLAUNCH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${LAUNCH_CALLS:?}"
+printf 'swap_tried=%s\n' "${LANE_ENGINE_SWAP_TRIED:-unset}" >> "${LAUNCH_CALLS:?}"
+exit 0
+ARLAUNCH
+chmod +x "$swap_ar/launch.sh"
+swap_impl="$D/impl-dead.json"
+printf '{}\n' > "$swap_impl"
+swap_brief="$D/swap-brief.md"
+printf 'Fleet-Task: %s\nswap brief\n' "$PIPE_TASK" > "$swap_brief"
+swap_base=$(git -C "$REPO" rev-parse develop)
+swap_log_before=0
+[[ -f $STATE/runs/lane.log ]] && swap_log_before=$(grep -c 'engine-swap' "$STATE/runs/lane.log" || true)
+# (1) signal death (137), local branch, swap not tried -> exactly one codex launch.
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q-smoke LANE_TICKET="$PIPE_TASK" \
+LANE_DISPATCH_RC=137 LANE_ATTEMPT_CLASS=retryable_no_commit \
+LANE_RECEIPT="$D/swap-receipt.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >"$D/swap.out" 2>"$D/swap.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: swap launch exited $rc: $(cat "$D/swap.err")"; exit 15; }
+[[ $(grep -c '^codex ' "$swap_calls") == 1 ]] || { echo "FAIL engine-swap: no codex launch recorded: $(tr '\n' ' ' < "$swap_calls")"; exit 15; }
+grep -Fq "codex $PIPE_TASK smoke-swap1 $swap_brief" "$swap_calls" || { echo "FAIL engine-swap: launch args wrong: $(tr '\n' ' ' < "$swap_calls")"; exit 15; }
+grep -Fq 'swap_tried=1' "$swap_calls" || { echo "FAIL engine-swap: relaunch not flagged LANE_ENGINE_SWAP_TRIED=1"; exit 15; }
+grep -Fq "engine-swap $PIPE_TASK impl/q-smoke local -> codex attempt=1" "$D/swap.err" || { echo "FAIL engine-swap: stderr line missing: $(cat "$D/swap.err")"; exit 15; }
+swap_log_after=0
+[[ -f $STATE/runs/lane.log ]] && swap_log_after=$(grep -c 'engine-swap' "$STATE/runs/lane.log" || true)
+[[ $swap_log_after == $((swap_log_before + 1)) ]] || { echo "FAIL engine-swap: lane.log line not appended"; exit 15; }
+if [[ -f $D/swap-receipt.json.adapter.json ]] && grep -Fq '"status":"skipped"' "$D/swap-receipt.json.adapter.json"; then
+  echo "FAIL engine-swap: swap path still wrote a skipped receipt: $(cat "$D/swap-receipt.json.adapter.json")"
+  exit 15
+fi
+# (2) swap already tried -> no second launch, skipped receipt.
+before_calls=$(wc -l < "$swap_calls")
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q-smoke LANE_TICKET="$PIPE_TASK" \
+LANE_DISPATCH_RC=137 LANE_ATTEMPT_CLASS=retryable_no_commit LANE_ENGINE_SWAP_TRIED=1 \
+LANE_RECEIPT="$D/swap-receipt2.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap2.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: second closeout (flag set) exited $rc: $(cat "$D/swap2.err")"; exit 15; }
+[[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: tried swap still relaunched"; exit 15; }
+grep -Fq '"status":"skipped"' "$D/swap-receipt2.json.adapter.json" || { echo "FAIL engine-swap: tried closeout lost its skipped receipt"; exit 15; }
+# (3) non-signal death (rc=1), flag unset -> no launch.
+before_calls=$(wc -l < "$swap_calls")
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q-smoke LANE_TICKET="$PIPE_TASK" \
+LANE_DISPATCH_RC=1 LANE_ATTEMPT_CLASS=retryable_no_commit \
+LANE_RECEIPT="$D/swap-receipt3.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap3.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: non-signal closeout exited $rc"; exit 15; }
+[[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: non-signal death relaunched"; exit 15; }
+# (4) dead codex (impl/q4l- branch), signal death -> no successor, no launch.
+before_calls=$(wc -l < "$swap_calls")
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q4l-terra LANE_TICKET="$PIPE_TASK" \
+LANE_DISPATCH_RC=137 LANE_ATTEMPT_CLASS=retryable_no_commit \
+LANE_RECEIPT="$D/swap-receipt4.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap4.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: dead-codex closeout exited $rc"; exit 15; }
+[[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: dead codex relaunched (no successor)"; exit 15; }
+# (5) dispatch rc absent, local branch -> no launch (old behavior).
+before_calls=$(wc -l < "$swap_calls")
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q-smoke LANE_TICKET="$PIPE_TASK" \
+LANE_ATTEMPT_CLASS=retryable_no_commit \
+LANE_RECEIPT="$D/swap-receipt5.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap5.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: absent-rc closeout exited $rc"; exit 15; }
+[[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: absent dispatch rc relaunched"; exit 15; }
+# Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2 (resume-pipe.sh): a missing or non-git
+# worktree refuses without calling pipe4; a valid worktree forwards its args
+# unchanged. pipe4 is stubbed next to a copy of resume-pipe.sh.
+rp="$D/rp"
+mkdir -p "$rp"
+cp "$P/resume-pipe.sh" "$rp/resume-pipe.sh"
+rp_calls="$D/rp-calls"
+: > "$rp_calls"
+cat > "$rp/pipe4.sh" <<'RP4'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${RP_CALLS:?}"
+exit 0
+RP4
+chmod +x "$rp/pipe4.sh"
+rc=0
+bash "$rp/resume-pipe.sh" rnm /no/such/worktree "$PIPE_TASK" >/dev/null 2>"$D/rp1.err" || rc=$?
+[[ $rc != 0 ]] || { echo "FAIL resume-pipe: missing worktree did not refuse"; exit 16; }
+[[ ! -s $rp_calls ]] || { echo "FAIL resume-pipe: missing worktree still called pipe4"; exit 16; }
+notrepo="$D/rp-notrepo"; mkdir -p "$notrepo"
+rc=0
+bash "$rp/resume-pipe.sh" rnm "$notrepo" "$PIPE_TASK" >/dev/null 2>"$D/rp2.err" || rc=$?
+[[ $rc != 0 ]] || { echo "FAIL resume-pipe: non-git dir did not refuse"; exit 16; }
+[[ ! -s $rp_calls ]] || { echo "FAIL resume-pipe: non-git dir still called pipe4"; exit 16; }
+rp_repo="$D/rp-git"
+git init -q "$rp_repo"
+( cd "$rp_repo" && echo r > r.txt && git add r.txt && git commit -qm base -m "Fleet-Task: fixture" )
+rc=0
+RP_CALLS="$rp_calls" bash "$rp/resume-pipe.sh" rnm "$rp_repo" "$PIPE_TASK" >/dev/null 2>"$D/rp3.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL resume-pipe: valid worktree exit $rc: $(cat "$D/rp3.err")"; exit 16; }
+grep -Fx "rnm $rp_repo $PIPE_TASK" "$rp_calls" || { echo "FAIL resume-pipe: args not forwarded: $(cat "$rp_calls")"; exit 16; }

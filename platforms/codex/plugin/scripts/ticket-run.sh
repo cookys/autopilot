@@ -226,6 +226,20 @@
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
+#   TICKET_RUN_TEST_GATE_CMD  trusted space-split Bash template (like REGATE_CMD),
+#                       replaces the affected-suites gate when set non-empty: the tests
+#                       step runs `timeout $TIMEOUT_TESTS <cmd> <run-worktree>` inside the
+#                       run worktree with GATE_WORKTREE=<run worktree> and GATE_BASE=<base>
+#                       in env and the worktree path as $1. Fleet target repos run their
+#                       own gate (e.g. `bash deploy/gate-select.sh`); hangar sets its own
+#                       equivalent. The gate's rc is authoritative: the --known-red
+#                       deduction never runs under it, rc!=0 goes red through the generic
+#                       path with the gate's own rc, and an unresolvable first word
+#                       (command -v or an existing executable path) finishes red with
+#                       reason test_gate_cmd_not_found. When no gate is configured and the
+#                       default gate's selection is empty, the run is red (exit 1
+#                       unchanged) and prints one explicit "no test gate configured: ..."
+#                       line on stderr and in the detail.
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_LAND_HOSTS / TICKET_RUN_LAND_KIND / TICKET_RUN_LAND_NEXT
 #                       when set, forwarded to land-branch as --hosts/--kind/--next for the
@@ -3960,6 +3974,29 @@ HEAD_SHA="$(git_t rev-parse "$BRANCH" 2>/dev/null)" || \
 HEAD_SHA12="${HEAD_SHA:0:12}"
 
 # ---- step 3: affected suites ----
+# Custom test gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): a fleet or hangar target
+# repo carries its own gate instead of the autopilot affected-suites selection. When
+# TICKET_RUN_TEST_GATE_CMD is set non-empty, the tests step runs that trusted
+# space-split template (like REGATE_CMD) inside the run worktree — GATE_WORKTREE /
+# GATE_BASE in env, the worktree path as $1 — and its rc is authoritative: the
+# --known-red deduction (which parses the affected-suites rc=<n> <path> contract)
+# never applies to its output. Preflight: the first word must resolve (command -v,
+# or an existing executable path) or the run finishes red before anything runs.
+if [ -n "${TICKET_RUN_TEST_GATE_CMD:-}" ]; then
+  TEST_GATE_ACTIVE=1
+  eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})"
+  if [ "${#GATE_ARGS[@]}" -eq 0 ] \
+     || ! { command -v -- "${GATE_ARGS[0]}" >/dev/null 2>&1 || { [[ ${GATE_ARGS[0]} == */* ]] && [[ -f ${GATE_ARGS[0]} && -x ${GATE_ARGS[0]} ]]; }; }; then
+    TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
+    TESTS_STARTED="$(now_iso)"
+    TESTS_ENDED="$(now_iso)"
+    record_step "tests" "failed" "" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    finish "red" 1 "$(node -e '
+      process.stdout.write(JSON.stringify({detail:{reason:"test_gate_cmd_not_found",gate_cmd:process.argv[1]}}));
+    ' "$TICKET_RUN_TEST_GATE_CMD")"
+  fi
+fi
 # Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill
 # mid-gate leaves the row carrying a gate intent with no receipt.
 if [ "$COMPLETION_ENABLED" -eq 1 ] && [ -n "${HEAD_SHA:-}" ]; then completion_gate_intent "$HEAD_SHA"; fi
@@ -4004,7 +4041,15 @@ if [ -z "$RUN_WT" ]; then
     process.stdout.write(JSON.stringify({detail:{tests_log:process.argv[1],reason:"run worktree unavailable"}}));
   ' "$TESTS_LOG")"
 fi
-( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
+if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
+  # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from
+  # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /
+  # GATE_BASE in env and the worktree path as $1. The default suites gate never runs.
+  ( cd "$RUN_WT" && GATE_WORKTREE="$RUN_WT" GATE_BASE="$BASE" \
+      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" "$RUN_WT" ) >>"$TESTS_LOG" 2>&1
+else
+  ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
+fi
 TESTS_RC=$?
 # --known-red: baseline reds never stall the ticket. The red set is the log's rc!=0
 # paths (the affected-suites contract line `rc=<n> <path>`); a path listed in the
@@ -4013,7 +4058,9 @@ TESTS_RC=$?
 # the --out JSON as "known_red"; a suites exit that no rc line explains (timeout,
 # budget, whole-run skip) is NOT absorbed by any list and stays red.
 TESTS_STEP_STATUS="$([ "$TESTS_RC" -eq 0 ] && echo ok || echo "rc=$TESTS_RC")"
-if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ]; then
+# Under a custom gate the rc is authoritative (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2):
+# the deduction parses the affected-suites contract, which the gate's output is not.
+if [ "$TESTS_RC" -ne 0 ] && [ -n "$KNOWN_RED" ] && [ "${TEST_GATE_ACTIVE:-0}" != 1 ]; then
   HAS_KNOWN_RED_FLAG="1"
   KNOWN_RED_JSON="$(node -e '
     const fs = require("fs");
@@ -4158,10 +4205,24 @@ if [ "$TESTS_RC" -ne 0 ]; then
   if fixcap_exhausted; then
     fixcap_write_wait "$(fixcap_note regate "the gate went red on the candidate")"
   fi
-  finish "red" 1 "$(node -e '
-    const [rc,log,spent,cap] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({detail:{tests_rc:Number(rc),tests_log:log,fix_class:"regate",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}}));
-  ' "$TESTS_RC" "$TESTS_LOG" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP")"
+  # A custom gate's rc is authoritative (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2):
+  # the red terminal carries the gate's own rc, not a flattened 1.
+  GATE_EXIT=1
+  [ "${TEST_GATE_ACTIVE:-0}" = 1 ] && GATE_EXIT="$TESTS_RC"
+  # No test gate configured anywhere for this repo: the autopilot default selected
+  # zero suites for a non-prose diff. The exit code is unchanged — one explicit line
+  # on stderr (and in the detail) tells the operator what to set.
+  NO_GATE_HINT=""
+  if [ "${TEST_GATE_ACTIVE:-0}" != 1 ] && grep -q 'empty suites is not a pass' "$TESTS_LOG" 2>/dev/null; then
+    NO_GATE_HINT='no test gate configured: set TICKET_RUN_TEST_GATE_CMD (e.g. bash deploy/gate-select.sh) for this repo; empty selection is not a pass'
+    echo "$NO_GATE_HINT" >&2
+  fi
+  finish "red" "$GATE_EXIT" "$(node -e '
+    const [rc,log,spent,cap,hint] = process.argv.slice(1);
+    const detail={tests_rc:Number(rc),tests_log:log,fix_class:"regate",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)};
+    if (hint) detail.no_test_gate=hint;
+    process.stdout.write(JSON.stringify({detail}));
+  ' "$TESTS_RC" "$TESTS_LOG" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP" "$NO_GATE_HINT")"
 fi
 # Unit 3: the gate receipt — the suites log IS the evidence the gate certified this sha.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then

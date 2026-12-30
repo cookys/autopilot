@@ -10449,7 +10449,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
               # FLEET_RELAY_DONE, making cleanup skip the relay after it closes the fds for real.
               # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
               # ticket fds close: the relay's flock -n probe then sees the lock free.
-              printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
+              printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","reason":"digest_lock_held"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
               exit 75
             fi
             # Waiting on confirmed contention: a readable holder only refreshes the

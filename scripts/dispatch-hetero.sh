@@ -9985,8 +9985,21 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   # util-linux flock: EXACTLY exit 1 is a lock conflict (lane_busy, exit 75). Every other
   # nonzero exit is an acquisition failure (bad descriptor, ...) and must FAIL the dispatch
   # (die_precondition, exit 2), never masquerade as a busy lane.
-  _tl_lock_rc=0
-  flock -n "$_ticket_lock_fd" || _tl_lock_rc=$?
+  # Queue (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): on a conflict, re-probe flock -n until
+  # the wall-clock deadline, then fall through to the lane_busy refusal below. The metadata
+  # flock -x above stays blocking by design — the acquirer only briefly holds it — so only
+  # this short probe is deadline-bounded. WAIT=0 keeps the old immediate refusal: the
+  # deadline equals SECONDS now, so the first probe is the only attempt.
+  _ticket_wait="${AUTOPILOT_TICKET_LOCK_WAIT_SECONDS:-120}"
+  [[ "$_ticket_wait" =~ ^[0-9]+$ ]] || _ticket_wait=120
+  _ticket_deadline=$((SECONDS + _ticket_wait))
+  while :; do
+    _tl_lock_rc=0
+    flock -n "$_ticket_lock_fd" || _tl_lock_rc=$?
+    if [ "$_tl_lock_rc" -eq 0 ]; then break; fi
+    if [ "$_tl_lock_rc" -ne 1 ] || [ "$SECONDS" -ge "$_ticket_deadline" ]; then break; fi
+    sleep 2
+  done
   if [ "$_tl_lock_rc" -ne 0 ]; then
     if [ "$_tl_lock_rc" -eq 1 ]; then
       _ticket_holder="$(cat "$_ticket_lock_path" 2>/dev/null || true)"
@@ -10344,6 +10357,20 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       fi
       unset _digest_recheck _digest_recheck_ok
     fi
+    # Queue (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): re-acquire until the wall-clock
+    # deadline, then exit 75 naming the holder. The deadline is checked BEFORE every
+    # retry acquire, so a passed deadline never buys one more acquire RPC; the first
+    # attempt always runs (WAIT=0: deadline == SECONDS, one attempt, then exit 75).
+    _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"
+    [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
+    _digest_deadline=$((SECONDS + _digest_wait))
+    _digest_tried=0 _digest_last_holder=""
+    while :; do
+      if [ "$_digest_tried" -eq 1 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
+        echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_last_holder}; the ticket is already being dispatched — refusing to start" >&2
+        printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_last_holder"
+        exit 75
+      fi
     # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
     # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
     # how long a leaked name blocks a refill.
@@ -10359,6 +10386,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
         trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
         trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
         trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
+        break
         ;;
       *)
         _digest_holder_rc=0
@@ -10377,20 +10405,18 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   process.stdout.write(one(held.holder));
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
         if [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
-          echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
-          # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
-          # NO inline call here (review r2 fix): the parent STILL HOLDS the ticket flock on
-          # _ticket_lock_fd and the EXIT trap has not run yet, so a child closing its own copy
-          # of the fd cannot release the parent's lock — and the one inline call would set
-          # FLEET_RELAY_DONE, making cleanup skip the relay after it closes the fds for real.
-          # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
-          # ticket fds close: the relay's flock -n probe then sees the lock free.
-          printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
-          exit 75
+          _digest_last_holder="$_digest_holder"
+          # Held: retry until _digest_deadline (checked at the loop top before the
+          # next acquire); past the deadline the loop top exits 75 naming this holder.
+          [ "$SECONDS" -lt "$_digest_deadline" ] && sleep 2
+          _digest_tried=1
+          continue
         fi
         echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
+        break
         ;;
     esac
+    done
   fi
 fi
 _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -17850,11 +17876,56 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   fi
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
-elif [ "$WORKTREE_REUSED" -eq 0 ] \
-  && ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
-  # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
-  # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
-  _wt_lock_fail "git worktree add failed"
+elif [ "$WORKTREE_REUSED" -eq 0 ]; then
+  _wt_add_out=""
+  _wt_add_rc=0
+  _wt_add_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" 2>&1)" || _wt_add_rc=$?
+  if [ "$_wt_add_rc" -ne 0 ]; then
+    # Occupancy wait (Fleet-Task 01MB2027D4XTGG62VAS8WZ1RAM): while another worktree
+    # checks the branch out, every -b retry fails forever. Wait up to
+    # AUTOPILOT_WORKTREE_WAIT (default 60 s, 0 = immediate die with the old message),
+    # re-probing every 2 s; once the branch is free, attach without -b (the reuse
+    # path's shape). Still held at the deadline: die naming the holder worktree.
+    _wt_wait="${AUTOPILOT_WORKTREE_WAIT:-60}"
+    [[ "$_wt_wait" =~ ^[0-9]+$ ]] || _wt_wait=60
+    _wt_holder="" _wt_path=""
+    while IFS= read -r -d '' _wt_rec; do
+      case "$_wt_rec" in
+        'worktree '*) _wt_path="${_wt_rec#worktree }" ;;
+        "branch refs/heads/$BRANCH") _wt_holder="$_wt_path"; break ;;
+      esac
+    done < <(git worktree list --porcelain -z 2>/dev/null)
+    _wt_waited=0
+    if [ "$_wt_wait" -gt 0 ] && { [ -n "$_wt_holder" ] || printf '%s' "$_wt_add_out" | grep -q "already checked out"; }; then
+      _wt_waited=1
+      _wt_deadline=$((SECONDS + _wt_wait))
+      while [ "$SECONDS" -lt "$_wt_deadline" ]; do
+        sleep 2
+        _wt_holder="" _wt_path=""
+        while IFS= read -r -d '' _wt_rec; do
+          case "$_wt_rec" in
+            'worktree '*) _wt_path="${_wt_rec#worktree }" ;;
+            "branch refs/heads/$BRANCH") _wt_holder="$_wt_path"; break ;;
+          esac
+        done < <(git worktree list --porcelain -z 2>/dev/null)
+        if [ -z "$_wt_holder" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
+          if sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" >/dev/null 2>&1; then
+            _wt_add_rc=0
+            break
+          fi
+        fi
+      done
+    fi
+    if [ "$_wt_add_rc" -ne 0 ]; then
+      # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
+      # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
+      [ -n "$_wt_add_out" ] && printf '%s\n' "$_wt_add_out" >&2
+      if [ "$_wt_waited" -eq 1 ] && [ -n "$_wt_holder" ]; then
+        die_precondition "git worktree add failed: $BRANCH already checked out in $_wt_holder (waited ${_wt_wait}s)"
+      fi
+      _wt_lock_fail "git worktree add failed"
+    fi
+  fi
 fi
 # Git stores sparse settings in the linked worktree's config; verify that its
 # worktreeConfig upgrade did not change the caller's effective setting.

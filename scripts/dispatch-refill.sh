@@ -1498,9 +1498,11 @@ live_running_run() { # <id>
         const p = path.join(dir, n);
         let raw, m;
         try { raw = fs.readFileSync(p, "utf8"); } catch { process.exit(2); }
-        // One broken record of another ticket must not refuse every start (2026-12-31).
+        // One old broken record of another ticket must not refuse every start (2026-12-31).
+        // A recent one may still be being written, so it refuses as before.
         try { m = JSON.parse(raw); } catch { m = null; }
-        if (!m || typeof m !== "object" || Array.isArray(m)) { if (raw && !raw.includes(id) && !n.includes(id)) continue; process.exit(2); }
+        if (!m || typeof m !== "object" || Array.isArray(m)) { let old = false; try { old = Date.now() - fs.statSync(p).mtimeMs > 600000; } catch {}
+          if (old && raw && !raw.includes(id) && !n.includes(id)) continue; process.exit(2); }
         if (isManifest) {
           if (String(m.fleet_task || "") !== id) continue;
           if (terminalManifest(m)) continue;

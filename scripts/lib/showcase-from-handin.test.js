@@ -82,13 +82,13 @@ test('refresh: no valid line removes the stale description and does not invent o
   }));
   fs.writeFileSync(path.join(dir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
   const out = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
   });
   assert.strictEqual(out.cleared, true);
   const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'));
   assert.ok(!onDisk.log.includes('舊描述：上次的句子'), JSON.stringify(onDisk.log));
-  assert.deepStrictEqual(onDisk.log, ['其餘一', '其餘二']);
+  assert.deepStrictEqual(onDisk.log, ['讀回通過', 'Used: n/a', '附：截圖已附']);
   // No existing file: nothing to clear, never throws.
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
   assert.deepStrictEqual(refreshShowcaseFromHandin({
@@ -103,13 +103,13 @@ test('refresh clear is idempotent: only a description we wrote is removed, twice
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
   });
   const first = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
   });
   assert.strictEqual(first.cleared, true);
   const afterFirst = JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'));
   const second = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:47:00+08:00' },
   });
   assert.deepStrictEqual(second, { written: false, cleared: false });
@@ -124,7 +124,7 @@ test('refresh clear never touches a first log entry it did not write', () => {
     log: ['人手寫的第一條', '其餘一', '其餘二'], images: [],
   }));
   const out = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
   });
   assert.deepStrictEqual(out, { written: false, cleared: false });
@@ -142,7 +142,7 @@ test('refresh clear reports write failure instead of silently keeping the stale 
   fs.chmodSync(file, 0o444);
   try {
     const out = refreshShowcaseFromHandin({
-      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
       meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
     });
     assert.strictEqual(out.cleared, false);
@@ -163,7 +163,7 @@ test('refresh clear keeps the marker when the target file is not writable, so a 
   fs.chmodSync(file, 0o444);
   try {
     const out = refreshShowcaseFromHandin({
-      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
       meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
     });
     assert.strictEqual(out.clear_failed, true, JSON.stringify(out));
@@ -174,7 +174,7 @@ test('refresh clear keeps the marker when the target file is not writable, so a 
   }
   // Retry after restoring writability clears the stale entry.
   const out = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:47:00+08:00' },
   });
   assert.strictEqual(out.cleared, true, JSON.stringify(out));
@@ -190,7 +190,7 @@ test('refresh clear preserves the original file permissions', () => {
   const file = path.join(dir, 'SHOWCASE.json');
   fs.chmodSync(file, 0o600);
   const out = refreshShowcaseFromHandin({
-    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
   });
   assert.strictEqual(out.cleared, true, JSON.stringify(out));
@@ -227,7 +227,7 @@ test('refresh clear reports failure when the sidecar marker cannot be removed, f
   fs.chmodSync(dir, 0o555); // marker cannot be deleted from a read-only dir
   try {
     const out = refreshShowcaseFromHandin({
-      dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+      dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
       meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
     });
     assert.strictEqual(out.cleared, false);
@@ -237,4 +237,77 @@ test('refresh clear reports failure when the sidecar marker cannot be removed, f
   } finally {
     fs.chmodSync(dir, 0o755);
   }
+});
+
+test('refresh: a hand-in with only an operator line is not written (log would be < 3)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '給操作員看：頁面已上線' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  assert.strictEqual(out.written, false, JSON.stringify(out));
+  assert.ok(!fs.existsSync(path.join(dir, 'SHOWCASE.json')), 'an unpublishable log must not be written');
+});
+
+test('refresh clear with a 2-line hand-in fails and keeps the marker for a fuller retry', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  const before = fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8');
+  assert.strictEqual(JSON.parse(before).log.length, 3);
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+  });
+  assert.strictEqual(out.cleared, false, JSON.stringify(out));
+  assert.strictEqual(out.clear_failed, true, JSON.stringify(out));
+  assert.strictEqual(out.clear_skipped, 'log_too_short', JSON.stringify(out));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8'), before);
+  assert.ok(fs.existsSync(path.join(dir, 'operator-line.json')), 'marker must survive a failed clear');
+  // A fuller hand-in retries the clear successfully.
+  const retry = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:47:00+08:00' },
+  });
+  assert.strictEqual(retry.cleared, true, JSON.stringify(retry));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8')).log,
+    ['讀回通過', 'Used: n/a', '附：截圖已附']);
+});
+
+test('refresh clear rebuilds the log from the current hand-in, not the old tail', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回全數通過\n給操作員看：合併已上線，現在可以正常使用。\nUsed: 已在線上確認\n備註：附圖為截圖' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8')).log.length, 4);
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: '讀回通過\nUsed: n/a\n附：截圖已附' }, attachments: [],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:46:00+08:00' },
+  });
+  assert.strictEqual(out.cleared, true, JSON.stringify(out));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'SHOWCASE.json'), 'utf8')).log,
+    ['讀回通過', 'Used: n/a', '附：截圖已附']);
+});
+
+test('refresh preserves hand-maintained entry, links and visibility on rewrite', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const file = path.join(dir, 'SHOWCASE.json');
+  fs.writeFileSync(file, JSON.stringify({
+    seat: 'old', title: 'old', updated_at: '2026-12-29T00:00:00+08:00',
+    log: ['舊說明', '舊一', '舊二'], images: [], entry: 'index.html',
+    links: [{ title: '文件', url: 'https://example.test/doc' }], visibility: 'allowlist',
+  }, null, 2) + '\n', 'utf8');
+  const out = refreshShowcaseFromHandin({
+    dir, result: { handin_text: HANDIN }, attachments: ['shot.png'],
+    meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
+  });
+  assert.strictEqual(out.written, true, JSON.stringify(out));
+  const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(onDisk.log[0], '合併已上線，現在可以正常使用。');
+  assert.strictEqual(onDisk.entry, 'index.html');
+  assert.deepStrictEqual(onDisk.links, [{ title: '文件', url: 'https://example.test/doc' }]);
+  assert.strictEqual(onDisk.visibility, 'allowlist');
 });

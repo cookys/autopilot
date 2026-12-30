@@ -96,7 +96,17 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
     handinText: result && typeof result.handin_text === 'string' ? result.handin_text : '',
     attachments,
   });
-  if (spec) {
+  // A spec whose log would fall below the publisher's 3-entry minimum is not
+  // publishable; fall through to the clear path instead of writing it.
+  if (spec && spec.log.length >= 3) {
+    // Preserve hand-maintained fields the hand-in does not produce (entry,
+    // links, visibility) instead of replacing the whole file with a subset.
+    try {
+      const existing = JSON.parse(fs.readFileSync(path.join(absDir, 'SHOWCASE.json'), 'utf8'));
+      for (const key of ['entry', 'links', 'visibility']) {
+        if (spec[key] === undefined && existing && existing[key] !== undefined) spec[key] = existing[key];
+      }
+    } catch { /* no existing spec: nothing to preserve */ }
     writeShowcaseSpec(absDir, spec);
     fs.writeFileSync(path.join(absDir, SIDECAR), `${JSON.stringify({ sentence: spec.log[0] })}\n`, 'utf8');
     return { written: true, cleared: false, spec };
@@ -119,6 +129,21 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
     || !marker || data.log[0] !== marker.sentence) {
     return { written: false, cleared: false }; // not a description we wrote: do not touch it
   }
+  // Rebuild the log from the current hand-in's other lines (the same source
+  // a fresh build uses), never by promoting an old evidence line into the
+  // description slot. Fewer than 3 lines cannot form a publishable log, so
+  // fail the clear and keep the marker for a retry with a fuller hand-in.
+  const rest = [];
+  const handinText = result && typeof result.handin_text === 'string' ? result.handin_text : '';
+  for (const line of handinText.split(/\r\n|\r|\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || LINE_RE.test(line)) continue;
+    if (!rest.includes(trimmed)) rest.push(trimmed);
+  }
+  if (rest.length < 3) {
+    return { written: false, cleared: false, clear_failed: true, clear_skipped: 'log_too_short',
+      error: `current hand-in has ${rest.length} log line(s), need >= 3` };
+  }
   // Fail before touching anything if the target is not writable: the marker
   // must survive a failed clear so a retry can still identify the stale entry.
   try {
@@ -126,7 +151,7 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
   } catch (error) {
     return { written: false, cleared: false, clear_failed: true, error: String(error.message || error) };
   }
-  data.log = data.log.slice(1);
+  data.log = rest.slice(0, LOG_MAX);
   // Move the marker aside BEFORE writing (rename, not delete): if the move
   // fails, abort with the file untouched, so a shifted log is never left with
   // its marker still present (which would let the next clear delete one entry

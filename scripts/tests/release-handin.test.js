@@ -700,7 +700,7 @@ test('(9b) --apply --showcase-dir with no operator line clears the stale descrip
     log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
   }));
   fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
-  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a');
+  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a\n附：截圖已附');
   const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
     '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],
     { ...fx.env, SHOWCASE_PUBLISH_BIN: noLine.pub });
@@ -710,7 +710,7 @@ test('(9b) --apply --showcase-dir with no operator line clears the stale descrip
   assert.strictEqual(row.applied, true, JSON.stringify(row));
   assert.strictEqual(row.showcase.cleared, true, JSON.stringify(row));
   const onDisk = JSON.parse(fs.readFileSync(path.join(showcaseDir, 'SHOWCASE.json'), 'utf8'));
-  assert.deepStrictEqual(onDisk.log, ['其餘一', '其餘二']);
+  assert.deepStrictEqual(onDisk.log, ['讀回通過', 'Used: n/a', '附：截圖已附']);
 });
 
 
@@ -726,7 +726,7 @@ test('(9c) --apply --showcase-dir clear failure skips publishing, hand-in still 
   }));
   fs.writeFileSync(path.join(showcaseDir, 'operator-line.json'), JSON.stringify({ sentence: '舊描述：上次的句子' }));
   fs.chmodSync(specFile, 0o444); // readable, not writable: the clear must fail loudly
-  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a');
+  const noLine = showcaseStubFleet(fx.dir, '讀回通過\nUsed: n/a\n附：截圖已附');
   try {
     const applied = runScript([...BASE_ARGS, '--repo', fx.repo, '--task', TASK_LIVE_A,
       '--readback', noLine.stub, '--showcase-dir', showcaseDir, '--apply', '--json'],

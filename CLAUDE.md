@@ -35,4 +35,4 @@
 
 嚴重度詞彙：🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion（不新增嚴重度詞彙）。
 
-34 skills, 3 methodology agents、59 hooks (58 wired, 1 disabled)。
+34 skills, 3 methodology agents、60 hooks (59 wired, 1 disabled)。

@@ -33,7 +33,144 @@ const MEMBERS = [
   { stem: 'awaiting-owner', capMs: 60000 },
   { stem: 'subagent-refill', capMs: 5000 },
   { stem: 'lease-progress-emit', capMs: 10000 },
+  { stem: 'knowledge-start', capMs: 5000 },
 ];
+
+// knowledge-start (Fleet-Task 01MB001WDZ2GFREYMG8AYNV0H9): on SubagentStart, query the
+// target repo's own fleet-library lookup (scripts/knowledge-lookup.py, via the shared
+// scripts/lib/knowledge-attach.js — the same function dispatch-hetero.sh uses) and, on a
+// hit, deliver the trimmed result (≤3 entries, ≤600 chars, with source) as
+// additionalContext. The SubagentStart payload carries no prompt and no tool_use id, so
+// the query is bound only when the last assistant message in the parent transcript
+// contains exactly ONE Agent/Task tool_use — parallel dispatches put several in one
+// message, and picking the last would attach the wrong agent's lookup. Ambiguous (or
+// absent) prompts deliver nothing. It never blocks the start: every failure still exits 0 with no
+// stdout, and the outcome (including the distinct absent reason and no_repo/no_prompt)
+// is appended to <state>/knowledge-lookup.jsonl. Unlike the other members it runs
+// in-process here (both load and CLI paths): its own child processes (git rev-parse and
+// knowledge-attach.js) are each timeout-bounded, and a spawn-per-member hop would buy
+// nothing the bounds do not already give.
+const KNOWLEDGE_MARKER = '<!-- knowledge-lookup -->';
+const KNOWLEDGE_TRANSCRIPT_TAIL = 256 * 1024;
+
+function knowledgeRecord(payload, repo, outcome) {
+  try {
+    const { stateDir } = require('../scripts/lib/state-dir');
+    const dir = stateDir(process.env);
+    fs.mkdirSync(dir, { recursive: true });
+    const row = {
+      at: new Date().toISOString(), event: 'SubagentStart',
+      session_id: payload.session_id || null, agent_id: payload.agent_id || null,
+      agent_type: payload.agent_type || null, repo: repo || null, ...outcome,
+    };
+    fs.appendFileSync(path.join(dir, 'knowledge-lookup.jsonl'), JSON.stringify(row) + '\n');
+  } catch { /* recording is best effort; the start must never block on it */ }
+}
+
+// The prompt bound to the starting agent, or null when it cannot be identified
+// unambiguously. The payload has no tool_use id, so only a last assistant message
+// with exactly one Agent/Task tool_use names this agent's prompt; a parallel batch
+// (several tool_uses in that message) is ambiguous — return null rather than bind
+// the last one and leak a sibling agent's lookup into this start.
+function findAgentPrompt(transcriptPath) {
+  try {
+    const size = fs.statSync(transcriptPath).size;
+    const fd = fs.openSync(transcriptPath, 'r');
+    try {
+      const len = Math.min(size, KNOWLEDGE_TRANSCRIPT_TAIL);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      let prompts = null;
+      for (const line of buf.toString('utf8').split('\n')) {
+        if (!line.includes('"assistant"')) continue;
+        let row;
+        try { row = JSON.parse(line); } catch { continue; }
+        if (!row || row.type !== 'assistant') continue;
+        const content = row.message && Array.isArray(row.message.content) ? row.message.content : [];
+        const found = [];
+        for (const block of content) {
+          if (block && block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')) {
+            // Count every dispatch before judging any prompt: an empty/invalid
+            // prompt still makes a parallel batch ambiguous.
+            found.push(block.input && typeof block.input.prompt === 'string' && block.input.prompt.trim()
+              ? block.input.prompt : null);
+          }
+        }
+        prompts = found; // the LAST assistant message decides, even with no dispatch
+      }
+      if (!prompts || !prompts.length) return { prompt: null, ambiguous: false };
+      if (prompts.length !== 1) return { prompt: null, ambiguous: true };
+      return { prompt: prompts[0], ambiguous: false }; // null when the single prompt is unusable
+    } finally { fs.closeSync(fd); }
+  } catch { return { prompt: null, ambiguous: false }; }
+}
+
+function lastAgentPrompt(transcriptPath) {
+  return findAgentPrompt(transcriptPath).prompt;
+}
+
+function runKnowledgeStart(text, opts) {
+  const empty = { out: Buffer.alloc(0), err: Buffer.alloc(0) };
+  let payload;
+  try { payload = JSON.parse(String(text || '')); } catch { return empty; }
+  if (!payload || payload.hook_event_name !== 'SubagentStart') return empty;
+  const spawnSync = (opts && opts.spawnSync) || realSpawnSync;
+  let repo = null;
+  try {
+    const r = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: payload.cwd || undefined, encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL',
+    });
+    if (r.status === 0 && typeof r.stdout === 'string' && r.stdout.trim()) repo = r.stdout.trim();
+  } catch { /* no repo: recorded below */ }
+  if (!repo) {
+    knowledgeRecord(payload, null, { result: 'skipped', reason: 'no_repo', bytes: 0, ms: 0 });
+    return empty;
+  }
+  const { prompt, ambiguous } = findAgentPrompt(payload.transcript_path);
+  if (!prompt) {
+    knowledgeRecord(payload, repo, { result: 'skipped', reason: ambiguous ? 'ambiguous_prompt' : 'no_prompt', bytes: 0, ms: 0 });
+    return empty;
+  }
+  const os = require('os');
+  let tmp = null;
+  try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-start-'));
+    const brief = path.join(tmp, 'brief.md');
+    const out = path.join(tmp, 'out.md');
+    fs.writeFileSync(brief, prompt, { mode: 0o600 });
+    const tool = path.join(__dirname, '..', 'scripts', 'lib', 'knowledge-attach.js');
+    const r = spawnSync(process.execPath, [tool, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000'], {
+      encoding: 'utf8', timeout: 4000, killSignal: 'SIGKILL',
+    });
+    let verdict = null;
+    if (r && typeof r.stdout === 'string' && r.stdout.trim()) {
+      try { verdict = JSON.parse(r.stdout.trim().split('\n')[0]); } catch { verdict = null; }
+    }
+    if (!verdict) {
+      knowledgeRecord(payload, repo, { result: 'skipped', reason: 'lookup_failed', bytes: 0, ms: 0 });
+      return empty;
+    }
+    const outcome = { result: verdict.result, bytes: verdict.bytes || 0, ms: verdict.ms || 0 };
+    if (verdict.reason) outcome.reason = verdict.reason;
+    if (verdict.rules) outcome.rules = verdict.rules;
+    knowledgeRecord(payload, repo, outcome);
+    if (verdict.result !== 'attached' || !fs.existsSync(out)) return empty;
+    const attached = fs.readFileSync(out, 'utf8');
+    const idx = attached.split('\n').findIndex((l) => l.trim() === KNOWLEDGE_MARKER);
+    if (idx < 0) return empty;
+    const context = attached.split('\n').slice(idx + 1).join('\n').trim();
+    if (!context) return empty;
+    return {
+      out: Buffer.from(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: context } }) + '\n'),
+      err: Buffer.alloc(0),
+    };
+  } catch {
+    knowledgeRecord(payload, repo, { result: 'skipped', reason: 'lookup_failed', bytes: 0, ms: 0 });
+    return empty;
+  } finally {
+    if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
+  }
+}
 
 // One member as its own child process. Returns { out, err, ran } and never throws: a spawn
 // failure or a timeout is fail-open, exactly as a separate registration would be.
@@ -78,7 +215,11 @@ function runSubagentStart(stdin, load, memberStems, opts) {
   const held = [];
   for (const m of selected) {
     let r;
-    if (load) {
+    if (m.stem === 'knowledge-start') {
+      // In-process (see the member's header): bounded by its own child timeouts.
+      r = runKnowledgeStart(text, opts);
+      procRowMod.member(m.stem);
+    } else if (load) {
       r = capture(() => {
         const mod = loader(m.stem);
         if (!mod || typeof mod.runHook !== 'function') throw new Error(`${m.stem} exports no runHook`);
@@ -104,7 +245,7 @@ function runSubagentStart(stdin, load, memberStems, opts) {
   return { code: 0, out: Buffer.concat(out), err: Buffer.concat(err) };
 }
 
-module.exports = { runSubagentStart, MEMBERS };
+module.exports = { runSubagentStart, MEMBERS, runKnowledgeStart, lastAgentPrompt, findAgentPrompt };
 
 if (require.main === module) {
   const { out, err } = runSubagentStart(readStdin(), undefined, process.argv.slice(2));

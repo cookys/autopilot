@@ -30,7 +30,7 @@ session 讀或改目錄下檔案時載入目錄規則：`{scripts,skills,referen
 
 ## 這個 repo 是什麼
 
-34 skills, 3 methodology agents、59 hooks (58 wired, 1 disabled)。
+34 skills, 3 methodology agents、60 hooks (59 wired, 1 disabled)。
 
 ## Scripts（寧可腳本不靠判斷）
 

@@ -11,10 +11,6 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 // copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
 const path = require('node:path');
-let collectLiteralVars, substituteLiteralVars, resetLiteralVarBudget;
-try { ({ collectLiteralVars, substituteLiteralVars, resetLiteralVarBudget } = require('./lib/shell-literal-vars')); }
-catch { collectLiteralVars = () => new Map(); substituteLiteralVars = (t) => [String(t ?? '')]; resetLiteralVarBudget = () => {}; }
-let currentLiteralVars = null;
 const deniedTrigger = new Map();
 // 被拒時「整個自己的專案目錄被交給直譯器」的目錄（guardmsg4b，01MAHJ9DHE0ZHNA2NJV09P8M1R）：
 // 只換 deny 訊息裡的那一句話，不改判定。handle() 每輪清掉。
@@ -5353,88 +5349,6 @@ function fdExecHit(ws, payload, cwd, homes) {
   return hit;
 }
 
-// Values known at each segment. A straight-line command (no control flow, grouping or here-doc) that assigns a
-// name again gets per-segment values, so a replaced value no longer counts; anything else keeps every value seen.
-// Without a loop, function or trap nothing runs twice or later than written, so a value assigned in a later
-// segment does not count in this one.
-const FLOW_WORD_RE = /^(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function|!)(?:\s|$)/;
-const ASSIGN_ONLY_RE = /^(?:(?:export|readonly|declare|typeset)\s+)?(?:[A-Za-z_]\w*=(?:"[^"`]*"|'[^']*'|[^\s"'`\\])*(?:\s+|$))+$/;
-// `NAME=value command`: the value reaches that command only. 'run' when the command may itself run shell text that
-// reads it, 'plain' when it cannot, null when the assignment stays (no command word, a redirect, export, a value
-// this pattern does not read).
-const TEMP_ASSIGN_RE = /^\s*(?:(?:do|then|else|\{)\s+)*(?:[A-Za-z_]\w*=(?:"[^"`]*"|'[^']*'|[^\s"'`\\()])*\s+)+(\S+)/;
-function tempAssignKind(segment) {
-  const word = TEMP_ASSIGN_RE.exec(segment)?.[1];
-  if (!word || /^(?:\d*[<>&]|#|[A-Za-z_]\w*\+?=|(?:export|readonly|declare|typeset|local)$)/.test(word)) return null;
-  return !/^[A-Za-z][\w-]*$/.test(word) || SHELLS.has(word)
-    || /^(?:eval|source|env|command|builtin|exec|sudo|nohup|timeout|nice|xargs|time|setsid|stdbuf)$/.test(word) ? 'run' : 'plain';
-}
-// A name changed by anything other than a plain `NAME=value` (unset, read, an append, an array element, ...) has a
-// value this module does not follow, so it is never substituted: the text is then judged as written.
-const REBIND_RE = /(?<![\w$])(?:(?:unset|read|mapfile|readarray|getopts|let|printf[ \t]+-v)[ \t]+([^;&|<>\n]*)|([A-Za-z_]\w*)(?:\+=|\[[^\]\n]{0,64}\]\+?=))/g;
-function literalVarsBySegment(command, parts, given, inherited) {
-  const at = literalVarsFollowed(command, parts, given, inherited);
-  const gone = new Set([...String(command).matchAll(REBIND_RE)].flatMap((m) => (m[2] ? [m[2]] : m[1].match(/[A-Za-z_]\w*/g) || [])));
-  if (!gone.size) return at;
-  return (i) => new Map([...at(i)].filter(([name]) => !gone.has(name)));
-}
-// The command without the text that cannot steer it: ${...}, a one-command $(...) (a subshell, so it changes no
-// variable here) and quoted words with no other substitution in them. `echo "(ok) for now"` is not a loop.
-function controlText(command) {
-  return String(command).replace(/\$\{[^{}]*\}/g, '').replace(/\$\([^()`;&|\n]*\)/g, 'Q')
-    .replace(/\\[\s\S]|'[^']*'|"(?:[^"\\`$]|\$(?!\()|\\[\s\S])*"/g, 'Q');
-}
-function literalVarsFollowed(command, parts, given, inherited) {
-  const repeats = /(?:^|[\s;&|({])(?:for|while|until|select|function|trap|eval)\s|\(\s*\)/.test(controlText(command));
-  const temp = given.map((s) => (repeats ? null : tempAssignKind(s)));
-  const lasting = literalVarsLasting(command, parts, given, given.map((s, i) => (temp[i] ? '' : s)), inherited, repeats);
-  return (i) => (temp[i] === 'run' ? collectLiteralVars([given[i]], lasting(i)) : lasting(i));
-}
-function literalVarsLasting(command, parts, given, segments, inherited, repeats) {
-  if (repeats || segments.length > 200) {
-    const all = collectLiteralVars(segments, inherited);
-    if (repeats) return () => all;
-    // Too many segments to keep a table for each: only a name first assigned later is dropped.
-    const first = new Map();
-    segments.forEach((s, i) => { for (const m of s.matchAll(/([A-Za-z_]\w*)\+?=/g)) if (!first.has(m[1])) first.set(m[1], i); });
-    return (i) => {
-      const later = [...given[i].matchAll(/\$\{?!?([A-Za-z_]\w*)/g)].map((m) => m[1]).filter((n) => first.get(n) > i && !inherited?.has(n));
-      if (!later.length) return all;
-      const vars = new Map(all);
-      for (const n of later) vars.delete(n);
-      return vars;
-    };
-  }
-  const straight = !/<<|[(){}]/.test(controlText(command)) && !given.some((s) => FLOW_WORD_RE.test(s));
-  const opAfter = (i) => { const op = command.slice(parts[i].end, parts[i].end + 2); return op === '&&' ? op : parts[i].sep; };
-  const at = []; let running = inherited || new Map(); let sure = false;
-  for (let i = 0; i < segments.length; i++) {
-    const prev = i ? opAfter(i - 1) : ';';
-    const next = opAfter(i);
-    sure = straight && ASSIGN_ONLY_RE.test(segments[i]) && (prev === ';' || prev === '\n' || (prev === '&&' && (sure))) && ['', ';', '\n', '&&'].includes(next);
-    if (segments[i].includes('=')) running = collectLiteralVars([segments[i]], running, { replace: sure });
-    at.push(running);
-  }
-  return (i) => at[i];
-}
-// 01MB2472W6: re-judge an arg after literal-variable substitution. Only ever adds a
-// denial, and only when the ordinary judgment missed it and the arg still has a `$`.
-function literalVarSubHit(arg, payload, cwd, homes, opts) {
-  if (!currentLiteralVars || !currentLiteralVars.size || !String(arg).includes('$')) return null;
-  for (const sub of substituteLiteralVars(String(arg), currentLiteralVars)) {
-    if (sub === arg || sub.includes('UNKNOWN')) continue;
-    if (/\$(?!\{?HOME\b)/.test(sub)) continue;
-    for (const variant of expandArgVariants(sub)) {
-      const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
-      const target = globWord
-        ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
-        : targetDecision(variant, { ...payload, cwd }, opts);
-      if (target) { if (!deniedTrigger.has(target)) deniedTrigger.set(target, arg); return target; }
-    }
-  }
-  return null;
-}
-
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   // Measure-session-usage fixed shape (PM 01MB1SYP): only `node scripts/measure-session-usage.js`
   // (relative to the caller's cwd) with zero or one bare path argument may read a session file —
@@ -5576,13 +5490,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // and a harmless `--dry-run` was denied. A segment is composed when its own text carries a pipe,
   // substitution or process substitution, or when the operator after it feeds its stdout on (`|`, `&&`, `||`).
   const composedAt = parts.map((p) => (p.sep === '|' || p.sep === '&') || stdoutComposed(p.text));
-  const prevLiteralVars = currentLiteralVars;
-  if (depth === 0) resetLiteralVarBudget();
-  const literalVarsAt = literalVarsBySegment(command, parts, segments, prevLiteralVars);
-  try {
   for (let si = 0; si < segments.length; si++) {
     const segment = segments[si];
-    currentLiteralVars = literalVarsAt(si);
     // This command's OWN composition. `forceComposed` marks a substitution body whose output another command
     // reads; the recursion hands that body as the whole text, so it rides on its single segment there. It must
     // NOT spread to sibling segments of a larger command — that is the same whole-text mistake as testing the
@@ -5647,14 +5556,11 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     for (let i = 0; i < ws.length; i++) {
       const token = ws[i];
       if (['<', '>', '>>', '>|', '&>', '&>>', '1>', '1>>', '2>', '2>>', '<<<'].includes(token) && ws[i + 1]) {
-        const write = token !== '<' && token !== '<<<';
-        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) });
+        const target = targetDecision(ws[i + 1], { ...payload, cwd }, { write: token !== '<' && token !== '<<<', hooksRead: HOOKS_READ_SAFE.has(cmd) });
         if (target) return target;
-        const subHit = literalVarSubHit(ws[i + 1], { ...payload, cwd }, cwd, homes, { write, hooksRead: HOOKS_READ_SAFE.has(cmd), deadline });
-        if (subHit) return subHit;
       } else if (/^(?:&>>?|\d*>[>|]?|\d*<).+/.test(token)) {
         const m = token.match(/^(?:&>>?|\d*>[>|]?|\d*<)(.+)$/);
-        if (m) { const write = token.includes('>'); const target = targetDecision(m[1], { ...payload, cwd }, { write, hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; const subHit = literalVarSubHit(m[1], { ...payload, cwd }, cwd, homes, { write, hooksRead: HOOKS_READ_SAFE.has(cmd), deadline }); if (subHit) return subHit; }
+        if (m) { const target = targetDecision(m[1], { ...payload, cwd }, { write: token.includes('>'), hooksRead: HOOKS_READ_SAFE.has(cmd) }); if (target) return target; }
       }
     }
     if (depth < 3 && SHELLS.has(cmd)) {
@@ -5955,8 +5861,6 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             : targetDecision(variant, { ...payload, cwd }, opts);
           if (target) { if (!deniedTrigger.has(target)) deniedTrigger.set(target, arg); return target; }
         }
-        const subHit = literalVarSubHit(arg, { ...payload, cwd }, cwd, homes, opts);
-        if (subHit) return subHit;
       }
     }
     if (recursive && !excluded) {
@@ -5974,7 +5878,6 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
   }
-  } finally { currentLiteralVars = prevLiteralVars; }
   return null;
 }
 // Plain document writes: a command made ONLY of the lines below runs no text it writes, so a quoted here-doc body
@@ -6408,7 +6311,6 @@ function rejudgePoolNote(command, payload) {
 function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
-  currentLiteralVars = null;
   cfgDirVars.clear();
   literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear();
   lstatByPath.clear();

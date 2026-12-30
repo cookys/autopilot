@@ -1140,33 +1140,32 @@ function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) 
 // SessionStart FLEET_TMUX stash: a seat's Bash env carries TMUX, so a bare
 // `tmux` there hits the shared fleet-seatops terminal. Park the socket under
 // FLEET_TMUX and unset TMUX for the rest of the session — but only after a
-// behavioural probe proves this fleet honours FLEET_TMUX. Three `fleet whoami`
-// runs: with the current env, with TMUX removed and FLEET_TMUX set, and with
-// both absent (control). The first two must answer the same address, and the
-// control must NOT — otherwise the agreement is vacuous (identity read from
-// FLEET_ADDRESS) and says nothing about FLEET_TMUX support. Any failure (no
-// TMUX / no CLAUDE_ENV_FILE / not a seat / probe error or timeout / different
-// address / control resolving to the same seat) writes nothing, so an old
-// fleet that only reads TMUX keeps its identity. TMUX_PANE / TMUX_TMPDIR
-// are untouched. Fail-open: the stash never fails the hook.
+// VERSION probe proves the running fleet is new enough to honour FLEET_TMUX.
+// The evidence is one `fleet hub release-sha --json` read: the read exists only
+// on the release whose `signing_tmux()` reads TMUX first and falls back to
+// FLEET_TMUX. Exit 0, JSON-parseable stdout, and a 40-hex `.sha` count as the
+// new fleet. `fleet whoami` is no longer evidence: its identity comes from the
+// session (FLEET_ADDRESS and friends) and never reads TMUX, so the three old
+// whoami probes answered the same address and proved nothing about FLEET_TMUX
+// support. Any probe failure (spawn error/signal, non-zero exit, bad JSON,
+// wrong-shaped sha) writes nothing, so an old fleet that only reads TMUX keeps
+// its identity. TMUX_PANE / TMUX_TMPDIR are untouched. Fail-open: the stash
+// never fails the hook.
 const FLEET_TMUX_PROBE_TIMEOUT_MS = 3000;
+const FLEET_RELEASE_SHA_RE = /^[0-9a-f]{40}$/;
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
-function fleetTmuxAddress(stdout) {
-  const line = String(stdout || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
-  return line.replace(/^address:\s*/, '').replace(/@.*$/, '');
-}
-function fleetTmuxProbe(bin, env) {
-  const r = spawnSync(bin, ['whoami'], {
-    encoding: 'utf8',
+function fleetReleaseSha(bin) {
+  const r = spawnSync(bin, ['hub', 'release-sha', '--json'], {
     timeout: FLEET_TMUX_PROBE_TIMEOUT_MS,
     stdio: ['ignore', 'pipe', 'ignore'],
-    env,
+    encoding: 'utf8',
   });
-  if (r.error || r.signal || r.status !== 0) return null;
-  const addr = fleetTmuxAddress(r.stdout);
-  return addr || null;
+  if (r.error || r.signal || r.status !== 0) return false;
+  let payload;
+  try { payload = JSON.parse(r.stdout); } catch { return false; }
+  return !!payload && typeof payload.sha === 'string' && FLEET_RELEASE_SHA_RE.test(payload.sha);
 }
 function stashFleetTmux(env) {
   try {
@@ -1178,28 +1177,11 @@ function stashFleetTmux(env) {
     if (!['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_SEAT', 'FLEET_MEMBER', 'CLAUDE_CODE_SESSION_ID']
       .some((k) => String(env[k] || '').trim())) return false;
     const bin = require('../scripts/lib/fleet-task.js').bin(env);
-    const current = fleetTmuxProbe(bin, env);
-    if (!current) return false;
-    // Control probe: the same env with neither TMUX nor FLEET_TMUX. The
-    // comparison below is evidence only if the answer actually depends on
-    // those two variables. A fleet that resolves whoami from FLEET_ADDRESS
-    // answers the same seat in all three environments, so `movedAddr ===
-    // current` holds while proving nothing about FLEET_TMUX support — and
-    // unsetting TMUX would then break the fleet operations that do read it.
-    // A control that fails to resolve (error, timeout, signal, empty
-    // answer) proves nothing about tmux dependence, so it blocks the stash
-    // just like a control resolving to the same seat: only a control that
-    // actually resolves to a *different* address is evidence.
-    const control = { ...env };
-    delete control.TMUX;
-    delete control.FLEET_TMUX;
-    const controlAddr = fleetTmuxProbe(bin, control);
-    if (!controlAddr || controlAddr === current) return false;
-    const moved = { ...env };
-    delete moved.TMUX;
-    moved.FLEET_TMUX = tmux;
-    const movedAddr = fleetTmuxProbe(bin, moved);
-    if (!movedAddr || movedAddr !== current) return false;
+    // Version probe: the new fleet exposes `hub release-sha`; an old courier
+    // lacks the read and fails it. Any failure (spawn error/signal, non-zero
+    // exit, bad JSON, wrong-shaped sha) blocks the stash — TMUX is never
+    // unset against a fleet that may not honour FLEET_TMUX.
+    if (!fleetReleaseSha(bin)) return false;
     // Record the TMUX_TMPDIR current at stash time as the marker's sandbox
     // identity: a later restore only fires while the sandbox still carries
     // the same NONEMPTY TMUX_TMPDIR (a changed value means a different

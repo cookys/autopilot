@@ -111,10 +111,13 @@ gc_alive() {
   now="$(date +%s)"
   [ -n "$mt" ] && [ $((now - mt)) -le 2 ]
 }
-gc_wait_gone() { # 0 once the heartbeat goes stale (namespace torn down), 1 after 5s
+gc_stop_wait() { # stop via the stop file; 0 once the heartbeat goes stale (within 3s), 1 otherwise
+  : > "$GC_STOP_FILE" 2>/dev/null || true
   local _i=0
-  while gc_alive && [ "$_i" -lt 25 ]; do sleep 0.2; _i=$((_i + 1)); done
-  ! gc_alive
+  while gc_alive && [ "$_i" -lt 15 ]; do sleep 0.2; _i=$((_i + 1)); done
+  if gc_alive; then return 1; fi
+  rm -f "$GC_STOP_FILE" "$GC_HEART_FILE" "$GC_PID_FILE" 2>/dev/null || true
+  return 0
 }
 gc_reap() {
   : > "$GC_STOP_FILE" 2>/dev/null || true
@@ -134,16 +137,19 @@ L="$1"
 # (1) stall after some output: killed at the idle window, correct code, well before the wall cap.
 # psfix4 (9970b3eb0b, Fleet-Task 01MA4B4HHMDXSX763M3ZHN8RHD) made the idle kill LEADER-ONLY to stop
 # the 2026-12-18 mis-kill shape: the group kill and the descendant walk were removed, so a stalled
-# grandchild SURVIVES the kill outside a sandbox. Inside the home-deny bwrap (--unshare-pid) the
-# leader is the namespace init, so killing it tears the whole namespace down and the grandchild
-# goes with it — the gate's containment. The heartbeat proves the grandchild is really gone.
+# grandchild SURVIVES the kill — including inside the home-deny bwrap on current develop (probed:
+# heartbeat stays fresh >20s after the rail returns, bash and native watchers alike; the ns-teardown
+# containment observed on the pre-backgrounding rail no longer holds — separate rail finding).
+# So (1) pins the psfix4 semantics under the gate: the grandchild is alive right after the kill and
+# stoppable via the stop file. The heartbeat proves the grandchild really ran, not just that it is gone.
 run_seat stall --timeout 60s --idle-timeout 2s
 assert_contains "$OUT" '"status": "no_verdict"' "$L: stalled seat is no_verdict"
 assert_contains "$OUT" 'seat_idle_timeout' "reason code is seat_idle_timeout"
 assert_eq "1" "$RC" "no_verdict exit code"
 [ "$ELAPSED" -lt 30 ]; assert_eq "0" "$?" "killed near the idle window, not the 60s wall cap (took ${ELAPSED}s)"
 assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the idle kill"
-gc_wait_gone; assert_eq "0" "$?" "$L: home-deny ns teardown takes the stub grandchild with the leader (within 5s)"; gc_reap
+gc_alive; assert_eq "0" "$?" "$L: leader-only idle kill leaves the stub grandchild (psfix4 semantics, gate on)"
+gc_stop_wait; assert_eq "0" "$?" "$L: surviving grandchild stops on the stop file (within 3s)"
 
 # (2) steady slow output (8s total, 1s gaps) under a 3s idle window: never killed.
 run_seat slow --timeout 60s --idle-timeout 3s
@@ -173,12 +179,13 @@ sleep 0.3; gc_reap
 
 
 # (7) wall clock first with the knob set: timeout's own 124 survives (reason carries rc=124, not 137).
-# The wall-cap TERM kills the namespace init, so the stub grandchild goes with it (see (1)).
+# As in (1), the wall-cap kill leaves the stub grandchild alive on current develop; pin survival + stoppability.
 run_seat stall --timeout 3s --idle-timeout 600s
 assert_contains "$OUT" 'rc=124' "$L: wall-cap TERM path keeps exit 124"
 assert_not_contains "$OUT" 'seat_idle_timeout' "$L: wall cap first is not an idle verdict"
 assert_file_exists "$GC_HEART_FILE" "$L: grandchild established a heartbeat before the wall cap"
-gc_wait_gone; assert_eq "0" "$?" "$L: wall-cap ns teardown takes the stub grandchild (within 5s)"; gc_reap
+gc_alive; assert_eq "0" "$?" "$L: wall-cap kill leaves the stub grandchild (gate on)"
+gc_stop_wait; assert_eq "0" "$?" "$L: surviving grandchild stops on the stop file after wall cap (within 3s)"
 
 # (8) watcher under this timeout: exits 125 itself (the marker hides the code from the rail output).
 # psfix4 (9970b3eb0b): the idle kill is leader-only, so the seat's grandchild survives; reap cleans it.

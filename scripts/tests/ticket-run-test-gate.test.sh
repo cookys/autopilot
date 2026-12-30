@@ -164,4 +164,32 @@ assert_eq "$(jfield "$(cat "$STATE_D")" terminal)" "red" "unresolvable gate comm
 assert_eq "$(detail_field "$(cat "$STATE_D")" reason)" "test_gate_cmd_not_found" \
   "unresolvable gate command: detail reason test_gate_cmd_not_found"
 
+# ---- (e) relative gate path resolves against the run worktree, not the caller cwd ----
+# The gate lives only on feat/ticket; the caller checkout stays on develop
+# (make_repo leaves it there), so ./deploy/gate-select.sh exists in the run
+# worktree but not in the caller's cwd.
+make_repo gate_relative
+mkdir -p "$WORK/deploy"
+cat > "$WORK/deploy/gate-select.sh" <<'RELGATE'
+#!/usr/bin/env bash
+printf 'worktree=%s\nbase=%s\narg1=%s\n' "${GATE_WORKTREE:-}" "${GATE_BASE:-}" "${1:-}" >> "${GATE_CALLS:?}"
+exit 0
+RELGATE
+chmod +x "$WORK/deploy/gate-select.sh"
+git -C "$WORK" checkout -q feat/ticket
+git -C "$WORK" add deploy/gate-select.sh
+git -C "$WORK" commit -qm "add relative gate"
+git -C "$WORK" checkout -q develop
+if [ -e "$WORK/deploy/gate-select.sh" ]; then
+  fail "relative-gate fixture: gate leaked into the caller checkout on develop"
+fi
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+STATE_E="$TEST_TMP/state-e.json"
+TICKET_RUN_TEST_GATE_CMD="./deploy/gate-select.sh" \
+  run_gate "$WORK" "$STATE_E"
+assert_eq "$TICKET_RC" "0" "relative gate in run worktree: run exits 0"
+assert_eq "$(jfield "$(cat "$STATE_E")" terminal)" "merged" "relative gate in run worktree: terminal merged"
+assert_neq "$(gate_env_line worktree)" "" "relative gate in run worktree: gate ran (GATE_WORKTREE set)"
+
 finalize_test

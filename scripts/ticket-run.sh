@@ -3980,22 +3980,13 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # space-split template (like REGATE_CMD) inside the run worktree — GATE_WORKTREE /
 # GATE_BASE in env, the worktree path as $1 — and its rc is authoritative: the
 # --known-red deduction (which parses the affected-suites rc=<n> <path> contract)
-# never applies to its output. Preflight: the first word must resolve (command -v,
-# or an existing executable path) or the run finishes red before anything runs.
+# never applies to its output. Preflight runs AFTER the run worktree exists:
+# a relative first word (e.g. ./deploy/gate-select.sh) resolves against the
+# run worktree, an absolute one against the filesystem, a bare one via
+# command -v; unresolved or empty finishes the run red before anything runs.
 if [ -n "${TICKET_RUN_TEST_GATE_CMD:-}" ]; then
   TEST_GATE_ACTIVE=1
   eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})"
-  if [ "${#GATE_ARGS[@]}" -eq 0 ] \
-     || ! { command -v -- "${GATE_ARGS[0]}" >/dev/null 2>&1 || { [[ ${GATE_ARGS[0]} == */* ]] && [[ -f ${GATE_ARGS[0]} && -x ${GATE_ARGS[0]} ]]; }; }; then
-    TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
-    TESTS_STARTED="$(now_iso)"
-    TESTS_ENDED="$(now_iso)"
-    record_step "tests" "failed" "" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
-    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-    finish "red" 1 "$(node -e '
-      process.stdout.write(JSON.stringify({detail:{reason:"test_gate_cmd_not_found",gate_cmd:process.argv[1]}}));
-    ' "$TICKET_RUN_TEST_GATE_CMD")"
-  fi
 fi
 # Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill
 # mid-gate leaves the row carrying a gate intent with no receipt.
@@ -4040,6 +4031,24 @@ if [ -z "$RUN_WT" ]; then
   finish "red" 1 "$(node -e '
     process.stdout.write(JSON.stringify({detail:{tests_log:process.argv[1],reason:"run worktree unavailable"}}));
   ' "$TESTS_LOG")"
+fi
+if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
+  # Preflight, now that the run worktree exists: a relative first word must
+  # resolve inside it (the candidate's own tree, not the caller's checkout —
+  # the gate runs with cwd=RUN_WT, so a caller-only relative path would only
+  # fail later as rc 127; fail fast here instead).
+  _gate_first="${GATE_ARGS[0]:-}"
+  if [ -z "$_gate_first" ] \
+     || ! { command -v -- "$_gate_first" >/dev/null 2>&1 \
+         || { [[ $_gate_first == */* && $_gate_first != /* ]] && [[ -f $RUN_WT/$_gate_first && -x $RUN_WT/$_gate_first ]]; } \
+         || { [[ $_gate_first == /* && -f $_gate_first && -x $_gate_first ]]; }; }; then
+    TESTS_ENDED="$(now_iso)"
+    record_step "tests" "failed" "$HEAD_SHA" "$TESTS_LOG" "$TESTS_STARTED" "$TESTS_ENDED"
+    record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+    finish "red" 1 "$(node -e '
+      process.stdout.write(JSON.stringify({detail:{reason:"test_gate_cmd_not_found",gate_cmd:process.argv[1]}}));
+    ' "$TICKET_RUN_TEST_GATE_CMD")"
+  fi
 fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from

@@ -35,6 +35,21 @@
 #       the caller's shell) when <excluded_json> is `[]` — the tree opens full, so the
 #       target repo's tree-collapse post-checkout hook, which honors FLEET_WT_FULL, must
 #       leave it alone; plain `git` otherwise. Exit code, stdout and stderr pass through.
+#   sparse_fp_stable_accept <before_parts> <after_parts> [<measure_cmd>]
+#     → the retry-once judge for the post-sparse-setup main-checkout fingerprint
+#       comparison (Fleet-Task 01MB34Q1TBM2AMESSFGDS80A5H item 2). The ONLY relaxation
+#       is comparing with `^P cfg ` and `^D ` lines stripped; every other measured
+#       component stays byte-exact.
+#       - stripped(after) == stripped(before): accept <after_parts> unchanged, rc 0.
+#       - otherwise re-measure ONCE with <measure_cmd> (default
+#         `MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint`): when the fresh
+#         reading equals the first reading stripped, the change is stable (an outside
+#         writer touched the checkout once and stopped) — accept the FRESH reading as
+#         the new baseline, rc 0.
+#       - otherwise (keeps changing) or the re-measure fails: rc 1, nothing printed;
+#         the caller runs its own failure path (_wt_lock_fail / die_precondition).
+#       On rc 0 the caller re-baselines MAIN_CHECKOUT_BEFORE_PARTS / MAIN_CHECKOUT_BEFORE
+#       from the printed parts. Test: scripts/lib/sparse-worktree-fp-stable.test.js.
 
 sparse_config_configured() { # <repo_root> <config_rel> → rc 0 when the config carries sparse_exclude_dirs
   local _f="$1/${2:-.claude/dispatch-config.md}"
@@ -140,4 +155,24 @@ sparse_worktree_disable_inherited() { # <wt> <label> [<config_repo>] → full ch
     printf '%s: sparse checkout disable changed the caller configuration\n' "$_label" >&2
     return 1
   }
+}
+
+# The fingerprint-parts comparison the two sparse-setup sites share: everything except
+# `^P cfg ` and `^D ` lines must be byte-identical. Extracted verbatim from the inline
+# sed so the helper, the rails and the test compare the same way.
+_sparse_fp_stripped() { printf '%s\n' "$1" | sed '/^P cfg /d; /^D /d'; }
+
+sparse_fp_stable_accept() { # <before_parts> <after_parts> [<measure_cmd>] → accepted parts on stdout; rc 1 when keeps changing
+  local _before="$1" _after="$2" _measure="${3:-MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint}"
+  local _fresh
+  if [ "$(_sparse_fp_stripped "$_before")" = "$(_sparse_fp_stripped "$_after")" ]; then
+    printf '%s\n' "$_after"
+    return 0
+  fi
+  # First reading differs: re-measure once. A second reading equal to the first means
+  # the change has stabilized (one write, then quiet) — that reading becomes the new
+  # baseline. Still changing (or the re-measure itself fails): rc 1, caller fails closed.
+  _fresh="$(eval "$_measure")" || return 1
+  [ "$(_sparse_fp_stripped "$_fresh")" = "$(_sparse_fp_stripped "$_after")" ] || return 1
+  printf '%s\n' "$_fresh"
 }

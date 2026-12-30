@@ -101,12 +101,21 @@ function refreshShowcaseFromHandin({ dir, result, attachments, meta } = {}) {
   if (spec && spec.log.length >= 3) {
     // Preserve hand-maintained fields the hand-in does not produce (entry,
     // links, visibility) instead of replacing the whole file with a subset.
+    // Only a missing file means "nothing to preserve": an unreadable or
+    // unparsable existing spec aborts the rewrite rather than silently
+    // dropping those fields.
     try {
       const existing = JSON.parse(fs.readFileSync(path.join(absDir, 'SHOWCASE.json'), 'utf8'));
       for (const key of ['entry', 'links', 'visibility']) {
         if (spec[key] === undefined && existing && existing[key] !== undefined) spec[key] = existing[key];
       }
-    } catch { /* no existing spec: nothing to preserve */ }
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        /* no existing spec: nothing to preserve */
+      } else {
+        return { written: false, cleared: false, preserve_failed: true, error: String((error && error.message) || error) };
+      }
+    }
     writeShowcaseSpec(absDir, spec);
     fs.writeFileSync(path.join(absDir, SIDECAR), `${JSON.stringify({ sentence: spec.log[0] })}\n`, 'utf8');
     return { written: true, cleared: false, spec };

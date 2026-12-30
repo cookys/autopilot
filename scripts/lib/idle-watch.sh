@@ -300,6 +300,7 @@ trap 'kill_seat; wait "$CHILD" 2>/dev/null; exit 143' TERM INT
 last="$(watch_size)"; now_us; since=$NOW
 while kill -0 "$CHILD" 2>/dev/null; do
   sleep 0.25
+  now_us
   cur="$(watch_size)"
   if [ "$cur" != "$last" ]; then last="$cur"; since=$NOW; continue; fi
   if idle_exceeded $((NOW - since)) "$idle" "$WHOLE" && kill -0 "$CHILD" 2>/dev/null; then

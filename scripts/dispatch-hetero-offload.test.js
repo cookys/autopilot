@@ -586,6 +586,14 @@ if (args[0] === 'task' && args[1] === 'comment') {
   log('task comment ' + args.slice(2).join(' '));
   process.exit(0);
 }
+// The run-record write (offload_run_record in the rail): fleet task progress <original_id>
+// running "[run-record] engine=... run=... result=... commit=...". Logged like every other
+// verb so a test can count the writes. (No backticks here: this comment sits INSIDE the
+// template literal that generates the stub, and a backtick would close it.)
+if (args[0] === 'task' && args[1] === 'progress') {
+  log('task progress ' + args.slice(2).join(' '));
+  process.exit(0);
+}
 if (args[0] === 'task' && args[1] === 'accept') {
   log('task accept ' + args[2]);
   if (legacyIntake || !fs.existsSync(w.ref)) { process.stderr.write('refused: not_result_reported\\n'); process.exit(1); }
@@ -992,6 +1000,118 @@ test('offload ordering: terminal receipt line precedes the [offload:json] commen
   const line = calls.slice(updateIdx).split('\n')[0].replace(/^task comment \S+ /, '');
   assert.match(line, /^\[dispatch:implementer\] /, combined);
   assert.match(line, /sha=[0-9a-f]{40}/, combined);
+});
+
+// ── the run-record on the ORIGINAL task (stopgap B, Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG) ──
+// The a-代跑 result used to live only on the CHILD task, which is the executor channel:
+// scripts/offload-intake.js reads `fleet task show <child>` and answers there, so the
+// dispatch itself stays. What was missing is the record on the ticket the run was ORDERED
+// from. Two cases: bound → exactly one `task progress <original> running "[run-record] ..."`
+// carrying engine/run/result/commit and the offload still completing; unbound → no such
+// call at all and one reason line on stderr (a silent skip is how a record gets lost).
+//
+// Negative control: deleting the offload_run_record call in offload_run turns the first
+// test red on the missing call, and the second test's reason line with it.
+const RR_TICKET = '01M0FF40ADTESTTASK0000000R';
+
+test('offload run-record: a bound original task receives exactly one task_progress record and the run still completes', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  // Named here, never searched for: the runner of this suite may export its own directory.
+  env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord', { fleetTask: RR_TICKET });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // The record is ADDITIVE: the run itself must still complete exactly as before.
+  assert.strictEqual(res.status, 0, `the record must not change the exit code\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const records = calls.split('\n').filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET} is expected\n${calls}`);
+  const note = records[0].replace(/^task progress \S+ running /, '');
+  assert.match(note, /^\[run-record\] /, `the record must carry the [run-record] marker\n${note}`);
+  // engine / run / result / commit, in that order, one line, no embedded newline.
+  assert.match(note, /engine=grok\/grok-4\.5/, `the record must name the engine\n${note}`);
+  assert.match(note, / run=\S+ /, `the record must name the run\n${note}`);
+  assert.match(note, / result=committed /, `the record must carry the receipt status\n${note}`);
+  // The commit sha is 40 hex and fleet refuses any write carrying a 32+ hex run
+  // (secret_detected / long_hex_run), so the record carries the shortHex cut — the same
+  // 16 chars lib/fleet-task.js sends for every other sha it writes.
+  assert.match(note, new RegExp(` commit=${parsed.commit.slice(0, 16)}( |$)`),
+    `the record must carry this round's commit sha\n${note}`);
+  assert.doesNotMatch(note, /[0-9a-fA-F]{32,}/, `the record must carry no 32+ hex run (fleet would refuse it)\n${note}`);
+  assert.ok(!note.includes('\n'), `the record is one line\n${JSON.stringify(note)}`);
+  // The child stays the executor channel: it is still answered on, and it is NOT where the
+  // record went (the record names the ORIGINAL id, the child id is a different ULID).
+  const childId = String((parsed.offload || {}).task || '');
+  assert.ok(childId && childId !== RR_TICKET, `the executor child must be its own task\n${combined}`);
+  assert.ok(calls.includes(`task comment ${childId} [dispatch:`), `the child must still carry the receipt\n${calls}`);
+  // One stderr line says where the record went and why the child is still there.
+  assert.match(res.stderr || '', /run-record: wrote task_progress on original task 01M0FF40ADTESTTASK0000000R/, combined);
+  assert.match(res.stderr || '', /child task .* kept as executor channel/, combined);
+});
+
+test('offload run-record (unbound): no original task means no record and one reason line on stderr', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-unbound-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  // No --fleet-task and no AUTOPILOT_FLEET_TASK: the rail resolves an EMPTY original task.
+  delete env.AUTOPILOT_FLEET_TASK;
+  delete env.AUTOPILOT_UPSTREAM_TASK_ID;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord-unbound');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `the unbound path is not a failure\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.ok(!/^task progress /m.test(calls), `no task may receive a run-record when no original task is bound\n${calls}`);
+  // The reason is ON stderr: a skipped record has to be visible, never silent.
+  assert.match(res.stderr || '', /run-record: no original task found \(HETERO_FLEET_TASK_ID unset\); offload result not recorded on a task/, combined);
+});
+
+// The record write is FAIL-SOFT by contract: a fleet that refuses it must not change the
+// caller's exit code, its result JSON, or TIP_VERIFY_RESULT_JSON. Driven through the real
+// rail with a fleet stub that refuses ONLY `task progress` — the refusal has to actually
+// fire, or the test proves nothing (a note that never trips the scan would pass either way).
+test('offload run-record is fail-soft: a refused record write leaves the run and its result untouched', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-refused-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, cloneRepo, fleetBin } = fx;
+  env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+  // Every call is recorded, then delegated to the fixture stub — replacing the stub
+  // outright would make the rail answer precondition_failed before it reaches the record.
+  const fleetLog = path.join(dir, 'fleet-rec.log');
+  const fleetFixture = path.join(dir, 'fleet-fixture.sh');
+  fs.copyFileSync(fleetBin, fleetFixture);
+  fs.writeFileSync(fleetBin, `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${fleetLog}"
+if [ "$1 $2" = "task progress" ]; then
+  printf "refused: secret_detected: matched credential pattern 'long_hex_run'\\n" >&2
+  exit 1
+fi
+exec node "${fleetFixture}" "$@"
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord-refused', { fleetTask: RR_TICKET });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A refused record is a LOGGING GAP, never a lost run: same exit, same committed result,
+  // same sha as the healthy fixture above.
+  assert.strictEqual(res.status, 0, `a refused record must not change the exit code\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  // The attempt was made and the failure is visible — swallowed, not silent.
+  const log = fs.existsSync(fleetLog) ? fs.readFileSync(fleetLog, 'utf8') : '';
+  assert.ok(log.includes(`task progress ${RR_TICKET} running [run-record]`),
+    `the run-record must still be ATTEMPTED\n${log}`);
+  assert.match(res.stderr || '', /run-record write on task .* failed/, `the refusal must reach stderr\n${combined}`);
+  // ...and the "wrote" line must NOT claim success on a refused write.
+  assert.doesNotMatch(res.stderr || '', /run-record: wrote task_progress/, combined);
 });
 
 // (c) large brief: the payload carries a `fleet upload` artifact ref, never a

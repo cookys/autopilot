@@ -1701,7 +1701,7 @@ refill_optin_gate() {
         list = lr.map;
       } catch { process.stdout.write("unreadable\tshow_unreadable"); return; }
       let row = null;
-      try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
+      try { if (typeof mod.normalizeShowRow === "function") row = mod.normalizeShowRow(JSON.parse(s)); } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
       let markRow = null;
       if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
@@ -1730,6 +1730,7 @@ refill_optin_gate() {
       }
       let mark = "out";
       try { mark = mod.refillMark(markRow, list); } catch {}
+      if (mod.shownRefillOkDenied(row) || mod.isAutoOpenDenied(markRow, row)) { process.stdout.write(status + "\tno_refill_optin"); return; }
       const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
@@ -1917,7 +1918,7 @@ if [ -n "$TARGET" ]; then
           if (r.status !== 0 || !r.stdout) return null;
           const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
           if (start === -1 || end <= start) return null;
-          try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+          try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
         };
         // The ONE approvals reader, shared with the classic PICK below and the bash
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
@@ -2433,7 +2434,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       if (r.status !== 0 || !r.stdout) return null;
       const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
       if (start === -1 || end <= start) return null;
-      try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+      try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
     };
     // The ONE approvals reader, shared with the --target round above and the bash
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both

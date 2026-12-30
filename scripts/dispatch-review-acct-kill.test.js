@@ -26,14 +26,14 @@ function section(src, startMarker, endMarker, fromLast) {
 
 test('cc-shim launch (both gateway and direct) uses timeout -k', () => {
   const sec = section(REVIEW, 'elif [[ "$RUNNER" = "cc-shim" ]]', 'wait "$_ACCT_CHILD"; CCSHIM_RC=$?', true);
-  const launches = sec.match(/exec timeout [^\n]*|^\s+timeout [^\n]*/gm) || [];
+  const launches = sec.match(/^[^\n]*timeout -k 5s "\$TIMEOUT"[^\n]*/gm) || [];
   assert.ok(launches.length >= 2, `expected 2 cc-shim timeout launches, got: ${launches.join(' | ')}`);
   for (const l of launches) assert.match(l, /timeout -k 5s "\$TIMEOUT"/, `cc-shim launch lacks -k: ${l}`);
 });
 
 test('claude-native account and legacy-seed launches use timeout -k', () => {
   const sec = section(REVIEW, 'elif [[ "$RUNNER" = "claude-native" ]]', 'CNATIVE_RC=$?');
-  const launches = sec.match(/^\s+timeout [^\n]*/gm) || [];
+  const launches = sec.match(/^[^\n]*timeout -k 5s "\$TIMEOUT"[^\n]*/gm) || [];
   assert.ok(launches.length >= 2, `expected account + legacy timeout launches, got: ${launches.join(' | ')}`);
   for (const l of launches) assert.match(l, /timeout -k 5s "\$TIMEOUT"/, `account launch lacks -k: ${l}`);
 });

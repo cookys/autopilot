@@ -85,6 +85,16 @@ function hasCmdDoneWhen(row) {
   return doneWhenItemTexts(row).some((t) => DONE_WHEN_CMD_RE.test(t.trim()))
 }
 
+// Preserve both show layers, but reject an absent or malformed task shell.
+function normalizeShowRow(j) {
+  const nonEmptyPlainObject = (value) => value !== null && typeof value === 'object' &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
+    Object.keys(value).length > 0
+  if (!nonEmptyPlainObject(j)) return null
+  if (Object.prototype.hasOwnProperty.call(j, 'task') && !nonEmptyPlainObject(j.task)) return null
+  return { ...j.task, ...j }
+}
+
 // Default (unmarked) eligibility, conditions (a)+(c) only — (b) live_service
 // is enforced separately by isLiveService and never bypassed. `listStatus`
 // is readRefillOkList's status: unreadable / bad_format suppresses the default.
@@ -93,8 +103,7 @@ function defaultRefillEligible(row, shown, listStatus) {
   // Fail-closed (01MATKAC9X5G9PBB9PMWDXQ44C): an unreadable or empty
   // `fleet task show` must not fall back to the queue row — the queue row
   // alone cannot prove the ticket's body / done_when, so no default.
-  if (!shown || typeof shown !== 'object' || Array.isArray(shown) || Object.keys(shown).length === 0) return false
-  if (shown.task && typeof shown.task === 'object' && Object.keys(shown.task).length === 0 && Object.keys(shown).length === 1) return false
+  if (!normalizeShowRow(shown)) return false
   const src = shown
   if (!src || typeof src !== 'object') return false
   if (!hasCmdDoneWhen(src) && !(row && hasCmdDoneWhen(row))) return false
@@ -214,6 +223,7 @@ module.exports = {
   refillMark,
   hasCmdDoneWhen,
   defaultRefillEligible,
+  normalizeShowRow,
   parseRefillOkList,
   readRefillOkList,
   refillOkFilePath,

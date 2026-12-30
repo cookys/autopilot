@@ -155,5 +155,22 @@ closeout_not_armed 2>"$err_c"; rc_c=$?
 check_eq "(c) not-armed branch rc" "0" "$rc_c"
 check_eq "(c) unattested worktree never touched" "kept" "$([ -d "$WT" ] && echo kept || echo removed)"
 
+# (d) EXIT-trap subprocess: fallback runs from an EXIT trap, original status (130) preserved
+git -C "$repo" worktree add -q -b fix/d "$TMP/wt-d" "$BASE"
+[ -d "$TMP/wt-d" ] || { echo "FAIL: (d) fixture worktree d not created"; exit 1; }
+{
+  printf '. %s\n' "$LIB"
+  printf '. %s\n' "$TMP/closeout_fn.sh"
+  printf 'WT=%s\nBRANCH=fix/d\nBASE_SHA=%s\n' "$TMP/wt-d" "$BASE"
+  printf 'WT_PENDING_RECORD=%s\n' "$repo/.git/autopilot-wt-intent-d"
+  printf 'printf intent > "$WT_PENDING_RECORD"\n'
+  printf 'repo=%s\n_wt_repo_root=%s\nORPHAN_LOG=%s\n' "$repo" "$repo" "$TMP/orphan-d.jsonl"
+  printf 'trap closeout_not_armed EXIT\n'
+  printf 'exit 130\n'
+} > "$TMP/subprocess-d.sh"
+bash "$TMP/subprocess-d.sh" 2>"$TMP/err-d.txt"; rc_d=$?
+check_eq "(d) EXIT-trap subprocess preserves original exit status 130" "130" "$rc_d"
+check_eq "(d) clean worktree removed via EXIT trap" "removed" "$([ -d "$TMP/wt-d" ] && echo kept || echo removed)"
+
 printf 'RESULT: %s\n' "$([ "$fail" -eq 0 ] && echo PASS || echo FAIL)"
 exit "$fail"

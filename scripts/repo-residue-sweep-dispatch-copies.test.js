@@ -54,7 +54,10 @@ function fakeProc(dir) {
 function fixture(t, trailer = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-copies-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const dir = path.join(root, 'clone');
+  // Scan root has the seat-tmp shape the scope rule requires.
+  const scanRoot = path.join(root, 'seat-tmp', 'test-seat');
+  fs.mkdirSync(scanRoot, { recursive: true });
+  const dir = path.join(scanRoot, 'clone');
   const states = path.join(root, 'states.json');
   const proc = fakeProc(root);
   git(root, ['init', '--bare', '-b', 'develop', 'origin']);
@@ -62,8 +65,12 @@ function fixture(t, trailer = true) {
   const file = path.join(dir, 'a');
   fs.writeFileSync(file, 'base');
   git(dir, ['add', 'a']);
-  git(dir, ['commit', '-m', trailer ? `base\n\nFleet-Task: ${id}` : 'base']);
+  git(dir, ['commit', '-m', 'base']);
   git(dir, ['push', 'origin', 'develop']);
+  // Clone's own commit: pushed to origin/feat, not merged into develop, so
+  // merge-base(develop, HEAD)..HEAD is exactly this one commit.
+  git(dir, ['commit', '--allow-empty', '-m', trailer ? `own work\n\nFleet-Task: ${id}` : 'own work']);
+  git(dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
   fs.writeFileSync(states, JSON.stringify({ [id]: 'done' }));
   const env = { ...process.env, HOME: root, AUTOPILOT_RESIDUE_PROC_ROOT: proc };
   function run(...args) {
@@ -77,9 +84,9 @@ function fixture(t, trailer = true) {
   function report(hours = 24, ...args) {
     const time = new Date(Date.parse(now) - hours * 3600000);
     fs.utimesSync(dir, time, time);
-    return json('dispatch-copies', '--root', root, '--now', now, '--task-states', states, ...args);
+    return json('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, ...args);
   }
-  return { root, dir, file, states, proc, env, run, json, report };
+  return { root, scanRoot, dir, file, states, proc, env, run, json, report };
 }
 
 function modules(dir) {
@@ -88,14 +95,10 @@ function modules(dir) {
 }
 
 for (const [name, reason, prepare] of [
-  ['unpushed branch', 'unpushed_commit', ({ dir }) => git(dir, ['commit', '--allow-empty', '-m', 'local'])],
-  ['stash alone', 'unpushed_commit', ({ dir, file }) => {
-    fs.appendFileSync(file, 'edit');
-    git(dir, ['stash']);
-  }],
+  ['unpushed branch', 'unpushed_commit', ({ dir }) => git(dir, ['commit', '--allow-empty', '-m', `local\n\nFleet-Task: ${id}`])],
   ['detached HEAD', 'unpushed_commit', ({ dir }) => {
     git(dir, ['checkout', '--detach']);
-    git(dir, ['commit', '--allow-empty', '-m', 'detached']);
+    git(dir, ['commit', '--allow-empty', '-m', `detached\n\nFleet-Task: ${id}`]);
   }],
   ['modified file', 'dirty', ({ file }) => fs.appendFileSync(file, 'edit')],
   ['unignored modules', 'dirty', ({ dir }) => modules(dir)],
@@ -114,8 +117,21 @@ for (const [name, reason, prepare] of [
   test(name, (t) => {
     const f = fixture(t, reason !== 'task_id_unknown');
     prepare?.(f);
+    if (reason === 'no_remote_mainline') {
+      // Remote removed: discovery cannot identify it as a clone, so it is
+      // excluded rather than judged. With the remote back but no refs, the
+      // judge itself reports no_remote_mainline.
+      const excluded = f.report(25);
+      assert.deepEqual(excluded.copies, []);
+      assert.equal(excluded.excluded[0].reason, 'no_origin');
+      git(f.dir, ['remote', 'add', 'origin', path.join(f.root, 'origin')]);
+      const [row] = f.report(25).copies;
+      assert.equal(row.decision, 'keep');
+      assert.deepEqual(row.reasons, ['no_remote_mainline']);
+      return;
+    }
     const [row] = f.report(reason === 'too_recent' ? 23 : 25).copies;
-    assert.equal(row.decision, 'keep');
+    assert.equal(row.decision, ['task_id_unknown', 'task_status_unknown'].includes(reason) ? 'review' : 'keep');
     assert.deepEqual(row.reasons, [reason]);
     if (reason === 'needs_root_query') assert.deepEqual(row.needs_root_query, [f.dir]);
   });
@@ -133,8 +149,8 @@ test('dry run at threshold skips worktrees, counts only clones and leaves index 
   assert.equal(r.min_age_hours, 24);
   const bytes = r.copies[0].bytes;
   assert.ok(bytes > 0);
-  assert.deepEqual(r.copies, [{ path: dir, decision: 'delete', reasons: [], task_ids: [id], bytes, age_hours: 24 }]);
-  assert.deepEqual(r.counts, { copies_total: 1, copies_deletable: 1, copies_total_bytes: bytes, copies_deletable_bytes: bytes });
+  assert.deepEqual(r.copies, [{ path: dir, decision: 'delete', reasons: [], task_ids: [id], bytes, age_hours: 24, last_modified: new Date(Date.parse(now) - 24 * 3600000).toISOString() }]);
+  assert.deepEqual(r.counts, { copies_total: 1, copies_deletable: 1, copies_review: 0, copies_keep: 0, copies_total_bytes: bytes, copies_deletable_bytes: bytes, copies_review_bytes: 0, copies_keep_bytes: 0 });
   assert.deepEqual(fs.readFileSync(index), before);
 });
 
@@ -171,24 +187,31 @@ test('--yes rejected even in value position', (t) => {
   }
 });
 
-test('fleet fallback checks every task and fails closed on a failed lookup', (t) => {
+test('one batch fleet call covers every id; empty batch is review, not keep', (t) => {
   const { root, dir, env, run } = fixture(t);
   const other = '01MB36S142ZEXH61RE5Q1BS99D';
   git(dir, ['commit', '--allow-empty', '-m', `other\n\nFleet-Task: ${other}`]);
-  git(dir, ['push', 'origin', 'develop']);
+  git(dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
   env.PATH = root + path.delimiter + env.PATH;
+  env.CALLS = path.join(root, 'calls');
   fs.writeFileSync(path.join(root, 'fleet'), `#!/bin/sh
-case "$*" in
-  "task show ${other} --json") echo '{"state":"failed"}' ;;
-  "task show ${id} --json") echo '{"state":"cancelled"}'; exit "$CODE" ;;
-  *) exit 2 ;;
-esac
+echo "$*" >> "$CALLS"
+if [ "$*" = "tasks --all --include-terminal --no-comments --json" ]; then
+  if [ "$CODE" = "1" ]; then echo '[]'; else echo '[{"task_id":"${id}","state":"cancelled"},{"task_id":"${other}","state":"failed"}]'; fi
+  exit 0
+fi
+exit 2
 `, { mode: 0o755 });
   const human = () => run('dispatch-copies', '--copy', dir, '--min-age-hours', '0').stdout;
   env.CODE = '1';
-  assert.equal(human(), `留 ${dir} task_status_unknown\n`);
+  assert.match(human(), /^待看 /);
+  assert.match(human(), /task_status_unknown\n$/);
   env.CODE = '0';
-  assert.equal(human(), `刪 ${dir} 空跑通過\n`);
+  assert.match(human(), /^可收 /);
+  assert.match(human(), /空跑通過\n$/);
+  const calls = fs.readFileSync(env.CALLS, 'utf8').trim().split('\n');
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(line => line === 'tasks --all --include-terminal --no-comments --json'));
 });
 
 test('a new unpushed ref after the first pass fails the ancestry recheck', (t) => {
@@ -213,4 +236,59 @@ test('unreadable index keeps clone and makes worktree unverifiable', (t) => {
   assert.deepEqual(report().copies[0].reasons, ['git_unreadable']);
   const scan = json('scan', '--repo', dir, '--integration-ref', 'HEAD');
   assert.equal(scan.worktrees.find(row => row.path === wt).class, 'unverifiable');
+});
+
+test('~/projects depth-1 main repos are never listed or judged', (t) => {
+  const f = fixture(t);
+  const main = path.join(f.root, 'projects', 'mainrepo');
+  fs.mkdirSync(path.dirname(main), { recursive: true });
+  git(f.root, ['clone', 'origin', main]);
+  fs.writeFileSync(path.join(main, 'x'), 'x');
+  git(main, ['add', 'x']);
+  git(main, ['commit', '-m', 'main work']);
+  const r = f.json('dispatch-copies', '--root', f.scanRoot, '--now', now, '--task-states', f.states);
+  assert.deepEqual(r.copies.map(c => c.path), [f.dir]);
+  assert.deepEqual(r.excluded, []);
+  const byCopy = f.json('dispatch-copies', '--copy', main, '--now', now, '--task-states', f.states);
+  assert.deepEqual(byCopy.copies, []);
+  assert.deepEqual(byCopy.excluded, [{ path: main, reason: 'mainline_projects_depth1' }]);
+  const byRoot = f.json('dispatch-copies', '--root', path.join(f.root, 'projects'), '--now', now, '--task-states', f.states);
+  assert.deepEqual(byRoot.copies, []);
+  assert.equal(byRoot.excluded[0].reason, 'mainline_projects_depth1');
+});
+
+test('task ids come only from merge-base..HEAD, not the pushed base history', (t) => {
+  const f = fixture(t);
+  const other = '01MB36S142ZEXH61RE5Q1BS99E';
+  git(f.dir, ['commit', '--allow-empty', '-m', `later\n\nFleet-Task: ${other}`]);
+  const seen = [];
+  const row = sweep.judgeDispatchCopy(f.dir, { minAgeHours: 0, inUse: () => ({ busy: false }),
+    cleanStatus: () => ({ clean: true }), taskState: (taskId) => { seen.push(taskId); return 'done'; } });
+  // Only the two clone commits are in range; the pushed base commit's
+  // history is not scanned.
+  assert.deepEqual(row.task_ids, [other, id]);
+  assert.deepEqual(seen, [other, id]);
+  assert.deepEqual(row.reasons, ['unpushed_commit']);
+  assert.equal(row.decision, 'keep');
+});
+
+test('hippo class: all four conditions pass but the id has no state -> review, not keep', (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.states, JSON.stringify({}));
+  const r = f.report(25);
+  const [row] = r.copies;
+  assert.equal(row.decision, 'review');
+  assert.deepEqual(row.reasons, ['task_status_unknown']);
+  assert.equal(r.counts.copies_review, 1);
+  assert.equal(r.counts.copies_keep, 0);
+  assert.equal(r.counts.copies_deletable, 0);
+});
+
+test('unrecognized clone outside seat-tmp/autopilot-sbx is excluded, not judged', (t) => {
+  const f = fixture(t);
+  const stray = path.join(f.root, 'stray');
+  git(f.root, ['clone', 'origin', stray]);
+  const r = f.json('dispatch-copies', '--copy', stray, '--now', now, '--task-states', f.states);
+  assert.deepEqual(r.copies, []);
+  assert.deepEqual(r.excluded, [{ path: stray, reason: 'unrecognized_clone' }]);
 });

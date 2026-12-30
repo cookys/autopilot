@@ -11,10 +11,13 @@
 //
 // dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours 24]
 //                 [--now <ISO>] [--task-states <json-file>] [--json]
-// Explicit copies override root discovery. Dry run only, no --yes, writes,
-// fetches or deletions. Require local origin mainline coverage of all commits,
-// terminal Fleet tasks, no process use and sufficient directory age. Recheck
-// ancestry and cleanliness before reporting delete.
+// Scope is dispatch-produced clones only (autopilot-sbx hetero-lane-*/w-*
+// and seat-tmp clones with .git dir + origin); ~/projects depth-1 main
+// repos are never listed or judged. Dry run only, no --yes, no deletions.
+// Task ids come only from merge-base..HEAD against origin/develop (then
+// main/master); states are fetched in one batch. Verdicts: 可收 (all four
+// conditions pass), 待看 (all pass but a task id has no readable state),
+// 必留 (anything else). Recheck mainline/HEAD and cleanliness before 可收.
 // Scheduling design only: once daily, save stdout from dispatch-copies --root
 // <dir> --json as a report. No deletion. Do not install or enable before PM approval.
 //
@@ -3696,34 +3699,79 @@ function runTmp(o) {
 }
 
 const DISPATCH_COPY_TERMINAL_STATES = new Set(['done', 'failed', 'declined', 'cancelled', 'canceled', 'closed']);
+const DISPATCH_COPY_REVIEW_REASONS = new Set(['task_status_unknown', 'task_id_unknown']);
 
-function discoverDispatchCopies(roots = [], copies = []) {
-  const candidates = copies.length ? copies : roots.flatMap(root =>
-    fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(root, e.name)));
-  return [...new Set(candidates.map(p => path.resolve(p)))].filter(dir =>
-    fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() &&
-    fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false })?.isDirectory());
+// Scope: dispatch-produced clones only. ~/projects depth-1 entries are the
+// seats' live main repos — never listed, never judged, never deleted.
+// Identification needs .git as a directory (a gitdir file is a linked
+// worktree, not a clone) plus an origin remote, and a dispatch location:
+// under an autopilot-sbx tree named hetero-lane-* / w-*, or under seat-tmp.
+function classifyDispatchCandidate(dir) {
+  let real;
+  try { real = fs.realpathSync(dir); } catch { return { reason: 'unreadable' }; }
+  if (path.dirname(real) === path.join(os.homedir(), 'projects')) return { reason: 'mainline_projects_depth1' };
+  const dotgit = fs.lstatSync(path.join(real, '.git'), { throwIfNoEntry: false });
+  if (!dotgit) return { reason: 'no_git_dir' };
+  if (!dotgit.isDirectory()) return { reason: 'gitdir_file' };
+  const origin = git(real, ['remote', 'get-url', 'origin']);
+  if (!origin.ok || !origin.out.trim()) return { reason: 'no_origin' };
+  const parts = real.split(path.sep);
+  const inSbx = parts.includes('autopilot-sbx') && (/^hetero-lane-/.test(path.basename(real)) || /^w-/.test(path.basename(real)));
+  if (inSbx || parts.includes('seat-tmp')) return { dir: real };
+  return { reason: 'unrecognized_clone' };
 }
 
-// Ancestry is transitive. Covering every distinct commit tip covers its entire
-// history, including refs/stash and HEAD even when detached. Pin both sides to OIDs.
-function dispatchAncestry(dir, run) {
+function collectGitDirs(root, out) {
+  const stack = [path.resolve(root)];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    const dotgit = entries.find(e => e.name === '.git');
+    if (dotgit?.isDirectory()) out.push(dir);
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === '.git' || e.name === 'node_modules') continue;
+      stack.push(path.join(dir, e.name));
+    }
+  }
+}
+
+function discoverDispatchCopies(roots = [], copies = []) {
+  const candidates = [];
+  if (copies.length) candidates.push(...copies.map(p => path.resolve(p)));
+  else for (const root of roots) collectGitDirs(root, candidates);
+  const found = new Map(), excluded = [];
+  for (const dir of new Set(candidates)) {
+    const verdict = classifyDispatchCandidate(dir);
+    if (verdict.dir) found.set(verdict.dir, true);
+    else excluded.push({ path: dir, reason: verdict.reason });
+  }
+  return { copies: [...found.keys()], excluded };
+}
+
+// The clone's own commits are merge-base(HEAD, origin/develop|main|master)
+// ..HEAD — never the whole history. "Pushed" means HEAD is already an
+// ancestor of some origin ref (a pushed feature branch counts; the range
+// commits are then covered by transitivity), not necessarily develop.
+function dispatchMainline(dir, run) {
   const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin']);
   if (!refs.ok || refs.err) return { reason: 'git_unreadable' };
-  const bases = [...refs.out.matchAll(/^refs\/remotes\/origin\/(?:develop|main|master) ([a-f0-9]+)$/gm)].map(m => m[1]);
-  if (!bases.length) return { reason: 'no_remote_mainline' };
-  const tips = run(dir, ['rev-list', '--no-walk=unsorted', '--all', 'HEAD']);
-  if (!tips.ok || !tips.out || tips.err) return { reason: 'git_unreadable' };
-  for (const tip of tips.out.split('\n')) {
-    let covered = false;
-    for (const base of bases) {
-      const r = run(dir, ['merge-base', '--is-ancestor', tip, base]);
-      if (r.ok) { covered = true; break; }
-      if (r.status !== 1) return { reason: 'git_unreadable' };
-    }
-    if (!covered) return { reason: 'unpushed_commit' };
+  const all = [...refs.out.matchAll(/^refs\/remotes\/origin\/(\S+) ([a-f0-9]+)$/gm)].map(m => [m[1], m[2]]);
+  if (!all.length) return { reason: 'no_remote_mainline' };
+  const anchor = ['develop', 'main', 'master'].find(n => all.some(([name]) => name === n));
+  if (!anchor) return { reason: 'no_remote_mainline' };
+  const head = run(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (!head.ok || !head.out.trim()) return { reason: 'git_unreadable' };
+  const base = run(dir, ['merge-base', `origin/${anchor}`, 'HEAD']);
+  if (!base.ok || !base.out.trim()) return { reason: 'git_unreadable' };
+  let pushed = false;
+  for (const [, oid] of all) {
+    const r = run(dir, ['merge-base', '--is-ancestor', 'HEAD', oid]);
+    if (r.ok) { pushed = true; break; }
+    if (r.status !== 1) return { reason: 'git_unreadable' };
   }
-  return { snapshot: refs.out + '\n' + tips.out };
+  if (!pushed) return { reason: 'unpushed_commit', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+  return { mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
 }
 
 function dispatchGit(dir, args) {
@@ -3731,32 +3779,40 @@ function dispatchGit(dir, args) {
   return git(dir, ['--no-replace-objects', ...args]);
 }
 
-function dispatchTaskState(id) {
-  const r = spawnSync('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout: 15000 });
-  return !r.error && r.status === 0 ? JSON.parse(r.stdout)?.state : null;
+// One batch fetch for every task state; never one fleet call per id.
+function fetchTaskStatesBatch() {
+  const r = spawnSync('fleet', ['tasks', '--all', '--include-terminal', '--no-comments', '--json'], { encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.status !== 0) return new Map();
+  try {
+    const rows = JSON.parse(r.stdout);
+    return new Map(rows.filter(row => row?.task_id && typeof row.state === 'string').map(row => [row.task_id, row.state]));
+  } catch { return new Map(); }
 }
 
 function judgeDispatchCopy(dir, {
-  git: run = dispatchGit, taskState = dispatchTaskState, inUse = busyNow, nowMs = Date.now(),
+  git: run = dispatchGit, taskState = () => null, inUse = busyNow, nowMs = Date.now(),
   minAgeHours = 24, cleanStatus = autoCleanStatus,
 } = {}) {
   const reasons = new Set();
   const row = { path: dir, decision: 'keep', reasons: [], task_ids: [],
-    bytes: measureSizes([dir]).get(dir), age_hours: null };
+    bytes: measureSizes([dir]).get(dir), age_hours: null, last_modified: null };
   let first;
   try {
-    first = dispatchAncestry(dir, run);
+    first = dispatchMainline(dir, run);
     if (first.reason) reasons.add(first.reason);
-    const log = run(dir, ['log', '--all', '--format=%B']);
-    if (!log.ok) reasons.add('git_unreadable');
-    else {
-      row.task_ids = [...new Set([...log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)].map(m => m[1]))];
-      if (!row.task_ids.length) reasons.add('task_id_unknown');
-      for (const id of row.task_ids) {
-        let state;
-        try { state = taskState(id); } catch { /* unavailable */ }
-        if (typeof state !== 'string' || !state.trim()) reasons.add('task_status_unknown');
-        else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
+    if (!first.mergeBase && !first.reason) reasons.add('git_unreadable');
+    else if (first.mergeBase) {
+      const log = run(dir, ['log', '--format=%B', `${first.mergeBase}..HEAD`]);
+      if (!log.ok) reasons.add('git_unreadable');
+      else {
+        row.task_ids = [...new Set([...log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)].map(m => m[1]))];
+        if (!row.task_ids.length) reasons.add('task_id_unknown');
+        for (const id of row.task_ids) {
+          let state;
+          try { state = taskState(id); } catch { /* unavailable */ }
+          if (typeof state !== 'string' || !state.trim()) reasons.add('task_status_unknown');
+          else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
+        }
       }
     }
     const clean = cleanStatus(dir);
@@ -3770,18 +3826,23 @@ function judgeDispatchCopy(dir, {
     row.needs_root_query = [dir];
   } else if (use.busy) reasons.add('in_use');
   try {
-    row.age_hours = (nowMs - fs.statSync(dir).mtimeMs) / 3600000;
+    const mtimeMs = fs.statSync(dir).mtimeMs;
+    row.last_modified = new Date(mtimeMs).toISOString();
+    row.age_hours = (nowMs - mtimeMs) / 3600000;
     if (row.age_hours < minAgeHours) reasons.add('too_recent');
   } catch { reasons.add('age_unknown'); }
   if (!reasons.size) {
     try {
-      const second = dispatchAncestry(dir, run);
+      const second = dispatchMainline(dir, run);
       const clean = cleanStatus(dir);
-      if (second.snapshot !== first.snapshot || !clean.clean) reasons.add('recheck_failed');
+      if (second.reason || second.oid !== first.oid || second.head !== first.head || !clean.clean) reasons.add('recheck_failed');
     } catch { reasons.add('recheck_failed'); }
   }
   row.reasons = [...reasons];
-  if (!reasons.size) row.decision = 'delete';
+  // Review, not keep: every other condition passes but a task id in the
+  // merge-base..tip range has no readable state — a human decides, and it
+  // must not be buried with the open-task keeps.
+  row.decision = !reasons.size ? 'delete' : [...reasons].every(r => DISPATCH_COPY_REVIEW_REASONS.has(r)) ? 'review' : 'keep';
   return row;
 }
 
@@ -3807,25 +3868,26 @@ function runDispatchCopies(argv) {
   if (statesFile) {
     try { states = JSON.parse(fs.readFileSync(statesFile, 'utf8')); } catch { /* keep unknown */ }
   }
-  const cache = new Map();
+  const batch = statesFile ? null : fetchTaskStatesBatch();
   function taskState(id) {
     if (statesFile) return states?.[id];
-    if (!cache.has(id)) cache.set(id, dispatchTaskState(id));
-    return cache.get(id);
+    return batch?.get(id) ?? null;
   }
   const procs = readProcUse();
   const deps = { nowMs, minAgeHours, taskState, inUse: dir => worktreeInUse(procs, dir) };
-  const copies = discoverDispatchCopies(roots, paths).map(dir => judgeDispatchCopy(dir, deps));
-  const counts = { copies_total: copies.length, copies_deletable: 0, copies_total_bytes: 0, copies_deletable_bytes: 0 };
-  for (const row of copies) {
+  const { copies, excluded } = discoverDispatchCopies(roots, paths);
+  const rows = copies.map(dir => judgeDispatchCopy(dir, deps));
+  const counts = { copies_total: rows.length, copies_deletable: 0, copies_review: 0, copies_keep: 0,
+    copies_total_bytes: 0, copies_deletable_bytes: 0, copies_review_bytes: 0, copies_keep_bytes: 0 };
+  const label = { delete: '可收', review: '待看', keep: '必留' };
+  for (const row of rows) {
     counts.copies_total_bytes += row.bytes ?? 0;
-    if (row.decision === 'delete') {
-      counts.copies_deletable++;
-      counts.copies_deletable_bytes += row.bytes ?? 0;
-    }
-    if (!json) writeStdout(`${row.decision === 'delete' ? '刪' : '留'} ${row.path} ${row.reasons.join(',') || '空跑通過'}\n`);
+    if (row.decision === 'delete') { counts.copies_deletable++; counts.copies_deletable_bytes += row.bytes ?? 0; }
+    else if (row.decision === 'review') { counts.copies_review++; counts.copies_review_bytes += row.bytes ?? 0; }
+    else { counts.copies_keep++; counts.copies_keep_bytes += row.bytes ?? 0; }
+    if (!json) writeStdout(`${label[row.decision]} ${row.path} ${row.bytes ?? '?'}B ${row.last_modified ?? '?'} ${row.reasons.join(',') || '空跑通過'}\n`);
   }
-  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: true, min_age_hours: minAgeHours, copies, counts }) + '\n');
+  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: true, min_age_hours: minAgeHours, copies: rows, excluded, counts }) + '\n');
   return 0;
 }
 
@@ -4241,7 +4303,7 @@ function main() {
 }
 
 module.exports = {
-  judgeDispatchCopy, discoverDispatchCopies, DISPATCH_COPY_TERMINAL_STATES,
+  judgeDispatchCopy, discoverDispatchCopies, fetchTaskStatesBatch, DISPATCH_COPY_TERMINAL_STATES,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
 // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper

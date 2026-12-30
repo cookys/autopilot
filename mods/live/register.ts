@@ -1755,12 +1755,12 @@ export const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const
 export const FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js'] as const
 type CleanRun = (argv: string[]) => Promise<{ exitCode: number; stdout: string }>
 // the one exec path for the whitelisted script lists: argv is node + a whitelisted script (ui-lint.test.js pins this); the only place `$.process` is used
-async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number) => void): Promise<string> {
+async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number, stderr: string) => void): Promise<string> {
   const allowed: readonly string[] = [...CLEAN_SCRIPTS, ...CLAIM_SCRIPTS, ...DECISION_SCRIPTS, ...FLEET_PUBLISH_SCRIPTS]
   if (!allowed.includes(script)) throw new Error('script not allowed')
   const argv = ['node', $.plugin.root + '/' + script, ...args]
   const r = run === undefined ? await $.process.run(argv, { timeoutMs }) : await run(argv)
-  exit?.(r.exitCode)
+  exit?.(r.exitCode, 'stderr' in r ? String(r.stderr) : '')
   return r.stdout
 }
 
@@ -2004,16 +2004,18 @@ async function commitV74Send($: EngineInterface, _st: DecideState, feed: readonl
 const closeRunner = ($: EngineInterface) => async (args: string[]): Promise<CloseRun> => {
   if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return { ok: false, output: '' }
   const cwd = await $.session.cwd().catch(() => '')
-  let code = -1
-  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, c => { code = c })
-  return { ok: code === 0, output }
+  let code = -1, stderr = ''
+  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, (c, err) => { code = c; stderr = err })
+  return { ok: code === 0, output, reason: stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean) }
 }
 const registerJob = ($: EngineInterface) => async (job: DecideJob): Promise<ClaimResult> => {
   if (job.entry === 'v74') {
-    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: closeRunner($) })
+    let reason = ''
+    const run = closeRunner($)
+    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: async args => { const res = await run(args); reason = res.reason ?? ''; return res } })
     const taken = r.taken.find(x => x.id === job.id)
     if (taken !== undefined) return { ok: false, answer_id: null, reason: null, already: true, winner: taken.winner }
-    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : 'close failed' }
+    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : reason || 'close failed' }
   }
   const r = await (claimCard ?? claimWith($))({ id: job.id, question: job.card.question }, job.answer)
   if (!r.ok && r.already !== true) {
@@ -2507,13 +2509,27 @@ function clearCardLayer(): void {
   noteArmed = false
   noteSink = null
 }
+// 3285cb58a37: one ask right after the key is too early for the real host, so the next letters land in the prompt box. Ask again once
+// the frame has settled, while the note (or the sink) is still the same untouched one.
+const NOTE_REFOCUS_MS = [150, 600]
+let noteRefocusSeq = 0
 async function armNote($: EngineInterface): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
   if (!decideLocal.textMode && noteSink === null) return
   noteArmed = true
   void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
-  await $.ui.focus({ requestId: ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined)
+  const seq = ++noteRefocusSeq
+  const opened = decideLocal.textBuf
+  const ask = () => $.ui.focus({ requestId: wideHostOpen ? PANE_ID : ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined) // the docked Pane draws the Input under its own request
+  await ask()
+  for (const ms of NOTE_REFOCUS_MS) {
+    setTimeout(() => {
+      if (seq !== noteRefocusSeq || !v74Open || panePage !== 'decide' || (!decideLocal.textMode && noteSink === null) || decideLocal.textBuf !== opened) return
+      void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', event: 'refocus', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
+      void ask()
+    }, ms)
+  }
 }
 let frameKeyChain: Promise<void> = Promise.resolve()
 export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> {
@@ -3069,7 +3085,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
   on('command.run', { command: 'live-pane' }, async ($) => {
     await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
     bandExpand = { ...bandExpand, expanded: true, manualExpanded: true }
-    markPaneOpen()
+    if (!(v74Open && (decideLocal.textMode || noteSink !== null))) markPaneOpen() // already open with a note being typed: opening again must not wipe it
     await openPane($)
     return {}
   })

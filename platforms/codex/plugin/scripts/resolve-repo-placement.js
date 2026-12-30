@@ -91,7 +91,9 @@ function behindHint(from) {
 // Worktrees go to the host's fast data disk when it has one, never the small root fs (2026-12-10: seven hetero
 // worktrees under <repo>/.claude/worktrees held 3.2G of root). Root: AUTOPILOT_FAST_ROOT (env, "off" disables),
 // else the first line of ~/.config/autopilot/fast-root, else /fast/<user> when writable; worktrees live in
-// <root>/hetero-wt. null => keep the in-repo placement below.
+// <root>/hetero-wt. null => keep the in-repo placement below. A fast root on the SAME filesystem
+// as the main checkout (same stat dev) is not a data disk either, so it is skipped too
+// (fleet 01MB30XNN891MBFXA979TJMBB3).
 // Test guard: hooks/tests/lib.sh exports AUTOPILOT_TEST_TMP_ROOTS (colon list of the suite's temp dirs).
 // When set, a resolved worktree parent outside those dirs would write the real host root (4990 stray
 // <fast>/hetero-wt dirs, 2026-12-19) — fail instead of placing it.
@@ -126,11 +128,53 @@ function fastWorktreeRoot() {
   return path.join(root.replace(/\/+$/, ''), 'hetero-wt');
 }
 
+// The device of the nearest existing ancestor of p: stat p, else walk up
+// (p → dirname(p) → …) until a stat succeeds, else null when even the root
+// cannot be stat'd. The worktree dev comparison starts at <root>/hetero-wt,
+// which usually does not exist yet — comparing its nearest existing ancestor
+// (the root, or higher) instead of dropping the check on a failed stat
+// (fleet 01MB30XNN891MBFXA979TJMBB3 review: a not-yet-created fast root must
+// not dodge the same-disk comparison).
+function devOfNearestExistingAncestor(p) {
+  for (;;) {
+    try {
+      return fs.statSync(p).dev;
+    } catch (_e) {
+      const parent = path.dirname(p);
+      if (parent === p) return null;
+      p = parent;
+    }
+  }
+}
+
 function worktreeTemplate(from, prefix, slug) {
   const name = `${prefix}-${slug.replace(/\//g, '-')}-XXXXXX`;
   const main = mainCheckout(from);
   const temp = path.join(os.tmpdir(), name);
-  const fast = fastWorktreeRoot();
+  let fast = fastWorktreeRoot();
+  if (fast !== null && main !== null) {
+    // fleet 01MB30XNN891MBFXA979TJMBB3: a fast root on the SAME filesystem as the main checkout
+    // does not move the worktree off the system disk (a same-disk mount is not a data disk), so it
+    // is not chosen — the in-repo / temp placement is kept. The dev comparison runs BEFORE anything
+    // is created. A stat failure (no main checkout or an unreadable side) keeps the old behavior.
+    // Test seam: AUTOPILOT_TEST_FAST_DEV pins the fast root's dev, because a fixture's "second
+    // disk" may live on the same real filesystem as the primary (hooks/tests/resolve-repo-placement.test.sh).
+    let fastDev = process.env.AUTOPILOT_TEST_FAST_DEV;
+    if (fastDev !== undefined && fastDev !== '') {
+      fastDev = Number(fastDev);
+      if (!Number.isFinite(fastDev)) fastDev = null;
+    } else {
+      // <root>/hetero-wt usually does not exist yet: compare the device of its
+      // nearest existing ancestor (the root, or higher) instead of dropping the
+      // check when the fast root itself is not stat'able.
+      fastDev = devOfNearestExistingAncestor(fast);
+    }
+    let mainDev = null;
+    if (fastDev !== null) {
+      try { mainDev = fs.statSync(main).dev; } catch (_e) { mainDev = null; }
+    }
+    if (fastDev !== null && mainDev !== null && fastDev === mainDev) fast = null;
+  }
   if (fast !== null) {
     try {
       fs.mkdirSync(fast, { recursive: true });
@@ -238,6 +282,6 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { mainCheckout, resolveMain, behindHint, worktreeTemplate, clearHandoffKey, handoffPath };
+module.exports = { mainCheckout, resolveMain, behindHint, worktreeTemplate, clearHandoffKey, handoffPath, devOfNearestExistingAncestor };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

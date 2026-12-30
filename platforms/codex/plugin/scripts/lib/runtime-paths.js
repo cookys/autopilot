@@ -441,7 +441,7 @@ function ensureRailTmpdir(env = process.env, deps) {
 }
 
 module.exports = {
-  RUNS_DIR_NAME, runsDir, railRunsDir, userRuntimeBase, tmpdirOf, evaluatePrivateDir, ensurePrivateDir, evaluateRunsDir, ensureRunsDir, evaluateTmpdir, ensureTmpdir,
+  RUNS_DIR_NAME, runsDir, railRunsDir, userRuntimeBase, tmpdirOf, fastRootRaw, evaluatePrivateDir, ensurePrivateDir, evaluateRunsDir, ensureRunsDir, evaluateTmpdir, ensureTmpdir,
   ensureRailRunsDir, ensureRailTmpdir,
 };
 

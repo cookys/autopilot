@@ -50,8 +50,16 @@ eq "template from the main checkout is the same" "$T1" "$(rp worktree --prefix h
 W="$(mktemp -u -d "$T1")"; G "$A" worktree add -q --detach "$W" HEAD
 case "$W" in "$A/.claude/worktrees/hetero-feat-x-"??????) ok "mktemp fills the template" ;; *) no "mktemp fills the template" "$A/.claude/worktrees/hetero-feat-x-??????" "$W" ;; esac
 # 3b. a host fast disk (AUTOPILOT_FAST_ROOT) takes the worktree out of the repo (root fs stays free); "off" keeps it in the repo.
+# The fixture fastroot shares the test disk with $A, so the "another disk" case pins a different
+# dev through the AUTOPILOT_TEST_FAST_DEV seam (a fixture's "second disk" may live on the same
+# real filesystem). The same-disk case must run first: the other one mkdir's the fast worktrees dir.
 mkdir -p "$TMP/fastroot"
-eq "fast root: worktree template under <root>/hetero-wt" "$TMP/fastroot/hetero-wt/hetero-feat-x-XXXXXX" "$(AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+# Same-disk fast root (fleet 01MB30XNN891MBFXA979TJMBB3): a fast root on the main checkout's own
+# filesystem does not move the worktree off the system disk, so it is not chosen, and nothing is
+# created under it (the dev comparison runs before any mkdir).
+eq "fast root same disk as the checkout: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+[ ! -d "$TMP/fastroot/hetero-wt" ] && ok "same-disk fast root: nothing created under the fast root" || no "same-disk fast root: nothing created under the fast root" "absent" "present"
+eq "fast root on another disk: worktree template under <root>/hetero-wt" "$TMP/fastroot/hetero-wt/hetero-feat-x-XXXXXX" "$(AUTOPILOT_TEST_FAST_DEV=2004318071 AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "fast root off: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT=off rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "fast root missing dir: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT="$TMP/nope" rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "a worktree inside .claude/worktrees still answers the main checkout" "$A" "$(rp main --from "$W" | field main_checkout)"
@@ -118,13 +126,15 @@ LIBPIN="$(HOME=/nonexistent/lib-probe AUTOPILOT_FAST_ROOT="/host/preset/fast-roo
 eq "lib.sh pins the parent under TEST_TMP despite a preset host AUTOPILOT_FAST_ROOT" "1" "$LIBPIN"
 
 # lib.sh pin must be effective: the fast root exists, so the resolved worktree parent lands under TEST_TMP (not the in-repo fallback).
+# The pinned fast root sits on the test disk (same dev as $A); the seam pins a different dev, so the
+# pin keeps meaning "worktree on another disk" (fleet 01MB30XNN891MBFXA979TJMBB3).
 cat > "$TMP/lib-parent-probe.sh" <<'EOF'
 . "$1/hooks/tests/isolate-entry.sh"
 . "$1/hooks/tests/lib.sh" >/dev/null 2>&1
 node "$1/scripts/resolve-repo-placement.js" worktree --prefix hetero --slug p --from "$2" 2>/dev/null | head -1
 echo "|$TEST_TMP"
 EOF
-LIBPARENT="$(env -u AUTOPILOT_FAST_ROOT HOME=/nonexistent/lib-probe bash "$TMP/lib-parent-probe.sh" "$REPO_ROOT" "$A")"
+LIBPARENT="$(env -u AUTOPILOT_FAST_ROOT AUTOPILOT_TEST_FAST_DEV=2004318071 HOME=/nonexistent/lib-probe bash "$TMP/lib-parent-probe.sh" "$REPO_ROOT" "$A")"
 case "$LIBPARENT" in *'/hetero-wt/'*"|"*) ;; *) LIBPARENT="" ;; esac
 LP_PATH="${LIBPARENT%%|*}"; LP_TMP="${LIBPARENT##*|}"
 case "$LP_PATH" in "$LP_TMP"/fast-root/hetero-wt/*) ok "lib.sh pin: resolved worktree parent is under TEST_TMP" ;; *) no "lib.sh pin: resolved worktree parent under TEST_TMP" "$LP_TMP/fast-root/hetero-wt/..." "$LIBPARENT" ;; esac

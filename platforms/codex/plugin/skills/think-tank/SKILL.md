@@ -87,7 +87,7 @@ Read codebase context relevant to the topic (architecture docs, domain skills, r
 
 ### Step 3: Parallel Dispatch
 
-**Model routing**: resolve each role's engine via `scripts/resolve-dispatch.sh --role think-tank-role` (the resolver reads the project's routing override when one exists). Think-tank roles are consulted across three families per the engine order in `scripts/lib/routing-table.json` (`foreman_order` / `implementer_order`) — do not hardcode a routing table in this file, and do not override the resolver's choice with a manually picked engine; family diversity comes from the routing table and resolver, not from a second selection policy in this file. Use `mode: "plan"`.
+**Model routing**: resolve the three family slots via `scripts/resolve-dispatch.sh --role trio` (three runner:model lines from `scripts/lib/routing-table.json` `trio`, one per family; use only lines marked `available:true`). Assign roles to slots first (three-agent run: one role per slot; six-agent run: two roles per slot), each role using its slot's engine; do not hardcode a routing table in this file, and do not override the resolver's choice with a manually picked engine. Use `mode: "plan"`.
 
 Spawn all roles simultaneously (6 or 3), each agent gets:
 - Role prompt (see [references/role-prompts.md](references/role-prompts.md))

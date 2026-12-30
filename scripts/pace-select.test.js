@@ -153,6 +153,13 @@ function withoutRankedCandidates(value) {
   return rest;
 }
 
+// readings has its own tests (task 01MASSMV6GZ231ZP3GB69SF3RZ); the full-shape assertions
+// that pin every other column leave it out.
+function withoutReadings(value) {
+  const { readings, ...rest } = value;
+  return rest;
+}
+
 function withEnv(vars, fn) {
   const prev = {};
   for (const [k, v] of Object.entries(vars)) {
@@ -413,7 +420,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
   // 01MASSMV6GZ231ZP3GB69SF3RZ: the paid subscriptions (no reading, free slot) rank
   // before every engine with a reading — minimax first (unknown resets, table order),
   // the opencode-go GLM runner-up.
-  assert.deepEqual(withoutRankedCandidates(res), {
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(res)), {
     engine: 'minimax',
     runner: 'cc-shim',
     // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
@@ -446,7 +453,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
 
   // The reading-only walk (paid subs excluded) still pins the reset-weighted quota
   // order: glm's fresh reading outranks grok, and the ahead-demoted agy ranks last.
-  assert.deepEqual(withoutRankedCandidates(selectEngine({
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(selectEngine({
     pace,
     pools,
     roles,
@@ -454,7 +461,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     checkEndpoint: allEndpointsReady,
     env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
     exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading
-  })), {
+  }))), {
     engine: 'glm',
     runner: 'cc-shim',
     model: 'glm-5.3',
@@ -489,10 +496,10 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
   const r = cli(['--role', 'implementer', '--pace', fixturePath('ahead-vs-behind.json'), '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(r.status, 0, r.stderr);
   const viaCli = JSON.parse(r.stdout);
-  const direct = withoutRankedCandidates(res);
+  const direct = withoutReadings(withoutRankedCandidates(res));
   assert.equal(viaCli.score, direct.score === -Infinity ? null : direct.score);
   assert.deepEqual(viaCli.filtered, [{ engine: 'kimi', reason: 'kimi_broker_unreachable' }]);
-  assert.deepEqual(withoutRankedCandidates(viaCli), { ...direct, score: viaCli.score });
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(viaCli)), { ...direct, score: viaCli.score });
 
   // Even if a pool map entry mapped claude-pool-a (+80 slack) to codex, class "claude" is rejected.
   const poolsWithClaudeMapped = {
@@ -540,6 +547,9 @@ legacyCursorTest('observer stores are isolated by default; explicit env opts int
       pace: readFixture('ahead-vs-behind.json'),
       role: 'implementer',
       checkEndpoint: allEndpointsReady,
+      // The CLI reports the --pace file as the source of a reading whose row names none;
+      // the in-process baseline has to name the same source to compare whole results.
+      paceSource: fixturePath('ahead-vs-behind.json'),
     };
     const baseline = selectEngine(options);
     assert.equal(baseline.engine, 'glm');
@@ -836,7 +846,7 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
   assert.equal(out.reason, 'paid_subscription_free_slot');
   assert.deepEqual(out.candidates.find((c) => c.engine === 'agy'), { engine: 'agy', pool: 'agy(alias 2)', slack_pts: 28 });
   assert.deepEqual(out.candidates.find((c) => c.engine === 'grok'), { engine: 'grok', pool: 'grok-cli(alias 2)', slack_pts: 11 });
-  assert.deepEqual(withoutRankedCandidates(out), {
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(out)), {
     engine: 'minimax',
     runner: 'cc-shim',
     // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
@@ -870,7 +880,7 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
   // With the paid subs excluded, the alias walk decides: agy(alias 2) +28 beats grok(alias 2) +11.
   const noPaid = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--exclude', 'minimax,glm-go', '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(noPaid.status, 0, noPaid.stderr);
-  assert.deepEqual(withoutRankedCandidates(JSON.parse(noPaid.stdout)), {
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(JSON.parse(noPaid.stdout))), {
     engine: 'agy',
     runner: 'agy',
     model: 'gemini-helium-low',
@@ -919,7 +929,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
   // 01MASSMV6GZ231ZP3GB69SF3RZ: the ahead-demoted codex reading loses to the admitted
   // paid subscriptions (no reading, under their caps — minimax first by list order,
   // the opencode-go GLM runner-up); codex keeps its slack in the candidates list.
-  assert.deepEqual(withoutRankedCandidates(res), {
+  assert.deepEqual(withoutReadings(withoutRankedCandidates(res)), {
     engine: 'minimax',
     runner: 'cc-shim',
     // role_models.implementer.minimax is derived from implementer_order (MiniMax-M4).
@@ -4403,4 +4413,154 @@ test('(cn-limit) implementer: non-code brief blocks minimax (cn_code_only); code
   // (c) Harness default (cnLimitChecked:true via the wrapper) admits minimax with no brief at all.
   const checkedPick = selectEngine({ ...base });
   assert.equal(checkedPick.engine, 'minimax', JSON.stringify(checkedPick));
+});
+
+// ==== readings in the JSON output (task 01MASSMV6GZ231ZP3GB69SF3RZ) =======================
+
+const PACE_FILE_STUB = '/nonexistent/pace.v1.json';
+const readingsPoolKeys = () => [...new Set(
+  Object.values(mergePools(loadPools(), loadRoles())).map((e) => e && e.key).filter((k) => typeof k === 'string' && k),
+)];
+
+test('readings: every engine in the pace rows or the pool table reports pct / read_at / source; a missing column is null', () => {
+  const pace = priorityPace([
+    paceRow('agy', 30, 40, { seen_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' }),
+    paceRow('codex A', 3, 3, { hours_to_reset: 148, seen_at: '2026-11-13T02:30:00Z' }),
+    // An older read of the same key: the newest read is the engine's reading.
+    paceRow('codex B', 9, 9, { hours_to_reset: 148, seen_at: '2026-11-13T01:00:00Z', source: 'older-source' }),
+    // A row with none of the three columns.
+    paceRow('grok-cli', null, null),
+    // A pool no entry claims: the pool name itself is the key.
+    paceRow('not-a-pool', 12, 12, { seen_at: '2026-11-13T02:00:00Z', source: 'unclaimed-source' }),
+  ]);
+  const base = {
+    pace,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T04:00:00Z')),
+    paidSubs: paidSubsState({}),
+    exclude: 'minimax,glm-go,kimi,deepseek-flash',
+    env: { AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
+  };
+
+  const res = selectEngine({ ...base, paceSource: PACE_FILE_STUB });
+  assert.deepEqual(res.readings.agy, { pct: 30, read_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' });
+  assert.deepEqual(res.readings.codex, { pct: 3, read_at: '2026-11-13T02:30:00Z', source: PACE_FILE_STUB },
+    'the newest row wins; a row naming no source falls back to the pace source path');
+  assert.deepEqual(res.readings.grok, { pct: null, read_at: null, source: PACE_FILE_STUB },
+    'a row without used_pct / seen_at / source reports nulls, never a fabricated number');
+  assert.deepEqual(res.readings['not-a-pool'], { pct: 12, read_at: '2026-11-13T02:00:00Z', source: 'unclaimed-source' });
+  for (const key of readingsPoolKeys()) {
+    assert.ok(Object.prototype.hasOwnProperty.call(res.readings, key), `pool-table engine ${key} is listed in readings`);
+  }
+  // Locked choice: only a stopped engine carries the key at all.
+  for (const [key, reading] of Object.entries(res.readings)) {
+    assert.equal(Object.prototype.hasOwnProperty.call(reading, 'stopped'), false, `${key} is not stopped`);
+  }
+
+  // No pace source path known: a row without a source reports null.
+  const noPath = selectEngine({ ...base });
+  assert.equal(noPath.readings.agy.source, 'fleet seats --quota --json');
+  assert.equal(noPath.readings.codex.source, null);
+  assert.equal(noPath.readings.grok.source, null);
+
+  // The engine:null path carries the same column.
+  const empty = selectEngine({
+    pace: { schema: 'capacity.pace/1', generated_at: null, rows: [] },
+    role: 'reviewer',
+    checkEndpoint: allEndpointsReady,
+    paceSource: PACE_FILE_STUB,
+  });
+  assert.equal(empty.engine, null);
+  for (const key of readingsPoolKeys()) {
+    assert.deepEqual(empty.readings[key], { pct: null, read_at: null, source: PACE_FILE_STUB });
+  }
+});
+
+test('readings: an engine stopped by three_discards stays in readings, marked stopped (negative control: two discards mark nothing)', () => {
+  const manifest = (over) => Object.assign({
+    run_id: 'run', role: 'implementer', runner: 'codex', model: 'gpt-6.1-terra',
+    started_at: '2026-11-13T09:00:00Z', ended_at: '2026-11-13T10:00:00Z', final_status: 'completed', commit: 'abc1234',
+  }, over);
+  const writeManifests = (dir, specs) => {
+    for (const [i, m] of specs.entries()) {
+      fs.writeFileSync(path.join(dir, `${m.run_id}.manifest.json`), JSON.stringify({ ...m, run_id: `${m.run_id}-${i}` }));
+    }
+  };
+  const pace = priorityPace([
+    paceRow('agy', 30, 40, { seen_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' }),
+    paceRow('codex A', 3, 3, { hours_to_reset: 148, seen_at: '2026-11-13T02:30:00Z' }),
+  ]);
+  const base = {
+    pace,
+    role: 'implementer',
+    checkEndpoint: allEndpointsReady,
+    brokerAvailable: () => true,
+    now: new Date(Date.parse('2026-11-13T11:00:00Z')),
+    paidSubs: paidSubsState({}),
+    exclude: 'minimax,glm-go,kimi,deepseek-flash',
+    paceSource: PACE_FILE_STUB,
+  };
+  const stoppedKeysOf = (res) => Object.entries(res.readings)
+    .filter(([, reading]) => Object.prototype.hasOwnProperty.call(reading, 'stopped'))
+    .map(([key]) => key);
+
+  const stoppedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-discards-'));
+  try {
+    writeManifests(stoppedDir, [
+      manifest({ run_id: 'f1', final_status: 'failed', commit: '' }),
+      manifest({ run_id: 'f2', final_status: 'timeout', commit: '' }),
+      manifest({ run_id: 'f3', final_status: 'verify_failed', commit: '' }),
+    ]);
+    const res = selectEngine({ ...base, env: { AUTOPILOT_DISPATCH_RUNS_DIR: stoppedDir } });
+    assert.deepEqual(res.stopped, [{ engine: 'codex', reason: 'three_discards' }]);
+    assert.deepEqual(res.readings.codex, { pct: 3, read_at: '2026-11-13T02:30:00Z', source: PACE_FILE_STUB, stopped: true },
+      'the stopped engine keeps its reading and is marked stopped');
+    assert.deepEqual(stoppedKeysOf(res), ['codex'], 'only the stopped engine carries the key');
+    assert.deepEqual(res.readings.agy, { pct: 30, read_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' });
+  } finally {
+    fs.rmSync(stoppedDir, { recursive: true, force: true });
+  }
+
+  const cleanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-discards-'));
+  try {
+    writeManifests(cleanDir, [
+      manifest({ run_id: 'f1', final_status: 'failed', commit: '' }),
+      manifest({ run_id: 's1', final_status: 'completed', commit: 'abc1234' }),
+      manifest({ run_id: 'f2', final_status: 'failed', commit: '' }),
+    ]);
+    const res = selectEngine({ ...base, env: { AUTOPILOT_DISPATCH_RUNS_DIR: cleanDir } });
+    assert.deepEqual(res.stopped, []);
+    assert.deepEqual(stoppedKeysOf(res), [], 'nothing stopped, nothing marked');
+  } finally {
+    fs.rmSync(cleanDir, { recursive: true, force: true });
+  }
+});
+
+test('readings ride on the non-dispatch JSON only: --dispatch keeps its five lines without readings', () => {
+  const paceFile = path.join(testLiveDir, 'pace-readings.json');
+  fs.writeFileSync(paceFile, JSON.stringify(priorityPace([
+    paceRow('agy', 30, 40, { seen_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' }),
+    paceRow('codex A', 3, 3, { hours_to_reset: 148, seen_at: '2026-11-13T02:30:00Z' }),
+  ])));
+  const args = ['--role', 'implementer', '--pace', paceFile, '--now', '2026-11-13T04:00:00Z'];
+
+  const json = cli(args);
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.deepEqual(parsed.readings.agy, { pct: 30, read_at: '2026-11-13T03:00:00Z', source: 'fleet seats --quota --json' });
+  assert.deepEqual(parsed.readings.codex, { pct: 3, read_at: '2026-11-13T02:30:00Z', source: paceFile },
+    'a row naming no source reports the pace file path');
+
+  const dispatch = cli([...args, '--dispatch']);
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  const lines = dispatch.stdout.split('\n');
+  assert.equal(lines.length, 6, 'five lines plus the trailing newline');
+  assert.equal(lines[5], '');
+  const full = JSON.parse(lines[3]);
+  assert.equal(full.engine, 'agy', dispatch.stderr);
+  assert.equal(Object.prototype.hasOwnProperty.call(full, 'readings'), false,
+    'the dispatch full-choice line never carries readings');
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(lines[4]), 'readings'), false);
 });

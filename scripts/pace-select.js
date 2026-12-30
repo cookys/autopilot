@@ -50,6 +50,12 @@
  *     {engine, reason: "three_discards"} — the engine's last three ended dispatches in
  *     the dispatch-runs records all failed or produced no commit. Each entry also prints
  *     one stderr line.
+ *   - readings: the JSON output carries one entry per engine key seen in the pace rows or
+ *     in the pool table — { pct, read_at, source } read straight off the engine's newest
+ *     pace row (used_pct, seen_at, source; a row naming no source falls back to the pace
+ *     source path), never invented: a missing column is null. An engine in `stopped`
+ *     also carries `stopped: true`; no other entry carries that key. `--dispatch` keeps
+ *     its five lines unchanged and never prints readings.
  *   - WARN_*_low readings remain visible in low_keys; quota score sets rank.
  *   - The emitted `model` for agy comes from the fleet pool's runner default for the
  *     role first (`runnerDefaultModel('agy', <role>)`; builtin reviewer/author ->
@@ -610,6 +616,53 @@ function claudeNativeConfirmedFromConfig(env, nowMs) {
   }
 }
 
+// The readings behind the decision, one entry per engine key seen in the pace rows or in
+// the pool table (task 01MASSMV6GZ231ZP3GB69SF3RZ). Keys follow the existing mapping —
+// pace row pool -> mergedPools[pool].key, the pool name itself when no entry claims it.
+// Per key the newest row wins (seen_at; an untimed row loses to a timed one, a tie keeps
+// the first row). Every field is read, never invented: pct = used_pct, read_at = seen_at,
+// source = the row's source or, when the row names none, the pace source path; a missing
+// column is null. Only an engine in stoppedList carries `stopped: true`.
+function buildReadings({ pace, mergedPools, stoppedList, paceSource }) {
+  const fallbackSource = typeof paceSource === 'string' && paceSource.trim() !== '' ? paceSource : null;
+  const textOrNull = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null);
+  const rowMs = (row) => {
+    const t = typeof row.seen_at === 'string' ? Date.parse(row.seen_at) : NaN;
+    return Number.isFinite(t) ? t : -Infinity;
+  };
+  const pools = mergedPools && typeof mergedPools === 'object' ? mergedPools : {};
+  const bestByKey = new Map(); // key -> row (null: the pool table has the key, no pace row does)
+  for (const row of Array.isArray(pace?.rows) ? pace.rows : []) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const poolName = typeof row.pool === 'string' ? row.pool : '';
+    if (!poolName) continue;
+    const entry = pools[poolName];
+    const key = entry && typeof entry === 'object' && typeof entry.key === 'string' && entry.key !== ''
+      ? entry.key
+      : poolName;
+    const prev = bestByKey.get(key);
+    if (prev === undefined || rowMs(row) > rowMs(prev)) bestByKey.set(key, row);
+  }
+  for (const entry of Object.values(pools)) {
+    if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || entry.key === '') continue;
+    if (!bestByKey.has(entry.key)) bestByKey.set(entry.key, null);
+  }
+  const stoppedKeys = new Set((Array.isArray(stoppedList) ? stoppedList : [])
+    .map((s) => (s && typeof s === 'object' ? s.engine : null))
+    .filter((k) => typeof k === 'string' && k !== ''));
+  const readings = {};
+  for (const [key, row] of bestByKey.entries()) {
+    const reading = {
+      pct: row ? finiteNum(row.used_pct) : null,
+      read_at: row ? textOrNull(row.seen_at) : null,
+      source: (row ? textOrNull(row.source) : null) ?? fallbackSource,
+    };
+    if (stoppedKeys.has(key)) reading.stopped = true;
+    readings[key] = reading;
+  }
+  return readings;
+}
+
 function selectEngine({
   pace,
   pools,
@@ -635,6 +688,9 @@ function selectEngine({
   cnRepoBarred: cnRepoBarredHint = null,
   cnLimitChecked = false,
   claudeNativeConfirmed,
+  // Where the pace rows came from (the --pace file path, or the quota table's label):
+  // the `source` of a reading whose pace row names none. null leaves it null.
+  paceSource = null,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -1425,6 +1481,9 @@ function selectEngine({
     }
   }
 
+  // Every engine the decision saw, picked or not (task 01MASSMV6GZ231ZP3GB69SF3RZ).
+  const readings = buildReadings({ pace, mergedPools, stoppedList, paceSource });
+
   if (known.length === 0) {
     // claude-native fallback (implementer only — resolve-dispatch-topology keeps
     // it out of every other role's ladder): only when no known candidate and no
@@ -1461,6 +1520,7 @@ function selectEngine({
           low_keys: [],
           filtered: filteredList,
           stopped: stoppedList,
+          readings,
           role,
           qualified_source: resolvedQualifiedSource,
           pace_generated_at: paceGeneratedAt,
@@ -1477,6 +1537,7 @@ function selectEngine({
       low_keys: [],
       filtered: filteredList,
       stopped: stoppedList,
+      readings,
       role,
       qualified_source: resolvedQualifiedSource,
       pace_generated_at: paceGeneratedAt,
@@ -1660,6 +1721,7 @@ function selectEngine({
     pace_generated_at: paceGeneratedAt,
     filtered: filteredList,
     stopped: stoppedList,
+    readings,
     candidates,
     ranked_candidates: known.map((entry) => ({
       runner: entry.entry.runner ?? null,
@@ -1760,6 +1822,14 @@ function parseArgs(argv) {
   return out;
 }
 
+// readings ride on the non-dispatch JSON only: the dispatch lines stay byte-identical,
+// so the full-choice line prints the result without that column.
+function withoutReadings(result) {
+  const out = { ...result };
+  delete out.readings;
+  return out;
+}
+
 // --dispatch emits five lines: runner, model, endpoint, full choice, pace_choice.
 // Named seats are never changed; only fresh over-ceiling usage produces a warning.
 function emitSelection(result, flags, pace, pools, roles, nowDate = null) {
@@ -1818,7 +1888,7 @@ function emitSelection(result, flags, pace, pools, roles, nowDate = null) {
     ? `${result.runs_today}/${result.daily_target} runs today, expected ${result.expected_runs}`
     : `${result.used_pct}% used, resets ${result.reset_at}`;
   process.stderr.write('pace: chose ' + result.engine + ' (' + usageLabel + ') over ' + (result.runner_up ?? 'none') + ' (' + [result.reason, ...rejected].join('; ') + ')\n');
-  process.stdout.write([result.runner, result.model, result.endpoint || '', JSON.stringify(result), JSON.stringify(choice)].join('\n') + '\n');
+  process.stdout.write([result.runner, result.model, result.endpoint || '', JSON.stringify(withoutReadings(result)), JSON.stringify(choice)].join('\n') + '\n');
   return EXIT_OK;
 }
 
@@ -1936,6 +2006,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         cnLimitChecked: flags.cnLimitChecked,
         env,
         dispatchCheap,
+        paceSource: paceRead.path,
       });
       return emitSelection(unknownResult, flags, null, pools, roles, nowDate);
     }
@@ -1966,6 +2037,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
       cnLimitChecked: flags.cnLimitChecked,
       env,
       dispatchCheap,
+      paceSource: paceRead.path,
     });
   } catch (err) {
     if (flags.dispatch) return emitSelection({ engine: null, reason: 'pace_unknown' }, flags, pace, pools, roles, nowDate);

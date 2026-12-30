@@ -1,3 +1,4 @@
+````bash
 #!/usr/bin/env bash
 # dispatch-hetero — heterogeneous implementer dispatch (Claude Code → agy
 # headless) with MANDATORY git-worktree isolation.
@@ -728,3 +729,4 @@
 # Source is null for no_source, skipped_by_flag, and when tip verify was
 # not computed. Command tails stay in the result JSON.
 
+````

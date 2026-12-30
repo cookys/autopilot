@@ -10,7 +10,7 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 （含原有 `# ` 前綴與行序），未做任何內容修改。
 
 ## 1. offload to the build host (plan 2026-12-20-ctl-dispatch-offload.md P2)
-
+````bash
 # ============================ offload to the build host (plan 2026-12-20-ctl-dispatch-offload.md P2) ============================
 # Two roles, one mechanism:
 #
@@ -119,9 +119,9 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 #      payload.commands in order, then the `[ctl-gate] rc=<n>` comment FIRST, the
 #      intake's own terminal line after, and the worktree removed.
 # Usage, exit codes and seams: the adapter's header; test: scripts/offload-intake.test.sh.
-
+````
 ## 2. lane closeout hook (plan 2026-12-18-lane-launch.md)
-
+````bash
 # ============================ lane closeout hook (plan 2026-12-18-lane-launch.md) ============================
 # One call per ACCEPTED attempt, after the result JSON and the branch sync are final and BEFORE
 # the EXIT cleanup releases the ticket/digest locks. Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB.
@@ -169,9 +169,9 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 # AFTER_RUN_DONE=1, so the parent's cleanup pass (which also sources the state file) skips; a
 # child that died before that point leaves the receipt absent and the parent's cleanup writes
 # the plan's crash-without-receipt unknown verdict — never an auto-rerun.
-
+````
 ## 3. Per-runner allowlists (worker env forwarding)
-
+````bash
 # Per-runner allowlists (forwarded ONLY for the active runner, only when set and non-empty):
 #   cc-shim       — ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN travel via the 0600 endpoint
 #                   file read inside the worker shell (never inherited from parent env);
@@ -212,9 +212,9 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 #   cursor / kimi (broker) — broker socket / work-root locators read by cursor-broker-run.js.
 #   pi            — PI_RPC_* supervisor knobs, PI_MODELS_JSON, PI_CODING_AGENT_DIR, plus only
 #                   the active PI_RPC_PROVIDER's token/endpoint variable.
-
+````
 ## 4. digest_self_held_check (digest-lock self-held takeover)
-
+````bash
 # digest_self_held_check <lock-list-json> <ticket> <this-run-id> <runs-dir> [seat-ids]
 # Splits a self-held digest:<ticket> (the pre-acquire `lock list` row that says mine:true,
 # or whose holder equals one of the newline-separated seat identity candidates in $5 —
@@ -250,9 +250,9 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 # branch below uses (JSONL rows or one array), then the runs-dir scan is
 # skipped when there is no self-held row, so foreign holders and a missing
 # fleet answer keep their existing behaviour.
-
+````
 ## 5. main-checkout boundary (item (E), 2026-09-13)
-
+````bash
 # --- main-checkout boundary (item (E), 2026-09-13) ---------------------------------------
 # Hands run in $WT, never here. But a worktree shares refs and remotes with the main
 # checkout, and git refuses only `checkout` of a branch held elsewhere: `git -C <main>`,
@@ -286,3 +286,4 @@ platforms/codex/plugin/scripts/dispatch-hetero.sh 與主副本同文，指標行
 #     never compares equal. This CANNOT attribute a real change: a concurrent edit of this
 #     checkout discards the round with the worktree retained. Re-dispatch once the main
 #     checkout is quiescent.
+````

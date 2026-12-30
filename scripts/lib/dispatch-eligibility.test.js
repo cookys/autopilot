@@ -239,3 +239,21 @@ test('default 5: unreadable / bad_format list suppresses the default', () => {
     assert.equal(shows, 0, `${st}: no default show read`)
   }
 })
+
+test('no_refill_optin carries the diagnosis on detail (01MATKAC9X5G9PBB9PMWDXQ44C)', () => {
+  // out: an explicit false is a no
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).detail, 'refill_ok_false')
+  // weird: a non-boolean is not a no, but it is not a yes either
+  assert.equal(eligibilityVerdict(row({ refill_ok: 'true' }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
+  assert.equal(eligibilityVerdict(row({ refill_ok: 1 }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
+  // unmarked: no field and the default fails (readable show, no cmd done_when)
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok' })).detail, 'refill_ok_unmarked')
+  // unmarked: a broken list suppresses the default
+  assert.equal(eligibilityVerdict(row({}), { ...OPTIN_CTX, optin: { list: new Map(), listStatus: 'unreadable', show: () => CMD_SHOW } }).detail, 'refill_ok_unmarked')
+  // unmarked: no show provider, so the default cannot be verified
+  assert.equal(eligibilityVerdict(row({}), { ...OPTIN_CTX, optin: { list: new Map() } }).detail, 'refill_ok_unmarked')
+  // no opt-in context at all: fail closed, named as unavailable
+  assert.equal(eligibilityVerdict(row({}), { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z') }).detail, 'refill_optin_unavailable')
+  // the reason name is unchanged — the sweep reasons list relies on it
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).reason, 'no_refill_optin')
+})

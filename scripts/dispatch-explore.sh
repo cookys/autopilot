@@ -59,6 +59,15 @@
 #   explored_dirty (answer in raw_log BUT the engine wrote to the repo — read-intent
 #   violated, NOT a clean success) ; 3 = read_failed (engine could not read — FAIL-LOUD,
 #   body withheld) ; 2 = precondition_failed.
+#
+# OUTBOUND SECRET SCAN — coverage boundary (Fleet-Task: 01MB03D9A5BFF7TQC13MYHFCZA): the
+# assembled PROMPT_BUILT (read anchor + probe + the caller's prompt file) is scanned with
+# lib/outbound-secret-scan.js right before any engine spawns; a hit or ANY scan failure
+# refuses fail-closed, carrying only the scanner's file:line:category lines, never the
+# matched text. NOT covered: the engines read ANY file under --repo on demand during the
+# run — that on-demand reading IS explore's design (the repo is trusted, reading it is the
+# whole point) and cannot be enumerated before the run. This scan covers only what the
+# rail itself assembles and sends.
 
 set -uo pipefail
 
@@ -191,6 +200,22 @@ STATE_PRE="$(repo_state)"
   [[ -n "$PROBE_LINE" ]] && printf '%s\n\n' "$PROBE_LINE"
   cat "$PROMPT_FILE"
 } > "$PROMPT_BUILT"
+
+# --- outbound-secret scan of the assembled prompt (before ANY engine spawns) ---
+# Covers only what this rail itself assembles and sends (anchor + probe + caller prompt,
+# one PROMPT_BUILT); the engines' on-demand reads under --repo are explore's design and
+# out of scope (header: OUTBOUND SECRET SCAN — coverage boundary). Hit (rc 1) carries the
+# scanner's file:line:category lines only; ANY other failure (missing scanner, unreadable
+# prompt — rc 2 and friends) also refuses, fail closed. Same scanner and message stance as
+# the sibling rails' outbound_scan_report.
+_scan_rc=0
+_scan_out="$(node "$_EXPLORE_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_BUILT")" || _scan_rc=$?
+if [ "$_scan_rc" -ne 0 ]; then
+  if [ "$_scan_rc" -eq 1 ] && [ -n "$_scan_out" ]; then
+    die_precondition "outbound_secret: ${_scan_out//$'\n'/；}"
+  fi
+  die_precondition "outbound_secret: scan failed (exit $_scan_rc) — prompt not sent"
+fi
 
 # --- dispatch ---
 SANDBOX_MODE="n/a"

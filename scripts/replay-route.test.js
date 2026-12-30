@@ -650,8 +650,8 @@ test('route5c: a population row missing wall_secs/role/repo is enriched from the
     fs.writeFileSync(path.join(dir, 'population-repo.tsv'), tsvOf('', ''));
     r = replay(dir, ['--population', path.join(dir, 'population-repo.tsv')]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), ['glm', null, null],
-      'repo from the ledger (game) bars every cloud-CN engine: only the local glm seat picks, then its cap binds');
+    assert.deepEqual(outRows(r.stdout).map((x) => x.new.engine), ['glm', 'qwen4', 'qwen4'],
+      'repo from the ledger (game) bars every cloud-CN engine: the local glm seat picks first, then the idle local engines rescue the rest');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

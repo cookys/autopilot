@@ -114,6 +114,10 @@ function redactSecrets(text) {
     .replace(/["']?Authorization["']?\s*[:=]\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1/gi, 'Authorization: [REDACTED]')
     .replace(/["']?Authorization["']?\s*[:=]\s*(?:[^"'\n}]|"[^"]*"|'[^']*')+/gi, 'Authorization: [REDACTED]')
     .replace(/\bBearer\s+[^\s,;'"]+/gi, 'Bearer [REDACTED]')
+    // Credential keys (api_key, token, password, …): a quoted value is masked through its
+    // closing quote (either quote char, escapes allowed) so whitespace inside the value
+    // cannot leak a suffix; a bare value masks to the next delimiter.
+    .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*)(["'])((?:(?!\3)[^\\]|\\.)*)\3/gi, '$1$2[REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');
 }
 function fullReasonOf(result, run, fallback) {

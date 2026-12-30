@@ -195,6 +195,10 @@ export XDG_RUNTIME_DIR=""
 # The worker's throwaway tmp/fast root must sit under the sandbox HOME and be writable;
 # a host without a usable /tmp fails the rail's own tmpdir pick otherwise.
 export AUTOPILOT_FAST_ROOT="$TEST_TMP/home/fast"
+# The fixture fast root shares the test disk with every suite repo, so the seam pins a different
+# dev: scenarios asserting fast-disk worktree placement (scenario 10) keep meaning "another disk"
+# (fleet 01MB30XNN891MBFXA979TJMBB3).
+export AUTOPILOT_TEST_FAST_DEV=2004318071
 
 # Endpoint fixtures: the session's inherited AUTOPILOT_ENDPOINT_* and CN tier must not
 # shadow the fixture file and the gate path under test (the cn-local-gate suite scrubs

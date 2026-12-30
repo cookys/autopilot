@@ -83,17 +83,18 @@ function stubCalled(farm) {
   return fs.existsSync(farm.stubLog) ? JSON.parse(fs.readFileSync(farm.stubLog, 'utf8')) : null;
 }
 
-// Extract just clone_pool_append_repo_root from the rail and run it in bash,
-// so (b)/(c) verify the append logic without a full dispatch.
+// Extract just the HELD append block from the rail and run it in bash, so
+// (b)/(c) verify the append logic without a full dispatch. Markers keep
+// space-containing args intact.
 function appendRepoRoot(clone, args) {
   const src = fs.readFileSync(HETERO, 'utf8');
-  const start = src.indexOf('clone_pool_append_repo_root() {');
-  const end = src.indexOf('clone_pool_config_ok() {', start);
-  assert.ok(start >= 0 && end > start, 'clone_pool_append_repo_root block not found');
-  const script = `${src.slice(start, end)}CLONE=${JSON.stringify(clone)}; clone_pool_append_repo_root "$@"`;
+  const start = src.indexOf('if [ "${AUTOPILOT_CLONE_POOL_HELD:-}" = "1" ]');
+  const end = src.indexOf('elif [ -n "${AUTOPILOT_CLONE_POOL_CONFIG:-}" ]', start);
+  assert.ok(start >= 0 && end > start, 'HELD append block not found');
+  const script = `AUTOPILOT_CLONE_POOL_HELD=1; CLONE=${JSON.stringify(clone)};\n${src.slice(start, end)}fi\nprintf '<%s>\\n' "$@"`;
   const res = cp.spawnSync('bash', ['-c', script, 'bash', ...args], { encoding: 'utf8' });
   assert.strictEqual(res.status, 0, res.stderr);
-  return res.stdout === '' ? [] : res.stdout.replace(/\n$/, '').split('\n');
+  return res.stdout === '' ? [] : res.stdout.replace(/\n$/, '').split('\n').map((l) => l.slice(1, -1));
 }
 
 test('(a) valid config + pool re-execs through clone-pool acquire with original args and preserves its exit code', () => {
@@ -125,6 +126,13 @@ test('(c) HELD run with --repo-root (space or = form) does not duplicate it', ()
   assert.deepStrictEqual(
     appendRepoRoot('/pool/job-1', ['--repo-root=/caller']),
     ['--repo-root=/caller'],
+  );
+});
+
+test('(c2) HELD run preserves space-containing args verbatim when appending', () => {
+  assert.deepStrictEqual(
+    appendRepoRoot('/pool/job-1', ['--pin-reason', '工頭派本機引擎 實作', '--branch', 'feat/x']),
+    ['--pin-reason', '工頭派本機引擎 實作', '--branch', 'feat/x', '--repo-root', '/pool/job-1'],
   );
 });
 

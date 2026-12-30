@@ -476,6 +476,46 @@ function onceMark(st, cfg, d) {
   st[d.tier === 't3' ? 'onceT3Fired' : 'onceT2Fired'] = true;
 }
 
+// A pending land fire whose handoff is already written (same judgement as the Stop gate:
+// seat store via handoffLanded, else session handoff file newer than the fire) but the turn
+// is still running: remind once on the next PostToolUse, then stay silent. One reminder per
+// handoff note (file+ts), not per tier — a t2 fire and a soft fire covering the same note
+// must not each speak. Prompt only — PostToolUse cannot block and this never changes the
+// exit code (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+function remindHandoffLanded(st, sid, stDir, seat, handoffPath) {
+  const fires = st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
+  if (!fires) return;
+  const pending = ['t3', 't2', 'soft'].filter((tier) => fires[tier] && fires[tier].done !== true && Number.isFinite(fires[tier].at));
+  if (!pending.length) return;
+  const tier = pending[0];
+  let key = null;
+  let landed = false;
+  if (seat) {
+    landed = handoffLanded(st, seat, fires[tier].at);
+    if (landed) {
+      try {
+        const gate = require('../scripts/lib/handoff-note-validate.js').gateStatus(seat);
+        if (gate && gate.file && gate.ts) key = `${gate.file}@${gate.ts}`;
+      } catch { /* fall back to the fire key below */ }
+    }
+  } else if (handoffPath) {
+    try {
+      const m = fs.statSync(handoffPath).mtimeMs;
+      landed = m >= fires[tier].at;
+      if (landed) key = `${handoffPath}@${m}`;
+    } catch { landed = false; }
+  }
+  if (!landed) return;
+  if (!key) key = `${tier}@${fires[tier].at}`;
+  if (st.handoffLandedRemindKey === key) return;
+  st.handoffLandedRemindKey = key;
+  st.handoffLandedRemind = { tier, at: fires[tier].at, key };
+  const text = '交接已寫好，結束這一輪，清對話會自動送。';
+  process.stderr.write(`${text}\n`);
+  remindLog(stDir, sid, `${tier} handoff-landed-remind`);
+  emitInjected(text);
+}
+
 function saveState(file, st) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(st));
@@ -765,6 +805,7 @@ function liveTotalOf(cw, window) {
     if (cfg.liveWrite) {
       try { maybeWriteLive(live.base, sid, tpath, st, liveRaw); } catch { /* the writer never breaks the hook */ }
     }
+    try { remindHandoffLanded(st, sid, stDir, seatStore, handoffPath); } catch { /* the reminder never breaks the hook */ }
     try {
       saveState(stateFile, st);
       // Keep a separate recovery record of actual fires, never infer one from a handoff.

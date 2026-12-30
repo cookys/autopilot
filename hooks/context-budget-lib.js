@@ -283,7 +283,7 @@ function landMessage(label, k, pct, threshold, handoffPath, seat) {
     '1. 本 session 有沒有還沒寫回 repo 的東西：文件、skill、SOP、討論結論、發現、知識、plan、決策紀錄、memory？\n' +
     '2. 有的話寫去哪：照 references/knowledge-routing.md 的去向表（先跑 scripts/resolve-knowledge-routing.sh 取本專案的實際路徑），用 learn / distill 落地。\n' +
     `3. 然後執行 /handoff（autopilot:handoff skill）${where}。\n` +
-    '這是提示，不會擋你；同門檻每個 session 只提示這一次。';
+    '這是提示，不會擋你；同門檻每個 session 只提示這一次。交接寫完就結束這一輪，清對話會自動送。';
 }
 
 // Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.

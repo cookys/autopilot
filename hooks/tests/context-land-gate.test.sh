@@ -75,7 +75,7 @@ stop() {  # $1 optional extra json merged into the payload; prints the hook's st
   fi
   return "$rc"
 }
-undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.tierPrompted)delete s.tierPrompted[process.argv[2]];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "${1:-T2}"; }
+undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.tierPrompted){delete s.tierPrompted[process.argv[2]];delete s.tierPrompted[String(process.argv[2]).toLowerCase()];}require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "${1:-T2}"; }
 NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[],"landing":["none"]}'
 write_note() {  # $1 = seat member name: file a valid model section through the real entry
   local role=worker; [ "$1" = "pm--claude" ] && role=pm
@@ -104,6 +104,18 @@ rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 [ "$rc" = 0 ] && ok "T2 fires with exit 0 (prompt, never a block)" || bad "T2 exit code $rc: $err"
 has "$err" '/handoff' && has "$err" 'references/knowledge-routing.md' && has "$err" "$HANDOFF" && ok "T2 message: land checklist with routing doc and handoff path" || bad "T2 message lacks checklist: $err"
 has "$err" 'BACKUP' && bad "T2 message still has the old backup wording" || ok "T2 message has no old backup wording"
+has "$err" '交接寫完就結束這一輪，清對話會自動送' && ok "T2 message tells the model to end the turn after the handoff" || bad "T2 message lacks end-the-turn sentence: $err"
+
+# (p) handoff written but the turn is still running: the next PostToolUse reminds once (exit 0, no block); a second one stays silent
+reset; use_context 160000; fire >/dev/null; write_handoff
+rc="$(fire)"; err="$(cat "$TMP/fire.err")"
+[ "$rc" = 0 ] && has "$err" '交接已寫好，結束這一輪，清對話會自動送' && ok "(p1) landed handoff, turn still running: next PostToolUse reminds once, exit 0" || bad "(p1) rc=$rc err=$err"
+rc="$(fire)"; err="$(cat "$TMP/fire.err")"
+[ "$rc" = 0 ] && ! has "$err" '交接已寫好，結束這一輪' && ok "(p2) landed-handoff reminder fires only once" || bad "(p2) rc=$rc err=$err"
+# (p3) no handoff yet: no landed reminder
+reset; use_context 160000; fire >/dev/null
+rc="$(fire)"; err="$(cat "$TMP/fire.err")"
+[ "$rc" = 0 ] && ! has "$err" '交接已寫好，結束這一輪' && ok "(p3) handoff not written: no landed reminder" || bad "(p3) rc=$rc err=$err"
 
 # (a) fired, no handoff -> the Stop PROMPTS once on stderr, exit 0, no decision:block
 out="$(stop)"; serr="$(cat "$TMP/stop.err")"

@@ -2846,8 +2846,8 @@ sweep_seat() { # <member>
         target_admitted="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_ADMITTED=' | cut -d= -f2)"
         target_token="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_RESERVE_TOKEN=' | cut -d= -f2)"
         if [ "$target_rc" -ne 0 ] || [ "$target_admitted" != "1" ] || [ -z "$target_token" ]; then
-          echo "refill-sweep: no start task=$sid (target round rc=$target_rc)" >&2
-          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          echo "refill-sweep: no start task=$sid (target round rc=$target_rc): $(printf "%s\n" "$target_out" | grep -oE "reason=[^ ]+.*" | tail -2 | tr "\n" " " | cut -c1-200)" >&2
+          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome not_started >/dev/null || true
           continue
         fi
         # The admitted start: the detached run carries the reservation token, so its lease_try

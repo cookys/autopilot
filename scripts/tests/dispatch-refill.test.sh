@@ -1322,6 +1322,15 @@ rm -f "$HOME/p1args" "$HOME/p1brief"   # the (b) section below asserts p1args ab
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-ifail" --task "$IF1" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'P1(if-unreadable): the pinned ticket is refused non-zero when the check is undecidable'
 assert_contains "$out" "in_flight_check_unreadable" 'P1(if-unreadable): the refusal names the undecidable check'
+# One broken run record of ANOTHER ticket must not refuse every start; a broken record that names this ticket still does.
+BR_REPO="$TEST_TMP/repo-badrun"; BR_DIR="$TEST_TMP/badruns"; mkdir -p "$BR_DIR"
+git init -q "$BR_REPO"; git -C "$BR_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base; git -C "$BR_REPO" update-ref refs/remotes/origin/develop HEAD
+printf '{"fleet_task": , "run_id":"other"' > "$BR_DIR/review-1.manifest.json"
+out="$(AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$BR_DIR" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$BR_REPO" --dry-run 2>&1)"
+assert_not_contains "$out" "in_flight_check_unreadable" 'badrun: a broken record of another ticket is skipped'
+printf '{"fleet_task":"%s", "run_id":' "$IF1" > "$BR_DIR/review-1.manifest.json"
+out="$(AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$BR_DIR" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$BR_REPO" --dry-run 2>&1)"
+assert_contains "$out" "in_flight_check_unreadable" 'badrun: a broken record naming this ticket still refuses it'
 assert_not_contains "$out" 'refill: dispatched' 'P1(if-unreadable): nothing was dispatched'
 # (b) manifests under the runs dir (the existing per-run record the rails write — no new store).
 # NF1: no_op kind=already_equivalent carried on the manifest itself → held.

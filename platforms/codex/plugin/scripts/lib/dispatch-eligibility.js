@@ -63,7 +63,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isLiveService, refillMark, defaultRefillEligible } = require(path.join(libDir, 'refill-optin.js'))
+const { isLiveService, refillMark, isAutoOpenDenied } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -135,9 +135,15 @@ function eligibilityVerdict(row, ctx) {
     const mark = refillMark(row, c.optin.list)
     decidedMark = mark
     if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin', detail: noRefillOptinDetail(mark) }
+    // An unreadable / malformed opt-in list may hide an explicit `no` entry:
+    // unmarked rows stay refused then (fail closed). A readable or missing
+    // list cannot hide a `no`, so default-on applies below.
     if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
-      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' } // broken list must not swallow a `no`
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
+    // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked is eligible unless
+    // the ticket itself says 不要自動開 (checked below against queue row +
+    // task show). The old cmd-done_when / wait default gate is removed.
     let effRow = row
     let shown = null
     // The queue row carries only the title; body / done_when live in `task
@@ -156,8 +162,8 @@ function eligibilityVerdict(row, ctx) {
     } else if (mark === 'unmarked') {
       return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
-    if (mark === 'unmarked' && !defaultRefillEligible(row, shown, c.optin.listStatus)) {
-      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
+    if (mark === 'unmarked' && isAutoOpenDenied(row, shown)) {
+      return { ok: false, reason: 'no_refill_optin', detail: 'auto_open_denied' }
     }
     if (typeof c.approvals === 'function') {
       // Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded

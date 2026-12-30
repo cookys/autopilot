@@ -398,12 +398,11 @@ refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on s
         if (!r || typeof r !== "object") continue;
         const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
         if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
-        if (isRefillOptedIn(r, list)) marked++; else skipped++;
+        if (isRefillOptedIn(r, list) || require(process.argv[1]).refillMark(r, list) === "unmarked") marked++; else skipped++;
         try { if (require(process.argv[1]).refillMark(r, list) === "unmarked") unmarked++; } catch {}
       }
-      // Unmarked rows may qualify under the default (cmd done_when, no wait,
-      // not live) — that needs task show, so a readable list proceeds.
-      if (marked === 0 && unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
+      // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked rows are marked
+      // above; reaching here means every row is an explicit out / weird mark.
       if (marked === 0) {
         process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
         process.exit(10);

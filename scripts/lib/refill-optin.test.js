@@ -105,6 +105,14 @@ test('live_service scans title, body, done_when only', () => {
   assert.equal(isLiveService({ task: { title: '動線上服務', body: '' } }), true)
 })
 
+test('live_service scans structured (array / {items}) done_when, not just strings', () => {
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['重啟線上服務後讀回'] }), true, 'array done_when item refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: [{ text: '重啟線上服務後讀回' }] }), true, 'array of {text} items refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', doneWhen: { items: [{ text: '重啟線上服務後讀回' }] } }), true, '{items} doneWhen refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok', done_when: ['重啟線上服務'] } }), true, 'nested task array done_when refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['純讀回檢查'] }), false, 'clean array done_when never refuses')
+})
+
 test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(refillMark({ task_id: ID, refill_ok: false }, new Map([[ID, 'yes']])), 'out')
   assert.equal(refillMark({ task_id: ID }, new Map([[ID, 'no']])), 'out')
@@ -128,4 +136,16 @@ test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(defaultRefillEligible({ task_id: ID }, {}, 'ok'), false)
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'unreadable'), false)
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'bad_format'), false)
+})
+
+test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
+  const { isAutoOpenDenied } = require('./refill-optin.js')
+  assert.equal(isAutoOpenDenied({ body: '不要自動開' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: 'no auto refill' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: '自動開工' }), false)
+  assert.equal(isAutoOpenDenied({}), false)
+  // Structured done_when shapes count too: array items and {items: [...]}.
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: '不要自動開' }] }), true)
+  assert.equal(isAutoOpenDenied({ doneWhen: { items: [{ text: 'do not auto' }] } }), true)
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: 'cmd true =~ ok' }] }), false)
 })

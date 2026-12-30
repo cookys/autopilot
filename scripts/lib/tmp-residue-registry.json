@@ -1642,6 +1642,27 @@
    "owner": "bin/portal-standalone/labtool/audit.py",
    "retention_days": 1,
    "reason": "Vendored portal publisher archive-extraction scratch dir; removed in scan_tree caller's finally (shutil.rmtree for every archive_roots entry)."
+  },
+  {
+   "pattern": "fast-residue-clean-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run real-git fixture dir of the fast-residue-clean suite; removed by t.after in the test."
+  },
+  {
+   "pattern": "frc-proc-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run fake /proc fixture dir (FRC_PROC_ROOT seam) of the fast-residue-clean suite; removed by t.after in the test (chmod-000 fd dirs restored first)."
+  },
+  {
+   "pattern": "frc-empty-proc-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run empty fake /proc dir (hermetic FRC_PROC_ROOT default of runClean/runCleanDelete); removed by t.after in the test."
   }
  ]
 }

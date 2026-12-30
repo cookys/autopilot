@@ -9,6 +9,15 @@
 // three dirty worktrees held staged-but-never-committed source that existed nowhere else. The
 // peer exported patches by hand and said nothing guaranteed it. This tool is that guarantee.
 //
+// dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours 24]
+//                 [--now <ISO>] [--task-states <json-file>] [--json]
+// Explicit copies override root discovery. Dry run only, no --yes, writes,
+// fetches or deletions. Require local origin mainline coverage of all commits,
+// terminal Fleet tasks, no process use and sufficient directory age. Recheck
+// ancestry and cleanliness before reporting delete.
+// Scheduling design only: once daily, save stdout from dispatch-copies --root
+// <dir> --json as a report. No deletion. Do not install or enable before PM approval.
+//
 // USAGE:
 //   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json] [--deadline-ms <ms>]
 //   repo-residue-sweep.js scan     --host-line [--json] [--deadline-ms <ms>]          (one JSON line per host: counts, bytes, unreadable)
@@ -349,7 +358,7 @@ const AUTO_DEADLINE_MS = 600000;
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
+  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
   process.exit(2);
 }
 
@@ -764,16 +773,15 @@ function classifyWorktrees(repo, mainPath, integrationSha, deadline = null, only
     // A lock file whose state cannot be measured (no flock binary) is not "not held": the
     // worktree is unverifiable and reap never touches that class.
     if (row.lock_held === null) { row.class = 'unverifiable'; row.reason = 'lock file present but flock unavailable: liveness unknowable'; rows.push(row); continue; }
-    const st = git(p, ['status', '--porcelain', '--untracked-files=all', '--ignored=no']);
-    if (!st.ok) { row.class = 'unverifiable'; row.reason = `git status failed: ${st.err.trim()}`; rows.push(row); continue; }
-    const lines = st.out ? st.out.split('\n').filter((l) => l && !/^\?\? \.autopilot-worktree(\.lock)?$/.test(l)) : [];
-    row.dirty_lines = lines.length;
+    const st = autoCleanStatus(p);
+    if (st.why === 'status_unreadable') { row.class = 'unverifiable'; row.reason = st.offenders.join(', '); rows.push(row); continue; }
+    row.dirty_lines = st.offenders.length;
     const successor = row.marker_strict && row.marker_strict.valid && row.marker_strict.superseded_by;
     if (successor && successor !== row.branch) {
       const ref = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${successor}^{commit}`]);
       row.superseded_integrated = ref.ok && isAncestor(repo, ref.out, integrationSha) === true;
     }
-    if (lines.length > 0) { row.class = 'dirty'; row.reason += `${lines.length} uncommitted path(s)`; rows.push(row); continue; }
+    if (!st.clean) { row.class = 'dirty'; row.reason += `${row.dirty_lines} uncommitted path(s)`; rows.push(row); continue; }
     if (wt.head) assignIntegrated(row, isIntegrated(repo, wt.head, integrationSha));
     const rh = recentActivityHours();
     if (row.integrated !== null && row.integrated_by !== 'ancestor' && !row.superseded_integrated && rh > 0) {
@@ -3687,7 +3695,142 @@ function runTmp(o) {
   return 0;
 }
 
+const DISPATCH_COPY_TERMINAL_STATES = new Set(['done', 'failed', 'declined', 'cancelled', 'canceled', 'closed']);
+
+function discoverDispatchCopies(roots = [], copies = []) {
+  const candidates = copies.length ? copies : roots.flatMap(root =>
+    fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(root, e.name)));
+  return [...new Set(candidates.map(p => path.resolve(p)))].filter(dir =>
+    fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() &&
+    fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false })?.isDirectory());
+}
+
+// Ancestry is transitive. Covering every distinct commit tip covers its entire
+// history, including refs/stash and HEAD even when detached. Pin both sides to OIDs.
+function dispatchAncestry(dir, run) {
+  const refs = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin']);
+  if (!refs.ok || refs.err) return { reason: 'git_unreadable' };
+  const bases = [...refs.out.matchAll(/^refs\/remotes\/origin\/(?:develop|main|master) ([a-f0-9]+)$/gm)].map(m => m[1]);
+  if (!bases.length) return { reason: 'no_remote_mainline' };
+  const tips = run(dir, ['rev-list', '--no-walk=unsorted', '--all', 'HEAD']);
+  if (!tips.ok || !tips.out || tips.err) return { reason: 'git_unreadable' };
+  for (const tip of tips.out.split('\n')) {
+    let covered = false;
+    for (const base of bases) {
+      const r = run(dir, ['merge-base', '--is-ancestor', tip, base]);
+      if (r.ok) { covered = true; break; }
+      if (r.status !== 1) return { reason: 'git_unreadable' };
+    }
+    if (!covered) return { reason: 'unpushed_commit' };
+  }
+  return { snapshot: refs.out + '\n' + tips.out };
+}
+
+function dispatchGit(dir, args) {
+  // Judge the original DAG even if the clone has replacement objects.
+  return git(dir, ['--no-replace-objects', ...args]);
+}
+
+function dispatchTaskState(id) {
+  const r = spawnSync('fleet', ['task', 'show', id, '--json'], { encoding: 'utf8', timeout: 15000 });
+  return !r.error && r.status === 0 ? JSON.parse(r.stdout)?.state : null;
+}
+
+function judgeDispatchCopy(dir, {
+  git: run = dispatchGit, taskState = dispatchTaskState, inUse = busyNow, nowMs = Date.now(),
+  minAgeHours = 24, cleanStatus = autoCleanStatus,
+} = {}) {
+  const reasons = new Set();
+  const row = { path: dir, decision: 'keep', reasons: [], task_ids: [],
+    bytes: measureSizes([dir]).get(dir), age_hours: null };
+  let first;
+  try {
+    first = dispatchAncestry(dir, run);
+    if (first.reason) reasons.add(first.reason);
+    const log = run(dir, ['log', '--all', '--format=%B']);
+    if (!log.ok) reasons.add('git_unreadable');
+    else {
+      row.task_ids = [...new Set([...log.out.matchAll(/^Fleet-Task:[ \t]+([A-Za-z0-9]{26})[ \t]*\r?$/gm)].map(m => m[1]))];
+      if (!row.task_ids.length) reasons.add('task_id_unknown');
+      for (const id of row.task_ids) {
+        let state;
+        try { state = taskState(id); } catch { /* unavailable */ }
+        if (typeof state !== 'string' || !state.trim()) reasons.add('task_status_unknown');
+        else if (!DISPATCH_COPY_TERMINAL_STATES.has(state)) reasons.add('task_open');
+      }
+    }
+    const clean = cleanStatus(dir);
+    if (!clean.clean) reasons.add(clean.why === 'status_unreadable' ? 'git_unreadable' : 'dirty');
+  } catch { reasons.add('git_unreadable'); }
+  let use;
+  try { use = inUse(dir); } catch { /* unavailable */ }
+  if (typeof use === 'boolean') use = { busy: use };
+  if (use?.unknown || typeof use?.busy !== 'boolean') {
+    reasons.add('needs_root_query');
+    row.needs_root_query = [dir];
+  } else if (use.busy) reasons.add('in_use');
+  try {
+    row.age_hours = (nowMs - fs.statSync(dir).mtimeMs) / 3600000;
+    if (row.age_hours < minAgeHours) reasons.add('too_recent');
+  } catch { reasons.add('age_unknown'); }
+  if (!reasons.size) {
+    try {
+      const second = dispatchAncestry(dir, run);
+      const clean = cleanStatus(dir);
+      if (second.snapshot !== first.snapshot || !clean.clean) reasons.add('recheck_failed');
+    } catch { reasons.add('recheck_failed'); }
+  }
+  row.reasons = [...reasons];
+  if (!reasons.size) row.decision = 'delete';
+  return row;
+}
+
+function runDispatchCopies(argv) {
+  const roots = [], paths = [];
+  let minAgeHours = 24, nowMs = Date.now(), statesFile, json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (key === '--json') { json = true; continue; }
+    if (!['--root', '--copy', '--min-age-hours', '--now', '--task-states'].includes(key)) usage(`dispatch-copies: unknown argument: ${key}`);
+    const value = argv[++i];
+    if (!value?.trim() || value.startsWith('--')) usage(`${key} needs a value`);
+    if (key === '--root') roots.push(value);
+    if (key === '--copy') paths.push(value);
+    if (key === '--min-age-hours') minAgeHours = Number(value);
+    if (key === '--now') nowMs = Date.parse(value);
+    if (key === '--task-states') statesFile = value;
+  }
+  if (!roots.length && !paths.length) usage('dispatch-copies needs --root or --copy');
+  if (!Number.isFinite(minAgeHours) || minAgeHours < 0) usage('invalid --min-age-hours');
+  if (!Number.isFinite(nowMs)) usage('invalid --now');
+  let states;
+  if (statesFile) {
+    try { states = JSON.parse(fs.readFileSync(statesFile, 'utf8')); } catch { /* keep unknown */ }
+  }
+  const cache = new Map();
+  function taskState(id) {
+    if (statesFile) return states?.[id];
+    if (!cache.has(id)) cache.set(id, dispatchTaskState(id));
+    return cache.get(id);
+  }
+  const procs = readProcUse();
+  const deps = { nowMs, minAgeHours, taskState, inUse: dir => worktreeInUse(procs, dir) };
+  const copies = discoverDispatchCopies(roots, paths).map(dir => judgeDispatchCopy(dir, deps));
+  const counts = { copies_total: copies.length, copies_deletable: 0, copies_total_bytes: 0, copies_deletable_bytes: 0 };
+  for (const row of copies) {
+    counts.copies_total_bytes += row.bytes ?? 0;
+    if (row.decision === 'delete') {
+      counts.copies_deletable++;
+      counts.copies_deletable_bytes += row.bytes ?? 0;
+    }
+    if (!json) writeStdout(`${row.decision === 'delete' ? '刪' : '留'} ${row.path} ${row.reasons.join(',') || '空跑通過'}\n`);
+  }
+  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: true, min_age_hours: minAgeHours, copies, counts }) + '\n');
+  return 0;
+}
+
 function main() {
+  if (process.argv[2] === 'dispatch-copies') return runDispatchCopies(process.argv.slice(3));
   if (process.argv[2] === 'tmp') { const o = parseArgs(process.argv.slice(2)); return runTmp(o); }
   if (process.argv[2] === '_compact-ledger') { // internal: runs under flock, see compactLedger()
     let n = -1; try { n = compactLedgerLocked(process.argv[3], process.argv[4]); } catch { n = -1; }
@@ -4097,7 +4240,11 @@ function main() {
   return leftover.length > 0 ? 1 : 0;
 }
 
-module.exports = { parseSchema2Marker, changePresentAtTip, autoCleanStatus }; // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
+module.exports = {
+  judgeDispatchCopy, discoverDispatchCopies, DISPATCH_COPY_TERMINAL_STATES,
+  parseSchema2Marker, changePresentAtTip, autoCleanStatus,
+};
+// test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
 if (require.main === module) {
   // The repo-selecting GIT_* set is already cleared above, before the lib requires
   // (lib/merged-status freezes the environment at require time).

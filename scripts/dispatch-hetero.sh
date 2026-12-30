@@ -13797,7 +13797,7 @@ process.stdin.on("end", () => {
     # ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, the return below
     # and the JSON stay untouched.
     offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
-      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
     printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2

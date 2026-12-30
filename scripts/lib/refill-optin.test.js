@@ -148,4 +148,7 @@ test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
   assert.equal(isAutoOpenDenied({ done_when: [{ text: '不要自動開' }] }), true)
   assert.equal(isAutoOpenDenied({ doneWhen: { items: [{ text: 'do not auto' }] } }), true)
   assert.equal(isAutoOpenDenied({ done_when: [{ text: 'cmd true =~ ok' }] }), false)
+  // Nested task shape: the camelCase doneWhenItems key must count too
+  // (codex diff-only review of a7c11ef7a5c..58b3b2e0bdf).
+  assert.equal(isAutoOpenDenied({}, { task: { doneWhenItems: [{ text: '不要自動開' }] } }), true)
 })

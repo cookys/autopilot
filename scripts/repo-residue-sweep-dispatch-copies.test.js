@@ -13,8 +13,8 @@ const script = require.resolve('./repo-residue-sweep');
 const id = '01MB36S142ZEXH61RE5Q1BS99C';
 const now = '2026-12-30T00:00:00Z';
 
-function git(cwd, args) {
-  const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+function git(cwd, args, date = new Date(Date.parse(now) - 24 * 3600000).toISOString()) {
+  const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return (result.stdout || '').trim();
 }
@@ -86,7 +86,8 @@ function fixture(t, trailer = true) {
     fs.utimesSync(dir, time, time);
     return json('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, ...args);
   }
-  return { root, scanRoot, dir, file, states, proc, env, run, json, report };
+  function gitAt(cwd, iso, ...args) { return git(cwd, args, iso); }
+  return { root, scanRoot, dir, file, states, proc, env, run, json, report, gitAt };
 }
 
 function modules(dir) {
@@ -108,7 +109,12 @@ for (const [name, reason, prepare] of [
     fs.symlinkSync(path.join(dir, '.git'), cwd);
   }],
   ['unreadable proc', 'needs_root_query', ({ proc }) => fs.renameSync(proc, proc + '-gone')],
-  ['recent', 'too_recent'],
+  ['recent', 'too_recent', ({ dir, gitAt }) => {
+    // Fresh pushed commit one hour before --now: age must follow the commit,
+    // not the top-level directory mtime (report() still backdates the dir).
+    gitAt(dir, new Date(Date.parse(now) - 3600000).toISOString(), 'commit', '--allow-empty', '-m', `fresh\n\nFleet-Task: ${id}`);
+    git(dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
+  }],
   ['missing trailer', 'task_id_unknown'],
   ['active task', 'task_open', ({ states }) => fs.writeFileSync(states, JSON.stringify({ [id]: 'running' }))],
   ['missing state', 'task_status_unknown', ({ states }) => fs.writeFileSync(states, '{}')],
@@ -291,4 +297,51 @@ test('unrecognized clone outside seat-tmp/autopilot-sbx is excluded, not judged'
   const r = f.json('dispatch-copies', '--copy', stray, '--now', now, '--task-states', f.states);
   assert.deepEqual(r.copies, []);
   assert.deepEqual(r.excluded, [{ path: stray, reason: 'unrecognized_clone' }]);
+});
+
+test('unpushed local branch keeps clone even when HEAD is pushed', (t) => {
+  const f = fixture(t);
+  git(f.dir, ['branch', 'side']);
+  git(f.dir, ['checkout', 'side']);
+  git(f.dir, ['commit', '--allow-empty', '-m', `side work\n\nFleet-Task: ${id}`]);
+  git(f.dir, ['checkout', 'develop']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.decision, 'keep');
+  assert.deepEqual(row.reasons, ['unpushed_branch']);
+});
+
+test('stash not covered by origin keeps clone even when HEAD is pushed', (t) => {
+  const f = fixture(t);
+  fs.appendFileSync(f.file, 'stash me');
+  git(f.dir, ['stash', 'push', '-m', 'wip']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.decision, 'keep');
+  assert.deepEqual(row.reasons, ['unpushed_stash']);
+});
+
+test('age follows newest commit, not top-level directory mtime', (t) => {
+  const f = fixture(t);
+  // Dir backdated 25h by report(), but a pushed commit one hour before --now
+  // must make the clone too recent.
+  f.gitAt(f.dir, new Date(Date.parse(now) - 3600000).toISOString(), 'commit', '--allow-empty', '-m', `fresh\n\nFleet-Task: ${id}`);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.age_hours, 1);
+  assert.equal(row.decision, 'keep');
+  assert.deepEqual(row.reasons, ['too_recent']);
+});
+
+test('--root and --copy are scanned as a union', (t) => {
+  const f = fixture(t);
+  const otherRoot = path.join(f.root, 'seat-tmp', 'other-seat');
+  fs.mkdirSync(otherRoot, { recursive: true });
+  const other = path.join(otherRoot, 'clone2');
+  git(f.root, ['clone', 'origin', other]);
+  fs.writeFileSync(path.join(other, 'b'), 'b');
+  git(other, ['add', 'b']);
+  git(other, ['commit', '-m', `other\n\nFleet-Task: ${id}`]);
+  git(other, ['push', 'origin', 'HEAD:refs/heads/feat2']);
+  const r = f.json('dispatch-copies', '--root', f.scanRoot, '--copy', other, '--now', now, '--task-states', f.states);
+  assert.deepEqual(r.copies.map(c => c.path).sort(), [f.dir, other].sort());
+  assert.deepEqual(r.copies.map(c => c.decision), ['delete', 'delete']);
 });

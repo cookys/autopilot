@@ -3738,8 +3738,8 @@ function collectGitDirs(root, out) {
 
 function discoverDispatchCopies(roots = [], copies = []) {
   const candidates = [];
-  if (copies.length) candidates.push(...copies.map(p => path.resolve(p)));
-  else for (const root of roots) collectGitDirs(root, candidates);
+  for (const root of roots) collectGitDirs(root, candidates);
+  candidates.push(...copies.map(p => path.resolve(p)));
   const found = new Map(), excluded = [];
   for (const dir of new Set(candidates)) {
     const verdict = classifyDispatchCandidate(dir);
@@ -3771,6 +3771,22 @@ function dispatchMainline(dir, run) {
     if (r.status !== 1) return { reason: 'git_unreadable' };
   }
   if (!pushed) return { reason: 'unpushed_commit', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+  const locals = run(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/', 'refs/stash']);
+  if (!locals.ok) return { reason: 'git_unreadable' };
+  const originOids = new Set(all.map(([, oid]) => oid));
+  for (const line of locals.out.split('\n')) {
+    const m = line.match(/^(\S+) ([a-f0-9]+)$/);
+    if (!m) continue;
+    const [, tip] = m;
+    if (originOids.has(tip)) continue;
+    let covered = false;
+    for (const [, oid] of all) {
+      const r = run(dir, ['merge-base', '--is-ancestor', tip, oid]);
+      if (r.ok) { covered = true; break; }
+      if (r.status !== 1) return { reason: 'git_unreadable' };
+    }
+    if (!covered) return { reason: m[1] === 'refs/stash' ? 'unpushed_stash' : 'unpushed_branch', mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
+  }
   return { mainline: anchor, oid: all.find(([name]) => name === anchor)[1], head: head.out.trim(), mergeBase: base.out.trim() };
 }
 
@@ -3787,6 +3803,17 @@ function fetchTaskStatesBatch() {
     const rows = JSON.parse(r.stdout);
     return new Map(rows.filter(row => row?.task_id && typeof row.state === 'string').map(row => [row.task_id, row.state]));
   } catch { return new Map(); }
+}
+
+// Newest committer time over HEAD and every local branch / stash tip:
+// committing or pushing updates this, the top-level directory mtime does not.
+function dispatchCopyAgeMs(dir, run) {
+  const stamps = [];
+  const refs = run(dir, ['for-each-ref', '--format=%(committerdate:unix)', 'refs/heads/', 'refs/stash']);
+  if (refs.ok) for (const line of refs.out.split('\n')) { const n = Number(line.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  const head = run(dir, ['log', '-1', '--format=%ct', 'HEAD']);
+  if (head.ok) { const n = Number(head.out.trim()); if (Number.isFinite(n) && n > 0) stamps.push(n * 1000); }
+  return stamps.length ? Math.max(...stamps) : null;
 }
 
 function judgeDispatchCopy(dir, {
@@ -3826,10 +3853,13 @@ function judgeDispatchCopy(dir, {
     row.needs_root_query = [dir];
   } else if (use.busy) reasons.add('in_use');
   try {
-    const mtimeMs = fs.statSync(dir).mtimeMs;
-    row.last_modified = new Date(mtimeMs).toISOString();
-    row.age_hours = (nowMs - mtimeMs) / 3600000;
-    if (row.age_hours < minAgeHours) reasons.add('too_recent');
+    const ageMs = dispatchCopyAgeMs(dir, run);
+    if (ageMs === null) reasons.add('age_unknown');
+    else {
+      row.last_modified = new Date(ageMs).toISOString();
+      row.age_hours = (nowMs - ageMs) / 3600000;
+      if (row.age_hours < minAgeHours) reasons.add('too_recent');
+    }
   } catch { reasons.add('age_unknown'); }
   if (!reasons.size) {
     try {

@@ -64,7 +64,8 @@ test('r10b #2: Esc still closes when nothing is armed; a leftover armed flag cle
   expect(routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, armed: true })).toEqual({ kind: 'disarm' })
   expect(routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'close' })
   expect(routeKey('y', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, armed: true })).toEqual({ kind: 'none' })
-  expect(routeKey('s', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'none' })
+  // 01MB2CNB: s routes to submit again (the hint says 「s 送出」); with nothing picked the reducer's submit is a no-op (r10b #2 above), so nothing sends here either
+  expect(routeKey('s', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'submit' })
   const armed = { ...picked, armed: true as const }
   expect(decideReduce(armed, { kind: 'disarm' }, c, 6).nav.armed).toBe(false)
   const moved = decideReduce(armed, { kind: 'move', by: 1 }, c, 6)

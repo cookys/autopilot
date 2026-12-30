@@ -1819,15 +1819,19 @@ handin_show "$HANDIN_TICKET" "等 reviewer 併進去再說"
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h8.err")"
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.reasons.some(r=>r.reason==="merged")?1:0)' "$out"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'H-8: merge prose with no sha is not merged'; fi
 assert_eq "$(wc -l < "$HANDIN_DIR/comments" | tr -d ' ')" '0' 'H-8: merge prose with no sha posts nothing'
-# H-9: a ticket whose status already ended is not owed a hand-in even when it reads as merged.
+# H9 — no hyphen on purpose: the hyphenated spelling of this label is a retired
+# stage-graph id, and check-stage-vocab.js (run by check-canonical-invariants.sh)
+# flags it in every shipped file, test label included. The other hand-in labels
+# below do not collide with that pattern.
+# H9: a ticket whose status already ended is not owed a hand-in even when it reads as merged.
 # Its own id, so the ledger rows H-4 and H-6 wrote cannot mask a broken terminal-state guard.
 HANDIN_ENDED=01KKKKKKKKKKKKKKKKKKKKKKKK
 printf '%s\n' '[{"task_id":"'"$HANDIN_ENDED"'","state":"open","priority":"P1","title":"ended ticket","refill_ok":true}]' > "$HANDIN_DIR/queue"
 : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_ENDED" "已併 develop：$HANDIN_SHORT2 → 合併提交 $HANDIN_SHORT2" done
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h9.err")"
-assert_contains "$out" '"reason":"merged"' 'H-9: an ended ticket still reads as merged (the check is about the commit)'
-assert_not_contains "$(cat "$HANDIN_DIR/h9.err")" 'handin reminder' 'H-9: an ended ticket is not reminded'
+assert_contains "$out" '"reason":"merged"' 'H9: an ended ticket still reads as merged (the check is about the commit)'
+assert_not_contains "$(cat "$HANDIN_DIR/h9.err")" 'handin reminder' 'H9: an ended ticket is not reminded'
 # Control: the SAME ticket with a status that has not ended IS reminded, on the same commit.
 handin_show "$HANDIN_ENDED" "已併 develop：$HANDIN_SHORT2 → 合併提交 $HANDIN_SHORT2" in_progress
 out="$(handin_run --dry-run --json 2>"$HANDIN_DIR/h10.err")"

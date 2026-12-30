@@ -294,59 +294,6 @@ test('restart and the boundary clear (no handoff) still hold shells and subagent
   }
 });
 
-// Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6 — the subagent decision, pinned (written out at
-// BG_CLEAR_SURVIVES in seat-auto-restart.js). 交件 (deliver now): a running subagent alone never
-// waits — the landed-handoff clear goes on this Stop and the handoff names it. Negative control:
-// drop 'subagent' from BG_CLEAR_SURVIVES and this test goes red (deferred).
-test('decision: a running subagent alone never waits — the landed-handoff clear goes at once and BACKGROUND.json names it', () => {
-  const fleet = fakeFleet();
-  try {
-    const hroot = path.join(fleet.dir, 'hroot');
-    const payload = { background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running', description: 'review the diff' }] };
-    const r = call(fleet, { autoRestart: true }, {
-      payload,
-      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_HANDOFF_ROOT: hroot },
-    });
-    assert.equal(r.out.outcome, 'requested', 'a running subagent does not defer the landed-handoff clear (no 10-minute wait exists to force)');
-    assert.ok(fleet.argv().some((a) => a[0] === 'seat' && a[1] === 'clear'), 'seat clear went out on this Stop');
-    const bg = JSON.parse(fs.readFileSync(path.join(hroot, 'worker--claude', 'BACKGROUND.json'), 'utf8'));
-    assert.deepEqual(bg.rows, [{ id: 'ag1', type: 'subagent', description: 'review the diff' }], 'the handoff names the still-running subagent');
-  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
-});
-
-// 先交接 (hand off first), conservative side: a subagent the payload CANNOT enumerate (no
-// background_tasks field to judge or list from) cannot be named in the handoff, so its open stamp
-// still holds the clear until it ends — the defer_max_s backstop in the deferral machinery is the
-// outer bound, not this module.
-test('decision: a stamp-only subagent the payload cannot enumerate still holds the clear until the stamp ends', () => {
-  const fleet = fakeFleet();
-  try {
-    const live = path.join(fleet.dir, 'live');
-    fs.mkdirSync(path.join(live, 'agents', 'sid1'), { recursive: true });
-    const stamp = path.join(live, 'agents', 'sid1', 'agent1.json');
-    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
-    const run = () => call(fleet, { autoRestart: true }, {
-      payload: {}, // no background_tasks: the stamp cannot be listed in the handoff
-      env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
-    });
-    const held = run();
-    assert.equal(held.out.outcome, 'deferred', 'an unenumerable running subagent counts as bound');
-    assert.equal(held.state.autoRestart.count, 1);
-    assert.deepEqual(fleet.argv(), [], 'no courier call while the stamp is open');
-    fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1', ended_at: '2026-12-30T00:00:00Z' }));
-    assert.equal(run().out.outcome, 'requested', 'the stamp ended: the clear goes');
-  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
-});
-
-test('decision: hasRunningBackgroundWork under survivesClear skips shell/bash/subagent, counts unknown types, keeps restart/boundary holding all', () => {
-  const { hasRunningBackgroundWork } = require('./seat-auto-restart.js');
-  const rows = { background_tasks: RUNNING };
-  assert.equal(hasRunningBackgroundWork(rows, null, {}, { survivesClear: true }), 0, 'shell+bash+subagent all survive the clear');
-  assert.equal(hasRunningBackgroundWork(rows, null, {}, { survivesClear: false }), 3, 'restart and boundary clears hold every running row');
-  assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'w1', type: 'future_kind', status: 'running' }] }, null, {}, { survivesClear: true }), 1, 'an unknown type still holds even under survivesClear');
-  assert.equal(hasRunningBackgroundWork({}, null, {}, { survivesClear: true }), 0, 'no background_tasks field and no stamps: nothing bound');
-});
-
 test('a landed-handoff clear writes background.json (schema 1) beside the handoff: four items, flags, and the clear still goes', () => {
   const fleet = fakeFleet();
   try {

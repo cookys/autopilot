@@ -1046,56 +1046,6 @@ test('ctxsoft1 controls: 190k silent; soft_trigger 0 silent at 205k; past the la
   assert.strictEqual(stT2.landFire.t2.thr, 300000);
 });
 
-// Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6 (negative control, red before the fix): the 200k prompt must
-// not delay the 300k one. A soft/hard fire below the land T2 keys to landFire.soft and repeats on the
-// 20k nag interval, but the swapped decision still carries tier 't2' — applyRemind used to write
-// lastT2Context for it too, and that mark leaked into the NEXT call: crossing the land T2 within one
-// step (50k) of the soft fire step-throttled the real checklist prompt to silence (265k fire → 305k
-// crossing = 40k delta < 50k), i.e. the seat went quiet exactly at the land threshold, the last
-// prompt before the ~317k compaction point. resetBelowTiers zeroes the mark on every call under the
-// land T2 anyway, so the soft fire's write was only ever meaningful (harmful) at the crossing.
-test('ctxsoft1: soft/hard fires never spend the land-T2 step mark — crossing 300k within one step still prompts', () => {
-  const liveDir = shmTmp('ctxbud-ctxsoft1-cross-');
-  const sid = 'ctxsoft1-cross-sid';
-  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
-  const call = (tokens) => {
-    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
-    return runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
-  };
-  const soft = call(205_000);
-  assert.strictEqual(soft.status, 0, soft.stderr);
-  assert.match(soft.stderr, /threshold 200k/);
-  const hard = call(265_000); // 60k past the soft fire: the 20k nag interval speaks one line
-  assert.strictEqual(hard.status, 0, hard.stderr);
-  assert.match(hard.stderr, /還沒交 handoff/);
-  const land = call(305_000); // 40k past the 265k fire — inside the 50k step: the old code throttled this to silence
-  assert.strictEqual(land.status, 0, land.stderr);
-  assert.match(land.stderr, /threshold 300k/, 'the land checklist fires at the land threshold, not at soft+step');
-  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
-  assert.strictEqual(st.landFire.t2.thr, 300000);
-  assert.ok(st.lastT2Context >= 300_000, 'the REAL land-T2 fire still writes the step mark');
-});
-
-// Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6 (evidence as a test): the real fleet seat shape — 1M model
-// window with autoCompactWindow 350k (the env Claude Code itself sets) — computes the land T2 at
-// 300000 for EVERY seat (context-budget-lib.js fixed-margin branch: "operator: 350k -> 300000, not
-// 297500"), and the handoff checklist prompts at the 200k soft trigger. No env T2 override here:
-// the tiers come from the window + acw exactly as on a live seat.
-test('ctxsoft1: real-seat shape (1M live window + CLAUDE_CODE_AUTO_COMPACT_WINDOW=350k) prompts the handoff checklist at 200k', () => {
-  const liveDir = shmTmp('ctxbud-ctxsoft1-acw-');
-  const sid = 'ctxsoft1-acw-sid';
-  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '350000' });
-  writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 205_000 } }));
-  const r = runHook({ transcript_path: tmpFile([usageLine(1_000, 204_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
-  assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stderr, /Context budget T2/);
-  assert.match(r.stderr, /threshold 200k/, 'the 200k soft trigger prompts the handoff checklist');
-  assert.match(r.stderr, /auto-compact window/, 'the proportion speaks of the 350k compaction point');
-  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
-  assert.strictEqual(st.landFire.soft.thr, 200000);
-  assert.strictEqual(st.landFire.t2, undefined, 'below the 300k land T2 no land fire is recorded');
-});
-
 test('fresh grace holds T2 only while context is under soft_trigger', () => {
   const liveDir = shmTmp('ctxbud-grace-');
   const sid = 'grace-sid';

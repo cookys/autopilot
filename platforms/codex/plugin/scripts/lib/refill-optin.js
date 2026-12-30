@@ -94,11 +94,7 @@ function defaultRefillEligible(row, shown, listStatus) {
   // `fleet task show` must not fall back to the queue row — the queue row
   // alone cannot prove the ticket's body / done_when, so no default.
   if (!shown || typeof shown !== 'object' || Array.isArray(shown) || Object.keys(shown).length === 0) return false
-  // A `task` key that is not a non-empty plain object (`{"task":{}}` or
-  // `{"task":null}`) means the show body was not really read — fail closed
-  // even when other outer fields are present.
-  if (Object.prototype.hasOwnProperty.call(shown, 'task')
-    && !(shown.task && typeof shown.task === 'object' && !Array.isArray(shown.task) && Object.keys(shown.task).length > 0)) return false
+  if (shown.task && typeof shown.task === 'object' && Object.keys(shown.task).length === 0 && Object.keys(shown).length === 1) return false
   const src = shown
   if (!src || typeof src !== 'object') return false
   if (!hasCmdDoneWhen(src) && !(row && hasCmdDoneWhen(row))) return false

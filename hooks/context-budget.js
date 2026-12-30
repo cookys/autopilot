@@ -438,22 +438,16 @@ function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, decisionC
   const shaped = consumeRemind(st, d, contextTokens, landTiers);
   if (!shaped) return 0;
   const text = shaped.text;
-  // A t2 decision under the seat's land T2 is the soft/hard trigger swap: its fire keys to
-  // landFire.soft with the threshold actually used, never a landFire.t2 that resetBelowTiers
-  // would clear on every later call under the land T2. The step mark belongs to the same key:
-  // a soft-keyed fire must NOT spend lastT2Context. resetBelowTiers zeroes that mark on every
-  // call under the land T2 anyway, so the soft fire's write only ever survives into the NEXT
-  // call — and when that call crosses the land T2 within one step (50k default), the stale mark
-  // step-throttles the real checklist prompt to silence: the seat goes quiet exactly at the land
-  // threshold, the last prompt before compaction (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6: the 200k
-  // prompt must not delay the 300k one; the soft cadence is the 20k nag interval, not the step).
-  const fireTier = remindTierKey(d, contextTokens, landTiers) === 'soft' ? 'soft' : d.tier;
-  if (fireTier === 't2') st.lastT2Context = contextTokens;
+  if (d.tier === 't2') st.lastT2Context = contextTokens;
   else if (d.tier === 't3') st.lastT3Context = contextTokens;
   process.stderr.write(`${text}\n`);
   remindLog(stDir, sid, `${shaped.tier} chars=${text.length} ${shaped.kind}`);
   onceMark(st, cfg, d);
   if (d.advisory) { emitInjected(text); return 0; }
+  // A t2 decision under the seat's land T2 is the soft/hard trigger swap: its fire keys to
+  // landFire.soft with the threshold actually used, never a landFire.t2 that resetBelowTiers
+  // would clear on every later call under the land T2.
+  const fireTier = remindTierKey(d, contextTokens, landTiers) === 'soft' ? 'soft' : d.tier;
   if (fireTier === 'soft') {
     if (d.land) recordSoftFire(st, contextTokens, decisionCfg && Number.isFinite(decisionCfg.t2) ? decisionCfg.t2 : undefined);
   } else {

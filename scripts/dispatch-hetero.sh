@@ -223,6 +223,15 @@
 #                                              #   The offload path honors the same contract: the readback fetches
 #                                              #   origin INTO --repo-root and syncs the verified candidate branch
 #                                              #   there (MUST-FIX offload-repo-root).
+#       [env AUTOPILOT_CLONE_POOL_CONFIG <file>]  # clone-pool config (pools[name] with root/source/trunk/size).
+#                                              #   When set together with AUTOPILOT_CLONE_POOL_NAME, every dispatch
+#                                              #   first borrows a fixed clone via `clone-pool.js acquire`; if all
+#                                              #   clones are busy, clone-pool automatically creates an overflow clone.
+#                                              #   The inner run gets --repo-root $CLONE appended when omitted.
+#                                              #   A missing/unreadable/invalid config or pool warns on stderr and
+#                                              #   falls back to the normal dispatch (fail-open).
+#       [env AUTOPILOT_CLONE_POOL_NAME <pool>]   # pool name in AUTOPILOT_CLONE_POOL_CONFIG.
+#       [env AUTOPILOT_CLONE_POOL_OFF=1]         # disable the clone-pool borrow above (no re-exec).
 #       [--context-window off|warn|block]      # pre-dispatch context-window gate (default:
 #                                              #   block; also AUTOPILOT_CONTEXT_WINDOW_GATE).
 #                                              #   Over budget ⇒ fail closed BEFORE the runner
@@ -1247,6 +1256,43 @@ LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKE
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
 LOCAL_LEASE_HEARTBEATS=0 LOCAL_LEASE_HEARTBEAT_PID="" LOCAL_LEASE_HEARTBEAT_FILE="" LOCAL_LEASE_HEARTBEAT_SLEEP_FILE=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# BEGIN clone-pool default borrow (Fleet-Task 01MAKH3E6S3Z1SYHRTVNGGT229)
+# When a clone-pool config+pool are set, borrow a fixed clone before any side
+# effect: re-exec through `clone-pool.js acquire`, which sets CLONE and runs
+# this script again with AUTOPILOT_CLONE_POOL_HELD=1. The held run appends
+# `--repo-root $CLONE` when the caller did not supply one. Validation is
+# fail-open: a bad/missing config warns on stderr and falls through to the
+# normal dispatch path instead of failing the dispatch.
+clone_pool_append_repo_root() {
+  local _has=0 _a
+  for _a in "$@"; do
+    case "$_a" in --repo-root|--repo-root=*) _has=1 ;; esac
+  done
+  if [ "$_has" -eq 0 ] && [ -n "${CLONE:-}" ]; then
+    if [ "$#" -eq 0 ]; then printf '%s\n' --repo-root "$CLONE"; else printf '%s\n' "$@" --repo-root "$CLONE"; fi
+  elif [ "$#" -gt 0 ]; then
+    printf '%s\n' "$@"
+  fi
+}
+clone_pool_config_ok() {
+  command -v node >/dev/null 2>&1 || return 1
+  node -e 'try { const fs = require("fs"); const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const p = c && c.pools && c.pools[process.argv[2]]; if (!p || typeof p !== "object") process.exit(1); for (const k of ["root", "source", "trunk"]) if (typeof p[k] !== "string" || !p[k]) process.exit(1); if (!Number.isSafeInteger(p.size) || p.size < 1) process.exit(1); } catch { process.exit(1); }' "$1" "$2" >/dev/null 2>&1
+}
+if [ "${AUTOPILOT_CLONE_POOL_HELD:-}" = "1" ] && [ -n "${CLONE:-}" ]; then
+  _clone_pool_args=()
+  while IFS= read -r _clone_pool_line; do _clone_pool_args+=("$_clone_pool_line"); done < <(clone_pool_append_repo_root "$@")
+  if [ "${#_clone_pool_args[@]}" -gt 0 ]; then set -- "${_clone_pool_args[@]}"; else set --; fi
+  unset _clone_pool_args _clone_pool_line
+elif [ -n "${AUTOPILOT_CLONE_POOL_CONFIG:-}" ] && [ -n "${AUTOPILOT_CLONE_POOL_NAME:-}" ] && [ "${AUTOPILOT_CLONE_POOL_OFF:-}" != "1" ] && [ -f "$SELF_DIR/clone-pool.js" ]; then
+  if [ ! -r "$AUTOPILOT_CLONE_POOL_CONFIG" ]; then
+    printf 'clone-pool: config not readable: %s，改用一般派工\n' "$AUTOPILOT_CLONE_POOL_CONFIG" >&2
+  elif clone_pool_config_ok "$AUTOPILOT_CLONE_POOL_CONFIG" "$AUTOPILOT_CLONE_POOL_NAME"; then
+    AUTOPILOT_CLONE_POOL_HELD=1 exec node "$SELF_DIR/clone-pool.js" acquire --config "$AUTOPILOT_CLONE_POOL_CONFIG" --name "$AUTOPILOT_CLONE_POOL_NAME" -- "$SELF_DIR/dispatch-hetero.sh" "$@"
+  else
+    printf 'clone-pool: invalid config or missing pool %s in %s，改用一般派工\n' "$AUTOPILOT_CLONE_POOL_NAME" "$AUTOPILOT_CLONE_POOL_CONFIG" >&2
+  fi
+fi
+# END clone-pool default borrow
 # Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a linked worktree's hooks, `!` aliases and
 # `rebase --exec` commands run with GIT_DIR exported (pointing at the launching repo),
 # and an ambient GIT_WORK_TREE does the same from any caller. With those set, every

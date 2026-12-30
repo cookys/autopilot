@@ -916,7 +916,7 @@ printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-c --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'target-gateway (unreadable): the round exits 0'
-assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4 started=0' 'target-gateway (unreadable): the round proceeds on the target cap, not a clamped zero'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4 started=3' 'target-gateway (unreadable): the round proceeds on the target cap, not a clamped zero (dry-run counts planned starts)'
 assert_contains "$out" 'reason=ok' 'target-gateway (unreadable): an unreadable forecast is not a refusal'
 assert_not_contains "$out" 'slots_unreadable' 'target-gateway (unreadable): the old fail-closed reason is gone'
 assert_contains "$out" 'gateway free unreadable; proceeding on target cap (lease decides)' 'target-gateway (unreadable): the forecast gap is named on stderr'

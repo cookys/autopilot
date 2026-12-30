@@ -730,6 +730,26 @@ test('deleteBranch waits, re-judges, and keeps the branch when the delay moves i
   assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-branch'], { allowFail: true }).status, 0);
 });
 
+test('deleteBranch re-judge re-reads the remote trunk moved during the delay', (t) => {
+  delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  t.after(() => { process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0'; });
+  const fx = fixture(t, 'recheck-delay-trunk');
+  const wt = addWorktree(fx, 'delay-trunk', 'feat/delay-trunk');
+  const ctx = ctxFor(emptyProc(fx.base));
+  assert.equal(SD.deleteWorktree({ path: wt, repo: fx.repo, ctx }).removed, true);
+  const ctx2 = ctxFor(emptyProc(fx.base));
+  ctx2.recheckDelay = () => {
+    // Force-move the remote trunk to an unrelated root commit during the gap:
+    // the branch tip is no longer reachable from the remote trunk.
+    const orphan = git(fx.repo, ['commit-tree', `${fx.baseSha}^{tree}`, '-m', 'orphan trunk']);
+    git(fx.repo, ['push', '-q', '--force', 'origin', `${orphan}:refs/heads/develop`]);
+  };
+  const result = SD.deleteBranch({ repo: fx.repo, branch: 'feat/delay-trunk', ctx: ctx2 });
+  assert.equal(result.removed, false, JSON.stringify(result));
+  assert.ok(result.reasons.includes('not_merged'), JSON.stringify(result));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/delay-trunk'], { allowFail: true }).status, 0);
+});
+
 test('deleteWorktree re-judges before deleting', (t) => {
   const fx = fixture(t, 'rejudge');
   const wt = addWorktree(fx, 'rejudge', 'feat/rejudge');

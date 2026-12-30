@@ -3243,6 +3243,11 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   // Seconds-scale gap, then re-judge: a tip that moved during the gap
   // (e.g. an unmerged commit landed) must keep the branch.
   awaitRecheckDelay(freshCtx);
+  // The second judgment must re-read the remote: the first judgment cached
+  // the trunk (remoteCache/defaultBranchCache), and a trunk moved or
+  // force-pushed during the delay must not be judged on stale evidence.
+  if (freshCtx.remoteCache) freshCtx.remoteCache.clear();
+  if (freshCtx.defaultBranchCache) freshCtx.defaultBranchCache.clear();
   judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   // residued6-1224 #6: bind the deletion to the tip the caller scanned. A

@@ -1245,6 +1245,7 @@ function dispatchCandidates(role, opts = {}) {
       }
     }
   } else {
+    for (const row of result.list) skipped.push({ id: row.id, why: 'not_in_role_pool' });
     skipped.push({ id: '', why: `role_pools has no ${key} pool` });
   }
   return { source: result.source, version: result.version, list, skipped };

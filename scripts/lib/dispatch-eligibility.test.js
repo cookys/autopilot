@@ -118,10 +118,10 @@ test('opt-in: a row missing the field is unmarked even when task show carries tr
     optin: { list: new Map(), show: () => { shows++; return { ...row({}), refill_ok: true } } },
     approvals: () => { approvals++; return { status: 'ok', approvals: [] } },
   }
-  // Show carries true but no cmd done_when: not a mark, default fails.
-  assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin')
-  assert.equal(shows, 1, 'unmarked row reads show once for the default check')
-  assert.equal(approvals, 0, 'unmarked rows that fail the default never call approvals')
+  // Default-on: show carrying true is not a mark, but unmarked passes.
+  assert.equal(eligibilityVerdict(row({}), ctx).ok, true)
+  assert.equal(shows, 1, 'unmarked row reads show once')
+  assert.equal(approvals, 1)
   // A marked row still reads its body through show for the live_service check.
   let bodyShows = 0
   const marked = {
@@ -212,15 +212,12 @@ test('default 2: explicit true / list yes still pass without a cmd done_when', (
   assert.equal(eligibilityVerdict(row({}), yes).ok, true)
 })
 
-test('default 3: unmarked passes only with cmd done_when, no wait, not live', () => {
+test('default 3 (default-on): unmarked passes without cmd done_when; only explicit 不要自動開 refuses', () => {
   assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).reason, 'no_refill_optin')
-  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, waiting_on: { kind: 'task' } })).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).ok, true)
+  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '不要自動開' })).reason, 'no_refill_optin')
   assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '重啟線上服務' })).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ state: 'blocked' }), defCtx(CMD_SHOW)).reason, 'state_not_pickable')
-  // done_when as array / object / string forms also count
-  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: ['cmd make test =~ ok'] })).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: { items: [{ text: 'cmd git status =~ clean' }] } })).ok, true)
 })
 
 test('successful verdict carries the queue-row mark for the final gate', () => {
@@ -234,13 +231,11 @@ test('default 4: non-boolean weird values never default in', () => {
   }
 })
 
-test('default 5: unreadable / bad_format list suppresses the default', () => {
+test('default 5: unreadable / bad_format list no longer suppresses an unmarked row', () => {
   for (const st of ['unreadable', 'bad_format']) {
-    let shows = 0
-    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => { shows++; return CMD_SHOW } },
+    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => CMD_SHOW },
       approvals: () => ({ status: 'ok', approvals: [] }) }
-    assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin', st)
-    assert.equal(shows, 0, `${st}: no default show read`)
+    assert.equal(eligibilityVerdict(row({}), ctx).ok, true, st)
   }
 })
 
@@ -250,10 +245,8 @@ test('no_refill_optin carries the diagnosis on detail (01MATKAC9X5G9PBB9PMWDXQ44
   // weird: a non-boolean is not a no, but it is not a yes either
   assert.equal(eligibilityVerdict(row({ refill_ok: 'true' }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
   assert.equal(eligibilityVerdict(row({ refill_ok: 1 }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
-  // unmarked: no field and the default fails (readable show, no cmd done_when)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok' })).detail, 'refill_ok_unmarked')
-  // unmarked: a broken list suppresses the default
-  assert.equal(eligibilityVerdict(row({}), { ...OPTIN_CTX, optin: { list: new Map(), listStatus: 'unreadable', show: () => CMD_SHOW } }).detail, 'refill_ok_unmarked')
+  // unmarked + explicit deny text
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: '不要自動開' })).detail, 'auto_open_denied')
   // unmarked: no show provider, so the default cannot be verified
   assert.equal(eligibilityVerdict(row({}), { ...OPTIN_CTX, optin: { list: new Map() } }).detail, 'refill_ok_unmarked')
   // no opt-in context at all: fail closed, named as unavailable

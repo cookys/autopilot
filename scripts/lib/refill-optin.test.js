@@ -129,3 +129,11 @@ test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'unreadable'), false)
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'bad_format'), false)
 })
+
+test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
+  const { isAutoOpenDenied } = require('./refill-optin.js')
+  assert.equal(isAutoOpenDenied({ body: '不要自動開' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: 'no auto refill' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: '自動開工' }), false)
+  assert.equal(isAutoOpenDenied({}), false)
+})

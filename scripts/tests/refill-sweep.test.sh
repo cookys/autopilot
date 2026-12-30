@@ -1061,13 +1061,13 @@ FLEET
 chmod +x "$FAKE_DIR/fleet"
 # Restore the default open queue the later cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
-# ---- segment (4): a >300KB unmarked queue exits early with one node child and no scan ----
+# ---- segment (4): a >300KB explicit-out queue exits early with one node child and no scan ----
 # Old argv delivery hit E2BIG on a real-sized queue and fell back to the full scan. The
-# fake fleet logs every call; the board and git wrappers log any scan. An
-# unreadable list (a directory at the list path) suppresses the default, so
-# no refill_ok field => no marked ticket: no task show, no approvals, no
-# lock/board/git scan. (A missing list no longer early-exits: see the
-# prescan-missing-show-only case below.)
+# fake fleet logs every call; the board and git wrappers log any scan. Default-on
+# (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked rows are eligible, so the early exit
+# fires only when every row is an explicit out (refill_ok:false here):
+# no task show, no approvals, no lock/board/git scan. (A missing list no
+# longer early-exits: see the prescan-missing-show-only case below.)
 LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin" "$LQ_DIR/refill-ok.tsv"
 export AUTOPILOT_REFILL_OK_FILE="$LQ_DIR/refill-ok.tsv"
 node -e '
@@ -1076,7 +1076,7 @@ node -e '
   const title = "large queue row without any marker field ".repeat(5);
   for (let i = 0; i < 2200; i++) {
     const id = ("01" + String(i).padStart(24, "0")).slice(0, 26);
-    rows.push({ task_id: id, state: "open", priority: "P2", title, created_at: "2026-12-20T00:00:00Z" });
+    rows.push({ task_id: id, state: "open", priority: "P2", title, refill_ok: false, created_at: "2026-12-20T00:00:00Z" });
   }
   fs.writeFileSync(process.argv[1], JSON.stringify(rows));
 ' "$LQ_DIR/queue"
@@ -1123,7 +1123,7 @@ out="$(lq_run "$SCRIPT")"; lq_rc=$?
 assert_eq "$lq_rc" '0' 'large queue: exits 0'
 assert_contains "$out" '"no_scan":true' 'large queue: early-exit row says no scan'
 assert_contains "$out" '"reason":"no_refill_optin"' 'large queue: early-exit reason is no_refill_optin'
-assert_contains "$out" '"no_refill_optin_skipped":2200' 'large queue: every unmarked row is counted'
+assert_contains "$out" '"no_refill_optin_skipped":2200' 'large queue: every explicit-out row is counted'
 assert_eq "$(grep -c 'task show' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no task show on the early exit'
 assert_eq "$(grep -c 'task approvals' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no approvals on the early exit'
 assert_eq "$(grep -c 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no lock census scan'
@@ -1180,20 +1180,22 @@ grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && old_scan=1
 assert_eq "$old_scan" '1' 'large queue OLD NEG: argv E2BIG falls back to the full scan'
 unset AUTOPILOT_REFILL_OK_FILE
 
-# ---- opt-in absent: a row with no refill_ok field and no list entry is not a candidate ----
-# A small queue with one ticket that carries no refill_ok field and is not in the local
-# transitional list: --dry-run must keep it out of the candidates and never dispatch it.
-# Negative controls mutate copies of the script and its lib (never the originals), like the
-# large-queue OLD NEG above: A treats an absent field as marked; B drops the mark check so
-# every row passes. Each control must put the ticket into the candidates, so the positive
-# assertion above would fail.
+# ---- opt-in absent: an unmarked row that says 不要自動開 is not a candidate ----
+# Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): a row with no refill_ok field and no
+# list entry is eligible UNLESS the ticket itself says not to auto-open. This
+# small queue carries one such ticket (deny text in the title): --dry-run must
+# keep it out of the candidates and never dispatch it.
+# Negative controls mutate copies of the lib (never the originals), like the
+# large-queue OLD NEG above: A disables the deny regex; B disables the deny
+# gate in eligibility. Each control must put the ticket into the candidates,
+# so the positive assertion above would fail.
 OPTIN_TICKET=01MAF66Q4AGGJJN8P9SA8T8MFG
 OPTIN_DIR="$TEST_TMP/optin-absent"
 mkdir -p "$OPTIN_DIR"
 rm -f "$OPTIN_DIR/refill-ok.tsv"
 make_locks 0
 board_live 0
-printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"no opt-in field ticket\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"no opt-in field ticket 不要自動開\"}]" > "$FAKE_DIR/queue"
 optin_run() { # <script> -> stdout
   AUTOPILOT_REFILL_OK_FILE="$OPTIN_DIR/refill-ok.tsv" \
     REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
@@ -1213,27 +1215,27 @@ optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it r
 }
 out="$(optin_run "$SCRIPT")"; optin_rc=$?
 assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
-# A missing list now hands the unmarked row to the eligibility check (which
-# reads task show); the show row carries no cmd condition, so it is still
-# refused with no_refill_optin — but the seat is no longer early-exited.
-assert_not_contains "$out" '"no_scan":true' 'optin-absent: missing list proceeds to the eligibility check'
-assert_contains "$out" "\"id\":\"$OPTIN_TICKET\",\"reason\":\"no_refill_optin\"" 'optin-absent: unmarked ticket without a show cmd condition is refused'
-assert_contains "$out" "\"detail\":\"refill_ok_unmarked\"" 'optin-absent: the no_refill_optin reason carries the diagnosis'
+# An unmarked row is counted as marked by the prescan (default-on), so the
+# sweep proceeds to the eligibility check, which refuses it because the
+# ticket says 不要自動開 — the seat is no longer early-exited.
+assert_not_contains "$out" '"no_scan":true' 'optin-absent: unmarked row proceeds to the eligibility check'
+assert_contains "$out" "\"id\":\"$OPTIN_TICKET\",\"reason\":\"no_refill_optin\"" 'optin-absent: unmarked ticket saying 不要自動開 is refused'
+assert_contains "$out" "\"detail\":\"auto_open_denied\"" 'optin-absent: the no_refill_optin reason carries the diagnosis'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
-  fail 'optin-absent: a ticket with no refill_ok field stays out of the candidates'
+  fail 'optin-absent: a ticket saying 不要自動開 stays out of the candidates'
 fi
-assert_file_absent "$FAKE_DIR/refill-called" 'optin-absent: the unmarked ticket is never dispatched'
-# Control A: absent field treated as marked.
+assert_file_absent "$FAKE_DIR/refill-called" 'optin-absent: the 不要自動開 ticket is never dispatched'
+# Control A: the deny regex never matches.
 MUT_OPTIN_A="$OPTIN_DIR/mutant-a"
 optin_copy "$MUT_OPTIN_A"
 python3 - "$MUT_OPTIN_A/lib/refill-optin.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "    return 'unmarked'"
-new = "    return 'in'"
+old = "  return AUTO_OPEN_DENY_RE.test(textOf(row) + '\\n' + textOf(shown))"
+new = "  return false"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)
@@ -1242,45 +1244,35 @@ if cmp -s "$REPO_ROOT/scripts/lib/refill-optin.js" "$MUT_OPTIN_A/lib/refill-opti
   fail 'optin-absent mutant A: opt-in copy identical to the real module (mutation anchor missed)'
 else
   out_mut_a="$(optin_run "$MUT_OPTIN_A/refill-sweep.sh")"
-  assert_contains "$out_mut_a" '"startable":1' 'optin-absent mutant A: absent field treated as marked reaches the candidates'
+  assert_contains "$out_mut_a" '"startable":1' 'optin-absent mutant A: deny regex disabled reaches the candidates'
   if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_a" "$OPTIN_TICKET"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail 'optin-absent mutant A: the absent-field ticket is dispatched when absence is treated as marked'
+    fail 'optin-absent mutant A: the 不要自動開 ticket is a candidate when the deny regex is disabled'
   fi
 fi
-# Control B: the mark check is removed entirely so every row passes (script prescan + lib).
+# Control B: the deny gate in eligibility is removed entirely.
 MUT_OPTIN_B="$OPTIN_DIR/mutant-b"
 optin_copy "$MUT_OPTIN_B"
-python3 - "$MUT_OPTIN_B/refill-sweep.sh" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-old = "      if (isRefillOptedIn(r, list)) marked++; else skipped++;"
-new = "      marked++;"
-assert old in s
-s = s.replace(old, new)
-open(p, 'w').write(s)
-PY
 python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "  if (!c.manual) {"
-new = "  if (false) {"
+old = "    if (mark === 'unmarked' && isAutoOpenDenied(row, shown)) {"
+new = "    if (false) {"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)
 PY
-if cmp -s "$SCRIPT" "$MUT_OPTIN_B/refill-sweep.sh" || cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_OPTIN_B/lib/dispatch-eligibility.js"; then
+if cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_OPTIN_B/lib/dispatch-eligibility.js"; then
   fail 'optin-absent mutant B: copy identical to the original (mutation anchor missed)'
 else
   out_mut_b="$(optin_run "$MUT_OPTIN_B/refill-sweep.sh")"
-  assert_contains "$out_mut_b" '"startable":1' 'optin-absent mutant B: every row passes without the mark check'
+  assert_contains "$out_mut_b" '"startable":1' 'optin-absent mutant B: every unmarked row passes without the deny gate'
   if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_b" "$OPTIN_TICKET"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail 'optin-absent mutant B: the unmarked ticket is dispatched once the mark check is gone'
+    fail 'optin-absent mutant B: the 不要自動開 ticket is a candidate once the deny gate is gone'
   fi
 fi
 # Restore the default open queue the later cases expect.

@@ -174,6 +174,18 @@ function isLiveService(row) {
   return LIVE_SERVICE_KEYWORDS.some((kw) => text.includes(kw))
 }
 
+// Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): an unmarked ticket may be
+// auto-opened unless it EXPLICITLY says not to. Only this text refuses.
+const AUTO_OPEN_DENY_RE = /不要自動開|不要自動派|no[ _-]?auto[ _-]?refill|do[ _-]?not[ _-]?auto/i
+function isAutoOpenDenied(row, shown) {
+  const textOf = (r) => {
+    if (!r || typeof r !== 'object') return ''
+    const t = r.task && typeof r.task === 'object' ? r.task : r
+    return [t.title, t.body, t.done_when, t.doneWhen].filter((v) => typeof v === 'string').join('\n')
+  }
+  return AUTO_OPEN_DENY_RE.test(textOf(row) + '\n' + textOf(shown))
+}
+
 module.exports = {
   LIVE_SERVICE_KEYWORDS,
   isRefillOptedIn,
@@ -185,4 +197,5 @@ module.exports = {
   refillOkFilePath,
   liveServiceText,
   isLiveService,
+  isAutoOpenDenied,
 }

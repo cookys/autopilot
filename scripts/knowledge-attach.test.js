@@ -79,7 +79,7 @@ test('lookup_output_appended', () => {
   const combined = fs.readFileSync(out);
   const expected = Buffer.concat([
     briefBefore,
-    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n- prior art A\n來源：scripts/knowledge-lookup.py\n`, 'utf8'),
   ]);
   assert.deepEqual(combined, expected, 'brief first, blank line, marker line, lookup output last');
   assert.equal(bytes, combined.length - briefBefore.length, 'bytes counts only the appended part');
@@ -236,7 +236,7 @@ test('lookup_huge_stderr_within_stdout_cap_attaches', () => {
   const combined = fs.readFileSync(out);
   const expected = Buffer.concat([
     briefBefore,
-    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n- prior art A\n來源：scripts/knowledge-lookup.py\n`, 'utf8'),
   ]);
   assert.deepEqual(combined, expected, 'only the brief and the stdout section are attached');
   assert.deepEqual(fs.readFileSync(brief), briefBefore, 'brief file byte-for-byte unchanged');
@@ -257,7 +257,7 @@ test('marker_inline_mention_not_suppressed', () => {
   const combined = fs.readFileSync(out);
   const expected = Buffer.concat([
     briefBefore,
-    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n- prior art A\n來源：scripts/knowledge-lookup.py\n`, 'utf8'),
   ]);
   assert.deepEqual(combined, expected, 'brief first, blank line, marker line, lookup output last');
   assert.deepEqual(fs.readFileSync(brief), briefBefore, 'brief file byte-for-byte unchanged');
@@ -357,7 +357,7 @@ test('lookup_cannot_mutate_the_live_brief', () => {
   assert.deepEqual(fs.readFileSync(okBrief), okBefore, 'the live brief is never rewritten');
   const expected = Buffer.concat([
     okBefore,
-    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n- prior art A\n來源：scripts/knowledge-lookup.py\n`, 'utf8'),
   ]);
   assert.deepEqual(fs.readFileSync(okOut), expected, 'attachment carries the original brief bytes');
 });
@@ -443,6 +443,74 @@ test('not_attached_leaves_no_temp', () => {
   assert.equal(fs.existsSync(attachFile), true, 'an attached temp survives the call');
   assert.ok(fs.readFileSync(attachFile, 'utf8').includes(MARKER), 'the temp carries the attached lookup');
   assert.deepEqual(fs.readFileSync(brief), briefBefore, 'the live brief is byte-for-byte unchanged');
+});
+
+test('absent_reasons_are_distinguishable', () => {
+  // 01MB001WDZ2GFREYMG8AYNV0H9: missing / symlink / untracked / modified must not
+  // collapse into one indistinguishable "absent".
+  const cases = [];
+  { // missing
+    const repo = mkrepo();
+    const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+    cases.push([repo, brief, 'missing']);
+  }
+  { // symlink (committed link)
+    const repo = mkrepo();
+    const scripts = path.join(repo, 'scripts'); fs.mkdirSync(scripts, { recursive: true });
+    fs.writeFileSync(path.join(repo, 'lookup-real.py'), 'print("real")\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(repo, 'lookup-real.py'), path.join(scripts, 'knowledge-lookup.py'));
+    execFileSync('git', ['add', 'scripts/knowledge-lookup.py'], { cwd: repo });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'link'], { cwd: repo });
+    const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+    cases.push([repo, brief, 'symlink']);
+  }
+  { // untracked
+    const repo = mkrepo();
+    const scripts = path.join(repo, 'scripts'); fs.mkdirSync(scripts, { recursive: true });
+    fs.writeFileSync(path.join(scripts, 'knowledge-lookup.py'), 'print("u")\n', { mode: 0o755 });
+    const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+    cases.push([repo, brief, 'untracked']);
+  }
+  { // modified (tracked but worktree differs from HEAD)
+    const repo = mkrepo();
+    writeLookupScript(repo, 'print("v1")\n');
+    fs.writeFileSync(path.join(repo, 'scripts', 'knowledge-lookup.py'), 'print("v2")\n');
+    const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+    cases.push([repo, brief, 'modified']);
+  }
+  for (const [repo, brief, reason] of cases) {
+    const parsed = parseResult(runTool(repo, brief, path.join(repo, 'out.md')));
+    assert.equal(parsed.result, 'absent', reason);
+    assert.equal(parsed.reason, reason);
+    assert.equal(fs.existsSync(path.join(repo, 'out.md')), false);
+  }
+});
+
+test('formatLookup_caps_three_entries_600_chars_with_source', () => {
+  const { formatLookup } = require(TOOL);
+  // Five bullets → first three only, source line last.
+  const five = formatLookup('## 相關舊做法\n\n- 一\n- 二\n- 三\n- 四\n- 五\n');
+  assert.equal(five, '## 相關舊做法\n- 一\n- 二\n- 三\n來源：scripts/knowledge-lookup.py\n');
+  // One 700-char entry → cut to fit 600 total (head + entry + source), marked with ….
+  const long = formatLookup('- ' + 'x'.repeat(700) + '\n');
+  assert.ok(long.length <= 600, `total ${long.length} <= 600`);
+  assert.ok(long.endsWith('來源：scripts/knowledge-lookup.py\n'));
+  assert.ok(long.includes('…'));
+  // No bullets: blank-line paragraphs are entries.
+  const paras = formatLookup('第一段。\n\n第二段。\n\n第三段。\n\n第四段。\n');
+  assert.equal(paras, '第一段。\n第二段。\n第三段。\n來源：scripts/knowledge-lookup.py\n');
+});
+
+test('hit_attaches_trimmed_with_source', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- 一\\n- 二\\n- 三\\n- 四\\n- 五\\n")\n');
+  const brief = path.join(repo, 'brief.md'); fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const parsed = parseResult(runTool(repo, brief, out));
+  assert.equal(parsed.result, 'attached');
+  const text = fs.readFileSync(out, 'utf8');
+  assert.ok(!text.includes('- 四') && !text.includes('- 五'), 'entries beyond 3 are dropped');
+  assert.ok(text.endsWith('來源：scripts/knowledge-lookup.py\n'));
 });
 
 test('dispatch_wires_attach_before_outbound_scan', () => {

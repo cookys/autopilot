@@ -42,9 +42,18 @@
 // The tool never fails the dispatch: it always exits 0 and prints exactly one JSON line on
 // stdout, no content:
 //   {"result":"attached|empty|timeout|error|absent|already|scan_hit","bytes":<appended bytes>,"ms":<ms>}
-// (a scan_hit line also carries "rules":[...]).
+// (a scan_hit line also carries "rules":[...]; an absent line also carries "reason":
+// missing|symlink|untracked|modified|unreadable, so the four ways a repo can lack a usable
+// tracked lookup script never collapse into one indistinguishable "absent").
 // Only "attached" means <out> now holds the brief plus the lookup; every other result leaves
 // the caller's PROMPT_FILE untouched.
+//
+// Hit format (Fleet-Task 01MB001WDZ2GFREYMG8AYNV0H9): an attached lookup is trimmed to at
+// most MAX_ENTRIES entries and MAX_ATTACH_CHARS characters in total (counting the source
+// line), and always ends with the source line `來源：scripts/knowledge-lookup.py`. Bullet
+// lines are the entries; without bullets each blank-line-separated paragraph is one. Leading
+// heading lines are kept ahead of the entries (not counted as entries). The scan runs on the
+// trimmed text, so what is scanned is exactly what attaches.
 "use strict";
 
 const fs = require("fs");
@@ -53,6 +62,11 @@ const { spawnSync } = require("child_process");
 
 const MARKER = "<!-- knowledge-lookup -->";
 const MAX_BUFFER = 16 * 1024;
+// Hit format (01MB001WDZ2GFREYMG8AYNV0H9): at most this many entries, this many
+// characters in total including the source line.
+const MAX_ENTRIES = 3;
+const MAX_ATTACH_CHARS = 600;
+const SOURCE_LINE = "來源：scripts/knowledge-lookup.py";
 // The HEAD blob of the lookup script itself (source, not output): generous, but a blob
 // over this is treated as unusable rather than read unbounded.
 const HEAD_MAX_BUFFER = 1024 * 1024;
@@ -85,7 +99,11 @@ function parseArgs(argv) {
   return opts;
 }
 
-function lookupScriptUsable(repo) {
+// Returns null when the lookup script is usable, else the distinct reason it is not —
+// missing (no script), symlink (script or scripts/ dir is a link), untracked (not in the
+// index), modified (worktree bytes differ from HEAD), unreadable (HEAD blob unreadable).
+// Callers record the reason verbatim; the four-plus-one causes never collapse into one.
+function lookupScriptAbsentReason(repo) {
   // lstat on purpose: a symlinked script (or a symlinked scripts/ dir) does not count,
   // so a repo cannot smuggle a lookup binary from outside its tracked tree.
   let scriptStat;
@@ -94,14 +112,15 @@ function lookupScriptUsable(repo) {
     scriptStat = fs.lstatSync(path.join(repo, "scripts", "knowledge-lookup.py"));
     dirStat = fs.lstatSync(path.join(repo, "scripts"));
   } catch {
-    return false;
+    return "missing";
   }
-  if (!scriptStat.isFile() || scriptStat.isSymbolicLink() || dirStat.isSymbolicLink()) return false;
+  if (scriptStat.isSymbolicLink() || dirStat.isSymbolicLink()) return "symlink";
+  if (!scriptStat.isFile()) return "missing";
   // Tracked in the index, and byte-identical to what HEAD committed.
   const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "scripts/knowledge-lookup.py"], {
     cwd: repo, maxBuffer: MAX_BUFFER,
   });
-  if (tracked.status !== 0) return false;
+  if (tracked.status !== 0) return "untracked";
   // `git diff --quiet HEAD` is NOT enough for the HEAD comparison: an assume-unchanged
   // entry makes git skip the worktree stat and report edited bytes as clean, so
   // uncommitted code could run. Compare the actual working-tree bytes with the HEAD
@@ -109,14 +128,14 @@ function lookupScriptUsable(repo) {
   const headBlob = spawnSync("git", ["cat-file", "blob", "HEAD:scripts/knowledge-lookup.py"], {
     cwd: repo, maxBuffer: HEAD_MAX_BUFFER,
   });
-  if (headBlob.status !== 0 || !Buffer.isBuffer(headBlob.stdout)) return false;
+  if (headBlob.status !== 0 || !Buffer.isBuffer(headBlob.stdout)) return "unreadable";
   let worktreeBytes;
   try {
     worktreeBytes = fs.readFileSync(path.join(repo, "scripts", "knowledge-lookup.py"));
   } catch {
-    return false;
+    return "unreadable";
   }
-  return headBlob.stdout.equals(worktreeBytes);
+  return headBlob.stdout.equals(worktreeBytes) ? null : "modified";
 }
 
 // The marker counts only as a COMPLETE line (whitespace around it aside): a brief that
@@ -133,6 +152,37 @@ const NOT_FOUND_PREFIX = "沒有找到";
 function isNoHitParagraph(text) {
   const t = text.trim();
   return t.startsWith(NOT_FOUND_PREFIX) && !/\n[ \t]*\n/.test(t);
+}
+
+// Trim a lookup hit to at most MAX_ENTRIES entries and MAX_ATTACH_CHARS characters
+// (source line included), always ending with the source line. Bullet lines are entries;
+// without bullets, blank-line-separated paragraphs are. Leading heading lines stay
+// ahead of the entries and do not count against the entry cap. Over-cap entries are
+// dropped from the end; a lone over-long entry is cut to fit and marked with "…".
+function formatLookup(text) {
+  const lines = text.split("\n");
+  const head = [];
+  for (const line of lines) {
+    if (/^#{1,6}\s/.test(line)) head.push(line);
+    else break;
+  }
+  const rest = lines.slice(head.length);
+  const bullets = rest.filter((l) => /^\s*[-*•]\s+/.test(l));
+  let entries;
+  if (bullets.length) {
+    entries = bullets.map((l) => l.trim());
+  } else {
+    entries = rest.join("\n").split(/\n[ \t]*\n/).map((p) => p.trim()).filter(Boolean);
+  }
+  entries = entries.slice(0, MAX_ENTRIES);
+  const build = (ents) => [...head, ...ents, SOURCE_LINE].join("\n") + "\n";
+  while (entries.length > 1 && build(entries).length > MAX_ATTACH_CHARS) entries.pop();
+  if (build(entries).length > MAX_ATTACH_CHARS) {
+    const overhead = build([]).length; // head + source line, no entries
+    const room = Math.max(0, MAX_ATTACH_CHARS - overhead - 2); // -1 separator, -1 for "…"
+    entries = [entries[0].slice(0, room) + "…"];
+  }
+  return build(entries);
 }
 
 // Scan ONLY the lookup output with the same outbound-secret-scan the caller runs on the
@@ -172,8 +222,8 @@ function scanLookupOutput(out, lookupText) {
 
 function main() {
   const started = Date.now();
-  const finish = (result, bytes, rules) => {
-    const line = JSON.stringify({ result, bytes: bytes || 0, ms: Date.now() - started, ...(rules ? { rules } : {}) });
+  const finish = (result, bytes, rules, reason) => {
+    const line = JSON.stringify({ result, ...(reason ? { reason } : {}), bytes: bytes || 0, ms: Date.now() - started, ...(rules ? { rules } : {}) });
     process.stdout.write(line + "\n");
     return 0;
   };
@@ -195,7 +245,8 @@ function main() {
     const briefText = briefBytes.toString("utf8");
     if (hasMarkerLine(briefText)) return finish("already");
 
-    if (!lookupScriptUsable(repo)) return finish("absent");
+    const absentReason = lookupScriptAbsentReason(repo);
+    if (absentReason) return finish("absent", 0, null, absentReason);
 
     // stdout/stderr go to a private temp FILE, never to pipes: spawnSync waits for pipe
     // EOF on the normal-exit path, so a descendant that inherits the lookup's output
@@ -227,7 +278,7 @@ function main() {
       if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
       if (run.status !== 0) return finish("error");
       if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
-      const lookupText = fs.readFileSync(capFile, "utf8");
+      const lookupText = formatLookup(fs.readFileSync(capFile, "utf8"));
       if (isNoHitParagraph(lookupText)) return finish("empty");
       if (lookupText.trim().length === 0) return finish("empty");
 
@@ -247,4 +298,4 @@ function main() {
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = { ruleNames };
+module.exports = { ruleNames, formatLookup, lookupScriptAbsentReason };

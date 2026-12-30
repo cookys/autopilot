@@ -259,6 +259,29 @@ LINES="$([ -f "$TESTDIR/strikes.jsonl" ] && wc -l < "$TESTDIR/strikes.jsonl" || 
   && ok "6: un-allowlisted writer rejected at write" \
   || bad "6: rc=$RC lines=$LINES"
 
+# ── 6b: project-embedded calibration has its own dedicated writer (BL-0341) ──
+# Previously it had to borrow qualification_admin, mislabelling the source.
+reset_strikes
+strike_seat gpt-5 codex implementer ordinary_strike '' engine_output project_embedded_calibration cal-writer det1 v1 "$SHA_A" r-cal 2026-08-02T00:00:00Z >/dev/null 2>&1
+RC=$?
+LINES="$([ -f "$TESTDIR/strikes.jsonl" ] && wc -l < "$TESTDIR/strikes.jsonl" || echo 0)"
+CAL_WRITER="$(grep -o '"writer":"[^"]*"' "$TESTDIR/strikes.jsonl" 2>/dev/null | head -1 || true)"
+[ "$RC" = "0" ] && [ "$LINES" = "1" ] && [ "$CAL_WRITER" = '"writer":"project_embedded_calibration"' ] \
+  && ok "6b: project_embedded_calibration writer accepted at write" \
+  || bad "6b: rc=$RC lines=$LINES writer=$CAL_WRITER"
+# Read-side projection (engine-scorecard.js) must count it too — a writer
+# allowlisted only at write time would be silently dropped at read.
+SCORECARD_6B="$TESTDIR/scorecard-6b"
+mkdir -p "$SCORECARD_6B"
+cat <<JSON | ENGINE_SCORECARD_DIR="$SCORECARD_6B" node "$ROOT/scripts/engine-scorecard.js" record >/dev/null 2>&1
+{"engine":"gpt-5","runner":"codex","family":"f","role":"implementer","model_version":"v1","version_source":"manual","corpus_version":"c@1","harness_version":"h@1","runner_version":"rv1","prompt_config_hash":"sha256:x","date":"2026-07-01","quality":{"corpus_pass":"10/10","false_pass_critical":0,"specificity":"3/3"},"capability_score":0.9,"cost":{"source":"manual","usd_per_mtok_input":0,"usd_per_mtok_output":0,"sample_tokens":0},"latency":{"sample_wall_time_s":0},"status":"qualified","qualified_at":"2026-07-01"}
+JSON
+SS_6B="$(ENGINE_SCORECARD_DIR="$SCORECARD_6B" ENGINE_CAPABILITY_DIR="$TESTDIR" node "$ROOT/scripts/engine-scorecard.js" seat-status --engine gpt-5 --runner codex --role implementer --now 2026-08-22)"
+SS_6B_SP="$(echo "$SS_6B" | jq_get strikes_since_pass)"
+[ "$SS_6B_SP" = "1" ] \
+  && ok "6b-read: projection counts the project_embedded_calibration strike" \
+  || bad "6b-read: strikes_since_pass=$SS_6B_SP out=$SS_6B"
+
 # ── 7: dedup idempotency — two identical appends, exactly ONE line, second exits 0 ─
 reset_strikes
 strike_seat gpt-5 codex implementer ordinary_strike '' engine_output fuse dedup-inc det1 v1 "$SHA_A" r-d1 >/dev/null

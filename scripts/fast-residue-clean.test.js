@@ -55,20 +55,35 @@ function clone(base, name) {
   return dest;
 }
 
-function runClean(base, extra = [], envExtra = {}) {
+// Hermetic default for runClean/runCleanDelete: an empty fake /proc (zero pid
+// entries), so the in-use check never scans the host /proc. On a shared host,
+// other-user processes have unreadable fd/maps and fix2's fail-closed turn
+// keeps every candidate (deletion tests go red); tests that need visible
+// processes pass their own FRC_PROC_ROOT via envExtra (makeProcFixture).
+function emptyProcRoot(t) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot(), 'frc-empty-proc-'));
+  if (t) t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  else process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } });
+  return dir;
+}
+
+function runClean(base, extra = [], envExtra = {}, t = null) {
+  const env = { ...process.env, ...envExtra };
+  if (env.FRC_PROC_ROOT === undefined) env.FRC_PROC_ROOT = emptyProcRoot(t);
+  if (env.FRC_PROC_UIDS === undefined) env.FRC_PROC_UIDS = '{}';
   const r = spawnSync(process.execPath, [
     SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0', ...extra,
-  ], { encoding: 'utf8', timeout: 120000, env: { ...process.env, ...envExtra } });
+  ], { encoding: 'utf8', timeout: 120000, env });
   if (process.env.FRC_DEBUG && r.stderr) process.stderr.write(r.stderr);
   assert.equal(r.status, 0, `fast-residue-clean failed: ${r.stderr}`);
   const lines = r.stdout.trim().split('\n');
   return { summary: JSON.parse(lines[lines.length - 1]), raw: r.stdout };
 }
 
-function runCleanDelete(base, extra = [], envExtra = {}) {
+function runCleanDelete(base, extra = [], envExtra = {}, t = null) {
   const audit = path.join(base.base, 'audit.jsonl');
   const listOut = path.join(base.base, 'list.jsonl');
-  const { summary, raw } = runClean(base, ['--delete', '--audit', audit, '--list-out', listOut, ...extra], envExtra);
+  const { summary, raw } = runClean(base, ['--delete', '--audit', audit, '--list-out', listOut, ...extra], envExtra, t);
   const list = fs.existsSync(listOut) ? fs.readFileSync(listOut, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { summary, raw, audit, list };
 }
@@ -126,7 +141,7 @@ function makeProcFixture(t, { uids = {} } = {}) {
 test('clean pushed clone is deleted with --delete', (t) => {
   const base = makeBase(t);
   const c = clone(base, 'clone1');
-  const { summary, list } = runCleanDelete(base);
+  const { summary, list } = runCleanDelete(base, [], {}, t);
   assert.equal(summary.deleted, 1);
   assert.equal(summary.eligible, 1);
   assert.equal(fs.existsSync(c), false);
@@ -143,7 +158,7 @@ test('clean pushed worktree is deleted with --delete', (t) => {
   git(['checkout', 'main'], main);
   const wt = path.join(base.scanRoot, 'wt1');
   git(['worktree', 'add', wt, 'feature'], main);
-  const { summary } = runCleanDelete(base);
+  const { summary } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(wt), false, 'worktree should be removed');
   assert.equal(fs.existsSync(main), true, 'main clone with worktrees entry is kept');
   assert.ok(summary.deleted >= 1);
@@ -152,7 +167,7 @@ test('clean pushed worktree is deleted with --delete', (t) => {
 test('default mode deletes nothing', (t) => {
   const base = makeBase(t);
   const c = clone(base, 'clone1');
-  const { summary } = runClean(base);
+  const { summary } = runClean(base, [], {}, t);
   assert.equal(summary.deleted, 0);
   assert.equal(summary.eligible, 1);
   assert.equal(fs.existsSync(c), true);
@@ -164,7 +179,7 @@ function keepTest(name, setup, extraArgs = []) {
   test(name, (t) => {
     const base = makeBase(t);
     const c = setup(base);
-    const { summary, list } = runCleanDelete(base, extraArgs);
+    const { summary, list } = runCleanDelete(base, extraArgs, {}, t);
     assert.equal(fs.existsSync(c), true, `${name}: directory must survive`);
     const entry = list.find((e) => e.path === c);
     assert.ok(entry, `${name}: list-out entry for ${c}`);
@@ -236,19 +251,16 @@ keepTest('clone borrowed via alternates is kept', (base) => {
 test('process with cwd inside is kept', (t) => {
   const base = makeBase(t);
   const c = clone(base, 'clone1');
-  const sleeper = spawn('sleep', ['30'], { cwd: c, stdio: 'ignore' });
-  try {
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      try { if (fs.readlinkSync(`/proc/${sleeper.pid}/cwd`) === c) break; } catch { /* not yet */ }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-    const { list } = runCleanDelete(base);
-    const entry = list.find((e) => e.path === c);
-    assert.equal(entry.verdict, 'keep');
-    assert.equal(entry.reason, 'in-use');
-    assert.equal(fs.existsSync(c), true);
-  } finally { sleeper.kill('SIGKILL'); }
+  // Fixture process instead of a real sleep: a real /proc scan is not
+  // hermetic on a shared host (other users' unreadable processes fail the
+  // run closed), and the seam exercises the identical code path.
+  const fix = makeProcFixture(t, { uids: { 4242: process.getuid() } });
+  fix.pid(4242, { name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00', cwd: c, root: '/', exe: '/bin/sleep' });
+  const { list } = runCleanDelete(base, [], fix.env, t);
+  const entry = list.find((e) => e.path === c);
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'in-use');
+  assert.equal(fs.existsSync(c), true);
 });
 
 keepTest('nested repo is kept', (base) => {
@@ -286,7 +298,7 @@ test('worktree HEAD unpushed is kept', (t) => {
   const wt = path.join(base.scanRoot, 'wt1');
   git(['worktree', 'add', '-b', 'wt-branch', wt], main);
   commitFile(wt, 'w.txt', 'unpushed\n', 'worktree unpushed');
-  const { list } = runCleanDelete(base);
+  const { list } = runCleanDelete(base, [], {}, t);
   const entry = list.find((e) => e.path === wt);
   assert.ok(entry, 'worktree entry present');
   assert.equal(entry.verdict, 'keep');
@@ -298,7 +310,7 @@ test('unpushed annotated tag on a pushed commit is kept', (t) => {
   const base = makeBase(t);
   const c = clone(base, 'clone1');
   git(['tag', '-a', '-m', 'local note', 'v-local'], c);
-  const { list } = runCleanDelete(base);
+  const { list } = runCleanDelete(base, [], {}, t);
   assert.equal(list.find((e) => e.path === c).reason, 'unpushed');
   assert.equal(fs.existsSync(c), true);
 });
@@ -309,7 +321,7 @@ test('--only limits deletion to the listed paths', (t) => {
   const b = clone(base, 'unlisted');
   const only = path.join(base.base, 'only.txt');
   fs.writeFileSync(only, a + '\n');
-  const { summary } = runCleanDelete(base, ['--only', only]);
+  const { summary } = runCleanDelete(base, ['--only', only], {}, t);
   assert.equal(summary.deleted, 1);
   assert.equal(fs.existsSync(a), false);
   assert.equal(fs.existsSync(b), true);
@@ -322,7 +334,7 @@ test('audit append failure before delete keeps the clone (audit to /dev/full)', 
   const c = clone(base, 'clone1');
   const audit = path.join(base.base, 'audit.jsonl');
   fs.symlinkSync('/dev/full', audit); // open('a') succeeds, append fails with ENOSPC
-  const { summary } = runCleanDelete(base);
+  const { summary } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(c), true, 'clone must survive when its audit record cannot be written');
   assert.equal(summary.deleted, 0);
 });
@@ -334,7 +346,7 @@ test('borrower inside node_modules keeps the victim (skipped-dir borrow scan)', 
   fs.mkdirSync(path.dirname(borrower), { recursive: true });
   git(['clone', base.remote, borrower], base.base);
   fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\n');
-  const { summary, list } = runCleanDelete(base);
+  const { summary, list } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(victim), true, 'victim borrowed by a node_modules repo must survive');
   assert.equal(list.find((e) => e.path === victim).reason, 'borrowed');
   assert.equal(summary.deleted, 0);
@@ -350,7 +362,7 @@ test('remote-tracking tip missing from live remote keeps the clone', (t) => {
   fs.rmSync(path.join(c, '.git', 'logs'), { recursive: true, force: true }); // isolate from reflog catch
   git(['reset', '--hard', 'HEAD~1'], base.seed);
   git(['push', '--force', 'origin', 'main'], base.seed); // live remote no longer has second commit
-  const { list } = runCleanDelete(base);
+  const { list } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(c), true, 'clone with a remote-tracking tip absent from the live remote must survive');
   assert.equal(list.find((e) => e.path === c).reason, 'unpushed');
 });
@@ -364,7 +376,7 @@ test('systemd unit symlink pointing at a file referencing the path keeps the clo
   const target = path.join(base.base, 'real-unit.service');
   fs.writeFileSync(target, `[Service]\nExecStart=/bin/true ${c}\n`);
   fs.symlinkSync(target, path.join(sysDir, 'victim.service'));
-  const { list } = runCleanDelete(base, [], { HOME: home });
+  const { list } = runCleanDelete(base, [], { HOME: home }, t);
   assert.equal(fs.existsSync(c), true, 'clone referenced via a systemd unit symlink target must survive');
   assert.equal(list.find((e) => e.path === c).reason, 'in-use');
 });
@@ -376,7 +388,7 @@ test('systemd unit symlink with unreadable target keeps the clone as unknown', (
   const sysDir = path.join(home, '.config', 'systemd', 'user');
   fs.mkdirSync(sysDir, { recursive: true });
   fs.symlinkSync(path.join(base.base, 'gone.service'), path.join(sysDir, 'broken.service'));
-  const { list } = runCleanDelete(base, [], { HOME: home });
+  const { list } = runCleanDelete(base, [], { HOME: home }, t);
   assert.equal(fs.existsSync(c), true);
   assert.equal(list.find((e) => e.path === c).reason, 'unknown:systemd');
 });
@@ -404,7 +416,7 @@ test('remote state changed after first pass is re-checked live before delete', (
     process.exit(1);
   `, path.join(base.base, 'list.jsonl'), base.seed, base.remote], { stdio: 'ignore' });
   try {
-    const { list } = runCleanDelete(base);
+    const { list } = runCleanDelete(base, [], {}, t);
     const entry = list.find((e) => e.path === c);
     // First-pass list may still say delete; the pre-delete re-check must keep it.
     assert.equal(fs.existsSync(c), true, 'clone must survive when the live remote moved after the first pass');
@@ -418,7 +430,7 @@ test('broken alternates elsewhere do not block the run', (t) => {
   const other = clone(base, 'broken-borrower');
   fs.writeFileSync(path.join(other, 'keep.txt'), 'x\n');
   fs.writeFileSync(path.join(other, '.git', 'objects', 'info', 'alternates'), path.join(base.base, 'gone', 'objects') + '\n');
-  runCleanDelete(base);
+  runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(c), false);
 });
 
@@ -469,7 +481,7 @@ test('borrower appearing after the first pass is re-scanned before delete', (t) 
     process.exit(1);
   `, listOut, borrower, base.remote], { stdio: 'ignore', env: { ...process.env, FRC_TEST_VICTIM: victim } });
   try {
-    const { summary } = runCleanDelete(base);
+    const { summary } = runCleanDelete(base, [], {}, t);
     assert.equal(fs.existsSync(victim), true, 'victim must survive a borrower that appeared after the first pass');
     assert.equal(summary.deleted, 0, `nothing may be deleted, got ${JSON.stringify(summary)}`);
     assert.equal(summary.failed, 1, 'the pre-delete re-check must be what kept the victim');
@@ -486,7 +498,7 @@ test('symlinked alternates pointing at a real file keeps the victim', (t) => {
   const altTarget = path.join(base.base, 'alt-content.txt');
   fs.writeFileSync(altTarget, path.join(victim, '.git', 'objects') + '\n');
   fs.symlinkSync(altTarget, path.join(borrower, '.git', 'objects', 'info', 'alternates'));
-  const { summary, list } = runCleanDelete(base);
+  const { summary, list } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(victim), true, 'victim borrowed via symlinked alternates must survive');
   assert.equal(list.find((e) => e.path === victim).reason, 'borrowed');
   assert.equal(summary.deleted, 0);
@@ -499,7 +511,7 @@ test('dangling symlinked alternates fails the run closed', (t) => {
   fs.writeFileSync(path.join(borrower, 'local.txt'), 'keep borrower around\n');
   fs.symlinkSync(path.join(base.base, 'no-such-target'),
     path.join(borrower, '.git', 'objects', 'info', 'alternates'));
-  const { summary } = runCleanDelete(base);
+  const { summary } = runCleanDelete(base, [], {}, t);
   assert.equal(fs.existsSync(victim), true, 'victim must survive when an unreadable alternates fails the scan closed');
   assert.equal(summary.deleted, 0);
   assert.ok(summary.scanErrors.length > 0, `scanErrors must be non-empty, got ${JSON.stringify(summary.scanErrors)}`);
@@ -514,7 +526,7 @@ test('other-user process with cwd inside the candidate is kept (in-use)', (t) =>
   const c = clone(base, 'clone1');
   const fix = makeProcFixture(t, { uids: { 4242: 999 } });
   fix.pid(4242, { name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00', cwd: c, root: '/', exe: '/bin/sleep' });
-  const { list } = runCleanDelete(base, [], fix.env);
+  const { list } = runCleanDelete(base, [], fix.env, t);
   const entry = list.find((e) => e.path === c);
   assert.equal(entry.verdict, 'keep');
   assert.equal(entry.reason, 'in-use');
@@ -526,7 +538,7 @@ test('other-user process supervised by init (ppid 1) is probed, not exempt', (t)
   const c = clone(base, 'clone1');
   const fix = makeProcFixture(t, { uids: { 4242: 999 } });
   fix.pid(4242, { name: 'svc', ppid: 1, cmdline: '/usr/bin/svc' + '\x00', cwd: c, root: '/', exe: '/usr/bin/svc' });
-  const { list } = runCleanDelete(base, [], fix.env);
+  const { list } = runCleanDelete(base, [], fix.env, t);
   const entry = list.find((e) => e.path === c);
   assert.equal(entry.verdict, 'keep');
   assert.equal(entry.reason, 'in-use');
@@ -541,7 +553,7 @@ test('other-user process with an unreadable fd dir fails the run closed', (t) =>
     name: 'svc', ppid: 3, cmdline: '/usr/bin/svc' + '\x00',
     cwd: base.base, root: '/', exe: '/usr/bin/svc', fdMode: 0o000,
   });
-  const { list } = runCleanDelete(base, [], fix.env);
+  const { list } = runCleanDelete(base, [], fix.env, t);
   const entry = list.find((e) => e.path === c);
   assert.equal(entry.verdict, 'keep');
   assert.equal(entry.reason, 'unknown:in-use-proc');
@@ -556,7 +568,7 @@ test('other-user process holding an fd inside the candidate is kept (in-use)', (
     name: 'svc', ppid: 3, cmdline: '/usr/bin/svc' + '\x00',
     cwd: base.base, root: '/', exe: '/usr/bin/svc', fds: { 3: path.join(c, 'a.txt') },
   });
-  const { list } = runCleanDelete(base, [], fix.env);
+  const { list } = runCleanDelete(base, [], fix.env, t);
   const entry = list.find((e) => e.path === c);
   assert.equal(entry.verdict, 'keep');
   assert.equal(entry.reason, 'in-use');
@@ -571,7 +583,7 @@ test('own-user clean fixture process does not block deletion', (t) => {
     name: 'sleep', ppid: 0, cmdline: '/bin/sleep' + '\x00' + '30' + '\x00',
     cwd: fix.home, root: '/', exe: '/bin/sleep', fds: { 0: '/dev/null', 1: '/dev/null', 2: '/dev/null' },
   });
-  const { summary } = runCleanDelete(base, [], fix.env);
+  const { summary } = runCleanDelete(base, [], fix.env, t);
   assert.equal(fs.existsSync(c), false, 'fixture mode must not blanket-block: clean clone is deleted');
   assert.equal(summary.deleted, 1);
 });
@@ -598,7 +610,7 @@ test('stale lock with a dead pid is reclaimed and deletion proceeds', (t) => {
   const c = clone(base, 'clone1');
   const audit = path.join(base.base, 'audit.jsonl');
   fs.writeFileSync(audit + '.lock', '2147483647\n'); // dead pid: kill(pid, 0) -> ESRCH
-  const { summary } = runCleanDelete(base);
+  const { summary } = runCleanDelete(base, [], {}, t);
   assert.equal(summary.deleted, 1, `stale lock must be reclaimable, got ${JSON.stringify(summary)}`);
   assert.equal(fs.existsSync(c), false, 'clone should be deleted after reclaiming the stale lock');
   assert.equal(fs.existsSync(audit + '.lock'), false, 'own lock is released at the end');

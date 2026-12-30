@@ -1209,7 +1209,9 @@ function autoCleanStatus(worktree) {
   if (!worktree || !fs.existsSync(worktree)) {
     return { clean: false, why: 'status_unreadable', offenders: ['worktree_absent'] };
   }
-  const st = git(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching']);
+  const st = git(worktree, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'], {
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' },
+  });
   if (st.status !== 0) {
     return { clean: false, why: 'status_unreadable', offenders: [`git status failed: ${(st.stderr || '').trim().slice(0, 200)}`] };
   }

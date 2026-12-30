@@ -749,3 +749,24 @@ test('bare Digest Authorization header is redacted whole, parameters included', 
   const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
   assert.ok(!logText.includes(cred),'the Digest response is in the persisted completion record');
 });
+
+// Fifth-round single-quoted-secret: a single-quoted Authorization value must be redacted
+// with the same whole-value rule as double-quoted ones.
+test('single-quoted Authorization value is redacted', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='single-secret';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: Authorization: '${cred}'`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the single-quoted value unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the single-quoted value is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the single-quoted value reached the second round brief');
+});

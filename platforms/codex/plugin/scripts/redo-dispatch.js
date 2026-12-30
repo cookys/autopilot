@@ -111,8 +111,8 @@ function redactSecrets(text) {
     // to the line end or a closing brace in the next — stopping at the first token or
     // quote leaks scheme parameters (01MB34Q1 terra reviews items 2-4). Prose containing
     // "Authorization" without a following := never matches.
-    .replace(/["']?Authorization["']?\s*[:=]\s*"(?:[^"\\]|\\.)*"/gi, 'Authorization: [REDACTED]')
-    .replace(/["']?Authorization["']?\s*[:=]\s*(?:[^"'\n}]|"[^"]*")+/gi, 'Authorization: [REDACTED]')
+    .replace(/["']?Authorization["']?\s*[:=]\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1/gi, 'Authorization: [REDACTED]')
+    .replace(/["']?Authorization["']?\s*[:=]\s*(?:[^"'\n}]|"[^"]*"|'[^']*')+/gi, 'Authorization: [REDACTED]')
     .replace(/\bBearer\s+[^\s,;'"]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|token|password|secret|credential)\b(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2[REDACTED]');
 }

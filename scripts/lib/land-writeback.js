@@ -61,6 +61,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const landFields = require('./land-fields');
+const { applyOperatorLine } = require('./operator-line');
 
 function usage(stream) {
   stream.write(
@@ -205,7 +206,26 @@ function commentsSuppressed() {
 
 // The shared classifier validates both merge parents, changed paths and prior ticket history.
 // Run it with a clean Git environment and a deadline; uncertainty always withholds hand-in.
-function handInClose(taskId, merge, target, checks, git, repo) {
+// The exact text handInClose sends. A caller-supplied hand-in text (the
+// seat's own words, possibly carrying a 「給操作員看：」 line) runs through
+// the operator-line rule first; without one, the fixed three-line text is
+// built. lib/operator-line.js never throws and never blocks the hand-in.
+function buildHandinText({ merge, target, checks, handinText } = {}) {
+  if (typeof handinText === 'string' && handinText) return applyOperatorLine(handinText);
+  const checkLines = Object.entries(checks || {})
+    .map(([key, code]) => `${key} rc=${code}`)
+    .join('; ') || 'no checks recorded';
+  // Both branches run through the rule: a checks value can smuggle a newline
+  // plus an operator line into the generated text, and that must be
+  // normalized/dropped exactly as a caller-supplied text is.
+  return applyOperatorLine([
+    `landed: merged into ${target} at ${merge}`,
+    `checks: ${checkLines}`,
+    `Used: n/a 只改測試或文件，合併進 ${target} 即生效`,
+  ].join('\n'));
+}
+
+function handInClose(taskId, merge, target, checks, git, repo, handinText) {
   try {
     const env = { ...process.env };
     delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
@@ -225,15 +245,7 @@ function handInClose(taskId, merge, target, checks, git, repo) {
       if (!note.ok) return { ok: false, error: note.error || 'product comment failed' };
       return { ok: true, withheld: true };
     }
-    const checkLines = Object.entries(checks || {})
-      .map(([key, code]) => `${key} rc=${code}`)
-      .join('; ') || 'no checks recorded';
-    const text = [
-      `landed: merged into ${target} at ${merge}`,
-      `checks: ${checkLines}`,
-      `Used: n/a 只改測試或文件，合併進 ${target} 即生效`,
-    ].join('\n');
-    const result = spawnSync(fleetBin(), ['task', 'result', taskId, 'done', text], {
+    const result = spawnSync(fleetBin(), ['task', 'result', taskId, 'done', buildHandinText({ merge, target, checks, handinText })], {
       encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (result.error) return { ok: false, error: result.error.message };
@@ -390,7 +402,7 @@ function extractFleetTask(git, merge) {
 // was pushed AND every changed file is a test or a doc; a --not-pushed merge
 // still writes the [land] line, but never calls `fleet task result`.
 // Returns { writeback: 'ok' | 'spooled' | 'failed' | 'skipped', handin?: 'failed', task?: 'unknown' }.
-function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
+function writebackMergeResult(opts, git, { merge, cleanup, target, checks, handinText }) {
   // Task ID: the --fleet-task arg when it is one 26-char id, else the trailer
   // on the merged branch commits. Neither resolves -> skipped with task
   // unknown.
@@ -443,7 +455,7 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
   const fleetResult = writeTaskComment(taskId, commentLine);
   const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled' };
   if (fleetResult.ok && fields.kind === 'close' && !opts.notPushed && !opts.backfill) {
-    const handin = handInClose(taskId, merge, target, checks, git, opts.repo);
+    const handin = handInClose(taskId, merge, target, checks, git, opts.repo, handinText);
     if (!handin.ok) outcome.handin = 'failed';
   }
   return outcome;
@@ -494,6 +506,7 @@ if (require.main === module) main();
 module.exports = {
   parseArgs,
   writebackMergeResult,
+  buildHandinText,
   changedFiles,
   extractFleetTask,
   repoNameFromRemote,

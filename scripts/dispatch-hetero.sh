@@ -13740,7 +13740,7 @@ process.stdout.write(JSON.stringify({
     # the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, and the
     # JSON/printf below stay untouched.
     if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "ctl gate dispatch failed (rc=${rc})"
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch failed (rc=${rc})"
     fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
@@ -13767,7 +13767,7 @@ process.stdin.on("end", () => {
     # No child id: nothing to close, but a bound original task still gets the dispatch_failed
     # record (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, JSON below untouched.
     if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "ctl gate dispatch returned no task id"
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch returned no task id"
     fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
@@ -15699,11 +15699,20 @@ offload_refuse() { # $1 reason  $2 detail
   if [ "$phase" != "send" ] && [ "${OFFLOAD_CHILD_CLOSED:-0}" != "1" ] && [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
     local _cl_engine="${RUNNER:-local}/${MODEL:-unknown}" _cl_bin
     _cl_bin="$(offload_fleet_bin)"
+    # Post-record refusal (receipt recorded, then fetch-back / bundle binding
+    # refused): the receipt record stands (kill-safety), but the FINAL outcome
+    # must also land on the original task — append one correction record
+    # (result=refused:<reason>, commit=-) before closing the child, once only.
+    if [ "${OFFLOAD_RECORD_DONE:-0}" = "1" ] && [ "${OFFLOAD_CORRECTION_DONE:-0}" != "1" ]; then
+      OFFLOAD_CORRECTION_DONE=1
+      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" \
+        "refused:$reason" "-" "${OFFLOAD_TASK_ID:-}" "${detail:-$reason}"
+    fi
     if [ -n "${OFFLOAD_TASK_ID:-}" ]; then
       offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
         "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
     else
-      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "${detail:-$reason}"
+      offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "${detail:-$reason}"
     fi
   fi
   # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch

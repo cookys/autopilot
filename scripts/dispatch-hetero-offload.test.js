@@ -1287,7 +1287,7 @@ test('offload close funnel: a failed dispatch records dispatch_failed on the ori
   const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
   const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
   assert.strictEqual(records.length, 1, `exactly ONE dispatch_failed record on ${RR_TICKET}\n${log.join('\n')}`);
-  assert.match(records[0], /result=dispatch_failed commit=-$/, `the record is the dispatch failure with commit=-\n${records[0]}`);
+  assert.match(records[0], /result=dispatch_failed commit=-( reason=.*)?$/, `the record is the dispatch failure with commit=-\n${records[0]}`);
   // No child exists: no accept, no reject — the close is impossible and must not be attempted.
   assert.ok(!log.some((l) => l.startsWith('task accept ')), `no accept may be attempted without a child id\n${log.join('\n')}`);
   assert.ok(!log.some((l) => l.startsWith('task reject ')), `no reject may be attempted without a child id\n${log.join('\n')}`);

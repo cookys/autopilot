@@ -8,10 +8,14 @@
 //   a. config key local_sandbox_parent (env AUTOPILOT_LOCAL_SANDBOX_PARENT wins);
 //      an absolute path is required. A configured but unusable value throws;
 //      it never silently falls back to another candidate.
-//   b. the passed temp directory (${TMPDIR:-/tmp} from the shell, os.tmpdir()
+//   b. the host fast-disk root (AUTOPILOT_FAST_ROOT, else ~/.config/autopilot/
+//      fast-root, else /fast/<user> when writable; "off" disables). fleet
+//      01MB30XNN891MBFXA979TJMBB3: the unset default lands on the fast root,
+//      not on /tmp or /var/tmp. A fast root that does not qualify falls
+//      through like any other default candidate.
+//   c. the passed temp directory (${TMPDIR:-/tmp} from the shell, os.tmpdir()
 //      from the engine).
-//   c. /tmp.
-//   d. /var/tmp.
+//   d. /tmp.
 // A candidate is qualified when realpath resolves, it has no .git ancestor,
 // its filesystem is not tmpfs or ramfs (fs.statfsSync type; injectable through
 // the second argument's statfs property), and it is not under /run/user or
@@ -27,6 +31,7 @@
 const fs = require('fs');
 const path = require('path');
 const { configPath } = require('./config-path.js');
+const { fastRootRaw } = require('./runtime-paths.js');
 
 const CONFIG_KEY = 'local_sandbox_parent';
 const ENV_KEY = 'AUTOPILOT_LOCAL_SANDBOX_PARENT';
@@ -179,11 +184,18 @@ function sandboxBase(raw, opts) {
     return verdict.base;
   }
   const reasons = [`${CONFIG_KEY} (${ENV_KEY}) not set`];
-  const candidates = [
+  const candidates = [];
+  // Fast root first (fleet 01MB30XNN891MBFXA979TJMBB3). Test seam: opts.fastRoot
+  // pins the value (null = no fast root), so a fixture never depends on the
+  // host's real fast root. Without the seam it is resolved from env + home.
+  const fastRoot = 'fastRoot' in o
+    ? o.fastRoot
+    : (() => { try { return fastRootRaw({ ...env, HOME: home || env.HOME }); } catch (_e) { return null; } })();
+  if (fastRoot) candidates.push({ label: `fast root ${JSON.stringify(fastRoot)}`, value: fastRoot });
+  candidates.push(
     { label: `temp directory ${JSON.stringify(raw)}`, value: raw },
     { label: '/tmp', value: '/tmp' },
-    { label: '/var/tmp', value: '/var/tmp' },
-  ];
+  );
   for (const candidate of candidates) {
     const verdict = evaluateCandidate(candidate.value, o);
     if (verdict.ok) return verdict.base;

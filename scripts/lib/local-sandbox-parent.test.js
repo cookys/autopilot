@@ -1,7 +1,8 @@
 'use strict';
 
 // local-sandbox-parent selection rules (2026-12-22): config key/env, then the
-// passed temp dir, then /tmp, then /var/tmp. A candidate must resolve, have no
+// fast-disk root, then the passed temp dir, then /tmp (fleet
+// 01MB30XNN891MBFXA979TJMBB3; /var/tmp dropped). A candidate must resolve, have no
 // .git ancestor, not be tmpfs/ramfs (statfs injection keeps this host-independent)
 // and not sit under /run/user or /dev/shm. A configured-but-unusable value is a
 // hard error, never a silent fallback.
@@ -56,7 +57,7 @@ test('temp dir on tmpfs: falls through to the next usable candidate (/tmp)', () 
   try {
     const realBase = fs.realpathSync(base);
     const statfs = (p) => ({ type: p === realBase ? TMPFS_MAGIC : EXT_TYPE });
-    const got = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs });
+    const got = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs, fastRoot: null });
     assert.equal(got, path.join(fs.realpathSync('/tmp'), PARENT_NAME));
   } finally {
     cleanup(base, home);
@@ -69,7 +70,7 @@ test('temp dir on ramfs is also rejected', () => {
   try {
     const realBase = fs.realpathSync(base);
     const statfs = (p) => ({ type: p === realBase ? RAMFS_MAGIC : EXT_TYPE });
-    const got = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs });
+    const got = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs, fastRoot: null });
     assert.equal(got, path.join(fs.realpathSync('/tmp'), PARENT_NAME));
   } finally {
     cleanup(base, home);
@@ -152,7 +153,7 @@ test('all candidates fail: error names every candidate, each reason, and the key
   try {
     let err;
     try {
-      MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs: () => ({ type: TMPFS_MAGIC }) });
+      MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs: () => ({ type: TMPFS_MAGIC }), fastRoot: null });
     } catch (e) {
       err = e;
     }
@@ -160,7 +161,7 @@ test('all candidates fail: error names every candidate, each reason, and the key
     const msg = err.message;
     assert.ok(msg.includes(base), `message names temp dir: ${msg}`);
     assert.ok(msg.includes('/tmp'), `message names /tmp: ${msg}`);
-    assert.ok(msg.includes('/var/tmp'), `message names /var/tmp: ${msg}`);
+    assert.ok(!msg.includes('/var/tmp'), `message no longer names /var/tmp: ${msg}`);
     assert.ok(msg.includes('local_sandbox_parent'), `message names the config key: ${msg}`);
     assert.ok(msg.includes('AUTOPILOT_LOCAL_SANDBOX_PARENT'), `message names the env key: ${msg}`);
     assert.ok(/tmpfs/i.test(msg), `message includes the tmpfs reason: ${msg}`);
@@ -176,6 +177,7 @@ test('a qualified temp dir returns the same parent path as before', () => {
     const got = MOD.localSandboxWorktreeParent(base, {
       env: {},
       home,
+      fastRoot: null,
       statfs: () => ({ type: EXT_TYPE }),
     });
     const expected = path.join(fs.realpathSync(base), PARENT_NAME);
@@ -251,6 +253,10 @@ test('negative control: removing the tmpfs check makes the tmpfs temp-dir case r
   mutant = mutant.replace(re, 'if (false)');
 
   const mutantDir = mkTmp('lsb-mutant-');
+  mutant = mutant.replace(
+    "require('./runtime-paths.js')",
+    `require(${JSON.stringify(path.join(__dirname, 'runtime-paths.js'))})`,
+  );
   const base = mkTmp('lsb-mutant-tmpfs-');
   const home = homeWithConfig({});
   try {
@@ -259,14 +265,82 @@ test('negative control: removing the tmpfs check makes the tmpfs temp-dir case r
     const realBase = fs.realpathSync(base);
     const statfs = (p) => ({ type: p === realBase ? TMPFS_MAGIC : EXT_TYPE });
 
-    const green = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs });
+    const green = MOD.localSandboxWorktreeParent(base, { env: {}, home, statfs, fastRoot: null });
     assert.equal(green, path.join(fs.realpathSync('/tmp'), PARENT_NAME));
 
     const mutantMod = require(mutantFile);
-    const red = mutantMod.localSandboxWorktreeParent(base, { env: {}, home, statfs });
+    const red = mutantMod.localSandboxWorktreeParent(base, { env: {}, home, statfs, fastRoot: null });
     assert.equal(red, path.join(realBase, PARENT_NAME));
     assert.notEqual(red, green);
   } finally {
     cleanup(mutantDir, base, home);
+  }
+});
+
+test('unset config: fast root (AUTOPILOT_FAST_ROOT) wins over the temp dir', () => {
+  const fast = mkTmp('lsb-fastroot-');
+  const base = mkTmp('lsb-fastroot-temp-');
+  const home = homeWithConfig({});
+  try {
+    const got = MOD.localSandboxWorktreeParent(base, {
+      env: { AUTOPILOT_FAST_ROOT: fast },
+      home,
+      statfs: () => ({ type: EXT_TYPE }),
+    });
+    assert.equal(got, path.join(fs.realpathSync(fast), PARENT_NAME));
+  } finally {
+    cleanup(fast, base, home);
+  }
+});
+
+test('unset config: fast root on tmpfs falls through to the temp dir', () => {
+  const fast = mkTmp('lsb-fast-tmpfs-');
+  const base = mkTmp('lsb-fast-tmpfs-temp-');
+  const home = homeWithConfig({});
+  try {
+    const realFast = fs.realpathSync(fast);
+    const statfs = (p) => ({ type: p === realFast ? TMPFS_MAGIC : EXT_TYPE });
+    const got = MOD.localSandboxWorktreeParent(base, {
+      env: { AUTOPILOT_FAST_ROOT: fast },
+      home,
+      statfs,
+    });
+    assert.equal(got, path.join(fs.realpathSync(base), PARENT_NAME));
+  } finally {
+    cleanup(fast, base, home);
+  }
+});
+
+test('unset config: AUTOPILOT_FAST_ROOT=off keeps the temp dir default', () => {
+  const base = mkTmp('lsb-fast-off-');
+  const home = homeWithConfig({});
+  try {
+    const got = MOD.localSandboxWorktreeParent(base, {
+      env: { AUTOPILOT_FAST_ROOT: 'off' },
+      home,
+      statfs: () => ({ type: EXT_TYPE }),
+    });
+    assert.equal(got, path.join(fs.realpathSync(base), PARENT_NAME));
+  } finally {
+    cleanup(base, home);
+  }
+});
+
+test('unset config: fast-root file under HOME is used before the temp dir', () => {
+  const fast = mkTmp('lsb-fast-file-');
+  const base = mkTmp('lsb-fast-file-temp-');
+  const home = homeWithConfig({});
+  const cfgDir = path.join(home, '.config', 'autopilot');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'fast-root'), `${fast}\n`);
+  try {
+    const got = MOD.localSandboxWorktreeParent(base, {
+      env: {},
+      home,
+      statfs: () => ({ type: EXT_TYPE }),
+    });
+    assert.equal(got, path.join(fs.realpathSync(fast), PARENT_NAME));
+  } finally {
+    cleanup(fast, base, home);
   }
 });

@@ -1844,6 +1844,12 @@ out="$(handin_run --json 2>/dev/null)"
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b2: an empty Pinned: is still missing'
 assert_contains "$(cat "$HANDIN_DIR/comments")" 'Used: 使用證據' 'H-6b2: an empty Used: is still missing'
 assert_contains "$(cat "$HANDIN_DIR/comments")" '[land] 合併提交登記' 'H-6b2: a trailer-only merge still lists the missing registration'
+# H-6b5: the [land] line the merge tools write is the registration; merge_sha stays empty then.
+rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
+handin_show "$HANDIN_TICKET" '[land] merge=abc1234def56 target=develop cleanup=ok'
+out="$(handin_run --json 2>/dev/null)"
+assert_contains "$(cat "$HANDIN_DIR/comments")" 'Pinned:/Pin: not-needed 上線讀回' 'H-6b5: the reminder is still posted for the missing pin'
+assert_not_contains "$(cat "$HANDIN_DIR/comments")" '[land] 合併提交登記' 'H-6b5: a [land] line is not listed as a missing registration'
 # H-6b3: an earlier reminder that lists the missing pin is not itself pin evidence.
 rm -f "$HANDIN_DIR/state/refill-sweep-handint-reminders.tsv"; : > "$HANDIN_DIR/comments"
 handin_show "$HANDIN_TICKET" '[refill] 已合併待交件：合併提交 0000000；還缺收件條件：Pinned:/Pin: not-needed 上線讀回。'

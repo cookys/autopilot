@@ -981,3 +981,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-30 | [usage-metrics-push](../plans/2026-12-30-usage-metrics-push.md) | active | — | [plan](../plans/2026-12-30-usage-metrics-push.md) |
 | 2026-12-30 | [usage-metrics-push-3](../plans/2026-12-30-usage-metrics-push-3.md) | active | — | [plan](../plans/2026-12-30-usage-metrics-push-3.md) |
 | 2026-12-30 | [guard-false-block-1230](../plans/2026-12-30-guard-false-block-1230.md) | active | — | [plan](../plans/2026-12-30-guard-false-block-1230.md) |
+| 2026-12-30 | [guard-pool-memory-1230](../plans/2026-12-30-guard-pool-memory-1230.md) | active | — | [plan](../plans/2026-12-30-guard-pool-memory-1230.md) |

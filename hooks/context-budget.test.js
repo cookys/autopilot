@@ -1285,3 +1285,28 @@ test('noteCovers: a handoff first seen after a baseline covers a later fire, but
   assert.strictEqual(noteCovers(st, fresh, fireAt, env), true, 'a note at/after the fire covers directly');
   assert.strictEqual(noteCovers(st, { valid: false, file: '000001-note.md', ts: fresh.ts }, fireAt, env), false);
 });
+
+test('t2_pct_by_seat e2e: real config file changes only the listed seat, others byte-identical, unlisted keep default', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { readContextBudget } = require('../scripts/lib/config-path.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't2pct-'));
+  try {
+    const cfgFile = path.join(dir, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ context_budget: { t2_pct_by_seat: { TestSeat: 40, bad: 0, worse: 150 } } }));
+    const cfg = readContextBudget({ env: { AUTOPILOT_CONFIG_FILE: cfgFile }, home: dir });
+    assert.strictEqual(cfg.t2PctBySeat.testseat, 40, 'key lowercased from config file');
+    assert.ok(cfg.warnings.some((w) => w.includes('"bad"')), 'invalid pct warns');
+    assert.ok(cfg.warnings.some((w) => w.includes('"worse"')), 'pct > 100 warns');
+    const listed = tiersForKnownWindow(cfg, 1_000_000, 'testseat', null);
+    const listedUpper = tiersForKnownWindow(cfg, 1_000_000, 'TESTSEAT', null);
+    const unlisted = tiersForKnownWindow(cfg, 1_000_000, 'other--claude', null);
+    const noSeat = tiersForKnownWindow(cfg, 1_000_000, null, null);
+    assert.strictEqual(listed.t2, 400_000, 'listed seat: 40% of 1M point');
+    assert.strictEqual(listedUpper.t2, listed.t2, 'seat lookup case-insensitive');
+    assert.strictEqual(unlisted.t2, 850_000, 'unlisted seat keeps t2_ratio default (85%)');
+    assert.strictEqual(noSeat.t2, unlisted.t2, 'no seat keeps default');
+    assert.deepStrictEqual({ ...listed, t2: 0 }, { ...unlisted, t2: 0 }, 'only t2 differs for the listed seat');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

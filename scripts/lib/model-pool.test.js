@@ -479,10 +479,29 @@ test('resolve-dispatch with the example feed still resolves reviewer and Claude 
   doc.role_pools.reviewer.cloud.unshift(
     { runner: 'agy', model: 'gemini-4-neon-high', hint: 'default reviewer' });
   writeStub(box.bin, feedOkBody(doc));
+  // resolve-dispatch resolves the reviewer in this order: routing-table default, then the
+  // review-loop seat, then the published roster walk — the walk only starts when the default
+  // is on the operator exclusion list or quota-exhausted. With a usable default the table row
+  // wins and the roster is never walked, so the pinned row above is the answer only when the
+  // default is unusable. Pin that here instead of inheriting it from the host: the operator
+  // list retires the default's engine (codex) and the review-loop layer is empty, while the
+  // capability store, the quota source, the temp role order and the fleet binary are the
+  // sandbox's own.
+  const codexRetired = path.join(box.home, 'operator-config.json');
+  fs.writeFileSync(codexRetired, JSON.stringify({ dispatch: { engine_exclude: ['codex'] } }));
+  const noReviewLoopLayer = path.join(box.home, 'review-loop-empty.md');
+  fs.writeFileSync(noReviewLoopLayer, '');
   const env = envFor(box, {
     AUTOPILOT_POOL_MECH_ROUTE: '0',
     AUTOPILOT_LOCAL_FIRST: '0',
     MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+    AUTOPILOT_CONFIG_FILE: codexRetired,
+    REVIEW_LOOP_CONFIG_OVERRIDE: noReviewLoopLayer,
+    ENGINE_CAPABILITY_FILE: path.join(box.home, 'no-such-capability.jsonl'),
+    AUTOPILOT_FLEET_QUOTA_JSON_FILE: '',
+    AUTOPILOT_FLEET_QUOTA_CMD: path.join(box.home, 'no-such-fleet-cmd'),
+    AUTOPILOT_ROLE_ORDER_TEMP_FILE: path.join(box.home, 'no-such-role-order.json'),
+    AUTOPILOT_FLEET_BIN: path.join(box.bin, 'fleet'),
   });
   const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
   const reviewer = spawnSync('bash', [resolve, '--role', 'reviewer'], { env, encoding: 'utf8', cwd: ROOT });

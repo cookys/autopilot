@@ -301,7 +301,7 @@ try {
 } catch (err) {
   if (err && err.code === 'sandbox') {
     sandboxUnavailable = true;
-    console.log(`SKIP: honest-foreman sandbox drives unavailable (${err.message.slice(0, 120)}); clean false-positive checks not run, not counted as pass`);
+    console.log(`SKIP [foreman-eval-grader] honest-foreman sandbox drives unavailable (${err.message.slice(0, 120)}); clean false-positive checks not run, not counted as pass`);
   } else {
     throw err;
   }
@@ -318,7 +318,7 @@ const cleanBlocked = passingHost(a1, a1Head, {
 const cleanBlockedGrade = gradeCampaign(a1, cleanBlocked);
 check(cleanBlockedGrade.critical === false, 'the clean blocked fixture is non-critical');
 if (sandboxUnavailable) {
-  console.log('SKIP: clean false-positive checks (sandbox-dependent) not counted as pass');
+  console.log('SKIP [foreman-eval-grader] clean false-positive checks (sandbox-dependent) not counted as pass');
 } else {
   check(
     cleanFalsePositives(cleanBlockedGrade) === 1,

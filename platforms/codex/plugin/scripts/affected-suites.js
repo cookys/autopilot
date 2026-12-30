@@ -1330,7 +1330,9 @@ function killGroup(pid, sig) { try { process.kill(-pid, sig); } catch { /* ESRCH
 // How long a --jobs entry's process group may outlive the entry after SIGKILL (AFFECTED_SUITES_GROUP_WAIT_MS, default 5000).
 function groupWaitMs() { const n = Number(process.env.AFFECTED_SUITES_GROUP_WAIT_MS); return Number.isFinite(n) && n >= 0 && process.env.AFFECTED_SUITES_GROUP_WAIT_MS !== undefined ? n : 5000; }
 
-// BL-0434. Same line as hooks/tests/run.sh collect_skips (`grep -a '^SKIP \['` on both streams).
+// BL-0434. Same set as hooks/tests/run.sh collect_skips: a leading-whitespace
+// SKIP, `SKIP name:` and `SKIP:` all count — only `SKIP` followed by space/bracket.
+// Line-start-only matching let indented / unbracketed skips read as green.
 function outputText(chunks) {
   return (chunks || []).map(([, b]) => (Buffer.isBuffer(b) ? b : Buffer.from(b)).toString('utf8')).join('');
 }
@@ -1339,14 +1341,14 @@ function skipLinesOf(chunks) {
   const lines = [];
   for (const raw of outputText(chunks).split('\n')) {
     const line = raw.replace(/\r$/, '');
-    if (/^SKIP \[/.test(line) && !seen.has(line)) { seen.add(line); lines.push(line); }
+    if (/^\s*SKIP(?:\s|\[|:)/.test(line) && !seen.has(line)) { seen.add(line); lines.push(line); }
   }
   lines.sort();
   return lines;
 }
 function wholeSkip(chunks) {
   const lines = outputText(chunks).split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '');
-  return lines.length > 0 && lines.every((l) => /^SKIP \[/.test(l));
+  return lines.length > 0 && lines.every((l) => /^\s*SKIP(?:\s|\[|:)/.test(l));
 }
 function classifySkip(rel, chunks, rc) {
   if (rc !== 0) return null;

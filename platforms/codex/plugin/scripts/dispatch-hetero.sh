@@ -18149,6 +18149,13 @@ WORKER_ENV_ALLOWLIST_BASE=(
   GIT_CONFIG_GLOBAL
   GIT_CONFIG_NOSYSTEM
   GIT_CEILING_DIRECTORIES
+  # Child lineage: overwritten by the rail just before spawn (parent = own
+  # run_id, depth = own depth + 1, worktree root only when managed), so the
+  # worker sees rail-computed values, never blindly inherited ones.
+  AUTOPILOT_PARENT_RUN_ID
+  AUTOPILOT_ROOT_RUN_ID
+  AUTOPILOT_WORKTREE_ROOT_RUN_ID
+  AUTOPILOT_DISPATCH_DEPTH
 )
 
 # Per-runner allowlists (forwarded ONLY for the active runner, only when set and non-empty):

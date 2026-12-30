@@ -1938,19 +1938,21 @@ test('BL-0434 a pass and a whole-run skip: the skip is not counted as failed or 
   } finally { r.cleanup(); }
 });
 
-test('BL-0434 negative control: no ^SKIP [ line means no skip report and exit 0', () => {
+test('BL-0434 indented and unbracketed SKIP lines count as skips (not green)', () => {
   const r = makeRepo({
     ...LAYOUT,
-    'hooks/tests/plain.test.sh': VAC_SH("printf '%s\\n' 'PASS: real assertion'\nexit 0\n"),
     'hooks/tests/word.test.sh': VAC_SH("printf '%s\\n' 'SKIP: no bracket' '  SKIP [indented] not at column 0'\nexit 0\n"),
+    'hooks/tests/plain2.test.sh': VAC_SH("printf '%s\\n' 'SKIP-ISH prose' 'SKIPPING ahead'\nexit 0\n"),
   });
   try {
-    for (const rel of ['hooks/tests/plain.test.sh', 'hooks/tests/word.test.sh']) {
-      const ran = runCli(r.dir, ['--run', '--files', rel]);
-      assert.strictEqual(ran.status, 0, `${rel}\n${ran.stdout}${ran.stderr}`);
-      assert.match(ran.stdout, /summary: 1 run, 0 failed\n/);
-      assert.doesNotMatch(ran.stdout, /skipped:|unverified/);
-    }
+    const word = runCli(r.dir, ['--run', '--files', 'hooks/tests/word.test.sh']);
+    assert.strictEqual(word.status, 1, word.stdout + word.stderr);
+    assert.match(word.stdout, /1 unverified: hooks\/tests\/word\.test\.sh/);
+    assert.match(word.stdout, /skipped: hooks\/tests\/word\.test\.sh: SKIP: no bracket/);
+    assert.match(word.stdout, /skipped: hooks\/tests\/word\.test\.sh:   SKIP \[indented\]/);
+    const plain = runCli(r.dir, ['--run', '--files', 'hooks/tests/plain2.test.sh']);
+    assert.strictEqual(plain.status, 0, plain.stdout + plain.stderr);
+    assert.doesNotMatch(plain.stdout, /skipped:|unverified/);
   } finally { r.cleanup(); }
 });
 

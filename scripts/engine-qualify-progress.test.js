@@ -31,7 +31,7 @@ const bwrapProbe = spawnSync('/usr/bin/bwrap',
   ['--die-with-parent', '--unshare-all', '--ro-bind', '/', '/', '--', 'true'],
   { encoding: 'utf8', timeout: 10_000 });
 if (bwrapProbe.error || bwrapProbe.status !== 0) {
-  process.stdout.write('SKIP engine-qualify-progress: bwrap cannot create a user namespace on this host (not a pass)\n');
+  process.stdout.write('SKIP [engine-qualify-progress] bwrap cannot create a user namespace on this host (not a pass)\n');
   process.exit(0);
 }
 

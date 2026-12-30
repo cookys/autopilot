@@ -223,7 +223,7 @@ function main() {
     '--dir', '/work', '--chdir', '/work', '--clearenv', '/bin/true',
   ], { encoding: 'utf8', timeout: 10_000 });
   if (sandboxProbe.error || sandboxProbe.status !== 0) {
-    process.stdout.write('SKIP engine-qualify-owner: reviewer sandbox isolation probe failed (bwrap cannot create a new namespace on this host); sandbox-dependent qualification cases were not run and do not count as passed\n');
+    process.stdout.write('SKIP [engine-qualify-owner] reviewer sandbox isolation probe failed (bwrap cannot create a new namespace on this host); sandbox-dependent qualification cases were not run and do not count as passed\n');
     if (assertions !== 59) throw new Error(`engine-qualify-owner: expected exactly 59 pre-sandbox assertions before SKIP, got ${assertions}`);
     process.stdout.write(`owner qualifier: ${assertions} pre-sandbox assertions passed\n`);
     return;

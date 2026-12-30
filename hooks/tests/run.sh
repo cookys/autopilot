@@ -718,7 +718,7 @@ collect_skips() {
   [ -f "$out" ] || return 0
   while IFS= read -r line; do
     SKIPPED_TESTS+=("$rel: $line")
-  done < <(grep -a '^SKIP \[' "$out" | sort -u)
+  done < <(grep -aE '^[[:space:]]*SKIP([[:space:]]|\[|:)' "$out" | sort -u)
 }
 
 # ── Real-store pollution guard ───────────────────────────────────────────────

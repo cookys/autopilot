@@ -312,7 +312,7 @@ function main() {
   if (refusal) {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     process.stdout.write(
-      `SKIP engine-qualify-brain.test.js: no brain administration is reachable on this host — ${refusal}\n`
+      `SKIP [engine-qualify-brain] no brain administration is reachable on this host — ${refusal}\n`
       + `SKIP IS NOT A PASS: ${assertions} sandbox-free assertions ran above; every sandbox-bound\n`
       + 'assertion (golden run, deviant candidates, strike fold, budget and transport outcomes) did\n'
       + 'NOT run, so this says nothing about whether a brain seat qualifies.\n');

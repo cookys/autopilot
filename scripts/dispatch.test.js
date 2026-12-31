@@ -55,7 +55,7 @@ test('missing file is rejected without dispatch', t => { const f = fixture(t); f
 const REMOTE = "echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01REMOTE' >&2\n";
 function remoteRail(t, body) { // first call runs `body` after the relay line, later calls commit
   const f = fixture(t); const rail = path.join(f.root, 'remote-rail.sh');
-  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nif [ "$(wc -l < "$CALLS")" -gt 1 ]; then printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; exit 0; fi\n${REMOTE}${body}\n`);
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nif [ "$(wc -l < "$CALLS")" -gt 1 ]; then printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; exit 0; fi\necho offloaded >> "$AUTOPILOT_ENTRY_STATE_FILE"\n${REMOTE}${body}\n`);
   f.env.DISPATCH_ENTRY_RAIL = rail; return f;
 }
 test('a relayed run past the idle limit is waited for, not redispatched', t => {
@@ -68,7 +68,7 @@ test('a relayed run that really failed still moves to the next engine', t => {
 });
 test('a relay that lands just as the idle stop fires is not redispatched', t => {
   const f = fixture(t); const rail = path.join(f.root, 'race-rail.sh');
-  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\ntrap '${REMOTE.trim().replace(/'/g, '"')}; echo "{\\"status\\":\\"failure\\"}"; exit 1' TERM\nsleep 5 &\nwait\n`);
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\ntrap 'echo offloaded >> "$AUTOPILOT_ENTRY_STATE_FILE"; ${REMOTE.trim().replace(/'/g, '"')}; echo "{\\"status\\":\\"failure\\"}"; exit 1' TERM\nsleep 5 &\nwait\n`);
   f.env.DISPATCH_ENTRY_RAIL = rail; const r = f.run();
   assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
 });
@@ -98,6 +98,60 @@ test('reason falls back to the status string when the result carries no error', 
 });
 test('dirty main checkout is reported and does not block dispatch', t => { const f = fixture(t, ['committed']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'dirty\n'); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /主 checkout 有未提交變更（\d+ 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工/); assert.equal(f.calls().length, 1); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
+test('idle stop says so as the reason; cleanup notes are never the failure reason', t => {
+  // Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the rail's lock cleanup prints last on stderr, and that line was
+  // reported as why the attempt failed and handed to the next engine.
+  const note = 'digest-lock: could not verify holder of digest:X; leaving lock untouched (list query failed or the row is not ours)';
+  const run = (body) => {
+    const f = fixture(t, ['sleep', 'committed']);
+    const rail = path.join(f.root, 'rail-note.sh');
+    fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\n${body}\n`);
+    const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '1200' }, encoding: 'utf8', timeout: 15000 });
+    return { r, prompt: fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8') };
+  };
+  const ok = `printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'`;
+  const idle = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then trap 'echo "${note}" >&2; exit 143' TERM; sleep 8 & wait; fi\n${ok}`);
+  assert.equal(idle.r.status, 0, idle.r.stdout + idle.r.stderr);
+  assert.match(idle.prompt, /## 上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/);
+  assert.doesNotMatch(idle.prompt, /digest-lock/);
+  const died = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then echo 'engine exploded' >&2; echo '${note}' >&2; echo 'digest-lock: could not release digest:X; the TTL expires it' >&2; exit 1; fi\n${ok}`);
+  assert.match(died.prompt, /## 上次失敗原因（換引擎重派）\nengine exploded\n/);
+});
+// Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the idle stop judges a local worktree. A forwarded run has none here,
+// and a tip verify changes nothing in it, so neither may be stopped for being quiet.
+function quietRail(t, body, idleMs = 1200) {
+  const f = fixture(t, []);
+  const rail = path.join(f.root, 'rail-quiet.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\ndone_ok() { printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; }\nif [ "$(wc -l < "$CALLS")" != 1 ]; then done_ok; exit 0; fi\nmark() { printf '%s\\n' "$1" > "$AUTOPILOT_ENTRY_STATE_FILE"; }\n${body}\n`);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: String(idleMs) }, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return f;
+}
+const stoppedAsIdle = f => { assert.equal(f.calls().length, 2); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /上次失敗原因（換引擎重派）\n0\.0\d 分鐘沒改動\n/); };
+test('a forwarded run is not stopped for having no local changes', t => {
+  const f = quietRail(t, `mark offloaded\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('a local run in its tip verify is not idle', t => {
+  const f = quietRail(t, `mark "verify_until=$(( $(date +%s) + 60 ))"\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('an offload line on stderr does not exempt a quiet run', t => {
+  stoppedAsIdle(quietRail(t, `echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01TASK' >&2\nsleep 8; done_ok`));
+});
+test('a verify mark that has expired does not exempt a quiet run', t => {
+  // the manifest stamp is what an engine or a mark nobody cleared could leave behind
+  stoppedAsIdle(quietRail(t, `mf="$PWD/.git/quiet.manifest.json"; printf '{"worktree":"%s","verify_started_epoch":1}\\n' "$PWD" > "$mf"; echo "dispatch-hetero: run_id=x manifest=$mf log=x" >&2\nmark verify_until=1\nsleep 8; done_ok`));
+});
+// two candidate worktrees, each with the manifest the rail would write for it
+const trees = `w() { git init -q "$PWD/$1"; printf '{"worktree":"%s"}\\n' "$PWD/$1" > "$PWD/$1.manifest.json"; }\nat() { mark "manifest=$PWD/$1.manifest.json"; }\nbusy() { for i in $(seq 16); do echo $i > "$1/f$i"; sleep 0.3; done; }\n`;
+test('a manifest line on stderr does not move the worktree the entry watches', t => {
+  stoppedAsIdle(quietRail(t, `${trees}w real; w fake; at real\necho "dispatch-hetero: run_id=x manifest=$PWD/fake.manifest.json log=x" >&2\nbusy fake; done_ok`, 2000));
+});
+test('after the rail moves to another candidate the entry watches that worktree', t => {
+  const f = quietRail(t, `${trees}w one; w two; at one\nsleep 0.5; at two\nbusy two; done_ok`, 2000);
+  assert.equal(f.calls().length, 1);
+});
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
 test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });

@@ -1844,6 +1844,9 @@ _reexec_self_after_lock_release() {
   [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
   _BOUNDARY_DETAIL_DIR=""
   declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop
+  # exec skips the EXIT cleanup, so the seal dirs / key proxy this process owns
+  # must be reaped here — the successor creates its own fresh ones.
+  declare -F reap_sandbox_config_dir >/dev/null 2>&1 && reap_sandbox_config_dir || true
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   [ -z "${_ENTRY_STATE_FILE:-}" ] || export AUTOPILOT_ENTRY_STATE_FILE="$_ENTRY_STATE_FILE"
   exec "$0" "$@" < /dev/null
@@ -23907,7 +23910,7 @@ detached_main() {
   # prompt copy: a TERM before the tail (or a failed prompt cp, where the temp is still
   # PROMPT_FILE) must still leave no dispatch-hetero-scaffold-prompt-* in the temp root
   # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
-  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true; declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true' EXIT
+  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true; declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true; declare -F reap_sandbox_config_dir >/dev/null 2>&1 && reap_sandbox_config_dir || true' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -24507,6 +24510,19 @@ dispatch_detached_run() {
   local _detach_parent_starttime
   _detach_parent_starttime="$(_proc_stat_start_ppid "$$" 2>/dev/null || true)"
   _detach_parent_starttime="${_detach_parent_starttime%% *}"
+  # The seal dirs / key proxy are already in the state file. Give them up BEFORE
+  # the spawn, same as the build-output leaf: a parent interrupted between spawn
+  # and hand-over must not reap what the child is still using. Restored after
+  # the wait, when the child is gone.
+  local _seal_handover_tmp="${SANDBOX_TMP:-}" _seal_handover_tmp_set=0
+  [ -n "${SANDBOX_TMP+x}" ] && _seal_handover_tmp_set=1
+  local _seal_handover_pid="${EXAM_KEY_PROXY_PID:-}" _seal_handover_pid_set=0
+  [ -n "${EXAM_KEY_PROXY_PID+x}" ] && _seal_handover_pid_set=1
+  local _seal_handover_dir="${EXAM_KEY_PROXY_DIR:-}" _seal_handover_dir_set=0
+  [ -n "${EXAM_KEY_PROXY_DIR+x}" ] && _seal_handover_dir_set=1
+  local _seal_handover_sock="${EXAM_KEY_PROXY_SOCK_DIR:-}" _seal_handover_sock_set=0
+  [ -n "${EXAM_KEY_PROXY_SOCK_DIR+x}" ] && _seal_handover_sock_set=1
+  SANDBOX_TMP="" EXAM_KEY_PROXY_PID="" EXAM_KEY_PROXY_DIR="" EXAM_KEY_PROXY_SOCK_DIR=""
   # The build output leaf is already in the state file. Give it up BEFORE the spawn: a signal
   # between spawn and hand-over would let the parent reap what the child is writing into.
   # Restored after the wait, when the child is gone (or never started).
@@ -24576,6 +24592,20 @@ dispatch_detached_run() {
   DIGEST_LOCK_NAME=""
   DIGEST_LOCK_HOLDER=""
   wait "$child"; local wait_rc=$?
+  # The child is gone: restore the seal hand-over exactly as the parent had it
+  # (set-ness included), then reap only what the child left behind.
+  if [ "$_seal_handover_tmp_set" -eq 1 ]; then SANDBOX_TMP="$_seal_handover_tmp"; else unset SANDBOX_TMP; fi
+  if [ "$_seal_handover_pid_set" -eq 1 ]; then EXAM_KEY_PROXY_PID="$_seal_handover_pid"; else unset EXAM_KEY_PROXY_PID; fi
+  if [ "$_seal_handover_dir_set" -eq 1 ]; then EXAM_KEY_PROXY_DIR="$_seal_handover_dir"; else unset EXAM_KEY_PROXY_DIR; fi
+  if [ "$_seal_handover_sock_set" -eq 1 ]; then EXAM_KEY_PROXY_SOCK_DIR="$_seal_handover_sock"; else unset EXAM_KEY_PROXY_SOCK_DIR; fi
+  local _seal_left_behind=0
+  [ -n "$_seal_handover_tmp" ] && [ -e "$_seal_handover_tmp" ] && _seal_left_behind=1
+  [ -n "$_seal_handover_dir" ] && [ -e "$_seal_handover_dir" ] && _seal_left_behind=1
+  [ -n "$_seal_handover_sock" ] && [ -e "$_seal_handover_sock" ] && _seal_left_behind=1
+  [ -n "$_seal_handover_pid" ] && kill -0 "$_seal_handover_pid" 2>/dev/null && _seal_left_behind=1
+  if [ "$_seal_left_behind" -eq 1 ]; then
+    declare -F reap_sandbox_config_dir >/dev/null 2>&1 && reap_sandbox_config_dir || true
+  fi
   # The child is gone: a leaf it left behind (SIGKILL) is this parent's to reap again.
   SANDBOX_BUILD_OUT_DIR="$_bo_handover"
   [ -z "$_bo_handover" ] || [ ! -e "$_bo_handover" ] || sandbox_build_out_cleanup || true

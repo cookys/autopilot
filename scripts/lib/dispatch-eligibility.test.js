@@ -384,3 +384,11 @@ test('countOptin counts in+unmarked as marked, out+weird as skipped', () => {
   const rows = [row({ refill_ok: true }), row({}), row({ refill_ok: false }), row({ refill_ok: 'true' }), null, { id: 'short' }]
   assert.deepEqual(countOptin(rows, new Map()), { marked: 2, skipped: 2 })
 })
+
+// A pin never starts a waiting ticket, queued or not (the pre-unification pin refused it too).
+test('pinned: a queued ticket with a typed wait is refused', () => {
+  const shown = { state: 'queued', waiting_on: { raw: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }, title: 't', to: '' }
+  const v = pinnedEligibility(shown, row({ state: 'queued', waiting_on: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }), CTX)
+  assert.equal(v.ok, false)
+  assert.equal(v.reason, 'waiting_on')
+})

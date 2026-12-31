@@ -206,7 +206,9 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
     row = { ...shown, ...queueRow, state: live.state, waiting_on: live.waiting_on, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
-  return eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })
+  const v = eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })
+  // A pin names one ticket: it never starts one that is still waiting, whatever its state.
+  return v.ok && hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
 function countOptin(rows, list) {

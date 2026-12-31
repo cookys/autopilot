@@ -443,7 +443,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   // One prompt file per attempt (01MB34Q1 item 1): when the previous attempt failed
   // with a retryable status, the next engine's question carries the previous reason
   // verbatim, so the redispatch is not blind.
-  const basePrompt = text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n';
+  const basePrompt = text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- 任務書要求 git fetch、git pull 或其他要連網的更新，沙箱裡做不到就跳過：以工作樹目前的 HEAD 為底版照樣改、照樣交件，不要因此停下或回 NO_OP。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n';
   const attempts = [];
   const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON', 'precondition_failed', 'boundary_rejected'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];

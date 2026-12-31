@@ -130,6 +130,26 @@ dispatch_brief_header_json() {
   return 0
 }
 
+# dispatch_brief_title [prompt-file]  prints the task brief's title for the wrapper commit BODY (BL-0487): a `[title: ...]`
+# line, else the first markdown `# ` heading, else the first non-blank line that is not a `Key: value` header, all within
+# the first 20 lines. The repo is public, so the text goes through lib/personal-data-patterns redact (home paths, host
+# names, e-mail, private IPs, credential shapes); cut at 120 characters. Any failure prints nothing (title omitted).
+dispatch_brief_title() {
+  local pf="${1:-}" d="${BASH_SOURCE[0]%/*}"
+  [ -n "$pf" ] && [ -r "$pf" ] || return 0
+  node -e '
+    const fs = require("fs");
+    const { redact } = require(require("path").resolve(process.argv[1], "personal-data-patterns.js"));
+    const lines = fs.readFileSync(process.argv[2], "utf8").split(/\r?\n/).slice(0, 20).map((l) => l.trim());
+    const pick = (re) => { for (const l of lines) { const m = l.match(re); if (m && m[1].trim()) return m[1].trim(); } return ""; };
+    const title = pick(/^\[title:\s*(.*)\]$/i) || pick(/^#\s+(.+)$/)
+      || pick(/^(?!(?:Engine|Role|Lane|Size|Used-by|Fleet-Task)\s*:)([^#\[].*)$/i);
+    const clean = redact(title).text.replace(/[\x00-\x1f\x7f]/g, " ").trim();
+    process.stdout.write(Array.from(clean).slice(0, 120).join(""));
+  ' "$d" "$pf" 2>/dev/null || true
+  return 0
+}
+
 # dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|S_compile|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
 # then $AUTOPILOT_TASK_SIZE, then the brief header Size (from the given header json, else parsed from the file). Anything outside the five
 # values is "" (never guessed, no case folding for env; a header size is upper-cased first). A non-empty env always decides: an invalid

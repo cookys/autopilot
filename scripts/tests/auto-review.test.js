@@ -385,12 +385,24 @@ test('work writes: absent by default, present with AUTOPILOT_AUTO_REVIEW_WORK=1'
   assert.ok(verbs.findIndex((v) => v.includes('task comment')) < verbs.findIndex((v) => v.includes('--step merge')), verbs.join('\n'));
 });
 
+test('a refused comment is reported and frees the marker, so the same head can be retried', (t) => {
+  const fx = makeFixture(t);
+  const refusing = writeExecutable(path.join(fx.root, 'bin', 'fleet-refuse'), '#!/bin/sh\n[ "$2" = comment ] && { echo "refused: task_terminal" >&2; exit 1; }\nexit 1\n');
+  const lost = runAutoReview(fx, { FAKE_POOL_LINES: POOL_CROSS, FLEET_BIN: refusing });
+  assert.equal(lost.json.outcome, 'ship');
+  assert.match(lost.json.write_failed, /task_terminal/);
+  const again = runAutoReview(fx, { FAKE_POOL_LINES: POOL_CROSS });
+  assert.equal(again.json.outcome, 'ship');
+  assert.equal(commentTexts(fx).length, 1);
+});
+
 test('bad arguments exit 2', (t) => {
   const fx = makeFixture(t);
   const missing = spawnSync(process.execPath, [AUTO_REVIEW_JS, '--task', TASK_ID], { encoding: 'utf8', env: fx.env });
   assert.equal(missing.status, 2);
   const badHead = runAutoReview(fx, {}, { '--head': 'not-a-sha' });
   assert.equal(badHead.status, 2);
+  assert.equal(badHead.json.outcome, 'bad_args');
   const unknown = spawnSync(process.execPath, [AUTO_REVIEW_JS, '--task', TASK_ID, '--nope', 'x'], { encoding: 'utf8', env: fx.env });
   assert.equal(unknown.status, 2);
 });

@@ -151,7 +151,10 @@ function specText(task) {
     if (doc && typeof doc === 'object' && doc.task && typeof doc.task === 'object') doc = doc.task;
     const title = typeof doc.title === 'string' ? doc.title.trim() : '';
     const body = typeof doc.body === 'string' ? doc.body : (typeof doc.description === 'string' ? doc.description : '');
-    const rawItems = Array.isArray(doc.done_when_items) ? doc.done_when_items : (Array.isArray(doc.done_when) ? doc.done_when : []);
+    const rawItems = [
+      ...(Array.isArray(doc.done_when_items) ? doc.done_when_items : []),
+      ...(Array.isArray(doc.done_when) ? doc.done_when : (typeof doc.done_when === 'string' ? [doc.done_when] : [])),
+    ];
     const items = rawItems
       .map((it) => (typeof it === 'string' ? it : (it && typeof it.text === 'string' ? it.text : '')))
       .map((t) => t.trim())
@@ -173,20 +176,29 @@ function specText(task) {
 
 // ---- fleet writes (always through seatWrite, never `fleet` directly) ------------------
 
-function taskComment(task, text) {
+// A refused (not parked) write is logged with its text. A lost comment also frees the marker
+// (main), so a second run for this head reviews and comments again.
+function writeRow(argv, purpose) {
+  let res;
   try {
-    return seatWrite({ argv: ['task', 'comment', task, text], purpose: 'auto_review' });
+    res = seatWrite({ argv, purpose });
   } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
+    res = { ok: false, error: String((e && e.message) || e) };
   }
+  if (!res || !res.ok) {
+    const error = String((res && res.error) || 'write failed');
+    process.stderr.write(`auto-review: write failed (${error}): ${argv.join(' ')}\n`);
+    if (argv[1] === 'comment') ctx.commentFailed = error;
+  }
+  return res;
+}
+
+function taskComment(task, text) {
+  return writeRow(['task', 'comment', task, text], 'auto_review');
 }
 
 function workWrite(argv) {
-  try {
-    return seatWrite({ argv, purpose: 'auto_review_work' });
-  } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
-  }
+  return writeRow(argv, 'auto_review_work');
 }
 
 // ---- review result parsing -----------------------------------------------------------
@@ -210,7 +222,7 @@ function parseReviewJson(stdout) {
 // ---- the run --------------------------------------------------------------------------
 
 // Marker state, shared between run() and main() (main writes the final outcome last).
-const ctx = { markerPath: null, markerCreated: false };
+const ctx = { markerPath: null, markerCreated: false, commentFailed: '' };
 
 function stateDir() {
   return process.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR
@@ -363,6 +375,7 @@ function main() {
   if (parsed.error) {
     process.stderr.write(`auto-review: ${parsed.error}\n`);
     process.stderr.write('usage: node scripts/auto-review.js --task <id> --repo-root <dir> --branch <b> --head <40-hex> --base <ref> --impl-model <m> --impl-runner <r>\n');
+    process.stdout.write(`${JSON.stringify({ outcome: 'bad_args', error: parsed.error })}\n`);
     process.exitCode = 2;
     return;
   }
@@ -377,7 +390,10 @@ function main() {
     result = { outcome: 'no_verdict', task: args.task, branch: args.branch, head12: args.head.slice(0, 12), reason };
     taskComment(args.task, `[auto-review] 未審 ${args.branch} ${args.head.slice(0, 12)}：${collapse(reason, 200)}。`);
   }
-  if (ctx.markerCreated && ctx.markerPath) {
+  if (ctx.commentFailed) result.write_failed = ctx.commentFailed;
+  if (ctx.markerCreated && ctx.markerPath && ctx.commentFailed) {
+    try { fs.rmSync(ctx.markerPath, { force: true }); } catch { /* best effort */ }
+  } else if (ctx.markerCreated && ctx.markerPath) {
     try { fs.writeFileSync(ctx.markerPath, JSON.stringify({ ...result, finished_ms: Date.now() })); } catch { /* best effort */ }
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);

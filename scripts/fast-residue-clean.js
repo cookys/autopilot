@@ -4,7 +4,14 @@
 // Usage:
 //   node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]...
 //     [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>]
-//     [--remote-dir <dir>]...
+//     [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...
+//
+// --skip-unreadable-foreign-procs-under <dir> (PM ruling, 01MB2KGM): on a shared
+// host a non-root run can never read the fd/maps of other users' processes, so by
+// default nothing is ever eligible. For candidates under <dir> that nobody wrote
+// for 24 hours, such a process is judged only by what is readable (command line,
+// cwd, root, exe); any mention of the path still keeps the item. Everywhere else
+// the default holds. The summary reports how many were skipped (foreignProcsSkipped).
 //
 // Default is list-only. Only --delete removes anything. Every check that
 // errors, times out, is unreadable, or has an unexpected format keeps the
@@ -33,9 +40,10 @@ const SKIP_DIRS = new Set(['node_modules', '.codex', '.gemini', '.ssh', '.git'])
 const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock', 'shallow', 'info/grafts'];
 const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
 const HEX40 = /^[0-9a-f]{40}$/;
+const foreignProcs = { under: [], minIdleMin: 24 * 60, skipped: new Set() };
 
 function usage() {
-  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]...\n');
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...\n');
   process.exit(2);
 }
 
@@ -48,6 +56,7 @@ function parseArgs(argv) {
     else if (a === '--borrow-root') opts.borrowRoots.push(need());
     else if (a === '--remote-dir') opts.remoteDirs.push(need());
     else if (a === '--delete') opts.delete = true;
+    else if (a === '--skip-unreadable-foreign-procs-under') foreignProcs.under.push(path.resolve(need()));
     else if (a === '--min-idle-min') { const n = Number(need()); if (!Number.isFinite(n) || n < 0) usage(); opts.minIdleMin = n; }
     else if (a === '--audit') opts.audit = need();
     else if (a === '--only') opts.only = need();
@@ -616,6 +625,7 @@ function blocks(pid) {
 }
 
 function checkInUse(cand) {
+  let lenient = null; // decided once per call, only when a foreign process is unreadable
   let pids = [];
   try { pids = fs.readdirSync(procRoot()).filter((n) => /^\d+$/.test(n)).map(Number); }
   catch { return { ok: false, reason: 'unknown:proc' }; }
@@ -649,6 +659,13 @@ function checkInUse(cand) {
       return null;
     };
     if (st && uidOf(pid, st) !== uid) {
+      // null = carry on (--skip-unreadable-foreign-procs-under), otherwise fail closed.
+      const unknownForeign = () => {
+        if (lenient === null) lenient = foreignProcs.under.some((d) => d !== cand.path && inside(d, cand.path)) && checkIdle(cand, foreignProcs.minIdleMin).ok;
+        if (!lenient) return { ok: false, reason: 'unknown:in-use-proc' };
+        foreignProcs.skipped.add(pid);
+        return null;
+      };
       // Other user's process: its cwd, root, exe, open fds and mappings can
       // all sit inside the candidate, so probe all of them. Exempt only init
       // itself (pid 1) and kernel threads (ppid 2 with no userspace cmdline,
@@ -663,23 +680,23 @@ function checkInUse(cand) {
       for (const name of ['cwd', 'root', 'exe']) {
         const res = probeLink(name);
         if (res === 'inuse') return { ok: false, reason: 'in-use' };
-        if (res === 'unreadable') return { ok: false, reason: 'unknown:in-use-proc' };
+        if (res === 'unreadable') { const u = unknownForeign(); if (u) return u; }
       }
       // fd/*
       let fdEntries = null;
       try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
-      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no fd dir */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; else continue; }
+      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no fd dir */ } else if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } else continue; }
       if (fdEntries) {
         for (const fd of fdEntries) {
           try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
-          catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+          catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } }
         }
       }
       // maps
       try {
         const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
         if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
-      } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no maps */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+      } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no maps */ } else if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } }
       continue;
     }
     for (const name of ['cwd', 'root', 'exe']) {
@@ -776,7 +793,12 @@ function collectBorrowAndRefs(roots, candidates) {
   const visit = (dir) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    catch (e) {
+      // A root we cannot list hides everything under it, even if it vanished mid-run.
+      const isRoot = roots.includes(dir);
+      if (isRoot || e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e), ...(isRoot ? { global: true } : {}) });
+      return;
+    }
     // alternates for this dir (bare: objects/, clone: .git/objects/)
     const altLocations = [
       { file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') },
@@ -790,13 +812,13 @@ function collectBorrowAndRefs(roots, candidates) {
       // fails the run closed.
       if (lstatOrNull(altFile) === null) continue;
       const txt = readTextOrNull(altFile);
-      if (txt === null) { scanErrors.push({ path: altFile, error: 'unreadable' }); continue; }
+      if (txt === null) { scanErrors.push({ path: altFile, error: 'unreadable', global: true }); continue; }
       for (const line of txt.split('\n')) {
         const t = line.trim(); if (!t) continue;
         const resolved = path.resolve(objectsDir, t);
         let real = resolved;
         try { real = fs.realpathSync(resolved); }
-        catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') { scanErrors.push({ path: altFile, error: 'alternate-unresolvable' }); continue; } }
+        catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') { scanErrors.push({ path: altFile, error: 'alternate-unresolvable', global: true }); continue; } }
         alternates.push({ borrower: dir, targetReal: real });
       }
     }
@@ -825,7 +847,7 @@ function collectBorrowAndRefs(roots, candidates) {
     }
   };
   for (const r of roots) {
-    if (!isDir(r)) { scanErrors.push({ path: r, error: 'ENOENT' }); continue; }
+    if (!isDir(r)) { scanErrors.push({ path: r, error: 'ENOENT', global: true }); continue; }
     visit(r);
   }
   // commondir references from discovered candidates' gitDirs
@@ -835,6 +857,13 @@ function collectBorrowAndRefs(roots, candidates) {
     if (cd && cd.trim()) refs.push({ source: path.join(cand.gitDir, 'commondir'), target: path.resolve(cand.gitDir, cd.trim()) });
   }
   return { alternates, refs, scanErrors, durationMs: Date.now() - startedAt };
+}
+// A directory that cannot be read keeps only the candidates it overlaps (it is
+// inside the candidate, or the candidate is inside it); everything else is still
+// judged. Errors marked `global` keep the whole run: an alternates file we cannot
+// read names an unknown victim, and a missing or unreadable root hides all of it.
+function scanErrorFor(cand, scanErrors) {
+  return scanErrors.find((e) => e.global || inside(cand.path, e.path) || inside(e.path, cand.path)) || null;
 }
 function checkBorrowed(cand, borrowScan) {
   for (const a of borrowScan.alternates) {
@@ -901,12 +930,12 @@ function main() {
   const borrowScan = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
   ctx.borrowScan = borrowScan;
   scanErrors.push(...borrowScan.scanErrors);
-  const globalAbort = scanErrors.length > 0;
 
   const results = [];
   for (const cand of found) {
-    const ev = globalAbort && cand.type !== 'bare' && cand.type !== 'other'
-      ? { verdict: 'keep', reason: 'scan-error', head: null, remote: null }
+    const err = cand.type !== 'bare' && cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
+    const ev = err
+      ? { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null }
       : evaluate(cand, ctx);
     results.push({ ...cand, ...ev });
   }
@@ -919,6 +948,7 @@ function main() {
       const lines = results.map((r) => JSON.stringify({
         path: r.path, type: r.type, verdict: r.verdict, reason: r.reason,
         head: r.head ?? null, remote: r.remote ?? null, bytes: r.bytes,
+        ...(r.blockedBy ? { blockedBy: r.blockedBy } : {}),
       }));
       fs.writeFileSync(opts.listOut, lines.length ? lines.join('\n') + '\n' : '');
     } catch (e) { process.stderr.write(`fast-residue-clean: cannot write --list-out: ${e.message}\n`); releaseLock(); process.exit(1); }
@@ -933,7 +963,7 @@ function main() {
     catch { auditBlocked = true; }
   }
 
-  if (opts.delete && !globalAbort) {
+  if (opts.delete) {
     for (const res of eligible) {
       if (auditBlocked) break;
       if (only && !only.has(res.path)) continue;
@@ -943,8 +973,10 @@ function main() {
       // removed. A scan error keeps the rest of the batch.
       {
         const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
-        scanErrors.push(...fresh.scanErrors);
-        if (fresh.scanErrors.length) break;
+        const known = new Set(scanErrors.map((e) => e.path));
+        scanErrors.push(...fresh.scanErrors.filter((e) => !known.has(e.path)));
+        if (fresh.scanErrors.some((e) => e.global)) break;
+        if (scanErrorFor(res, fresh.scanErrors)) { failed++; continue; }
         ctx.borrowScan = fresh;
       }
       // Every gate runs again right before this item is removed. The
@@ -984,7 +1016,10 @@ function main() {
     failed,
     freedBytes,
     kept,
-    scanErrors: scanErrors.slice(0, 10),
+    scanErrorCount: scanErrors.length,
+    scanErrors: scanErrors.slice(0, 50),
+    borrowScanMs: borrowScan.durationMs,
+    foreignProcsSkipped: foreignProcs.skipped.size,
   };
   if (opts.delete && opts.audit && !auditBlocked) {
     try { appendJsonl(opts.audit, summary); } catch (e) { process.stderr.write(`fast-residue-clean: audit summary write failed: ${e.message}\n`); }

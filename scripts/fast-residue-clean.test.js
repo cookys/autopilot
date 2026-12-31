@@ -677,6 +677,95 @@ test('fixture pid list without pid 1 does not fail the run closed', (t) => {
 // end up holding the lock, and a lock that changed hands to a live holder
 // must never be deleted.
 
+// 01MB2KGM: one unreadable directory used to keep every candidate.
+const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+// Call before makeBase: hooks run in order, and makeBase's cleanup needs the modes back.
+function lockDirs(t) {
+  const dirs = [];
+  t.after(() => { for (const d of dirs) { try { fs.chmodSync(d, 0o755); } catch { /* gone */ } } });
+  return (dir) => { fs.mkdirSync(dir, { recursive: true }); dirs.push(dir); fs.chmodSync(dir, 0o000); };
+}
+
+test('an unreadable directory keeps only what it overlaps; the rest is still deleted', { skip: asRoot }, (t) => {
+  const lockDir = lockDirs(t);
+  const base = makeBase(t);
+  const good = clone(base, 'good');
+  const outer = clone(base, 'outer');
+  fs.writeFileSync(path.join(outer, '.git', 'info', 'exclude'), 'locked/\n');
+  const inner = path.join(outer, 'locked');
+  lockDir(inner);
+  const beside = path.join(base.scanRoot, 'beside-locked');
+  lockDir(beside);
+  const { summary, list } = runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(good), false, 'a readable clean clone is deleted');
+  assert.equal(fs.existsSync(outer), true, 'the clone holding the unreadable dir stays');
+  const kept = list.find((e) => e.path === outer);
+  assert.equal(kept.reason, 'scan-error');
+  assert.equal(kept.blockedBy, inner, 'the list names the directory that blocked it');
+  assert.equal(summary.deleted, 1);
+  assert.ok(summary.scanErrors.some((e) => e.path === beside && e.error === 'EACCES'));
+});
+
+test('a missing or unreadable borrow root still keeps everything', { skip: asRoot }, (t) => {
+  const lockDir = lockDirs(t);
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const locked = path.join(base.base, 'borrow-locked');
+  lockDir(locked);
+  for (const dir of [path.join(base.base, 'no-such-dir'), locked]) {
+    const { summary, list } = runCleanDelete(base, ['--borrow-root', dir], {}, t);
+    assert.equal(summary.deleted, 0);
+    assert.equal(list.find((e) => e.path === c).reason, 'scan-error');
+    assert.equal(fs.existsSync(c), true);
+  }
+});
+
+test('an unreadable alternates file still keeps everything (unknown victim)', { skip: asRoot }, (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const other = clone(base, 'other');
+  const alt = path.join(other, '.git', 'objects', 'info', 'alternates');
+  fs.writeFileSync(alt, path.join(c, '.git', 'objects') + '\n');
+  fs.chmodSync(alt, 0o000);
+  const { summary } = runCleanDelete(base, [], {}, t);
+  assert.equal(summary.deleted, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+function ageTree(dir, hours) {
+  const at = new Date(Date.now() - hours * 3600000);
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) ageTree(p, hours); else fs.lutimesSync(p, at, at);
+  }
+  fs.utimesSync(dir, at, at);
+}
+
+test('--skip-unreadable-foreign-procs-under: only under that dir, idle 24h, and never when the path is mentioned', { skip: asRoot }, (t) => {
+  const uid = process.getuid() + 1;
+  const cases = [
+    { name: 'old and under', deleted: 1 },
+    { name: 'written recently', hours: 2, deleted: 0 },
+    { name: 'outside the dir', under: 'elsewhere', deleted: 0 },
+    { name: 'command line names it', cmd: true, deleted: 0 },
+    { name: 'cwd inside it', cwd: true, deleted: 0 },
+    { name: 'flag absent', flag: false, deleted: 0 },
+  ];
+  for (const k of cases) {
+    const base = makeBase(t);
+    const c = clone(base, 'clone1');
+    ageTree(c, k.hours ?? 30);
+    const fix = makeProcFixture(t, { uids: { 4300: uid } });
+    fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00' + (k.cmd ? c + '\x00' : ''), cwd: k.cwd ? c : '/', root: '/', exe: '/bin/job', fdMode: 0o000 });
+    const flag = k.flag === false ? [] : ['--skip-unreadable-foreign-procs-under', k.under ? path.join(base.base, k.under) : base.scanRoot];
+    const { summary } = runCleanDelete(base, flag, fix.env, t);
+    assert.equal(summary.deleted, k.deleted, k.name);
+    assert.equal(fs.existsSync(c), k.deleted === 0, k.name);
+    if (k.deleted) assert.equal(summary.foreignProcsSkipped, 1);
+  }
+});
+
+
 const DEAD_PID = '2147483647'; // kill(pid, 0) -> ESRCH
 
 // acquireLock signals "held" with process.exit, which must not end the test

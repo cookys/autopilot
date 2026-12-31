@@ -678,7 +678,7 @@ trap 'cleanup_test_tmp' EXIT
 # A: the state check is the only thing naming the waiting ticket. Remove it and the
 # ticket falls through unnamed (its state is not open/queued, so it is still dropped,
 # but silently — the reasons list loses state_waiting).
-sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (state === 'waiting') return { ok: false, reason: 'state_waiting' }|if (false) return { ok: false, reason: 'state_waiting' }|"
+sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (state === 'waiting') {|if (false) {|"
 if cmp -s "$ELIG_JS" "$MUT_ELIG"; then
   fail 'caseX: state mutant identical to the real module (mutation anchor missed)'
 else

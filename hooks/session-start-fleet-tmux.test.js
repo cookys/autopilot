@@ -233,6 +233,17 @@ test('pm-interim too large for the budget: drop line plus read hint', () => {
   } finally { f.cleanup(); }
 });
 
+test('pm-interim.sh printing past the pipe buffer still leaves the read reminder', () => {
+  const f = baseFixture();
+  try {
+    const overrides = fakeFleetHooks(f, "#!/bin/sh\nhead -c 70000 /dev/zero | tr '\\0' 'x'\n");
+    const context = runContext(f, 'startup', overrides);
+    assert.ok(context.split('\n').includes('PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md'), context);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('pm-interim: no room for the full drop text still leaves the read reminder', () => {
   const { fitInjection } = require('./session-start.js');
   const hint = '\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n';

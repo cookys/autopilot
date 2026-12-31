@@ -540,6 +540,7 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
 // noncompact-byte-budget): startup, resume, compact and clear are all measured on the FINAL composed string
 // in UTF-8 bytes, at this one site. compose's own limit compares character lengths, which under-counts CJK.
 const INJECT_MAX_BYTES = 2400;
+const PM_INTERIM_HINT = 'PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md';
 
 // source=compact only (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): after a compaction the harness's own
 // continuation note tells the model to read the full transcript log; a subagent once followed it and
@@ -606,11 +607,11 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
         const isPmInterim = x.name === 'pm-interim';
         // A dropped pm-interim still tells the seat where to read the directive.
         const dropText = isPmInterim
-          ? `\n${dropLine(x.name, n)}\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n`
+          ? `\n${dropLine(x.name, n)}\n${PM_INTERIM_HINT}\n`
           : dropLine(x.name, n);
         const dl = bytes(isPmInterim ? dropText : dropText + '\n');
         // No room for the full drop text: the read reminder outranks the byte count.
-        const hintOnly = '\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n';
+        const hintOnly = `\n${PM_INTERIM_HINT}\n`;
         const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
         if (pinned === 'kept' && used + n <= capBytes) {
           emitted.set(x, x.text);
@@ -1232,6 +1233,8 @@ function readFleetPmInterim(env) {
     const script = path.join(path.dirname(tmuxEnv), 'pm-interim.sh');
     if (!fs.existsSync(script)) return '';
     const r = spawnSync('bash', [script], { timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, env });
+    // Over the pipe buffer: a directive exists but cannot be carried; leave the read reminder.
+    if (r.error && r.error.code === 'ENOBUFS') return PM_INTERIM_HINT;
     if (r.error || r.signal || r.status !== 0) return '';
     return String(r.stdout || '').replace(/\s+$/, '');
   } catch {

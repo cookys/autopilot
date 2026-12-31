@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# suite-timeout-secs: 120
+# dispatch-hetero-digest-leak.test.sh — why the digest:<ticket> lock stayed held for 24 h
+# (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT). Drives the release helper and the self-held check,
+# extracted from the script, against a fake fleet. Nothing here touches a real lock.
+#   1. the lock list is read to the end before the parser starts (node aborted with heap
+#      corruption when it parsed a `fleet lock list` still being written);
+#   2. "row gone", "query failed", "not ours" and a refused release are reported apart,
+#      each with the CLI's own reason;
+#   3. a list bigger than one argv may be (128 KiB) still reaches the self-held check.
+. "$(dirname "$0")/lib.sh"
+T="$REPO_ROOT/.t/digest-leak.$$"; mkdir -p "$T/fake" "$T/shim"; trap 'rm -rf "$T"' EXIT
+export FAKE_DIR="$T/fake"
+TASK=01MB575KFNR1GPFP6HVDW5PNJT
+NAME="digest:$TASK"
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'lock list')
+    rm -f "$FAKE_DIR/list-done"
+    case "${FAKE_LIST:-held}" in
+      held) printf '{"name":"%s","holder":"box","member":"ns/box/me","state":"ACTIVE","mine":true}\n' "$FAKE_NAME" ;;
+      foreign) printf '{"name":"%s","holder":"other","member":"ns/other/you","state":"ACTIVE","mine":false}\n' "$FAKE_NAME" ;;
+      gone) printf '{"name":"%s","holder":"box","state":"EXPIRED","mine":true}\n' "$FAKE_NAME" ;;
+      fail) echo 'could not list locks: seat_mismatch' >&2; exit 1 ;;
+    esac
+    sleep "${FAKE_LIST_TAIL:-0}"
+    : > "$FAKE_DIR/list-done" ;;
+  'lock release')
+    echo "$3" >> "$FAKE_DIR/released"
+    if [ "${FAKE_REFUSE:-0}" = 1 ]; then
+      echo 'fleet-courierd: warning: unrelated noise' >&2
+      echo "not_holder: claim '$3' is held by member ns/box/me: only the holder may release it" >&2
+      exit 1
+    fi
+    printf 'released: %s\n' "$3" ;;
+esac
+exit 0
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+export FAKE_NAME="$NAME" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet"
+awk '
+  /^_digest_lock_note\(\) \{/     { p = 1 }
+  /^_digest_fleet_reason\(\) \{/  { p = 1 }
+  /^_digest_lock_release\(\) \{/  { p = 1 }
+  p { print }
+  p && /^}/ { p = 0 }
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$T/release.fn"
+awk '
+  /^_DIGEST_EXPIRES_FN=/       { p = 1 }
+  p { print }
+  p && /^digest_self_held_check\(\) \{/ { f = 1 }
+  f && /^}/ { exit }
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$T/check.fn"
+[ -s "$T/release.fn" ] && [ -s "$T/check.fn" ] || fail 'fixture: cannot extract the functions'
+
+release() { # -> the helper's stderr
+  rm -f "$FAKE_DIR/released"
+  ( set -uo pipefail
+    _fleet_run_nolock() { "$@"; }
+    . "$T/release.fn"
+    DIGEST_LOCK_NAME="$NAME" DIGEST_LOCK_HOLDER=""
+    _digest_lock_release ) 2>&1
+}
+
+# 1. a node that aborts, as the real one did, when the list writer has not finished
+REAL_NODE="$(command -v node)"; export REAL_NODE
+cat > "$T/shim/node" <<'NODE'
+#!/usr/bin/env bash
+[ -f "$FAKE_DIR/list-done" ] || exit 134
+exec "$REAL_NODE" "$@"
+NODE
+chmod +x "$T/shim/node"
+out="$(PATH="$T/shim:$PATH" FAKE_LIST_TAIL=1 release)"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "parser starts after the list is complete: lock released ($out)"
+
+# 2. three different not-released outcomes, plus a refused release
+out="$(FAKE_LIST=gone release)"
+assert_contains "$out" "$NAME is no longer held" "row gone: says so"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "row gone: no release call"
+out="$(FAKE_LIST=fail release)"
+assert_contains "$out" "lock list query failed (rc 1: could not list locks: seat_mismatch)" "query failed: rc and the CLI's reason"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "query failed: no release call"
+out="$(FAKE_LIST=foreign release)"
+assert_contains "$out" "the row is not ours (held by ns/other/you)" "not ours: names the holder"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "not ours: no release call"
+out="$(FAKE_REFUSE=1 release)"
+assert_contains "$out" "release answered: not_holder: claim '$NAME' is held by member ns/box/me" "refused release: the CLI's reason is kept"
+out="$(release)"
+assert_eq "$out" "" "a normal release is silent"
+
+# 3. the self-held check with a list past the 128 KiB argv limit
+RUNS="$T/runs"; mkdir -p "$RUNS"
+node -e '
+  const fs = require("fs");
+  const [file, task] = process.argv.slice(1);
+  const rows = [];
+  for (let i = 0; i < 1500; i++) rows.push(JSON.stringify({name: "filler/" + i, holder: "x", state: "EXPIRED", mine: false, note: "p".repeat(100)}));
+  rows.push(JSON.stringify({name: "digest:" + task, holder: "box", member: "ns/box/me", state: "ACTIVE", mine: true, expires_at: 1750000000}));
+  fs.writeFileSync(file, rows.join("\n"));
+' "$T/big.jsonl" "$TASK"
+[ "$(wc -c < "$T/big.jsonl")" -gt 131072 ] || fail 'fixture: list is not past the argv limit'
+manifest() { # <pid> <ended 0|1>
+  node -e '
+    const [file, task, pid, ended] = process.argv.slice(1);
+    const start = 1750000000 - 86400;
+    const m = {run_id: "other-run", fleet_task: task, pid: Number(pid), started_epoch: start};
+    if (ended === "1") Object.assign(m, {ended_epoch: start + 30, final_status: "committed"});
+    require("fs").writeFileSync(file, JSON.stringify(m));
+  ' "$RUNS/other-run.manifest.json" "$TASK" "$1" "$2"
+}
+check() ( # prints "<rc> <dead flag> <busy run>"
+  set -uo pipefail
+  . "$T/check.fn"
+  DIGEST_SELF_BUSY_RUN="" DIGEST_SELF_DEAD_LOCK=0
+  rc=0; digest_self_held_check "$(cat "$T/big.jsonl")" "$TASK" this-run "$RUNS" "ns/box/me" || rc=$?
+  printf '%s %s %s\n' "$rc" "$DIGEST_SELF_DEAD_LOCK" "$DIGEST_SELF_BUSY_RUN"
+)
+manifest 2147483646 1
+assert_eq "$(check)" "0 1 " "large list, holder run ended and gone: provably dead"
+manifest "$$" 0
+assert_eq "$(check)" "10 0 other-run" "large list, holder run alive: refused"
+
+finalize_test

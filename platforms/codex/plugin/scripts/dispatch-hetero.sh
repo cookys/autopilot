@@ -818,13 +818,22 @@ _digest_lock_note() {
   node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
   return 0
 }
+# _digest_fleet_reason <output> — the fleet CLI's own words for a refused or failed call: the
+# last line that is neither a courier warning nor a lock row, bounded to 200 characters.
+_digest_fleet_reason() {
+  local line reason=""
+  while IFS= read -r line; do
+    case "$line" in ''|'{'*|'fleet-courierd:'*|'ts='*) ;; *) reason="$line" ;; esac
+  done <<<"$1"
+  printf '%s' "${reason:0:200}"
+}
 _digest_lock_release() {
   [ -n "${DIGEST_LOCK_NAME:-}" ] || return 0
   local fleet
   fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
-  # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
-  local out holder
+  # name.
+  local out list list_rc=0 verdict parse_rc=0 why
   # A stop signal must finish the whole exit inside 5s (engine stop already spent
   # its grace). Shorten both hub calls and SIGKILL them if they ignore the stop
   # (`timeout -k 0.5 1`); a release that does not land is recorded and the TTL is
@@ -832,31 +841,56 @@ _digest_lock_release() {
   local -a _digest_rel_argv
   _digest_rel_argv=(timeout 10)
   if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _digest_rel_argv=(timeout -k 0.5 1); fi
-  # Ownership is read from the hub row itself: `mine:true` (this member took it) or, when the
+  # The list is read to the end BEFORE the parser starts, never piped live into it: on the
+  # fleet host `fleet lock list --json | node` (readFileSync on a pipe still being written)
+  # aborted node with heap corruption in roughly one run in three (rc 134/139, 2026-12-31,
+  # Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT) and every abort left the lock held for 24 h.
+  list="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>&1)" || list_rc=$?
+  if [ "$list_rc" -ne 0 ]; then
+    why="$(_digest_fleet_reason "$list")"
+    _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: lock list query failed (rc $list_rc${why:+: $why}); leaving lock untouched"
+    DIGEST_LOCK_NAME=""
+    return 0
+  fi
+  # Ownership is read from the hub row itself: `mine:true` (this courier took it) or, when the
   # row does not say so, a holder equal to the one recorded at acquire. The real CLI's
   # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
   # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
   # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
-  holder="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>/dev/null | node -e '
+  verdict="$(printf '%s\n' "$list" | node -e '
     const s = require("fs").readFileSync(0, "utf8");
     let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
-    catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
+    catch { try { rows = s.split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
     const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
-    if (!row) process.exit(1);
-    if (row.mine === false) process.exit(1);
+    if (!row) { process.stdout.write("gone"); process.exit(0); }
+    const who = String(row.member || row.holder || "?").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
     if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
-    if (typeof row.holder !== "string") process.exit(1);
-    process.stdout.write("holder:" + row.holder);
-  ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
-  if [ "$holder" != "mine:" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "holder:$DIGEST_LOCK_HOLDER" ]; }; then
-    _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched (list query failed or the row is not ours)"
-    DIGEST_LOCK_NAME=""
-    return 0
-  fi
-  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
-  case "$out" in
-    "released:"*) : ;;
-    *) _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${out:-<empty>})" ;;
+    if (row.mine !== false && typeof row.holder === "string" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
+    process.stdout.write("other:" + who);
+  ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>/dev/null)" || parse_rc=$?
+  case "$verdict" in
+    mine:) ;;
+    gone)
+      _digest_lock_note "$DIGEST_LOCK_NAME is no longer held (already released or expired); nothing to release"
+      DIGEST_LOCK_NAME=""
+      return 0 ;;
+    other:*)
+      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: the row is not ours (held by ${verdict#other:}); leaving lock untouched"
+      DIGEST_LOCK_NAME=""
+      return 0 ;;
+    *)
+      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: lock list query failed (the answer could not be read, parser rc $parse_rc); leaving lock untouched"
+      DIGEST_LOCK_NAME=""
+      return 0 ;;
+  esac
+  # The courier judges the releaser by its process ancestry, not by `mine`: a releaser whose
+  # parent is gone (or that runs under another seat) is refused `not_holder` on stderr.
+  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>&1)"
+  case $'\n'"$out" in
+    *$'\n'"released:"*) : ;;
+    *)
+      why="$(_digest_fleet_reason "$out")"
+      _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${why:-<empty>})" ;;
   esac
   DIGEST_LOCK_NAME=""
   return 0
@@ -2855,6 +2889,21 @@ remove_own_worktree_after_release() {
   if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
   printf 'dispatch-hetero: removed worktree %s; archive %s\n' "$wt" "$WORKTREE_ARCHIVE_REF" >&"${HETERO_ORIG_STDERR:-2}"
   return 0
+}
+
+# _repo_root_common_git_dir <dir> — the dir's physical git common dir. Defined above the
+# startup inflight sweep that calls it: defined further down it answered `command not found`
+# once per worktree and every inflight recovery failed.
+_repo_root_common_git_dir() {
+  local d="$1" g=""
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$g" ] || return 1
+  case "$g" in
+    /*) (cd "$g" 2>/dev/null && pwd -P) ;;
+    *)  (cd "$d/$g" 2>/dev/null && pwd -P) ;;
+  esac
 }
 
 # preserve_committed_in_main_repo — Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79:
@@ -9551,6 +9600,22 @@ _digest_seat_id_candidates() {
   ' 2>/dev/null || true
   return 0
 }
+# _digest_lock_row_desc <lock-list-output> <ticket> — "<member or courier> (expires <time>)"
+# for the ACTIVE digest:<ticket> row; "unknown holder" when the row cannot be read.
+_digest_lock_row_desc() {
+  local d=""
+  d="$(printf '%s\n' "$1" | node -e '
+    const s = require("fs").readFileSync(0, "utf8");
+    let rows = [];
+    try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
+    catch { for (const l of s.split(/\n/)) { try { rows.push(JSON.parse(l)); } catch {} } }
+    const row = rows.find((o) => o && o.name === "digest:" + process.argv[1] && (!o.state || o.state === "ACTIVE"));
+    if (!row) process.exit(1);
+    const one = (x) => String(x == null || x === "" ? "unknown" : x).replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+    process.stdout.write(one(row.member || row.holder) + " (expires " + one(row.expires_at) + ")");
+  ' "$2" 2>/dev/null)" || d=""
+  printf '%s' "${d:-unknown holder}"
+}
 # digestExpiresEpoch — the ONE expiry parser (locklk5, locklk8). A positive
 # integer number, or a string that is YYYY-MM-DDTHH:MM:SS with an optional
 # fraction and a required trailing Z. A digit string is not a time: strings
@@ -9586,9 +9651,13 @@ digest_self_held_check() {
   _dsh_list="$1"; _dsh_ticket="$2"; _dsh_self="$3"; _dsh_dir="$4"; _dsh_seats="$5"
   DIGEST_SELF_DEAD_LOCK=0
   DIGEST_SELF_DEAD_EXPIRES_AT=""
-  _dsh_out="$(node -e "${_DIGEST_EXPIRES_FN}"'
+  # The list goes in on stdin: as one argv it passed the kernel's 128 KiB per-argument limit
+  # (2,100+ rows = 430 KB), node never started (`Argument list too long`) and neither the
+  # live-run refusal nor the dead-run takeover ran (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT).
+  _dsh_out="$(printf '%s' "$_dsh_list" | node -e "${_DIGEST_EXPIRES_FN}"'
     const fs = require("fs"), path = require("path");
-    const [s, want, self, dir, seatIds] = process.argv.slice(1);
+    const [want, self, dir, seatIds] = process.argv.slice(1);
+    const s = fs.readFileSync(0, "utf8");
     const ids = new Set((seatIds || "").split(/\s+/).filter(Boolean));
     const alive = (pid) => {
       if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -9683,7 +9752,7 @@ digest_self_held_check() {
       process.stdout.write("self-dead " + JSON.stringify(selfHeld.expires_at));
     }
     process.exit(0);
-  ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
+  ' "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
   _dsh_rc=$?
   if [ "$_dsh_rc" -eq 0 ] && [ "${_dsh_out%% *}" = "self-dead" ] && [ "$_dsh_out" != "self-dead" ]; then
     DIGEST_SELF_DEAD_LOCK=1
@@ -9817,7 +9886,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     fi
     _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"; [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
     _digest_deadline=$((SECONDS + _digest_wait))
-    _digest_waiting=0 _digest_confirmed=0 _digest_last_holder=""
+    _digest_waiting=0 _digest_confirmed=0 _digest_last_holder="" _digest_announced=0
     _digest_poll=5
     _digest_pre_holder_rc=0
     _digest_pre_holder="$(printf '%s\n' "${_digest_pre:-}" | node -e '
@@ -9881,10 +9950,17 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(one(held.holder));
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
-          unset _digest_list_raw
           if [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
             _digest_confirmed=1
             _digest_last_holder="$_digest_holder"
+            # Say what is being waited for before the wait starts: up to 300 s of silence
+            # left callers with an empty log and no way to tell which lock, whose, until when.
+            if [ "$_digest_announced" -eq 0 ]; then
+              _digest_announced=1
+              _digest_left=$((_digest_deadline - SECONDS)); [ "$_digest_left" -gt 0 ] || _digest_left=0
+              echo "digest-lock: digest:${FLEET_TASK_RESOLVED} is held by $(_digest_lock_row_desc "$_digest_list_raw" "$FLEET_TASK_RESOLVED"); waiting up to ${_digest_left}s for it" >&2
+              unset _digest_left
+            fi
             if [ "$_digest_waiting" -eq 0 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
               echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
               # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
@@ -9903,6 +9979,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
             echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
             break
           fi
+          unset _digest_list_raw
           # Confirmed contention with an unusable list answer (or a refreshed holder
           # while waiting): treat as still held — retry the acquire until the deadline.
           _digest_waiting=1
@@ -23327,18 +23404,6 @@ _emit_question_waiting_event() {
   return 0
 }
 
-_repo_root_common_git_dir() {
-  local d="$1" g=""
-  [ -n "$d" ] && [ -d "$d" ] || return 1
-  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
-  [ -n "$g" ] || return 1
-  case "$g" in
-    /*) (cd "$g" 2>/dev/null && pwd -P) ;;
-    *)  (cd "$d/$g" 2>/dev/null && pwd -P) ;;
-  esac
-}
-
 # Fetch the committed candidate branch from the worktree's clone back into --repo-root.
 # Equivalent to `git fetch <clone> refs/heads/<branch>:refs/heads/<branch>` in --repo-root:
 # never uses --force or a '+' refspec, never touches HEAD/working tree/checked-out branch,
@@ -24142,7 +24207,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two

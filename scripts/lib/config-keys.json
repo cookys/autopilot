@@ -13163,6 +13163,21 @@
       "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
     },
     {
+      "name": "AUTOPILOT_REVIEW_BY_CALLER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AUTO_REVIEW"
+      ],
+      "note": "Set to 1 in the child-process environment only by scripts/ticket-run.sh and scripts/offload-intake.js when spawning dispatch-hetero.sh: the caller owns the review, so the rail's start_auto_review_direct must not also launch auto-review.js. Unset (direct rail calls) lets the rail hand a committed result to auto-review itself."
+    },
+    {
       "name": "AUTOPILOT_ENTRY_STATE_FILE",
       "kind": "env",
       "audience": "internal",

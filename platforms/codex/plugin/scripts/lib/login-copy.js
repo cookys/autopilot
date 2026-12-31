@@ -21,6 +21,11 @@
 //
 //   node scripts/lib/login-copy.js --kind codex|claude --src FILE --dst FILE
 //                                  --hard-seconds N [--now-ms MS] [--margin-ms MS]
+//                                  [--renew-wait-seconds N]
+//   --renew-wait-seconds N (non-negative, default 0): only for --kind codex,
+//   when a copy is refused for insufficient lifetime, wait up to N seconds
+//   for codex to renew its own login (see codex-login-renew.js), then retry
+//   the copy once. 0 / flag absent: refuse immediately, as before.
 //   exit 0: copy written. exit 2: refused (expiry / unreadable / unparseable /
 //   bad usage). --now-ms / --margin-ms are test seams only.
 //   Requireable: exports makeLoginCopy({kind, src, dst, hardSeconds, nowMs,
@@ -180,6 +185,7 @@ function fail(msg) {
 }
 
 if (require.main === module) {
+  (async () => {
   const argv = process.argv.slice(2);
   let kind = '';
   let src = '';
@@ -188,6 +194,7 @@ if (require.main === module) {
   let nowMs;
   let marginMs;
   let dryRun = false;
+  let renewWaitSeconds = 0;
   for (let i = 0; i < argv.length; i += 1) {
     const next = () => {
       if (i + 1 >= argv.length) fail(`--${argv[i].slice(2)} requires a value`);
@@ -210,6 +217,10 @@ if (require.main === module) {
       const n = Number(next());
       if (!Number.isFinite(n) || n < 0) fail('--margin-ms must be a non-negative number');
       marginMs = n;
+    } else if (argv[i] === '--renew-wait-seconds') {
+      const n = Number(next());
+      if (!Number.isFinite(n) || n < 0) fail('--renew-wait-seconds must be a non-negative number');
+      renewWaitSeconds = n;
     } else {
       fail(`unknown or incomplete argument "${argv[i]}"`);
     }
@@ -218,6 +229,37 @@ if (require.main === module) {
   if (!src || (!dryRun && !dst)) fail(dryRun ? '--src is required' : '--src and --dst are required');
   if (hardSeconds === null) fail('--hard-seconds is required');
   const result = makeLoginCopy({ kind, src, dst, hardSeconds, nowMs, marginMs, dryRun });
+  if (!result.ok && result.reason === 'insufficient_lifetime' && kind === 'codex' && !dryRun && renewWaitSeconds > 0) {
+    // Wait for codex to renew its own login, then retry the copy once with
+    // the current time. Lazy require: this file is sometimes copied on its
+    // own (without codex-login-renew.js) into a scratch dir.
+    let renewal = { renewed: false, reason: 'renew_failed' };
+    try {
+      const { renewWhenDue } = require('./codex-login-renew');
+      renewal = await renewWhenDue({
+        src,
+        expiresAtMs: Date.parse(result.expiresAt),
+        maxWaitMs: renewWaitSeconds * 1000,
+        // A changed expiry means someone renewed meanwhile, even if it is still too short for us.
+        stillDueFn: () => {
+          const now = makeLoginCopy({ kind, src, hardSeconds, nowMs: Date.now(), marginMs, dryRun: true });
+          return now.reason === 'insufficient_lifetime' && now.expiresAt === result.expiresAt;
+        },
+        log: (msg) => process.stderr.write(`${msg}\n`),
+      });
+    } catch {
+      renewal = { renewed: false, reason: 'renew_failed' };
+    }
+    const retry = makeLoginCopy({ kind, src, dst, hardSeconds, nowMs: Date.now(), marginMs, dryRun });
+    if (retry.ok) process.exit(0);
+    if (retry.reason === 'insufficient_lifetime') {
+      fail(`登入在 ${retry.expiresAt} 到期，不夠跑完這次；補救：在正本所在帳號直接用該工具跑一次一般指令讓它自己更新，再重派（本次未啟動引擎）（續期結果：${renewal.reason}）`);
+    }
+    if (retry.reason === 'no_expiry') {
+      fail(`讀不出到期時刻（欄位 ${retry.field}），不產生副本；補救：在正本所在帳號直接用該工具跑一次一般指令讓它自己更新，再重派（本次未啟動引擎）`);
+    }
+    fail(`${retry.reason}: source ${src} — refused to copy (no copy produced, engine not started)`);
+  }
   if (!result.ok) {
     if (result.reason === 'insufficient_lifetime') {
       fail(`登入在 ${result.expiresAt} 到期，不夠跑完這次；補救：在正本所在帳號直接用該工具跑一次一般指令讓它自己更新，再重派（本次未啟動引擎）`);
@@ -228,6 +270,7 @@ if (require.main === module) {
     fail(`${result.reason}: source ${src} — refused to copy (no copy produced, engine not started)`);
   }
   process.exit(0);
+  })().catch((e) => fail(`internal error: ${e && e.message ? e.message : e}`));
 }
 
 module.exports = { makeLoginCopy, parseExpiry, getPath, setPath, KINDS, MARGIN_MS };

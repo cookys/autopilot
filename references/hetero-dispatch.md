@@ -102,6 +102,12 @@ local implementer then requires its own CLI login again.
 Verification: `hooks/tests/cursor-broker-runner.test.sh` covers wire keys, clone sharing,
 commit/hash/cleanup, billing exhaustion, local model/size refusals, auto choice and failure mapping.
 
+## Codex 登入續期空窗
+
+codex 只有在登入到期前不到 5 分鐘（或已到期）時，跑一般指令才會自己續期；派工的登入副本閘門卻要求剩餘時間超過本次上限加 10 分鐘，兩者之間有一段派不出去的空窗。
+現在登入副本被拒為剩餘時間不足時，會等到到期前 4 分鐘，再以正本所在帳號跑一次唯讀的 `codex exec` 讓它續期，續好後重試一次副本；等待超過上限就直接拒絕、不等。
+最多等多久由 `AUTOPILOT_CODEX_RENEW_WAIT_S`（秒，預設 4500）決定，傳給 `login-copy.js --renew-wait-seconds`；設為 `0` 即關掉等待、回復立即拒絕。
+
 ## Kimi broker implementer
 
 Kimi implementers reuse the [Cursor broker](#cursor-broker-implementer) client, shared-clone

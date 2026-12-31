@@ -87,9 +87,11 @@ const { SEEN_AT_FRESH_MS } = require('../scripts/lib/pace-reading.js');
 const { normalizeRow: normalizeUsageRow, appendRow: appendUsageRow, seatFromEnv, taskFromText, agentEntry } = require('../scripts/lib/dispatch-usage.js');
 const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
-const { implementerRoute } = require('./lib/implementer-route.js');
+const { implementerRoute, readLane } = require('./lib/implementer-route.js');
 const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
 const { chairIsClaude, inheritForNonClaudeChair } = require('./lib/chair.js');
+const { lookup: routeLookup, describe: routeDescribe, implRole } = require('../scripts/lib/route-table.js');
+const { checkLaneStrict } = require('../scripts/lib/data-class-policy.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -922,7 +924,7 @@ function ambientLane() {
 // gate's decision: a warn-mode dispatch proceeds (true) in both outcomes; remind denies without
 // a reason (false); ask leaves it pending (false); a sonnet downgrade records false plus
 // `downgraded: "sonnet"`. Spend measurement, not a gate: any write error fails open.
-function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed, downgraded = null) {
+function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed, downgraded = null, modelSource = null) {
   try {
     const dir = process.env.AUTOPILOT_STATE_DIR
       || path.join(os.homedir(), '.local', 'state', 'autopilot');
@@ -936,6 +938,7 @@ function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed, downg
       reason,
       allowed: !!allowed,
       ...(downgraded ? { downgraded } : {}),
+      ...(modelSource ? { model_source: modelSource } : {}),
     };
     fs.appendFileSync(path.join(dir, 'brain-tier-dispatch.jsonl'), JSON.stringify(entry) + '\n');
   } catch {
@@ -956,7 +959,7 @@ function sessionSeat(input) {
 }
 
 // Fail-open: record allowed Agent/Task dispatches into the dispatch_usage/1 ledger.
-function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, route = null) {
+function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, route = null, modelSource = null) {
   try {
     let role = null;
     for (const line of headLines(prompt || '', 10)) {
@@ -1001,6 +1004,7 @@ function recordAgentDispatchUsage(input, toolInput, prompt, effectiveModel, rout
         return null;
       })(),
       fleet_task: taskFromText(prompt),
+      model_source: modelSource || null,
       entry: agentEntry(subagentType),
     }));
   } catch {
@@ -1053,6 +1057,118 @@ function checkBriefSizeUsedByStages(config, prompt, advisories) {
       );
     }
   }
+}
+
+function withoutModel(toolInput) {
+  const out = { ...toolInput };
+  delete out.model;
+  return out;
+}
+const CLAUDE_FAMILIES = new Set(['sonnet', 'opus', 'haiku', 'fable']);
+const DISPATCH_AUTHOR_RUNNERS = new Set(['codex', 'agy', 'grok', 'kimi', 'cc-shim', 'anthropic-compatible', 'claude-native', 'cursor']);
+function claudeFamilyOf(model) {
+  const s = String(model || '').trim().toLowerCase();
+  if (CLAUDE_FAMILIES.has(s)) return s;
+  const m = /^claude-(sonnet|opus|haiku|fable)(?:[-@]|$)/.exec(s);
+  return m ? m[1] : '';
+}
+function alreadyRoutedPrompt(prompt) {
+  if (/^Implementer-route: /m.test(prompt)) return true;
+  if (/^Route-table reroute:/m.test(prompt)) return true;
+  if (prompt.indexOf('dispatch-hetero.sh') !== -1) return true;
+  if (prompt.indexOf('scripts/dispatch.js') !== -1 && /--engine\b/.test(prompt)) return true;
+  return prompt.indexOf('dispatch-author.sh') !== -1 && /--runner\b/.test(prompt);
+}
+function headField(prompt, name, lines = 8) {
+  for (const line of headLines(prompt, lines)) {
+    const m = new RegExp(`(?:^|\\|)\\s*${name}:\\s*(\\S+)`, 'i').exec(line);
+    if (m) return m[1].trim();
+  }
+  return '';
+}
+function routeRoleFor(toolInput, prompt) {
+  let role = '';
+  for (const line of headLines(prompt, 8)) {
+    const m = /(?:^|\|)\s*Role:\s*([A-Za-z][\w-]*)/i.exec(line);
+    if (m) { role = m[1].toLowerCase(); break; }
+  }
+  if (!role) role = String(toolInput.subagent_type || '').trim().replace(/^autopilot:/i, '').toLowerCase();
+  if (!role) return '';
+  if (role === 'implementer' || role === 'author') return implRole(headField(prompt, 'Size', 8) || undefined);
+  if (role === 'reviewer' || role === 'review') return 'review';
+  if (role === 'foreman') return 'foreman';
+  if (role === 'planner' || role === 'design') return 'design';
+  if (role === 'debugger' || role === 'rootcause') return 'rootcause';
+  if (role === 'hands' || role === 'inventory' || role === 'tabulate') return 'tabulate';
+  return '';
+}
+// Same call shape as the other dispatch entries: the model is the engine name; a local engine carries its roster
+// endpoint so the own-gateway rule can see it.
+function enginePassesDataClass(engine, prompt, cwd) {
+  try {
+    let endpoint;
+    if (engine.runner === 'local' || engine.runner === 'cc-shim') {
+      // Cache only: the pool loader may spawn the fleet CLI, which this hook must not do.
+      const cache = require('../scripts/lib/model-pool.js').loadCache(process.env);
+      const row = ((cache.ok && cache.doc.local_engines) || []).find((r) => r.model === engine.model
+        || r.id === engine.model || (r.dispatch?.aliases || []).includes(engine.model));
+      endpoint = row?.dispatch?.endpoint;
+    }
+    const v = checkLaneStrict({ lane: readLane(prompt, cwd, process.env), engine: engine.model, model: engine.model, runner: engine.runner, endpoint }, loadPolicy(), loadLanes());
+    return !!v.ok;
+  } catch { return false; }
+}
+function rerouteBlock(engine, role, prompt) {
+  const task = headField(prompt, 'Fleet-Task', 10) || '<Fleet-Task>';
+  const size = headField(prompt, 'Size', 8) || '<Size>';
+  if (/^impl-/.test(role)) {
+    return `Route-table reroute: use the non-Claude engine ${engine.runner}:${engine.model}. First write the original prompt below to a brief file (<brief 檔>), then run: node scripts/dispatch.js ${task} <brief 檔> ${size} --engine ${engine.runner}:${engine.model}\n`;
+  }
+  return `Route-table reroute: use the non-Claude engine ${engine.runner}:${engine.model}. First write the original prompt below to a prompt file (<檔>), then run: scripts/dispatch-author.sh --runner ${engine.runner} --model ${engine.model} --prompt-file <檔>\n`;
+}
+function resolveRouteTable(input, toolInput, prompt, cwd, explicitModelRaw, agentModelRaw) {
+  const out = { line: '', updatedInput: null, effectiveModel: null, skipBrain: false };
+  // A local-model seat keeps its own model; a trio seat is a fixed list the table does not move.
+  if (mainSeatIsNonClaude()) { out.line = '模型來源=備援（本地模型席）'; return out; }
+  if (trioSeatFromBrief(prompt)) { out.line = '模型來源=備援（trio 席位不改派）'; return out; }
+  const role = routeRoleFor(toolInput, prompt);
+  if (!role) { out.line = '模型來源=備援（角色無對應）'; return out; }
+  let result;
+  try { result = routeLookup(role, { env: process.env, seat: sessionSeat(input), whoami: () => '' }); }
+  catch { out.line = '模型來源=備援（讀不到）'; return out; }
+  if (!result || result.source === 'fallback' || !Array.isArray(result.engines) || !result.engines.length) {
+    out.line = routeDescribe(result || {});
+    return out;
+  }
+  const blocked = [];
+  for (const engine of result.engines) {
+    if (engine.runner === 'claude-native') {
+      const family = claudeFamilyOf(engine.model);
+      if (!family) { blocked.push(`${engine.runner}:${engine.model} 模型不是 Claude 家族`); continue; }
+      const kept = explicitModelRaw && (result.source === 'default'
+        || headLines(prompt, 8).some((l) => /^Model-Reason:[ \t]*\S/.test(l))
+        || /Engine:\s*\S+[^\n]*\(intentional:/i.test(headLines(prompt, 8).join('\n')));
+      if (kept) { out.line = `模型來源=備援（保留呼叫端指定的 ${explicitModelRaw}；${routeDescribe(result)}）`; return out; }
+      if (!enginePassesDataClass(engine, prompt, cwd)) { blocked.push(`${engine.runner}:${engine.model} 資料類別擋下`); continue; }
+      out.line = routeDescribe(result);
+      out.updatedInput = { ...toolInput, model: family };
+      out.effectiveModel = family;
+      out.skipBrain = true;
+      return out;
+    }
+    if (alreadyRoutedPrompt(prompt)) { out.line = `模型來源=備援（任務書已含轉派，不重包；${routeDescribe(result)}）`; return out; }
+    if (result.source === 'default' && explicitModelRaw) { out.line = `模型來源=備援（保留呼叫端指定的 ${explicitModelRaw}；${routeDescribe(result)}）`; return out; }
+    // Implementer work goes through dispatch.js, which takes any runner; other roles through dispatch-author.sh.
+    if (!/^impl-/.test(role) && !DISPATCH_AUTHOR_RUNNERS.has(engine.runner)) { blocked.push(`${engine.runner}:${engine.model} dispatch-author.sh 不收的 runner`); continue; }
+    if (!enginePassesDataClass(engine, prompt, cwd)) { blocked.push(`${engine.runner}:${engine.model} 資料類別擋下`); continue; }
+    out.line = routeDescribe(result);
+    out.updatedInput = { ...toolInput, model: 'haiku', prompt: rerouteBlock(engine, role, prompt) + prompt };
+    out.effectiveModel = 'haiku';
+    out.skipBrain = true;
+    return out;
+  }
+  out.line = `模型來源=備援（改派全被擋：${blocked.join('；') || '無可用引擎'}）`;
+  return out;
 }
 
 try {
@@ -1112,11 +1228,13 @@ try {
   let downgradedInput = null;
   const exitAllow = () => {
     flushDenials();
-    const updatedInput = routed
-      ? (downgradedInput ? { ...routed, model: 'sonnet' } : routed)
-      : downgradedInput;
-    const effectiveModel = downgradedInput ? 'sonnet' : (routed ? routed.model : modelRaw);
-    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', effectiveModel, routed && routed.route);
+    const updatedInput = (typeof routeUpdatedInput !== 'undefined' && routeUpdatedInput)
+      ? routeUpdatedInput
+      : (routed ? (downgradedInput ? { ...routed, model: 'sonnet' } : routed) : downgradedInput);
+    const effectiveModel = (typeof routeUpdatedInput !== 'undefined' && routeUpdatedInput)
+      ? (routeDecision.effectiveModel || modelRaw)
+      : (downgradedInput ? 'sonnet' : (routed ? routed.model : modelRaw));
+    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', effectiveModel, routed && routed.route, typeof routeDecision !== 'undefined' ? routeDecision.line : null);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
@@ -1128,6 +1246,8 @@ try {
         ...(changeLine ? { systemMessage: changeLine } : {}),
         hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg },
       })}\n`);
+    } else if (updatedInput) {
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } })}\n`);
     }
     process.exit(0);
   };
@@ -1136,8 +1256,20 @@ try {
     ? resolveAgentFrontmatterModel(toolInput.subagent_type, cwd)
     : { model: '', found: false, searchable: false };
   const agentModelRaw = agentLookup.model;
-  const modelRaw = explicitModelRaw || agentModelRaw;
-  const model = modelRaw.toLowerCase();
+  let modelRaw = explicitModelRaw || agentModelRaw;
+  let model = modelRaw.toLowerCase();
+
+  const routeDecision = resolveRouteTable(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', cwd, explicitModelRaw, agentModelRaw);
+  let routeUpdatedInput = routeDecision.updatedInput;
+  let routeSkipBrain = routeDecision.skipBrain;
+  if (routeUpdatedInput) {
+    routed = null;
+    if (routeDecision.effectiveModel) {
+      modelRaw = routeDecision.effectiveModel;
+      model = routeDecision.effectiveModel.toLowerCase();
+    }
+  }
+  if (routeDecision.line) process.stderr.write(routeDecision.line + '\n');
 
   // model empty: the worker-level default decides outright — allow on sonnet via
   // updatedInput.
@@ -1153,6 +1285,11 @@ try {
     checkReportCapRule(promptAbsent, advisories, input);
     applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
+    if (routeUpdatedInput) {
+      recordAgentDispatchUsage(input, toolInput, promptAbsent, routeDecision.effectiveModel || null, routed && routed.route, routeDecision.line);
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: routeUpdatedInput } })}\n`);
+      process.exit(0);
+    }
     // Non-Claude chair with no explicit model: pin `inherit` instead of the Claude
     // worker-level sonnet default — the rewrite agent-dispatch-shed used to own
     // (batch-C teardown 2026-12-25): allow + updatedInput, the shed's output shape,
@@ -1163,7 +1300,7 @@ try {
     if (!chairIsClaude()) {
       const pin = inheritForNonClaudeChair(toolInput);
       if (pin) {
-        recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+        recordAgentDispatchUsage(input, toolInput, promptAbsent, null, null, routeDecision.line);
         if (mainSeatIsNonClaude()) advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
         const pinMsg = advisories.join('\n');
         if (pinMsg) process.stderr.write(pinMsg + '\n');
@@ -1179,14 +1316,14 @@ try {
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
     if (mainSeatIsNonClaude()) {
-      recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+      recordAgentDispatchUsage(input, toolInput, promptAbsent, null, null, routeDecision.line);
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
       const pinMsg = advisories.join('\n');
       process.stderr.write(pinMsg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: pinMsg } })}\n`);
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: withoutModel(toolInput), additionalContext: pinMsg } })}\n`);
       process.exit(0);
     }
-    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
+    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route, routeDecision.line);
     // Any model-less dispatch that lands on the sonnet default (role file found
     // without a model, role file missing, built-in type, unsafe name) is a real
     // change from "no model": one unified line, whichever case it was.
@@ -1216,11 +1353,11 @@ try {
     checkReportCapRule(promptLocal, advisories, input);
     applyCpRoute(promptLocal, 'inherit', advisories, config.mode);
     flushDenials();
-    recordAgentDispatchUsage(input, toolInput, promptLocal, null);
+    recordAgentDispatchUsage(input, toolInput, promptLocal, null, null, routeDecision.line);
     advisories.push(`本地模型席：子代理模型 ${modelRaw} 改用 inherit（主模型）`);
     const localMsg = advisories.join('\n');
     process.stderr.write(localMsg + '\n');
-    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: localMsg } })}\n`);
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: withoutModel(toolInput), additionalContext: localMsg } })}\n`);
     process.exit(0);
   }
 
@@ -1271,15 +1408,14 @@ try {
   // only in a mode that blocks (remind, the default). Any other pending denial keeps the whole
   // dispatch denied; mode: ask, mode: warn (remind-only: the original model proceeds) and
   // non-Claude chairs keep their existing rule and are never rewritten to sonnet.
-  const downgraded = !brainReasonValid
+  const downgraded = !routeSkipBrain && !brainReasonValid
     && isOpusFableModel(modelRaw)
     && config.mode !== 'ask'
     && config.mode !== 'warn'
     && chairIsClaude()
     && denials.length === 0;
 
-  if (isOpusFableModel(modelRaw)) {
-    // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
+  if (isOpusFableModel(modelRaw) && !routeSkipBrain) {
     // guarded warn/ask exit leaves the requested model.
     const runsRouted = routed && brainReasonValid && (!hit || (config.mode === 'remind' && acknowledged));
     const brainDenied = denials.length > 0;
@@ -1290,6 +1426,7 @@ try {
       brainReason,
       downgraded ? false : (brainDenied ? false : (brainReasonValid ? config.mode !== 'ask' : config.mode === 'warn')),
       downgraded ? 'sonnet' : null,
+      routeDecision.line || null,
     );
     if (!brainReasonValid) {
       if (downgraded) {
@@ -1304,11 +1441,13 @@ try {
         );
       }
     }
+  } else if (routeSkipBrain && isOpusFableModel(modelRaw)) {
+    recordBrainTierDispatch(input, promptRaw, modelRaw, brainReason, true, null, routeDecision.line || null);
   }
 
   applyCpRoute(promptRaw, downgraded ? 'sonnet' : (routed ? routed.model : modelRaw), advisories, config.mode);
 
-  if (hit && !downgraded) {
+  if (hit && !downgraded && !routeSkipBrain) {
     handleGuard(
       `dispatch-model-guard: model '${modelRaw}' is a guarded expensive engine`
       + gateHint('改派便宜引擎（scripts/resolve-dispatch.sh --role <role>），或保留此引擎並在 Engine: 行加 (intentional: <why>)', 'hooks/README.md'),

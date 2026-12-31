@@ -62,7 +62,7 @@ function main() {
   // x-field-order and `required` — emitted solely when the project config sets
   // it to deny; absent means allow.
   const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
-  const CONDITIONAL_PROPERTIES = new Set(['cn_models']);
+  const CONDITIONAL_PROPERTIES = new Set(['cn_models', 'model_source']);
   const properties = schema.properties || {};
   const propertyKeys = new Set(Object.keys(properties));
   const requiredFields = Array.isArray(schema.required) ? schema.required : [];

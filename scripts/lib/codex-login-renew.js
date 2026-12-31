@@ -66,11 +66,13 @@ function readAttempt(fd) {
 }
 
 function writeAttempt(fd, attempt) {
-  fs.ftruncateSync(fd, 0);
-  fs.writeSync(fd, JSON.stringify(attempt), 0);
+  // One fixed-length overwrite: a kill at any point leaves a whole record.
+  fs.writeSync(fd, JSON.stringify(attempt).padEnd(128), 0);
 }
 
 function defaultRunFn(src, lockFd) {
+  // Codex only opens $CODEX_HOME/auth.json; under any other name it would act on a different login.
+  if (path.basename(realSrc(src)) !== 'auth.json') return false;
   return spawnSync('codex', ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK.'], {
     cwd: os.tmpdir(),
     env: { ...process.env, CODEX_HOME: path.dirname(realSrc(src)) },

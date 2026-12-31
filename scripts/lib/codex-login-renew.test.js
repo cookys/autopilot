@@ -245,6 +245,12 @@ test('symlinked login shares the lock and renews in the real CODEX_HOME', () => 
     process.env.PATH = `${bin}:${oldPath}`;
     assert.equal(defaultRunFn(link).status, 0);
     assert.equal(fs.readFileSync(seen, 'utf8'), fs.realpathSync(home));
+    fs.rmSync(seen);
+    fs.renameSync(path.join(home, 'auth.json'), path.join(home, 'user-login.json'));
+    fs.rmSync(link);
+    fs.symlinkSync(path.join(home, 'user-login.json'), link);
+    assert.equal(defaultRunFn(link), false, 'codex cannot be pointed at this file');
+    assert.equal(fs.existsSync(seen), false);
   } finally {
     process.env.PATH = oldPath;
     fs.rmSync(root, { recursive: true, force: true });

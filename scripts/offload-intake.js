@@ -1330,7 +1330,7 @@ function runGateCommands(wt, f) {
     else if (r.error) rc = 1;
     else rc = r.rc;
     const said = `${r.out || ''}\n${r.err || ''}`;
-    const seen = r.error ? '' : notRunLine(said) || (rc === 0 ? partialNotRun(said) : missingProgramLine(said, rc, true));
+    const seen = r.error ? '' : notRunLine(said) || (rc === 0 ? partialNotRun(said, cmd) : missingProgramLine(said, rc, true));
     notRun = rc !== 0 ? seen : notRun || seen;
     if (rc !== 0) {
       const tail = String(r.out || '').split('\n').map((x) => x.trimEnd()).filter(Boolean).slice(-5).join(' | ');

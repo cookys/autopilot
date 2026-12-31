@@ -14136,7 +14136,7 @@ for (const cmd of cmds) {
   // is not verified. A red that is already a failure stays one.
   if (!notRun && verdictLib && !timedOut && !tipMoved && !isoFailed && !result.error && !result.signal
     && (rc === 0 || (baseline && baseline.accepted === true))) {
-    notRun = verdictLib.partialNotRun(fullText);
+    notRun = verdictLib.partialNotRun(fullText, String(cmd));
     if (notRun) {
       anyFail = true;
       reds.push({ cmd: String(cmd), rc, notRun });

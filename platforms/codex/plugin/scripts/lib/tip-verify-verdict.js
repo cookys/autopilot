@@ -42,9 +42,10 @@ const DECLARED_NOT_RUN = [
   /^mods: claude is not on PATH; the engine tests did NOT run\b.*$/m,
   /^[\w./-]+: missing-dependency: [\w.+-]+ (?:is )?not (?:installed|found)\b.*$/m,
 ];
-const NO_COMMAND = /^(?:\S*(?:ba|z)?sh: (?:line )?\d+: [\w.+-]+: (?:command )?not found|[\w.+-]+: command not found)$/m;
+// Shells differ: with or without a line number, and zsh puts the name last.
+const NO_COMMAND = /^(?:\S*sh:(?: (?:line )?\d+:)? [\w.+-]+: (?:command )?not found|zsh:\d+: command not found: [\w.+-]+|[\w.+-]+: command not found)$/m;
 // A framework reporting its own skip: a refused sandbox beside one is that skip, not a test lost.
-const SKIP_REPORT = /\bSKIP(?:PED)?\b|#\s*[Ss]kip\b|\b[1-9]\d* skipped\b/;
+const SKIP_REPORT = /\bSKIP(?:PED)?\b|#\s*[Ss]kip\b|\b[1-9]\d* skipped\b|\bskipped=[1-9]|\.\.\. skipped\b|^[.sxXFE]*s[.sxXFE]*\s+\[\s*\d+%\]$/m;
 
 function declaredNotRun(output) {
   const text = String(output || '');
@@ -57,12 +58,12 @@ function declaredNotRun(output) {
 // The line saying some tests never ran in a command that is otherwise accepted (rc 0, or as red as
 // the base), else ''. A refused nested sandbox counts only when other tests ran, nothing is marked
 // failed and no skip is reported (a run where nothing ran is notRunLine's).
-function partialNotRun(output) {
+function partialNotRun(output, cmd) {
   const text = String(output || '');
   const said = declaredNotRun(text);
   if (said) return said;
   const m = NOT_RUN_LINES.exec(text);
-  if (!m || FAILURE_MARKS.test(text) || SKIP_REPORT.test(text) || !evidence(text).ran) return '';
+  if (!m || FAILURE_MARKS.test(text) || SKIP_REPORT.test(text) || !evidence(text, cmd).ran) return '';
   return m[0].trim().slice(0, 300);
 }
 // The line saying a red command could not run for want of a program, else ''. Any failure mark, or a
@@ -140,7 +141,8 @@ function classify(row) {
       if (m) return { kind: 'no_matching_test', line: m[0].trim() };
     }
   }
-  if (tipIds.length === 0 && crash.length === 0) {
+  // A missing program the base lacks too keeps its own wording below.
+  if (tipIds.length === 0 && crash.length === 0 && !(baseline && baseline.missing_program)) {
     const gone = missingProgramLine(tipText, rc, false);
     if (gone) return { kind: 'env_error', line: gone };
   }

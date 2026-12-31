@@ -191,6 +191,15 @@ expect_partial "rc 0, a nested sandbox refused beside a test that ran" "沒驗�
 run_case vv-own-skip --verify-cmd 'printf "1..2\nok 1 a\nok 2 b # skip no sandbox\n"; echo "$NS" >&2'
 assert_eq "$(jget "$J" status)" "committed" "a skip the framework reports is not a lost test"
 
+run_case vv-part-dots --verify-cmd ': node --test --test-reporter=dot; echo ".."; echo "$NS" >&2'
+assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "a refused sandbox beside a dot reporter's tests"
+run_case vv-skip-pytest --verify-cmd 'echo "s.                    [100%]"; echo "$NS" >&2'
+assert_eq "$(jget "$J" status)" "committed" "pytest's s marker is its own skip"
+run_case vv-skip-unittest --verify-cmd 'echo "Ran 2 tests in 0.001s"; echo "OK (skipped=1)"; echo "$NS" >&2'
+assert_eq "$(jget "$J" status)" "committed" "unittest's skip count is its own skip"
+GONE="$(node -e 'const l=require(process.argv[1]);process.stdout.write(["bash: line 1: x: command not found","bash: x: command not found","sh: 1: x: not found","sh: x: not found","zsh:1: command not found: x","x: command not found"].filter((t)=>!l.missingProgramLine(t,127,true)).join(","))' "$REPO_ROOT/scripts/lib/tip-verify-verdict.js")"
+assert_eq "$GONE" "" "every shell's command-not-found wording is a missing program"
+
 # --- a missing program is not a red test ---
 run_case vv-no-program --verify-cmd 'if test -f ok.txt; then echo "$DECL" >&2; echo "rc=127 mods/x/run-tests.sh"; exit 1; fi'
 assert_eq "$(jget "$J" status)" "verify_env_error" "declared missing program, base green"

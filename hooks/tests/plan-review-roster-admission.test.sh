@@ -12,6 +12,9 @@
 #     panel as required_seat_transport_exhausted (no substitution is possible).
 # Negative controls are asserted below: removing the stop or the fill turns these red.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suites with Chinese-family fixture seats
+# Hosts without unprivileged user namespaces cannot run the bwrap Claude-home-deny probe, and
+# every seat transport here is fully sequenced, so the gate is exempted (as in agy-pool-defaults.test.sh).
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 . "$(dirname "$0")/lib.sh"
 
 RESOLVER="$REPO_ROOT/scripts/resolve-review-loop.sh"
@@ -385,7 +388,7 @@ process.stdout.write(JSON.stringify({ "auto-fb-architect-1": [{ file: r, classif
 printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$TEST_TMP/fleet-open"; chmod +x "$TEST_TMP/fleet-open"
 run_pr_nocodex() {  # run_pr_nocodex <ticket> <manifest> <topology> <config> [script]
   local ticket="$1" manifest="$2" topo="$3" cfg="$4" script="${5:-$PR}"
-  env -i AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$TEST_TMP/fleet-open" HOME="$NOCODEX/home" PATH="$NOCODEX/bin:/usr/bin:/bin" \
+  env -i AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$TEST_TMP/fleet-open" HOME="$NOCODEX/home" PATH="$NOCODEX/bin:/usr/bin:/bin" \
     AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 AUTOPILOT_TOPOLOGY_FILE="$topo" \
     REVIEW_LOOP_CONFIG_OVERRIDE="$cfg" AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE="$SEQ_NC" \
     AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$TEST_TMP/nocodex-cap" AUTOPILOT_ACCOUNTS_DIR="$TEST_TMP/nocodex-acc" \

@@ -199,6 +199,11 @@ Four content-free JSONL logs under the XDG state dir (each a plain measurement, 
 - `gate-events.jsonl` — one row per gate verdict, skip, incomplete run or chain abort (`recordGate`).
 - `gate-hits.jsonl` — the `deny`/`warn` rows of `gate-events.jsonl` copied beside it (same row plus a `test` flag; content-free columns only), kept 14 days and rotated at 50 MB, so block/warn evidence outlives gate-events' fast rotation (`recordGate`).
 
+To see what a gate actually blocked, look in the same directory (`~/.local/state/autopilot` by default, not
+`~/.autopilot/state`): `gate-deny-commands/<UTC date>.jsonl` holds the blocked command text after secrets are
+masked (`recordDenyCommand` in `hooks/lib/gate-mode.js`; dated files older than 14 days are removed on the next
+write), and `gate-deny.jsonl` holds one content-free row per deny for counting (`recordDeny`).
+
 Since 單 01M9V94HT5PSXH5PH9X1P428SF, `guard-stats.jsonl` also carries one `{"kind":"proc"}` row per
 hook **node process** (`hooks/_shared/proc-row.js`, armed by the `hooks.json` `--require` preload
 `proc-preload.js`, by `gate-preload.js`, and by the chain entries): `{hook, event, tool, pid, at, ms,

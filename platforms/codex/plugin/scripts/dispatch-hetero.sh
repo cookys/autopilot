@@ -23745,15 +23745,24 @@ start_auto_review_direct() {
   [ "${IS_QODER:-0}" -eq 1 ] && _ar_runner="qoderclicn"
   [ "${IS_CNATIVE:-0}" -eq 1 ] && _ar_runner="claude-native"
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _ar_runner="local"
-  setsid nohup node "$_ar_script" \
-    --task "$HETERO_FLEET_TASK_ID" \
-    --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
-    --branch "$BRANCH" \
-    --head "$_ar_commit" \
-    --base "${BASE:-origin/develop}" \
-    --impl-model "${3:-${MODEL:-}}" \
-    --impl-runner "${4:-$_ar_runner}" \
-    >>"$_ar_state/run.log" 2>&1 </dev/null &
+  # Own subshell with the ticket-lock and saved-stderr descriptors closed (the
+  # fleet_relay_step idiom): a review runs for many minutes, and an inherited lock fd
+  # would refuse the next dispatch of the same ticket, an inherited stderr would keep a
+  # caller that reads to EOF waiting.
+  (
+    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
+    _fleet_run_nolock setsid nohup node "$_ar_script" \
+      --task "$HETERO_FLEET_TASK_ID" \
+      --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
+      --branch "$BRANCH" \
+      --head "$_ar_commit" \
+      --base "${BASE:-origin/develop}" \
+      --impl-model "${3:-${MODEL:-}}" \
+      --impl-runner "${4:-$_ar_runner}" \
+      >>"$_ar_state/run.log" 2>&1 </dev/null
+  ) >/dev/null 2>&1 &
   disown 2>/dev/null || true
   return 0
 }

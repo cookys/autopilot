@@ -43,13 +43,17 @@ printf 'edit the tree\n' > "$TEST_TMP/prompt.txt"
 
 AR_CALLS="$TEST_TMP/auto-review-calls"
 export AR_CALLS
-export TICKET_RUN_AUTO_REVIEW="$TEST_TMP/fake-auto-review.sh"
+export TICKET_RUN_AUTO_REVIEW="$TEST_TMP/fake-auto-review.js"
 export AUTOPILOT_AUTO_REVIEW_STATE_DIR="$TEST_TMP/ar-state"
 cat > "$TICKET_RUN_AUTO_REVIEW" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$AR_CALLS"
+const fs = require("fs");
+const open = [];
+for (const fd of fs.readdirSync("/proc/self/fd")) {
+  try { open.push(fd + " " + fs.readlinkSync("/proc/self/fd/" + fd)); } catch {}
+}
+fs.writeFileSync(process.env.AR_CALLS + ".fds", open.join("\n") + "\n");
+fs.appendFileSync(process.env.AR_CALLS, process.argv.slice(2).join(" ") + "\n");
 EOF
-chmod +x "$TICKET_RUN_AUTO_REVIEW"
 
 # run_dispatch <extra-env assignments...> — prints the result JSON on stdout.
 # $1: fleet-task flag value ("" for none); remaining args are env NAME=VALUE pairs.
@@ -61,7 +65,7 @@ run_dispatch() {
   for kv in "$@"; do envargs+=("$kv"); done
   local out rc=0
   if [ -n "$ft" ]; then
-    out="$(cd "$SBX" && env "${envargs[@]}" "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "ar-test-$ft" --prompt-file "$TEST_TMP/prompt.txt" --fleet-task "$ft" --agy-bin "$STUB" --runner agy --pin-reason 'test fixture' 2>/dev/null)" || rc=$?
+    out="$(cd "$SBX" && env "${envargs[@]}" "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch "ar-test-$ft-$(date +%s%N)" --prompt-file "$TEST_TMP/prompt.txt" --fleet-task "$ft" --agy-bin "$STUB" --runner agy --pin-reason 'test fixture' 2>/dev/null)" || rc=$?
   else
     out="$(cd "$SBX" && env "${envargs[@]}" "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch ar-test-notask --prompt-file "$TEST_TMP/prompt.txt" --agy-bin "$STUB" --runner agy --pin-reason 'test fixture' 2>/dev/null)" || rc=$?
   fi
@@ -94,6 +98,9 @@ wait_for_calls 10 || fail "auto-review was not called for a direct committed run
 assert_eq "$(wc -l < "$AR_CALLS" | tr -d ' ')" "1" "auto-review called exactly once"
 assert_contains "$(cat "$AR_CALLS")" "--task $TASK" "auto-review got the fleet task"
 assert_contains "$(cat "$AR_CALLS")" "--head $HEAD_SHA" "auto-review --head equals the result JSON commit"
+# The review outlives the dispatch: holding a lock descriptor would refuse the ticket's next run.
+# (.autopilot-live.lock belongs to this test harness, not to the dispatch.)
+if grep -v '/\.autopilot-live\.lock$' "$AR_CALLS.fds" | grep -qiE '\.lock|/engines/'; then fail "auto-review inherited a lock descriptor: $(cat "$AR_CALLS.fds")"; fi
 
 # 2) caller reviews itself: not called.
 OUT="$(run_dispatch "$TASK" AUTOPILOT_REVIEW_BY_CALLER=1)"; rc=$?

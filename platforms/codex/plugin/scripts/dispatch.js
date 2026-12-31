@@ -15,7 +15,7 @@ const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
 function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
 function parse(args) {
-  if (args.length === 1 && args[0] === '--help') { console.log(help); process.exit(0); }
+  if (args.length === 1 && args[0] === '--help') { console.log(help); try { console.log(`可用引擎：${engineList()}`); } catch {} process.exit(0); }
   const positional = [], options = {};
   while (args.length) {
     const a = args.shift();
@@ -98,6 +98,7 @@ function hasFile(text, repo, base) {
   }
   return false;
 }
+function engineList() { return `${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`; }
 function resolveEngine(name) {
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const row = routing.implementerEngine(name);
@@ -106,7 +107,7 @@ function resolveEngine(name) {
     if ([endpoint, ...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
   }
   if (name.startsWith('gpt-')) return { name, runner: 'codex', model: name };
-  throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
+  throw Error(`未知引擎 ${name}；可用：${engineList()}`);
 }
 function engineNames(o, repo) {
   let poolDoc = {}; try { poolDoc = require('./lib/model-pool').loadModelPool({ env: process.env }).doc; } catch {}
@@ -168,6 +169,8 @@ function fingerprint(wt) {
   const files = status.split('\0').filter(Boolean).map(s => s.slice(3));
   return head + status + files.map(f => { try { return `${f}:${fs.statSync(path.join(wt, f)).mtimeMs}`; } catch { return f; } }).join('|');
 }
+// The rail prints this once the work is queued on another host; from then on it waits on that task itself.
+const remoteTask = logText => (logText.match(/^dispatch-hetero: offload: dispatched to \S+ as task (\S+)/m) || [])[1] || '';
 async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
   if (engine.local) args.push('--sandbox', 'bwrap');
@@ -190,7 +193,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
   const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1', AUTOPILOT_ENTRY_STATE_FILE: stateFile } });
   fs.closeSync(fd);
-  let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   const onInt = () => { signal = 'SIGINT'; send(signal); };
@@ -222,14 +225,18 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // The rail's lock-release notes print on the way out, after whatever actually went wrong.
   const cleanupNote = /^digest-lock: (could not (verify holder|release) |\S+ is no longer held )/;
   const stderr = logText.trim().split('\n').filter(l => l && !cleanupNote.test(l)).at(-1) || '';
-  const status = idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
+  // Only the rail's own mark says the run was relayed; the stderr line just supplies the task id.
+  remote = readState().includes('offloaded') ? remoteTask(logText) || '（單號不明）' : '';
+  // No verdict about the remote task means it may still be running: a second engine would double the work.
+  const remoteOpen = remote && (idle || !result);
+  const status = remoteOpen ? '遠端還沒有結果' : idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
   worktree = result?.worktree || worktree;
   // The reason is NEVER empty (01MB34Q1 item 5): a result without `error` may still
   // carry `boundary_reason` (emit_result's boundary_rejected field); with neither and
   // an empty log the status string itself is the reason.
   // Stopped by this entry for idleness: that is the reason, whatever the dying rail printed.
   const idleMinutes = Number((Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000) / 60000).toFixed(2));
-  const reason = idle ? `${idleMinutes} 分鐘沒改動` : result?.error || result?.boundary_reason || stderr || status;
+  const reason = remoteOpen ? `遠端單 ${remote} 沒有回結果，可能還在跑；先確認它已結束或取消，再重派` : idle ? `${idleMinutes} 分鐘沒改動` : result?.error || result?.boundary_reason || stderr || status;
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }
@@ -249,6 +256,28 @@ function chainReview(o, repo, base, usedBranch, briefPath, last) {
 function reviewNextLine(o, repo, base, usedBranch, briefPath, last) {
   console.log(`下一步（審查）：${reviewCommand(o, repo, base, usedBranch, briefPath)}`);
   console.log(`審查對象：分支 ${usedBranch}，tip ${last.result?.commit || '（tip 未知）'}`);
+}
+// Committed but untested still needs a reviewer: hand it to auto-review.js detached. That script
+// decides the switch, the fleet-only default and idempotency; it never merges. Never waits, never
+// changes this run's exit code or stdout.
+function startAutoReview(o, repo, base, usedBranch, last) {
+  try {
+    if (process.env.AUTOPILOT_AUTO_REVIEW === '0' || process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return;
+    const head = last.result?.commit;
+    if (!/^[0-9a-f]{40}$/.test(String(head || ''))) return;
+    const script = process.env.TICKET_RUN_AUTO_REVIEW || path.join(__dirname, 'auto-review.js');
+    if (!fs.existsSync(script)) return;
+    const dir = process.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR || path.join(os.homedir(), '.local/state/autopilot/auto-review');
+    fs.mkdirSync(dir, { recursive: true });
+    const fd = fs.openSync(path.join(dir, 'run.log'), 'a');
+    try {
+      const child = spawn(process.execPath, [script, '--task', o.id, '--repo-root', repo, '--branch', usedBranch, '--head', head, '--base', base, '--impl-model', last.model || '', '--impl-runner', last.runner || ''], { detached: true, stdio: ['ignore', fd, fd] });
+      child.on('error', () => {});
+      child.unref();
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
 }
 async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
@@ -307,9 +336,10 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
     if (review.status !== 'ok') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
   } else if (last.status === 'committed') {
-    // Committed but tip_verify did not pass: no automatic review, but never
-    // leave only a committed summary — name the exact review next step.
+    // Committed but tip_verify did not pass: no chained review. Name the exact next
+    // step, and let auto-review.js pick the branch up where it is switched on.
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+    startAutoReview(o, repo, base, usedBranch, last);
   }
   console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;

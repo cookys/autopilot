@@ -881,7 +881,7 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary a
 
 # Base run killed by a signal (ok.txt is absent only on the base worktree) still records a baseline.
 # SIGKILL the timeout parent: SIGTERM is caught and reaped as exit 143, which is a normal exit.
-run_case tv-base-signal --verify-cmd 'if test ! -f ok.txt; then kill -KILL "$PPID"; sleep 3; exit 1; fi; printf "FAIL: tip_red\n"; exit 1'
+run_case tv-base-signal --verify-cmd 'if test ! -f ok.txt; then [ "$(cat /proc/$PPID/comm)" = timeout ] || exit 1; kill -KILL "$PPID"; sleep 3; exit 1; fi; printf "FAIL: tip_red\n"; exit 1'
 assert_eq "$EXIT" "3" "base signal exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "base signal is verify_failed"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$BASE_SHA_SBX" "base signal records the base sha"

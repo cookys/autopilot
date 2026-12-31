@@ -15367,8 +15367,8 @@ process.stdin.on("end", () => {
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-  printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
   _entry_state_write offloaded
+  printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
   # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
   # The poll interval is offload_poll_seconds (20s default); reads stay capped

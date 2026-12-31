@@ -1171,6 +1171,12 @@ a3b_chain_key_alias() {
   esac
 }
 
+# impl_is_takeover_skip — the chain walk must not hand a never-started run back to the same seat
+# (resolve_takeover_engine sets TAKEOVER_SKIP; empty everywhere else).
+impl_is_takeover_skip() {
+  [ -n "${TAKEOVER_SKIP:-}" ] && [ "${impl_runner:-}/${impl_model:-}" = "$TAKEOVER_SKIP" ]
+}
+
 resolve_a3b_fallback() {
   local keys="" key="" chain_json="" alias_key="" tried=""
   chain_json="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null)" || chain_json=""
@@ -1217,14 +1223,14 @@ resolve_a3b_fallback() {
       continue
     fi
     case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac
-    if resolve_engine "$key" && ! impl_is_local_a3b; then
+    if resolve_engine "$key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
     # The key is a family the resolver does not serve as-is: retry it through the routing-table
     # engine key that actually exists (grok -> cursor, the grok-4.7-low seat). An unmapped key
     # (agy, glm) is retired as-is — no other alias is ever injected.
     if alias_key="$(a3b_chain_key_alias "$key")" && [ -n "$alias_key" ] \
-       && resolve_engine "$alias_key" && ! impl_is_local_a3b; then
+       && resolve_engine "$alias_key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
   done <<< "$keys"
@@ -1234,7 +1240,7 @@ resolve_a3b_fallback() {
   case " $tried " in
     *" cursor "*) : ;; # already refused through the chain itself; no duplicate resolve
     *) tried="${tried:+$tried }cursor"
-       if resolve_engine cursor && ! impl_is_local_a3b; then
+       if resolve_engine cursor && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
          return 0
        fi ;;
   esac
@@ -1662,7 +1668,7 @@ pinned_verdict_run() {
       if (!manual) {
         if (lr.status === "missing") process.stderr.write("refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped\n");
         else if (lr.status === "unreadable") process.stderr.write("refill: refill-ok list unreadable; unmarked tickets skipped\n");
-        else if (lr.status === "bad_format") process.stderr.write("refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
+        else if (lr.status === "bad_format") process.stderr.write(lr.held ? "refill: refill-ok list holds unmarked tickets on purpose (HOLD-UNMARKED); unmarked tickets skipped\n" : "refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
       }
       const history = [];
       try {
@@ -2797,6 +2803,35 @@ mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs d
 out_file="$out_dir/refill-$pick_id.json"
 rm -f "$out_file" || { echo "dispatch-refill: cannot clear old output: $out_file" >&2; exit 1; }
 
+# ---- 6-pre. start evidence + execution lease (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N) -------------------
+# Switch AUTOPILOT_REFILL_START_LEASE (unset: on only in the fleet repo). On, ticket-run runs under
+# scripts/refill-start-supervise.js: it holds `fleet task exec-lease` while the run is in flight and,
+# when the engine never started (no evidence, old process confirmed stopped), hands the ticket to the
+# next seat of the fallback chain once. Off, both arrays stay empty and the argv below is unchanged.
+# A ticket that named its engine is never handed over.
+sup=()        # first attempt
+sup_retry=()  # the a3b retreat: lease only, no further hand-over
+start_supervisor="$SELF_DIR/refill-start-supervise.js"
+if [ -r "$start_supervisor" ] && node "$start_supervisor" enabled --repo-root "$REPO_ROOT"; then
+  sup_retry=(node "$start_supervisor" run --task "$pick_id" --seat "$SEAT" --repo-root "$REPO_ROOT"
+    --branch "$branch" --out "$out_file" --runs-dir "$out_dir" --fleet "$FLEET" --rotation-fd "$rotation_fd"
+    ${AUTOPILOT_REFILL_START_EVIDENCE_SECS:+--evidence-secs "$AUTOPILOT_REFILL_START_EVIDENCE_SECS"}
+    ${AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS:+--heartbeat-secs "$AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"})
+  sup=("${sup_retry[@]}")
+  if [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ]; then
+    _o_runner="$impl_runner" _o_model="$impl_model" _o_endpoint="$impl_endpoint" _o_local="${impl_local:-}"
+    TAKEOVER_SKIP="$impl_runner/$impl_model"
+    if resolve_a3b_fallback; then
+      sup+=(--alt-runner "$impl_runner" --alt-model "$impl_model" ${impl_endpoint:+--alt-endpoint "$impl_endpoint"})
+    fi
+    TAKEOVER_SKIP=""
+    impl_runner="$_o_runner" impl_model="$_o_model" impl_endpoint="$_o_endpoint" impl_local="$_o_local"
+  fi
+  sup+=(--)
+  sup_retry+=(--)
+fi
+rm -f "$out_file.takeover"
+
 if [ "$FOREGROUND" -eq 1 ]; then
   # ---- 6a. foreground dispatch: run ticket-run in-process, wait for it, return its rc --------------
   # The courier-lease transfer layer (scripts/refill-adapter.sh) runs the whole leased ticket in the
@@ -2872,7 +2907,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-    setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -2887,12 +2922,12 @@ if [ "$FOREGROUND" -eq 1 ]; then
   # fires ONLY on the exact local a3b identity AND a structured engine_unavailable terminal field
   # of the run's --out. A named engine_req stays blocked; do not substitute.
   if [ "$fg_rc" -ne 0 ] && impl_is_local_a3b && [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ] \
-     && out_engine_unavailable "$out_file"; then
+     && [ ! -e "$out_file.takeover" ] && out_engine_unavailable "$out_file"; then
     if resolve_a3b_fallback; then
       rm -f "$out_file"
       AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
         AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-        setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+        setsid ${sup_retry[@]+"${sup_retry[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
         ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -3024,7 +3059,7 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   # kill and the lease outcome would never fire. Run ticket-run as a CHILD, record its pid, wait
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q AUTOPILOT_SESSION_MODE_DIR=%q' "$rotation_fd" "$bg_mode_dir"
-  printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+  printf ' %q' setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"}
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"

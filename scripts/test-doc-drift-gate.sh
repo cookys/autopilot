@@ -126,4 +126,45 @@ if node "$script_dir/doc-drift-gate.js" "$fixture/viewer" --repo-root "$fixture"
 fi
 rm -rf "$fixture/viewer"
 
+# --- subdirectory cwd: the default repository root resolves to the git top-level, not
+# the cwd, so repo-relative scripts/... refs resolve from the repo root when run inside
+# a subdirectory; failures name that resolved root.
+gitrepo="$fixture/gitrepo"
+mkdir -p "$gitrepo/scripts" "$gitrepo/docs/sub"
+git init -q "$gitrepo"
+gitrepo_top="$(git -C "$gitrepo" rev-parse --show-toplevel)"
+printf '%s\n' '#!/usr/bin/env python3' >"$gitrepo/scripts/exists.py"
+printf '%s\n' '# Sub' '' 'Run `scripts/exists.py`.' >"$gitrepo/docs/sub/README.md"
+
+if ! (cd "$gitrepo/docs/sub" && node "$script_dir/doc-drift-gate.js" . >/dev/null); then
+  echo "test-doc-drift-gate: FAIL — subdirectory run should resolve the default repo root to the git top-level" >&2
+  exit 1
+fi
+
+# A failing run from the same subdirectory names the resolved git top-level root.
+printf '%s\n' '# Broken' '' 'Run `scripts/missing-script.py`.' >"$gitrepo/docs/sub/broken.md"
+fail_rc=0
+fail_out="$(cd "$gitrepo/docs/sub" && node "$script_dir/doc-drift-gate.js" . 2>&1)" || fail_rc=$?
+if [ "$fail_rc" -eq 0 ]; then
+  echo "test-doc-drift-gate: FAIL — broken script ref from a subdirectory should fail the gate" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$fail_out" | grep -Fq "repository root: $gitrepo_top ("; then
+  echo "test-doc-drift-gate: FAIL — failure message should name the resolved repo root $gitrepo_top" >&2
+  exit 1
+fi
+rm -f "$gitrepo/docs/sub/broken.md"
+
+# Error messages from a subdirectory also name the resolved git top-level root.
+root_rc=0
+root_err="$(cd "$gitrepo/docs/sub" && node "$script_dir/doc-drift-gate.js" no-such-root 2>&1)" || root_rc=$?
+if [ "$root_rc" -eq 0 ]; then
+  echo "test-doc-drift-gate: FAIL — a missing scan root should exit non-zero" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$root_err" | grep -Fq "repository root: $gitrepo_top"; then
+  echo "test-doc-drift-gate: FAIL — root error message should name the resolved repo root $gitrepo_top" >&2
+  exit 1
+fi
+
 printf '%s\n' 'test-doc-drift-gate: PASS'

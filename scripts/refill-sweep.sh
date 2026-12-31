@@ -1353,7 +1353,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
   }
   refill_sweep_replay_pending() {
     [ -d "$refill_sweep_pending_dir" ] || return 0
-    local _pass _file _back _args=()
+    local _pass _file _back _rc _args=()
     for _pass in 1 2 3 4 5; do
       shopt -s nullglob
       local _pending_files=( "$refill_sweep_pending_dir"/* )
@@ -1367,6 +1367,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
         mapfile -d '' _args < "$_file"
         # Deleted first: a holder killed outright must not leave a request its child may still be serving.
         rm -f "$_file" || continue
+        _rc=1
         # A stop that arrived since the check above starts nothing; the request is put back below.
         if [ "${sweep_lock_stop:-0}" -eq 0 ]; then
           echo "refill-sweep: replaying pending request ${_file##*/}" >&2
@@ -1374,12 +1375,13 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
           sweep_lock_child=$!
           # A stop that arrived while this child was being started found only the finished one to signal.
           [ "${sweep_lock_stop:-0}" -eq 0 ] || kill "$sweep_lock_child" 2>/dev/null || true
-          wait "$sweep_lock_child" || true
+          _rc=0; wait "$sweep_lock_child" || _rc=$?
         fi
-        # Stopped mid-replay: the child is gone and the request was not served, so it is put back.
+        # Stopped before or mid-replay: once the child is gone, a request it did not serve is put back.
         if [ "${sweep_lock_stop:-0}" -ne 0 ]; then
           # The signal ends `wait` early: the child must really be gone before a new holder may serve this.
-          while kill -0 "$sweep_lock_child" 2>/dev/null; do wait "$sweep_lock_child" 2>/dev/null || true; done
+          while kill -0 "$sweep_lock_child" 2>/dev/null; do _rc=0; wait "$sweep_lock_child" 2>/dev/null || _rc=$?; done
+          [ "$_rc" -ne 0 ] || return 0
           _back="$(mktemp "$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX")" || return 0
           { [ "${#_args[@]}" -eq 0 ] || printf '%s\0' "${_args[@]}"; } > "$_back" && mv -f "$_back" "$_file"
           return 0

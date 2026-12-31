@@ -10,7 +10,7 @@ const id = '01M9QYW4XSG9YYVZ8RDM9Q79Y0';
 function setup() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'redo-test-'));
   const fleet = path.join(dir, 'fleet'), dispatch = path.join(dir, 'dispatch'), resolve = path.join(dir, 'resolve');
-  fs.writeFileSync(fleet, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2);\nif(process.env.TEST_DIR) fs.appendFileSync(process.env.TEST_DIR+'/fleet-calls', JSON.stringify(a)+'\\n');\nif(process.env.FLEET_FAIL_ALL){process.exit(1)}\nif(process.env.FLEET_FAIL_FIRST && !a.includes('--offline')){process.exit(1)}\nlet doc={body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]};\nif(process.env.BRANCH_TEXT){doc={comments:[{text:process.env.BRANCH_TEXT}]}}\nif(process.env.TASK_STATE) doc.state=process.env.TASK_STATE;\nif(process.env.TASK_NESTED) doc={task:doc};\nconsole.log('warning'); console.log(JSON.stringify(doc));\n`, {mode:0o755});
+  fs.writeFileSync(fleet, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2);\nif(process.env.TEST_DIR) fs.appendFileSync(process.env.TEST_DIR+'/fleet-calls', JSON.stringify(a)+'\\n');\nif(process.env.FLEET_FAIL_ALL){process.exit(1)}\nif(process.env.FLEET_FAIL_FIRST && !a.includes('--offline')){process.exit(1)}\nlet doc={body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]};\nif(process.env.HETERO_REPO) doc.body='task body\\n'+JSON.stringify({schema:1,kind:'hetero_dispatch',repo:process.env.HETERO_REPO});\nif(process.env.BRANCH_TEXT){doc={comments:[{text:process.env.BRANCH_TEXT}]}}\nif(process.env.TASK_STATE) doc.state=process.env.TASK_STATE;\nif(process.env.TASK_NESTED) doc={task:doc};\nconsole.log('warning'); console.log(JSON.stringify(doc));\n`, {mode:0o755});
   // Fake resolve-dispatch: exit 1 when UNAVAILABLE is set, so redo-dispatch's local-first pre-check fails.
   fs.writeFileSync(resolve, `#!/usr/bin/env node\nprocess.exit(process.env.UNAVAILABLE?1:0);\n`, {mode:0o755});
   fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} if(n===1&&process.env.UNAVAIL_REASON){console.error('engine unavailable: pre-probe');console.log(JSON.stringify({status:'engine_unavailable',reason:process.env.UNAVAIL_REASON,commit:null}));process.exit(1)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':process.env.BOTH_FAIL?'failure':'committed',model:'picked-model',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
@@ -767,6 +767,54 @@ test('bare Digest Authorization header is redacted whole, parameters included', 
 
 // Fifth-round single-quoted-secret: a single-quoted Authorization value must be redacted
 // with the same whole-value rule as double-quoted ones.
+function runRepo(env, repoRoot, extra=[]) { return spawnSync(process.execPath,[script,'--task',id,'--repo-root',repoRoot,...extra],{env,encoding:'utf8',timeout:5000}); }
+let cloneSeq=0;
+function makeClone(dir, origin) {
+  const clone = path.join(dir, `clone-${++cloneSeq}`);
+  fs.mkdirSync(clone, {recursive:true});
+  assert.equal(spawnSync('git',['init','-q',clone],{encoding:'utf8'}).status, 0);
+  if (origin !== null) assert.equal(spawnSync('git',['-C',clone,'remote','add','origin',origin],{encoding:'utf8'}).status, 0);
+  return clone;
+}
+test('hetero_dispatch for another repo records repo_mismatch and never dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github.com:cookys/hangar.git'}, clone);
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1);
+  assert.equal(out.attempts[0].status,'repo_mismatch');
+  assert.equal(out.attempts[0].reason,'repo_mismatch');
+  assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch must not run for a repo_mismatch');
+  const fleetCalls=fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse);
+  const comment=fleetCalls.find(c=>c[0]==='task'&&c[1]==='comment');
+  assert.ok(comment,'a task comment was recorded');
+  assert.match(comment[3],/offload-intake/);
+  assert.match(comment[3],/cookys\/hangar/);
+  assert.match(comment[3],/cookys\/autopilot/);
+  assert.ok(!comment[3].includes('git@'),'comment must not print a raw URL');
+  // Unreadable origin also mismatches.
+  const bare = makeClone(dir, null);
+  const r2=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github.com:cookys/hangar.git'}, bare);
+  assert.equal(JSON.parse(r2.stdout).attempts[0].reason,'repo_mismatch');
+  assert.ok(!fs.existsSync(path.join(dir,'calls')));
+});
+test('hetero_dispatch same repo over ssh vs https dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user:pass@github.com/Cookys/Autopilot.git'}, clone);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+  assert.ok(fs.existsSync(path.join(dir,'calls')),'same repo (ssh vs https) must dispatch');
+});
+test('task body without hetero_dispatch JSON dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
+  const r=runRepo({...env,TASK_STATE:'open'}, clone);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+  assert.ok(fs.existsSync(path.join(dir,'calls')));
+});
 test('single-quoted Authorization value is redacted', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const cred='single-secret';

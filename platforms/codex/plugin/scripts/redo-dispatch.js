@@ -281,6 +281,46 @@ function main() {
   try { runRedo(o, start); }
   finally { if (o['context-file']) { try { fs.unlinkSync(o['context-file']); } catch {} } }
 }
+// Normalize a repo URL to lowercase `owner/name`: drop the `git@host:`,
+// `ssh://git@host/` or `https://host/` (credentials included) prefix and a
+// trailing `.git`. Never returns a URL, so credentials cannot leak via a log.
+function normalizeRepo(url) {
+  let s = String(url || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.endsWith('.git')) s = s.slice(0, -4);
+  if (s.startsWith('git@')) {
+    s = s.slice(4);
+    const i = s.indexOf(':');
+    if (i >= 0) s = s.slice(i + 1);
+  } else if (s.includes('://')) {
+    s = s.slice(s.indexOf('://') + 3);
+    const at = s.lastIndexOf('@');
+    if (at >= 0) s = s.slice(at + 1);
+    const slash = s.indexOf('/');
+    if (slash >= 0) s = s.slice(slash + 1);
+  } else if (s.includes('@')) {
+    const rest = s.slice(s.indexOf('@') + 1);
+    const colon = rest.indexOf(':');
+    if (colon >= 0) s = rest.slice(colon + 1);
+  }
+  return s.replace(/\/+$/, '');
+}
+// The hetero_dispatch JSON line in the task body, when it carries a non-empty
+// `repo`; null when the body has no such JSON (then behaviour is unchanged).
+function heteroDispatchRepo(task) {
+  for (const text of [task.body, task.description]) {
+    if (typeof text !== 'string') continue;
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('{')) continue;
+      try {
+        const doc = JSON.parse(t);
+        if (doc && doc.kind === 'hetero_dispatch' && typeof doc.repo === 'string' && doc.repo.trim()) return doc.repo;
+      } catch { /* not the dispatch line */ }
+    }
+  }
+  return null;
+}
 function runRedo(o, start) {
   const redoModels = loadRedoModels();
   const childEnv = { ...process.env };
@@ -375,6 +415,27 @@ function runRedo(o, start) {
       : (scanSubject(subjectTexts) || scanBranch(branchTexts));
   }
   base ||= 'origin/develop';
+  // 外派單 (hetero_dispatch) 只能在它自己的 repo 重派: --repo-root 的 origin
+  // 正規化後與內文 repo 不同、或讀不到 origin, 一律不派, 記 repo_mismatch。
+  // 沒有這種 JSON 時行為完全不變。留言只印正規化後的 owner/name, 不印原網址。
+  const heteroRepo = heteroDispatchRepo(task);
+  if (heteroRepo) {
+    const origin = spawnSync('git', ['-C', o['repo-root'], 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 10000 });
+    const actual = !origin.error && origin.status === 0 ? normalizeRepo(origin.stdout) : '';
+    const expected = normalizeRepo(heteroRepo);
+    if (!actual || !expected || actual !== expected) {
+      console.error(`redo-dispatch: 外派單 repo (${expected || 'unknown'}) 與 --repo-root 的 origin (${actual || 'unknown'}) 不符; 不派, 請用 offload-intake 重跑`);
+      try {
+        spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'comment', o.task,
+          `[自動派改] trigger=${o.trigger} branch=${branch} base=${base} model=null status=repo_mismatch commit=null repo_mismatch: 外派單 repo=${expected || 'unknown'} repo-root repo=${actual || 'unknown'}，請用 offload-intake 重跑`],
+          { env: childEnv, encoding: 'utf8', timeout: 10000 });
+      } catch { console.error('redo-dispatch: task comment failed; result unchanged'); }
+      console.log(JSON.stringify({ task: o.task,
+        attempts: [{ model: null, status: 'repo_mismatch', commit: null, exit_code: null, stderr: '', reason: 'repo_mismatch' }],
+        branch, started_at_ms: start, ended_at_ms: Date.now(), trigger: o.trigger }));
+      return;
+    }
+  }
   // 觸發內容: the dispatch-failure line or review body the hook captured, handed over as
   // --context-file. Missing or unreadable: warn on stderr and continue without it. reopen
   // never carries a context section (01MAPPK3 review item 1).

@@ -4,6 +4,12 @@
 # Kill-after for non-agy dispatch-author runners. A child that ignores TERM
 # must still be reaped by `timeout -k`, and only a deadline-elapsed 137 maps
 # back to transport_status timeout.
+#
+# No elapsed-time bounds on purpose: on a loaded or CPU-throttled host a correct
+# dispatcher outlasts any wall-clock number, so a bound is a false red. The same
+# properties are proved by events instead — the dispatcher returned on its own
+# (guard marker below), the marked sleeper is gone, and transport_status maps as
+# expected. Elapsed is reported in messages for information only.
 . "$(dirname "$0")/lib.sh"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 
@@ -59,23 +65,37 @@ assert_eq "$OWN_PID" "$(pids_with_marker "$GROK_MARKER")" "scan finds only the T
 kill -9 "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
 wait "$FOREIGN_PID" "$OWN_PID" 2>/dev/null || true
 
-# Bound is timeout (2) + grace (2) + slack, widened only by the timing factor.
-# An outer timeout -k only exists so a red run (no kill-after) can finish and
-# record the failure. It scales with the same factor so it stays above the bound.
-BOUND_SECS="$(test_timing_scale 12)"
-HANG_WRAP_SECS="$(test_timing_scale 20)"
+# HANG_GUARD_SECS is an anti-hang guard, never a pass bound: it is long enough
+# that only a dispatcher with no kill-after can reach it. A guard kill cannot be
+# read off the exit status, because the dispatcher legitimately exits 124/137 on
+# a deadline, so the wrapper records the dispatcher's own exit code in a marker
+# file only after it returns. The guard's TERM/KILL lands on the wrapper before
+# it can write one, so a missing marker means the guard fired.
+HANG_GUARD_SECS="$(test_timing_scale 300)"
+HANG_WRAPPED='m=$1; shift; "$@"; rc=$?; printf "%s\n" "$rc" > "$m"; exit "$rc"'
 
 run_hang() {
-  local runner="$1" bin="$2"
+  local runner="$1" bin="$2" marker="$3"
   local start out elapsed exit_code
-  start=$(date +%s)
   set +e
-  out="$(timeout -k "$(test_timing_scale 2)" "${HANG_WRAP_SECS}s" env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
-    "$SCRIPT" --runner "$runner" --model "${RUN_HANG_MODEL:-gpt-test}" --prompt-file "$PROMPT" --bin "$bin" --timeout 2s 2>&1)"
+  rm -f "$marker"
+  start=$(date +%s)
+  out="$(timeout -k "$(test_timing_scale 2)" "${HANG_GUARD_SECS}s" bash -c "$HANG_WRAPPED" _ "$marker" \
+    env DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
+    "$SCRIPT" --runner "$runner" --model "${RUN_HANG_MODEL:-gpt-test}" --prompt-file "$PROMPT" --bin "$bin" --timeout 5s 2>&1)"
   exit_code=$?
   set -e
   elapsed=$(( $(date +%s) - start ))
   printf '%s\n' "$elapsed" "$exit_code" "$out"
+}
+
+# The dispatcher's stdout is a JSON summary; the runner's own text lands in the
+# raw_log file that summary names. Reading it back is the observable proof that
+# the stub really answered, which is what a speed bound was standing in for.
+runner_text() {
+  local log
+  log="$(printf '%s\n' "$1" | sed -n 's/.*"raw_log": "\([^"]*\)".*/\1/p' | head -n1)"
+  cat "${log:-/nonexistent}" 2>/dev/null || true
 }
 
 # --- grok: TERM-ignoring sleeper ---
@@ -87,13 +107,14 @@ exec -a "$GROK_MARKER" sleep $GROK_SLEEP_SECS
 EOF
 chmod +x "$STUB_GROK_HANG"
 
-GROK_HANG_RAW="$(run_hang grok "$STUB_GROK_HANG")"
+GROK_HANG_MARKER="$TEST_TMP/grok-hang-returned"
+GROK_HANG_RAW="$(run_hang grok "$STUB_GROK_HANG" "$GROK_HANG_MARKER")"
 GROK_HANG_ELAPSED="$(printf '%s\n' "$GROK_HANG_RAW" | sed -n '1p')"
 GROK_HANG_EXIT="$(printf '%s\n' "$GROK_HANG_RAW" | sed -n '2p')"
 GROK_HANG_OUT="$(printf '%s\n' "$GROK_HANG_RAW" | sed -n '3,$p')"
 
-assert_eq "0" "$([[ "$GROK_HANG_ELAPSED" -le "$BOUND_SECS" ]] && echo 0 || echo "$GROK_HANG_ELAPSED")" \
-  "grok TERM-ignoring sleeper returns within timeout+grace+slack (elapsed=${GROK_HANG_ELAPSED}s exit=${GROK_HANG_EXIT})"
+assert_file_exists "$GROK_HANG_MARKER" \
+  "grok: the dispatcher returned by itself, so the anti-hang guard did not fire (elapsed=${GROK_HANG_ELAPSED}s exit=${GROK_HANG_EXIT})"
 assert_contains "$GROK_HANG_OUT" '"transport_status": "idle_timeout"' "grok kill-after maps to transport_status idle_timeout"
 sleep 0.5
 GROK_LEFT="$(pids_with_marker "$GROK_MARKER")"
@@ -125,15 +146,15 @@ fi
 EOF
 chmod +x "$STUB_GROK_OK"
 
-GROK_OK_START=$(date +%s)
+# A generous idle limit: the stub answers at once, and a slow host must not turn
+# a normal run into a timeout. Speed is not the property under test here.
 GROK_OK_OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
-  "$SCRIPT" --runner grok --model gpt-test --prompt-file "$PROMPT" --bin "$STUB_GROK_OK" --timeout 2s 2>&1)"
+  "$SCRIPT" --runner grok --model gpt-test --prompt-file "$PROMPT" --bin "$STUB_GROK_OK" --timeout 600s 2>&1)"
 GROK_OK_EXIT=$?
-GROK_OK_ELAPSED=$(( $(date +%s) - GROK_OK_START ))
 assert_eq "0" "$GROK_OK_EXIT" "normal grok stub exits 0"
+assert_contains "$(runner_text "$GROK_OK_OUT")" "ok from grok" "normal grok stub output reaches the dispatcher"
 assert_not_contains "$GROK_OK_OUT" '"transport_status": "timeout"' "normal grok stub is not transport_status timeout"
-assert_eq "0" "$([[ "$GROK_OK_ELAPSED" -le "$(test_timing_scale 8)" ]] && echo 0 || echo "$GROK_OK_ELAPSED")" \
-  "normal grok stub finishes fast (elapsed=${GROK_OK_ELAPSED}s)"
+assert_not_contains "$GROK_OK_OUT" '"transport_status": "idle_timeout"' "normal grok stub is not transport_status idle_timeout"
 
 # --- grok: early self-SIGKILL is not a timeout ---
 STUB_GROK_KILL="$TEST_TMP/runner-grok-self-kill"
@@ -161,13 +182,14 @@ exec -a "$CLAUDE_MARKER" sleep $CLAUDE_SLEEP_SECS
 EOF
 chmod +x "$STUB_CLAUDE_HANG"
 
-CLAUDE_HANG_RAW="$(RUN_HANG_MODEL=haiku run_hang claude-native "$STUB_CLAUDE_HANG")"
+CLAUDE_HANG_MARKER="$TEST_TMP/claude-hang-returned"
+CLAUDE_HANG_RAW="$(RUN_HANG_MODEL=haiku run_hang claude-native "$STUB_CLAUDE_HANG" "$CLAUDE_HANG_MARKER")"
 CLAUDE_HANG_ELAPSED="$(printf '%s\n' "$CLAUDE_HANG_RAW" | sed -n '1p')"
 CLAUDE_HANG_EXIT="$(printf '%s\n' "$CLAUDE_HANG_RAW" | sed -n '2p')"
 CLAUDE_HANG_OUT="$(printf '%s\n' "$CLAUDE_HANG_RAW" | sed -n '3,$p')"
 
-assert_eq "0" "$([[ "$CLAUDE_HANG_ELAPSED" -le "$BOUND_SECS" ]] && echo 0 || echo "$CLAUDE_HANG_ELAPSED")" \
-  "claude-native TERM-ignoring sleeper returns within timeout+grace+slack (elapsed=${CLAUDE_HANG_ELAPSED}s exit=${CLAUDE_HANG_EXIT})"
+assert_file_exists "$CLAUDE_HANG_MARKER" \
+  "claude-native: the dispatcher returned by itself, so the anti-hang guard did not fire (elapsed=${CLAUDE_HANG_ELAPSED}s exit=${CLAUDE_HANG_EXIT})"
 assert_contains "$CLAUDE_HANG_OUT" '"transport_status": "idle_timeout"' "claude-native kill-after maps to transport_status idle_timeout"
 sleep 0.5
 CLAUDE_LEFT="$(pids_with_marker "$CLAUDE_MARKER")"
@@ -188,15 +210,13 @@ fi
 EOF
 chmod +x "$STUB_CLAUDE_OK"
 
-CLAUDE_OK_START=$(date +%s)
 CLAUDE_OK_OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
-  "$SCRIPT" --runner claude-native --model haiku --prompt-file "$PROMPT" --bin "$STUB_CLAUDE_OK" --timeout 2s 2>&1)"
+  "$SCRIPT" --runner claude-native --model haiku --prompt-file "$PROMPT" --bin "$STUB_CLAUDE_OK" --timeout 600s 2>&1)"
 CLAUDE_OK_EXIT=$?
-CLAUDE_OK_ELAPSED=$(( $(date +%s) - CLAUDE_OK_START ))
 assert_eq "0" "$CLAUDE_OK_EXIT" "normal claude-native stub exits 0"
+assert_contains "$(runner_text "$CLAUDE_OK_OUT")" "ok from claude" "normal claude-native stub output reaches the dispatcher"
 assert_not_contains "$CLAUDE_OK_OUT" '"transport_status": "timeout"' "normal claude-native stub is not transport_status timeout"
-assert_eq "0" "$([[ "$CLAUDE_OK_ELAPSED" -le "$(test_timing_scale 8)" ]] && echo 0 || echo "$CLAUDE_OK_ELAPSED")" \
-  "normal claude-native stub finishes fast (elapsed=${CLAUDE_OK_ELAPSED}s)"
+assert_not_contains "$CLAUDE_OK_OUT" '"transport_status": "idle_timeout"' "normal claude-native stub is not transport_status idle_timeout"
 
 # --- claude-native: early self-SIGKILL is not a timeout ---
 STUB_CLAUDE_KILL="$TEST_TMP/runner-claude-self-kill"

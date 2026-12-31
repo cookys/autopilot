@@ -11365,6 +11365,18 @@ if [ "${SANDBOX:-off}" = "bwrap" ] && { [ "${SANDBOX_ROOT:-host}" = "exam" ] || 
     die_precondition "密封沙箱沒有審查底版（git 目錄只打包 HEAD），引擎看不到差異；唯讀審查請改用 scripts/dispatch-review.sh，差異用文字帶入"
   fi
 fi
+# Warn-only: a sealed-sandbox brief that tells the worker to update from a remote
+# (fetch/pull) stalls — the seal has no network and no git remote. Warn on stderr
+# so the operator can fix the brief before dispatch; never block, never change any
+# existing admission/refusal decision. Sealed paths only.
+if [ "${SANDBOX:-off}" = "bwrap" ] && { [ "${SANDBOX_ROOT:-host}" = "exam" ] || [ "${IS_OPENCODE:-0}" -eq 1 ]; }; then
+  _sealed_remote_re='(^|[^[:alnum:]_-])git[[:space:]]+(-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?[[:space:]]+)*(fetch|pull)([^[:alnum:]_-]|$)|(^|[^[:alnum:]_-])(fetch|pull)[[:space:]]+((origin|upstream|remote)([^A-Za-z0-9_-]|$)|--[a-z]|遠端)'
+  _sealed_remote_hit="$({ grep -nEi "$_sealed_remote_re" "$PROMPT_FILE" 2>/dev/null || true; } | head -n 1 | cut -c1-160)"
+  if [ -n "$_sealed_remote_hit" ]; then
+    echo "dispatch-hetero: warn: 密封沙箱沒有網路也沒有 git remote，brief 含遠端更新指令（fetch/pull），派工前請先改掉 brief 的遠端更新步驟: $_sealed_remote_hit" >&2
+  fi
+  unset _sealed_remote_re _sealed_remote_hit
+fi
 # codex effort: an unpinned codex call sends low (scorecard event 38). The literal EFFORT="xhigh"
 # is a script default, not a seat decision. An explicit --effort always wins.
 if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then

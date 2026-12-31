@@ -29,7 +29,7 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
     { hook: 'lease-progress-emit', decision: 'warn', intercepted: true }]);
   write('stop-aggregator-audit.jsonl', ['context-land-gate','per-turn-gate'].map(gate =>
     ({session:'abcdefgh-one', counter:1, gate, verdict:'block'})));
-  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
+  const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH, TMPDIR: os.tmpdir() };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json', '--probe-injection'], { env }));
   const get = name => report.members.find(r => r.member === name);
@@ -54,10 +54,12 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
   assert.equal(get('bash-workdir-prefix').hints, 1);
   assert.equal(get('context-land-gate').blocks, 1);
   assert.equal(get('context-land-gate').calls, null);
-  assert.equal(get('intent-capture').blocks, null);
-  assert.ok(get('intent-capture').registrations.some(r => r.dispatcher === 'post-tool-chain --parallel'));
+  // intent-capture is tombstoned (TOMBSTONED_MEMBERS, hooks/post-tool-chain-lib.js, 2026-12-25): it is no
+  // longer a live chain member, so the inventory carries no row for it and it is not listed as missing
+  // either (its silence is expected, and historical rows for it are skipped by consume()).
+  assert.equal(get('intent-capture'), undefined);
   assert.ok(report.zero.includes('ask-decision'));
-  assert.ok(report.missing.includes('intent-capture'));
+  assert.ok(!report.missing.includes('intent-capture'));
 });
 
 test('rejects a source redirected into .claude before reading records', t => {

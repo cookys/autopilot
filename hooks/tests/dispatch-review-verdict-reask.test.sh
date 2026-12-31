@@ -356,7 +356,7 @@ term_case() {
     for p in $(cat "$pidline"); do
       [ -n "$p" ] || continue
       # A recorded parent can be the user's systemd, and an unreadable name proves nothing: signal neither.
-      c="$(cat "/proc/$p/comm" 2>/dev/null)"; [ -n "$c" ] && [ "$c" != systemd ] || continue
+      c="$(cat "/proc/$p/comm" 2>/dev/null)" || c=""; [ -n "$c" ] && [ "$c" != systemd ] || continue
       if kill -0 "$p" 2>/dev/null; then kill -9 "$p" 2>/dev/null || true; fi
     done
   done

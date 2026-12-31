@@ -2332,10 +2332,62 @@ finish() { # terminal exit_code [extra_json_object]
   close_merged_ticket "$terminal"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
+  # The chair wake-up (Fleet-Task 01MB4VD4YYQT2SYS22A3ZNQSYR): the ticket comment above is a
+  # record nobody is paged for, so a FINAL conclusion also sends the chair ONE fleet message.
+  # stdout is already spent (the state JSON went out above) and this must never move rc.
+  wake_chair_after_review "$terminal" || true
   # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:
   # a refill failure must not rewrite rc or the state file.
   trigger_refill_after_terminal || true
   exit "$rc"
+}
+
+# wake_chair_after_review <terminal> — one fleet MESSAGE to the project chair through
+# lib/review-wake.js when this run reached a FINAL review conclusion. The comment is the
+# record; the message is the wake-up. Nothing here merges, pushes or closes.
+#
+# Skipped when: no ticket (FLEET_TASK empty), the run never reviewed anything (LAST_REVIEW is
+# still the "-:-" default and this is not a --from-branch run, which starts AT review), the
+# head is not a 40-hex sha, or AUTOPILOT_TICKET_RUN_NO_COMMENT=1 (the caller already asked
+# for a quiet run — the same switch that suppresses every other comment here).
+#
+# 可收 (accept) only for merged and hot_path; every other terminal is 要人處理 (human). The
+# review receipt path rides as the review file, and the CLI's own JSON goes to /dev/null:
+# finish()'s stdout is exactly the state record and stays that way.
+wake_chair_after_review() { # <terminal>
+  local terminal="$1"
+  [ -n "${FLEET_TASK:-}" ] || return 0
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  # "-:-" is the "nothing was reviewed" default; --from-branch starts at review, so it counts
+  # even before a receipt exists.
+  if [ "${FROM_BRANCH:-0}" -ne 1 ] && [ "${LAST_REVIEW:--:-}" = "-:-" ]; then return 0; fi
+  # resolve_tip sets HEAD_SHA before any review, so it names the reviewed commit; a branch tip
+  # read now could already have moved past it.
+  local head="${HEAD_SHA:-${COMMIT:-}}"
+  if [ "${#head}" -ne 40 ]; then echo "ticket-run: 主席沒叫：查不到提交（task $FLEET_TASK）" >&2; return 0; fi
+  case "$head" in *[!0-9a-fA-F]*) return 0 ;; esac
+  local script="$SELF_DIR/lib/review-wake.js"
+  [ -r "$script" ] || return 0
+  # LAST_REVIEW is "<receipt 路徑>:<verdict>"; the message carries the path, not the verdict.
+  local review="${LAST_REVIEW:--:-}"
+  review="${review%:*}"
+  [ "$review" = "-" ] && review=""
+  local conclusion next
+  case "$terminal" in
+    merged)   conclusion=accept; next="已併入，做讀回驗收" ;;
+    hot_path) conclusion=accept; next="已審過，排班車併" ;;
+    *)        conclusion=human;  next="看審查檔，決定重派或改任務書" ;;
+  esac
+  node "$script" \
+    --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
+    --task "$FLEET_TASK" \
+    --branch "${BRANCH:-}" \
+    --head "$head" \
+    --conclusion "$conclusion" \
+    --verdict "$terminal" \
+    --review-file "$review" \
+    --next "$next" >/dev/null || true
+  return 0
 }
 
 # After a terminal --out write: one setsid background `--target` round when

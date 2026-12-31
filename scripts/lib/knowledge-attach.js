@@ -5,7 +5,14 @@
 // scaffold envelope, before the outbound scans) runs:
 //
 //   node scripts/lib/knowledge-attach.js --repo <root> --brief <brief-file> \
-//        --out <output-file> --timeout-ms <millis>
+//        --out <output-file> --timeout-ms <millis> [--audience fleet|cn] [--terms-from <file>]
+//
+// Fleet library (Fleet-Task 01MB001WDZ2GFREYMG8AYNV0H9): lookup() also queries `fleet
+// library` (lib/knowledge-library.js) and appends what it finds after the script output,
+// within the same 3-entry / 600-character cap, never repeating an entry. The line then
+// also carries "library", "count" and "ids". --audience defaults to cn (only entries
+// marked 雲端中國模型). With no usable script and nothing from the library the record stays
+// "absent" with its reason.
 //
 // The lookup counts as present only when <root>/scripts/knowledge-lookup.py is ALL of:
 // a regular file, not a symlink (the scripts/ dir is not a symlink either), tracked by git
@@ -56,9 +63,11 @@
 // trimmed text, so what is scanned is exactly what attaches.
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
+const library = require("./knowledge-library");
 
 const MARKER = "<!-- knowledge-lookup -->";
 const MAX_BUFFER = 16 * 1024;
@@ -229,10 +238,123 @@ function scanLookupOutput(out, lookupText) {
   return ruleNames(String(scan.stdout || "")); // 1 = hit, 2 = unreadable, anything else errors
 }
 
-function main() {
+// The repo's own lookup script -> { result, text?, rules?, reason? }. The script gets a
+// private 0600 copy of the brief, never the caller's path (a HEAD-identical script that
+// rewrites argv[1] must not be able to replace the prompt that is still sent). stdout goes
+// to a private temp file, not a pipe, so a descendant holding it cannot stretch the call
+// past the timeout; stderr is discarded. Both temps are created with "wx", and only a temp
+// this call created is ever removed.
+function runRepoScript({ repo, briefBytes, tmpBase, timeoutMs }) {
+  return new Promise((resolve) => {
+    const absentReason = lookupScriptAbsentReason(repo);
+    if (absentReason) return resolve({ result: "absent", reason: absentReason });
+    const briefCopy = `${tmpBase}.brief-${process.pid}`;
+    const capFile = `${tmpBase}.run-${process.pid}`;
+    const mine = [];
+    let capFd;
+    let timer;
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { if (capFd !== undefined) fs.closeSync(capFd); } catch {}
+      for (const f of mine) { try { fs.unlinkSync(f); } catch {} }
+      resolve(r);
+    };
+    try {
+      const briefFd = fs.openSync(briefCopy, "wx", 0o600);
+      mine.push(briefCopy);
+      try { fs.writeFileSync(briefFd, briefBytes); } finally { fs.closeSync(briefFd); }
+      capFd = fs.openSync(capFile, "wx", 0o600);
+      mine.push(capFile);
+      const child = spawn("python3", ["scripts/knowledge-lookup.py", briefCopy],
+        { cwd: repo, stdio: ["ignore", capFd, "ignore"] });
+      timer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+        finish({ result: "timeout" });
+      }, timeoutMs);
+      child.on("error", () => finish({ result: "error" }));
+      child.on("exit", (status, signal) => {
+        try {
+          if (signal) return finish({ result: "timeout" });
+          if (status !== 0) return finish({ result: "error" });
+          if (fs.statSync(capFile).size > MAX_BUFFER) return finish({ result: "too_large" });
+          const rawText = fs.readFileSync(capFile, "utf8");
+          if (!rawText.trim()) return finish({ result: "empty" });
+          // Classify no-hit on the RAW text: formatLookup joins paragraphs and drops
+          // blank lines, which would turn a multi-paragraph hit (no-hit prefix + real
+          // knowledge) into a single paragraph misread as no-hit.
+          if (isNoHitParagraph(rawText)) return finish({ result: "empty" });
+          const text = formatLookup(rawText);
+          const rules = scanLookupOutput(tmpBase, text);
+          return finish(rules ? { result: "scan_hit", rules } : { result: "attached", text });
+        } catch {
+          return finish({ result: "error" });
+        }
+      });
+    } catch {
+      finish({ result: "error" });
+    }
+    return undefined;
+  });
+}
+
+// The entries of an already formatted script hit: its bullet lines, else the lines
+// between the headings and the source line, taken as one.
+function scriptNotes(text) {
+  if (!text) return [];
+  const lines = text.split("\n").filter((l) => l.trim() && l !== SOURCE_LINE && !/^#{1,6}\s/.test(l));
+  const bullets = lines.filter((l) => /^\s*[-*•]\s+/.test(l));
+  return bullets.length ? bullets : [lines.join("\n")];
+}
+const noteId = (note) => `script-${crypto.createHash("sha256").update(note.trim()).digest("hex").slice(0, 16)}`;
+
+// The one lookup both callers share: the repo's own script (when it has a usable one) and
+// the fleet library, run side by side under one time budget, merged under one cap.
+// -> { result, text, count, ids, script, library, reason?, rules? }
+// `terms` is the text the library terms are taken from (the task, without any envelope).
+async function lookup({ repo, briefBytes, terms, audience = "cn", tmpBase, timeoutMs = 2000,
+  script = true, env = process.env }) {
+  // The script's output carries no visibility mark, so it counts as fleet-only.
+  const own = script && repo && audience === "fleet"
+    ? runRepoScript({ repo, briefBytes, tmpBase, timeoutMs })
+    : Promise.resolve({ result: "skipped" });
+  const text = terms === undefined ? briefBytes.toString("utf8") : terms;
+  const [s, first] = await Promise.all([own, library.queryLibrary({ text, audience, budgetMs: timeoutMs, env })]);
+  let lib = first;
+  const scriptText = s.result === "attached" ? s.text : "";
+  if (scriptText && lib.result === "attached") {
+    // Re-pick against what the script already takes: same entry once, one overall cap.
+    const used = scriptNotes(scriptText).length;
+    lib = lib.pick({
+      taken: scriptText,
+      slots: Math.max(0, library.MAX_ENTRIES - used),
+      room: library.MAX_CHARS - [...scriptText].length,
+    });
+  }
+  const entries = lib.result === "attached" ? lib.entries : [];
+  const merged = scriptText + (entries.length ? library.sectionOf(entries) : "");
+  // A script note has no library id: it is named by a digest of its own line.
+  const ids = [...scriptNotes(scriptText).map(noteId), ...entries.map((e) => e.id)];
+  const out = {
+    result: s.result, text: merged, script: s.result, library: lib.result,
+    count: ids.length, ids,
+  };
+  if (s.reason) out.reason = s.reason;
+  if (s.rules) out.rules = s.rules;
+  if (merged) out.result = "attached";
+  // Without a usable script the library's verdict is the verdict, except that the rails'
+  // "absent" record (and its reason) stays when the library had nothing to say either.
+  else if (s.result === "skipped") out.result = lib.result === "no_terms" ? "no_match" : lib.result;
+  if (lib.rules && !merged) out.rules = lib.rules;
+  return out;
+}
+
+async function main() {
   const started = Date.now();
-  const finish = (result, bytes, rules, reason) => {
-    const line = JSON.stringify({ result, ...(reason ? { reason } : {}), bytes: bytes || 0, ms: Date.now() - started, ...(rules ? { rules } : {}) });
+  const finish = (result, bytes, extra) => {
+    const line = JSON.stringify({ result, ...(extra && extra.reason ? { reason: extra.reason } : {}), bytes: bytes || 0, ms: Date.now() - started, ...(extra && extra.rules ? { rules: extra.rules } : {}), ...(extra && extra.library ? { library: extra.library, count: extra.count, ids: extra.ids } : {}) });
     process.stdout.write(line + "\n");
     return 0;
   };
@@ -253,62 +375,24 @@ function main() {
     }
     const briefText = briefBytes.toString("utf8");
     if (hasMarkerLine(briefText)) return finish("already");
-
-    const absentReason = lookupScriptAbsentReason(repo);
-    if (absentReason) return finish("absent", 0, null, absentReason);
-
-    // stdout/stderr go to a private temp FILE, never to pipes: spawnSync waits for pipe
-    // EOF on the normal-exit path, so a descendant that inherits the lookup's output
-    // would keep the synchronous call open for its whole lifetime — far past the
-    // promised timeout. With file stdio the call returns at lookup exit no matter what
-    // outlives it. stderr is discarded: the 16 KB cap is on the lookup output (stdout)
-    // alone and is checked here, so oversized stderr can never abort a good lookup.
-    // The lookup must never be handed the caller's live brief path: a HEAD-identical
-    // script that rewrites argv[1] and then fails would leave dispatch-hetero.sh's
-    // PROMPT_FILE pointing at the rewritten bytes, and the engine would read that scope.
-    // It gets a private 0600 copy instead, created with "wx" so a symlink planted at the
-    // predictable name cannot redirect the write. Both temps are unlinked below.
-    const briefCopy = path.join(path.dirname(out), `${path.basename(out)}.brief-${process.pid}`);
-    const capFile = path.join(path.dirname(out), `${path.basename(out)}.run-${process.pid}`);
-    try {
-      fs.writeFileSync(briefCopy, briefBytes, { mode: 0o600, flag: "wx" });
-      const capFd = fs.openSync(capFile, "wx", 0o600);
-      let run;
-      try {
-        run = spawnSync(
-          "python3",
-          ["scripts/knowledge-lookup.py", briefCopy],
-          { cwd: repo, timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", capFd, "ignore"] },
-        );
-      } finally {
-        try { fs.closeSync(capFd); } catch {}
-      }
-      if (run.error && run.error.code === "ETIMEDOUT") return finish("timeout");
-      if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
-      if (run.status !== 0) return finish("error");
-      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
-      const rawText = fs.readFileSync(capFile, "utf8");
-      if (!rawText.trim()) return finish("empty"); // empty stdout: no source line, no injection
-      // Classify no-hit on the RAW text: formatLookup joins paragraphs and drops
-      // blank lines, which would turn a multi-paragraph hit (no-hit prefix + real
-      // knowledge) into a single paragraph misread as no-hit.
-      if (isNoHitParagraph(rawText)) return finish("empty");
-      const lookupText = formatLookup(rawText);
-
-      const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
-      const rules = scanLookupOutput(out, lookupText);
-      if (rules) return finish("scan_hit", 0, rules);
-      const appended = Buffer.from(`${separator}${MARKER}\n${lookupText}`, "utf8");
-      fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
-      return finish("attached", appended.length);
-    } finally {
-      try { fs.unlinkSync(capFile); } catch {}
-      try { fs.unlinkSync(briefCopy); } catch {}
+    let terms;
+    if (opts["terms-from"]) {
+      try { terms = fs.readFileSync(opts["terms-from"], "utf8"); } catch {}
     }
+    const r = await lookup({
+      repo, briefBytes, terms, tmpBase: out, timeoutMs,
+      // An audience nobody named is the restricted one.
+      audience: opts.audience === "fleet" ? "fleet" : "cn",
+    });
+    if (r.result !== "attached") return finish(r.result, 0, r);
+    const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
+    const appended = Buffer.from(`${separator}${MARKER}\n${r.text}`, "utf8");
+    fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
+    return finish("attached", appended.length, r);
   } catch {
     return finish("error");
   }
 }
 
-if (require.main === module) process.exitCode = main();
-module.exports = { ruleNames, formatLookup, lookupScriptAbsentReason };
+if (require.main === module) main().then((code) => { process.exitCode = code; });
+module.exports = { ruleNames, formatLookup, lookupScriptAbsentReason, lookup, MARKER };

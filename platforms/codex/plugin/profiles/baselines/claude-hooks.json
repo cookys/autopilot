@@ -201,6 +201,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/knowledge-start.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: knowledge-start.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"PreToolUse\",\"file\":\"knowledge-start.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\"",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -442,7 +453,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js awaiting-owner subagent-refill lease-progress-emit knowledge-start",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js awaiting-owner subagent-refill lease-progress-emit",
             "timeout": 85,
             "onFailure": "continue"
           }
@@ -489,6 +500,17 @@
           {
             "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/knowledge-start.js close",
             "timeout": 5,
             "onFailure": "continue"
           }

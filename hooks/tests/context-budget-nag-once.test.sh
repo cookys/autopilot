@@ -75,7 +75,7 @@ use_sid "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 use_context 160000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if printf '%s' "$err" | grep -q '先落地'; then ok "a seed fire is the full checklist"; else bad "a seed fire missing full checklist (exit $ec): $err"; fi
+if grep -q '先落地' <<<"$err"; then ok "a seed fire is the full checklist"; else bad "a seed fire missing full checklist (exit $ec): $err"; fi
 if write_note "a-landed"; then
   ok "a write_note succeeded"
 else
@@ -87,8 +87,8 @@ for i in 1 2 3 4 5; do
   use_context $((160000 + i * 25000))
   ec=$(fire)
   err="$(cat "$TMP/fire.err")"
-  if printf '%s' "$err" | grep -q '先落地'; then a_full=$((a_full+1));
-  elif printf '%s' "$err" | grep -q '交接已寫好，結束這一輪'; then a_landed=$((a_landed+1));
+  if grep -q '先落地' <<<"$err"; then a_full=$((a_full+1));
+  elif grep -q '交接已寫好，結束這一輪' <<<"$err"; then a_landed=$((a_landed+1));
   elif [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then a_other=$((a_other+1)); fi
   [ "$ec" = 0 ] || a_other=$((a_other+1))
 done
@@ -101,14 +101,14 @@ for i in 1 2 3 4 5; do
   use_context 160000
   fire >/dev/null
   err="$(cat "$TMP/fire.err")"
-  if printf '%s' "$err" | grep -q '先落地'; then b_full=$((b_full+1));
+  if grep -q '先落地' <<<"$err"; then b_full=$((b_full+1));
   elif [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then b_line=$((b_line+1)); fi
 done
 if [ "$b_full" -eq 1 ] && [ "$b_line" -eq 0 ]; then ok "b flat usage: one full checklist and no one-liners"; else bad "b flat full=$b_full line=$b_line"; fi
 use_context 180000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
+if [ "$ec" = 0 ] && grep -q 'T2' <<<"$err" && grep -q 'handoff' <<<"$err" && ! grep -q '先落地' <<<"$err"; then
   ok "b +20000 tokens is one line, not the checklist"
 else
   bad "b +20000 expected one line exit 0, got exit $ec: $err"
@@ -129,7 +129,7 @@ ec=$(fire)
 err="$(cat "$TMP/fire.err")"
 c_log="$(cat "$LOG" 2>/dev/null || true)"
 fulls=$(printf '%s\n' "$c_log" | grep -c '完整段' || true)
-if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q '先落地' && printf '%s' "$err" | grep -q 'T3' && [ "$fulls" -eq 2 ]; then
+if [ "$ec" = 0 ] && grep -q '先落地' <<<"$err" && grep -q 'T3' <<<"$err" && [ "$fulls" -eq 2 ]; then
   ok "c next tier posts the full checklist once more"
 else
   bad "c expected a second full T3, exit $ec fulls=$fulls: $err"
@@ -157,7 +157,7 @@ use_sid "eeeeeeee-bbbb-cccc-dddd-eeeeeeeeeeee"
 use_context 270000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q '先落地'; then ok "e soft-band seed is the full checklist"; else bad "e seed expected full exit 0, got $ec: $err"; fi
+if [ "$ec" = 0 ] && grep -q '先落地' <<<"$err"; then ok "e soft-band seed is the full checklist"; else bad "e seed expected full exit 0, got $ec: $err"; fi
 use_context 270000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
@@ -165,7 +165,7 @@ if [ "$ec" = 0 ] && [ -z "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then ok 
 use_context 295000
 ec=$(fire)
 err="$(cat "$TMP/fire.err")"
-if [ "$ec" = 0 ] && printf '%s' "$err" | grep -q 'T2' && printf '%s' "$err" | grep -q 'handoff' && ! printf '%s' "$err" | grep -q '先落地'; then
+if [ "$ec" = 0 ] && grep -q 'T2' <<<"$err" && grep -q 'handoff' <<<"$err" && ! grep -q '先落地' <<<"$err"; then
   ok "e +25000 in the soft band is one line"
 else
   bad "e +25000 expected one line exit 0, got exit $ec: $err"
@@ -176,7 +176,7 @@ for i in 1 2 3 4 5; do
   use_context $((295000 + i * 25000))
   ec=$(fire)
   err="$(cat "$TMP/fire.err")"
-  if printf '%s' "$err" | grep -q '交接已寫好，結束這一輪'; then e_landed=$((e_landed+1));
+  if grep -q '交接已寫好，結束這一輪' <<<"$err"; then e_landed=$((e_landed+1));
   elif [ "$ec" != 0 ] || [ -n "$(printf '%s' "$err" | tr -d '[:space:]')" ]; then e_spoke=$((e_spoke+1)); fi
 done
 if [ "$e_spoke" -eq 0 ] && [ "$e_landed" -eq 1 ]; then ok "e newer handoff: one end-the-turn reminder, then silence"; else bad "e expected one landed reminder then silence, spoke=$e_spoke landed=$e_landed"; fi

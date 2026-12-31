@@ -140,7 +140,7 @@ R="$(mk_own_repo neg-actor fakehost-a1-dev)"
 ID="$(H list --tag key:ledger:actor-default --history | get 'd.data.records[0]?.id || ""')"
 [ -n "$ID" ] || fail "negative control (a): mutant did not mirror the decision ($(cat "$TEST_TMP/neg-a.err"))"
 ACTOR="$(H show "$ID" | get 'd.data.record.actor')"
-if [ "$NEG_RC" = 0 ] && printf '%s' "$ACTOR" | grep -q 'fakehost-a1'; then
+if [ "$NEG_RC" = 0 ] && grep -q 'fakehost-a1' <<<"$ACTOR"; then
   assert_eq 1 1 "negative control (a): without the role default the writer reads fakehost-a1 ($ACTOR)"
 else
   fail "negative control (a): expected the host-bearing git user.name as writer (rc=$NEG_RC, actor=$ACTOR, err=$(cat "$TEST_TMP/neg-a.err"))"
@@ -163,7 +163,7 @@ R="$(mk_own_repo neg-hash fakehost-a1-dev)"
 ID="$(H list --tag key:ledger:dec-fakehost-a1-03 --history | get 'd.data.records[0]?.id || ""')"
 [ -n "$ID" ] || fail "negative control (b): mutant did not mirror the decision ($(cat "$TEST_TMP/neg-b.err"))"
 SHOW="$(H show "$ID")"
-if [ "$NEG_RC" = 0 ] && printf '%s' "$SHOW" | grep -q 'key:ledger:dec-fakehost-a1-03'; then
+if [ "$NEG_RC" = 0 ] && grep -q 'key:ledger:dec-fakehost-a1-03' <<<"$SHOW"; then
   assert_eq 1 1 'negative control (b): without the own-host branch the raw id puts fakehost-a1 into the tag'
 else
   fail "negative control (b): expected the raw host-bearing id in the tags (rc=$NEG_RC, err=$(cat "$TEST_TMP/neg-b.err"))"

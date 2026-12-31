@@ -39,7 +39,7 @@ check_agent_file() {
     echo "$f: frontmatter opened but never closed" >&2; return 1
   fi
   fm="$(sed -n "2,$((closer - 1))p" "$f")"
-  if ! printf '%s\n' "$fm" | grep -qx 'omitClaudeMd: true'; then
+  if ! grep -qx 'omitClaudeMd: true' <<<"$fm"; then
     echo "$f: frontmatter lacks an exact 'omitClaudeMd: true' line" >&2; return 1
   fi
   body="$(sed -n "$((closer + 1)),\$p" "$f")"

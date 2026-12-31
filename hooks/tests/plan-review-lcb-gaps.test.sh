@@ -259,7 +259,7 @@ emit_chrome() {
     "session id: 11111111-1111-4111-8111-111111111111" \
     "--------" >&2
 }
-if printf '%s' "$prompt" | grep -q 'frozen plan-review generation'; then
+if grep -q 'frozen plan-review generation' <<<"$prompt"; then
   echo review >>"$dir/review-calls"
   n="$(wc -l <"$dir/review-calls" | tr -d ' ')"
   printf '%s' "$prompt" >"$dir/prompts/review-$n.txt"

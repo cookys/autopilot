@@ -620,7 +620,7 @@ run_case env-clean
 grep -q -- '--runner codex' "$TEST_TMP/bin/cn-gate-env.log" || fail 'env-clean: the codex candidate was evaluated (CN gate env section missing)'
 LBN_CN_SEC="$(awk '/^=== /{insec=($0 ~ /--runner codex/); next} insec{print}' "$TEST_TMP/bin/cn-gate-env.log")"
 for _lbn_v in AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT; do
-  if printf '%s\n' "$LBN_CN_SEC" | grep -q "^${_lbn_v}="; then
+  if grep -q "^${_lbn_v}=" <<<"$LBN_CN_SEC"; then
     fail "env-clean: $_lbn_v leaked into a child process after the hop"
   fi
 done

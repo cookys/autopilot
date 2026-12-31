@@ -59,4 +59,6 @@ for (const [entry, c] of Object.entries(counts)) {
   console.log(`${entry}: ${Object.keys(c).sort().map((k) => `${k}=${c[k]}`).join(' ')}`)
 }
 for (const d of diffs) console.log(d)
-process.exit(diffs.length ? 1 : 0)
+// A ticket without a show was not compared: the report is incomplete, not clean.
+if (noShow || !judged) console.log(`INCOMPLETE judged=${judged} no_show=${noShow}`)
+process.exit(diffs.length ? 1 : noShow || !judged ? 2 : 0)

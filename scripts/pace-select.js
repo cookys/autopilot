@@ -845,7 +845,7 @@ function selectEngine({
   // Same engine, three consecutive discards in the existing dispatch records: stop
   // dispatching it (task 01MASSMV6GZ231ZP3GB69SF3RZ). The records are read, never
   // written; telling anyone is somebody else's job.
-  const discardStops = require('./lib/quota-table').threeDiscardStops({ env: resolvedEnv, pools: mergedPools });
+  const discardStops = require('./lib/quota-table').threeDiscardStops({ env: resolvedEnv, pools: mergedPools, now: now instanceof Date ? now.getTime() : Date.now() });
   if (discardStops.size > 0) {
     const kept = [];
     for (const k of allowedKeys) {

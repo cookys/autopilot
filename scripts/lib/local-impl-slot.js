@@ -1500,23 +1500,131 @@ function freeFromSlotsDoc(doc, needles) {
   return candidateStateFromSlotsDoc(doc, needles).free;
 }
 
+// L/XL table rows (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH step 1b): when a
+// dispatch_defaults / seat override writes engine_by_size.L or .XL, the switch
+// chain walks the published rows in table order, per row on a shared gateway
+// instead of per endpoint. Returns null (fall back to the existing chain)
+// whenever no non-builtin order exists or no order name matches a row.
+function tableRowMatchesName(row, wanted) {
+  if (!row || typeof wanted !== 'string' || !wanted.trim()) return false;
+  return [row.model, row.id, ...(Array.isArray(row.aliases) ? row.aliases : [])]
+    .some((v) => typeof v === 'string' && v.toLowerCase() === wanted.trim().toLowerCase());
+}
+
+function tableRowsForSize(size, env = process.env) {
+  try {
+    const norm = String(size || '').toUpperCase();
+    if (norm !== 'L' && norm !== 'XL') return null;
+    const dc = require('./dispatch-config');
+    const picked = dc.orderForSize({ env, size: norm, repo: dc.resolveRepo(env),
+      poolDoc: require('./model-pool').loadModelPool({ env }).doc });
+    if (!picked || !picked.order || !picked.entry || picked.entry.source === 'builtin') return null;
+    const rows = require('./model-pool').dispatchCandidates('implementer', { env }).list;
+    const used = new Set();
+    const out = [];
+    for (const name of picked.order) {
+      const idx = rows.findIndex((r, i) => !used.has(i) && tableRowMatchesName(r, name));
+      if (idx < 0) continue;
+      used.add(idx);
+      const row = rows[idx];
+      out.push({ endpoint: row.endpoint, model: row.model, sandbox: 'bwrap', family: row.id,
+        needles: [...new Set([row.model, row.id, ...(Array.isArray(row.aliases) ? row.aliases : [])]
+          .filter((v) => typeof v === 'string' && v))] });
+    }
+    return out.length ? out : null;
+  } catch { return null; }
+}
+
 async function switchEngineFor(opts = {}) {
   const env = opts.env || process.env;
   const cfg = opts.cfg || readConfig(env);
   const from = { model: String(opts.model || ''), endpoint: String(opts.endpoint || '') };
-  const named = resolveNamedCandidate(opts.model, opts.endpoint, env);
-  if (!named) return { switch: false, from, to: null, detail: 'named_unresolved' };
-  // 停收 beats full (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN): the named seat's state
-  // decides the branch before any free-count reading. `pinned` (--pin-reason given)
-  // keeps the original keep-named behavior for a merely-FULL seat but a pause-like one
-  // still switches — a pin is a preference, following it into a paused seat always
-  // fails. `assumeDead` models the mid-run death (the worker already saw the 503): the
-  // named seat is unusable no matter what the slots answer still claims. `skipEndpoints`
-  // carries the engines this dispatch already tried (one attempt each, ever).
   const pinned = opts.pinned === true;
   const assumeDead = opts.assumeDead === true;
   const skip = new Set((Array.isArray(opts.skipEndpoints) ? opts.skipEndpoints : [])
     .flatMap((s) => String(s).split(',')).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const tableRows = tableRowsForSize(opts.size, env);
+  if (tableRows) {
+    const rowNamed = tableRows.find((r) => tableRowMatchesName(r, opts.model)) || null;
+    const named = rowNamed
+      ? { ...rowNamed, model: (typeof opts.model === 'string' && opts.model.trim()) || rowNamed.model }
+      : resolveNamedCandidate(opts.model, opts.endpoint, env);
+    if (!named) return { switch: false, from, to: null, detail: 'named_unresolved' };
+    let table = null;
+    try { table = require('./routing-table').load(); } catch { /* in-code defaults */ }
+    const keyOf = (c) => `${String(c.endpoint || '').toLowerCase()}\0${String(c.model || '').toLowerCase()}`;
+    const seen = new Set([keyOf(named)]);
+    const rest = [];
+    for (const row of tableRows) if (!seen.has(keyOf(row)) && seen.add(keyOf(row))) rest.push(row);
+    for (const name of switchChainForSize(opts.size, table)) {
+      const cand = switchCandidate(name, env);
+      if (cand && cand.endpoint && !seen.has(keyOf(cand)) && seen.add(keyOf(cand))) rest.push(cand);
+    }
+    const candidates = [named, ...rest];
+    const cmd = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_CMD')
+      ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim()
+      : String(cfg.local_slots_cmd || '').trim();
+    const docCache = { byUrl: new Map(), cmdDoc: undefined };
+    const docFor = async (endpoint) => {
+      if (cmd) {
+        if (docCache.cmdDoc === undefined) docCache.cmdDoc = runSlotsCmd(cmd, env);
+        return docCache.cmdDoc && docCache.cmdDoc.error ? null : (docCache.cmdDoc ? docCache.cmdDoc.doc : null);
+      }
+      const info = endpointInfo(env, endpoint);
+      if (!info.ready || !info.baseUrl) return null;
+      const url = slotsUrl(cfg, env, info.baseUrl);
+      if (!url) return null;
+      if (docCache.byUrl.has(url)) return docCache.byUrl.get(url);
+      const res = await httpGet(url, HTTP_TIMEOUT_MS);
+      let doc = null;
+      if (res && !res.error && res.status === 200) {
+        try { doc = JSON.parse(res.body); } catch { doc = null; }
+      }
+      docCache.byUrl.set(url, doc);
+      return doc;
+    };
+    const state = new Map();
+    for (const cand of candidates) {
+      if (skip.has(String(cand.endpoint).toLowerCase())) {
+        state.set(keyOf(cand), { state: 'tried', free: null });
+        continue;
+      }
+      state.set(keyOf(cand), candidateStateFromSlotsDoc(await docFor(cand.endpoint), cand.needles));
+    }
+    const counts = new Map();
+    for (const c of candidates) counts.set(String(c.endpoint).toLowerCase(), (counts.get(String(c.endpoint).toLowerCase()) || 0) + 1);
+    const keyFor = (c) => ((counts.get(String(c.endpoint).toLowerCase()) || 0) > 1 && c.model ? `${c.endpoint}/${c.model}` : c.endpoint);
+    const slots = Object.fromEntries(candidates.map((c) => [keyFor(c), (state.get(keyOf(c)) || {}).free ?? null]));
+    const states = Object.fromEntries(candidates.map((c) => [keyFor(c), (state.get(keyOf(c)) || {}).state || 'unknown']));
+    const namedState = state.get(keyOf(named)) || { state: 'unknown', free: null };
+    const pauseLike = (s) => assumeDead || s === 'paused' || s === 'down' || s === 'draining' || s === 'absent'
+      || (typeof s === 'string' && s.includes('+'));
+    if (!assumeDead && namedState.state === 'unknown') {
+      return { switch: false, from, to: null, detail: 'slot_query_failed', slots, states };
+    }
+    if (!assumeDead && !pauseLike(namedState.state) && namedState.state === 'full' && pinned) {
+      return { switch: false, from, to: null, detail: 'named_pinned_full', slots, states };
+    }
+    if (!assumeDead && namedState.state === 'free') {
+      return { switch: false, from, to: null, detail: 'named_free', slots, states };
+    }
+    const pick = candidates.find((c) => keyOf(c) !== keyOf(named)
+      && !skip.has(String(c.endpoint).toLowerCase())
+      && (state.get(keyOf(c)) || {}).state === 'free'
+      && (state.get(keyOf(c)) || {}).free > 0) || null;
+    return {
+      switch: !!pick,
+      from,
+      to: pick ? { model: pick.model, endpoint: pick.endpoint, sandbox: pick.sandbox, family: pick.family } : null,
+      free: pick ? state.get(keyOf(pick)).free : undefined,
+      detail: pick ? (pauseLike(namedState.state) ? 'named_paused' : 'named_full')
+        : (pauseLike(namedState.state) ? 'all_unavailable' : 'all_full'),
+      slots,
+      states,
+    };
+  }
+  const named = resolveNamedCandidate(opts.model, opts.endpoint, env);
+  if (!named) return { switch: false, from, to: null, detail: 'named_unresolved' };
   let table = null;
   try { table = require('./routing-table').load(); } catch { /* in-code defaults */ }
   const seen = new Set([named.endpoint.toLowerCase()]);
@@ -1611,6 +1719,12 @@ function modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity, size) 
 }
 
 async function main() {
+  if (process.argv.includes('--switch-head')) {
+    const i = process.argv.indexOf('--size');
+    const rows = tableRowsForSize(i >= 0 ? process.argv[i + 1] : undefined, process.env);
+    if (rows && rows.length) process.stdout.write(`${rows[0].model} ${rows[0].endpoint}\n`);
+    return;
+  }
   const swIdx = process.argv.indexOf('--switch-engine');
   if (swIdx >= 0) {
     const argOf = (name) => {
@@ -1722,6 +1836,7 @@ module.exports = {
   probeLocalHealth,
   probeLaneValue,
   switchEngineFor,
+  tableRowsForSize,
   switchChainForSize,
   switchCandidate,
   candidateStateFromSlotsDoc,

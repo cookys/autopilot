@@ -112,4 +112,13 @@ timeout 60 bash "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --f
 rc_ok=$?
 [ "$rc_ok" != 2 ] || fail "well-formed --fleet-task must not exit 2 (got 2)"
 
+# An empty diff is refused before any reviewer runs and leaves no manifest, so the head stays reviewable.
+: > "$TEST_TMP/empty.diff"
+EMPTY_RUNS="$TEST_TMP/empty-runs"
+AUTOPILOT_DISPATCH_RUNS_DIR="$EMPTY_RUNS" timeout 60 bash "$SCRIPT" --runner codex --model fixture \
+  --diff-file "$TEST_TMP/empty.diff" --fleet-task "$TASK_ID" >"$TEST_TMP/empty.out" 2>"$TEST_TMP/empty.err" </dev/null
+[ "$?" != 0 ] || fail "empty diff must not exit 0"
+assert_contains "$(cat "$TEST_TMP/empty.out" "$TEST_TMP/empty.err")" "--diff-file is empty" "empty diff names the reason"
+assert_eq "$(grep -ls '"final_status": *"reviewed"' "$EMPTY_RUNS"/*.manifest.json 2>/dev/null | wc -l)" 0 "empty diff records no review"
+
 finalize_test

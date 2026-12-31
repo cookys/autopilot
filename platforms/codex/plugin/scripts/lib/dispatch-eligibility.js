@@ -250,6 +250,9 @@ function formatSkipLine(id, verdict) {
       // The three human-only classes name themselves (01MB427QRVKEHJ0GDN8M23Z174): a bare
       // reason=human_only would say a class matched without saying which one.
       return `refill: skip task=${id} reason=human_only kind=${verdict.detail || 'unknown'}`
+    case 'no_refill_optin':
+      // queue_unreadable means the mark was never read, not that the ticket has none.
+      return `refill: skip task=${id} reason=no_refill_optin${verdict.detail ? ` detail=${verdict.detail}` : ''}`
     default:
       return `refill: skip task=${id} reason=${verdict.reason}`
   }

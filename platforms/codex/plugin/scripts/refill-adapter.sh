@@ -230,7 +230,7 @@ child_end() { # <status> <result>
 # courier just to learn its own seat.
 SEAT_SRC="${SEAT:-${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}}"
 SEAT_RESOLVED="${SEAT_SRC##*/}"
-SEAT_FOR_DISPATCH="$SEAT_RESOLVED"
+SEAT_FOR_DISPATCH="$SEAT_SRC"
 
 # The fleet --engine enum value for the resolved implementer runner. The resolver may answer with a
 # runner the enum does not name (`local`, `qwen4`); map it to a legal value, never to an empty one.
@@ -273,7 +273,9 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
     printf '%s' "$REPO_OVERRIDE"; return 0
   fi
   # 1. the ticket's own show: the repo fields the fleet carries, first absolute path wins.
-  candidate="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null | node -e '
+  local raw=""
+  raw="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null)" || raw=""
+  candidate="$(printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
@@ -297,7 +299,8 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
   #    seat's repo even when the adapter script lives in another checkout. Verified like every
   #    other candidate.
   if [ -n "$SEAT_RESOLVED" ]; then
-    candidate="$(timeout 20 "$FLEET" peers --json 2>/dev/null | node -e '
+    raw="$(timeout 20 "$FLEET" peers --json 2>/dev/null)" || raw=""
+    candidate="$(printf '%s' "$raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         try {
           const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members;
@@ -491,6 +494,17 @@ flock -u "$LOCK_FD" 2>/dev/null
 # refused claim ends the child (error) and removes the .started marker before the
 # unlock, so the lease slot stays free for the next 補位 instead of every re-send
 # reporting already_started for a dispatch that never started.
+# dispatch-refill reads the seat's queue with `fleet tasks --assignee`, which refuses a bare member
+# name; the marked ticket then looked unmarked (no_refill_optin). Hand it the full address.
+seat_env="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
+if [ -n "$SEAT_SRC" ] && [ "$SEAT_SRC" = "$SEAT_RESOLVED" ]; then
+  if [[ "$seat_env" =~ ^[^/]+/[^/]+/([^/]+)$ ]] && [ "${BASH_REMATCH[1]}" = "$SEAT_SRC" ]; then
+    SEAT_FOR_DISPATCH="$seat_env"
+  else
+    seat_host="$(timeout 10 "$FLEET" whoami --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j.namespace&&j.courier)process.stdout.write(j.namespace+"/"+j.courier)}catch{}})' 2>/dev/null)" || seat_host=""
+    [ -z "$seat_host" ] || SEAT_FOR_DISPATCH="$seat_host/$SEAT_SRC"
+  fi
+fi
 export REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver"
 timeout "$TTL" bash "$DISPATCH_REFILL" --task "$TASK" --foreground \
   --seat "$SEAT_FOR_DISPATCH" --repo-root "$TICKET_REPO" --slots "$SLOTS"

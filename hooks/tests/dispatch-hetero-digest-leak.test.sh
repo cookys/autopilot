@@ -50,6 +50,7 @@ chmod +x "$FAKE_DIR/fleet"
 export FAKE_NAME="$NAME" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet"
 awk '
   /^_digest_lock_note\(\) \{/     { p = 1 }
+  /^_digest_node_note\(\) \{/     { p = 1 }
   /^_digest_fleet_reason\(\) \{/  { p = 1 }
   /^_digest_lock_release\(\) \{/  { p = 1 }
   p { print }

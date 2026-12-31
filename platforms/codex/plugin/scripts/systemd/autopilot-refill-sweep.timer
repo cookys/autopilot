@@ -8,7 +8,7 @@ Description=Autopilot resident refill sweep, 30 s after the previous run ends
 
 [Timer]
 Unit=autopilot-refill-sweep.service
-OnActiveSec=1min
+OnActiveSec=30s
 OnUnitInactiveSec=30s
 AccuracySec=5s
 

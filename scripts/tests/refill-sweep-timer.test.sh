@@ -8,6 +8,7 @@ fail=0
 want() { if grep -qxF -- "$2" "$1" 2>/dev/null; then echo "ok: ${1##*/} $2"; else echo "FAIL: ${1##*/} lacks $2"; fail=1; fi; }
 want "$T" '# autopilot:refill-sweep/1'
 want "$T" 'Unit=autopilot-refill-sweep.service'
+want "$T" 'OnActiveSec=30s'
 want "$T" 'OnUnitInactiveSec=30s'
 want "$T" 'AccuracySec=5s'
 want "$S" 'Type=oneshot'

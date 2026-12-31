@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 # fast-gate: full-only (end-to-end dispatch runs)
 # suite-timeout-secs: 420
 # dispatch-hetero-seal-reap.test.sh — the exam-seal temp dirs
@@ -59,22 +60,16 @@ SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 LEDGER_SH="$REPO_ROOT/scripts/run-ledger.sh"
 PROMPT="$TEST_TMP/prompt.txt"; printf 'edit\n' > "$PROMPT"
 
-mk_stub() { # <path> <note-file> <ok|fail|hang|slow>
+mk_stub() { # <path> <ok|fail|hang|slow>
   cat > "$1" <<STUB
 #!/usr/bin/env bash
 if [ "\${1:-}" = "--version" ]; then echo 1.19.6; exit 0; fi
 dir=""
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
 cat >/dev/null
-printf '%s\n' started > "$2"
-p=\$\$
-while [ "\$p" -gt 1 ]; do
-  if tr '\0' ' ' < /proc/\$p/cmdline 2>/dev/null | grep -q 'detached_main'; then echo "\$p" > "$2.child"; break; fi
-  p=\$(awk '/^PPid:/{print \$2}' /proc/\$p/status 2>/dev/null)
-done
 echo feature > "\${dir:-.}/feature.txt"
-case "$3" in hang) sleep 60 ;; slow) sleep 6 ;; esac
-[ "$3" != fail ]
+case "$2" in hang) sleep 60 ;; slow) sleep 20 ;; esac
+[ "$2" != fail ]
 STUB
   chmod +x "$1"
 }
@@ -90,7 +85,7 @@ setup_repo() {
 # session, so a signal to DPID reaches the dispatcher alone.
 launch() {
   C="$TEST_TMP/$1"; mkdir -p "$C/runs" "$C/wts" "$C/tmp"; mkdir -m 0700 -p "$C/sealroot"; setup_repo "$C/repo"
-  mk_stub "$C/opencode" "$C/note" "$2"
+  mk_stub "$C/opencode" "$2"
   local -a extra=()
   local detach=0
   if [ "$3" = detached ]; then
@@ -117,12 +112,16 @@ wait_for() { # <seconds> <command...>
 # bound to this case's seal root.
 seal_residue_empty() {
   [ -z "$(find "$C/tmp" "$C/sealroot" -mindepth 1 -name '*seal*' -print -quit 2>/dev/null)" ] \
-    && [ -z "$(pgrep -f -- "exam-key-proxy.js serve --socket $C/sealroot/" 2>/dev/null || true)" ]
+    && [ -z "$(pgrep -f -- "exam-key-proxy.js serve .*$C/sealroot/" 2>/dev/null || true)" ]
 }
 seal_residue_present() { ! seal_residue_empty; }
+# The sealed engine can only write inside its worktree, so that file is the
+# "engine is running" signal; the detached child is the dispatcher's own child.
+engine_started() { [ -n "$(find "$C/wts" -name feature.txt -print -quit 2>/dev/null)" ]; }
+detached_child() { pgrep -P "$DPID" -f detached_main 2>/dev/null | head -1; }
 assert_no_seal_residue() { # <label>
   if wait_for 20 seal_residue_empty; then assert_eq 0 0 "$1: no *seal* dir and no key proxy left"
-  else fail "$1: seal residue left: $(find "$C/tmp" "$C/sealroot" -mindepth 1 -name '*seal*' -print 2>/dev/null | tr '\n' ' ') proxies: $(pgrep -f -- "exam-key-proxy.js serve --socket $C/sealroot/" 2>/dev/null | tr '\n' ' '); err: $(tail -c 300 "$C/err")"; fi
+  else fail "$1: seal residue left: $(find "$C/tmp" "$C/sealroot" -mindepth 1 -name '*seal*' -print 2>/dev/null | tr '\n' ' ') proxies: $(pgrep -f -- "exam-key-proxy.js serve .*$C/sealroot/" 2>/dev/null | tr '\n' ' '); err: $(tail -c 300 "$C/err")"; fi
 }
 assert_work_kept() { # <label>
   if [ -n "$(find "$C/wts" -name feature.txt -print 2>/dev/null)" ]; then assert_eq 0 0 "$1: worktree with uncommitted work kept"
@@ -133,13 +132,13 @@ launch ok ok inline; wait "$DPID" || fail "success: dispatch exited non-zero ($(
 launch failure fail inline; wait "$DPID" || true; assert_no_seal_residue "engine failure"
 
 launch term hang inline
-wait_for 90 test -f "$C/note" || fail "TERM inline: engine never started ($(tail -c 400 "$C/err"))"
+wait_for 90 engine_started || fail "TERM inline: engine never started ($(tail -c 400 "$C/err"))"
 kill -TERM -- "-$DPID" 2>/dev/null; wait "$DPID" || true
 assert_no_seal_residue "TERM (inline)"; assert_work_kept "TERM (inline)"
 
 launch dterm hang detached
-wait_for 90 test -f "$C/note" || fail "TERM detached: engine never started ($(tail -c 400 "$C/err"))"
-CHILD="$(cat "$C/note.child" 2>/dev/null)"
+wait_for 90 engine_started || fail "TERM detached: engine never started ($(tail -c 400 "$C/err"))"
+CHILD="$(detached_child)"
 [ -n "$CHILD" ] || fail "TERM detached: detached child not found"
 [ -z "$CHILD" ] || kill -TERM "$CHILD" 2>/dev/null; wait "$DPID" || true
 assert_no_seal_residue "TERM (detached child)"; assert_work_kept "TERM (detached child)"
@@ -147,10 +146,14 @@ assert_no_seal_residue "TERM (detached child)"; assert_work_kept "TERM (detached
 # The supervising parent is TERMed while the child keeps working: the seal dirs
 # belong to the child now and must survive until the child reaps them itself.
 launch dparent slow detached
-wait_for 90 test -f "$C/note" || fail "parent TERM: engine never started ($(tail -c 400 "$C/err"))"
+wait_for 90 engine_started || fail "parent TERM: engine never started ($(tail -c 400 "$C/err"))"
+CHILD="$(detached_child)"
+[ -n "$CHILD" ] || fail "parent TERM: detached child not found"
 kill -TERM "$DPID" 2>/dev/null; wait "$DPID" || true
 if seal_residue_present; then assert_eq 0 0 "parent TERM: seal dirs stay while the child is working"
 else fail "parent TERM: seal dirs removed under the running child"; fi
+child_gone() { ! kill -0 "$CHILD" 2>/dev/null; }
+[ -z "$CHILD" ] || wait_for 180 child_gone || fail "parent TERM: detached child still running after 180s"
 assert_no_seal_residue "parent TERM, child finished"
 
 # Engine-swap re-exec: _reexec_self_after_lock_release must reap before exec,

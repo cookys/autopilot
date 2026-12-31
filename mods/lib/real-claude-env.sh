@@ -73,19 +73,31 @@ mods_run_plugin_test() {
       setsid timeout -k 10 600 "$bin" plugin test "$tmp" "$@" ) &
     pid=$!
     st0="$(mods_pg_starttime "$pid")" || st0=""
+    # BL-0396: do not install the group-kill trap until the child has actually created its group;
+    # a signal in between would kill -- "-$pid" against a group that does not exist yet and the
+    # helper would exit while the test keeps running without its identity scan.
+    local _g
+    # Cover the startup window: a signal before the group exists must still kill the child.
+    trap 'if [ -n "${pid:-}" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -KILL -- "-$pid" 2>/dev/null || true; kill -KILL "$pid" 2>/dev/null || true; fi; exit 130' INT TERM
+    for _g in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$pid" ] && break; sleep 0.5; done
+    if kill -0 "$pid" 2>/dev/null && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" != "$pid" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || rc=$?
+      scan_bad="the run never created its own process group, so its background children could not be group-killed before the identity check"
+      pid=""
+    fi
     t_int="$(trap -p INT)"; t_term="$(trap -p TERM)"
-    trap 'if [ -n "${pid:-}" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -KILL -- "-$pid" 2>/dev/null || true; fi; exit 130' INT TERM
-    wait "$pid" || rc=$?
-    if [ -n "$t_int" ]; then eval "$t_int"; else trap - INT; fi   # restore the caller's INT/TERM traps (trap -p prints nothing for a default)
-    if [ -n "$t_term" ]; then eval "$t_term"; else trap - TERM; fi
+    if [ -n "${pid:-}" ]; then
+      trap 'if [ -n "${pid:-}" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -KILL -- "-$pid" 2>/dev/null || true; fi; exit 130' INT TERM
+      wait "$pid" || rc=$?
+      if [ -n "$t_int" ]; then eval "$t_int"; else trap - INT; fi   # restore the caller's INT/TERM traps (trap -p prints nothing for a default)
+      if [ -n "$t_term" ]; then eval "$t_term"; else trap - TERM; fi
+    fi
   else
-    (cd "$tmp" && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN \
-      -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u ANTHROPIC_BASE_URL -u ANTHROPIC_BEDROCK_BASE_URL \
-      -u ANTHROPIC_VERTEX_PROJECT_ID -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
-      -u GOOGLE_APPLICATION_CREDENTIALS \
-      HOME="$root/home" CLAUDE_CONFIG_DIR="$root/config" XDG_CONFIG_HOME="$root/xdg-config" XDG_DATA_HOME="$root/xdg-data" \
-      XDG_STATE_HOME="$root/xdg-state" XDG_CACHE_HOME="$root/xdg-cache" \
-      timeout 600 "$bin" plugin test "$tmp" "$@") || rc=$?
+    # BL-0396: without setsid there is no process-group isolation, so background children could
+    # re-root the sandbox between the run and the identity check. Fail closed instead of running.
+    echo "setsid is unavailable; refusing to run the real claude test without process-group isolation" >&2
+    return 98
   fi
   # BL-0396: kill the whole run group before the identity check — the leader being dead does not stop a background child from
   # re-rooting the sandbox between the run and the scan. Never signal an empty, 0 or 1 pid; if /proc/$pid/stat exists with a

@@ -4011,6 +4011,10 @@ NODE
   local tip_verify_fields=""
   if [ -n "${TIP_VERIFY_RESULT_JSON:-}" ]; then
     tip_verify_fields=", \"tip_verify\": ${TIP_VERIFY_RESULT_JSON}"
+    # Additive: what a person is told (tested / syntax only / not verified); tip_verify stays as is.
+    local _vv=""
+    _vv="$(printf '%s' "$TIP_VERIFY_RESULT_JSON" | node "$SELF_DIR/lib/tip-verify-verdict.js" 2>/dev/null)" || _vv=""
+    case "$_vv" in '{'*'}') tip_verify_fields="$tip_verify_fields, \"verify_verdict\": $_vv" ;; esac
     # The skip reason rides next to the skip scalar, and only there: a run that
     # re-verified the tip has no tip_verify_reason (01MAKQK7M6B8X0KF897WM3HM6Q).
     if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
@@ -4206,8 +4210,14 @@ NODE
     local _ft_sha="${2:-}" _ft_log="${LOG:-}"
     [ -n "$_ft_sha" ] && [ "$_ft_sha" != "null" ] || _ft_sha="-"
     [ -n "$_ft_log" ] && [ "$_ft_log" != "null" ] || _ft_log="-"
+    local _ft_line="[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] ${DISPATCH_RUN_ID:-unknown} $1 sha=${_ft_sha} log=${_ft_log}"
+    # The verification sentence goes on a second line (line 1 keeps its grammar). If fleet
+    # refuses the text (it carries test output), line 1 is written alone.
+    local _ft_vv=""
+    _ft_vv="$(node -e 'try{const v=JSON.parse(process.argv[1]).verify_verdict;if(v&&v.text)process.stdout.write(v.text.slice(0,200))}catch{}' "$_emit_json" 2>/dev/null || true)"
     node "$SELF_DIR/lib/fleet-task-ref.js" progress "$HETERO_FLEET_TASK_ID" \
-      "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] ${DISPATCH_RUN_ID:-unknown} $1 sha=${_ft_sha} log=${_ft_log}" >/dev/null 2>&1 || true
+      "${_ft_line}${_ft_vv:+$'\n'驗證：${_ft_vv}}" >/dev/null 2>&1 \
+      || node "$SELF_DIR/lib/fleet-task-ref.js" progress "$HETERO_FLEET_TASK_ID" "$_ft_line" >/dev/null 2>&1 || true
   fi
 }
 
@@ -8395,7 +8405,7 @@ write_manifest() {
     _mf_soutside="${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
   fi
   if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${BOUNDARY_REF_ADVANCE_IGNORED:-}${BOUNDARY_WARNING_JSON:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
-    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_REFIGN="${BOUNDARY_REF_ADVANCE_IGNORED:-}" MF_REFREFS="${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" MF_WARNJSON="${BOUNDARY_WARNING_JSON:-}" \
+    MF_VLIB="$SELF_DIR/lib/tip-verify-verdict.js" MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_REFIGN="${BOUNDARY_REF_ADVANCE_IGNORED:-}" MF_REFREFS="${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" MF_WARNJSON="${BOUNDARY_WARNING_JSON:-}" \
       node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
         if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
         if(e.MF_SFILES){try{const sf=JSON.parse(e.MF_SFILES);if(Array.isArray(sf))j.secret_files=sf;}catch(x){}}
@@ -8404,6 +8414,7 @@ write_manifest() {
         if(e.MF_REFIGN){j.boundary_ref_advance_ignored=e.MF_REFIGN==="true"; try{j.boundary_ref_advance_ignored_refs=JSON.parse(e.MF_REFREFS||"[]")}catch(x){j.boundary_ref_advance_ignored_refs=[]}}
         if(e.MF_WARNJSON){try{j.boundary_warning=JSON.parse(e.MF_WARNJSON)}catch(x){}}
         if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
+        if(e.MF_TIPV&&j.final_status){try{const v=require(e.MF_VLIB).summarize(JSON.parse(e.MF_TIPV));if(v)j.verify_verdict=v;}catch(x){}}
         fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
   fi
   mv -f "$tmp" "$MANIFEST_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -13490,11 +13501,16 @@ process.stdin.on("end", () => {
     fi
     return 0
   fi
-  TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
+  # The gate host says the tests never started: "not verified" (verify_env_error), not a red test.
+  local _gate_result="gate_fail_${gate_rc}" _gate_said="gate host reported failure"
+  if [ -n "${CTL_GATE_NOT_RUN:-}" ]; then
+    _gate_result="gate_not_run"; _gate_said="${CTL_GATE_NOT_RUN}"
+  fi
+  TIP_VERIFY_RESULT_JSON="$(node -e 'const o={status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:process.argv[4]}]};if(process.argv[5])o.unverified={kind:"env_error",line:process.argv[5]};process.stdout.write(JSON.stringify(o))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc" "$_gate_said" "${CTL_GATE_NOT_RUN:-}")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
     offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" \
-      "${DISPATCH_RUN_ID:-unknown}" "gate_fail_${gate_rc}" "${HEAD_SHA:--}" "$task_id"
+      "${DISPATCH_RUN_ID:-unknown}" "$_gate_result" "${HEAD_SHA:--}" "$task_id"
   else
     printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); ctl gate result not recorded on a task\n' >&2
   fi
@@ -14011,6 +14027,13 @@ function compareOnBase(cmd, tipResult, tipRc) {
     ...(missing ? { missing_program: missing } : {}),
   };
 }
+let verdictLib = null;
+try {
+  verdictLib = require(path.join(scriptsDir, "lib", "tip-verify-verdict.js"));
+} catch (e) { verdictLib = null; }
+// What the tip runs showed: did any test run, and how many (unknown: ran without a number).
+const ran = { any: false, count: 0, unknown: false };
+let timedOutRed = false;
 const commands = [];
 let verifyTail = "";
 // Red commands the baseline did not accept, plus a flag for reds that say nothing at all
@@ -14112,6 +14135,9 @@ for (const cmd of cmds) {
   if (timedOut) anyTimeout = true;
   if (isoFailed) { rc = 1; anyFail = true; }
   else if (rc !== 0) tail = prependFailingLines(result.stdout, result.stderr, tail);
+  const fullText = stripRunRoot(combinedText(result.stdout, result.stderr), worktree);
+  // Tests wanted but never started (isolation did not come up, or a nested sandbox was refused).
+  let notRun = "";
   // TIP_MOVED_GATE: a verify command must not move the committed tip.
   const headNow = gitSha(["rev-parse", "HEAD"]);
   const branchNow = gitSha(["rev-parse", "--verify", "refs/heads/" + branch]);
@@ -14123,17 +14149,33 @@ for (const cmd of cmds) {
     const note = "tip moved: cmd=" + String(cmd) + " expected=" + commit + " head=" + headNow + " branch=" + branchNow;
     tail = note + (tail ? "\n" + tail : "");
   }
+  if (isoFailed && !tipMoved) notRun = "隔離起不來，驗收命令沒有跑 " + isoReason;
+  else if (!timedOut && !tipMoved && !result.error && !result.signal && verdictLib) notRun = verdictLib.notRunLine(fullText);
+  if (notRun) {
+    anyFail = true;
+    reds.push({ cmd: String(cmd), rc, notRun });
+  } else if (verdictLib) {
+    const seen = verdictLib.evidence(fullText);
+    if (seen.ran) {
+      ran.any = true;
+      if (seen.count === null) ran.unknown = true;
+      else ran.count += seen.count;
+    }
+  }
   let baseline = null;
-  const normalFail = !isoFailed && !timedOut && !tipMoved && !result.error && !result.signal && typeof result.status === "number" && result.status !== 0 && result.status !== 124;
+  const normalFail = !notRun && !isoFailed && !timedOut && !tipMoved && !result.error && !result.signal && typeof result.status === "number" && result.status !== 0 && result.status !== 124;
   if (normalFail) {
     baseline = compareOnBase(cmd, result, rc);
     if (!baseline || baseline.accepted !== true) anyFail = true;
   }
   const row = { cmd: maskOut(String(cmd)), rc, duration_s, tail: maskOut(tail) };
   if (baseline) row.baseline = maskBaseline(baseline);
-  if (rc !== 0 && !(baseline && baseline.accepted === true)) {
-    if (!normalFail) {
-      // Isolation, timeout, tip move or a spawn error: the run never judged the commit,
+  if (notRun) row.not_run = maskOut(notRun);
+  if (!notRun && rc !== 0 && !(baseline && baseline.accepted === true)) {
+    if (timedOut && !tipMoved) {
+      timedOutRed = true;
+    } else if (!normalFail) {
+      // Tip move or a spawn error: the run never judged the commit,
       // so no verdict is possible for the whole run (stays a plain fail).
       anyUnclassifiable = true;
     } else {
@@ -14158,6 +14200,7 @@ if (typeof devnull === "number") { try { fs.closeSync(devnull); } catch (e) { /*
 const status = anyFail ? "fail" : (anyTimeout ? "timeout" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
 const payload = { status, commit, source, commands };
+if (verdictLib) payload.ran = ran;
 if (verifyTail) payload.verify_tail = verifyTail;
 // Every red command could not start for want of a program, on the base just as on the tip: name it.
 // The status stays fail — nothing was verified.
@@ -14169,10 +14212,8 @@ if (status === "fail" && redRows.length > 0 && redRows.every((c) => c.baseline &
 // says whether they prove nothing about the commit. The status stays "fail" and payload.unverified
 // names the one kind every red command shares; the caller decides the outcome. A lib load failure
 // or any unclassifiable red (isolation, timeout, tip move, spawn error) stays a plain fail.
-let verdictLib = null;
-try {
-  verdictLib = require(path.join(scriptsDir, "lib", "tip-verify-verdict.js"));
-} catch (e) { verdictLib = null; }
+// A timeout leaves the run unjudged unless every other red is a command that never started.
+if (timedOutRed && !(reds.length && reds.every((r) => r.notRun))) anyUnclassifiable = true;
 if (status === "fail" && verdictLib && !anyUnclassifiable) {
   const unverified = verdictLib.verdict(reds);
   if (unverified) payload.unverified = { kind: unverified.kind, line: maskOut(unverified.line) };
@@ -14565,7 +14606,7 @@ offload_accept_child() { # $1 fleet binary  $2 task id
 # ARTIFACT_REF, CTL_GATE_RC and OFFLOAD_WAIT_STATE from $1 (raw stdout).
 offload_parse_task_doc() {
   local doc_out="$1"
-  RECEIPT_LINE=""; ARTIFACT_REF=""; CTL_GATE_RC=""
+  RECEIPT_LINE=""; ARTIFACT_REF=""; CTL_GATE_RC=""; CTL_GATE_NOT_RUN=""
   if [ -z "$doc_out" ]; then return 0; fi
   RECEIPT_LINE="$(printf '%s' "$doc_out" | node -e '
 let s = "";
@@ -14617,6 +14658,22 @@ process.stdin.on("end", () => {
     if (m) verdict = m[1];
   }
   if (verdict !== null) process.stdout.write(verdict);
+});' 2>/dev/null)"
+  # The gate host's "the tests never started" comment, ahead of its rc= line; an older one sends none.
+  CTL_GATE_NOT_RUN="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const task = doc && typeof doc.task === "object" && doc.task !== null ? doc.task : doc;
+  let line = "";
+  for (const c of Array.isArray(task.comments) ? task.comments : []) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    const m = String(t).trim().match(/^\[ctl-gate\] not_run ([^\n]+)$/);
+    if (m) line = m[1].slice(0, 300);
+  }
+  process.stdout.write(line);
 });' 2>/dev/null)"
 }
 # One stderr line naming the wait; the wait itself polls `fleet task show`.
@@ -16085,6 +16142,13 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # original task, not just a status with commit=-. Extracted BEFORE the temp is
   # removed; empty for a committed result with no error.
   _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
+  # What the executor says about verification. An older executor sends no verify_verdict: its two
+  # "tests did not run" statuses stand in for cause=not_run.
+  local _vv_cause="" _vv_text="" _vv_pair=""
+  _vv_pair="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));let v=d.verify_verdict;if(!v&&(d.status==="verify_env_error"||d.status==="no_matching_test"))v={cause:d.status==="verify_env_error"?"not_run":"no_matching_test",text:"沒驗到："+String(d.error||d.status).split("\n")[0].split(";")[0]};if(v&&typeof v.text==="string"){process.stdout.write((v.cause==="not_run"?"not_run":"-")+"\n"+v.text.replace(/[\u0000-\u001f\u007f]+/g," ").slice(0,300))}}catch{}' "$result_file" 2>/dev/null || true)"
+  _vv_cause="${_vv_pair%%$'\n'*}"
+  [ "$_vv_pair" = "$_vv_cause" ] || _vv_text="${_vv_pair#*$'\n'}"
+  [ -n "$_record_reason" ] || _record_reason="$_vv_text"
   # The executor's actual engine, for the auto-review handoff below — read before the
   # temp is removed; the controller's own RUNNER/MODEL are only what it asked for.
   _ar_impl="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write([String(d.model||""),String(d.runner||"")].join("\t"))}catch{}' "$result_file" 2>/dev/null || true)"
@@ -16108,7 +16172,15 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally
   # re-derived.
-  offload_accept_child "$fleet_bin" "$task_id"
+  if [ "$_vv_cause" = "not_run" ]; then
+    # Tests were wanted and did not run: the child stays result_reported for a person.
+    local _nv_note="${_vv_text}，要人補跑（子單 ${task_id} 沒有收）"
+    printf 'dispatch-hetero: offload: %s\n' "$_nv_note" >&2
+    offload_capture timeout 30 "$fleet_bin" task comment "${HETERO_FLEET_TASK_ID:-$task_id}" "$_nv_note" \
+      || printf 'dispatch-hetero: warn: offload: 「沒驗到」沒有寫上單 %s\n' "${HETERO_FLEET_TASK_ID:-$task_id}" >&2
+  else
+    offload_accept_child "$fleet_bin" "$task_id"
+  fi
   # This controller exit never reaches the foreground/background emit exits, so a
   # committed remote result gets its own auto-review handoff here (guards inside).
   start_auto_review_direct "$receipt_status" "$receipt_sha" "${_ar_impl%%$'\t'*}" "${_ar_impl#*$'\t'}" || true
@@ -23352,15 +23424,15 @@ classify_outcome() {
               if [ "$_tv_kind" = "no_matching_test" ]; then
                 passive_capture "no_matching_test"
                 OUTCOME_STATUS="no_matching_test"
-                OUTCOME_ERR="沒有對應測試，要補驗收指令：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+                OUTCOME_ERR="沒驗到：沒有對應測試，要補驗收指令：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
               elif [ "$_tv_kind" = "env_error" ]; then
                 passive_capture "verify_env_error"
                 OUTCOME_STATUS="verify_env_error"
-                OUTCOME_ERR="環境問題，測試沒跑起來：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+                OUTCOME_ERR="沒驗到：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
               else
                 passive_capture "verify_inconclusive"
                 OUTCOME_STATUS="verify_inconclusive"
-                OUTCOME_ERR="沒有結論：底版同樣紅、結束碼相同，列不出新紅：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+                OUTCOME_ERR="沒驗到：底版同樣紅、結束碼相同，列不出新紅：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
               fi
               OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
               OUTCOME_EXIT=0

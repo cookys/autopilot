@@ -69,7 +69,7 @@ function refused(name, command, args, json = false) {
 refused('hetero', 'bash', [heteroScript, ...heteroArgs], true);
 refused('review', 'bash', [path.join(root, 'scripts/dispatch-review.sh'), '--runner', 'kimi', '--model', 'kimi-code/k3', '--diff-file', prompt, '--context-window', 'off'], true);
 refused('author', 'bash', [path.join(root, 'scripts/dispatch-author.sh'), '--runner', 'kimi', '--model', 'kimi-code/k3', '--prompt-file', prompt, '--context-window', 'off'], true);
-refused('foreman', 'bash', [path.join(root, 'scripts/dispatch-foreman.sh'), '--brief-file', prompt, '--plan-file', prompt], true);
+refused('foreman', 'env', ['AUTOPILOT_FOREMAN_ALLOW_KIMI=1', 'bash', path.join(root, 'scripts/dispatch-foreman.sh'), '--brief-file', prompt, '--model', 'kimi-code/k3', '--plan-file', prompt], true);
 refused('probe', 'bash', [path.join(root, 'scripts/probe-engine-capability.sh'), 'quota', '--runner', 'kimi', '--model', 'fixture', '--store', path.join(tmp, 'store')], true);
 refused('cleanroom', 'bash', [path.join(root, 'scripts/lib/cleanroom-launch.sh'), '--profile', 'kimi', '--preflight'], true);
 for (const [file, args] of [
@@ -80,7 +80,7 @@ for (const [file, args] of [
   ['evidence/2026-10-27-terra-qualify/drivers/sit.sh', ['k31', 'reviewer']],
 ]) refused(file, 'bash', [path.join(root, file), ...args]);
 const q = invoke(process.execPath, [path.join(root, 'scripts/qualification-review-provider.js')], { QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'kimi' });
-assert.notEqual(q.status, 0); assert.match(q.stderr, /kimi_local_stopped/u); assert.equal(fs.existsSync(recorder), false);
+assert.notEqual(q.status, 0); assert.match(q.stderr, /目前不能在隔離下考/u); assert.equal(fs.existsSync(recorder), false);
 console.log('PASS qualification provider: recorder absent');
 const adapter = require(path.join(root, 'src/runners/kimi'));
 let calls = 0;

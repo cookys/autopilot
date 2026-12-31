@@ -139,7 +139,10 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      construction as the local tip-verify). ONLY the payload's command array is
 //      executed — no other payload field is spliced into a command. Per-command
 //      deadline 1800 s (OFFLOAD_INTAKE_GATE_TIMEOUT overrides in seconds); the
-//      first non-zero rc stops the run and IS the verdict.
+//      first non-zero rc stops the run and IS the verdict. A command whose tests never
+//      started (notRunLine in lib/tip-verify-verdict.js) is named in a `[ctl-gate]
+//      not_run <line>` comment ahead of the verdict; if nothing else failed the verdict
+//      is rc=125, never 0. The ctl reports it as verify_env_error.
 //   5. Answer on the SAME task: the verdict comment `[ctl-gate] rc=<n>` is written
 //      FIRST (the ctl parses exactly that line), then the intake's own terminal
 //      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`,
@@ -172,6 +175,7 @@ const path = require('path');
 const { isLocalEndpointName } = require('./lib/data-class-policy');
 const { localEndpoints } = require('./lib/cn-model-dispatch-gate');
 const modelPool = require('./lib/model-pool');
+const { notRunLine } = require('./lib/tip-verify-verdict');
 
 const ROLE = 'offload-intake';
 const SCHEMA = 1;
@@ -1129,6 +1133,18 @@ function nonCommittedErrorLine(doc, f) {
   return `the remote rail reported status ${clean(doc.status) || 'unknown'} without an error field`;
 }
 
+// The rail's verify_verdict as one line; an older rail sends none, so its two "tests did not run"
+// statuses are worded from the error. '' when there is nothing to say.
+function verifySentence(doc) {
+  let v = doc.verify_verdict;
+  if (!v && (doc.status === 'verify_env_error' || doc.status === 'no_matching_test')) {
+    v = { cause: doc.status === 'verify_env_error' ? 'not_run' : 'no_matching_test', text: `沒驗到：${String(doc.error || doc.status).split('\n')[0].split(';')[0]}` };
+  }
+  if (!v || typeof v.text !== 'string' || !v.text.trim()) return '';
+  const text = v.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+  return v.cause === 'not_run' ? `${text}，要人補跑` : text;
+}
+
 // --- ctl gate kind (hetero_ctl_gate) ----------------------------------------------
 // The ctl never runs its tip-verify / suite gates locally: it ships repo, commit and
 // the command array and reads the `[ctl-gate] rc=<n>` comment back on the task. The
@@ -1275,8 +1291,11 @@ function gateEnv() {
 // the run and IS the verdict. ONLY the payload's command array is executed — no
 // other payload field is spliced into a command — and each line runs under the same
 // setsid/timeout group-kill construction the local tip-verify uses.
+// A command whose test run never started (nested bwrap refused) is reported as notRun: a
+// non-zero rc stands, and an rc 0 that came through a pipe does not count as a pass.
 function runGateCommands(wt, f) {
   const sec = gateCmdTimeoutSec();
+  let notRun = '';
   for (let i = 0; i < f.commands.length; i++) {
     const cmd = f.commands[i];
     process.stderr.write(`offload-intake: gate command ${i + 1}/${f.commands.length}: ${cmd}\n`);
@@ -1297,13 +1316,16 @@ function runGateCommands(wt, f) {
     else if (r.error && r.error.code === 'ENOENT') rc = 127;
     else if (r.error) rc = 1;
     else rc = r.rc;
+    const seen = r.error ? '' : notRunLine(`${r.out || ''}\n${r.err || ''}`);
+    notRun = rc !== 0 ? seen : notRun || seen;
     if (rc !== 0) {
       const tail = String(r.out || '').split('\n').map((x) => x.trimEnd()).filter(Boolean).slice(-5).join(' | ');
       process.stderr.write(`offload-intake: gate command ${i + 1} rc=${rc}${tail ? ` (tail: ${tail})` : ''}\n`);
-      return { rc, index: i };
+      return { rc, index: i, notRun };
     }
   }
-  return { rc: 0, index: -1 };
+  // 125: nothing failed and something never ran. An older ctl reads it as a failed gate.
+  return notRun ? { rc: 125, index: -1, notRun } : { rc: 0, index: -1 };
 }
 
 // Ship a committed candidate as a fleet bundle: bundle the commit (from the
@@ -1390,6 +1412,8 @@ function mainGate(taskId, p) {
 
   const g = runGateCommands(wt, f);
 
+  // Ahead of the verdict line, so a ctl that has read rc= already sees it.
+  if (g.notRun) post(taskId, `[ctl-gate] not_run ${g.notRun}`);
   // 1) the verdict line FIRST — the ctl parses exactly `[ctl-gate] rc=<n>` from this task
   const lost = post(taskId, `[ctl-gate] rc=${g.rc}`);
   if (lost) failPostRail(taskId, `[ctl-gate] line: ${lost}`);
@@ -1552,6 +1576,10 @@ function main() {
   if (up.rc !== 0 || !/^[0-9a-f]{64}$/.test(ref)) {
     failPostRail(taskId, `fleet upload of the result JSON failed (rc=${up.rc}, ref=${ref || '<none>'})`);
   }
+  // The same sentence goes on the ticket and into the progress note. It never starts like a receipt
+  // or artifact line, so a ctl of either age reads past it; a lost comment does not fail the relay.
+  const said = verifySentence(publishDoc);
+  if (said) post(taskId, `[verify] ${said}`);
   const line = terminalLine(publishDoc, f.runId);
   let lost = postReceipt(taskId, line);
   if (lost) failPostRail(taskId, `terminal line: ${lost}`);
@@ -1561,7 +1589,7 @@ function main() {
   }
   if (FAILED) handInFailure(taskId);
   const published = result ? (result.status || 'failure') : 'failure';
-  reportTaskBack(taskId, `offload-intake: 已回報 ${published}`);
+  reportTaskBack(taskId, `offload-intake: 已回報 ${published}${said ? `；${said}` : ''}`);
   process.stdout.write(`offload-intake: task ${taskId} relayed status=${published} sha=see-receipt ref=${ref}\n`);
   cleanup();
   // A lane_busy result is a fully reported-back run (the receipt, the artifact and

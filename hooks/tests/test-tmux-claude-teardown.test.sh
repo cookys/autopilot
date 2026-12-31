@@ -8,6 +8,7 @@ HELPER="$REPO_ROOT/scripts/lib/test-tmux-claude-teardown.sh"
 CHECK="$REPO_ROOT/scripts/check-test-tmux-claude-teardown.js"
 command -v tmux >/dev/null || fail "tmux is required"
 command -v node >/dev/null || fail "node is required"
+export TMUX_TMPDIR="$TEST_TMP"
 
 SOCKS=""
 PIDS=""

@@ -33,14 +33,17 @@ const ENGINES = {
 };
 
 // Pool-aware engine resolution (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH): when the model
-// table is readable, qwen4/27b take their endpoint from the row serving their model
-// string (the model string itself never changes), and an engine whose model has no row
+// table is readable, qwen4/27b take model and endpoint from the row serving their model
+// string (a row that keeps the old name only as an alias serves its own model, never the
+// retired name), and an engine whose model has no row
 // is treated as a nonexistent engine name. Any published table name is also accepted
 // as an engine (runner cc-shim, model and endpoint from its row). When the table is
 // unreadable (builtin), the literals above stand unchanged.
 const { localSeat } = require('./lib/model-pool');
 
 function poolEngineHit(name) {
+  // A blank name would ask localSeat for the default seat; it is not an engine name.
+  if (!String(name || '').trim()) return null;
   try {
     const { readable, seat } = localSeat(name);
     return readable && seat ? seat : null;
@@ -57,7 +60,7 @@ function applyPoolEngines() {
     const spec = ENGINES[name];
     if (!spec) continue;
     const hit = poolEngineHit(spec.model);
-    if (hit) spec.endpoint = hit.endpoint;
+    if (hit) Object.assign(spec, { model: hit.model, endpoint: hit.endpoint });
     else delete ENGINES[name]; // no row serves this engine's model: the name does not exist
   }
 }

@@ -260,3 +260,36 @@ test('dispatch-readback.sh really uses the fake row as its default engine', () =
   assert.match(r2.stdout + r2.stderr, /qwen4-a3b|qwen4_35b_local/, 'the builtin default literal stands');
   assert.doesNotMatch(r2.stdout, /glimmer-9/);
 });
+
+// verify-tasks.js resolves its engine names through the same table.
+function runVerifyTasks(box, engine) {
+  const list = path.join(box.home, 'list.tsv');
+  fs.writeFileSync(list, '');
+  const script = `
+    const Module = require('module');
+    const file = ${JSON.stringify(path.join(ROOT, 'scripts', 'verify-tasks.js'))};
+    process.argv = [process.argv[0], file, '--list', ${JSON.stringify(list)},
+      '--out', ${JSON.stringify(path.join(box.home, 'out.jsonl'))}, '--engine', ${JSON.stringify(engine)}];
+    process.on('exit', () => process.stderr.write('QWEN4=' + JSON.stringify(require(file).ENGINES.qwen4 || null) + '\\n'));
+    Module.runMain();
+  `;
+  return spawnSync(process.execPath, ['-e', script], { env: baseEnv(box), encoding: 'utf8', timeout: 120000 });
+}
+
+test('verify-tasks refuses a blank engine name even when a default seat exists', () => {
+  const box = sandbox();
+  writeFleetStub(box, writeDoc(box, seatDoc([fakeSeatRow()], ['glimmer-9'])));
+  for (const engine of ['', '  ']) {
+    const r = runVerifyTasks(box, engine);
+    assert.equal(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stderr, /unknown --engine/);
+  }
+});
+
+test('verify-tasks qwen4 takes the row model when the old name is only an alias', () => {
+  const box = sandbox();
+  writeFleetStub(box, writeDoc(box, seatDoc([fakeSeatRow({ aliases: ['qwen4-a3b'] })], ['glimmer-9'])));
+  const r = runVerifyTasks(box, 'qwen4');
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /QWEN4=\{"runner":"cc-shim","model":"glimmer-9","endpoint":"llmgw"\}/);
+});

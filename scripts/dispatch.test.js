@@ -518,3 +518,54 @@ test('an interrupt mid-run removes the scratch directory', async t => {
   await exited;
   assert.deepEqual(f.leftovers(), [], 'scratch directory outlived an interrupted run');
 });
+test('a hangup mid-attempt exits 129 and removes the scratch directory', async t => {
+  const f = scratchFixture(t, ['sleep']);
+  const rail = path.join(f.root, 'rail-slow.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nsleep 30\nprintf \'{"status":"committed"}\\n\'\n');
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  const started = await waitFor(() => f.calls().length > 0 && f.leftovers().length > 0, 15000);
+  assert.equal(started, true, 'the dispatch never reached the engine');
+  child.kill('SIGHUP');
+  const { code } = await exited;
+  assert.equal(code, 129, 'SIGHUP during an attempt must exit 129, not the SIGTERM code');
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived a hangup');
+});
+test('a branch name with slashes keeps its logs as one direct child of the logs root', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  // Fifty newer runs plus an older hierarchical leftover under the same first segment: a nested
+  // log directory would sit under `a`, whose mtime the run never touches, and be pruned at once.
+  fs.mkdirSync(path.join(root, 'a', 'b', 'old'), { recursive: true });
+  const old = new Date(Date.now() - 3600 * 1000);
+  for (const p of ['a/b/old', 'a/b', 'a']) fs.utimesSync(path.join(root, p), old, old);
+  for (let i = 0; i < 50; i++) fs.mkdirSync(path.join(root, `newer-${i}`));
+  const r = f.run('--name', 'a/b/c');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), root, `log_dir not a direct child of the logs root: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), `retained log pruned away: ${logDir}`);
+  assert.ok(fs.readdirSync(root).length <= 50, 'pruning kept more than 50 directories');
+});
+test('an interrupt during the sandbox acceptance probe stops the run and removes its worktree', async t => {
+  const f = scratchFixture(t);
+  // A stand-in bwrap that marks it has started, then hangs: the signal lands while the probe runs.
+  const bin = path.join(f.root, 'bin');
+  fs.mkdirSync(bin);
+  const mark = path.join(f.root, 'probe-started');
+  fs.writeFileSync(path.join(bin, 'bwrap'), `#!/bin/bash\ntouch '${mark}'\nsleep 30\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, PATH: `${bin}:${f.env.PATH}` } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  assert.equal(await waitFor(() => fs.existsSync(mark), 15000), true, 'the sandbox probe never started');
+  child.kill('SIGTERM');
+  const { signal } = await exited;
+  assert.equal(signal, 'SIGTERM', 'the entry must end on the signal, not carry on');
+  assert.equal(f.calls().length, 0, 'an engine was launched after the interrupt');
+  assert.deepEqual(f.leftovers(), [], 'sandbox scratch directory outlived the interrupt');
+  const trees = spawnSync('git', ['-C', f.root, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(trees, /dispatch-hetero-entry-check-/, 'sandbox worktree still registered');
+});

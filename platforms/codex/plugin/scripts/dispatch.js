@@ -59,21 +59,25 @@ function entryLogRoot(env = process.env) { return path.join(stateDir(env), 'auto
 // only record of what an engine actually said, so it is copied out to the state tree before the
 // scratch directory is removed, and the caller reports the retained path. Copy then remove rather
 // than rename: the two roots are usually on different filesystems.
+// A branch short name may contain `/` (lane/a/b/c is a valid ref); flattened so every retained
+// directory is a direct child of the logs root, which is all the pruning below ever looks at.
 function retainEntryLogs(dir, name, env = process.env) {
-  const keep = path.join(entryLogRoot(env), `${name}-${process.pid}`);
+  const leaf = `${String(name).replace(/[\\/]+/g, '-')}-${process.pid}`;
+  const keep = path.join(entryLogRoot(env), leaf);
   try {
     fs.mkdirSync(keep, { recursive: true });
     for (const file of fs.readdirSync(dir)) {
       if (!/^attempt-\d+\.log$/.test(file)) continue;
       try { fs.copyFileSync(path.join(dir, file), path.join(keep, file)); } catch {}
     }
-    pruneEntryLogs(env);
+    pruneEntryLogs(env, leaf);
   } catch {}
   return keep;
 }
 // Drop everything past the newest ENTRY_LOG_KEEP subdirectories of the logs root, oldest mtime
-// first. Only subdirectories of that one root are ever removed.
-function pruneEntryLogs(env = process.env) {
+// first. Only subdirectories of that one root are ever removed, and never `current` (this run's
+// own directory), whatever a coarse or skewed mtime says.
+function pruneEntryLogs(env = process.env, current = '') {
   const root = entryLogRoot(env);
   let names;
   try { names = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
@@ -85,6 +89,7 @@ function pruneEntryLogs(env = process.env) {
   if (dirs.length <= ENTRY_LOG_KEEP) return;
   dirs.sort((a, b) => b.mtime - a.mtime);
   for (const { name } of dirs.slice(ENTRY_LOG_KEEP)) {
+    if (name === current) continue;
     try { fs.rmSync(path.join(root, name), { recursive: true, force: true }); } catch {}
   }
 }
@@ -181,41 +186,82 @@ function probe(e) {
   if (unavailable) console.log(`警告：${e.name} 不可用：${data.skipped?.[0]?.reason || (notReady && data.reason) || data.decision || data.class || 'preflight'}`);
   return !unavailable;
 }
-function sandbox(repo, base, commands) {
+// One child in its own process group, awaited without blocking the event loop, so a trapped signal
+// is delivered while it runs. `onChild` learns the live child (and null once it is gone) so the
+// signal handler can relay to the group. A timeout kills the group and reports ETIMEDOUT.
+function runAsync(cmd, args, { timeout, onChild = () => {} } = {}) {
+  return new Promise(resolve => {
+    let out = '', err = '', timedOut = false, settled = false, child, timer = null;
+    const done = (status, signal, error) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); onChild(null);
+      resolve({ status, signal, stdout: out, stderr: err, error: timedOut ? { code: 'ETIMEDOUT' } : error });
+    };
+    try { child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { done(null, null, e); return; }
+    timer = timeout ? setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, timeout) : null;
+    onChild(child);
+    child.stdout.setEncoding('utf8'); child.stdout.on('data', c => { out += c; });
+    child.stderr.setEncoding('utf8'); child.stderr.on('data', c => { err += c; });
+    child.on('error', e => done(null, null, e));
+    child.on('close', (code, signal) => done(code, signal));
+  });
+}
+async function sandbox(repo, base, commands) {
   if (!commands.length) return false;
   if (run('which', ['bwrap']).status !== 0) { console.log('沒有 bwrap，驗收沒試跑'); return false; }
   const temp = fs.mkdtempSync(path.join(tmpBase(), 'dispatch-hetero-entry-check-'));
   const wt = path.join(temp, 'tree');
   // The worktree and the scratch directory must not outlive this call. The finally covers a throw
-  // inside the loop; the exit and signal hooks cover an interrupt in the window around it, where
-  // nothing else would run.
-  let cleaned = false;
+  // and an interrupt; the exit hook covers an exit in the window around it. Every slow step runs
+  // asynchronously, so a signal is actually seen: it is relayed to the running child's group,
+  // remembered, and once that child is gone and the cleanup is done it is raised again on this
+  // process, as attempt() and dispatch() do.
+  let cleaned = false, caught = null, live = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     try { git(repo, 'worktree', 'remove', '--force', wt); } catch {}
     try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
   };
-  const onSignal = sig => { cleanup(); release(); process.kill(process.pid, sig); };
+  const onSignal = sig => { caught = caught || sig; if (live) { try { process.kill(-live.pid, sig); } catch {} } };
   const release = () => { process.off('exit', cleanup); for (const sig of SIGNALS) process.off(sig, onSignal); };
   process.on('exit', cleanup);
   for (const sig of SIGNALS) process.on(sig, onSignal);
+  const step = (cmd, args, timeout) => runAsync(cmd, args, { timeout, onChild: c => { live = c; } });
   let fatal = false; const start = Date.now();
   try {
-    if (run('git', ['-C', repo, 'worktree', 'add', '--detach', wt, base], { timeout: 20000 }).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); return false; }
+    const added = await step('git', ['-C', repo, 'worktree', 'add', '--detach', wt, base], 20000);
+    if (caught) return false;
+    if (added.status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); return false; }
     for (const cmd of commands) {
       const tests = cmd.match(/(?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[\w.-]+/g) || [];
       if (tests.some(f => git(repo, 'cat-file', '-e', `${base}:${f}`).status !== 0)) { console.log('驗收檔還不存在（本次要新增），沒試跑'); continue; }
       const left = 20000 - (Date.now() - start);
       if (left <= 0) { console.log('驗收 20 秒沒跑完，沙箱內能不能跑未確認'); break; }
-      const p = run('bwrap', ['--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--bind', wt, wt, '--chdir', wt, '--setenv', 'TMPDIR', '/tmp', 'bash', '-c', cmd], { timeout: left });
+      if (caught) break;
+      const p = await step('bwrap', ['--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--bind', wt, wt, '--chdir', wt, '--setenv', 'TMPDIR', '/tmp', 'bash', '-c', cmd], left);
+      if (caught) break;
       if (p.error?.code === 'ETIMEDOUT') { console.log('驗收 20 秒沒跑完，沙箱內能不能跑未確認'); break; }
       if ([126, 127].includes(p.status)) { console.log(`驗收指令跑不起來 rc=${p.status} — 修正指令或安裝所需程式`); fatal = true; }
       else if (/\b(?:SKIP|skipped)\b/i.test(p.stdout + p.stderr) && !/\b(?:PASS|passed|pass\s+[1-9])\b/i.test(p.stdout + p.stderr)) console.log(`驗收在沙箱裡整支跳過：${cmd}；引擎照樣交件，交件後在沙箱外補跑`);
       else if (p.status !== 0) console.log(`驗收在 base 上是紅的 rc=${p.status}`);
       else console.log('驗收在沙箱裡跑得起來');
     }
-  } finally { cleanup(); release(); }
+  } finally {
+    cleanup();
+    // Let a signal that arrived during the synchronous cleanup reach onSignal before the
+    // listeners go: removing them first would drop it.
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    // Raised again only now, with the child gone and nothing left behind; the listeners are off,
+    // so the default action ends the process. The timer is a backstop should something else still
+    // trap it.
+    if (caught) {
+      process.kill(process.pid, caught);
+      await new Promise(() => setTimeout(() => process.exit(128 + (os.constants.signals[caught] || 15)), 1000));
+    }
+  }
   return fatal;
 }
 function fleet(action, engine, o, name, status) {
@@ -431,7 +477,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     startAutoReview(o, repo, base, usedBranch, last);
   }
   console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
-  return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
+  return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
   let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${help}`); return 2; }
@@ -450,7 +496,7 @@ async function main() {
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
   let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
-  if (sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
+  if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);
   if (problems.length) return 2;
   if (o.check) { console.log('開工前檢查通過'); return 0; }

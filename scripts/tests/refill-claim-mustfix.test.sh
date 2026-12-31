@@ -90,7 +90,7 @@ chmod +x "$FAKE/fleet"
 printf '%s\n' "[{\"task_id\":\"$T\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"hello\\tworld\",\"revision\":\"outer-revision\",\"version\":\"outer-version\",\"task\":{\"revision\":\"$REV\",\"version\":\"nested-version\"},\"refill_ok\":true,\"created_at\":\"2026-12-12T01:00:00Z\",\"waiting_on\":null}]" > "$FAKE/queue"
 cat > "$FAKE/board.js" <<'BOARD'
 const fs = require("fs");
-process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"alpha","gw_in_flight":0}]}');
+process.stdout.write('{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"alpha","gw_in_flight":0}]}');
 BOARD
 cat > "$FAKE/check.js" <<'CHECK'
 process.exit(0);

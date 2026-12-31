@@ -328,6 +328,11 @@ chmod +x "$SB_STUB/resolve"
 printf '%s\n' '{"free":99,"draining":false}' > "$SB_STUB/gw-slots.json"
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$SB_STUB/gw-slots.json\""
 
+# The sweep reads the machine cap basis from the board's gateway.total_in_use and starts nothing
+# when it cannot (01MATKAC9X5G9PBB9PMWDXQ44C); the sandbox has no gateway, so stub an idle one.
+printf '%s\n' 'process.stdout.write(JSON.stringify({gateway:{ok:true,total_in_use:0},seats:[]}));' > "$SB_STUB/board.js"
+export REFILL_SWEEP_BOARD_JS="$SB_STUB/board.js"
+
 # ---- 7. the environment: sandbox HOME/state/tmp only, never the caller's ----------------------------------------
 export HOME="$SB_HOME"
 export AUTOPILOT_HOME="$SB_HOME"

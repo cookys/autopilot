@@ -1668,7 +1668,7 @@ pinned_verdict_run() {
       if (!manual) {
         if (lr.status === "missing") process.stderr.write("refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped\n");
         else if (lr.status === "unreadable") process.stderr.write("refill: refill-ok list unreadable; unmarked tickets skipped\n");
-        else if (lr.status === "bad_format") process.stderr.write("refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
+        else if (lr.status === "bad_format") process.stderr.write(lr.held ? "refill: refill-ok list holds unmarked tickets on purpose (HOLD-UNMARKED); unmarked tickets skipped\n" : "refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
       }
       const history = [];
       try {

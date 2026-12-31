@@ -15,7 +15,7 @@ const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
 function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
 function parse(args) {
-  if (args.length === 1 && args[0] === '--help') { console.log(help); process.exit(0); }
+  if (args.length === 1 && args[0] === '--help') { console.log(help); try { console.log(`可用引擎：${engineList()}`); } catch {} process.exit(0); }
   const positional = [], options = {};
   while (args.length) {
     const a = args.shift();
@@ -98,6 +98,7 @@ function hasFile(text, repo, base) {
   }
   return false;
 }
+function engineList() { return `${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`; }
 function resolveEngine(name) {
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const row = routing.implementerEngine(name);
@@ -106,7 +107,7 @@ function resolveEngine(name) {
     if ([endpoint, ...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
   }
   if (name.startsWith('gpt-')) return { name, runner: 'codex', model: name };
-  throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
+  throw Error(`未知引擎 ${name}；可用：${engineList()}`);
 }
 function engineNames(o, repo) {
   let poolDoc = {}; try { poolDoc = require('./lib/model-pool').loadModelPool({ env: process.env }).doc; } catch {}

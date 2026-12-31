@@ -106,7 +106,8 @@ function round(ctx) {
   const rc = R.readConfig();
   const cfg = readContextBudget();
   const background = Number.isFinite(st.clearDefer.backgroundSince);
-  const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000;
+  const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000
+    && !require('./seat-auto-restart.js').holdsUntilDone(st.clearDefer.backgroundPayload);
   const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' });
   const after = st.clearDefer.afterStop;
   const delays = afterStopDelays();

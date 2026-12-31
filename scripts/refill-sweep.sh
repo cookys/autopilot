@@ -2500,14 +2500,20 @@ sweep_gateway_free() {
 # verbatim slots_unreadable text (Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS). Best effort —
 # a failed notify never changes the sweep's outcome. Since the PM ruling
 # 01MB32HSAFDVT5KP5W6M9Y79KF (A) the seat no longer stops: the line reports the unreadable
-# read and that the seat opened at its cap with the gateway lease deciding. De-duplicated
-# per sweep process (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line
-# per seat.
+# read and that the seat opened at its cap with the gateway lease deciding. One send per
+# reason (rc) per hour for the whole state dir, whatever the seat (PM ruling
+# 01MB55DCZVG53JCGE91HD7SNYR, Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C); stderr still names every
+# seat. --dry-run never sends. The stamp is reserved BEFORE the send (no stamp, no send: an
+# unwritable state dir must not turn into one message per seat) and dropped when the send
+# fails, so the next sweep retries; real sweeps hold the single-instance lock, so no race.
 sweep_notify_pm_slots_unreadable() { # <seat> <rc>
-  local seat="$1" rc="$2"
-  case ",${SWEEP_PM_NOTIFIED_SEATS:-}," in *",$seat,"*) return 0 ;; esac
-  SWEEP_PM_NOTIFIED_SEATS="${SWEEP_PM_NOTIFIED_SEATS:+$SWEEP_PM_NOTIFIED_SEATS,}$seat"
-  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); seat opens at its cap, the lease decides" >/dev/null 2>&1 || true
+  local seat="$1" rc="$2" stamp
+  [ "$DRY_RUN" -ne 1 ] || return 0
+  stamp="$state_dir/refill-slots-unreadable-rc$rc.notified"
+  [ -z "$(find "$stamp" -mmin -60 2>/dev/null)" ] || return 0
+  { mkdir -p "$state_dir" && rm -f "$stamp" && : > "$stamp"; } 2>/dev/null || return 0
+  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); seat opens at its cap, the lease decides (sent at most once an hour per reason)" >/dev/null 2>&1 || rm -f "$stamp" 2>/dev/null
+  return 0
 }
 
 sweep_seat() { # <member>

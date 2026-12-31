@@ -228,11 +228,11 @@
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_TEST_GATE_CMD  trusted space-split Bash template (like REGATE_CMD),
 #                       replaces the affected-suites gate when set non-empty: the tests
-#                       step runs `timeout $TIMEOUT_TESTS <cmd> <run-worktree>` inside the
-#                       run worktree with GATE_WORKTREE=<run worktree> and GATE_BASE=<base>
-#                       in env and the worktree path as $1. Fleet target repos run their
-#                       own gate (e.g. `bash deploy/gate-select.sh`); hangar sets its own
-#                       equivalent. The gate's rc is authoritative: the --known-red
+#                       step runs `timeout $TIMEOUT_TESTS <cmd>` inside the run worktree
+#                       with GATE_WORKTREE=<run worktree> and GATE_BASE=<base> in env and
+#                       no argument appended. The template is expanded after both are set,
+#                       so a single-quoted config value may name $GATE_BASE / $GATE_WORKTREE
+#                       (fleet: `bash deploy/gate-select.sh --base "$GATE_BASE"`). The gate's rc is authoritative: the --known-red
 #                       deduction never runs under it, rc!=0 goes red through the generic
 #                       path with the gate's own rc, and an unresolvable first word
 #                       (command -v or an existing executable path) finishes red with
@@ -446,6 +446,7 @@ IMPL_NOOP_EQUIVALENT=0
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+IMPL_FIX_ROUND=0  # 1 from the first repair round on: its dispatches pass --allow-merged
 # --branch-only (auto-refill entry): stop after a successful impl step, terminal
 # branch_delivered. Never combined with --from-branch (refused below).
 BRANCH_ONLY=0
@@ -2507,8 +2508,9 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
   [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
   # A ticket that already has a merge commit must still be dispatchable for follow-up
-  # fixes; without this the rail refuses with already_merged.
-  [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
+  # fixes; without this the rail refuses with already_merged. A repair round (and its
+  # no_op / timeout re-dispatches) is such a follow-up; round 1 keeps the refusal.
+  { [ "$ALLOW_MERGED" -eq 1 ] || [ "$IMPL_FIX_ROUND" -eq 1 ]; } && impl_args+=(--allow-merged)
   IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
   # Lane-busy retry (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still
   # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 75.
@@ -3779,6 +3781,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # on load).
   FIXCAP_SPENT_ROUND=""
   fixcap_spend review "${HEAD_SHA:-}"
+  IMPL_FIX_ROUND=1
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # This repair round's seat is now ridden too (same reasoning as the round-1 row above).
@@ -3978,7 +3981,7 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # repo carries its own gate instead of the autopilot affected-suites selection. When
 # TICKET_RUN_TEST_GATE_CMD is set non-empty, the tests step runs that trusted
 # space-split template (like REGATE_CMD) inside the run worktree — GATE_WORKTREE /
-# GATE_BASE in env, the worktree path as $1 — and its rc is authoritative: the
+# GATE_BASE in env, nothing appended to the command — and its rc is authoritative: the
 # --known-red deduction (which parses the affected-suites rc=<n> <path> contract)
 # never applies to its output. Preflight runs AFTER the run worktree exists:
 # a relative first word (e.g. ./deploy/gate-select.sh) resolves against the
@@ -3986,7 +3989,6 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # command -v; unresolved or empty finishes the run red before anything runs.
 if [ -n "${TICKET_RUN_TEST_GATE_CMD:-}" ]; then
   TEST_GATE_ACTIVE=1
-  eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})"
 fi
 # Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill
 # mid-gate leaves the row carrying a gate intent with no receipt.
@@ -4033,6 +4035,16 @@ if [ -z "$RUN_WT" ]; then
   ' "$TESTS_LOG")"
 fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
+  # Expand the template only now: it may name $GATE_WORKTREE / $GATE_BASE. nounset is
+  # lifted so an unset name expands empty, and a broken template leaves GATE_ARGS empty —
+  # both end in test_gate_cmd_not_found below, never in the default suites.
+  GATE_WORKTREE="$RUN_WT"
+  GATE_BASE="$BASE"
+  GATE_ARGS=()
+  _gate_opts="$-"
+  set +u
+  eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})" 2>>"$TESTS_LOG" || GATE_ARGS=()
+  case "$_gate_opts" in *u*) set -u ;; esac
   # Preflight, now that the run worktree exists: a relative first word must
   # resolve inside it (the candidate's own tree, not the caller's checkout —
   # the gate runs with cwd=RUN_WT, so a caller-only relative path would only
@@ -4056,9 +4068,9 @@ fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from
   # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /
-  # GATE_BASE in env and the worktree path as $1. The default suites gate never runs.
+  # GATE_BASE in env. The default suites gate never runs.
   ( cd "$RUN_WT" && GATE_WORKTREE="$RUN_WT" GATE_BASE="$BASE" \
-      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" "$RUN_WT" ) >>"$TESTS_LOG" 2>&1
+      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
 else
   ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 fi

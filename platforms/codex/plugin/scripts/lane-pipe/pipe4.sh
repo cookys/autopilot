@@ -167,7 +167,10 @@ if [[ $terminal == merged ]]; then
   record "review=SHIP-AS-IS"
 elif [[ $terminal == red ]]; then
   record "REGATE-RED rc=1"
-  record "review=null"
+  # Red can follow a passed review: record the last review step's real verdict
+  # (ok / ok_rN = SHIP-AS-IS); null only when the ticket carries no review step.
+  verdict=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=(j.steps||[]).filter(s=>/^review/.test(s.step||"")).pop();const v=String((r&&r.status)||"");process.stdout.write(/^ok(_|$)/.test(v)?"SHIP-AS-IS":v)}catch{}' "$out")
+  record "review=${verdict:-null}"
 elif [[ $terminal == escalated || $terminal == needs_fix ]]; then
   # The recorded review is the terminal ticket-run actually ended in — the ticket
   # keeps its real state. Never a collapsed repair verdict.

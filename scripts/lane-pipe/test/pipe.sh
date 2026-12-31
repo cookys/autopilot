@@ -182,6 +182,16 @@ CHECK
 rm -rf "$wt/scripts"
 if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"; then exit 2; fi
 grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"
+# Tests red after a passed review: the recorded review is the real verdict, and
+# null only when the ticket carries no review step (01MAZZKQ19TJE061YNX5QVBPF2).
+if TICKET_RUN_TEST_GATE_CMD=false bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"; then exit 2; fi
+[[ $(tail -1 "$STATE/pipe.result") == 'test review=SHIP-AS-IS' ]] || { echo "FAIL tests-only red did not record the passed review: $(tail -2 "$STATE/pipe.result")"; exit 6; }
+cat >"$D/scripts/noreview-ticket-run.sh" <<'NOREVIEW'
+while [[ $# -gt 0 ]]; do [[ $1 == --out ]] && echo '{"terminal":"red","steps":[]}' >"$2"; shift; done
+exit 1
+NOREVIEW
+if LANE_TICKET_RUN="$D/scripts/noreview-ticket-run.sh" bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"; then exit 2; fi
+[[ $(tail -1 "$STATE/pipe.result") == 'test review=null' ]] || { echo "FAIL red without a review step did not record null"; exit 6; }
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
 #!/usr/bin/env bash
 head=""

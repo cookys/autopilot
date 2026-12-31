@@ -49,11 +49,11 @@ process.exit(1);
 EMPTY
 
 # The custom gate stub: records its contract env (GATE_WORKTREE / GATE_BASE)
-# and its $1, optionally cat's a planted output file, exits per GATE_STUB_RC.
+# and its arguments, optionally cat's a planted output file, exits per GATE_STUB_RC.
 GATE_STUB="$TEST_TMP/gate-stub.sh"
 cat > "$GATE_STUB" <<'GATE'
 #!/usr/bin/env bash
-printf 'worktree=%s\nbase=%s\narg1=%s\n' "${GATE_WORKTREE:-}" "${GATE_BASE:-}" "${1:-}" >> "${GATE_CALLS:?}"
+printf 'worktree=%s\nbase=%s\nargc=%s\nargs=%s\n' "${GATE_WORKTREE:-}" "${GATE_BASE:-}" "$#" "$*" >> "${GATE_CALLS:?}"
 [[ -n ${GATE_OUT_FILE:-} ]] && cat "$GATE_OUT_FILE"
 exit "${GATE_STUB_RC:-0}"
 GATE
@@ -107,7 +107,7 @@ TICKET_RUN_TEST_GATE_CMD="bash $GATE_STUB" GATE_STUB_RC=0 \
 assert_eq "$TICKET_RC" "0" "custom gate exit 0: run exits 0"
 assert_eq "$(jfield "$(cat "$STATE_A")" terminal)" "merged" "custom gate exit 0: terminal merged"
 assert_neq "$(gate_env_line worktree)" "" "custom gate: GATE_WORKTREE was set"
-assert_eq "$(gate_env_line arg1)" "$(gate_env_line worktree)" "custom gate: \$1 is the run worktree path"
+assert_eq "$(gate_env_line argc)" "0" "custom gate: nothing is appended to the command"
 assert_eq "$(gate_env_line base)" "origin/develop" "custom gate: GATE_BASE carries the run base"
 if grep -q 'SHOW_CURRENT' "$TEST_TMP/fake-args.txt"; then
   fail "custom gate: the default suites gate still ran (args: $(tr '\n' ' ' < "$TEST_TMP/fake-args.txt"))"
@@ -191,5 +191,39 @@ TICKET_RUN_TEST_GATE_CMD="./deploy/gate-select.sh" \
 assert_eq "$TICKET_RC" "0" "relative gate in run worktree: run exits 0"
 assert_eq "$(jfield "$(cat "$STATE_E")" terminal)" "merged" "relative gate in run worktree: terminal merged"
 assert_neq "$(gate_env_line worktree)" "" "relative gate in run worktree: gate ran (GATE_WORKTREE set)"
+
+# ---- (f) lane-pipe config -> common.sh -> ticket-run -> gate, end to end ----
+# The seat config single-quotes the template, so $GATE_BASE must survive the source
+# and expand only once the run worktree exists.
+make_repo gate_config
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+LP_CONFIG="$TEST_TMP/fake-lane-pipe.env"
+{
+  printf 'STATE=%s\n' "$TEST_TMP/lp-state"
+  printf "TICKET_RUN_TEST_GATE_CMD='bash %s --base \"\$GATE_BASE\"'\n" "$GATE_STUB"
+} > "$LP_CONFIG"
+STATE_F="$TEST_TMP/state-f.json"
+: > "$GATE_CALLS"
+(
+  unset TICKET_RUN_TEST_GATE_CMD GATE_BASE
+  export LANE_PIPE_CONFIG="$LP_CONFIG"
+  . "$__HERE/scripts/lane-pipe/common.sh"
+  run_gate "$WORK" "$STATE_F"
+  printf '%s' "$TICKET_RC" > "$TEST_TMP/rc-f"
+)
+assert_eq "$(cat "$TEST_TMP/rc-f")" "0" "config template: run exits 0"
+assert_eq "$(jfield "$(cat "$STATE_F")" terminal)" "merged" "config template: terminal merged"
+assert_eq "$(gate_env_line args)" "--base origin/develop" "config template: gate receives exactly --base <base>"
+
+# ---- (g) a template that expands to nothing is red, never the default suites ----
+make_repo gate_emptyexp
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+STATE_G="$TEST_TMP/state-g.json"
+TICKET_RUN_TEST_GATE_CMD='$NO_SUCH_GATE_VAR' run_gate "$WORK" "$STATE_G"
+assert_eq "$TICKET_RC" "1" "empty expansion: run exits 1"
+assert_eq "$(detail_field "$(cat "$STATE_G")" reason)" "test_gate_cmd_not_found" \
+  "empty expansion: detail reason test_gate_cmd_not_found"
 
 finalize_test

@@ -4,11 +4,13 @@
 #
 #   suites-green / -new-red / -old-red   結果另貼一則；紅的跟底版比，既有的不算到分支頭上
 #   suites-none          沒測試可跑：「只查了語法」或「沒驗到：原因」
-#   suites-detached      ticket-run 不等測試跑完就結束（不占派工名額）
+#   suites-detached      ticket-run 不等測試跑完就結束（不占派工名額）；整個包裝（node＋結果
+#                        補註）在自己的 session，不隨派工程序群死亡
 #   suites-json-fail     --json 選題失敗或解析不出：全綠也不得報測試過（涵蓋範圍確認不到）
 #   suites-timeout       rc 124 的 suite 是逾時未驗到，不是紅
 #   suites-base-timeout  底版重播被切斷：「底版跑不起來」，不用已跑部分斷言新增紅
-#   suites-base-td       底版重播有逾時題（was.timeout 非空）：底版未跑完，不分得出新增
+#   suites-base-td       底版重播有逾時題（was.timeout 非空）、runner 退出碼 0：底版未跑完，
+#                        不分得出新增；原因是逾時，不是 rc=0
 #   suites-base-budget   底版重播有超預算沒跑（skipped_for_budget>0）：不完整，不判定新舊
 #   suites-syntax-timeout  共享預算在語法檢查前用盡：「沒驗到：逾時」，不是「只查了語法」
 #   state-dir-unwritable 狀態目錄不可寫：同步貼「啟動不了」，不許諾永遠不來的下一則
@@ -130,6 +132,27 @@ assert_contains "$(fleet_log)" '測試：沒驗到：這次改動選不到任何
 WAIT=0 run_mode sd slow
 assert_eq "$TICKET_RC" '0' 'detached: exits 0'
 assert_not_contains "$(fleet_log)" '測試：測試過' 'detached: ticket-run returned before the tests ended'
+# The WHOLE wrapper — the node run and the post-exit result check — must be launched under
+# setsid nohup with its own three-way redirect: a wrapper left in this run's process group
+# dies with the slot and the missing-result check never fires.
+SCRIPT_TEXT="$(cat "$SCRIPT")"
+assert_contains "$SCRIPT_TEXT" 'setsid nohup bash "$_bt_wrapper" "${_bt_args[@]}" </dev/null >/dev/null 2>>"$TESTS_LOG.err" &' 'detached: the whole wrapper is launched under setsid nohup and redirected at launch'
+assert_contains "$SCRIPT_TEXT" 'disown 2>/dev/null || true' 'detached: the wrapper is disowned'
+# Behaviour: the report's node is still alive after ticket-run returned, and its parent — the
+# wrapper — is its own process-group leader (a new session). In the old shape only node was
+# setsid'd and the wrapper subshell shared this run's process group. Match node specifically:
+# the wrapper's own command line also carries branch-test-report.js (as bash's first arg).
+_bt_node=""
+for _ in $(seq 20); do
+  _bt_node="$(pgrep -f '^node .*branch-test-report\.js' 2>/dev/null | head -1)"
+  [ -n "$_bt_node" ] && break
+  sleep 0.5
+done
+assert_neq "$_bt_node" '' 'detached: the report is still running after ticket-run returned'
+_bt_wrap=""
+[ -n "$_bt_node" ] && _bt_wrap="$(ps -o ppid= -p "$_bt_node" | tr -d '[:space:]')"
+assert_neq "$_bt_wrap" '' 'detached: the report has a live wrapper parent'
+[ -n "$_bt_wrap" ] && assert_eq "$(ps -o pgrp= -p "$_bt_wrap" | tr -d '[:space:]')" "$_bt_wrap" 'detached: the wrapper is its own process-group leader (own session, outlives the run)'
 for _ in $(seq 60); do case "$(fleet_log)" in *'測試：測試過'*) break ;; esac; sleep 1; done
 assert_contains "$(fleet_log)" '測試：測試過（2 題' 'detached: the result comment arrives later'
 
@@ -178,6 +201,10 @@ printf 'committed' > "$MODE_DIR/hetero"
 printf 'base-td\n' > "$MODE_DIR/suites"
 TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/srtt-out.json" --branch-only
 assert_contains "$(fleet_log)" '沒驗到：底版跑不起來' 'base timeout-suite: a base replay with a timed-out suite cannot answer'
+# The replay runner exited 0 but its single suite timed out (rc=124): the reason is 逾時,
+# never rc=0 — a green exit over an unfinished base says nothing.
+assert_contains "$(fleet_log)" '底版跑不起來，逾時' 'base timeout-suite: a runner exit 0 with a timed-out suite says 逾時'
+assert_not_contains "$(fleet_log)" 'rc=0' 'base timeout-suite: the runner exit is not reported as rc=0'
 assert_not_contains "$(fleet_log)" '沒有新增紅' 'base timeout-suite: a timed-out base is not 沒有新增紅'
 assert_not_contains "$(fleet_log)" '新增紅' 'base timeout-suite: no new red is asserted'
 

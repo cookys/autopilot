@@ -486,7 +486,7 @@ function suites(c, { changed, mergeBase }) {
           && was.budgetSkipped === 0 && was.skipped === 0 && !was.timeout.length
           && requested.every((p) => was.paths.includes(p));
         if (complete) base = { red: was.red };
-        else base = { why: timedOut(replay.rc) ? '逾時' : `rc=${replay.rc}` };
+        else base = { why: (timedOut(replay.rc) || was.timeout.length > 0) ? '逾時' : `rc=${replay.rc}` };
       }
     }
     const notes = [uncovered, ...partial].filter(Boolean);

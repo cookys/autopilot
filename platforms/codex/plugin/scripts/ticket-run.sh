@@ -2478,16 +2478,39 @@ trigger_branch_tests() {
     _bt_ensure_result
     return 0
   fi
-  # The wrapper subshell outlives this run: it waits for node and patches a missing result.
-  # node itself stays setsid+nohup so the slot's death cannot take it with it. The env
-  # assignment prefixes the whole chain (nohup/setsid are external and would treat a bare
-  # VAR=word as the command name), carrying AUTOPILOT_HUB_BREAKER=0 like the WAIT=1 leg. The
-  # wrapper's own stdin/stdout/stderr are redirected at the wrapper level, so the detached
-  # process tree holds none of this run's pipes open after it exits.
-  (
-    AUTOPILOT_HUB_BREAKER=0 setsid nohup node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
-    _bt_ensure_result
-  ) </dev/null >/dev/null 2>>"$TESTS_LOG.err" &
+  # The WHOLE wrapper — the node run and the post-exit result check — runs in its own
+  # session under nohup, not just node: a wrapper subshell here would die with this run's
+  # process group before _bt_ensure_result could patch a missing result. The child shell has
+  # none of this run's functions or variables, so the wrapper is a one-shot script next to
+  # the log (state dir, pre-checked writable) carrying both helpers, and every value it uses
+  # crosses the launch as an env word — nohup/setsid are external and would treat a bare
+  # VAR=word as the command name — carrying AUTOPILOT_HUB_BREAKER=0 like the WAIT=1 leg. The
+  # wrapper's own stdin/stdout/stderr are redirected at the launch, so the detached tree
+  # holds none of this run's pipes open after it exits.
+  local _bt_wrapper="${TESTS_LOG}.wrapper.sh"
+  cat > "$_bt_wrapper" <<'BT_WRAPPER'
+#!/usr/bin/env bash
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
+AUTOPILOT_HUB_BREAKER=0 node "$@" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+_bt_ensure_result
+BT_WRAPPER
+  TESTS_LOG="$TESTS_LOG" BRANCH="${BRANCH:-}" COMMIT="${COMMIT:-}" FLEET_TASK="${FLEET_TASK:-}" \
+    SEAT_WRITE_JS="${SEAT_WRITE_JS:-}" AUTOPILOT_TICKET_RUN_NO_COMMENT="${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" \
+    setsid nohup bash "$_bt_wrapper" "${_bt_args[@]}" </dev/null >/dev/null 2>>"$TESTS_LOG.err" &
   disown 2>/dev/null || true
   return 0
 }

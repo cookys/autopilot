@@ -1343,6 +1343,13 @@
    "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "branch-tests-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/branch-test-report.js",
+   "retention_days": 1,
+   "reason": "throwaway clones and private build caches of one branch-only test report; removed in a finally, swept by the next report after a hard kill."
+  },
+  {
    "pattern": "ticket-run-wt-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",

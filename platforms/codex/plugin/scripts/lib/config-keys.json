@@ -13152,6 +13152,32 @@
       "note": "Directory holding the one auto-review idempotency marker per (task, head-12) and the run.log of the detached launch; defaults to $HOME/.local/state/autopilot/auto-review."
     },
     {
+      "name": "AUTOPILOT_BRANCH_TEST_SCRATCH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/branch-test-report.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Parent directory of the throwaway clones of a branch-only test report; defaults to /fast/<user>/tmp when writable, else the log directory."
+    },
+    {
+      "name": "AUTOPILOT_BRANCH_TEST_STATE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory of the logs and result files of branch-only test reports; defaults to $HOME/.local/state/autopilot/branch-tests."
+    },
+    {
       "name": "AUTOPILOT_AUTO_REVIEW_RESOLVE",
       "kind": "env",
       "audience": "internal",

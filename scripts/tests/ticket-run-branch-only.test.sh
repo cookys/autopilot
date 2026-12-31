@@ -37,6 +37,7 @@ make_repo bo
 DEVELOP_BEFORE="$(git -C "$WORK" rev-parse develop)"
 OUT="$TEST_TMP/bo-out.json"
 set_mode committed
+export TICKET_RUN_BRANCH_TEST_WAIT=1
 run_ticket "$WORK" "$OUT" --branch-only
 assert_eq "$TICKET_RC" '0' 'branch-only: the run exits 0'
 assert_contains "$TICKET_OUT" '"terminal": "branch_delivered"' 'branch-only: terminal is branch_delivered'
@@ -45,7 +46,7 @@ BO_SHA="$(jfield "$TICKET_OUT" commit)"
 assert_eq "$BO_SHA" "$(git -C "$WORK" rev-parse feat/ticket)" 'branch-only: state commit is the branch tip (a commit is on the branch)'
 assert_eq "$(review_calls)" '0' 'branch-only: review never ran'
 assert_eq "$(suites_called)" 'yes' 'branch-only: affected tests run for the report'
-assert_contains "$(fleet_log)" '沒跑到測試' 'branch-only: a selector that ran no suite says so'
+assert_contains "$(fleet_log)" '測試：沒驗到' 'branch-only: a selector that ran no suite says so'
 assert_eq "$(git -C "$WORK" rev-parse develop)" "$DEVELOP_BEFORE" 'branch-only: develop did not move (no merge)'
 assert_eq "$(git -C "$BARE" rev-parse develop 2>/dev/null)" "$DEVELOP_BEFORE" 'branch-only: nothing pushed'
 FLEET_LOG="$(fleet_log)"

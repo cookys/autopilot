@@ -1,20 +1,29 @@
 #!/usr/bin/env node
 'use strict';
 // branch-test-report.js — run the tests a delivered branch affects and say what really ran.
-// Report only: it never blocks, merges or pushes (ticket-run --branch-only calls it).
+// Report only: it never blocks, merges or pushes (ticket-run --branch-only starts it detached,
+// so the dispatch slot is free while the tests run).
 //
 // Usage: branch-test-report.js --repo <dir> --sha <commit> --base <ref> --log <file>
-//          --suites <affected-suites.js> [--isolate <isolated-run.sh>] [--timeout <s>] [--list]
+//          --suites <affected-suites.js> --isolate <isolated-run.sh> [--timeout <s>] [--list]
+//          [--bare-suites] [--post <task-id> --branch <name>]
+//
+// The code under test is unreviewed. It runs in a throwaway `clone --shared` of the commit (never a
+// linked worktree: that would hand it the repo's writable git metadata), inside isolated-run.sh with
+// /fast hidden, homes empty, a private cargo/npm cache and a whitelisted environment. The host runs
+// no git in a clone after code has run there. --bare-suites (test seam) runs the selector directly.
 //
 // Selection, by what the commit's own tree carries:
-//   deploy/gate-select.sh + deploy/sandbox-cargo.sh (fleet): `gate-select.sh --files-from <diff> --list`
-//     selects; only its courier-test gate (Rust) runs, through sandbox-cargo.sh. Every other selected
-//     gate is named as not run. --files-from, not --base: a --base run writes and pushes a gate receipt.
-//   anything else: `affected-suites.js --base <base> --fast --run`, inside <isolate> when given.
-// --list prints the selection and runs no test.
+//   deploy/gate-select.sh + deploy/courier-test.sh (fleet): `gate-select.sh --files-from <diff> --list`
+//     selects; only its courier-test gate runs, through courier-test.sh. Other gates are named as not run.
+//     --files-from, not --base: a --base run writes and pushes a gate receipt.
+//   bin/tests-affected.sh + bin/run-tests.sh (hangar): the repo's own selector.
+//   anything else: `affected-suites.js --base <merge-base> --fast --run`.
+// When something is red, the same tests run once on the merge base and only the difference is new.
 //
-// stdout: one JSON object {status:"ran"|"not_run", red, ran, failed, not_run_parts, line, log, selected}.
-// status is "ran" only when at least one test really executed. `line` is the sentence for the ticket.
+// The line is one of: 測試過（N 題） / 只查了語法 / 沒驗到：原因 / 紅 … (never counted as passed).
+// stdout: one JSON object {status:"passed"|"red"|"syntax_only"|"not_run", red, ran, failed, new_red,
+// old_red, line, log, selected}. --list prints the selection and runs no test.
 // Exit 0 whenever that object was printed; 2 on usage.
 
 const fs = require('fs');
@@ -23,11 +32,13 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 function parseArgs(argv) {
-  const a = { timeout: 1500 };
+  const a = { timeout: 2400 };
+  const valued = ['--repo', '--sha', '--base', '--log', '--suites', '--isolate', '--timeout', '--post', '--branch'];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
     if (x === '--list') a.list = true;
-    else if (['--repo', '--sha', '--base', '--log', '--suites', '--isolate', '--timeout'].includes(x)) a[x.slice(2)] = argv[++i];
+    else if (x === '--bare-suites') a.bare = true;
+    else if (valued.includes(x)) a[x.slice(2)] = argv[++i];
     else return null;
   }
   a.timeout = Number(a.timeout);
@@ -49,14 +60,46 @@ function parsePlan(text) {
   return plan;
 }
 
-function parseCargo(text) {
-  let passed = 0;
-  let failed = 0;
-  for (const m of String(text).matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed;/gm)) {
-    passed += Number(m[1]);
-    failed += Number(m[2]);
+// fleet courier-test.sh: the pooled runner's summary, or plain cargo output on a host without it.
+function parseCourier(text) {
+  const s = String(text);
+  const names = new Set();
+  const pool = /^gate-fast: (\d+) binaries, (\d+) tests passed, (\d+) binaries failed/m.exec(s);
+  let okCount = 0;
+  if (pool) {
+    okCount = Number(pool[2]);
+    for (const m of s.matchAll(/^gate-fast: ---- (.+?) exit (-?\d+); failing: (.*)$/gm)) {
+      const list = m[3] === '(no test names)' ? [`(exit ${m[2]})`] : m[3].split(', ');
+      for (const n of list) names.add(`${m[1]}::${n}`);
+    }
+  } else {
+    for (const m of s.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed;/gm)) okCount += Number(m[1]);
+    for (const m of s.matchAll(/^test (\S+) \.\.\. FAILED$/gm)) names.add(m[1]);
   }
-  return { ran: passed + failed, failed };
+  return {
+    passed: okCount,
+    red: [...names],
+    ran: okCount + names.size,
+    complete: Boolean(pool) || /^test result: /m.test(s),
+    buildFailed: /test BUILD FAIL|^error: could not compile /m.test(s),
+  };
+}
+
+// bats TAP plus the standalone runners of hangar's run-tests.sh.
+function parseTap(text) {
+  const s = String(text);
+  let okCount = 0;
+  let skipped = 0;
+  const red = new Set();
+  for (const line of s.split('\n')) {
+    let m = /^ok \d+ (.*)$/.exec(line);
+    if (m) { if (/# skip\b/i.test(m[1])) skipped += 1; else okCount += 1; continue; }
+    m = /^not ok \d+ (.*)$/.exec(line);
+    if (m) red.add(m[1].trim());
+    else if (/^\s*SKIP\b/.test(line)) skipped += 1;
+  }
+  const files = [...s.matchAll(/^# file (\S+) elapsed /gm)].map((m) => m[1]);
+  return { passed: okCount, skipped, red: [...red], files };
 }
 
 function parseSuites(text) {
@@ -65,135 +108,300 @@ function parseSuites(text) {
   for (const m of s.matchAll(/^rc=(\d+) (\S+)$/gm)) rows.set(m[2], Number(m[1]));
   const summary = /^summary: \d+ run, \d+ failed\b(.*)$/m.exec(s);
   const unverified = summary && /\d+ unverified: (.*)$/.exec(summary[1]);
-  for (const p of unverified ? unverified[1].trim().split(/\s+/) : []) if (rows.get(p) === 0) rows.delete(p);
+  let skipped = 0;
+  for (const p of unverified ? unverified[1].trim().split(/\s+/) : []) if (rows.get(p) === 0) { rows.delete(p); skipped += 1; }
   const budget = /^skipped_for_budget: (\d+)$/m.exec(s);
-  let cases = 0;
-  let casesFailed = 0;
-  for (const m of s.matchAll(/^(?:#|ℹ) tests (\d+)$/gm)) cases += Number(m[1]);
-  for (const m of s.matchAll(/^(?:#|ℹ) fail (\d+)$/gm)) casesFailed += Number(m[1]);
   return {
     ran: rows.size,
-    failed: [...rows.values()].filter((rc) => rc !== 0).length,
-    redPaths: [...rows].filter(([, rc]) => rc !== 0).map(([p]) => p),
+    skipped,
+    red: [...rows].filter(([, rc]) => rc !== 0).map(([p]) => p),
     complete: Boolean(summary),
     budgetSkipped: budget ? Number(budget[1]) : 0,
     emptySelection: /^empty suites is not a pass/m.test(s),
-    cases,
-    casesFailed,
   };
 }
 
-const notRun = (why, extra = {}) => ({ status: 'not_run', red: false, ran: 0, failed: 0, line: `沒跑到測試：${why}`, ...extra });
+// ---- the sentence ----
+const verdict = (status, line, extra = {}) => ({ status, red: status === 'red', ran: 0, failed: 0, line, ...extra });
+const notRun = (why, extra = {}) => verdict('not_run', `沒驗到：${why}`, extra);
+
+// reds: names on the branch. base: {red:[names]} when the same tests ran on the base, else {why}.
+function redVerdict(reds, ran, base, unit, note, extra = {}) {
+  const numbers = { ran, failed: reds.length, ...extra };
+  if (!base || base.why) {
+    return verdict('red', `紅 ${reds.length} ${unit}（共跑 ${ran}；沒驗到：底版跑不起來，${base ? base.why : '沒有底版'}，分不出新增）${note}`, numbers);
+  }
+  const old = new Set(base.red);
+  const fresh = reds.filter((n) => !old.has(n));
+  const head = fresh.length ? `新增紅 ${fresh.length} ${unit}` : `沒有新增紅，底版本來就紅 ${reds.length} ${unit}`;
+  const tail = fresh.length && reds.length > fresh.length ? `、底版本來就紅 ${reds.length - fresh.length} ${unit}` : '';
+  return verdict('red', `${head}${tail}（共跑 ${ran}，不算測試過）${note}`, { ...numbers, new_red: fresh, old_red: reds.filter((n) => old.has(n)) });
+}
 
 // ---- execution ----
-function run(a) {
+const timedOut = (rc) => rc === 124 || rc === 137;
+
+function context(a) {
   const deadline = Date.now() + a.timeout * 1000;
   const left = () => Math.max(1, Math.floor((deadline - Date.now()) / 1000));
-  fs.writeFileSync(a.log, '');
-  const git = (args) => spawnSync('git', ['-C', a.repo, ...args], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+  const git = (args, dir = a.repo) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 600000, maxBuffer: 64 * 1024 * 1024 });
 
-  const scratch = fs.mkdtempSync(path.join(path.dirname(path.resolve(a.log)), 'ticket-run-wt-'));
-  const wt = path.join(scratch, 'tree');
-  // Output of the child goes to the log; the returned text is this command's own slice of it.
-  const sh = (cmd, args, cwd, env) => {
-    fs.appendFileSync(a.log, `$ ${cmd} ${args.join(' ')}\n`);
+  const user = os.userInfo().username;
+  const fastTmp = `/fast/${user}/tmp`;
+  const writable = (d) => { try { fs.accessSync(d, fs.constants.W_OK); return true; } catch { return false; } };
+  const root = process.env.AUTOPILOT_BRANCH_TEST_SCRATCH || (writable(fastTmp) ? fastTmp : path.dirname(path.resolve(a.log)));
+  // A killed run leaves its dir behind; no run lives a day.
+  for (const name of fs.readdirSync(root)) {
+    if (!name.startsWith('branch-tests-')) continue;
+    const p = path.join(root, name);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > 86400000) fs.rmSync(p, { recursive: true, force: true }); } catch { /* not ours to fix */ }
+  }
+  const scratch = fs.mkdtempSync(path.join(root, 'branch-tests-'));
+
+  // The clone borrows objects: every directory in the alternates chain must be readable inside.
+  const objects = [];
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
+  for (let queue = common ? [path.join(common, 'objects')] : []; queue.length;) {
+    const dir = queue.shift();
+    if (objects.includes(dir) || !fs.existsSync(dir)) continue;
+    objects.push(dir);
+    let alternates = '';
+    try { alternates = fs.readFileSync(path.join(dir, 'info', 'alternates'), 'utf8'); } catch { /* none */ }
+    for (const line of alternates.split('\n')) if (line && !line.startsWith('#')) queue.push(path.resolve(dir, line));
+  }
+
+  const c = { a, left, git, scratch, objects };
+  c.tree = (name, rev) => {
+    const box = path.join(scratch, name);
+    const dir = path.join(box, 'tree');
+    for (const d of ['cargo-home', 'npm-cache', 'iso', 'in', 'target']) fs.mkdirSync(path.join(box, d), { recursive: true });
+    const cloned = spawnSync('git', ['clone', '--quiet', '--shared', '--no-checkout', path.resolve(a.repo), dir], { encoding: 'utf8', timeout: 600000 });
+    if (cloned.status !== 0) return null;
+    return git(['checkout', '--quiet', '--detach', rev], dir).status === 0 ? { box, dir } : null;
+  };
+  // Run one command on a tree. Output goes to the log; the returned text is this command's slice.
+  c.sh = (t, args, extraEnv = {}, { bare = false, ro = [] } = {}) => {
+    fs.appendFileSync(a.log, `$ ${args.join(' ')}\n`);
     const from = fs.statSync(a.log).size;
+    let cmd = args;
+    let env = process.env;
+    if (!bare) {
+      // Nothing of the seat's environment goes in but these names.
+      env = {};
+      for (const k of ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TERM']) if (process.env[k] !== undefined) env[k] = process.env[k];
+      Object.assign(env, {
+        RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(os.userInfo().homedir, '.rustup'),
+        CARGO_HOME: path.join(t.box, 'cargo-home'),
+        CARGO_TARGET_DIR: path.join(t.box, 'target', 'wt-tree'),
+        SANDBOX_CARGO_SLOT_ROOT: 'off',
+        NPM_CONFIG_CACHE: path.join(t.box, 'npm-cache'),
+        XDG_CACHE_HOME: path.join(t.box, 'target', 'cache'),
+        AUTOPILOT_ISO_TMP_PARENT: path.join(t.box, 'iso'),
+      }, extraEnv);
+      const mounts = [];
+      if (fs.existsSync('/fast')) mounts.push('--hide-root', '/fast');
+      for (const d of [...objects, ...ro]) mounts.push('--ro', d);
+      cmd = ['bash', a.isolate, '--workdir', t.dir, ...mounts, '--rw', t.box, '--', ...args];
+    }
     const fd = fs.openSync(a.log, 'a');
-    const r = spawnSync('timeout', ['--kill-after=20', String(left()), cmd, ...args], { cwd, env: env || process.env, stdio: ['ignore', fd, fd] });
+    const r = spawnSync('timeout', ['--kill-after=20', String(left()), ...cmd], { cwd: t.dir, env, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
     return { rc: r.status === null ? 137 : r.status, out: fs.readFileSync(a.log).subarray(from).toString('utf8') };
   };
-  try {
-    const added = git(['worktree', 'add', '--quiet', '--detach', wt, a.sha]);
-    if (added.status !== 0) return notRun('驗證用的工作樹開不出來');
-    const has = (p) => fs.existsSync(path.join(wt, p));
-    if (has('deploy/gate-select.sh') && has('deploy/sandbox-cargo.sh')) return fleet(a, { wt, scratch, sh, git, left });
-    return suites(a, { wt, scratch, sh });
-  } finally {
-    git(['worktree', 'remove', '--force', wt]);
-    fs.rmSync(scratch, { recursive: true, force: true });
-  }
+  return c;
 }
 
-function fleet(a, { wt, scratch, sh, git, left }) {
-  const diff = git(['diff', '--name-only', `${a.base}...${a.sha}`]);
-  if (diff.status !== 0) return notRun('算不出改了哪些檔');
-  const files = path.join(scratch, 'changed');
-  fs.writeFileSync(files, diff.stdout);
-  const sel = sh('bash', ['deploy/gate-select.sh', '--files-from', files, '--list'], wt, { ...process.env, FLEET_GATE_BUDGET_S: '0' });
-  if (sel.rc !== 0) return notRun(`repo 的選題工具失敗 (rc=${sel.rc})`);
+// Parse-only check of the changed shell and JavaScript files, read from the source repo. Runs no code of theirs.
+function syntax(c, changed, why, extra) {
+  const dir = path.join(c.scratch, 'syntax');
+  fs.mkdirSync(dir, { recursive: true });
+  let checked = 0;
+  let bad = 0;
+  for (const [i, f] of changed.entries()) {
+    const ext = path.extname(f);
+    if (!['.sh', '.bash', '.js', '.cjs', '.mjs'].includes(ext)) continue;
+    const blob = c.git(['cat-file', 'blob', `${c.a.sha}:${f}`]);
+    if (blob.status !== 0) continue; // deleted
+    const file = path.join(dir, `${i}${ext}`);
+    fs.writeFileSync(file, blob.stdout);
+    const r = ext === '.sh' || ext === '.bash'
+      ? spawnSync('bash', ['-n', file], { encoding: 'utf8', timeout: 30000 })
+      : spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: 30000 });
+    checked += 1;
+    if (r.status !== 0) { bad += 1; fs.appendFileSync(c.a.log, `syntax: ${f}\n${r.stderr}\n`); }
+  }
+  if (bad) return verdict('red', `紅：語法檢查 ${bad} 檔沒過（${why}）`, { failed: bad, ...extra });
+  if (checked) return verdict('syntax_only', `只查了語法（${checked} 檔；${why}）`, extra);
+  return notRun(why, extra);
+}
+
+function fleet(c, { changed, mergeBase }) {
+  const branch = c.tree('branch', c.a.sha);
+  if (!branch) return notRun('驗證用的副本開不出來');
+  const list = path.join(branch.box, 'in', 'changed');
+  fs.writeFileSync(list, `${changed.join('\n')}\n`);
+  const sel = c.sh(branch, ['bash', 'deploy/gate-select.sh', '--files-from', list, '--list'], { FLEET_GATE_BUDGET_S: '0' });
+  if (sel.rc !== 0) return notRun(timedOut(sel.rc) ? '逾時' : `repo 的選題工具失敗 (rc=${sel.rc})`);
   const plan = parsePlan(sel.out);
   const selected = plan.map((g) => (g.args ? `${g.name} ${g.args}` : g.name));
   const rust = plan.find((g) => g.name === 'courier-test');
   const others = plan.filter((g) => g !== rust).map((g) => g.name);
-  const tail = others.length ? `；另有選到但沒跑：${others.join('、')}` : '';
+  const note = others.length ? `；另有選到但沒跑：${others.join('、')}` : '';
   const extra = { selected, not_run_parts: others };
-  if (!rust) return notRun(plan.length ? `選到的 ${others.join('、')} 這裡不跑` : '這次改動選不到任何測試', extra);
-  const scope = rust.args === 'all' ? ['--workspace'] : rust.args.split(',').flatMap((c) => ['-p', c]);
-  const label = rust.args === 'all' ? 'workspace' : rust.args;
-  if (a.list) return notRun(`只列選題，cargo 會跑 ${label}${tail}`, extra);
+  if (!rust) {
+    if (!plan.length) return syntax(c, changed, '這次改動選不到任何測試', extra);
+    return notRun(`選到的 ${others.join('、')} 這裡不跑`, extra);
+  }
+  const packages = rust.args === 'all' ? [] : ['-p', rust.args];
+  if (c.a.list) return notRun(`只列選題，cargo 會跑 ${rust.args}${note}`, extra);
 
-  const env = {
-    ...process.env,
-    XDG_CACHE_HOME: path.join(scratch, 'cache'), // the per-worktree sandbox HOME goes with the scratch dir
-    CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '4',
+  const run = (t) => c.sh(t, ['bash', 'deploy/courier-test.sh', '--scope', 'affected', ...packages], {
+    CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8',
     RUST_TEST_THREADS: process.env.RUST_TEST_THREADS || '8',
-    SANDBOX_CARGO_LOCK_WAIT: String(Math.min(600, left())),
-    SANDBOX_CARGO_TIMEOUT: String(left()),
-  };
-  // Same scrub as fleet's deploy/courier-test.sh: a seat's identity variables turn its tests red.
-  for (const k of ['FLEET_SEAT', 'FLEET_MEMBER', 'FLEET_COURIER_NAME', 'FLEET_NAMESPACE', 'FLEET_ADDRESS']) delete env[k];
-  const build = sh('bash', ['deploy/sandbox-cargo.sh', 'build', '--workspace', '--bins'], wt, env);
-  if (build.rc !== 0) return notRun(`cargo 沒編起來或等不到 (rc=${build.rc})${tail}`, extra);
-  const test = sh('bash', ['deploy/sandbox-cargo.sh', 'test', ...scope, '--no-fail-fast', '--', '--skip', 'full_only__'], wt, env);
-  const c = parseCargo(test.out);
-  if (!c.ran) return notRun(`cargo test 沒有跑出任何一題 (rc=${test.rc})${tail}`, extra);
-  const cut = test.rc !== 0 && !c.failed ? `；指令以 rc=${test.rc} 中斷，沒跑完` : '';
-  return {
-    status: 'ran',
-    red: test.rc !== 0 || c.failed > 0,
-    ran: c.ran,
-    failed: c.failed,
-    ...extra,
-    line: `受影響測試跑了 ${c.ran} 題、紅 ${c.failed} 題（cargo ${label}，未比底版）${cut}${tail}`,
-  };
+    GATE_FAST_POOL: process.env.GATE_FAST_POOL || '4',
+  });
+  const why = (r, p) => (timedOut(r.rc) ? '逾時' : p.buildFailed ? '編不起來' : `courier-test 沒跑完 (rc=${r.rc})`);
+  const first = run(branch);
+  const got = parseCourier(first.out);
+  if (!got.ran || !got.complete) return notRun(`${why(first, got)}${note}`, extra);
+  if (!got.red.length) {
+    if (first.rc !== 0) return notRun(`${got.ran} 題沒紅，但 ${why(first, got)}${note}`, extra);
+    return verdict('passed', `測試過（${got.passed} 題）${note}`, { ran: got.ran, ...extra });
+  }
+  const baseTree = c.tree('base', mergeBase);
+  let base = { why: '副本開不出來' };
+  if (baseTree) {
+    const second = run(baseTree);
+    const was = parseCourier(second.out);
+    base = was.ran && was.complete ? { red: was.red } : { why: why(second, was) };
+  }
+  return redVerdict(got.red, got.ran, base, '題', note, extra);
 }
 
-function suites(a, { wt, scratch, sh }) {
+function hangar(c, { changed, mergeBase }) {
+  const branch = c.tree('branch', c.a.sha);
+  if (!branch) return notRun('驗證用的副本開不出來');
+  const list = c.a.list ? ['--list'] : [];
+  const r = c.sh(branch, ['bash', 'bin/tests-affected.sh', '--base', mergeBase, ...list]);
+  const selected = [...r.out.matchAll(/^SELECT (\S+) <- /gm)].map((m) => m[1]);
+  const unmapped = [...r.out.matchAll(/^挑不到: (\S+) /gm)].map((m) => m[1]);
+  const extra = { selected };
+  if (c.a.list) return notRun(`只列選題，選到 ${selected.length} 支${unmapped.length ? `、${unmapped.length} 檔挑不到` : ''}`, extra);
+  if (timedOut(r.rc) || r.rc === 4) return notRun('逾時', extra);
+  if (/missing-dependency: bats/.test(r.out)) return notRun(`隔離環境裡沒有 bats（單 01MB6KY1），選到的 ${selected.length} 支沒跑`, extra);
+  const t = parseTap(r.out);
+  if (!selected.length) {
+    if (r.rc === 0 && /^format check: no \[ERROR\]/m.test(r.out)) return verdict('syntax_only', '只查了語法（純文件，只過格式檢查）', extra);
+    return syntax(c, changed, unmapped.length ? `${unmapped.length} 個改動檔挑不到測試` : `選題工具 rc=${r.rc}`, extra);
+  }
+  const count = t.passed || t.files.length;
+  const unit = t.passed || t.red.length ? '題' : '支測試檔';
+  const note = [unmapped.length && `${unmapped.length} 個改動檔挑不到測試`, t.skipped && `${t.skipped} 題 SKIP 不算過`].filter(Boolean).join('、');
+  if (t.red.length) {
+    const baseTree = c.tree('base', mergeBase);
+    let base = { why: '副本開不出來' };
+    const there = baseTree ? selected.filter((f) => fs.existsSync(path.join(baseTree.dir, f))) : [];
+    if (there.length) {
+      const second = c.sh(baseTree, ['bash', 'bin/run-tests.sh', '--only', ...there]);
+      const was = parseTap(second.out);
+      base = was.files.length ? { red: was.red } : { why: timedOut(second.rc) ? '逾時' : `rc=${second.rc}` };
+    } else if (baseTree) base = { red: [] };
+    return redVerdict(t.red, t.passed + t.red.length, base, '題', note ? `；${note}` : '', extra);
+  }
+  if (r.rc !== 0 && r.rc !== 3) return verdict('red', `紅：選到的 ${selected.length} 支測試 rc=${r.rc}，不算測試過`, { failed: 1, ...extra });
+  if (!count) return notRun(note || '沒有任何一題跑起來', extra);
+  if (unmapped.length) return notRun(`${note}（其餘 ${count} ${unit}沒紅）`, { ran: count, ...extra });
+  return verdict('passed', `測試過（${count} ${unit}）${note ? `；${note}` : ''}`, { ran: count, ...extra });
+}
+
+function suites(c, { changed, mergeBase }) {
+  const { a } = c;
   if (!fs.existsSync(a.suites)) return notRun('沒有選題工具');
-  const sel = ['--root', wt, '--base', a.base, '--fast'];
+  const branch = c.tree('branch', a.sha);
+  if (!branch) return notRun('驗證用的副本開不出來');
+  // Homes are empty inside isolation, and the selector usually lives under one: bring its own dir back.
+  const opts = { bare: a.bare, ro: [path.dirname(path.resolve(a.suites))] };
+  const sel = ['node', a.suites, '--root', branch.dir, '--base', mergeBase, '--fast'];
   if (!a.list) sel.push('--run');
-  const home = path.join(scratch, 'home');
-  fs.mkdirSync(home);
-  const inner = ['node', a.suites, ...sel];
-  // Homes are empty inside isolate, and the selector usually lives under one: bring its own dir back.
-  const cmd = a.isolate ? ['bash', a.isolate, '--workdir', wt, '--ro', path.dirname(path.resolve(a.suites)), '--', ...inner] : inner;
-  const r = sh(cmd[0], cmd.slice(1), wt, { ...process.env, HOME: home });
+  const r = c.sh(branch, sel, {}, opts);
   if (a.list) return notRun('只列選題', { selected: r.out.split('\n').filter(Boolean) });
   const s = parseSuites(r.out);
   if (!s.ran) {
-    if (s.emptySelection) return notRun('這次改動選不到任何測試');
-    return notRun(`沒有任何測試檔跑起來 (rc=${r.rc})`);
+    if (timedOut(r.rc)) return notRun('逾時');
+    if (r.rc === 97) return notRun('隔離環境起不來');
+    return syntax(c, changed, s.emptySelection ? '這次改動選不到任何測試' : `沒有任何測試檔跑起來 (rc=${r.rc})`);
   }
-  const bits = [];
-  if (s.cases) bits.push(`其中 node 題目 ${s.cases} 題、紅 ${s.casesFailed} 題`);
-  if (s.budgetSkipped) bits.push(`另有 ${s.budgetSkipped} 支超出時間沒跑`);
-  if (!s.complete) bits.push(`中途被切斷 (rc=${r.rc})，沒跑完`);
-  else if (r.rc !== 0 && !s.failed) bits.push(`指令以 rc=${r.rc} 結束，有部分沒驗到`);
-  return {
-    status: 'ran',
-    red: r.rc !== 0 || s.failed > 0,
-    ran: s.ran,
-    failed: s.failed,
-    red_paths: s.redPaths,
-    line: `受影響測試跑了 ${s.ran} 支測試檔、紅 ${s.failed} 支（未比底版）${bits.length ? `；${bits.join('；')}` : ''}`,
-  };
+  const partial = [];
+  if (s.budgetSkipped) partial.push(`${s.budgetSkipped} 支超出時間沒跑`);
+  if (s.skipped) partial.push(`${s.skipped} 支 SKIP`);
+  if (!s.complete) partial.push(timedOut(r.rc) ? '逾時' : `中途被切斷 (rc=${r.rc})`);
+  else if (r.rc !== 0 && !s.red.length) partial.push(`指令以 rc=${r.rc} 結束`);
+  if (s.red.length) {
+    const baseTree = c.tree('base', mergeBase);
+    let base = { why: '副本開不出來' };
+    if (baseTree) {
+      const red = [];
+      let late = false;
+      for (const p of s.red) {
+        if (!fs.existsSync(path.join(baseTree.dir, p))) continue;
+        const one = c.sh(baseTree, p.endsWith('.js') ? ['node', '--test', p] : ['bash', p], {}, opts);
+        late = late || timedOut(one.rc);
+        if (one.rc !== 0) red.push(p);
+      }
+      base = late ? { why: '逾時' } : { red };
+    }
+    return redVerdict(s.red, s.ran, base, '支測試檔', partial.length ? `；${partial.join('、')}` : '');
+  }
+  if (partial.length) return notRun(`${partial.join('、')}（跑完的 ${s.ran} 支沒紅）`, { ran: s.ran });
+  return verdict('passed', `測試過（${s.ran} 題，以測試檔計）`, { ran: s.ran });
+}
+
+// At most QUEUE_WIDTH reports build at once on this account; the lock drops with the process.
+const QUEUE_WIDTH = 2;
+function takeTurn(a) {
+  const dir = path.dirname(path.resolve(a.log));
+  const fds = Array.from({ length: QUEUE_WIDTH }, (_, i) => fs.openSync(path.join(dir, `turn-${i}.lock`), 'a'));
+  const give = Date.now() + 3600000;
+  for (;;) {
+    for (const fd of fds) {
+      if (spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] }).status === 0) return true;
+    }
+    if (Date.now() > give) return false;
+    spawnSync('sleep', ['10']);
+  }
+}
+
+function run(a) {
+  fs.writeFileSync(a.log, '');
+  if (!a.list && !takeTurn(a)) return notRun('逾時（排隊超過一小時）');
+  const c = context(a);
+  try {
+    const mb = c.git(['merge-base', a.base, a.sha]);
+    const mergeBase = mb.stdout.trim();
+    const diff = c.git(['diff', '-z', '--no-renames', '--name-only', mergeBase, a.sha]);
+    if (mb.status !== 0 || diff.status !== 0) return notRun('算不出改了哪些檔');
+    const what = { mergeBase, changed: diff.stdout.split('\0').filter(Boolean) };
+    const has = (p) => c.git(['cat-file', '-e', `${a.sha}:${p}`]).status === 0;
+    const kind = has('deploy/gate-select.sh') && has('deploy/courier-test.sh') ? fleet
+      : has('bin/tests-affected.sh') && has('bin/run-tests.sh') ? hangar : suites;
+    if ((kind !== suites || !a.bare) && !a.isolate) return notRun('沒有隔離工具，不跑未審的程式');
+    return kind(c, what);
+  } finally {
+    fs.rmSync(c.scratch, { recursive: true, force: true });
+  }
+}
+
+function post(a, line) {
+  const { seatWrite } = require('./fleet-seat-write.js');
+  const text = `[auto-refill] 分支 ${a.branch || '?'} ${a.sha.slice(0, 7)} 測試：${line}`;
+  const res = seatWrite({ argv: ['task', 'comment', a.post, text], purpose: 'branch_tests' });
+  if (!res.ok) process.stderr.write(`branch-test-report: comment failed (${res.error || res.status})\n`);
 }
 
 if (require.main === module) {
   const a = parseArgs(process.argv.slice(2));
   if (!a) {
-    process.stderr.write('usage: branch-test-report.js --repo <dir> --sha <commit> --base <ref> --log <file> --suites <js> [--isolate <sh>] [--timeout <s>] [--list]\n');
+    process.stderr.write('usage: branch-test-report.js --repo <dir> --sha <commit> --base <ref> --log <file> --suites <js> --isolate <sh> [--timeout <s>] [--list] [--bare-suites] [--post <task> --branch <name>]\n');
     process.exit(2);
   }
   let out;
@@ -204,6 +412,7 @@ if (require.main === module) {
     try { fs.appendFileSync(a.log, `${e.stack}\n`); } catch { /* log unwritable */ }
   }
   process.stdout.write(`${JSON.stringify({ ...out, log: a.log })}\n`);
+  if (a.post) post(a, out.line);
 }
 
-module.exports = { parsePlan, parseCargo, parseSuites };
+module.exports = { parsePlan, parseCourier, parseTap, parseSuites, redVerdict };

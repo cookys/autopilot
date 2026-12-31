@@ -3233,6 +3233,10 @@ if (a[0] === 'whoami') {
   process.stdout.write(JSON.stringify({ address: 'testns/build/intake--claude', member: 'intake--claude' }) + '\\n');
   process.exit(0);
 }
+if (a[0] === 'message' && a[1] === 'verify') {
+  process.stdout.write(JSON.stringify({ message_id: a[2], content: fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8'), truncated: false }) + '\\n');
+  process.exit(0);
+}
 if (a[0] === 'task' && a[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\\n');
@@ -4579,6 +4583,10 @@ if (a[0] === 'dispatch') {
   const log = fs.openSync(at(id, 'intake.log'), 'a');
   cp.spawn('node', [${JSON.stringify(path.join(SCRIPTS, 'offload-intake.js'))}, id], { cwd: ${JSON.stringify(build)}, detached: true, stdio: ['ignore', log, log], env: JSON.parse(fs.readFileSync(at('build-env.json'), 'utf8')) }).unref();
   console.log(JSON.stringify({ ok: true, message_id: id }));
+  process.exit(0);
+}
+if (a[0] === 'message' && a[1] === 'verify') {
+  console.log(JSON.stringify({ message_id: a[2], content: fs.readFileSync(at(a[2], 'text'), 'utf8'), truncated: false }));
   process.exit(0);
 }
 if (a[0] === 'task') {

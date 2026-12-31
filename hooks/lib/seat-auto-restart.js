@@ -193,11 +193,9 @@ function boundaryDecision(config, contextTokens) {
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
 }
 
-// Which running background_tasks rows hold a clear. A shell or in-session subagent survives `seat clear` and its
-// completion notice lands in the new conversation (hangar readback 2026-12-26 00:51, one seat, once; Fleet-Task
-// 01MAPK8T7Z66BY1H4NH3ZA7KK6). That only covers the clear AFTER a landed handoff (`survivesClear`): a restart ends the
-// process and the task-boundary clear has no handoff, so both still hold every running row. Any other or missing
-// type counts as bound (conservative).
+// Every running background_tasks row holds a clear or a restart (PM 01MB4NM45AWVPN13G6QWK2GS6P: wait for subagents and
+// background work). These types end with a completion notice that wakes the seat, so a later Stop carries the fresh
+// list: they hold until done, with no time limit. Any other or missing type is held only up to defer_max_s.
 const BG_CLEAR_SURVIVES = new Set(['shell', 'bash', 'subagent']);
 const BG_DONE = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
 const rowType = (row) => String((row && row.type) || '').trim().toLowerCase();
@@ -229,12 +227,15 @@ function backgroundJsonItems(payload) {
   return items;
 }
 
+// Work the background timeout must never force past.
+function holdsUntilDone(payload) { return runningRows(payload).some((r) => BG_CLEAR_SURVIVES.has(rowType(r))); }
+
 // Count the distinct bound works from the Stop payload and the session's agent stamps. Under survivesClear the stamps
 // (subagents only) are skipped, but only when the payload carries background_tasks to judge and list them from.
 function hasRunningBackgroundWork(payload, sid, env = process.env, { survivesClear = false } = {}) {
   const ids = new Set();
   for (const row of runningRows(payload)) {
-    if (!(survivesClear && BG_CLEAR_SURVIVES.has(rowType(row)))) ids.add(String(row.id));
+    ids.add(String(row.id));
   }
   if (survivesClear && Array.isArray(payload && payload.background_tasks)) return ids.size;
   if (sid) {
@@ -564,4 +565,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { backgroundJsonItems, writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { backgroundJsonItems, writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, holdsUntilDone, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

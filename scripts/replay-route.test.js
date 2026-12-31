@@ -129,10 +129,10 @@ test('--summary prints one line: population, excluded, the old/new engine counts
     assert.deepEqual(summary.excluded, {});
     // The old dispatches ran opencode-go/deepseek-v4.1-flash: the old engine maps to deepseek-flash.
     assert.equal(summary.old['deepseek-flash'], 4);
-    // Tier order fills kimi's cap of 2, then glm's cap of 1, then glm-go.
+    // Tier order fills kimi's cap of 2, then glm's cap of 1, then deepseek-flash (general work since 01MB3F41ZC13C0WNHN7XPHD1HY).
     assert.equal(summary.new['kimi'], 2, `kimi picked twice: ${lines[0]}`);
     assert.equal(summary.new['glm'], 1, `then glm once: ${lines[0]}`);
-    assert.equal(summary.new['glm-go'], 1, `then glm-go once: ${lines[0]}`);
+    assert.equal(summary.new['deepseek-flash'], 1, `then deepseek-flash once: ${lines[0]}`);
     assert.equal(Object.values(summary.new).reduce((a, b) => a + b, 0), 4, 'every row is counted');
     // The reasons column: one count per pick reason.
     assert.equal(summary.reasons['paid_subscription_free_slot'], 4, `reasons counted: ${lines[0]}`);

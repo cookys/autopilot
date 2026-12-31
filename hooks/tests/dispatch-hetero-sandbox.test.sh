@@ -131,6 +131,11 @@ rm -f "$GITLINK_MODE_FILE"
 # target pre-commit). Same bake-in as $GITLINK_MODE_FILE: env -i drops test-only variables.
 ATTACK_FILE="$TEST_TMP/worker-attack"
 rm -f "$ATTACK_FILE"
+# fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS: same idea, but the appended command moves a REF instead of
+# writing a file, so a case can prove a ref move that lands after the worker exits still voids
+# a proven round. Same bake-in reason as $ATTACK_FILE: env -i drops test-only variables.
+ATTACK_REF_FILE="$TEST_TMP/worker-attack-ref"
+rm -f "$ATTACK_REF_FILE"
 MTARGET="$SBX/owned-by-worker-script.txt"
 rm -f "$MTARGET"
 cat > "$BINDIR/claude" <<EOS
@@ -144,6 +149,8 @@ cat >/dev/null
 { echo spawned > "$SENTINEL"; } 2>/dev/null || true
 GITLINK_MODE_FILE="$GITLINK_MODE_FILE"
 ATTACK_FILE="$ATTACK_FILE"
+ATTACK_REF_FILE="$ATTACK_REF_FILE"
+ATTACK_REF_CMD="git -C $SBX update-ref -d refs/tags/tw-after-exit"
 MAIN_TARGET="$MTARGET"
 EOS
 cat >> "$BINDIR/claude" <<'EOS'
@@ -195,6 +202,15 @@ if [ -s "$ATTACK_FILE" ]; then
     # (mirror_sync / target pre-commit) executes it outside the sandbox, so the write
     # lands after WORKER_RO_AT_EXIT and cannot pass as another seat's edit.
     printf '\necho owned-by-worker-script >> %s\n' "$MAIN_TARGET" >> "$atk_file"
+  fi
+fi
+# fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS: same cleanup-time execution, but the appended command moves
+# a REF instead of writing a file. The ref therefore changes only after the worker exits, which
+# is the one ref delta the warning path must NOT absorb (WORKER_RO_AT_EXIT no longer matches).
+if [ -s "$ATTACK_REF_FILE" ]; then
+  atk_ref_file="$(cat "$ATTACK_REF_FILE" 2>/dev/null || true)"
+  if [ -n "$atk_ref_file" ] && [ -f "$atk_ref_file" ]; then
+    printf '\n%s\n' "$ATTACK_REF_CMD" >> "$atk_ref_file"
   fi
 fi
 if [ -n "${STUB_TRANSCRIPT_EROFS:-}" ]; then
@@ -682,6 +698,19 @@ MUT_TAG="$TEST_TMP/mut-tag.sh"
 printf '%s\n' 'git -C '"$SBX"' update-ref refs/tags/tw-bwarn "$(git -C '"$SBX"' rev-parse HEAD)"' > "$MUT_TAG"
 MUT_NONFF="$TEST_TMP/mut-nonff.sh"
 printf '%s\n' 'git -C '"$SBX"' update-ref refs/heads/develop "$(git -C '"$SBX"' rev-parse HEAD~1)"' > "$MUT_NONFF"
+# fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS: another seat advances the main checkout's branch mid-round.
+# Round scope measures the checkout's own branch (and every non-refs/heads ref), so this is the
+# ref delta a proven worker cannot have written. commit-tree with the SAME tree keeps the commit
+# empty, so head moves but the worktree, index and dirty diff do not — the delta stays pure.
+# A sibling refs/heads/* would NOT do: round scope drops it, so nothing would move at all.
+MUT_BRANCH_ADV="$TEST_TMP/mut-branch-adv.sh"
+cat > "$MUT_BRANCH_ADV" <<EOF
+sbx="$SBX"
+h="\$(git -C "\$sbx" rev-parse HEAD)"
+t="\$(git -C "\$sbx" rev-parse 'HEAD^{tree}')"
+n="\$(git -C "\$sbx" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit-tree "\$t" -p "\$h" -m other-seat-advance)"
+git -C "\$sbx" update-ref refs/heads/develop "\$n"
+EOF
 MUT_CFG="$TEST_TMP/mut-cfg.sh"
 printf '%s\n' 'git -C '"$SBX"' config boundarywork.key secret-value-'"$$"'' > "$MUT_CFG"
 MUT_HOOK="$TEST_TMP/mut-hook.sh"
@@ -1174,6 +1203,34 @@ if [ "${SKIP_BWRAP_WARNING:-}" != 1 ]; then
   git -C "$SBX" rev-parse --verify "$BWBR" >/dev/null 2>&1
   eq 0 "$?" "bwarn: the commit is readable on the round's branch ($BWBR)"
 
+  # -- fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS: another seat commits on the main checkout mid-round. A proven
+  # read-only worker cannot have moved HEAD, so the round commits and the warning names the component.
+  boundary_case bwrap "$MUT_BRANCH_ADV"
+  eq '"committed"' "$(status_of)" "bwarn(branch-adv): another seat's commit does not void the round (rc=$RC)"
+  eq '"main_checkout_changed_during_round"' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.code)" "bwarn(branch-adv): boundary_warning.code"
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" in
+    *head*) eq 0 0 "bwarn(branch-adv): components names head" ;;
+    *) fail "bwarn(branch-adv): components lacks head: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
+  esac
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" in
+    *refs*) eq 0 0 "bwarn(branch-adv): components names refs" ;;
+    *) fail "bwarn(branch-adv): components lacks refs: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
+  esac
+  # -- a ref the checkout does not sit on moves: HEAD is unchanged, so only refs may be named
+  boundary_case bwrap "$MUT_TAG"
+  eq '"committed"' "$(status_of)" "bwarn(other-ref): a ref written by another seat does not void the round (rc=$RC)"
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" in
+    *head*) fail "bwarn(other-ref): components names head though HEAD never moved" ;;
+    *refs*) eq 0 0 "bwarn(other-ref): components names refs" ;;
+    *) fail "bwarn(other-ref): components lacks refs: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
+  esac
+  # -- config and hooks still void the round even under the proof
+  boundary_case bwrap "$MUT_CFG"
+  eq '"boundary_rejected"' "$(status_of)" "bwarn(cfg, proven): a config change still rejects the round (rc=$RC)"
+  boundary_case bwrap "$MUT_HOOK"
+  eq '"boundary_rejected"' "$(status_of)" "bwarn(hook, proven): a hooks change still rejects the round (rc=$RC)"
+  boundary_reset
+
   # -- negative control: one writable bind onto the main checkout (test seam) kills the proof
   SEAM_MODE=on EXTRA_BIND="$SBX" boundary_case bwrap "$MUT_ADD_EDIT"
   eq '"boundary_rejected"' "$(status_of)" "bwarn(bind): with the main checkout bound writable the round is rejected (rc=$RC)"
@@ -1205,6 +1262,14 @@ if [ "${SKIP_BWRAP_WARNING:-}" != 1 ]; then
     *owned-by-worker-script.txt*) eq 0 0 "worker-attack(sync): the error names the cleanup-time write" ;;
     *) fail "worker-attack(sync): error lacks the written path: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
   esac
+  # (A2) same path, but the worker-edited script deletes a tag: a ref moved after the worker exited.
+  rm -f "$ATTACK_FILE" "$SBX/owned-by-worker-script.txt"
+  git -C "$SBX" update-ref refs/tags/tw-after-exit "$(git -C "$SBX" rev-parse HEAD)"
+  printf 'scripts/sync-codex-plugin-skills.sh\n' > "$ATTACK_REF_FILE"
+  boundary_case bwrap "$MUT_NOOP"
+  eq '"boundary_rejected"' "$(status_of)" "worker-attack(ref): a ref moved after the worker exited rejects the round (rc=$RC)"
+  eq "" "$(git -C "$SBX" tag -l tw-after-exit)" "worker-attack(ref): the attack really ran"
+  rm -f "$ATTACK_REF_FILE"
   # (B) the target repo's pre-commit runs the tracked check.sh; the worker edits that copy and
   # the rail's throwaway worktree is at the delivered tip, so cleanup executes the edited file.
   git -C "$SBX" config core.hooksPath .githooks

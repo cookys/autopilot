@@ -337,6 +337,9 @@ function validateConfig(raw) {
       max_parallel: eng.max_parallel ?? 1,
       stagger_ms: eng.stagger_ms ?? 0,
       fallback: eng.fallback ? [...eng.fallback] : [],
+      // `fallback: []` is the seat's "no fallback"; an absent key lets the launcher
+      // add its one default swap for a dead engine.
+      fallback_set: 'fallback' in eng,
       model_by_size: eng.model_by_size ? { ...eng.model_by_size } : null,
       // Global + engine override resolution; a --profile overlay is merged on
       // top by resolveEngineTimeouts().

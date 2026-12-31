@@ -504,7 +504,40 @@ function noteCovers(st, gate, fireAt, env) {
   return delta >= 0 && delta <= limit;
 }
 
+// A new compaction cycle starts when the context is compacted: the prompt counters of the finished cycle
+// (Stop gate `tierPrompted`, the machine-handoff attempt record, the land fires) are dropped so the seat is
+// asked for a handoff again on its next climb. Only prompt state is touched (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+function resetPromptCycle(st) {
+  if (!st || typeof st !== 'object') return false;
+  let changed = false;
+  for (const k of ['tierPrompted', 'machineHandoff', 'landFire']) {
+    if (Object.prototype.hasOwnProperty.call(st, k)) { delete st[k]; changed = true; }
+  }
+  return changed;
+}
+
+// The context size at which Claude Code really auto-compacted this session (st.observedCompactAt, recorded by
+// state-checkpoint on a PreCompact whose trigger is `auto`; a manual /compact never writes it). When it lies
+// clearly below the configured compaction point, the tiers are derived from the observed point instead, so the
+// reminder lands before the compaction that actually happens. No observation (or one within 5% of / above the
+// configured point) returns `acw` untouched.
+// Floor: the lowest compaction point Claude Code accepts (autoCompactWindow >= MIN_WINDOW) minus its buffer. A lower
+// reading cannot be a real auto compaction (a transcript misread), so it is ignored, not trusted.
+const OBSERVED_COMPACT_FLOOR = require('../scripts/lib/autocompact-window.js').MIN_WINDOW - require('../scripts/lib/autocompact-window.js').AUTOCOMPACT_BUFFER;
+function observedAcw(st, acw, window) {
+  const obs = st && Number.isFinite(st.observedCompactAt) ? st.observedCompactAt : null;
+  if (obs === null || obs < OBSERVED_COMPACT_FLOOR) return acw;
+  const { AUTOCOMPACT_BUFFER } = require('../scripts/lib/autocompact-window.js');
+  const observedPoint = obs + AUTOCOMPACT_BUFFER;
+  const configured = Number.isFinite(acw) && acw > 0 ? acw : (Number.isFinite(window) && window > 0 ? window : null);
+  if (configured === null) return acw;
+  return observedPoint < configured * 0.95 ? observedPoint : acw;
+}
+
 module.exports = {
+  OBSERVED_COMPACT_FLOOR,
+  resetPromptCycle,
+  observedAcw,
   lockStateFile,
   readContextTokens,
   readContextUsage,

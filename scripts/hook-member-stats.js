@@ -92,7 +92,13 @@ function distribution(values) {
 
 function probeInjection(members) {
   const root = path.resolve(__dirname, '..');
+  const spawn = require('node:child_process').spawnSync;
   const out = [];
+  // Preflight once: no user namespaces (or no bwrap) means no sandbox. Members are then not run at all:
+  // outside the sandbox a hook reaches the real fleet, network and files. The report says why it is empty.
+  const ns = spawn('bwrap', ['--unshare-all','--clearenv','--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
+    '--symlink','usr/lib64','/lib64','/usr/bin/true'], { timeout: 10000, encoding: 'utf8' });
+  if (ns.status !== 0) return { rows: [], unavailable: 'bwrap: '+(ns.error?.code || (ns.stderr || '').trim() || ns.status) };
   for (const event of events) for (const row of members.values()) {
     if (!row.registrations.some(r => r.event === event)) continue;
     // Fresh mount, network, PID and IPC namespaces per member. Expose source directories only.
@@ -105,7 +111,7 @@ function probeInjection(members) {
       args.push('--ro-bind',path.join(root,dir),'/plugin/'+dir);
     }
     args.push('/runtime/node','/plugin/hooks/'+row.member+'.js');
-    const run = require('node:child_process').spawnSync('bwrap', args, { timeout: 15000, encoding:'utf8',
+    const run = spawn('bwrap', args, { timeout: 15000, encoding:'utf8',
       input: JSON.stringify({hook_event_name:event, source:'resume', session_id:'synthetic-session',
         cwd:'/workspace', prompt:'synthetic', trigger:'manual'}) });
     if (run.status !== 0) throw Error('probe '+event+'/'+row.member+': '+(run.error?.code || run.stderr || run.status));
@@ -113,7 +119,7 @@ function probeInjection(members) {
     out.push({event, member:row.member, context:Buffer.byteLength(result.hookSpecificOutput?.additionalContext || ''),
       system:Buffer.byteLength(result.systemMessage || '')});
   }
-  return out;
+  return { rows: out, unavailable: null };
 }
 
 function normalizeDigest(r) {
@@ -306,7 +312,7 @@ async function main() {
   });
   report.injection = Object.fromEntries(events.map(event => [event, distribution(stats.samples[event])]));
   report.perTurn = distribution(stats.turns.values());
-  if (probe) report.probe = probeInjection(members);
+  if (probe) { const p = probeInjection(members); report.probe = p.rows; report.probe_unavailable = p.unavailable; }
   if (json) console.log(JSON.stringify(report, null, 2));
   else console.log(markdown(report, days));
 }
@@ -376,6 +382,7 @@ function markdown(r, days) {
   if (r.probe) {
     lines.push('', '合成輸入，逐成員獨立空白 HOME；不代表實際每回合用量。','',
       '| 事件 | 成員 | additionalContext bytes | systemMessage bytes |','|---|---|---:|---:|');
+    if (r.probe_unavailable) lines.push('| 沒有量：隔離層開不起來（'+r.probe_unavailable.replace(/[|\n]/g,' ')+'） | | | |');
     for (const p of r.probe) lines.push('| '+[p.event,p.member,p.context,p.system].join(' | ')+' |');
   }
   return lines.join('\n');

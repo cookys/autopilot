@@ -75,11 +75,12 @@
 #     name the moved paths. Unset ⇒ byte-identical behaviour.
 #   main_checkout_describe_changes <prefix-before> <prefix-after> [limit] → human text naming
 #     what moved, from those detail files; missing files degrade to "" (never a verdict change).
-#   main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when only working-tree
-#     content (walk/dirty/idx/untracked) differs and head/sym/cfg/hooks and every ref are equal.
+#   main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when only config and hooks
+#     are identical; head, the symbolic ref and the ref lines may differ (the ro-proof already
+#     walled the worker off from all of them).
 #   main_checkout_worker_ro_proof <prefix-array-name> <worktree> → 0 when the sandbox prefix
 #     proves the worker cannot write the main checkout; sets WORKER_RO_PROOF_NOTE either way.
-#     Only then may a working-tree-content delta become a WARNING instead of a discard.
+#     Only then may a delta become a WARNING instead of a discard.
 #
 # Every function here must stay in dispatch-hetero.sh's `declare -f` list for its detached child.
 
@@ -1083,21 +1084,24 @@ main_checkout_describe_delta() {
   printf '%s' "${out:-no component differs (digest differs only through an unmeasured race)}"
 }
 
-# main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when the delta touches ONLY
-# working-tree content (walk, dirty, idx, the untracked hash) and HEAD, the symbolic ref, config,
-# hooks and EVERY ref line are identical. That is the precondition for downgrading a fingerprint
-# delta to a warning when the worker is proven read-only walled (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z).
-# Tags, branches, config or hooks moving always answers 1: those keep the strict path (§4).
+# main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when only config and hooks
+# are identical; head, the symbolic ref and every ref line MAY differ. That is the precondition
+# for downgrading a fingerprint delta to a warning when the worker is proven read-only walled
+# (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z). The proof's protected set covers the git common dir and the
+# git dir, so a worker behind it cannot write a ref, HEAD or the symbolic ref either: a ref that
+# moved during the round is another seat's advance, not this worker's write (fleet
+# 01MAWK09CCK6Q6D5X9TJ4MPBHS). Config or hooks moving still answers 1: those keep the strict path
+# (§4). The caller decides what to do with the answer — eligibility alone changes no verdict.
 main_checkout_ro_warning_eligible() {
   local b="$1" a="$2" n bv av
-  for n in head sym cfg hooks; do
+  for n in cfg hooks; do
     bv="$(_fp_part "$b" "$n")"; av="$(_fp_part "$a" "$n")"
     [ "$bv" = "$av" ] || return 1
   done
-  # Every R line must be identical: a ref added, removed or moved is never a warning.
-  [ "$(printf '%s\n' "$b" | sed -n 's/^R //p')" = "$(printf '%s\n' "$a" | sed -n 's/^R //p')" ] || return 1
-  # The caller only gets here on a digest delta; with head/sym/cfg/hooks and all refs equal,
-  # what differs can only be working-tree content: walk, dirty, idx or the untracked hash.
+  # head/sym and every R line are deliberately NOT compared here: under a read-only proof none of
+  # them is reachable by the worker, so a delta in one belongs to whoever else holds the repo.
+  # The caller only gets here on a digest delta, and boundary_warning_json_build names which
+  # component (head, sym, refs or working-tree content) actually moved.
   return 0
 }
 

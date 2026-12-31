@@ -2855,6 +2855,8 @@ test('residueb2b scan --host-line counts deletable, dirty and unreadable correct
     // The fake proc table makes this deterministic: wt-good counts on every
     // host (needs_root_query would keep it out of the count).
     assert.equal(line.deletable, 2, JSON.stringify(line));
+    assert.equal(line.worktrees_deletable, 1, JSON.stringify(line));
+    assert.equal(line.branches_deletable, 1, JSON.stringify(line));
     assert.equal(typeof line.bytes_total, 'number');
     assert.equal(typeof line.bytes_deletable, 'number');
     assert.ok(line.bytes_deletable <= line.bytes_total);

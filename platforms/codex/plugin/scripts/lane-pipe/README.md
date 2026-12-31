@@ -24,10 +24,16 @@ cd scripts/lane-pipe
 
 `queue-owner-sup.sh` is retired with the resident owner (lane-pipe-cutover u1/u3).
 An implementation engine that dies mid-dispatch is recovered in-pipeline, not by
-the timer: when the dispatch dies on a signal (rc 137 or 128–160) with no committed
-tip, after-run.sh's closeout swaps the SAME pipeline once to the next engine
-(local → codex; codex has no successor) and relaunches it — `engine-swap` in
-lane.log, `LANE_ENGINE_SWAP_TRIED=1` stops a second swap. A run that left a
+the timer. "Died" is the dispatcher's `engine_signal` result field: the engine
+exited on a signal (129-160), left no commit and was not the dispatcher's own
+timeout kill. The swap happens once per pipeline, to the next engine (local →
+codex; codex has no successor):
+* `launch.sh`: after-run.sh relaunches the same pipeline (`engine-swap` in
+  lane.log, `LANE_ENGINE_SWAP_TRIED=1` stops a second swap).
+* `lane-launch.sh`: the launcher owns it. An engine with a `fallback` list follows
+  that list as written (`[]` means none); with no `fallback` key the launcher
+  swaps once to codex.
+A run that left a
 committed tip is continued by re-running `pipe4.sh <name> <worktree> <task>` —
 or `resume-pipe.sh <name> <worktree> <task>`, which checks the worktree and its
 tip and execs pipe4.sh — never re-dispatched as implement.
@@ -73,8 +79,12 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
 * TICKET_RUN_TEST_GATE_CMD (handed to ticket-run.sh by pipe4) replaces the
   affected-suites tests gate with the repo's own: a trusted space-split Bash
   template run inside the run worktree under the tests timeout, with
-  GATE_WORKTREE and GATE_BASE in env and the worktree path as $1. Fleet target
-  repos run their own gate, e.g. `TICKET_RUN_TEST_GATE_CMD='bash deploy/gate-select.sh'`;
+  GATE_WORKTREE and GATE_BASE in env; nothing is appended to the command. The
+  template is expanded after both are set, so keep the whole value single-quoted
+  in the seat config to leave `$GATE_BASE` until then. For a fleet target repo:
+
+      TICKET_RUN_TEST_GATE_CMD='bash deploy/gate-select.sh --base "$GATE_BASE"'
+
   hangar sets its own equivalent. The gate's rc is authoritative (the --known-red
   deduction never runs under it), and an unresolvable first word is red with
   reason test_gate_cmd_not_found. When no gate is configured and the

@@ -229,7 +229,7 @@ function parseReviewJson(stdout) {
 // ---- the run --------------------------------------------------------------------------
 
 // Marker state, shared between run() and main() (main writes the final outcome last).
-const ctx = { markerPath: null, markerCreated: false, commentFailed: null, reviewFile: '', wake: null };
+const ctx = { markerPath: null, markerCreated: false, commentFailed: null, reviewFile: '', branch: '', wake: null };
 
 // What each terminal outcome owes the chair. SHIP is 可收 (the merge stays the chair's); every
 // other terminal result is 要人處理. `off` owes nothing — nothing was decided.
@@ -315,6 +315,8 @@ function setWakeFromMarker(markerPath) {
   const w = WAKE[marker && marker.outcome];
   if (!w) return;
   ctx.reviewFile = typeof marker.review_file === 'string' ? marker.review_file : '';
+  // The conclusion belongs to the branch it was reached on, not to whatever this rerun names.
+  ctx.branch = typeof marker.branch === 'string' ? marker.branch : '';
   setWake(marker.outcome, typeof marker.verdict === 'string' ? marker.verdict : '');
 }
 
@@ -488,7 +490,7 @@ function main() {
   // merges — review-wake.js sends a message and nothing else.
   if (ctx.wake) {
     reviewWake({
-      repoRoot: args.repoRoot, task: args.task, branch: args.branch, head: args.head,
+      repoRoot: args.repoRoot, task: args.task, branch: ctx.branch || args.branch, head: args.head,
       conclusion: ctx.wake.conclusion, verdict: ctx.wake.verdict, reviewFile: ctx.wake.reviewFile, next: ctx.wake.next,
     }, process.env);
   }

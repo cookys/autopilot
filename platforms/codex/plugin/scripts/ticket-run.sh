@@ -2357,10 +2357,9 @@ wake_chair_after_review() { # <terminal>
   # "-:-" is the "nothing was reviewed" default; --from-branch starts at review, so it counts
   # even before a receipt exists.
   if [ "${FROM_BRANCH:-0}" -ne 1 ] && [ "${LAST_REVIEW:--:-}" = "-:-" ]; then return 0; fi
-  # An early stop (needs_fix before the tests step) has no HEAD_SHA yet, and a --from-branch
-  # run has no COMMIT: the branch tip is the commit that was reviewed.
-  local head="${HEAD_SHA:-}"
-  [ -n "$head" ] || head="$(git_t rev-parse --verify --quiet "${BRANCH:-}^{commit}" 2>/dev/null)" || head="${COMMIT:-}"
+  # resolve_tip sets HEAD_SHA before any review, so it names the reviewed commit; a branch tip
+  # read now could already have moved past it.
+  local head="${HEAD_SHA:-${COMMIT:-}}"
   if [ "${#head}" -ne 40 ]; then echo "ticket-run: 主席沒叫：查不到提交（task $FLEET_TASK）" >&2; return 0; fi
   case "$head" in *[!0-9a-fA-F]*) return 0 ;; esac
   local script="$SELF_DIR/lib/review-wake.js"

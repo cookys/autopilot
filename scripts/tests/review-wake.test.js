@@ -372,3 +372,15 @@ test('off sends nothing, and a bad conclusion is refused before anything is writ
   assert.deepEqual(sends(fx), []);
   assert.deepEqual(fs.readdirSync(fx.stateDir), [], 'a refused conclusion leaves no claim behind');
 });
+test('a late wake keeps the branch the conclusion was reached on', (t) => {
+  const fx = makeFixture(t);
+  const env = { FAKE_POOL_LINES: POOL_CROSS };
+  runAutoReview(fx, env);
+  // The first message never went out (claim gone); the rerun names another branch.
+  fs.rmSync(path.join(fx.stateDir, `wake-${TASK_ID}-${fx.head.slice(0, 12)}-accept.json`));
+  const second = runAutoReview(fx, env, { '--branch': 'feat/other' });
+  assert.equal(second.json.outcome, 'already');
+  const sent = sends(fx);
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1].body.includes(`分支 ${BRANCH}`) && !sent[1].body.includes('feat/other'), sent[1].body);
+});

@@ -18,8 +18,8 @@
 //                           for this class (its reasons list only names true exclusions
 //                           of pickable rows); the round names it on stderr.
 //   3. not_dispatchable     the 不可派 marker (dispatch-skip.js marked()).
-//   4. waiting_on           a typed wait on a NON-queued row only — a queued ticket's wait
-//                           was already cleared by task_requeue, so `queued` stays pickable.
+//   4. waiting_on           a typed wait on a NON-queued row (a queued ticket's wait was
+//                           already cleared by task_requeue), and a go: / card: wait on any row.
 //   5. queue_claimed        a `queued` row the queue has already claimed.
 //   6. pinned_to_other_seat the ticket's to/assignee names another seat.
 //   7. no_title / escalation_template / wait_expired / last_fail — title & history classes.
@@ -64,6 +64,8 @@ function findLibDir(start) {
 }
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
+// go: / card: waits for a release or a ruling.
+const isReleaseWait = (w) => /^\s*(go|card):/.test(String((w && typeof w === 'object' ? w.raw : w) || ''))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
 const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
 
@@ -102,7 +104,8 @@ function eligibilityVerdict(row, ctx) {
     if (!held) return { ok: false, reason: 'state_not_pickable', state }
   }
   if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
-  if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }
+  // Queueing clears a wait, except go: / card: — only the release or the ruling does.
+  if (hasWait(row.waiting_on) && (state !== 'queued' || isReleaseWait(row.waiting_on))) return { ok: false, reason: 'waiting_on' }
   if (state === 'queued' && row.queue_claimed) return { ok: false, reason: 'queue_claimed' }
   if (pinnedToOtherSeat(row, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
   const titleReason = rowTitleReason(row)

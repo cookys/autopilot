@@ -392,3 +392,14 @@ test('pinned: a queued ticket with a typed wait is refused', () => {
   assert.equal(v.ok, false)
   assert.equal(v.reason, 'waiting_on')
 })
+
+// Operator-release waits (go:, card:) are not cleared by being queued: no entry may start them.
+test('a queued ticket waiting on go: or card: is refused by all three entries', () => {
+  for (const raw of ['go:01AAAAAAAAAAAAAAAAAAAAAAAA', 'card:d-12345678']) {
+    for (const waiting_on of [raw, { raw, kind: { kind: raw.split(':')[0] } }]) {
+      const r = row({ state: 'queued', waiting_on })
+      assert.equal(eligibilityVerdict(r, CTX).reason, 'waiting_on', raw) // scan and --target
+      assert.equal(pinnedEligibility({ state: 'queued', waiting_on, title: 't' }, r, CTX).reason, 'waiting_on', raw) // --task
+    }
+  }
+})

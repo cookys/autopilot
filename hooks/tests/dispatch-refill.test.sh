@@ -448,7 +448,7 @@ MUT13_DIR="$TEST_TMP/mutant13-scripts"; mkdir -p "$MUT13_DIR"
 cp "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh"; cp -r "$REPO_ROOT/scripts/lib" "$MUT13_DIR/lib"
 sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (!held) return { ok: false, reason: 'state_not_pickable', state }|if (false) return null|" \
   || fail "case13: negative control: mutation anchor missed (state gate)"
-sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (state !== 'queued' \&\& hasWait(row.waiting_on)) return|if (false) return|" \
+sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (hasWait(row.waiting_on) \&\& .*$|if (false) return|" \
   || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
 sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|return v.ok \&\& hasWait(row.waiting_on) ? .*|return v|" \
   || fail "case13: negative control: mutation anchor missed (pinned typed-wait gate)"

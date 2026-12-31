@@ -163,6 +163,12 @@ if [ -f "$wt/scripts/affected-suites.js" ]; then
 else
   sel=(node "$SCRIPT_ROOT/scripts/affected-suites.js" --root "$wt" --base "$full_b" --head "$full_m")
 fi
+# AUTOPILOT_MODS_REAL_CLAUDE (mods/lib/real-claude-env.sh) is passed through unchanged to the affected run
+# and its base reruns; unset or empty keeps the sentinel claude (rc 97) behaviour.
+mods_real_claude="${AUTOPILOT_MODS_REAL_CLAUDE:-}"
+if [ -n "$mods_real_claude" ]; then
+  export AUTOPILOT_MODS_REAL_CLAUDE="$mods_real_claude"
+fi
 run_bg "${hr[@]}" "${sel[@]}" --run --jobs "$jobs" >"$log" 2>"$tmp/run.err"
 st=$?
 cat "$log"

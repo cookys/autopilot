@@ -4131,6 +4131,12 @@ if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
     ' "$TICKET_RUN_TEST_GATE_CMD")"
   fi
 fi
+# AUTOPILOT_MODS_REAL_CLAUDE (mods/lib/real-claude-env.sh) is passed through unchanged to the suites;
+# unset or empty keeps the sentinel claude (rc 97) behaviour.
+mods_real_claude="${AUTOPILOT_MODS_REAL_CLAUDE:-}"
+if [ -n "$mods_real_claude" ]; then
+  export AUTOPILOT_MODS_REAL_CLAUDE="$mods_real_claude"
+fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from
   # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /

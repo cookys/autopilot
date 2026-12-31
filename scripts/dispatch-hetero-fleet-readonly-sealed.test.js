@@ -32,7 +32,7 @@ function extract(name) {
 function runBash(script, env) {
   return cp.spawnSync('bash', ['-c', script], {
     encoding: 'utf8', timeout: 60000,
-    env: { PATH: process.env.PATH, HOME: env.HOME || '/tmp', TMPDIR: '/tmp', ...env },
+    env: { PATH: process.env.PATH, HOME: env.HOME || '/tmp', TMPDIR: '/tmp', AUTOPILOT_ACCOUNTS_DIR: '/nonexistent-accounts', ...env },
   });
 }
 const LOCAL_FN = `

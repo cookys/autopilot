@@ -1286,6 +1286,13 @@ test('noteCovers: a handoff first seen after a baseline covers a later fire, but
   assert.strictEqual(noteCovers(st, { valid: false, file: '000001-note.md', ts: fresh.ts }, fireAt, env), false);
 });
 
+test('tiersForKnownWindow: t2_pct_by_seat also applies when autoCompactWindow is between 200k and the window', () => {
+  const cfg = { t1: 100_000, t2: 170_000, t2Ratio: 0.85, gap: 17_000, t2PctBySeat: { drill: 50, high: 99 } };
+  assert.equal(tiersForKnownWindow(cfg, 1_000_000, 'drill', 350_000).t2, 175_000);
+  assert.equal(tiersForKnownWindow(cfg, 1_000_000, 'other', 350_000).t2, 300_000);
+  assert.equal(tiersForKnownWindow(cfg, 1_000_000, 'high', 350_000).t2, 300_000); // still capped under the point
+});
+
 test('t2_pct_by_seat e2e: real config file changes only the listed seat, others byte-identical, unlisted keep default', () => {
   const fs = require('fs');
   const os = require('os');

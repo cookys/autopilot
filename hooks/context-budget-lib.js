@@ -119,7 +119,8 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
   const perSeatPct = (typeof seat === 'string' && seat !== '' && cfg.t2PctBySeat && typeof cfg.t2PctBySeat === 'object')
     ? cfg.t2PctBySeat[String(seat).toLowerCase()] : undefined;
-  const effectiveRatio = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100 ? perSeatPct / 100 : cfg.t2Ratio;
+  const seatPctSet = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100;
+  const effectiveRatio = seatPctSet ? perSeatPct / 100 : cfg.t2Ratio;
   // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite effectiveRatio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
   const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(effectiveRatio);
@@ -136,9 +137,9 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
       t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * effectiveRatio) : cap;
-    } else if (cap > 0 && point > BASE_WINDOW && point < window) {
+    } else if (!seatPctSet && cap > 0 && point > BASE_WINDOW && point < window) {
       // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
-      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
+      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500). A percentage set for this one seat wins over that margin.
       t2 = cap;
     }
   }

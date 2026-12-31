@@ -70,31 +70,52 @@ const isReleaseWait = (w) => /^\s*(go|card):/.test(String((w && typeof w === 'ob
 // bare `task:<26-id>` (optionally `@merged`) whose ticket is `done` (or, with
 // `@merged`, carries a non-empty merge_sha), is not this row, and is not snoozed.
 const WAIT_DONE_TASK_RE = /^task:([0-9A-HJKMNP-TV-Z]{26})(@merged)?$/
-function waitDone(row, c) {
-  if (!row || typeof row !== 'object') return false
+// Shared by waitDone / waitIdle: extract a bare `task:<26-id>` (optionally
+// `@merged`) wait that is not on this row itself, plus the show reader.
+// Returns { id, merged, show } or null. Never calls show.
+function waitedTask(row, c) {
+  if (!row || typeof row !== 'object') return null
   const ctx = c || {}
   const w = row.waiting_on
   let raw
   if (typeof w === 'string') raw = w
   else if (w && typeof w === 'object' && typeof w.raw === 'string') raw = w.raw
-  else return false
+  else return null
   const m = WAIT_DONE_TASK_RE.exec(raw.trim())
-  if (!m) return false
+  if (!m) return null
   const id = m[1]
-  const merged = !!m[2]
-  if (id === row.task_id || id === row.id) return false
-  const now = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now()
-  if (typeof row.snoozed_until_ms === 'number' && row.snoozed_until_ms > now) return false
+  if (id === row.task_id || id === row.id) return null
   const show = typeof ctx.waitShow === 'function' ? ctx.waitShow
     : (ctx.optin && typeof ctx.optin.show === 'function' ? ctx.optin.show : null)
-  if (!show) return false
+  if (!show) return null
+  return { id, merged: !!m[2], show }
+}
+function waitDone(row, c) {
+  const ctx = c || {}
+  const waited = waitedTask(row, c)
+  if (!waited) return false
+  const now = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now()
+  if (typeof row.snoozed_until_ms === 'number' && row.snoozed_until_ms > now) return false
   let shown
-  try { shown = show({ task_id: id }) } catch { return false }
+  try { shown = waited.show({ task_id: waited.id }) } catch { return false }
   shown = normalizeShowRow(shown)
   if (!shown) return false
   if (shown.state === 'done') return true
-  if (merged && typeof shown.merge_sha === 'string' && shown.merge_sha.trim() !== '') return true
+  if (waited.merged && typeof shown.merge_sha === 'string' && shown.merge_sha.trim() !== '') return true
   return false
+}
+// The waited-on ticket is idle (nobody is working it) — for naming it on a
+// skip line. Null when there is no bare task wait, it is unreadable, or the
+// waited ticket is in a working / terminal state other than the idle set.
+const WAIT_IDLE_STATES = new Set(['open', 'queued', 'waiting', 'failed', 'cancelled'])
+function waitIdle(row, c) {
+  const waited = waitedTask(row, c)
+  if (!waited) return null
+  let shown
+  try { shown = waited.show({ task_id: waited.id }) } catch { return null }
+  shown = normalizeShowRow(shown)
+  if (!shown || !WAIT_IDLE_STATES.has(shown.state)) return null
+  return { task: waited.id, state: shown.state, assignee: shown.assignee_addr || shown.assignee || 'unknown' }
 }
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
 const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
@@ -131,14 +152,20 @@ function eligibilityVerdict(row, ctx) {
     row = { ...row, waiting_on: null, state: row.state === 'waiting' ? 'open' : row.state }
   }
   const state = String(row.state || '')
-  if (state === 'waiting') return { ok: false, reason: 'state_waiting' }
+  if (state === 'waiting') {
+    const wi = waitIdle(row, c)
+    return wi ? { ok: false, reason: 'state_waiting', waitIdle: wi } : { ok: false, reason: 'state_waiting' }
+  }
   const held = c.ownHeld === true && (state === 'task_accepted' || state === 'running')
   if (state !== 'open' && state !== 'queued') {
     if (!held) return { ok: false, reason: 'state_not_pickable', state }
   }
   if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
   // Queueing clears a wait, except go: / card: — only the release or the ruling does.
-  if (hasWait(row.waiting_on) && (state !== 'queued' || isReleaseWait(row.waiting_on))) return { ok: false, reason: 'waiting_on' }
+  if (hasWait(row.waiting_on) && (state !== 'queued' || isReleaseWait(row.waiting_on))) {
+    const wi = waitIdle(row, c)
+    return wi ? { ok: false, reason: 'waiting_on', waitIdle: wi } : { ok: false, reason: 'waiting_on' }
+  }
   if (state === 'queued' && row.queue_claimed) return { ok: false, reason: 'queue_claimed' }
   if (pinnedToOtherSeat(row, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
   const titleReason = rowTitleReason(row)
@@ -270,7 +297,9 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
   }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
   if (waitDone(row, pinCtxFull)) return v
-  return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
+  if (!hasWait(row.waiting_on)) return v
+  const wi = waitIdle(row, pinCtxFull) // memoized waitShow: no second read of the same ticket
+  return wi ? { ok: false, reason: 'waiting_on', waitIdle: wi } : { ok: false, reason: 'waiting_on' }
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
 function countOptin(rows, list) {
@@ -303,6 +332,12 @@ function formatSkipLine(id, verdict) {
     case 'no_refill_optin':
       // queue_unreadable means the mark was never read, not that the ticket has none.
       return `refill: skip task=${id} reason=no_refill_optin${verdict.detail ? ` detail=${verdict.detail}` : ''}`
+    case 'state_waiting':
+    case 'waiting_on': {
+      let line = `refill: skip task=${id} reason=${verdict.reason}`
+      if (verdict.waitIdle) line += ` wait_idle=${verdict.waitIdle.task} wait_state=${verdict.waitIdle.state} wait_owner=${verdict.waitIdle.assignee}`
+      return line
+    }
     default:
       return `refill: skip task=${id} reason=${verdict.reason}`
   }
@@ -340,4 +375,4 @@ function readFleetApprovals(fleetBin, id) {
   } catch { return unreadable }
 }
 
-module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin, waitDone }
+module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin, waitDone, waitIdle }

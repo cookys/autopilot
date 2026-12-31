@@ -467,7 +467,7 @@ test('pinned: a stale queue field never relaxes what the show row says', () => {
 })
 
 // ---- waitDone: a wait on a `task:<id>` whose ticket is already finished does not hold ----
-const { waitDone } = require('./dispatch-eligibility.js')
+const { waitDone, waitIdle } = require('./dispatch-eligibility.js')
 const WAIT_OTHER_ID = '01BBBBBBBBBBBBBBBBBBBBBBBB'
 
 test('waitDone: waiting on a done task is pickable; string and {raw} forms agree', () => {
@@ -553,4 +553,50 @@ test('pinnedEligibility: a stale queue row never relaxes a live snooze or a live
   const ok = pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), stale, ctx)
   assert.equal(ok.ok, true, JSON.stringify(ok))
   assert.equal(calls, 1)
+})
+
+// ---- waitIdle: a skip names the waited ticket when it is idle, not working ----
+test('waitIdle: done is pickable; an open waited ticket is named with its owner; running stays silent', () => {
+  const doneCtx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done', assignee: 'ns/box/beta' }) }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), doneCtx).ok, true)
+  const openCtx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'open', assignee_addr: 'ns/box/beta', assignee: 'fallback' }) }
+  const v = eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), openCtx)
+  assert.equal(v.reason, 'state_waiting')
+  assert.deepEqual(v.waitIdle, { task: WAIT_OTHER_ID, state: 'open', assignee: 'ns/box/beta' })
+  assert.equal(formatSkipLine(ID_ROW, v), `refill: skip task=${ID_ROW} reason=state_waiting wait_idle=${WAIT_OTHER_ID} wait_state=open wait_owner=ns/box/beta`)
+  // waiting_on path names it too
+  const v2 = eligibilityVerdict(row({ state: 'open', waiting_on: { raw: `task:${WAIT_OTHER_ID}` } }), openCtx)
+  assert.equal(v2.reason, 'waiting_on')
+  assert.deepEqual(v2.waitIdle, { task: WAIT_OTHER_ID, state: 'open', assignee: 'ns/box/beta' })
+  assert.equal(formatSkipLine(ID_ROW, v2), `refill: skip task=${ID_ROW} reason=waiting_on wait_idle=${WAIT_OTHER_ID} wait_state=open wait_owner=ns/box/beta`)
+  const runningCtx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'running', assignee: 'ns/box/beta' }) }
+  const rv = eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), runningCtx)
+  assert.equal(rv.reason, 'state_waiting')
+  assert.equal('waitIdle' in rv, false)
+  assert.equal(formatSkipLine(ID_ROW, rv), `refill: skip task=${ID_ROW} reason=state_waiting`)
+})
+
+test('waitIdle: unreadable, non-task and self waits carry no waitIdle', () => {
+  const throwing = { ...CTX, waitShow: () => { throw new Error('boom') } }
+  assert.equal(waitIdle(row({ waiting_on: `task:${WAIT_OTHER_ID}` }), throwing), null)
+  assert.equal('waitIdle' in eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), throwing), false)
+  const allIdle = { ...CTX, waitShow: () => ({ state: 'open', assignee: 'ns/box/beta' }) }
+  assert.equal(waitIdle(row({ waiting_on: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }), allIdle), null)
+  assert.equal(waitIdle(row({ waiting_on: `person:${WAIT_OTHER_ID}` }), allIdle), null)
+  assert.equal(waitIdle(row({ waiting_on: 'task:01AAAAAAAAAAAAAAAAAAAAAAAA' }), allIdle), null) // itself
+  assert.equal(waitIdle(row({ waiting_on: null }), allIdle), null)
+})
+
+test('waitIdle: idle states are named, working states are not; assignee falls back to unknown', () => {
+  for (const state of ['open', 'queued', 'waiting', 'failed', 'cancelled']) {
+    const ctx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state }) }
+    assert.deepEqual(waitIdle(row({ waiting_on: `task:${WAIT_OTHER_ID}@merged` }), ctx), { task: WAIT_OTHER_ID, state, assignee: 'unknown' }, state)
+  }
+  for (const state of ['running', 'task_accepted', 'result_reported', 'done']) {
+    const ctx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state, assignee: 'x' }) }
+    assert.equal(waitIdle(row({ waiting_on: `task:${WAIT_OTHER_ID}` }), ctx), null, state)
+  }
+  // The optin.show reader is the same fallback waitDone uses.
+  assert.deepEqual(waitIdle(row({ waiting_on: `task:${WAIT_OTHER_ID}` }), { optin: { show: () => ({ state: 'queued', assignee: 'ns/box/gamma' }) } }),
+    { task: WAIT_OTHER_ID, state: 'queued', assignee: 'ns/box/gamma' })
 })

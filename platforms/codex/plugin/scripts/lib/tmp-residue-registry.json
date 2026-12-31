@@ -1483,6 +1483,13 @@
    "reason": "Stderr capture of one seat-queue read; removed with rm -f right after the read."
   },
   {
+   "pattern": ".refill-sweep-pending.*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": null,
+   "reason": "Staging file for one pending request under $state_dir/refill-sweep.pending/; mv'd into place as the hash-named request file on success and rm -f'd on write failure. A file left by a kill between mktemp and mv is ignored by replay (dot-prefixed names are skipped) and superseded by the next request with the same argument list."
+  },
+  {
    "pattern": "rdgf-attr-*",
    "kind": "scratch",
    "owner": "scripts/lib/review-diff-generated-filter.js",

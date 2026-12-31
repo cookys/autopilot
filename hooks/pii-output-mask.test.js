@@ -206,6 +206,24 @@ test('ssh account@host on internal-only suffixes is not an email; a real domain 
   assert.equal(scanPii(`a${at}corp.localnews.io`).email, 1);
 });
 
+test('Read of a real image passes even when its bytes look like PII; a renamed text file and Grep still block', () => {
+  const pii = Buffer.from(`\n${card}\n`);
+  const heads = { png: '\x89PNG\r\n\x1a\n', jpg: '\xff\xd8\xff\xe0', JPEG: '\xff\xd8\xff\xe1', gif: 'GIF89a', webp: 'RIFF\x10\x00\x00\x00WEBP' };
+  const run = (tool_name, tool_input) => hook('pii-read-guard.js', { hook_event_name: 'PreToolUse', tool_name, tool_input });
+  for (const [ext, head] of Object.entries(heads)) {
+    const real = path.join(tmp, `shot.${ext}`);
+    fs.writeFileSync(real, Buffer.concat([Buffer.from(head, 'latin1'), pii]));
+    assert.equal(run('Read', { file_path: real }), null, ext);
+    assert.equal(run('Grep', { path: real, pattern: '4', output_mode: 'content' }).hookSpecificOutput.permissionDecision, 'deny', ext);
+    const fake = path.join(tmp, `fake.${ext}`);
+    fs.writeFileSync(fake, pii);
+    assert.equal(run('Read', { file_path: fake }).hookSpecificOutput.permissionDecision, 'deny', ext);
+  }
+  const noExt = path.join(tmp, 'png-header.txt');
+  fs.writeFileSync(noExt, Buffer.concat([Buffer.from(heads.png, 'latin1'), pii]));
+  assert.equal(run('Read', { file_path: noExt }).hookSpecificOutput.permissionDecision, 'deny');
+});
+
 test('this test file holds no literal PII (the guard must not block reading it)', () => {
   assert.deepEqual(scanPii(fs.readFileSync(__filename, 'utf8')), {});
 });

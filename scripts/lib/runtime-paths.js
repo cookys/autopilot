@@ -756,8 +756,15 @@ function _procReferences(candidates, ctx, deps) {
   return { unknown: null, byPath };
 }
 
+// A directory made a moment ago is not stale: a dispatch creates its scratch first and opens its
+// proxy socket and bwrap later, so for some seconds nothing in /proc names it. On a loaded host one
+// /proc pass is slower than that gap, and 22 live runs lost their socket dir on 2026-12-31
+// (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N).
+const STALE_SANDBOX_MIN_AGE_MS = 60 * 60 * 1000;
+
 function reapStaleSandboxTmpdirs(root = '/tmp', deps) {
   const ctx = defaults(deps);
+  const minAgeMs = deps && deps.minAgeMs !== undefined ? deps.minAgeMs : STALE_SANDBOX_MIN_AGE_MS;
   const f = ctx.fs;
   const kept = { removed: [], skipped: [] };
   let entries;
@@ -771,6 +778,7 @@ function reapStaleSandboxTmpdirs(root = '/tmp', deps) {
     if (st.isSymbolicLink()) { kept.skipped.push({ path: p, reason: `${p} is a symbolic link; never removed` }); continue; }
     if (!st.isDirectory()) { kept.skipped.push({ path: p, reason: `${p} is not a directory` }); continue; }
     if (st.uid !== ctx.uid) { kept.skipped.push({ path: p, reason: `${p} is owned by ${ownerText(st)}, not this user` }); continue; }
+    if (minAgeMs > 0 && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < minAgeMs) { kept.skipped.push({ path: p, reason: `${p} changed less than ${Math.round(minAgeMs / 60000)} min ago; a starting dispatch may own it` }); continue; }
     candidates.push(p);
   }
   if (candidates.length === 0) return kept;

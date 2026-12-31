@@ -757,6 +757,21 @@ function fakeProc(dir, refs) {
   return dir;
 }
 
+// Fixtures are made just now; these cases are about ownership and liveness, not age.
+const reapAnyAge = (root, deps) => rp.reapStaleSandboxTmpdirs(root, { minAgeMs: 0, ...deps });
+
+test('reapStaleSandboxTmpdirs: a directory made moments ago is kept even when no process names it yet', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-examseal-sock-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root } });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, []);
+  assert.strictEqual(fs.existsSync(dir), true);
+  assert.match(r.skipped[0].reason, /starting dispatch/);
+  assert.deepStrictEqual(reapAnyAge(root, { procDir: proc }).removed, [dir]);
+});
+
 test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox dirs', () => {
   const root = fixture();
   const stale = path.join(root, 'dispatch-hetero-sandbox-ABC123');
@@ -766,7 +781,7 @@ test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox 
   for (const d of [stale, busy, foreign, other]) fs.mkdirSync(d, { mode: 0o700 });
   const o = overlay({ [foreign]: { uid: OTHER } });
   const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: busy } });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: o.fs, procDir: proc });
+  const r = reapAnyAge(root, { fs: o.fs, procDir: proc });
   assert.deepStrictEqual(r.removed, [stale]);
   assert.strictEqual(fs.existsSync(stale), false);
   assert.ok(fs.existsSync(busy) && fs.existsSync(foreign) && fs.existsSync(other), 'in-use, foreign, and non-matching dirs stay');
@@ -779,20 +794,20 @@ test('reapStaleSandboxTmpdirs: /proc unreadable means unknown liveness — the d
   const root = fixture();
   const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
   fs.mkdirSync(dir, { mode: 0o700 });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: path.join(root, 'no-proc') }); // readdir throws ENOENT
+  const r = reapAnyAge(root, { procDir: path.join(root, 'no-proc') }); // readdir throws ENOENT
   assert.deepStrictEqual(r.removed, [], 'fail closed: nothing is removed');
   assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
   assert.strictEqual(r.skipped.length, 1);
   assert.match(r.skipped[0].reason, /proc/i, r.skipped[0].reason);
   // An empty /proc is just as much a verdict nobody can read: no process listed, no process ruled out.
   const empty = fakeProc(path.join(root, 'proc-empty'), {});
-  const r2 = rp.reapStaleSandboxTmpdirs(root, { procDir: empty });
+  const r2 = reapAnyAge(root, { procDir: empty });
   assert.deepStrictEqual(r2.removed, []);
   assert.strictEqual(fs.existsSync(dir), true);
   assert.match(r2.skipped[0].reason, /no process/i, r2.skipped[0].reason);
   // With a readable /proc that lists a process, the very same directory IS reaped.
   const seen = fakeProc(path.join(root, 'proc-seen'), { '4242': { cwd: root } });
-  const r3 = rp.reapStaleSandboxTmpdirs(root, { procDir: seen });
+  const r3 = reapAnyAge(root, { procDir: seen });
   assert.deepStrictEqual(r3.removed, [dir]);
 });
 
@@ -807,7 +822,7 @@ test('reapStaleSandboxTmpdirs: a live process holding a descriptor inside the di
   fs.mkdirSync(path.dirname(payload), { mode: 0o700 });
   fs.writeFileSync(payload, '');
   const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root, fds: { 7: payload } } });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a descriptor inside the directory is ownership, not just cwd');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
@@ -840,7 +855,7 @@ test('reapStaleSandboxTmpdirs: a live bwrap arm holding its scratch by bind moun
     unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm, '4243': proxy });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a bind mount and a bound socket are references, with no ordinary fd in the scratch');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [busy, busy2].sort(), 'both live directories are named');
   assert.match(r.skipped.find((s) => s.path === busy).reason, /mount/, r.skipped.find((s) => s.path === busy).reason);
@@ -864,7 +879,7 @@ test('reapStaleSandboxTmpdirs: an arm whose mount and socket live elsewhere does
     unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'a mount or socket outside the candidate is no reference to it');
   assert.deepStrictEqual(r.skipped, []);
 });
@@ -881,7 +896,7 @@ test('reapStaleSandboxTmpdirs: a directory spelled in a pid\'s cmdline or enviro
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
     '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv}\0TERM=xterm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the directory spelled in cmdline or environ is referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd, byEnv].sort());
   assert.match(r.skipped.find((s) => s.path === byCmd).reason, /command line/);
@@ -901,7 +916,7 @@ test('reapStaleSandboxTmpdirs: a cmdline that names two candidates keeps both, e
   const proc = fakeProc(path.join(root, 'proc'), {
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd1}\0${byCmd1}\0--bind\0${byCmd2}\0${byCmd2}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one cmdline are referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd1, byCmd2].sort());
   for (const s of r.skipped) {
@@ -919,7 +934,7 @@ test('reapStaleSandboxTmpdirs: an environ that names two candidates keeps both, 
   const proc = fakeProc(path.join(root, 'proc'), {
     '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv1}\0EXTRA=${byEnv2}\0TERM=xterm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one environ are referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byEnv1, byEnv2].sort());
   for (const s of r.skipped) {
@@ -938,7 +953,7 @@ test('reapStaleSandboxTmpdirs: a cmdline that names one candidate reaps the othe
   const proc = fakeProc(path.join(root, 'proc'), {
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'the candidate the cmdline does not spell is not referenced');
   assert.strictEqual(fs.existsSync(byCmd), true);
   assert.deepStrictEqual(r.skipped.map((s) => s.path), [byCmd]);
@@ -965,7 +980,7 @@ test('reapStaleSandboxTmpdirs: an EACCES same-uid peer fails closed even when th
   const masked = Object.assign(Object.create(fs), {
     readlinkSync: (p) => { if (p === path.join(peer, 'cwd')) throw denied; return fs.readlinkSync(p); },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  const r = reapAnyAge(root, { fs: masked, procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a masked same-uid peer is not "nobody is using it"');
   assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
   assert.strictEqual(r.skipped.length, 1);
@@ -986,7 +1001,7 @@ test('reapStaleSandboxTmpdirs: an EACCES foreign-uid daemon is ignored (not ours
   const masked = Object.assign(Object.create(o.fs), {
     readlinkSync: (p) => { if (p === path.join(daemon, 'cwd')) throw denied; return o.fs.readlinkSync(p); },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  const r = reapAnyAge(root, { fs: masked, procDir: proc });
   assert.deepStrictEqual(r.removed, [dir], 'a daemon we cannot read is ignored, not fail-closed');
 });
 
@@ -999,7 +1014,7 @@ test('reapStaleSandboxTmpdirs: a symlinked root spelling still matches the canon
   const aliasRoot = path.join(realRoot, 'alias-root');
   fs.symlinkSync(realRoot, aliasRoot); // the same directory, spelled through a link
   const proc = fakeProc(path.join(realRoot, 'proc'), { '4242': { cwd: dir } }); // kernel-resolved spelling
-  const r = rp.reapStaleSandboxTmpdirs(aliasRoot, { procDir: proc });
+  const r = reapAnyAge(aliasRoot, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the live process keeps the directory however the root is spelled');
   assert.strictEqual(fs.existsSync(dir), true);
   assert.match(r.skipped[0].reason, /4242/);
@@ -1027,7 +1042,7 @@ test('reapStaleSandboxTmpdirs: a peer mount on the same device whose root is the
   // mount root / — so the candidate is /dispatch-hetero-sandbox-ARM1 on that device.
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the host mount point and the sandbox mount point differ; the same device still holds the candidate');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /mount root/, r.skipped[0].reason);
@@ -1046,7 +1061,7 @@ test('reapStaleSandboxTmpdirs: a mount root on another device is a different dir
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'the major:minor is part of the address: same root, other device, other directory');
 });
 
@@ -1063,7 +1078,7 @@ test('reapStaleSandboxTmpdirs: a same-device mount root INSIDE the candidate kee
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'holding a subdirectory of the candidate is holding the candidate');
 });
 
@@ -1082,7 +1097,7 @@ test('reapStaleSandboxTmpdirs: a candidate referenced only by the mount point is
     mountinfo: `28 25 8:17 /unrelated-root ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the mount point alone names the candidate');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /mount point/, r.skipped[0].reason);

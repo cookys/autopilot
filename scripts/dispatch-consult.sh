@@ -243,6 +243,15 @@ emit() {
 for _a in "${ARTIFACTS[@]+"${ARTIFACTS[@]}"}"; do
   [ -r "$_a" ] || { echo "dispatch-consult: --artifact not readable: $_a" >&2; exit 2; }
 done
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。問卷檔與每個 artifact 都是會組進派工內容的輸入檔；命中走既有前置失敗方式
+# （stderr 一行 + exit 2），錯誤字含路徑。
+for _osp_f in "${QUESTION_FILE:-}" "${ARTIFACTS[@]+"${ARTIFACTS[@]}"}"; do
+  [ -n "$_osp_f" ] || continue
+  _osp_msg="$(node "$SCRIPT_DIR/lib/outbound-secret-scan.js" --source-paths "$_osp_f" 2>&1 >/dev/null)" \
+    || { echo "dispatch-consult: ${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$_osp_f}" >&2; exit 2; }
+done
+unset _osp_f _osp_msg
 [ -x "$AUTHOR_BIN" ] || { echo "dispatch-consult: --dispatch-author-bin not executable: $AUTHOR_BIN" >&2; exit 2; }
 
 # ── 0. One owned scratch dir for every temp file this run writes. The trap is installed

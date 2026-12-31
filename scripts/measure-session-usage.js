@@ -6,8 +6,11 @@
  *
  *   node scripts/measure-session-usage.js <session.jsonl | project-coded-dir>
  *
- * Prints ONLY model, timestamp and token counts for the first assistant call
- * carrying `usage` after the LAST `compact_boundary` in the session file:
+ * Prints ONLY segment, model, timestamp and token counts for the first assistant
+ * call carrying `usage`. When the file has a `compact_boundary`, that call is
+ * the first one after the LAST boundary (`segment: after_compact`). When the
+ * file has none, it is the first such call in the whole file
+ * (`segment: session_start`). Counts are
  * `usage.input_tokens + cache_read_input_tokens + cache_creation_input_tokens`
  * (the same message id seen again is counted once). The parser reads only
  * `type` / `subtype` / `timestamp` / `message.id` / `message.model` /
@@ -18,7 +21,8 @@
  * guard's fixed shape `node scripts/measure-session-usage.js [path]` cannot
  * be widened into a content dump. `handoff_calls` has no source in a session
  * file, so it always prints `算不出` instead of inventing a number.
- * Exit 2 on usage error, missing input, or no usable boundary/usage.
+ * Exit 2 on usage error, missing input, or no usable assistant usage (after
+ * the last boundary when one exists, otherwise anywhere in the file).
  */
 
 const fs = require('node:fs');
@@ -64,6 +68,10 @@ function extract(rec) {
   };
 }
 
+// Remembered so a null result can keep the historical "after a compact_boundary"
+// error when a boundary exists, and use the no-usage error when the file has none.
+let lastScanSawBoundary = false;
+
 function firstAfterLastBoundary(file) {
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { fail(`cannot read ${file}: ${e.code || e.message}`); }
@@ -77,22 +85,29 @@ function firstAfterLastBoundary(file) {
     const e = extract(rec);
     if (!e) continue;
     if (e.kind === 'boundary') { boundarySeen = true; seen.clear(); first = null; continue; }
-    if (!boundarySeen || first) continue;
+    if (first) continue;
     if (e.id !== null) {
       if (seen.has(e.id)) continue;
       seen.add(e.id);
     }
     first = e;
   }
-  return first;
+  lastScanSawBoundary = boundarySeen;
+  if (!first) return null;
+  return { ...first, segment: boundarySeen ? 'after_compact' : 'session_start' };
 }
 
 function main(argv) {
   if (argv.length !== 1 || argv[0].startsWith('-')) fail('usage: node scripts/measure-session-usage.js <session.jsonl | project-coded-dir>');
   const file = resolveFile(argv[0]);
   const first = firstAfterLastBoundary(file);
-  if (!first) fail(`no assistant call with usage after a compact_boundary in ${file}`);
+  if (!first) {
+    fail(lastScanSawBoundary
+      ? `no assistant call with usage after a compact_boundary in ${file}`
+      : `no assistant call with usage in ${file}`);
+  }
   process.stdout.write(
+    `segment: ${first.segment}\n` +
     `model: ${first.model}\n` +
     `timestamp: ${first.timestamp}\n` +
     `input_tokens: ${first.input}\n` +

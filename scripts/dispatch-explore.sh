@@ -135,6 +135,12 @@ die_precondition() { printf '{ "runner": "%s", "model": "%s", "status": "precond
 case "$RUNNER" in codex|agy) ;; *) die_precondition "--runner must be codex or agy (got: $RUNNER)" ;; esac
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 [[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。路徑檢查在參數解析後、啟動引擎之前；命中走既有前置失敗（error 含路徑）。
+if [ -n "${PROMPT_FILE:-}" ]; then
+  _osp_msg="$(node "$_EXPLORE_SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$PROMPT_FILE" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$PROMPT_FILE}"
+fi
 case "$EFFORT" in default|low|medium|high|xhigh|max) ;; *) die_precondition "--effort must be default|low|medium|high|xhigh|max" ;; esac
 # `default` = no effort sent, the endpoint default runs. Only a runner with no effort control can honour that;
 # a runner that consumes --effort would be handed the literal word "default".

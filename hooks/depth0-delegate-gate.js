@@ -213,6 +213,22 @@ function classAllows(category, cmd) {
       });
       const secretReason = secret && `${secret.why} (${secret.rule})`;
       if (secret && cfg.secretMode === 'block') {
+        // secret-print deny tally: one row each in gate-deny.jsonl (recordDeny, hit fingerprinted,
+        // no text) and gate-deny-commands/<UTC date>.jsonl (recordDenyCommand, command masked first).
+        // Same try/catch shape as claude-home-read-guard's recordDenyRow: a logging failure never
+        // changes the verdict, and the deny text below stays byte-identical. 'secret-print' is not a
+        // gate-modes.json id, so gateMode() defaults to block and the rows are kept. Only this rule logs.
+        try {
+          const gm = require('./lib/gate-mode.js');
+          const spRule = secret.rule || 'secret-print';
+          gm.recordDeny('secret-print', { rule: spRule, hit: cmd });
+          gm.recordDenyCommand('secret-print', {
+            rule: spRule,
+            tool: payload.tool_name,
+            command: cmd,
+            cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
+          });
+        } catch { /* logging must never change the verdict */ }
         emitDeny(secretReason + gateHint('改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀', 'docs/guide/safe-inspect.md'), 'depth0-secret-print');
         process.exit(0);
       }

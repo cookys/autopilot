@@ -66,6 +66,36 @@ const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 // go: / card: waits for a release or a ruling.
 const isReleaseWait = (w) => /^\s*(go|card):/.test(String((w && typeof w === 'object' ? w.raw : w) || ''))
+// A wait whose ticket is already finished no longer holds the row. True only for a
+// bare `task:<26-id>` (optionally `@merged`) whose ticket is `done` (or, with
+// `@merged`, carries a non-empty merge_sha), is not this row, and is not snoozed.
+const WAIT_DONE_TASK_RE = /^task:([0-9A-HJKMNP-TV-Z]{26})(@merged)?$/
+function waitDone(row, c) {
+  if (!row || typeof row !== 'object') return false
+  const ctx = c || {}
+  const w = row.waiting_on
+  let raw
+  if (typeof w === 'string') raw = w
+  else if (w && typeof w === 'object' && typeof w.raw === 'string') raw = w.raw
+  else return false
+  const m = WAIT_DONE_TASK_RE.exec(raw.trim())
+  if (!m) return false
+  const id = m[1]
+  const merged = !!m[2]
+  if (id === row.task_id || id === row.id) return false
+  const now = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now()
+  if (typeof row.snoozed_until_ms === 'number' && row.snoozed_until_ms > now) return false
+  const show = typeof ctx.waitShow === 'function' ? ctx.waitShow
+    : (ctx.optin && typeof ctx.optin.show === 'function' ? ctx.optin.show : null)
+  if (!show) return false
+  let shown
+  try { shown = show({ task_id: id }) } catch { return false }
+  shown = normalizeShowRow(shown)
+  if (!shown) return false
+  if (shown.state === 'done') return true
+  if (merged && typeof shown.merge_sha === 'string' && shown.merge_sha.trim() !== '') return true
+  return false
+}
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
 const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
 
@@ -97,6 +127,9 @@ function noRefillOptinDetail(mark) {
 function eligibilityVerdict(row, ctx) {
   if (!row || typeof row !== 'object') return { ok: true }
   const c = ctx || {}
+  if (waitDone(row, c)) {
+    row = { ...row, waiting_on: null, state: row.state === 'waiting' ? 'open' : row.state }
+  }
   const state = String(row.state || '')
   if (state === 'waiting') return { ok: false, reason: 'state_waiting' }
   const held = c.ownHeld === true && (state === 'task_accepted' || state === 'running')
@@ -210,16 +243,33 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
     row = { ...shown, ...queueRow, state: live.state, waiting_on: waitingOn, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
-  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } }
+  // waitShow reads the WAITED ticket (optin.show is pinned to this one); memoized so
+  // each pass judges waitDone on its own row without a second read of the same ticket.
+  const rawWaitShow = typeof c.waitShow === 'function' ? c.waitShow : () => null
+  const waitMemo = new Map()
+  const waitShow = (q) => {
+    const k = q && q.task_id
+    if (!waitMemo.has(k)) {
+      let res
+      try { res = { v: rawWaitShow(q) } } catch (e) { res = { e } }
+      waitMemo.set(k, res)
+    }
+    const res = waitMemo.get(k)
+    if (res.e) throw res.e
+    return res.v
+  }
+  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown }, waitShow }
   const v = eligibilityVerdict(row, pinCtxFull)
   if (!v.ok) return v
   // The queue row may be stale: judge again with show winning, so a refusal from either side holds.
+  // waitDone is judged again on this row (live snooze, live wait), never carried over.
   if (queueRow) {
     const said = Object.fromEntries(Object.entries(shown).filter(([, x]) => x != null && x !== ''))
-    const live = eligibilityVerdict({ ...row, ...said, waiting_on: row.waiting_on, refill_ok: queueRow.refill_ok }, pinCtxFull)
+    const live = eligibilityVerdict({ ...row, ...said, waiting_on: shown.waiting_on ?? null, refill_ok: queueRow.refill_ok }, pinCtxFull)
     if (!live.ok) return live
   }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
+  if (waitDone(row, pinCtxFull)) return v
   return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
@@ -290,4 +340,4 @@ function readFleetApprovals(fleetBin, id) {
   } catch { return unreadable }
 }
 
-module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin }
+module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin, waitDone }

@@ -465,3 +465,92 @@ test('pinned: a stale queue field never relaxes what the show row says', () => {
     assert.equal(v.ok, false, JSON.stringify(live))
   }
 })
+
+// ---- waitDone: a wait on a `task:<id>` whose ticket is already finished does not hold ----
+const { waitDone } = require('./dispatch-eligibility.js')
+const WAIT_OTHER_ID = '01BBBBBBBBBBBBBBBBBBBBBBBB'
+
+test('waitDone: waiting on a done task is pickable; string and {raw} forms agree', () => {
+  const ctx = { ...CTX, waitShow: (q) => (q.task_id === WAIT_OTHER_ID ? { task_id: WAIT_OTHER_ID, state: 'done' } : null) }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), ctx).ok, true)
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: { raw: `task:${WAIT_OTHER_ID}` } }), ctx).ok, true)
+  assert.equal(eligibilityVerdict(row({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), ctx).ok, true)
+})
+
+test('waitDone: a running, failed, cancelled or unreadable waited ticket keeps the wait', () => {
+  for (const state of ['running', 'failed', 'cancelled']) {
+    const ctx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state }) }
+    assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), ctx).reason, 'state_waiting', state)
+    assert.equal(eligibilityVerdict(row({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), ctx).reason, 'waiting_on', state)
+  }
+  const nullCtx = { ...CTX, waitShow: () => null }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), nullCtx).reason, 'state_waiting')
+  const throwCtx = { ...CTX, waitShow: () => { throw new Error('boom') } }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), throwCtx).reason, 'state_waiting')
+  assert.equal(eligibilityVerdict(row({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), throwCtx).reason, 'waiting_on')
+})
+
+test('waitDone: @merged picks when the waited task has a merge_sha, refuses without one', () => {
+  const withSha = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'running', merge_sha: 'abc123' }) }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}@merged` }), withSha).ok, true)
+  const noSha = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'running' }) }
+  assert.equal(eligibilityVerdict(row({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}@merged` }), noSha).reason, 'waiting_on')
+  const emptySha = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'running', merge_sha: '' }) }
+  assert.equal(eligibilityVerdict(row({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}@merged` }), emptySha).reason, 'waiting_on')
+})
+
+test('waitDone: other wait forms are never treated as done', () => {
+  const allDone = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }) }
+  for (const w of [`task:${WAIT_OTHER_ID} ;go=X`, 'release:autopilot@abc', 'go:01AAAAAAAAAAAAAAAAAAAAAAAA', 'card:d-12345678', `person:${WAIT_OTHER_ID}`]) {
+    assert.equal(waitDone(row({ state: 'waiting', waiting_on: w }), allDone), false, w)
+    assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: w }), allDone).reason, 'state_waiting', w)
+  }
+})
+
+test('waitDone: waiting on itself is refused', () => {
+  const ctx = { ...CTX, waitShow: () => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'done' }) }
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', waiting_on: 'task:01AAAAAAAAAAAAAAAAAAAAAAAA' }), ctx).reason, 'state_waiting')
+})
+
+test('waitDone: a snoozed row keeps its wait until the snooze expires', () => {
+  const ctx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }) }
+  const future = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: CTX.nowMs + 60000 })
+  assert.equal(eligibilityVerdict(future, ctx).reason, 'state_waiting')
+  const past = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: CTX.nowMs - 60000 })
+  assert.equal(eligibilityVerdict(past, ctx).ok, true)
+})
+
+test('waitDone: the caller row object is not mutated', () => {
+  const ctx = { ...CTX, waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }) }
+  const r = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` })
+  const before = JSON.parse(JSON.stringify(r))
+  assert.equal(eligibilityVerdict(r, ctx).ok, true)
+  assert.deepEqual(r, before)
+})
+
+test('pinnedEligibility: a waiting row whose waited task is done is pickable with waitShow', () => {
+  const shown = shownRow({ task_id: WAIT_OTHER_ID, state: 'done' })
+  const ctx = pinCtx({ waitShow: () => shown })
+  const q = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, refill_ok: true })
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({ waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }) })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), q, ctx).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'state_waiting')
+  assert.equal(pinnedEligibility(shownRow({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'waiting_on')
+})
+
+test('pinnedEligibility: a stale queue row never relaxes a live snooze or a live waiting state via waitDone', () => {
+  let calls = 0
+  const ctx = pinCtx({ waitShow: () => { calls++; return { task_id: WAIT_OTHER_ID, state: 'done' } } })
+  const stale = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: null, refill_ok: true })
+  // live show row still snoozed: the queue's stale null snooze must not lift the wait
+  const snoozed = shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: CTX.nowMs + 60000 })
+  assert.equal(pinnedEligibility(snoozed, stale, ctx).ok, false)
+  // live show row waiting with no typed wait: a stale queue wait on a done task must not relax it
+  const bareWaiting = shownRow({ state: 'waiting', waiting_on: null })
+  assert.equal(pinnedEligibility(bareWaiting, stale, ctx).reason, 'state_waiting')
+  // control: live show agrees and is not snoozed -> pickable, and the waited ticket is read once
+  calls = 0
+  const ok = pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), stale, ctx)
+  assert.equal(ok.ok, true, JSON.stringify(ok))
+  assert.equal(calls, 1)
+})

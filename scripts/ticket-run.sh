@@ -223,6 +223,7 @@
 # force-push, no stash, no --no-verify. Every external command carries a timeout
 # (impl 3600s, review 1800s, tests 300s, git 120s).
 #
+# TICKET_RUN_BRANCH_TEST_TIMEOUT (seconds, default 1500) bounds the --branch-only test report.
 # TEST SEAMS (script paths, for hooks/tests/ticket-run.test.sh):
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh

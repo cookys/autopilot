@@ -141,6 +141,8 @@ function fleet(a, { wt, scratch, sh, git, left }) {
     SANDBOX_CARGO_LOCK_WAIT: String(Math.min(600, left())),
     SANDBOX_CARGO_TIMEOUT: String(left()),
   };
+  // Same scrub as fleet's deploy/courier-test.sh: a seat's identity variables turn its tests red.
+  for (const k of ['FLEET_SEAT', 'FLEET_MEMBER', 'FLEET_COURIER_NAME', 'FLEET_NAMESPACE', 'FLEET_ADDRESS']) delete env[k];
   const build = sh('bash', ['deploy/sandbox-cargo.sh', 'build', '--workspace', '--bins'], wt, env);
   if (build.rc !== 0) return notRun(`cargo 沒編起來或等不到 (rc=${build.rc})${tail}`, extra);
   const test = sh('bash', ['deploy/sandbox-cargo.sh', 'test', ...scope, '--no-fail-fast', '--', '--skip', 'full_only__'], wt, env);

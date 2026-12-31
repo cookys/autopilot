@@ -179,11 +179,12 @@ function classifyGitFile(dir) {
   return gitDir;
 }
 
-// Mode 000 (e.g. an overlayfs work dir): no non-root user can open a repo in
-// there, so it cannot hide a live borrower of an object store elsewhere. A
-// directory that is merely unreadable to us could, and is never "sealed".
+// Mode 000 and link count 2 (e.g. an overlayfs work dir): the directory has no
+// sub-directory, so it cannot hold a repo (.git/ or objects/) that borrows from
+// an object store elsewhere. Any other unreadable directory might, and a file
+// system that does not count sub-directories as links never reports 2.
 function isSealed(dir) {
-  try { return (fs.lstatSync(dir).mode & 0o777) === 0; } catch { return false; }
+  try { const st = fs.lstatSync(dir); return (st.mode & 0o777) === 0 && st.nlink === 2; } catch { return false; }
 }
 
 function discover(root) {

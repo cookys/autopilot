@@ -86,7 +86,7 @@ const PROMPT_MAX_BYTES = 150000;
 const EMPTY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 // A pace file generated over an hour ago is a stale snapshot, not a reading.
 const GENERATED_AT_MAX_AGE_MS = 3600 * 1000;
-const EMPTY_SOURCE_LINE = 'lane backlog items tagged `noncq-ok`';
+const EMPTY_SOURCE_LINE = 'lane backlog items that are ready and non-private';
 const DEFAULT_WALL_MIN = 20;
 const DEFAULT_EXPIRES_H = 72;
 const LANE_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;

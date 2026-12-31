@@ -156,7 +156,7 @@ send once:
 
 ```
 [noncq-empty] <engine> waste_pct_if_unused=<n> pool=<pool name>
-lane backlog items tagged `noncq-ok`
+lane backlog items that are ready and non-private
 ```
 
 The number comes from one pace row; `pool=<pool name>` names that row, so an

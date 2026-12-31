@@ -405,6 +405,54 @@ check_topology_retired() {
   fi
 }
 
+# Repo-local core.hooksPath shadow check (BL-0395). A local path into .claude/worktrees/
+# shadows the global lab hooks and vanishes when the lane is removed; anything outside
+# the repo's own .githooks and the global lab hooks dir (detected the same way as
+# install-hooks.sh: global core.hooksPath containing _lab_chain) is flagged.
+check_hooks_path() {
+  local top local_hp resolved resolved_real repo_githooks worktrees_dir global_hp lab_dir lab_real
+  top="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$top" ]] || top="$REPO_DIR"
+
+  local_hp="$(git -C "$top" config --local --path core.hooksPath 2>/dev/null || true)"
+  if [[ -z "$local_hp" ]]; then
+    status OK "hooks" "repo-local core.hooksPath is unset"
+    return 0
+  fi
+
+  case "$local_hp" in
+    /*) resolved="$local_hp" ;;
+    *) resolved="$top/$local_hp" ;;
+  esac
+  resolved_real="$(readlink -m "$resolved" 2>/dev/null || printf '%s' "$resolved")"
+  repo_githooks="$(readlink -m "$top/.githooks" 2>/dev/null || printf '%s' "$top/.githooks")"
+  worktrees_dir="$(readlink -m "$top/.claude/worktrees" 2>/dev/null || printf '%s' "$top/.claude/worktrees")"
+
+  global_hp="$(git config --global --get core.hooksPath 2>/dev/null || true)"
+  case "$global_hp" in "~/"*) global_hp="$HOME/${global_hp#\~/}" ;; esac
+  lab_dir=""
+  if [[ -n "$global_hp" && -f "$global_hp/_lab_chain" ]]; then
+    lab_dir="$global_hp"
+  fi
+  lab_real=""
+  if [[ -n "$lab_dir" ]]; then
+    lab_real="$(readlink -m "$lab_dir" 2>/dev/null || printf '%s' "$lab_dir")"
+  fi
+
+  if [[ "$resolved_real" == "$worktrees_dir" || "$resolved_real" == "$worktrees_dir/"* ]]; then
+    status FAIL "hooks" "repo-local core.hooksPath points into a lane worktree ($local_hp); it shadows the global lab hooks and vanishes when the lane is removed; fix: git config --local --unset core.hooksPath (or run scripts/install-hooks.sh)"
+    return 1
+  fi
+
+  if [[ "$resolved_real" == "$repo_githooks" ]] || { [[ -n "$lab_real" && "$resolved_real" == "$lab_real" ]]; }; then
+    status OK "hooks" "repo-local core.hooksPath is $local_hp"
+    return 0
+  fi
+
+  status FAIL "hooks" "repo-local core.hooksPath points outside the repo's .githooks and the global lab hooks dir: $local_hp; fix: git config --local --unset core.hooksPath (or run scripts/install-hooks.sh)"
+  return 1
+}
+
 prune_topology_retired() {
   have_cmd node || return 0
   node "$REPO_DIR/scripts/topology-prune.js" --fix || echo "WARN: topology-prune --fix failed; run it by hand: node $REPO_DIR/scripts/topology-prune.js --fix" >&2
@@ -1131,6 +1179,7 @@ main() {
     else
       run_check_for "$HARNESS"
     fi
+    check_hooks_path
     check_config_file
     check_topology_retired
     report_token_discipline

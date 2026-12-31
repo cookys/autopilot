@@ -226,4 +226,15 @@ assert_eq "$TICKET_RC" "1" "empty expansion: run exits 1"
 assert_eq "$(detail_field "$(cat "$STATE_G")" reason)" "test_gate_cmd_not_found" \
   "empty expansion: detail reason test_gate_cmd_not_found"
 
+# ---- (h) a configured EMPTY template is red too; only an unset one means "no gate" ----
+make_repo gate_emptyset
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE_H="$TEST_TMP/state-h.json"
+TICKET_RUN_TEST_GATE_CMD='' run_gate "$WORK" "$STATE_H"
+assert_eq "$TICKET_RC" "1" "empty template: run exits 1"
+assert_eq "$(detail_field "$(cat "$STATE_H")" reason)" "test_gate_cmd_not_found" \
+  "empty template: detail reason test_gate_cmd_not_found"
+
 finalize_test

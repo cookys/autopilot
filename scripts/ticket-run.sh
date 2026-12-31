@@ -3979,7 +3979,7 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # ---- step 3: affected suites ----
 # Custom test gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): a fleet or hangar target
 # repo carries its own gate instead of the autopilot affected-suites selection. When
-# TICKET_RUN_TEST_GATE_CMD is set non-empty, the tests step runs that trusted
+# TICKET_RUN_TEST_GATE_CMD is set, the tests step runs that trusted
 # space-split template (like REGATE_CMD) inside the run worktree — GATE_WORKTREE /
 # GATE_BASE in env, nothing appended to the command — and its rc is authoritative: the
 # --known-red deduction (which parses the affected-suites rc=<n> <path> contract)
@@ -3987,7 +3987,8 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # a relative first word (e.g. ./deploy/gate-select.sh) resolves against the
 # run worktree, an absolute one against the filesystem, a bare one via
 # command -v; unresolved or empty finishes the run red before anything runs.
-if [ -n "${TICKET_RUN_TEST_GATE_CMD:-}" ]; then
+# Set-but-empty is a configured gate that runs nothing (red), not an unconfigured one.
+if [ -n "${TICKET_RUN_TEST_GATE_CMD+set}" ]; then
   TEST_GATE_ACTIVE=1
 fi
 # Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill

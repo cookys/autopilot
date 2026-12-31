@@ -99,7 +99,7 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
       _engine_signal=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.engine_signal||""))}catch{}' "$impl" 2>/dev/null || true)
       # The dispatcher itself dying on a signal leaves no result field; its rc says it.
       _dispatch_rc="${LANE_DISPATCH_RC:-}"
-      if [[ -z $_engine_signal && $_dispatch_rc =~ ^[0-9]+$ ]] && (( _dispatch_rc >= 128 && _dispatch_rc <= 160 )); then
+      if [[ -z $_engine_signal && $_dispatch_rc =~ ^[0-9]+$ ]] && (( _dispatch_rc >= 129 && _dispatch_rc <= 160 )); then
         _engine_signal=$(( _dispatch_rc - 128 ))
       fi
       _cur_engine=local

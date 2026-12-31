@@ -1161,6 +1161,16 @@ LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
 bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap3.err" || rc=$?
 [[ $rc == 0 ]] || { echo "FAIL engine-swap: non-signal closeout exited $rc"; exit 15; }
 [[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: non-signal death relaunched"; exit 15; }
+# (3b) rc=128 is not a signal exit (signals start at 129) -> no launch.
+before_calls=$(wc -l < "$swap_calls")
+rc=0
+LANE_IMPL_JSON="$swap_impl" LANE_BRANCH=impl/q-smoke LANE_TICKET="$PIPE_TASK" \
+LANE_DISPATCH_RC=128 LANE_ATTEMPT_CLASS=retryable_no_commit \
+LANE_RECEIPT="$D/swap-receipt3b.json" LANE_PREPARED_BRIEF="$swap_brief" \
+LANE_BASE_SHA="$swap_base" LAUNCH_CALLS="$swap_calls" \
+bash "$swap_ar/after-run.sh" >/dev/null 2>"$D/swap3b.err" || rc=$?
+[[ $rc == 0 ]] || { echo "FAIL engine-swap: rc=128 closeout exited $rc"; exit 15; }
+[[ $(wc -l < "$swap_calls") == "$before_calls" ]] || { echo "FAIL engine-swap: rc=128 relaunched"; exit 15; }
 # (4) dead codex (impl/q4l- branch), signal death -> no successor, no launch.
 before_calls=$(wc -l < "$swap_calls")
 rc=0

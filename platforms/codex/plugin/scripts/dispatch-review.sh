@@ -3151,10 +3151,14 @@ review_manifest_finalize() {
 # a second review of the same fleet_task+head while one is in flight or one
 # already returned a verdict; a new head after a fix still dispatches.
 # AUTOPILOT_REVIEW_INFLIGHT_GUARD=0 disables (test seam only).
+# The suite sandbox lives under .../autopilot-tests-<uid>/ (hooks/tests/lib.sh) and pins one
+# fixture fleet_task + head; repeated fixture reviews in that sandbox are test scenarios, not
+# duplicate production dispatches, so the guard does not run there.
 if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
    && [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" != "0" ] \
    && [ -n "${REVIEW_FLEET_TASK_ID:-}" ] \
-   && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+   && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure \
+   && [[ "$RUNS_DIR_ENSURED" != *"/autopilot-tests-"* ]]; then
   _guard_head="${HEAD_SHA:-${HEADLOCK_CALLER_HEAD:-}}"
   [ -n "$_guard_head" ] || _guard_head="$(git rev-parse HEAD 2>/dev/null || true)"
   if [ -n "$_guard_head" ]; then
@@ -3574,7 +3578,7 @@ if [[ "$RUNNER" = "codex" ]]; then
   CODEX_LAST_MSG_ARGS=()
   if [ "$LAST_MESSAGE" -eq 1 ] && [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" != "1" ]]; then
     CODEX_LAST_MSG_FILE="$(mktemp -t dispatch-review-lastmsg-sidecar-XXXXXX)"
-    printf '__AUTOPILOT_LAST_MESSAGE_UNWRITTEN__\n' > "$CODEX_LAST_MSG_FILE"
+    printf '__LAST_MESSAGE_UNWRITTEN__\n' > "$CODEX_LAST_MSG_FILE"
     CODEX_LAST_MSG_ARGS=(--output-last-message "$CODEX_LAST_MSG_FILE")
   fi
   if [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]]; then
@@ -4769,7 +4773,7 @@ fi
 if [ "$LAST_MESSAGE" -eq 1 ]; then
   _lm_sidecar_written=0
   if [ -n "$CODEX_LAST_MSG_FILE" ] && [ -f "$CODEX_LAST_MSG_FILE" ] \
-     && [ "$(cat "$CODEX_LAST_MSG_FILE" 2>/dev/null)" != "__AUTOPILOT_LAST_MESSAGE_UNWRITTEN__" ]; then
+     && [ "$(cat "$CODEX_LAST_MSG_FILE" 2>/dev/null)" != "__LAST_MESSAGE_UNWRITTEN__" ]; then
     _lm_sidecar_written=1
   fi
   if [ "$_lm_sidecar_written" -eq 1 ]; then
@@ -4778,7 +4782,7 @@ if [ "$LAST_MESSAGE" -eq 1 ]; then
     LAST_MESSAGE_FILE="$(mktemp -t dispatch-review-lastmsg-parse-XXXXXX)"
     if node -e '
 const fs = require("fs");
-const inPath = process.argv[1], outPath = process.argv[2], begin = process.argv[3];
+const inPath = process.argv[1], outPath = process.argv[2], begin = process.argv[3], end = process.argv[4] || "";
 let raw = "";
 try { raw = fs.readFileSync(inPath, "utf8"); } catch (_e) { process.exit(1); }
 let out = null;
@@ -4839,6 +4843,39 @@ if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
 }
 
 const lines = raw.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+const sectionNames = new Set(["codex", "assistant", "user", "exec", "thinking", "tokens used"]);
+const inFrame = new Array(lines.length).fill(false);
+let frameDepth = 0;
+for (let i = 0; i < lines.length; i += 1) {
+  if (lines[i] === begin) { inFrame[i] = true; frameDepth += 1; }
+  else if (lines[i] === end) { inFrame[i] = true; if (frameDepth > 0) frameDepth -= 1; }
+  else if (frameDepth > 0) inFrame[i] = true;
+}
+let lastHdr = -1;
+for (let i = 0; i < lines.length; i += 1) {
+  const t = lines[i].trim();
+  if ((t === "codex" || t === "assistant") && !inFrame[i]) lastHdr = i;
+}
+
+// Sectioned transcript (codex/assistant sections): the LAST section is the last message.
+// Taking it first is what makes a frameless final message fail closed instead of falling
+// back to the frame from an earlier section.
+if (out === null && lastHdr >= 0) {
+  const body = [];
+  let inside = false;
+  for (let i = lastHdr + 1; i < lines.length; i += 1) {
+    if (lines[i] === begin) inside = true;
+    else if (lines[i] === end) inside = false;
+    if (!inside && sectionNames.has(lines[i].trim())) break;
+    body.push(lines[i]);
+  }
+  while (body.length && body[body.length - 1].trim() === "") body.pop();
+  if (body.length >= 2 && body[body.length - 2].trim() === "tokens used" && /^[\d,]+$/.test(body[body.length - 1].trim())) {
+    body.splice(body.length - 2, 2);
+  }
+  out = body.join("\n");
+}
+
 let lastBegin = -1;
 for (let i = 0; i < lines.length; i += 1) if (lines[i] === begin) lastBegin = i;
 
@@ -4849,23 +4886,6 @@ if (out === null && lastBegin >= 0) {
     tail.splice(tail.length - 2, 2);
   }
   out = tail.join("\n");
-}
-
-if (out === null) {
-  const sectionNames = new Set(["codex", "assistant", "user", "exec", "thinking", "tokens used"]);
-  let lastHdr = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    const t = lines[i].trim();
-    if (t === "codex" || t === "assistant") lastHdr = i;
-  }
-  if (lastHdr >= 0) {
-    const body = [];
-    for (let i = lastHdr + 1; i < lines.length; i += 1) {
-      if (sectionNames.has(lines[i].trim())) break;
-      body.push(lines[i]);
-    }
-    out = body.join("\n");
-  }
 }
 
 if (out === null) {
@@ -4884,7 +4904,7 @@ if (out === null) {
 if (out === null) out = raw;
 if (out.length && !out.endsWith("\n")) out += "\n";
 fs.writeFileSync(outPath, out);
-' "$PARSE_INPUT" "$LAST_MESSAGE_FILE" "$BEGIN"; then
+' "$PARSE_INPUT" "$LAST_MESSAGE_FILE" "$BEGIN" "$END"; then
       PARSE_INPUT="$LAST_MESSAGE_FILE"
     else
       rm -f "$LAST_MESSAGE_FILE"; LAST_MESSAGE_FILE=""

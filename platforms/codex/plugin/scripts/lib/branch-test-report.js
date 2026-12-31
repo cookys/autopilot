@@ -19,10 +19,11 @@
 //     --files-from, not --base: a --base run writes and pushes a gate receipt.
 //   bin/tests-affected.sh + bin/run-tests.sh (hangar): the repo's own selector.
 //   anything else: `affected-suites.js --base <merge-base> --fast --run`.
-// When something is red, the branch's actual run list replays once on the merge base through
-// the same selector runner (never a per-file bash/node reassembly) and only the difference is
-// new; a base that cannot finish (timeout, build failure, partial) answers
-// 沒驗到：底版跑不起來，分不出新增, never 新增紅. A timeout (rc 124/137) is unverified, never red.
+// When something is red, the branch's red files (the ones the base tree carries) replay once on
+// the merge base through the same selector runner (never a per-file bash/node reassembly) and
+// only the difference is new; a base that cannot finish (timeout, build failure, partial, budget
+// skip, all-SKIP) answers 沒驗到：底版跑不起來，分不出新增, never 新增紅. A timeout (rc 124/137)
+// is unverified, never red — on the base it means the base did not finish, not a pre-existing red.
 // A green run whose coverage (--json `unreferenced`) cannot be confirmed is 沒驗到：涵蓋範圍確認不到,
 // not 測試過 (fail closed, not fail open).
 //
@@ -124,8 +125,8 @@ function parseTap(text) {
 
 // The selector's per-suite run: `rc=N <path>` per entry plus the summary. rc 124/137 is a
 // timeout — unverified, listed in `timeout`, and excluded from `red` (a timeout is never a red,
-// and a suite that timed out on the base counts as a base red, i.e. pre-existing). `paths` is
-// the actual executed list (red and green alike), for replaying the same list on the base.
+// and a run carrying any timeout did not finish, so it cannot answer what was already red).
+// `paths` is the actual executed list (red and green alike).
 function parseSuites(text) {
   const s = String(text);
   const rows = new Map();
@@ -152,18 +153,19 @@ const verdict = (status, line, extra = {}) => ({ status, red: status === 'red', 
 const notRun = (why, extra = {}) => verdict('not_run', `沒驗到：${why}`, extra);
 
 // reds: names on the branch. base: {red:[names]} when the same tests ran on the base, else {why}.
-// noCompare: some red lacks a reliable identity (no file/binary attribution, or a plain-cargo
-// base) — then even a clean match against the base may not be claimed as 沒有新增紅.
+// noCompare: a red on EITHER side lacks a reliable identity (no file/binary attribution, or a
+// plain-cargo run) — then the difference cannot be told at all: neither 新增紅 nor 沒有新增紅,
+// whatever fresh contains.
 function redVerdict(reds, ran, base, unit, note, extra = {}, noCompare = false) {
   const numbers = { ran, failed: reds.length, ...extra };
   if (!base || base.why) {
     return verdict('red', `紅 ${reds.length} ${unit}（共跑 ${ran}；沒驗到：底版跑不起來，${base ? base.why : '沒有底版'}，分不出新增）${note}`, numbers);
   }
-  const old = new Set(base.red);
-  const fresh = reds.filter((n) => !old.has(n));
-  if (!fresh.length && noCompare) {
+  if (noCompare) {
     return verdict('red', `紅 ${reds.length} ${unit}（共跑 ${ran}，底版有跑但題名缺歸屬、分不出新增，不算測試過）${note}`, numbers);
   }
+  const old = new Set(base.red);
+  const fresh = reds.filter((n) => !old.has(n));
   const head = fresh.length ? `新增紅 ${fresh.length} ${unit}` : `沒有新增紅，底版本來就紅 ${reds.length} ${unit}`;
   const tail = fresh.length && reds.length > fresh.length ? `、底版本來就紅 ${reds.length - fresh.length} ${unit}` : '';
   return verdict('red', `${head}${tail}（共跑 ${ran}，不算測試過）${note}`, { ...numbers, new_red: fresh, old_red: reds.filter((n) => old.has(n)) });
@@ -196,13 +198,17 @@ function context(a) {
     let st;
     try { st = fs.lstatSync(p); } catch { continue; }
     if (!st.isDirectory()) continue;
+    // Age first: a dir no older than a day may belong to a live run — it is never chmodded or
+    // removed here, whatever else it carries. (The finally cleanup still removes THIS run's
+    // own scratch, which is younger.)
+    if (Date.now() - st.mtimeMs <= 86400000) continue;
     let mark;
     try { mark = fs.readFileSync(path.join(p, '.branch-tests-owned'), 'utf8'); } catch { continue; }
     if (mark !== 'branch-tests-owned\n') continue;
     // A killed run may leave a 0500 dir behind: make it removable first, then remove —
     // best effort, all cleanup errors stay swallowed.
     try { spawnSync('chmod', ['-R', 'u+rwX', p], { stdio: 'ignore' }); } catch { /* already gone */ }
-    try { if (Date.now() - st.mtimeMs > 86400000) fs.rmSync(p, { recursive: true, force: true }); } catch { /* not ours to fix */ }
+    try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* not ours to fix */ }
   }
   const scratch = fs.mkdtempSync(path.join(root, 'branch-tests-'));
   fs.writeFileSync(path.join(scratch, '.branch-tests-owned'), 'branch-tests-owned\n');
@@ -266,28 +272,37 @@ function context(a) {
 }
 
 // Parse-only check of the changed shell and JavaScript files, read from the source repo. Runs no code of theirs.
-// Each check is started only while the shared deadline still has seconds; an exhausted budget
-// stops the checks and the result says so (未驗到) instead of claiming a pass.
+// Each check is started only while the shared deadline still has seconds left; an exhausted
+// budget — at the loop top, before a git read, or before spawning a check — answers 逾時
+// (unverified), never a 只查了語法 built from a partial budget. A killed check (status null)
+// is a timeout, not a syntax failure.
 function syntax(c, changed, why, extra) {
   const dir = path.join(c.scratch, 'syntax');
   fs.mkdirSync(dir, { recursive: true });
   let checked = 0;
   let bad = 0;
+  let timedOutFlag = false;
   for (const [i, f] of changed.entries()) {
-    if (c.left() <= 0) break;
+    if (c.left() <= 0) { timedOutFlag = true; break; }
     const ext = path.extname(f);
     if (!['.sh', '.bash', '.js', '.cjs', '.mjs'].includes(ext)) continue;
     const blob = c.git(['cat-file', 'blob', `${c.a.sha}:${f}`]);
+    // status 124 (deadline) or null (spawnSync timeout) is a timeout, not a deleted file.
+    if (blob.status === null || blob.status === 124) { timedOutFlag = true; break; }
     if (blob.status !== 0) continue; // deleted
     const file = path.join(dir, `${i}${ext}`);
     fs.writeFileSync(file, blob.stdout);
+    // The check may only start while the shared deadline still has seconds.
+    if (c.left() <= 0) { timedOutFlag = true; break; }
     const checkTimeout = Math.min(30000, Math.max(1, c.left() * 1000));
     const r = ext === '.sh' || ext === '.bash'
       ? spawnSync('bash', ['-n', file], { encoding: 'utf8', timeout: checkTimeout })
       : spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: checkTimeout });
+    if (r.status === null) { timedOutFlag = true; break; } // killed by its cap: unverified, not bad
     checked += 1;
     if (r.status !== 0) { bad += 1; fs.appendFileSync(c.a.log, `syntax: ${f}\n${r.stderr}\n`); }
   }
+  if (timedOutFlag) return notRun('逾時', extra);
   if (bad) return verdict('red', `紅：語法檢查 ${bad} 檔沒過（${why}）`, { failed: bad, ...extra });
   if (checked) return verdict('syntax_only', `只查了語法（${checked} 檔；${why}）`, extra);
   return notRun(why, extra);
@@ -328,6 +343,7 @@ function fleet(c, { changed, mergeBase }) {
   }
   const baseTree = c.tree('base', mergeBase);
   let base = { why: c.left() <= 0 ? '逾時' : '副本開不出來' };
+  let baseComparable = true;
   if (baseTree) {
     const second = run(baseTree);
     const was = parseCourier(second.out);
@@ -336,8 +352,11 @@ function fleet(c, { changed, mergeBase }) {
     // and never becomes 新增紅.
     if (!timedOut(second.rc) && !was.buildFailed && was.ran && was.complete) base = { red: was.red };
     else base = { why: why(second, was) };
+    // Attribution reliability holds on BOTH sides: a pool-mode branch red matched against a
+    // plain-cargo base (or vice versa) may not be claimed as 沒有新增紅.
+    baseComparable = was.comparable;
   }
-  return redVerdict(got.red, got.ran, base, '題', note, extra, !got.comparable);
+  return redVerdict(got.red, got.ran, base, '題', note, extra, !got.comparable || !baseComparable);
 }
 
 function hangar(c, { changed, mergeBase }) {
@@ -382,10 +401,13 @@ function hangar(c, { changed, mergeBase }) {
     if (baseTree && there.length) {
       const second = c.sh(baseTree, ['bash', 'bin/run-tests.sh', '--only', ...there], inside, tools);
       const was = parseTap(second.out);
-      // A complete base = no timeout, not rc 4 (hangar's not-finished), every selected file
-      // reported and at least one recognized case: only then may its reds answer what was
-      // already red; anything partial is 底版跑不起來, never 新增紅.
-      const complete = !timedOut(second.rc) && second.rc !== 4 && was.files.length >= there.length && (was.passed || was.red.length || was.skipped);
+      // A complete base = no timeout, not rc 4 (hangar's not-finished), EVERY requested file
+      // reported (identity, not a count), and at least one case passed or red: an all-SKIP
+      // base proves nothing, so a SKIP count alone is not completeness; anything partial is
+      // 底版跑不起來, never 新增紅.
+      const complete = !timedOut(second.rc) && second.rc !== 4
+        && there.every((f) => was.files.includes(f))
+        && (was.passed > 0 || was.red.length > 0);
       if (complete) base = { red: was.red, unattributed: was.redUnattributed };
       else base = { why: timedOut(second.rc) ? '逾時' : `rc=${second.rc}` };
     }
@@ -446,21 +468,25 @@ function suites(c, { changed, mergeBase }) {
     const baseTree = c.tree('base', mergeBase);
     let base = { why: c.left() <= 0 ? '逾時' : '副本開不出來' };
     if (baseTree) {
-      // Replay the branch's ACTUAL run list (everything that ran, red and green) through the
-      // same selector runner on the base tree — never a per-file bash/node reassembly, which is
-      // a different execution. Files absent from the base stay out: a file the base never had
-      // cannot be a pre-existing red.
-      const list = s.paths.filter((p) => fs.existsSync(path.join(baseTree.dir, p)));
-      if (!list.length) {
+      // Replay the branch's RED files through the same selector runner on the base tree —
+      // never a per-file bash/node reassembly, which is a different execution. Only files the
+      // base tree actually carries: a file the base never had cannot be a pre-existing red.
+      const requested = s.red.filter((p) => fs.existsSync(path.join(baseTree.dir, p)));
+      if (!requested.length) {
         base = { red: [] };
       } else {
         // The runner's own per-suite caps already stay under 600 s; the call itself may spend
         // no more of the shared deadline than that. A base that cannot finish answers {why} —
-        // never a 新增紅 built from a partial base.
-        const replay = c.sh(baseTree, ['node', a.suites, '--root', baseTree.dir, '--files', ...list, '--run'], {}, { ...opts, cap: 600 });
+        // never a 新增紅 built from a partial base: no timeout (a timed-out suite is
+        // unverified, not a pre-existing red), work done, a summary, no budget skip, no SKIP,
+        // and every requested file actually reported.
+        const replay = c.sh(baseTree, ['node', a.suites, '--root', baseTree.dir, '--files', ...requested, '--fast', '--run'], {}, { ...opts, cap: 600 });
         const was = parseSuites(replay.out);
-        if (timedOut(replay.rc) || !was.ran || !was.complete) base = { why: timedOut(replay.rc) ? '逾時' : `rc=${replay.rc}` };
-        else base = { red: [...new Set([...was.red, ...was.timeout])] }; // a base timeout is pre-existing red
+        const complete = !timedOut(replay.rc) && was.ran > 0 && was.complete
+          && was.budgetSkipped === 0 && was.skipped === 0 && !was.timeout.length
+          && requested.every((p) => was.paths.includes(p));
+        if (complete) base = { red: was.red };
+        else base = { why: timedOut(replay.rc) ? '逾時' : `rc=${replay.rc}` };
       }
     }
     const notes = [uncovered, ...partial].filter(Boolean);

@@ -2479,11 +2479,15 @@ trigger_branch_tests() {
     return 0
   fi
   # The wrapper subshell outlives this run: it waits for node and patches a missing result.
-  # node itself stays setsid+nohup so the slot's death cannot take it with it.
+  # node itself stays setsid+nohup so the slot's death cannot take it with it. The env
+  # assignment prefixes the whole chain (nohup/setsid are external and would treat a bare
+  # VAR=word as the command name), carrying AUTOPILOT_HUB_BREAKER=0 like the WAIT=1 leg. The
+  # wrapper's own stdin/stdout/stderr are redirected at the wrapper level, so the detached
+  # process tree holds none of this run's pipes open after it exits.
   (
-    setsid nohup node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+    AUTOPILOT_HUB_BREAKER=0 setsid nohup node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
     _bt_ensure_result
-  ) &
+  ) </dev/null >/dev/null 2>>"$TESTS_LOG.err" &
   disown 2>/dev/null || true
   return 0
 }

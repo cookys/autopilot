@@ -8,11 +8,15 @@
 #   suites-json-fail     --json 選題失敗或解析不出：全綠也不得報測試過（涵蓋範圍確認不到）
 #   suites-timeout       rc 124 的 suite 是逾時未驗到，不是紅
 #   suites-base-timeout  底版重播被切斷：「底版跑不起來」，不用已跑部分斷言新增紅
+#   suites-base-td       底版重播有逾時題（was.timeout 非空）：底版未跑完，不分得出新增
+#   suites-base-budget   底版重播有超預算沒跑（skipped_for_budget>0）：不完整，不判定新舊
+#   suites-syntax-timeout  共享預算在語法檢查前用盡：「沒驗到：逾時」，不是「只查了語法」
 #   state-dir-unwritable 狀態目錄不可寫：同步貼「啟動不了」，不許諾永遠不來的下一則
 #   fleet-shaped         courier-test.sh 在隔離裡跑：家目錄、席位變數讀不到；新增紅／既有紅／
 #                        編不起來／逾時／底版逾時
 #   hangar-shaped        走 bin/tests-affected.sh；沒有 bats 就是「沒驗到」；全 SKIP 不算過；
-#                        題名撞名用 檔::題 身分；底版只跑完一部分算「底版跑不起來」
+#                        題名撞名用 檔::題 身分；底版只跑完一部分算「底版跑不起來」；底版全
+#                        SKIP 不接受比較（不算完整底版）
 #
 # All rails are fakes (hooks/tests/lib/ticket-run-prelude.sh plus the stubs below); no real
 # cargo, ticket, engine or fleet. isolated-run.sh is faked too (a test already runs inside it and
@@ -41,6 +45,19 @@ if (process.argv.includes('--files')) {
   const i = process.argv.indexOf('--files');
   const files = [];
   for (let k = i + 1; k < process.argv.length && !process.argv[k].startsWith('--'); k++) files.push(process.argv[k]);
+  if (mode === 'base-td') {
+    // The base replay carries a timed-out suite: unverified, not a pre-existing red.
+    for (const f of files) out(`rc=124 ${f}\n`);
+    out(`summary: ${files.length} run, 0 failed\n`);
+    process.exit(0);
+  }
+  if (mode === 'base-budget') {
+    // The base replay skipped suites for budget: it did not finish what it was asked.
+    for (const f of files) out(`rc=1 ${f}\n`);
+    out(`summary: ${files.length} run, ${files.length} failed\n`);
+    out('skipped_for_budget: 3\n');
+    process.exit(1);
+  }
   let failed = 0;
   for (const f of files) {
     const r = spawnSync(f.endsWith('.js') ? 'node' : 'bash', f.endsWith('.js') ? ['--test', f] : [f], { cwd: process.cwd() });
@@ -55,13 +72,21 @@ if (process.argv.includes('--json')) {
   if (mode === 'jsonfail') process.exit(3); // the --json selection call itself failed
   if (mode === 'jsonbroken') { out('no document here\n'); process.exit(0); }
   const unreferenced = mode === 'uncovered' ? ['orphan.sh'] : [];
+  // slowempty burns most of the shared budget here (the --run call that follows leaves the
+  // syntax loop an exhausted deadline).
+  if (mode === 'slowempty') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1000, (Number(process.env.TICKET_RUN_BRANCH_TEST_TIMEOUT || 10) - 1.5) * 1000));
   out('fast-gate: plan\n' + JSON.stringify({ unreferenced }, null, 2) + '\n');
+  process.exit(0);
+}
+if (mode === 'slowempty') {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+  out('summary: 0 run, 0 failed\n');
   process.exit(0);
 }
 if (mode === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
 if (mode === 'timeout') { out('rc=0 a.test.sh\nrc=124 b.test.sh\nsummary: 2 run, 0 failed\n'); process.exit(1); }
 if (mode === 'green' || mode === 'slow' || mode === 'uncovered' || mode === 'jsonfail' || mode === 'jsonbroken') out('rc=0 a.test.sh\nrc=0 b.test.js\nsummary: 2 run, 0 failed\n');
-if (mode === 'red' || mode === 'red-base-timeout') { out('rc=0 a.test.sh\nrc=1 b.test.sh\nsummary: 2 run, 1 failed\n'); process.exit(1); }
+if (mode === 'red' || mode === 'red-base-timeout' || mode === 'base-td' || mode === 'base-budget') { out('rc=0 a.test.sh\nrc=1 b.test.sh\nsummary: 2 run, 1 failed\n'); process.exit(1); }
 if (mode === 'none') { out('empty suites is not a pass: not every changed file is documentation\nsummary: 0 run, 1 failed\n'); process.exit(1); }
 EOF
 
@@ -141,6 +166,34 @@ TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/srt-out.json" --bran
 assert_contains "$(fleet_log)" '紅 1 支測試檔（共跑 2；沒驗到：底版跑不起來，逾時，分不出新增）' 'base timeout: the partial base cannot answer what was already red'
 assert_not_contains "$(fleet_log)" '新增紅' 'base timeout: not charged as a new red'
 
+# A base replay that carries a timed-out suite (was.timeout non-empty) did not finish: it may
+# not answer what was already red — neither 新增紅 nor 沒有新增紅 (a timeout is unverified,
+# never a pre-existing red).
+make_repo srtt
+printf 'exit 1\n' > "$WORK/b.test.sh"
+git -C "$WORK" add b.test.sh && git -C "$WORK" commit -qm 'base already red'
+git -C "$WORK" push -q origin develop
+git -C "$WORK" checkout -q feat/ticket && git -C "$WORK" merge -q --no-edit develop && git -C "$WORK" checkout -q develop
+printf 'committed' > "$MODE_DIR/hetero"
+printf 'base-td\n' > "$MODE_DIR/suites"
+TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/srtt-out.json" --branch-only
+assert_contains "$(fleet_log)" '沒驗到：底版跑不起來' 'base timeout-suite: a base replay with a timed-out suite cannot answer'
+assert_not_contains "$(fleet_log)" '沒有新增紅' 'base timeout-suite: a timed-out base is not 沒有新增紅'
+assert_not_contains "$(fleet_log)" '新增紅' 'base timeout-suite: no new red is asserted'
+
+# A base replay that skipped suites for budget (skipped_for_budget > 0) did not run everything
+# it was asked: partial, never 新增紅 and never 沒有新增紅.
+make_repo srtb
+printf 'exit 1\n' > "$WORK/b.test.sh"
+git -C "$WORK" add b.test.sh && git -C "$WORK" commit -qm 'base already red'
+git -C "$WORK" push -q origin develop
+git -C "$WORK" checkout -q feat/ticket && git -C "$WORK" merge -q --no-edit develop && git -C "$WORK" checkout -q develop
+printf 'committed' > "$MODE_DIR/hetero"
+printf 'base-budget\n' > "$MODE_DIR/suites"
+TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/srtb-out.json" --branch-only
+assert_contains "$(fleet_log)" '沒驗到：底版跑不起來' 'base budget: a base replay that skipped suites for budget cannot answer'
+assert_not_contains "$(fleet_log)" '新增紅' 'base budget: no red verdict is asserted'
+
 # The state dir must hold the report's log/result: if it cannot be created, the delivery says
 # 啟動不了 now instead of promising a result comment that never comes.
 make_repo sl
@@ -152,6 +205,13 @@ assert_eq "$TICKET_RC" '0' 'unwritable state dir: still exits 0 (report only)'
 assert_contains "$TICKET_OUT" '"terminal": "branch_delivered"' 'unwritable state dir: the branch is still delivered'
 assert_contains "$(fleet_log)" '沒驗到：測試回報啟動不了' 'unwritable state dir: says the report cannot start'
 assert_not_contains "$(fleet_log)" '結果下一則' 'unwritable state dir: does not promise a result comment'
+
+# The shared deadline runs out before the syntax loop can finish its checks: the answer is
+# 沒驗到：逾時, never 只查了語法 (a spent budget may not be claimed as a syntax pass).
+TICKET_RUN_BRANCH_TEST_TIMEOUT=9 run_mode sst slowempty
+assert_contains "$(fleet_log)" '測試：沒驗到：逾時' 'syntax-timeout: an exhausted deadline says 逾時'
+assert_not_contains "$(fleet_log)" '只查了語法' 'syntax-timeout: not claimed as a syntax pass'
+assert_not_contains "$(fleet_log)" '語法檢查' 'syntax-timeout: no syntax verdict is claimed'
 
 # ---- repos with their own selector -------------------------------------------------------------
 FAKE_ISO="$TEST_TMP/fake-isolate.sh"
@@ -365,5 +425,32 @@ commit "$HG4" red2
 OUT="$(report "$HG4")"
 assert_contains "$OUT" '沒驗到：底版跑不起來' 'hangar partial base: a base that ran some files is not a complete base'
 assert_not_contains "$OUT" '新增紅' 'hangar partial base: no new red is asserted'
+
+# A base replay where every case SKIPs proves nothing: an all-SKIP base (file reported, but
+# nothing passed or red) is not a complete base, so the difference may not be asserted
+# either way.
+HGS="$TEST_TMP/hangar-skip"
+shaped "$HGS"
+mkdir -p "$HGS/bin" "$HGS/tests"
+printf 'a\n' > "$HGS/tests/a.bats"
+printf '. ./mode\n' > "$HGS/bin/tests-affected.sh"
+cat > "$HGS/bin/run-tests.sh" <<'EOF'
+case "$(basename "$(dirname "$PWD")")" in
+  base) printf '# file tests/a.bats elapsed 1s\nok 1 one # SKIP\n'; exit 0 ;;
+  *) . ./mode ;;
+esac
+EOF
+printf ':\n' > "$HGS/mode"
+commit "$HGS" base
+git -C "$HGS" branch base
+cat > "$HGS/mode" <<'EOF'
+printf 'SELECT tests/a.bats <- x (name)\n# file tests/a.bats elapsed 1s\nnot ok 1 same\n'
+exit 1
+EOF
+commit "$HGS" redskip
+OUT="$(report "$HGS")"
+assert_contains "$OUT" '沒驗到：底版跑不起來' 'hangar all-SKIP base: a base where every case skipped is not a complete base'
+assert_not_contains "$OUT" '新增紅' 'hangar all-SKIP base: no new red is asserted'
+assert_not_contains "$OUT" '沒有新增紅' 'hangar all-SKIP base: not claimed as no new red'
 
 finalize_test

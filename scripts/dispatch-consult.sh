@@ -20,7 +20,7 @@
 # USAGE:
 #   scripts/dispatch-consult.sh --question-file <path> --artifact <path> [--artifact <path> ...]
 #       [--repo-root <path>] [--timeout <dur>] [--dispatch-author-bin <path>]
-#       [--lane <name>] [--base-url <url>]
+#       [--lane <name>] [--base-url <url>] [--allow-cloud-fallback]
 #       [--ladder-receipt <ledger.jsonl> --ladder-terms a,b,c --ladder-unknown-type how|why|whether
 #        [--ladder-signals S1,S4] [--ladder-work-unit <id>] [--ladder-round <n>]]
 #
@@ -135,7 +135,7 @@ while [ $# -gt 0 ]; do
     --lane) { [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ]; } || { echo "dispatch-consult: --lane requires a non-empty value" >&2; exit 2; }; CONSULT_LANE="${2#"${2%%[![:space:]]*}"}"; CONSULT_LANE="${CONSULT_LANE%"${CONSULT_LANE##*[![:space:]]}"}"; shift 2 ;;
     --base-url) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_BASE_URL="$2"; shift 2 ;;
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
-    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     --ladder-receipt) [ $# -ge 2 ] || die_usage "missing value for --ladder-receipt"; LADDER_RECEIPT="$2"; shift 2 ;;
     --ladder-terms) [ $# -ge 2 ] || die_usage "missing value for --ladder-terms"; LADDER_TERMS="$2"; shift 2 ;;
     --ladder-unknown-type) [ $# -ge 2 ] || die_usage "missing value for --ladder-unknown-type"; LADDER_UNKNOWN_TYPE="$2"; shift 2 ;;

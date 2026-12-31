@@ -169,6 +169,8 @@ function fingerprint(wt) {
   const files = status.split('\0').filter(Boolean).map(s => s.slice(3));
   return head + status + files.map(f => { try { return `${f}:${fs.statSync(path.join(wt, f)).mtimeMs}`; } catch { return f; } }).join('|');
 }
+// The rail prints this once the work is queued on another host; from then on it waits on that task itself.
+const remoteTask = logText => (logText.match(/^dispatch-hetero: offload: dispatched to \S+ as task (\S+)/m) || [])[1] || '';
 async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
   if (engine.local) args.push('--sandbox', 'bwrap');
@@ -183,7 +185,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
   const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } });
   fs.closeSync(fd);
-  let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   const onInt = () => { signal = 'SIGINT'; send(signal); };
@@ -192,12 +194,13 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const poll = setInterval(() => {
     try {
       const logText = fs.readFileSync(log, 'utf8');
+      remote = remote || remoteTask(logText);
       const matches = [...logText.matchAll(/\bmanifest=([^\s]+)/g)];
       if (matches.length) worktree = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8')).worktree || worktree;
     } catch {}
     const current = fingerprint(worktree);
     if (current !== last) { changed = Date.now(); last = current; }
-    if (!idle && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
+    if (!idle && !remote && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
       idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));
@@ -208,12 +211,16 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const logText = fs.readFileSync(log, 'utf8');
   try { const manifests = [...logText.matchAll(/\bmanifest=([^\s]+)/g)]; if (manifests.length) worktree = JSON.parse(fs.readFileSync(manifests.at(-1)[1], 'utf8')).worktree || worktree; } catch {}
   const stderr = logText.trim().split('\n').filter(Boolean).at(-1) || '';
-  const status = idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
+  remote = remote || remoteTask(logText);
+  // No verdict about the remote task means it may still be running: a second engine would double the work.
+  // idle here: the relay line landed right after the poll read the log, so the stop hit only the local side.
+  const remoteOpen = remote && (idle || !result);
+  const status = remoteOpen ? '遠端還沒有結果' : idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
   worktree = result?.worktree || worktree;
   // The reason is NEVER empty (01MB34Q1 item 5): a result without `error` may still
   // carry `boundary_reason` (emit_result's boundary_rejected field); with neither and
   // an empty log the status string itself is the reason.
-  const reason = result?.error || result?.boundary_reason || stderr || status;
+  const reason = remoteOpen ? `遠端單 ${remote} 沒有回結果，可能還在跑；先確認它已結束或取消，再重派` : result?.error || result?.boundary_reason || stderr || status;
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }

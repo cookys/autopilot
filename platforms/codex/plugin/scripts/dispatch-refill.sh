@@ -1679,7 +1679,7 @@ pinned_verdict_run() {
           try { const r = JSON.parse(line); if (r && r.task === process.argv[3] && r.reason) history.push(r.reason); } catch {}
         }
       } catch {}
-      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]) };
+      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]), waitShow: (q) => { try { const r = require("child_process").spawnSync(process.argv[8], ["task", "show", q.task_id, "--json"], { encoding: "utf8", timeout: 20000 }); if (!r || r.status !== 0) return null; const out = typeof r.stdout === "string" ? r.stdout : ""; if (!out.trim()) return null; const a = out.indexOf("{"); const b = out.lastIndexOf("}"); if (a === -1 || b <= a) return null; return JSON.parse(out.slice(a, b + 1)); } catch { return null; } } };
       const v = elig.pinnedEligibility(shownRaw, queueRow, ctx);
       if (v.ok) { process.stdout.write("ok"); return; }
       if (v.reason !== "state_waiting" && v.reason !== "state_not_pickable" && v.reason !== "waiting_on") {

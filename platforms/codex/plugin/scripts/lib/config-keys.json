@@ -11766,6 +11766,19 @@
       "note": "File the grok live probe reads its result from instead of running the binary."
     },
     {
+      "name": "AUTOPILOT_GROK_USAGE_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/grok-usage-observe.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Binary the grok usage observer runs instead of the default grok CLI."
+    },
+    {
       "name": "AUTOPILOT_OPEN_FLEET_TASKS_DIR",
       "kind": "env",
       "audience": "internal",

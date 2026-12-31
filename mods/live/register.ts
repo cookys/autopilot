@@ -1299,7 +1299,8 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
   const none = (snap: LiveSnapshot) => ({ snap, counts: null, acceptance: null })
   const STATE_TEXT = stateText(t)
   const home = await $.env.get('HOME')
-  if (!home) { next.storeRead = true; return none(plain('no-pointer', STATE_TEXT.noPointer)) }
+  // No HOME at all: nothing was read, so the store is not read (drafts stay) — like an unreadable pointer below, not like an absent one.
+  if (!home) return none(plain('no-pointer', STATE_TEXT.noPointer))
   const pointerPath = home + '/.autopilot/live-pointer.json'
   const pointerText = await readText($, pointerPath)
   // No pointer file is an empty read. A present file that cannot be read leaves the store unread.
@@ -1775,19 +1776,20 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
   if (commonDir === null) return { open: [], closedIds: new Set(), awaiting: [] }
   const dir = commonDir + '/autopilot/decisions'
   let names: string[] = []
+  let partial = false
   try {
     names = (await $.fs.list(dir))
       .filter(e => e.kind === 'file' && e.name.endsWith('.json') && (e.name === projectKey + '.json' || e.name.startsWith(projectKey + '--')))
       .map(e => e.name)
       .sort()
-      .slice(0, MAX_PATH_FILES)
+    if (names.length > MAX_PATH_FILES) partial = true // names past the cap were not read: the store is not fully read, so drafts stay
+    names = names.slice(0, MAX_PATH_FILES)
   } catch (_e) {
     // Missing decisions dir (ENOENT only) is an empty store. Any other list/probe failure is unread.
     if (await pathAbsent($, dir)) return { open: [], closedIds: new Set(), awaiting: [] }
     return { open: [], closedIds: new Set(), awaiting: [], failed: true }
   }
   const texts: string[] = []
-  let partial = false
   for (const name of names) {
     const text = await readText($, dir + '/' + name)
     if (text === null) { partial = true; continue }

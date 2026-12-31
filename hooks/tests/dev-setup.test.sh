@@ -576,6 +576,56 @@ OUT="$(mk_uninstall "$MK2_HOME" "$TEST_TMP/mk-marker-2" "/somewhere/else")"; EXI
 assert_eq "$EXIT" "0" "uninstall with a foreign autopilot-local exits 0"
 assert_not_contains "$(cat "$TEST_TMP/mk-marker-2")" "marketplace remove" "uninstall leaves a foreign autopilot-local registration alone"
 
+# --- BL-0395: repo-local core.hooksPath pointing into a lane worktree (or outside the repo's
+# .githooks and the global lab hooks dir) shadows the global lab hooks. Red first, then green.
+HP_FIXTURE="$TEST_TMP/hookspath-fixture"
+HP_HOME="$TEST_TMP/hookspath-home"
+mkdir -p "$HP_HOME" "$HP_FIXTURE"
+git -C "$HP_FIXTURE" init -q
+mkdir -p "$HP_FIXTURE/.githooks"
+run_hp_check() {
+  local fixture="$1" global_cfg="${2:-$GIT_CONFIG_GLOBAL}"
+  (cd "$fixture" && HOME="$HP_HOME" PATH="$CHECK_PATH" GIT_CONFIG_GLOBAL="$global_cfg" bash "$SCRIPT" --check --harness claude 2>&1)
+}
+
+git -C "$HP_FIXTURE" config --local core.hooksPath .claude/worktrees/x/.githooks
+OUT="$(run_hp_check "$HP_FIXTURE")"; EXIT=$?
+assert_eq "$EXIT" "1" "hooksPath: planted lane-worktree path turns --check red"
+assert_contains "$OUT" "FAIL hooks" "hooksPath: lane-worktree path reported as FAIL"
+assert_contains "$OUT" ".claude/worktrees/x/.githooks" "hooksPath: failure names the planted path"
+assert_contains "$OUT" "shadows the global lab hooks" "hooksPath: failure explains the shadowing hazard"
+
+git -C "$HP_FIXTURE" config --local core.hooksPath .githooks
+OUT="$(run_hp_check "$HP_FIXTURE")"; EXIT=$?
+assert_eq "$EXIT" "0" "hooksPath: repo-own .githooks turns --check green"
+assert_contains "$OUT" "OK   hooks      repo-local core.hooksPath is .githooks" "hooksPath: repo-own .githooks reported as OK"
+assert_not_contains "$OUT" "FAIL hooks" "hooksPath: no hooks failure for repo-own .githooks"
+
+git -C "$HP_FIXTURE" config --local --unset core.hooksPath
+OUT="$(run_hp_check "$HP_FIXTURE")"; EXIT=$?
+assert_eq "$EXIT" "0" "hooksPath: cleared local path turns --check green"
+assert_contains "$OUT" "OK   hooks      repo-local core.hooksPath is unset" "hooksPath: unset local path reported as OK"
+
+git -C "$HP_FIXTURE" config --local core.hooksPath /tmp/foreign-hooks-not-a-repo-githooks
+OUT="$(run_hp_check "$HP_FIXTURE")"; EXIT=$?
+assert_eq "$EXIT" "1" "hooksPath: path outside repo .githooks and lab dir turns --check red"
+assert_contains "$OUT" "points outside the repo's .githooks and the global lab hooks dir" "hooksPath: outside path failure names the allowed set"
+
+HP_LAB="$TEST_TMP/hookspath-lab-hooks"
+mkdir -p "$HP_LAB"
+: > "$HP_LAB/_lab_chain"
+HP_GLOBAL_LAB="$TEST_TMP/hookspath-global-lab"
+printf '[core]\n\thooksPath = %s\n' "$HP_LAB" > "$HP_GLOBAL_LAB"
+git -C "$HP_FIXTURE" config --local core.hooksPath "$HP_LAB"
+OUT="$(run_hp_check "$HP_FIXTURE" "$HP_GLOBAL_LAB")"; EXIT=$?
+assert_eq "$EXIT" "0" "hooksPath: global lab hooks dir is allowed (detected via _lab_chain)"
+assert_contains "$OUT" "OK   hooks      repo-local core.hooksPath is $HP_LAB" "hooksPath: lab hooks dir reported as OK"
+
+rm -f "$HP_LAB/_lab_chain"
+OUT="$(run_hp_check "$HP_FIXTURE" "$HP_GLOBAL_LAB")"; EXIT=$?
+assert_eq "$EXIT" "1" "hooksPath: same global path without _lab_chain is not a lab dir"
+assert_contains "$OUT" "points outside the repo's .githooks and the global lab hooks dir" "hooksPath: non-lab global path is flagged"
+
 assert_eq "$(fingerprint_dir "$OUTER_CODEX")" "$OUTER_CODEX_BEFORE" "exported CODEX_HOME is byte-identical after every codex case"
 
 finalize_test

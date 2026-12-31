@@ -1486,7 +1486,7 @@ test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreTo
   assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStop:'].sort());
   const startCmds = cfg.SubagentStart.flatMap((g) => g.hooks.map((h) => h.command || ''));
   assert.ok(startCmds.some((c) => c.includes('/hooks/subagent-start-chain.js')), 'SubagentStart runs through the folded chain');
-  assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit']);
+  assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit', 'knowledge-start']);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
   assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');

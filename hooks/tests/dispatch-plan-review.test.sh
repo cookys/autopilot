@@ -1708,6 +1708,7 @@ p=sys.argv[1]; s=open(p).read()
 # a dated override block (the resolver refuses seat fields outside one)
 s=re.sub(r'^- override: implementer\b.*\n?','',s,flags=re.M)
 s=re.sub(r'^- implementer_(engine|effort|runner|ladder):.*\n?','',s,flags=re.M)
+s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 pin='''## Settings
 
 - override: implementer | until 2099-12-31 | test fixture pin
@@ -1715,11 +1716,11 @@ pin='''## Settings
 - implementer_effort: high
 - implementer_runner: codex
 - implementer_ladder:
+- allow_same_runner_dual_seat: off
 
 '''
 s,n=re.subn(r'^## Settings\n',lambda m:pin,s,count=1,flags=re.M)
 assert n==1,'no Settings section to pin the implementer in'
-s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 open(p,'w').write(s)
 PY2
 # Legacy chair/deep response seams (same env names the legacy-compatibility case above uses):
@@ -1741,9 +1742,9 @@ DUAL_OUT2="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" A
   --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --deep-runner agy --deep-model gemini-3.8-flash-medium --deep-effort high 2>&1)"
 assert_not_contains "$DUAL_OUT2" "implementer's own runner" "legacy CLI: a different runner is not refused by the guard"
-# the copy above has the key removed (the repo config may set it on); append it for the lift cases
+# the pin above writes the key off (the roster template sets it on); flip it for the lift cases
 # (DUAL_OUT3 below is the negative control: with the key on, the refusal must disappear)
-printf '\n- allow_same_runner_dual_seat: on\n' >> "$DUAL_CFG"
+sed -i 's/^- allow_same_runner_dual_seat: off$/- allow_same_runner_dual_seat: on/' "$DUAL_CFG"
 DUAL_OUT3="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
   node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
   --ticket dual-3 --session-id s-dual3 --generation 1 --state-dir "$STATE_DIR" \

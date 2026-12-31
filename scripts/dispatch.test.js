@@ -81,8 +81,23 @@ test('--repo works when started from an unrelated directory', t => {
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
 test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });
+// The swap tests assert WHICH engine is left after two reds, so they bring their own roster: one local engine family
+// plus one cloud seat. The live S chain (routing table, and the hub's model-pool dispatch_defaults) also holds other
+// local families (the llmgw gateway), which the swap rule rightly treats as different engines.
+function pinRoster(f) {
+  const table = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'routing-table.json'), 'utf8'));
+  table.local_first.switch_order = { S: ['qwen4_35b_local'] };
+  table.local_first.size_model_order = { S: ['qwen4-a3b'] };
+  table.implementer_order.tiers = [{ seats: [{ key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  f.env.AUTOPILOT_ROUTING_TABLE_PATH = path.join(f.root, 'routing-table.json');
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  // No model-pool feed or cache: its dispatch_defaults outrank the routing table.
+  f.env.AUTOPILOT_HOME = path.join(f.root, '.autopilot');
+  f.env.AUTOPILOT_FLEET_BIN = path.join(f.root, 'no-fleet');
+}
 test('two reds: third run swaps engine and brief carries both previous outputs', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed', 'verify_failed']);
+  pinRoster(f);
   fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, tailRail);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
@@ -133,6 +148,7 @@ test('different acceptance commands count separately', t => {
 });
 test('two reds with every candidate used exits 2 without dispatching', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed']);
+  pinRoster(f);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'codex:gpt-6.1-terra').status, 1);
   const r3 = f.run('--engine', 'local:qwen4-a3b');

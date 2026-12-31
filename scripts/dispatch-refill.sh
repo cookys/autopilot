@@ -332,7 +332,9 @@ refill_optin_status_line() { # <status> <file>
 # fleet_show_row <id> — prints the parsed `fleet task show` row (object or
 # {task: object}) as one JSON object, or nothing when the read fails.
 fleet_show_row() {
-  timeout 20 "$FLEET" task show "$1" --json 2>/dev/null | node -e '
+  local raw=""
+  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || raw=""
+  printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
@@ -2447,7 +2449,8 @@ if [ "${classify_action:-}" = "candidate" ]; then
   else
     # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
     # An unreadable body simply has no engine line and falls to the default seat.
-    engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
+    raw="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || raw=""
+    engine_body="$(printf '%s' "$raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         let j; try { j = JSON.parse(s); } catch { process.exit(0); }
         if (!j || typeof j !== "object") process.exit(0);

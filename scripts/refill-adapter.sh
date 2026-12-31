@@ -273,7 +273,9 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
     printf '%s' "$REPO_OVERRIDE"; return 0
   fi
   # 1. the ticket's own show: the repo fields the fleet carries, first absolute path wins.
-  candidate="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null | node -e '
+  local raw=""
+  raw="$(timeout 20 "$FLEET" task show "$TASK" --json 2>/dev/null)" || raw=""
+  candidate="$(printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
@@ -297,7 +299,8 @@ resolve_ticket_repo() { # -> echoes the repo on success, nothing on failure
   #    seat's repo even when the adapter script lives in another checkout. Verified like every
   #    other candidate.
   if [ -n "$SEAT_RESOLVED" ]; then
-    candidate="$(timeout 20 "$FLEET" peers --json 2>/dev/null | node -e '
+    raw="$(timeout 20 "$FLEET" peers --json 2>/dev/null)" || raw=""
+    candidate="$(printf '%s' "$raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         try {
           const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members;

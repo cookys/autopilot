@@ -2682,7 +2682,9 @@ sweep_seat() { # <member>
     mapped_repo="$(awk -F '\t' -v member="$member" '$1 == member {print $2; exit}' "$state_dir/refill-sweep-seats.tsv")"
   fi
   if [ -z "$mapped_repo" ]; then
-    mapped_repo="$(timeout 20 "$FLEET" peers --json 2>/dev/null | node -e '
+    local raw=""
+    raw="$(timeout 20 "$FLEET" peers --json 2>/dev/null)" || raw=""
+    mapped_repo="$(printf '%s' "$raw" | node -e '
       let s = ""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => {
         try { const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members; if (Array.isArray(rows)) { const row = rows.find(r => r && r.member === process.argv[1]); if (row && typeof row.cwd === "string") process.stdout.write(row.cwd); } } catch {}
       });' "$member" 2>/dev/null)"

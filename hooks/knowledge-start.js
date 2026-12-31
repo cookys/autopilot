@@ -28,7 +28,25 @@ const BUDGET_MS = 2000;
 const PROMPT_CAP = 200 * 1024;
 
 const safe = (s) => (typeof s === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(s) ? s : '');
-const dirOf = (name) => path.join(stateDir(process.env), name);
+// Named keys only: a hook does not hand the whole environment around.
+const stateEnv = () => ({
+  AUTOPILOT_STATE_DIR: process.env.AUTOPILOT_STATE_DIR,
+  XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+  HOME: process.env.HOME,
+});
+// What engineAudience() and the gateway-host list behind it read. A missing key only
+// narrows the audience.
+const engineEnv = () => ({
+  ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
+  ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+  ANTHROPIC_BEDROCK_BASE_URL: process.env.ANTHROPIC_BEDROCK_BASE_URL,
+  ANTHROPIC_VERTEX_BASE_URL: process.env.ANTHROPIC_VERTEX_BASE_URL,
+  ANTHROPIC_FOUNDRY_BASE_URL: process.env.ANTHROPIC_FOUNDRY_BASE_URL,
+  AUTOPILOT_CONFIG: process.env.AUTOPILOT_CONFIG,
+  AUTOPILOT_CONFIG_FILE: process.env.AUTOPILOT_CONFIG_FILE,
+  AUTOPILOT_LOCAL_GATEWAY_HOSTS: process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS,
+});
+const dirOf = (name) => path.join(stateDir(stateEnv()), name);
 const pendingFile = (session, toolUse) => path.join(dirOf('knowledge-pending'), session, `${toolUse}.json`);
 
 function ticketOf(text) {
@@ -39,7 +57,7 @@ function ticketOf(text) {
 
 function record(payload, outcome) {
   try {
-    const dir = stateDir(process.env);
+    const dir = stateDir(stateEnv());
     fs.mkdirSync(dir, { recursive: true });
     const row = {
       at: new Date().toISOString(), event: payload.hook_event_name,
@@ -149,7 +167,7 @@ async function deliver(payload) {
   try {
     const { lookup } = require('../scripts/lib/knowledge-attach');
     const { engineAudience } = require('../scripts/lib/knowledge-library');
-    const audience = engineAudience({ model: meta.model, env: process.env });
+    const audience = engineAudience({ model: meta.model, env: engineEnv() });
     // The lookup removes what it creates here; the sweep takes what a killed run left.
     const work = path.join(dirOf('knowledge-tmp'), session);
     sweep('knowledge-tmp', PENDING_TTL_MS);

@@ -124,6 +124,24 @@ test('an engine that cannot be classified gets no fleet-only note', () => {
   assert.equal(records(w)[0].result, 'filtered');
 });
 
+test('a gateway listed in the environment is still honoured through the named keys', () => {
+  const w = world();
+  w.env.ANTHROPIC_BASE_URL = 'http://gw.example.net:4000';
+  w.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS = 'gw.example.net';
+  dispatch(w, 's1', 'toolu_a', 'case_1_id');
+  meta(w, 's1', 'a1', 'toolu_a', { model: 'claude-sonnet-5-6' });
+  assert.match(context(run(w, 'deliver', call(w, 's1', 'a1')).stdout), /note for case_1_id/);
+  assert.equal(records(w)[0].audience, 'fleet');
+});
+
+test('registered on PreToolUse and SubagentStop, not as a SubagentStart member', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
+  const events = Object.entries(cfg).flatMap(([event, groups]) => groups
+    .flatMap((g) => (g.hooks || []).filter((h) => /knowledge-start\.(js|sh)/.test(h.command || '')).map(() => event)));
+  assert.deepEqual(events.sort(), ['PreToolUse', 'SubagentStop']);
+  assert.ok(!require('./subagent-start-chain.js').MEMBERS.some((m) => m.stem === 'knowledge-start'));
+});
+
 test('the prefilter starts node only for a dispatch or a sub-agent with text waiting', () => {
   const w = world();
   const node = path.join(w.root, 'bin', 'node');

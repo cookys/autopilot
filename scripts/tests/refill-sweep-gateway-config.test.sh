@@ -48,17 +48,35 @@ printf '{}\n' > "$AUTOPILOT_CONFIG_FILE"
 out="$(sweep_gateway_free)"; rc=$?
 assert_eq "$rc" "1" 'no env seam, no config url: rc 1 (slots_unreadable)'
 assert_eq "$out" "" 'no env seam, no config url: no free count printed'
-# Notify: stub fleet records the send; second call for same seat is de-duplicated.
+# Notify: stub fleet records the send. One send per reason (rc) per hour across all seats;
+# --dry-run never sends; a failed send leaves no stamp, so the next call retries.
 cat > "$TEST_TMP/fleet" <<'FLEET'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${GW_SENDS:?}/fleet-sends"
+exit "$(cat "$GW_SENDS/fleet-rc")"
 FLEET
 chmod +x "$TEST_TMP/fleet"
 export GW_SENDS="$TEST_TMP"
-FLEET="$TEST_TMP/fleet" SWEEP_PM_NOTIFIED_SEATS=""
+FLEET="$TEST_TMP/fleet" state_dir="$AUTOPILOT_STATE_DIR" DRY_RUN=1
+: > "$TEST_TMP/fleet-sends"; echo 0 > "$TEST_TMP/fleet-rc"
+sends() { wc -l < "$TEST_TMP/fleet-sends" | tr -d ' '; }
 sweep_notify_pm_slots_unreadable "ns/box/alpha" 1
+assert_eq "$(sends)" "0" 'dry-run: no send'
+DRY_RUN=0
+echo 1 > "$TEST_TMP/fleet-rc"
 sweep_notify_pm_slots_unreadable "ns/box/alpha" 1
-assert_eq "$(wc -l < "$TEST_TMP/fleet-sends" | tr -d ' ')" "1" 'notify de-duplicated per seat'
+assert_eq "$?" "0" 'failed send: never changes the sweep outcome'
+echo 0 > "$TEST_TMP/fleet-rc"
+sweep_notify_pm_slots_unreadable "ns/box/alpha" 1
+assert_eq "$(sends)" "2" 'failed send is retried by the next call (and dry-run left no stamp)'
 assert_contains "$(cat "$TEST_TMP/fleet-sends")" 'send :pm' 'notify sends to :pm'
 assert_contains "$(cat "$TEST_TMP/fleet-sends")" 'slots_unreadable seat=ns/box/alpha' 'notify names seat and slots_unreadable'
+sweep_notify_pm_slots_unreadable "ns/box/alpha" 1
+sweep_notify_pm_slots_unreadable "ns/box/beta" 1
+assert_eq "$(sends)" "2" 'same reason within the hour: silent for the same and for another seat'
+sweep_notify_pm_slots_unreadable "ns/box/alpha" 2
+assert_eq "$(sends)" "3" 'a different reason is sent'
+touch -d '61 minutes ago' "$state_dir"/refill-slots-unreadable-rc1.notified
+sweep_notify_pm_slots_unreadable "ns/box/beta" 1
+assert_eq "$(sends)" "4" 'same reason after an hour: sent again'
 finalize_test

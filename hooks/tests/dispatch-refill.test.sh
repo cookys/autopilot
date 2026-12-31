@@ -448,9 +448,9 @@ MUT13_DIR="$TEST_TMP/mutant13-scripts"; mkdir -p "$MUT13_DIR"
 cp "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh"; cp -r "$REPO_ROOT/scripts/lib" "$MUT13_DIR/lib"
 sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (!held) return { ok: false, reason: 'state_not_pickable', state }|if (false) return null|" \
   || fail "case13: negative control: mutation anchor missed (state gate)"
-sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (hasWait(row.waiting_on) \&\& .*$|if (false) return|" \
+sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (hasWait(row.waiting_on) \&\& .*$|if (false) {|" \
   || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
-sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|return hasWait(row.waiting_on) ? .*|return v|" \
+sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (!hasWait(row.waiting_on)) return v|return v|" \
   || fail "case13: negative control: mutation anchor missed (pinned typed-wait gate)"
 ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT13_DIR/check-fleet-task-merged.js"
 setup_fleet

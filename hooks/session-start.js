@@ -609,6 +609,8 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
           ? `\n${dropLine(x.name, n)}\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n`
           : dropLine(x.name, n);
         const dl = bytes(isPmInterim ? dropText : dropText + '\n');
+        // No room for the full drop text: the read reminder outranks the byte count.
+        const hintOnly = '\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n';
         const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
         if (pinned === 'kept' && used + n <= capBytes) {
           emitted.set(x, x.text);
@@ -620,9 +622,9 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
           if (used + dl <= capBytes) {
             emitted.set(x, dropText);
             used += dl;
-          } else if (isPmInterim && used + bytes(dropLine(x.name, n) + '\n') <= capBytes) {
-            emitted.set(x, dropLine(x.name, n));
-            used += bytes(dropLine(x.name, n) + '\n');
+          } else if (isPmInterim && used + bytes(hintOnly) <= capBytes) {
+            emitted.set(x, hintOnly);
+            used += bytes(hintOnly);
           }
           dropped.push({ name: x.name, bytes: n });
           continue;
@@ -635,9 +637,9 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
           emitted.set(x, dropText);
           used += dl;
           dropped.push({ name: x.name, bytes: n });
-        } else if (isPmInterim && used + bytes(dropLine(x.name, n) + '\n') <= capBytes) {
-          emitted.set(x, dropLine(x.name, n));
-          used += bytes(dropLine(x.name, n) + '\n');
+        } else if (isPmInterim && used + bytes(hintOnly) <= capBytes) {
+          emitted.set(x, hintOnly);
+          used += bytes(hintOnly);
           dropped.push({ name: x.name, bytes: n });
         } else {
           // Not even the one-line marker fits: the block goes, silently.

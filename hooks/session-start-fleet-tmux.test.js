@@ -233,6 +233,15 @@ test('pm-interim too large for the budget: drop line plus read hint', () => {
   } finally { f.cleanup(); }
 });
 
+test('pm-interim: no room for the full drop text still leaves the read reminder', () => {
+  const { fitInjection } = require('./session-start.js');
+  const hint = '\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n';
+  const capBytes = 10 + Buffer.byteLength(hint);
+  const out = fitInjection({ base: 'b'.repeat(10), blocks: [{ name: 'pm-interim', text: 'x'.repeat(500) }], capBytes });
+  assert.strictEqual(out.text, 'b'.repeat(10) + hint);
+  assert.deepStrictEqual(out.dropped, [{ name: 'pm-interim', bytes: 500 }]);
+});
+
 test('resolveFleetTmuxEnvSh: override wins, then binary-tree walk, then null', () => {
   const { resolveFleetTmuxEnvSh } = require('./session-start.js');
   const f = baseFixture();

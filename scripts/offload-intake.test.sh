@@ -154,9 +154,18 @@ if (verb === 'task' && arg[1] === 'show') {
 }
 if (verb === 'message' && arg[1] === 'verify') {
   log('message verify ' + arg[2]);
+  // $OFFLOAD_STATE/hub-fail = how many reads the hub refuses first. Otherwise it answers
+  // hub-message.json when a case wrote one, else the posted text as it was sent.
+  const failFile = path.join(state, 'hub-fail');
+  const left = fs.existsSync(failFile) ? parseInt(fs.readFileSync(failFile, 'utf8'), 10) || 0 : 0;
+  if (left > 0) {
+    fs.writeFileSync(failFile, String(left - 1));
+    process.stderr.write('not found\n');
+    process.exit(1);
+  }
   const f = path.join(state, 'hub-message.json');
-  if (!fs.existsSync(f)) { process.stderr.write('not found\n'); process.exit(1); }
-  process.stdout.write(fs.readFileSync(f, 'utf8'));
+  process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8')
+    : JSON.stringify({ message_id: arg[2], content: fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8'), truncated: false }));
   process.exit(0);
 }
 if (verb === 'lock' && arg[1] === 'list') {
@@ -2647,6 +2656,10 @@ is_fetch=0
 for a in "\$@"; do
   if [ "\$a" = "fetch" ]; then is_fetch=1; fi
 done
+if [ "\$is_fetch" = 1 ] && [ -f "\$W/fetch-error" ]; then
+  cat "\$W/fetch-error" >&2
+  exit 128
+fi
 if [ "\$is_fetch" = 1 ] && [ -f "\$W/push-src" ] && [ -f "\$W/push-ref" ] && [ ! -e "\$W/pushed-once" ]; then
   "\$REAL" "\$@"
   rc=\$?
@@ -2677,11 +2690,12 @@ process.stdout.write(JSON.stringify(p));
 STATE_G1="$(new_state g1)"
 write_task "$STATE_G1" "$(g_payload hetero-test-run-g1 "$SHA_KNOWN")"
 echo 1 > "$STATE_G1/body-null"
+echo 1 > "$STATE_G1/hub-fail"
 export OFFLOAD_INTAKE_RETRY_MS=0
 run_intake "$REPO_KNOWN" "$STATE_G1" "$STATE_G1/rail-args.txt"
 unset OFFLOAD_INTAKE_RETRY_MS
 if [ "$RC" -eq 0 ] && [ -f "$STATE_G1/rail-args.txt" ] && [ "$(task_reads "$STATE_G1")" -eq 2 ]; then
-  pass "g1: body null on read 1, present on read 2 -> re-read and the dispatch runs"
+  pass "g1: hub refuses the first read -> retried and the dispatch runs"
 else
   fail "g1: body null on read 1, present on read 2 (rc=$RC rail=$(test -f "$STATE_G1/rail-args.txt" && echo yes || echo no) reads=$(task_reads "$STATE_G1") stderr=$(tail -1 "$STATE_G1/intake-stderr.log" 2>/dev/null))"
 fi
@@ -2691,6 +2705,7 @@ fi
 STATE_G2="$(new_state g2)"
 write_task "$STATE_G2" "$(g_payload hetero-test-run-g2 "$SHA_KNOWN")"
 echo 99 > "$STATE_G2/body-null"
+echo 99 > "$STATE_G2/hub-fail"
 export OFFLOAD_INTAKE_RETRY_MS=0
 run_intake "$REPO_KNOWN" "$STATE_G2" "$STATE_G2/rail-args.txt"
 unset OFFLOAD_INTAKE_RETRY_MS
@@ -2728,6 +2743,50 @@ for case_tr in false true; do
     fail "g2c: truncated hub copy declined (rc=$RC comments=$(head -1 "$STATE_G2B/comments.jsonl" 2>/dev/null))"
   fi
 done
+
+# g2d: a full but stale local body is never parsed: the hub text wins. g2e: the hub
+# cannot be read -> declined, even though the local body looks complete.
+STATE_G2D="$(new_state g2d)"
+write_task "$STATE_G2D" "$(g_payload hetero-test-run-g2d "$SHA_KNOWN")"
+hub_message "$STATE_G2D" false
+write_task "$STATE_G2D" '{"schema":1,"kind":"stale local copy"}'
+run_intake "$REPO_KNOWN" "$STATE_G2D" "$STATE_G2D/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_G2D/rail-args.txt" ]; then
+  pass "g2d: the hub text is used, not the local body"
+else
+  fail "g2d: hub text over local body (rc=$RC stderr=$(tail -1 "$STATE_G2D/intake-stderr.log" 2>/dev/null))"
+fi
+STATE_G2E="$(new_state g2e)"
+write_task "$STATE_G2E" "$(g_payload hetero-test-run-g2e "$SHA_KNOWN")"
+echo 99 > "$STATE_G2E/hub-fail"
+export OFFLOAD_INTAKE_RETRY_MS=0
+run_intake "$REPO_KNOWN" "$STATE_G2E" "$STATE_G2E/rail-args.txt"
+unset OFFLOAD_INTAKE_RETRY_MS
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G2E/rail-args.txt" ] && grep -q 'cannot be read from the hub' "$STATE_G2E/comments.jsonl" 2>/dev/null \
+    && [ "$(task_reads "$STATE_G2E")" -eq 3 ]; then
+  pass "g2e: hub unreadable -> declined after 2 retries, no local fallback"
+else
+  fail "g2e: hub unreadable declines (rc=$RC reads=$(task_reads "$STATE_G2E"))"
+fi
+
+# g7: a fetch error that echoes a password containing "@" loses the whole userinfo
+G7_CLONE="$WORK/g7-clone"
+make_repo "$G7_CLONE" >/dev/null
+git -C "$G7_CLONE" remote add origin "$WORK/no-such-origin.git"
+printf '%s\n' "fatal: unable to access 'https://user:pa@ss@example.com/repo'" > "$WORK/fetch-error"
+STATE_G7="$(new_state g7)"
+write_task "$STATE_G7" "$(g_payload hetero-test-run-g7 "$SHA_KNOWN")"
+export OFFLOAD_INTAKE_FETCH_RETRY_MS=0
+INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G7_CLONE" "$STATE_G7" "$STATE_G7/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+unset OFFLOAD_INTAKE_FETCH_RETRY_MS
+rm -f "$WORK/fetch-error"
+if grep -q "https://example.com/repo" "$STATE_G7/comments.jsonl" 2>/dev/null \
+    && ! grep -qE 'ss@example|user:pa' "$STATE_G7/comments.jsonl" "$STATE_G7/intake-stderr.log" 2>/dev/null; then
+  pass "g7: userinfo is removed up to the last @"
+else
+  fail "g7: userinfo redaction (comments=$(head -1 "$STATE_G7/comments.jsonl" 2>/dev/null))"
+fi
 
 # g3: the base is missing on the first fetch and the sender pushes it before the second
 # -> the retry sees it and the dispatch runs. Old code fetched once and declined.

@@ -26,15 +26,11 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      (`Fleet-Task: <26-char uppercase alnum id>`, optionally followed by
 //      ` (put this line as a git trailer on commits for this task)`): that exact line,
 //      at most one, is skipped before taking the payload line, and its id must equal
-//      the task being accepted. A `body` AND `description` that are both not
-//      non-empty strings is the courier answering before the text has landed (the
-//      sender posts the ticket and the local store fills in seconds later), so the
-//      read is repeated — at most 2 re-reads, 5 s apart, OFFLOAD_INTAKE_RETRY_MS
-//      overriding the wait. Each empty read first asks the hub for the dispatch message
-//      (`fleet message verify <task> --json`, `.content`), and only a still-empty body
-//      is declined, as
-//      `task body is empty in this host's courier …; this is not a truncated
-//      payload`. Unreadable task, no parseable payload
+//      the task being accepted. The task text is read ONLY from the hub's copy of the dispatch message
+//      (`fleet message verify <task> --json`, `.content`); this host's `body` is never
+//      parsed. A failed or truncated hub read is retried — at most 2 more reads, 5 s apart,
+//      OFFLOAD_INTAKE_RETRY_MS overriding the wait — and then declined with the reason.
+//      Unreadable task, no parseable payload
 //      line, `schema != 1`, an unknown `kind`, or a missing required field is a
 //      DECLINE: the reason is written on the task and exit is 2, and neither a rail
 //      nor a gate run is ever started. Two kinds share this envelope and the repo
@@ -156,12 +152,12 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //   OFFLOAD_INTAKE_DISPATCH_BIN (default <this dir>/dispatch-hetero.sh) ·
 //   OFFLOAD_INTAKE_REPO_ROOT (default: the git root of the cwd) ·
 //   OFFLOAD_INTAKE_GATE_TIMEOUT (per-command gate deadline, seconds; default 1800) ·
-//   OFFLOAD_INTAKE_RETRY_MS (empty-body re-read wait, ms; default 5000 — tests use 0) ·
+//   OFFLOAD_INTAKE_RETRY_MS (hub re-read wait, ms; default 5000 — tests use 0) ·
 //   OFFLOAD_INTAKE_FETCH_RETRY_MS (base-not-here fetch wait, ms; default 20000 — tests
 //   use 0).
 // Test: scripts/offload-intake.test.sh (fake fleet + fake rail stubs; rail happy
 // path, wrong-kind decline, unknown-repo decline, gate pass / gate fail / gate
-// unknown-repo / gate non-hex-commit decline, empty-body re-read, base-pushed-late
+// unknown-repo / gate non-hex-commit decline, hub text / re-read, base-pushed-late
 // fetch retry) and
 // hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh (the
 // ctl side end-to-end: the fake fleet hands the payload to this real adapter).
@@ -276,7 +272,7 @@ function sleepMs(ms) {
 // git's error text can echo the remote's userinfo back, and a decline reason goes on
 // the task: `://user:pass@host` never leaves the host.
 function redactCredentials(s) {
-  return String(s === undefined || s === null ? '' : s).replace(/:\/\/[^/\s@]*@/g, '://');
+  return String(s === undefined || s === null ? '' : s).replace(/:\/\/[^/\s]*@/g, '://');
 }
 
 function retryMs(envName, raw, dflt, hi) {
@@ -432,11 +428,8 @@ function taskObject(doc) {
   return doc && typeof doc.task === 'object' && doc.task !== null ? doc.task : doc;
 }
 
-// This host's courier can answer a task show before the posted text has landed:
-// `body` and `description` come back empty or null while the title is already there.
-// That reads exactly like a truncated payload from the outside, so the caller re-reads
-// (BODY_REREADS times) before believing it, and declines with a reason that says which
-// of the two it was.
+// BODY_REREADS: how often a failed hub read of the task text is retried. bodyMissing only
+// words the decline: it tells an empty local copy apart from a plain hub failure.
 const BODY_REREADS = 2;
 
 function bodyMissing(t) {
@@ -1426,11 +1419,11 @@ function main() {
   if (args.length !== 1 || !cleanToken(args[0])) usage();
   const taskId = args[0];
 
-  // 1) read the task + payload. An empty body is usually the courier answering before
-  // the posted text has landed, so re-read before believing it; a body that stays
-  // empty is named as such, never as a truncated payload.
+  // 1) read the task + payload. The text comes ONLY from the hub's copy of the dispatch
+  // message (`fleet message verify`): this host's copy can be empty, cut or stale. A failed
+  // hub read is retried; after that it declines, never falling back to the local text.
   let t = null;
-  let hubWhy = '';
+  let hub = { text: null, why: '' };
   for (let read = 0; ; read += 1) {
     const show = fleet(['task', 'show', taskId, '--json'], 30000);
     if (show.error || show.rc !== 0) {
@@ -1438,24 +1431,18 @@ function main() {
     }
     const doc = parseTaskShow(show.out);
     if (!doc) decline(taskId, null, `fleet task show ${taskId} returned no parseable JSON task document`);
-    const obj = taskObject(doc);
-    if (!obj) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
-    t = obj;
-    if (!bodyMissing(t)) break;
-    const hub = textFromHub(taskId);
-    if (hub.text) {
-      t = { ...t, body: hub.text };
-      break;
-    }
-    hubWhy = hub.why;
-    if (read >= BODY_REREADS) break;
-    process.stderr.write(`offload-intake: task ${taskId} carries no body yet on read ${read + 1}; re-reading in ${bodyRetryMs()} ms\n`);
+    t = taskObject(doc);
+    if (!t) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
+    hub = textFromHub(taskId);
+    if (hub.text || read >= BODY_REREADS) break;
+    process.stderr.write(`offload-intake: task ${taskId}: no text from the hub on read ${read + 1} (${hub.why}); retrying in ${bodyRetryMs()} ms\n`);
     sleepMs(bodyRetryMs());
   }
-  if (bodyMissing(t)) {
-    decline(taskId, null, `task body is empty in this host's courier (the local message store dropped it or never had it); this is not a truncated payload; fleet message verify gave no text either (${hubWhy})`);
+  if (!hub.text) {
+    const local = bodyMissing(t) ? "task body is empty in this host's courier (this is not a truncated payload) and " : '';
+    decline(taskId, null, `${local}the original task text cannot be read from the hub (fleet message verify: ${hub.why})`);
   }
-  const got = payloadFromTask(t, taskId);
+  const got = payloadFromTask({ body: hub.text }, taskId);
   if (!got.ok) decline(taskId, null, got.reason);
   const p = got.payload;
   // Identify OUR kind BEFORE any check can decline (MUST-FIX schema-decline-left-open):

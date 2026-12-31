@@ -130,8 +130,11 @@ function probe(e) {
   if (process.env.DISPATCH_ENTRY_PROBE === 'off') return true;
   const p = e.local ? run(process.execPath, [path.join(__dirname, 'lib/endpoint-probe.js'), '--endpoint', e.endpoint, '--model', e.model]) : run(process.execPath, [path.join(__dirname, 'lib/engine-preflight.js'), '--candidate', `${e.runner}:${e.model}`]);
   let data = {}; try { data = JSON.parse(p.stdout); } catch {}
-  const unavailable = e.local ? ['unreachable', 'busy'].includes(data.decision) || data.class === 'endpoint_auth_refused' : p.status === 3;
-  if (unavailable) console.log(`警告：${e.name} 不可用：${data.skipped?.[0]?.reason || data.decision || data.class || 'preflight'}`);
+  // A seat the resolver cannot make ready never starts; three of them used to spend every attempt
+  // before the cloud seats got a turn (01MB00GJ5G8D285VQTNG9QSSMZ).
+  const notReady = e.local && data.decision === 'skipped' && /^endpoint not ready/.test(data.reason || '');
+  const unavailable = e.local ? notReady || ['unreachable', 'busy'].includes(data.decision) || data.class === 'endpoint_auth_refused' : p.status === 3;
+  if (unavailable) console.log(`警告：${e.name} 不可用：${data.skipped?.[0]?.reason || (notReady && data.reason) || data.decision || data.class || 'preflight'}`);
   return !unavailable;
 }
 function sandbox(repo, base, commands) {

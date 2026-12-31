@@ -39,6 +39,13 @@ test('an alias in a pool at 100% with the reset ahead is not picked', async () =
   assert.equal((await pickWith([POOL(['a'], { seven_day_pct: 100 })])).out, 'b class=ok used=0.5 source=snapshot\n');
 });
 
+test('a stale or expired read at 100% with the reset ahead still excludes', async () => {
+  for (const over of [{ stale: true }, { read_expired: true }]) {
+    const got = await pickWith([POOL(['a'], Object.assign({ seven_day_pct: 100 }, over))]);
+    assert.equal(got.out, 'b class=ok used=0.5 source=snapshot\n', JSON.stringify(over));
+  }
+});
+
 test('every alias used up: nothing is picked', async () => {
   const got = await pickWith([POOL(['a', 'b'], { used_up: true })]);
   assert.equal(got.code, 3);
@@ -54,7 +61,6 @@ test('an unreadable table, no matching alias, or a row that does not say used up
     mixed_pool: [POOL(['a'], { used_up: true, mixed_accounts: ['x'] })],
     reset_passed: [POOL(['a'], { seven_day_pct: 100, seven_day_resets_at_ms: NOW - 1 })],
     flag_reset_passed: [POOL(['a'], { used_up: true, used_up_resets_at_ms: NOW - 1 })],
-    stale_full: [POOL(['a'], { seven_day_pct: 100, stale: true })],
     below_full: [POOL(['a'], { seven_day_pct: 99 })],
   };
   for (const [name, rows] of Object.entries(cases)) {

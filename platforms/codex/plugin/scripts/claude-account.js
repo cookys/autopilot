@@ -423,7 +423,8 @@ function observationAgeS(rows, nowMs) {
 }
 
 // Local aliases the fleet quota table marks used up. A pool row lists the aliases that share its quota, so the match is by
-// exact alias. Used up: `used_up`, or a weekly reading at 100% whose reset is still ahead. This only ever ADDS exclusions:
+// exact alias. Used up: `used_up`, or a weekly reading at 100% whose reset is still ahead — a stale one too, as in
+// quota-table weeklyFullMap: a full week does not come back before its reset. This only ever ADDS exclusions:
 // no fleet, a bad answer, a mixed pool or no matching alias leaves the pick input exactly as the local snapshots give it.
 const FLEET_POOL_TIMEOUT_MS = 5000;
 
@@ -446,8 +447,7 @@ function fleetUsedUpAliases(ctx, nowMs) {
     if (Array.isArray(row.mixed_accounts) && row.mixed_accounts.length > 0) continue;
     const flagged = row.used_up === true
       && !(Number.isFinite(row.used_up_resets_at_ms) && row.used_up_resets_at_ms <= nowMs);
-    const full = row.seven_day_pct >= 100 && row.stale !== true && row.read_expired !== true
-      && ahead(row.seven_day_resets_at_ms);
+    const full = row.seven_day_pct >= 100 && ahead(row.seven_day_resets_at_ms);
     if (flagged || full) for (const alias of row.aliases) out.add(alias);
   }
   return out;

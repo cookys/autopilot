@@ -11,9 +11,9 @@ for f in dispatch-refill.sh lane-launch.sh pm-accept-drain.sh refill-adapter.sh 
   assert_eq "$bad" "" "$f: no fleet output piped directly into node"
 done
 
-# 2. _digest_node_note: rc >= 128 records the last 3 known abort lines; rc 1 is silent.
+# 2. _digest_node_note: rc >= 128 records the last 3 known abort phrases; rc 1 is silent.
 extract_fn() { sed -n "/^$1() {/,/^}/p" "$REPO_ROOT/scripts/dispatch-hetero.sh"; }
-printf '%s\n' "double free or corruption (0)" "preload TOKEN=not-a-real-value" "free(): invalid pointer" "corrupted size vs. prev_size" "double free or corruption (fasttop)" "trailing-text" > "$TEST_TMP/node-err.txt"
+printf '%s\n' "double free or corruption (0)" "preload TOKEN=not-a-real-value" "free(): invalid pointer" "corrupted size vs. prev_size" "FATAL ERROR: TOKEN=not-a-real-value" "trailing-text" > "$TEST_TMP/node-err.txt"
 {
   printf 'unset MANIFEST_FILE\n'
   extract_fn _digest_lock_note
@@ -22,11 +22,11 @@ printf '%s\n' "double free or corruption (0)" "preload TOKEN=not-a-real-value" "
 } > "$TEST_TMP/digest-node-note.sh"
 out=$(bash "$TEST_TMP/digest-node-note.sh" "$TEST_TMP/node-err.txt" 134 2>&1 >/dev/null) || true
 assert_contains "$out" "rc 134" "node abort records rc 134"
-assert_contains "$out" "free(): invalid pointer" "node abort keeps the last 3 known lines (1)"
-assert_contains "$out" "corrupted size vs. prev_size" "node abort keeps the last 3 known lines (2)"
-assert_contains "$out" "double free or corruption (fasttop)" "node abort keeps the last 3 known lines (3)"
-assert_not_contains "$out" "corruption (0)" "node abort drops known lines before the last 3"
-assert_not_contains "$out" "not-a-real-value" "node abort drops text that is not an abort message"
+assert_contains "$out" "free(): " "node abort keeps the last 3 known lines (1)"
+assert_contains "$out" "corrupted size" "node abort keeps the last 3 known lines (2)"
+assert_contains "$out" "FATAL ERROR:" "node abort keeps the last 3 known lines (3)"
+assert_not_contains "$out" "double free" "node abort drops known lines before the last 3"
+assert_not_contains "$out" "not-a-real-value" "node abort drops the variable text after or outside a known phrase"
 assert_not_contains "$out" "trailing-text" "node abort drops trailing unknown text"
 out1=$(bash "$TEST_TMP/digest-node-note.sh" "$TEST_TMP/node-err.txt" 1 2>&1 >/dev/null) || true
 assert_eq "$out1" "" "rc 1 parse failure stays silent"

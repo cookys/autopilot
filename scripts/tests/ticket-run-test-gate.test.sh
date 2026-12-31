@@ -314,7 +314,8 @@ STATE_L="$TEST_TMP/state-l.json"
 TICKET_RUN_TEST_GATE_TIMEOUT=60 run_gate "$WORK" "$STATE_L"
 EMPTY_SUITES="$FAST_SUITES"
 SCRIPT="$FULL_SCRIPT"
-assert_eq "$TICKET_RC" "124" "no custom gate: default limit still applies"
+assert_eq "$TICKET_RC" "1" "no custom gate: red exits 1 (unchanged)"
+assert_eq "$(detail_field "$(cat "$STATE_L")" tests_rc)" "124" "no custom gate: default limit still applies"
 assert_eq "$(jfield "$(cat "$STATE_L")" terminal)" "red" "no custom gate: terminal red"
 
 finalize_test

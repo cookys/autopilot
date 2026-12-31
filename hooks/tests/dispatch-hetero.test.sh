@@ -763,6 +763,25 @@ assert_eq "" "$(git -C "$SBX" log -1 --pretty='%(trailers:key=Fleet-Task,valueon
 assert_eq "1" "$(git -C "$SBX" show feat/codex-no-commit:codex_uncommitted.txt | grep -c '^isolated$')" \
   "managed Codex implementer runs exactly once through an isolated child CODEX_HOME"
 
+# 5f3. BL-0487: the wrapper commit body carries the brief title (redacted) and the diffstat; subject unchanged.
+TITLE_BRIEF="$TEST_TMP/title-brief.md"
+TITLE_MAIL="$(printf 'someone%sacme-widgets.io' @)"   # built at runtime; reserved example domains are not redacted
+TITLE_HOME="$(printf '/%s/someone' home)"               # built at runtime, same reason
+printf '# Fix the widget, ask %s about %s/notes\n\n%s\n' "$TITLE_MAIL" "$TITLE_HOME" "$(cat "$PROMPT")" > "$TITLE_BRIEF"
+OUT="$( (
+  cd "$SBX"
+  CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
+    CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-title.log" CODEX_THREAD_ID=controller-thread \
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
+    --branch feat/codex-brief-title --prompt-file "$TITLE_BRIEF" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+) 2>&1 )"; EXIT=$?
+assert_eq "0" "$EXIT" "wrapper commit with a titled brief exits 0"
+assert_eq "dispatch-hetero(codex): edits on feat/codex-brief-title" "$(git -C "$SBX" log -1 --pretty=%s feat/codex-brief-title)" "titled brief keeps the wrapper subject"
+TITLE_BODY="$(git -C "$SBX" log -1 --pretty=%b feat/codex-brief-title)"
+assert_contains "$TITLE_BODY" "任務書標題：Fix the widget, ask <email> about " "wrapper commit body names the brief title"
+assert_contains "$TITLE_BODY" "1 file changed" "wrapper commit body carries the diffstat"
+assert_eq "0" "$(printf '%s' "$TITLE_BODY" | grep -cE "acme-widgets|$TITLE_HOME")" "brief title is redacted before it enters the commit"
+
 # 5g. wrapper-commit identity fallback covers author-only environments too.
 # `git commit` needs both author and committer identity; an author env alone is
 # not enough when HOME has no git config.

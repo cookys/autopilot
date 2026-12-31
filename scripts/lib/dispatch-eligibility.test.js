@@ -316,3 +316,71 @@ test('show details refuse explicit denials and invalid task shells for every mar
     optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow({ task: { body: 'ok' } }) },
   })).ok, true)
 })
+
+// ---- flow4 A (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N): the pin is judged by the SAME verdict ----
+const { pinnedEligibility, countOptin } = require('./dispatch-eligibility.js')
+const PIN_ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+const pinCtx = (over) => ({ refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: CTX.nowMs, optin: { list: new Map(), listStatus: 'ok' }, ...over })
+const shownRow = (over) => ({ task_id: PIN_ID, state: 'open', title: 'plain', body: 'do the thing', waiting_on: null, ...over })
+
+test('ownHeld is the only pin relaxation: task_accepted and running pass, other states do not', () => {
+  for (const state of ['task_accepted', 'running']) {
+    assert.equal(eligibilityVerdict(row({ state }), CTX).reason, 'state_not_pickable')
+    assert.equal(eligibilityVerdict(row({ state }), { ...CTX, ownHeld: true }).ok, true)
+    assert.equal(eligibilityVerdict(row({ state, to: 'other--seat' }), { ...CTX, ownHeld: true }).reason, 'pinned_to_other_seat')
+    assert.equal(eligibilityVerdict(row({ state, waiting_on: 'task:x' }), { ...CTX, ownHeld: true }).reason, 'waiting_on')
+  }
+  assert.equal(eligibilityVerdict(row({ state: 'result_reported' }), { ...CTX, ownHeld: true }).reason, 'state_not_pickable')
+})
+
+test('pinnedEligibility gives the queue verdict for the same ticket', () => {
+  const cases = [
+    { title: '長期用量收件 不可派' },
+    { title: '刪分支 feat/x' },
+    { title: '重啟線上服務' },
+    { title: 'Escalation: template' },
+    { to: 'other--seat' },
+    { size: 'XL' },
+    { refill_ok: false },
+    {},
+  ]
+  for (const over of cases) {
+    const q = row(over)
+    const shown = shownRow(over)
+    const scan = eligibilityVerdict(q, pinCtx({ optin: { list: new Map(), listStatus: 'ok', show: () => shown } }))
+    const pin = pinnedEligibility(shown, q, pinCtx({}))
+    assert.deepEqual([pin.ok, pin.reason, pin.detail], [scan.ok, scan.reason, scan.detail], JSON.stringify(over))
+  }
+})
+
+test('pinnedEligibility judges the live state and wait from show, the mark from the queue row', () => {
+  assert.equal(pinnedEligibility(shownRow({ state: 'result_reported' }), row({}), pinCtx({})).reason, 'state_not_pickable')
+  assert.equal(pinnedEligibility(shownRow({ waiting_on: 'task:x' }), row({}), pinCtx({})).reason, 'waiting_on')
+  assert.equal(pinnedEligibility(shownRow({ state: 'running' }), row({ state: 'open' }), pinCtx({})).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: true }), row({ refill_ok: false }), pinCtx({})).reason, 'no_refill_optin')
+  // no queue row: the show row is the row and the mark source
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: false }), null, pinCtx({})).reason, 'no_refill_optin')
+  assert.equal(pinnedEligibility(shownRow({}), null, pinCtx({})).ok, true)
+})
+
+test('pinnedEligibility fails closed on unreadable show or queue; manual skips opt-in only', () => {
+  assert.equal(pinnedEligibility(null, row({}), pinCtx({})).reason, 'show_unreadable')
+  assert.equal(pinnedEligibility({ task: {} }, row({}), pinCtx({})).reason, 'show_unreadable')
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: true }), null, pinCtx({ queueUnreadable: true })).reason, 'no_refill_optin')
+  assert.equal(pinnedEligibility(shownRow({}), null, pinCtx({ queueUnreadable: true, manual: true })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ title: '重啟' }), row({ title: '重啟' }), pinCtx({ manual: true })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting' }), row({}), pinCtx({ manual: true })).reason, 'state_waiting')
+})
+
+test('pinnedEligibility applies the repeat-failure history (not for manual)', () => {
+  const history = ['x', 'x']
+  const v = pinnedEligibility(shownRow({}), row({}), pinCtx({ history }))
+  assert.deepEqual([v.reason, v.detail], ['stuck_repeat_failure', 'x'])
+  assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history: ['x', 'y'] })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history, manual: true })).ok, true)
+})
+
+test('countOptin counts in+unmarked as marked, out+weird as skipped', () => {
+  const rows = [row({ refill_ok: true }), row({}), row({ refill_ok: false }), row({ refill_ok: 'true' }), null, { id: 'short' }]
+  assert.deepEqual(countOptin(rows, new Map()), { marked: 2, skipped: 2 })
+})

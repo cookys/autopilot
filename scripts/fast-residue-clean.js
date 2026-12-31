@@ -951,11 +951,12 @@ function main() {
   } catch { rootOk = false; }
   if (!rootOk) { process.stderr.write(`fast-residue-clean: --root is not a directory: ${opts.root}\n`); releaseLock(); process.exit(1); }
 
+  // Taken before discovery: the stamp must not move past anything this walk could have missed.
+  const realStartedAt = Date.now();
   const { found, scanErrors: discoveryErrors } = discover(opts.root, opts.maxDepth);
   scanErrors.push(...discoveryErrors);
 
   const incremental = opts.sinceStamp !== null;
-  const realStartedAt = Date.now();
   let now = realStartedAt;
   if (incremental && process.env.FRC_NOW_MS !== undefined) {
     const parsed = Number(process.env.FRC_NOW_MS);

@@ -622,9 +622,9 @@ function main(argv) {
     if (argv[i] === '--allow') allowFile = argv[++i];
     else if (argv[i] === '--source-paths') {
       sourcePathsMode = true;
-      i += 1;
-      while (i < argv.length && !argv[i].startsWith('-')) { sourcePaths.push(argv[i]); i += 1; }
-      i -= 1;
+      // Every remaining argument is a path, also one that starts with '-'.
+      sourcePaths.push(...argv.slice(i + 1));
+      break;
     }
     else if (argv[i] === '--categories') categoriesOnly = true;
     else if (argv[i] === '--host-facts') hostFactsMode = 'on';

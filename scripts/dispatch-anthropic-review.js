@@ -764,13 +764,15 @@ async function main() {
   // 來源檔在席位記憶目錄或對話紀錄底下：不送外部引擎。lib/outbound-secret-scan.js 的
   // privateSourcePath（直接 require 的函式，見上方 outboundScan）；三個輸入檔路徑都查
   // （沒給的略過），命中走既有前置失敗（diePrecondition，error 含路徑）。
-  if (outboundScan && typeof outboundScan.privateSourcePath === 'function') {
-    for (const _osp of [args.diffFile, args.specFile, args.promptFile]) {
-      if (!_osp) continue;
-      const _hit = outboundScan.privateSourcePath(_osp);
-      if (_hit) {
-        failPrecondition(`outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：${_hit}`);
-      }
+  // 檢查函式不在（掃描檔遺失或太舊）就不送，和其他五個入口一致。
+  if (!outboundScan || typeof outboundScan.privateSourcePath !== 'function') {
+    failPrecondition('outbound-secret-scan: privateSourcePath unavailable, source paths cannot be checked');
+  }
+  for (const _osp of [args.diffFile, args.specFile, args.promptFile]) {
+    if (!_osp) continue;
+    const _hit = outboundScan.privateSourcePath(_osp);
+    if (_hit) {
+      failPrecondition(`outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：${_hit}`);
     }
   }
 

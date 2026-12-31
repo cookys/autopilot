@@ -271,6 +271,13 @@ assert_not_contains "$PS_OUT" "$GHP" "privsrc: token text never printed"
 ln -s "$PS_MEM" "$PS_ROOT/x/ok/link.md"
 node "$SCAN" --source-paths "$PS_ROOT/x/ok/link.md" >/dev/null 2>&1
 assert_eq "1" "$?" "privsrc: a symlink into the memory dir exits 1"
+# '-' 開頭的檔名也是路徑，不是旗標：指進記憶目錄的要擋，一般檔要過。
+ln -s "$PS_MEM" "$PS_ROOT/x/ok/-h"
+( cd "$PS_ROOT/x/ok" && node "$SCAN" --source-paths a.md -h ) >/dev/null 2>&1
+assert_eq "1" "$?" "privsrc: a dash-named symlink into the memory dir exits 1"
+printf 'just prose\n' > "$PS_ROOT/x/ok/-notes.md"
+( cd "$PS_ROOT/x/ok" && node "$SCAN" --source-paths -notes.md ) >/dev/null 2>&1
+assert_eq "0" "$?" "privsrc: an ordinary dash-named file exits 0"
 
 # 題二（真跑）：dispatch-hetero.sh --prompt-file 指到記憶檔，要在啟動引擎前失敗，
 # 錯誤含路徑，且沒有開出工作樹。

@@ -282,7 +282,13 @@ function hangar(c, { changed, mergeBase }) {
   const branch = c.tree('branch', c.a.sha);
   if (!branch) return notRun('驗證用的副本開不出來');
   const list = c.a.list ? ['--list'] : [];
-  const r = c.sh(branch, ['bash', 'bin/tests-affected.sh', '--base', mergeBase, ...list]);
+  // hangar's runner opens its own bwrap, which cannot start inside ours. HANGAR_TESTS_ISOLATED is its
+  // marker for "already isolated"; it still checks the pid namespace itself and refuses otherwise.
+  // A user-local bats install keeps its programs in one directory, which empty homes hide.
+  const bats = path.join(os.userInfo().homedir, '.local', 'libexec', 'bats-core');
+  const tools = { ro: fs.existsSync(bats) ? [bats] : [] };
+  const inside = { HANGAR_TESTS_ISOLATED: '1' };
+  const r = c.sh(branch, ['bash', 'bin/tests-affected.sh', '--base', mergeBase, ...list], inside, tools);
   const selected = [...r.out.matchAll(/^SELECT (\S+) <- /gm)].map((m) => m[1]);
   const unmapped = [...r.out.matchAll(/^挑不到: (\S+) /gm)].map((m) => m[1]);
   const extra = { selected };
@@ -290,6 +296,9 @@ function hangar(c, { changed, mergeBase }) {
   if (timedOut(r.rc) || r.rc === 4) return notRun('逾時', extra);
   if (/missing-dependency: bats|bats-core\/bats'?: No such file|\bbats: (command )?not found/.test(r.out)) return notRun(`隔離環境裡沒有 bats（單 01MB6KY1），選到的 ${selected.length} 支沒跑`, extra);
   const t = parseTap(r.out);
+  if (selected.length && !t.files.length && !t.passed && !t.red.length && /^bwrap: .*(namespace|not permitted)|^run-tests: isolation:/im.test(r.out)) {
+    return notRun(`hangar 的測試要自己開隔離，這裡開不了（選到的 ${selected.length} 支沒跑）`, extra);
+  }
   if (!selected.length) {
     if (r.rc === 0 && /^format check: no \[ERROR\]/m.test(r.out)) return verdict('syntax_only', '只查了語法（純文件，只過格式檢查）', extra);
     return syntax(c, changed, unmapped.length ? `${unmapped.length} 個改動檔挑不到測試` : `選題工具 rc=${r.rc}`, extra);
@@ -302,7 +311,7 @@ function hangar(c, { changed, mergeBase }) {
     let base = { why: '副本開不出來' };
     const there = baseTree ? selected.filter((f) => fs.existsSync(path.join(baseTree.dir, f))) : [];
     if (there.length) {
-      const second = c.sh(baseTree, ['bash', 'bin/run-tests.sh', '--only', ...there]);
+      const second = c.sh(baseTree, ['bash', 'bin/run-tests.sh', '--only', ...there], inside, tools);
       const was = parseTap(second.out);
       base = was.files.length ? { red: was.red } : { why: timedOut(second.rc) ? '逾時' : `rc=${second.rc}` };
     } else if (baseTree) base = { red: [] };

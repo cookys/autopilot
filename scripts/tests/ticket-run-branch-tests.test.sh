@@ -156,6 +156,12 @@ EOF
 commit "$HG" green
 assert_contains "$(report "$HG")" '測試過（2 題）' 'hangar: counted cases'
 cat > "$HG/mode" <<'EOF'
+[ "${HANGAR_TESTS_ISOLATED:-}" = 1 ] || exit 9
+printf 'SELECT tests/a.bats <- x (name)\nok 1 one\n# file tests/a.bats elapsed 1s\n'
+EOF
+commit "$HG" marker
+assert_contains "$(report "$HG")" '測試過（1 題）' 'hangar: told it is already isolated'
+cat > "$HG/mode" <<'EOF'
 echo 'SELECT tests/a.bats <- x (name)'
 echo "env: '/h/.local/libexec/bats-core/bats': No such file or directory"
 echo '# file tests/a.bats elapsed 0s'
@@ -163,5 +169,12 @@ exit 1
 EOF
 commit "$HG" broken-bats
 assert_contains "$(report "$HG")" '沒驗到：隔離環境裡沒有 bats' 'hangar: a broken bats wrapper is not a red'
+cat > "$HG/mode" <<'EOF'
+echo 'SELECT tests/a.bats <- x (name)'
+echo 'bwrap: No permissions to create a new namespace, likely because the kernel does not allow it.'
+exit 1
+EOF
+commit "$HG" nested-bwrap
+assert_contains "$(report "$HG")" '沒驗到：hangar 的測試要自己開隔離' 'hangar: a nested sandbox that cannot start is not a run'
 
 finalize_test

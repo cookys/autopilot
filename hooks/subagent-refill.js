@@ -6,11 +6,14 @@
 //  - Default-on (Tier A): PreToolUse(Agent|Task) registers the brief's Fleet-Task; SubagentStart reads local files only
 //    and queues `fleet child start` in the write outbox (scripts/lib/fleet-write-outbox.js); SubagentStop queues
 //    `fleet child end` in the same outbox so start and end keep their order.
-//  - Opt-in sub-stem `subagent-refill-hint` (default-off; enable via ~/.autopilot/config.json
-//    `{"hooks":{"subagent-refill-hint":true}}` or `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`): when enabled, SubagentStop
+//  - Refill hints are default-on (sub-stem `subagent-refill-hint`): SubagentStop
 //    computes a refill from cached console, writes pending.json and queues a hint in the parent session's advisory
 //    queue (hooks/lib/tri-state.js hint; advisory-relay hands it over on the next UserPromptSubmit), and
 //    PreToolUse(Agent|Task) delivers any leftover pending refill or queued pressure stop as additionalContext.
+//    Turn them off with env `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=0|false|off|no` (trimmed, case-insensitive), or
+//    persistently with ~/.autopilot/config.json `{"hooks":{"subagent-refill-hint":false}}` (`0`/`"off"`/`"no"` work
+//    too). `1|true|on|yes` forces them on regardless of the config file; an empty, unset or unrecognised env value
+//    defers to the config file, and an absent or unreadable config means on.
 //  - The Stop / UserPromptSubmit / PostToolUse code paths below are kept for a harness that still sends those events;
 //    on Stop every former `decision: block` is a hint in the advisory queue (reminder class, docs/dev/hook-gate-classes.md).
 // Former description (delivery now happens as stated above):
@@ -69,7 +72,7 @@
 // - Subagent concurrency is capped at eight. Start children only for ready work. Seats can finish a
 //   turn with unused capacity. This hook has no Stop registration and never blocks a Stop.
 // - Claude Code: can run this hook (default-on PreToolUse queue + SubagentStart child-start +
-//   SubagentStop child-end; refill hints opt-in via `subagent-refill-hint`).
+//   SubagentStop child-end; refill hints are default-on too, off via `subagent-refill-hint=false`).
 // - Grok: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop verified (grok 1.0.67 event log).
 //   SubagentStart and SubagentStop are not in that verified set, and autopilot hooks.json execution is
 //   not verified. The PreToolUse queue can run on a native Grok hook file; child-start/stop pairing is a gap.
@@ -91,10 +94,26 @@ const TEN_MIN_MS = 10 * 60 * 1000;
 const DELIVERED_TTL_MS = 120 * 1000;
 const CONSOLE_MAX_BUFFER = 64 * 1024 * 1024;
 
-const REFILL_HINT_OPT_IN = 'subagent-refill-hint';
+// Refill hints are default-on. The knob is only ever used to turn them off:
+//   - env `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT` (trimmed, lower-cased): `0`/`false`/`off`/`no` off;
+//     `1`/`true`/`on`/`yes` on; empty, unset or any other value falls through to the config file.
+//   - config `~/.autopilot/config.json` `hooks["subagent-refill-hint"]`: `false`, `0` or those same four
+//     off strings turn it off; absent, unreadable or corrupt means on.
+// `isEnabled` itself is untouched: no other hook changes behaviour.
+const REFILL_HINT_OFF = new Set(['0', 'false', 'off', 'no']);
+const REFILL_HINT_ON = new Set(['1', 'true', 'on', 'yes']);
 
 function refillHintEnabled() {
-  return require('./_shared/opt-in').isEnabled(REFILL_HINT_OPT_IN);
+  const env = String(process.env.AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT || '').trim().toLowerCase();
+  if (REFILL_HINT_OFF.has(env)) return false;
+  if (REFILL_HINT_ON.has(env)) return true;
+  try {
+    const cfg = require('./_shared/opt-in').readUserConfig();
+    const v = cfg && cfg.hooks ? cfg.hooks['subagent-refill-hint'] : undefined;
+    if (v === false || v === 0) return false;
+    if (typeof v === 'string' && REFILL_HINT_OFF.has(v.trim().toLowerCase())) return false;
+  } catch { /* unreadable or corrupt config: the hint stays on */ }
+  return true;
 }
 
 function disabled() {
@@ -752,7 +771,7 @@ function onSubagentStop(payload) {
   }
   // [要處理] first line: the one SubagentStop wake this hook may queue. Queueing after the child end and
   // child-task close (above) keeps the stop's bookkeeping intact; the hint itself is independent of the
-  // refill-hint opt-in and of the cached owner address.
+  // refill-hint switch and of the cached owner address.
   if (needsAction) {
     // This stop's wake budget is spent here: main() must not deliver a pending refill or a queued
     // pressure stop for it either — only this action hint may wake the parent (round-1 review).
@@ -2237,7 +2256,7 @@ function main(payloadArg) {
         noteToolLaunch(payload, 'pre');
         if (!reportOff()) onPreToolUse(payload);
         // Moved here from PostToolUse (C3): a pending refill left by SubagentStop and a queued pressure stop reach
-        // the parent when it is about to launch the next subagent (opt-in sub-stem `subagent-refill-hint`).
+        // the parent when it is about to launch the next subagent (sub-stem `subagent-refill-hint`, default-on).
         if (refillHintEnabled() && !payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
           try { deliver(payload, 'PreToolUse'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
           try { emitQueuedPressureStop(payload.session_id, 'PreToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
@@ -2266,7 +2285,7 @@ function main(payloadArg) {
     // pending refill or a queued pressure stop for either would queue a wake this stop may not have.
     if (payload.__background_alive || payload.__needs_action) return;
     // Moved here from PostToolUse / Stop (C3): the pending refill this stop just published, and any queued pressure
-    // stop, go to the parent session's advisory queue when opt-in sub-stem `subagent-refill-hint` is on. Local files only.
+    // stop, go to the parent session's advisory queue when sub-stem `subagent-refill-hint` is on (default-on). Local files only.
     if (refillHintEnabled()) {
       try { deliver(payload, 'SubagentStop'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
       try { emitQueuedPressureStop(payload.session_id, 'SubagentStop'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }

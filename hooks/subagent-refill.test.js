@@ -1477,7 +1477,7 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
+test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest leaves subagent-refill-hint out of opt_in_sub_stems', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const where = [];
   for (const [event, groups] of Object.entries(cfg)) {
@@ -1489,7 +1489,7 @@ test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreTo
   assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit']);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
-  assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');
+  assert.equal('subagent-refill-hint' in (manifest.opt_in_sub_stems || {}), false, 'subagent-refill-hint is default-on and no longer an opt-in sub-stem');
 });
 
 test('C3: Stop, UserPromptSubmit and PostToolUse are no-ops: no fleet process, no output, a pending file is left alone', () => {
@@ -1594,10 +1594,10 @@ test('C3: SubagentStart without a cached seat address spawns nothing (no whoami)
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('subagent-refill-hint OFF (default): child start/end and Fleet-Task registration still run, but no refill hint or PreToolUse additionalContext is produced', () => {
+test('subagent-refill-hint OFF (explicit): child start/end and Fleet-Task registration still run, but no refill hint or PreToolUse additionalContext is produced', () => {
   const sb = sandbox();
   const sid = 'sess-hint-off';
-  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '0', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
   const dir = path.dirname(pendingFile(sb, sid));
   fs.mkdirSync(dir, { recursive: true });
   // Pre-seed leftover pending refill and pressure stop queue; PreToolUse must NOT deliver them while hint is off.
@@ -1628,6 +1628,38 @@ test('subagent-refill-hint OFF (default): child start/end and Fleet-Task registr
   assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'SubagentStop must not write pending.json when hint is off');
   assert.deepEqual(hints(sb, sid), [], 'SubagentStop must not queue any refill advisory hint when hint is off');
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent-refill-hint ON (default): an empty env value and no config file still deliver the refill hint; config hooks.subagent-refill-hint=false turns it off', () => {
+  const sb = sandbox();
+  const sid = 'sess-hint-default';
+  const dfltEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '預設開', state: 'open' }], [{ agent_id: 'child-dflt', state: 'running' }], 1));
+  markStarted(sb, sid, 'child-dflt');
+  const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-dflt' }, dfltEnv);
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, '');
+  assert.deepEqual(outboxRows(sb).map((r) => r.argv.slice(0, 2).join(' ')), ['child end'], 'the child end still goes out on the default path');
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1, 'no config file and an empty env value means the refill hint is ON');
+  assert.match(got[0], new RegExp(`^\\[可開工提醒\\].*候選單 ${TASK}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+
+  // The same sandbox shape with the config file writing false: SubagentStop keeps its bookkeeping and drops the hint.
+  const sb2 = sandbox();
+  const sid2 = 'sess-hint-cfg-off';
+  fs.mkdirSync(path.join(sb2.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb2.home, '.autopilot/config.json'), JSON.stringify({ hooks: { 'subagent-refill-hint': false } }));
+  writeConsole(sb2, consoleDoc([{ task_id: TASK, title: '設定關掉', state: 'open' }], [{ agent_id: 'child-cfg-off', state: 'running' }], 1));
+  markStarted(sb2, sid2, 'child-cfg-off');
+  const stop2 = run(sb2, { hook_event_name: 'SubagentStop', session_id: sid2, agent_id: 'child-cfg-off' }, dfltEnv);
+  assert.equal(stop2.status, 0);
+  assert.equal(stop2.stdout, '');
+  assert.deepEqual(outboxRows(sb2).map((r) => r.argv.slice(0, 2).join(' ')), ['child end'], 'config false only drops the hint, not the child end');
+  assert.equal(fs.existsSync(pendingFile(sb2, sid2)), false, 'SubagentStop must not write pending.json when the config turns the hint off');
+  assert.deepEqual(hints(sb2, sid2), [], 'config hooks.subagent-refill-hint=false suppresses the refill hint');
+  fs.rmSync(sb2.root, { recursive: true, force: true });
 });
 
 test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND delivers refill hint; PreToolUse delivers leftover hint', () => {
@@ -1755,7 +1787,7 @@ test('subagent-refill-hint off -> on: a 1-minute-old pending.json from while hin
   fs.mkdirSync(dir, { recursive: true });
   const preSwitchTask = '01REFILLTASK000000000000P1';
   const postSwitchTask = '01REFILLTASK000000000000P2';
-  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '0', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
   const onEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
 
   // Step 1: Hook runs while subagent-refill-hint is OFF, recording enabled:false in hint-switch.json.

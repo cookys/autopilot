@@ -1106,21 +1106,67 @@ resolve_engine() { # <engine-name>
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
-# The local a3b engine identity refill's default path rides (scripts/lib/routing-table.json
-# implementer_engines qwen4-35b-a3b: model qwen4-a3b, runner cc-shim, endpoint qwen4_35b_local,
-# resolver `local: true`). The engine_unavailable retreat (below) fires ONLY when BOTH hold:
+# The model-table read behind the local-seat identity (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH):
+# ONE `model-pool.js local-seat` read (empty name = the table's default seat) per process.
+#   IMPL_POOL_SEAT_STATUS=table   the table is readable; IMPL_POOL_SEAT_MODEL is its default seat's model
+#   IMPL_POOL_SEAT_STATUS=none    the table is readable but carries no local seat at all
+#   IMPL_POOL_SEAT_STATUS=builtin the table is unreadable — every literal stays exactly as before
+IMPL_POOL_SEAT_STATUS=""
+IMPL_POOL_SEAT_MODEL=""
+IMPL_POOL_SEAT_READ=0
+impl_pool_read_seat_once() {
+  if [ "${IMPL_POOL_SEAT_READ:-0}" -eq 1 ]; then return 0; fi
+  IMPL_POOL_SEAT_READ=1
+  local out
+  out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || out="builtin"
+  case "$out" in
+    builtin) IMPL_POOL_SEAT_STATUS="builtin"; IMPL_POOL_SEAT_MODEL="" ;;
+    none)    IMPL_POOL_SEAT_STATUS="none";    IMPL_POOL_SEAT_MODEL="" ;;
+    table*)  IMPL_POOL_SEAT_STATUS="table"
+             IMPL_POOL_SEAT_MODEL="$(printf '%s' "$out" | awk -F'\t' '{print $2}')" ;;
+    *)       IMPL_POOL_SEAT_STATUS="builtin"; IMPL_POOL_SEAT_MODEL="" ;;
+  esac
+}
+
+# The local a3b engine identity refill's default path rides. The engine_unavailable retreat
+# (below) fires ONLY when BOTH hold:
 #   - local execution: the resolver's own `local` flag is not false, and the runner is a local
 #     seat (cc-shim is the fleet's local shim runner; `local`/qwen are the resolver's local
 #     names). A remote runner is never this seat, whatever its model says.
-#   - the resolved A3B identity: the model is EXACTLY one of the engine's served identities.
+#   - the resolved local-seat identity: when the model table is READABLE, "that local seat" is
+#     the table's default seat (local-seat, empty name) or a name riding its row —
+#     `local-seat <impl_model>` must return a row whose model equals the default seat's model.
+#     A readable table with no local seat at all (none) is never this seat. When the table is
+#     UNREADABLE (builtin), the model is EXACTLY one of the engine's served identities below.
 #     A substring match (*a3b*) is too broad — an unrelated engine whose model name happens
 #     to carry a3b must never trigger a remote dispatch — and a bare local-runner match is too
 #     broad too — any cc-shim/local failure (qwen-local, glm) would retreat to the fallback chain.
 impl_is_local_a3b() {
   [ "${impl_local:-}" != "false" ] || return 1
-  case "${impl_model:-}" in
-    qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
-    *) return 1 ;;
+  impl_pool_read_seat_once
+  case "$IMPL_POOL_SEAT_STATUS" in
+    table)
+      [ -n "${impl_model:-}" ] || return 1
+      local seat_out seat_model
+      seat_out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat "${impl_model:-}" 2>/dev/null)" || seat_out="builtin"
+      seat_model=""
+      case "$seat_out" in
+        table*) seat_model="$(printf '%s' "$seat_out" | awk -F'\t' '{print $2}')" ;;
+      esac
+      [ -n "$seat_model" ] || return 1
+      [ "$(printf '%s' "$seat_model" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$IMPL_POOL_SEAT_MODEL" | tr '[:upper:]' '[:lower:]')" ] || return 1
+      ;;
+    none)
+      # Table readable, no local seat: nothing local to retreat from.
+      return 1
+      ;;
+    *)
+      # 只在模型表讀不到時用
+      case "${impl_model:-}" in
+        qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
+        *) return 1 ;;
+      esac
+      ;;
   esac
   case "${impl_runner:-}" in
     cc-shim|local|qwen|qwen4) : ;;
@@ -1204,6 +1250,16 @@ resolve_a3b_fallback() {
     case "$key" in
       local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
     esac
+    # The literals above are chain keys and stay; on top of them, a key the model table
+    # resolves to a local row is a local seat too (skipped only when the table is readable).
+    impl_pool_read_seat_once
+    if [ "$IMPL_POOL_SEAT_STATUS" = "table" ]; then
+      local key_seat_out
+      key_seat_out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat "$key" 2>/dev/null)" || key_seat_out="builtin"
+      case "$key_seat_out" in
+        table*) continue ;;
+      esac
+    fi
     # Repo-allowlist families (deepseek via opencode, and any later peer) are skipped
     # off cookys/autopilot and cookys/fleet so the rest of the chain still runs.
     if ! timeout 10 node -e '

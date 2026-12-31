@@ -2846,34 +2846,63 @@ resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
 }
 
 # The no_op re-dispatch pair (depth0-E, the operator's wording: 本機換 terra，terra 換本機).
-# A local implementer (qwen4-a3b on the local endpoint) that answers status=no_op has not
-# failed — it judged the work already done or refused it — and the rail already classified
-# why (no_op_kind, dispatch-hetero.sh:2190). Re-dispatching the SAME engine would just ask
-# the same question again, so the seat moves across the family boundary instead:
-# local -> terra (codex gpt-6.1-terra), terra -> the local seat.
-# The pair is LITERAL, not resolved: resolve-dispatch's implementer row IS this local seat
-# (its default answer names the very seat being replaced), so consulting the table would
-# either re-pick it or hand back an unrelated cloud seat the operator did not name. The
-# table stays the second-round ladder's business (resolve_next_engine above); this pair is
-# the no_op lane's own.
-NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
-NOOP_PAIR_LOCAL_RUNNER="cc-shim"
-NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+# A local implementer that answers status=no_op has not failed — it judged the work already
+# done or refused it — and the rail already classified why (no_op_kind, dispatch-hetero.sh:2190).
+# Re-dispatching the SAME engine would just ask the same question again, so the seat moves
+# across the family boundary instead: local -> terra (codex gpt-6.1-terra), terra -> the local
+# seat. The LOCAL side is read from the model table (model-pool.js local-seat, empty name =
+# the table's default seat); the literals below stand in ONLY when the table is unreadable
+# (builtin). The terra side stays literal: resolve-dispatch's implementer row IS the local
+# seat, so consulting the table for the terra side would hand back the seat being replaced.
+# The table stays the second-round ladder's business (resolve_next_engine above); this pair
+# is the no_op lane's own.
+# Read only when the local side is asked for: a model-table read asks fleet, and a run that
+# never takes the terra -> local retry has no reason to.
+noop_pair_read_local_seat() {
+  local NOOP_PAIR_LOCAL_LOOKUP _noop_seat_tag
+  NOOP_PAIR_LOCAL_LOOKUP="$(node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || NOOP_PAIR_LOCAL_LOOKUP="builtin"
+  case "$NOOP_PAIR_LOCAL_LOOKUP" in
+    none)
+      # Table readable but no local seat: the local side of the pair does not exist, and
+      # impl_noop_retry refuses a terra -> local retry (rc 1) instead of printing an empty seat.
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      ;;
+    table*)
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      IFS=$'\t' read -r _noop_seat_tag NOOP_PAIR_LOCAL_MODEL NOOP_PAIR_LOCAL_ENDPOINT <<< "$NOOP_PAIR_LOCAL_LOOKUP"
+      ;;
+    *)
+      # 只在模型表讀不到時用
+      NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+      ;;
+  esac
+}
 NOOP_PAIR_TERRA_RUNNER="codex"
 NOOP_PAIR_TERRA_MODEL="gpt-6.1-terra"
 
 # impl_noop_retry <rail-runner> <rail-model> — print "<runner>\t<model>[\t<endpoint>]" for
-# the no_op re-dispatch seat. Always prints a seat: the pair has two sides and either side
-# has a partner, so there is no "no next engine" case here (unlike the findings ladder).
-# The one-retry cap is enforced by the CALLER (NOOP_RETRIED), not here: a second no_op on
-# the partner seat must stay terminal impl_failed, and this function must not be the thing
-# that decides — the decision belongs to the dispatch loop that saw both no_ops.
+# the no_op re-dispatch seat. Prints a seat whenever the pair has one: the local -> terra
+# side always exists, and the terra -> local side prints ONLY when a local seat exists
+# (NOOP_PAIR_LOCAL_MODEL non-empty) — with no local seat at all it returns rc 1, and the
+# caller's `|| NOOP_NEXT=""` turns that into "no partner", not a bad seat. The one-retry
+# cap is enforced by the CALLER (NOOP_RETRIED), not here: a second no_op on the partner
+# seat must stay terminal impl_failed, and this function must not be the thing that
+# decides — the decision belongs to the dispatch loop that saw both no_ops.
 impl_noop_retry() { # <from-runner> <from-model>
   local from_runner="${1:-}" from_model="${2:-}"
   from_runner="$(printf '%s' "$from_runner" | tr '[:upper:]' '[:lower:]')"
   from_model="$(printf '%s' "$from_model" | tr '[:upper:]' '[:lower:]')"
   if [[ "${from_runner}:${from_model}" == "${NOOP_PAIR_TERRA_RUNNER}:${NOOP_PAIR_TERRA_MODEL}" ]]; then
-    # terra -> the local seat.
+    # terra -> the local seat. No local side (table reads no local seat): rc 1, never a
+    # seat with an empty model.
+    noop_pair_read_local_seat
+    [ -n "$NOOP_PAIR_LOCAL_MODEL" ] || return 1
     printf '%s\t%s\t%s' "$NOOP_PAIR_LOCAL_RUNNER" "$NOOP_PAIR_LOCAL_MODEL" "$NOOP_PAIR_LOCAL_ENDPOINT"
     return 0
   fi

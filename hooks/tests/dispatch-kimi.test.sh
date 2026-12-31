@@ -140,6 +140,7 @@ assert_eq "committed" "$(json_field "$OUT_JSON" status)" "kimi committed status"
 assert_eq "kimi" "$(json_field "$OUT_JSON" runner)" "kimi runner in final JSON"
 assert_eq "kimi-code/k3" "$(json_field "$OUT_JSON" model)" "model id passed through verbatim"
 assert_eq "1" "$(json_field "$OUT_JSON" files_changed)" "one file committed by the wrapper"
+assert_eq "number" "$(printf '%s' "$OUT_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let t="";try{t=typeof JSON.parse(s).files_changed}catch{}process.stdout.write(t)})')" "files_changed is a JSON number"
 # argv contract: -m <model> -p <combined-prompt-string> --output-format text
 ARGV="$(cat "$ARGV_LOG")"
 assert_contains "$ARGV" '-m kimi-code/k3' "argv carries -m <model>"

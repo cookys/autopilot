@@ -36,8 +36,17 @@ LIB="scripts/lib/worktree-reap.sh"
 [ -f "$LIB" ] || { echo "FAIL: $LIB missing"; exit 1; }
 
 # Writable scratch OUTSIDE the repo (never commit temp); host /tmp can be read-only.
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/hetro-signal-window-XXXXXX" 2>/dev/null)" \
-  || TMP="$(mktemp -d /dev/shm/hetro-signal-window-XXXXXX 2>/dev/null)" \
+# Prefer /dev/shm: a per-namespace PRIVATE tmpfs. When the host's /proc is visible
+# (root daemons, sibling sandboxes), a fixture on the shared host fs is kept by
+# safe-delete's namespace/mount conservatism: another namespace that mounts the same
+# device with a filesystem root at or above the target (e.g. an exam sandbox binding
+# the host home at /sandbox/home) cannot be ruled out as using the directory, and no
+# root-query config can clear that keep. On the private tmpfs the target's device
+# occurs in no other namespace's mountinfo, so the judgment can prove "unused".
+# (Fleet-Task 01MA7A9WVFYTBD6ZWYFHF02945: (a)/(d) red on host-visible /proc hosts.)
+# Fall back to TMPDIR (then /tmp) when /dev/shm is unusable.
+TMP="$(mktemp -d /dev/shm/hetro-signal-window-XXXXXX 2>/dev/null)" \
+  || TMP="$(mktemp -d "${TMPDIR:-/tmp}/hetro-signal-window-XXXXXX" 2>/dev/null)" \
   || { echo "FAIL: no writable scratch dir"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 

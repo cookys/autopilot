@@ -79,4 +79,8 @@ assert_eq "$(sends)" "3" 'a different reason is sent'
 touch -d '61 minutes ago' "$state_dir"/refill-slots-unreadable-rc1.notified
 sweep_notify_pm_slots_unreadable "ns/box/beta" 1
 assert_eq "$(sends)" "4" 'same reason after an hour: sent again'
+: > "$TEST_TMP/blocker"; state_dir="$TEST_TMP/blocker/state"
+sweep_notify_pm_slots_unreadable "ns/box/alpha" 1
+assert_eq "$?" "0" 'stamp cannot be written: the sweep outcome is unchanged'
+assert_eq "$(sends)" "4" 'stamp cannot be written: no send'
 finalize_test

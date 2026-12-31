@@ -15055,6 +15055,22 @@ offload_require_base_on_origin() {
   offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
 }
 
+# offload_fleet_error_text — what fleet itself said when a send failed, on one line: the
+# captured stderr without its config/deprecation warning lines, else stdout, else those
+# warnings. Taking the first stderr line reported only an unrelated config warning.
+offload_fleet_error_text() {
+  local src line text=""
+  for src in "${OFFLOAD_CAP_ERR:-}" "${OFFLOAD_CAP_OUT:-}"; do
+    while IFS= read -r line; do
+      case "$line" in ''|*'fleet-courierd: warning:'*) continue ;; esac
+      text="${text:+$text; }$line"
+    done <<<"$src"
+    [ -z "$text" ] || break
+  done
+  [ -n "$text" ] || text="$(printf '%s' "${OFFLOAD_CAP_ERR:-no output}" | head -n 1)"
+  printf '%s' "${text:0:600}"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -15331,7 +15347,7 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}): $(offload_fleet_error_text); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
     printf 'dispatch-hetero: warn: fleet dispatch stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
@@ -15362,7 +15378,7 @@ process.stdin.on("end", () => {
     # Same ambiguity as a failed send: no id back does not prove no task exists. The
     # phase is already "submitted" (set above the call) and the counters stay unknown.
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id: $(offload_fleet_error_text); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"

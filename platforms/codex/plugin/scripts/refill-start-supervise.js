@@ -404,7 +404,7 @@ function attempt(o, branch, cmd) {
       const s = scanRuns(o['runs-dir'], branch, since);
       const logs = s.list.map((m) => logEvidence(m));
       const unknown = s.unknown || logs.some((e) => e === null) || readOut(o.out) === OUT_UNKNOWN;
-      resolve({ rc, signal, evidence: evidence || rescued || logs.some((e) => e === true), stopped, unknown, since, pid: child.pid, owner });
+      resolve({ rc, signal, evidence: evidence || rescued || logs.some((e) => e === true), stopped, unknown, since, branch, pid: child.pid, owner });
     };
     child.on('error', (e) => { say(`cannot run ${cmd[0]}: ${e.code}`); finish(127, null); });
     child.on('exit', (code, signal) => finish(signal ? (SIGNAL_RC[signal] || 128) : code, signal));
@@ -504,7 +504,10 @@ async function run(argv) {
   clearInterval(beat);
   // A group that survived TERM and KILL still runs: keep the lease until it expires by itself.
   if (result.stopped === false || (halted && !halted.gone)) say(`process group ${result.pid} is still not empty; execution lease not released`);
-  else lease.release();
+  // An engine in its own session outlives the group; the ticket is still being worked on.
+  else if (scanRuns(o['runs-dir'], result.branch, result.since).list.some((m) => aliveness(o['runs-dir'], m) === true)) {
+    say('an engine run of this ticket is still alive; execution lease not released');
+  } else lease.release();
   // A run this script stopped is never a success, whatever its own TERM trap answered.
   const rc = result.stopped !== null && result.rc === 0 ? SIGNAL_RC.SIGTERM : result.rc;
   process.exitCode = state.signal ? SIGNAL_RC[state.signal] : rc;

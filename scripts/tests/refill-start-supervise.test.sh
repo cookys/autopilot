@@ -530,6 +530,7 @@ else
   bad "setsid: the setsid'd process $setsid_pid was killed (it must survive)"
 fi
 assert_contains "$(cat "$SUP_ERR")" "not handing over" "setsid: the refusal was announced"
+assert_eq "$(grep -c 'exec-lease release' "$CALL_LOG")" "0" "setsid: the engine still runs, so the lease is kept"
 # Leave no residue: take the setsid'd process down ourselves (it outlives the case by design).
 if [ "$setsid_pid" -gt 1 ] 2>/dev/null; then kill -TERM "$setsid_pid" 2>/dev/null || true; fi
 

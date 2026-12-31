@@ -187,7 +187,7 @@ function recommendation(r, window) {
     'autoCompactWindow is in ~/.claude/settings.json and context_budget.t2 and context_budget.gap are in ~/.autopilot/config.json.';
 }
 
-module.exports = { resolve, recommendation, canonicalModel, settingsSources, MIN_WINDOW, MAX_WINDOW, AUTOCOMPACT_BUFFER };
+module.exports = { resolve, recommendation, canonicalModel, settingsSources, envWindow, settingsValue, MIN_WINDOW, MAX_WINDOW, AUTOCOMPACT_BUFFER };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

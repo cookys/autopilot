@@ -3,7 +3,7 @@
 # Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C
 #
 #   branch-only-commits-and-stops     --branch-only：impl 成功即終結 branch_delivered，
-#                                     review/tests/merge/push 全不跑，單上留 [auto-refill] 註記
+#                                     review/merge/push 全不跑，受影響測試只回報，單上留註記
 #   branch-only-negative-control      反向對照：不帶旗標時仍走 review→merge（terminal merged）
 #   branch-only-refuses-from-branch   與 --from-branch 併用是用法錯誤（exit 2）
 #   branch-only-dry-run               --dry-run 印出不審、不併、不推
@@ -32,7 +32,7 @@ set_mode() { printf '%s' "$1" > "$MODE_DIR/hetero"; }
 
 # ---- branch-only-commits-and-stops -------------------------------------------------------
 # impl 成功（分支上有提交）→ 終結 branch_delivered，帶分支名與提交 sha，exit 0；
-# review、tests、merge、push 全不跑；單上留一則 [auto-refill] 分支已交 註記；不結單。
+# review、merge、push 全不跑（測試照跑只回報）；單上留一則 [auto-refill] 分支已交 註記；不結單。
 make_repo bo
 DEVELOP_BEFORE="$(git -C "$WORK" rev-parse develop)"
 OUT="$TEST_TMP/bo-out.json"
@@ -44,7 +44,8 @@ assert_contains "$TICKET_OUT" '"branch": "feat/ticket"' 'branch-only: state carr
 BO_SHA="$(jfield "$TICKET_OUT" commit)"
 assert_eq "$BO_SHA" "$(git -C "$WORK" rev-parse feat/ticket)" 'branch-only: state commit is the branch tip (a commit is on the branch)'
 assert_eq "$(review_calls)" '0' 'branch-only: review never ran'
-assert_eq "$(suites_called)" 'no' 'branch-only: tests never ran'
+assert_eq "$(suites_called)" 'yes' 'branch-only: affected tests run for the report'
+assert_contains "$(fleet_log)" '沒跑到測試' 'branch-only: a selector that ran no suite says so'
 assert_eq "$(git -C "$WORK" rev-parse develop)" "$DEVELOP_BEFORE" 'branch-only: develop did not move (no merge)'
 assert_eq "$(git -C "$BARE" rev-parse develop 2>/dev/null)" "$DEVELOP_BEFORE" 'branch-only: nothing pushed'
 FLEET_LOG="$(fleet_log)"

@@ -46,7 +46,8 @@
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
 #              --branch-only (auto-refill entry, 01MATKAC9X5G9PBB9PMWDXQ44C): after an
 #              impl step that succeeded WITH a commit on the branch, the run ends there —
-#              no review, no tests, no merge, no push, no delivery receipt, no close.
+#              the affected tests run for the report only (the comment says how many ran and
+#              were red, or 沒跑到測試); no review, no merge, no push, no receipt, no close.
 #              The terminal state is "branch_delivered" carrying the branch and the
 #              commit sha, exit 0, and one [auto-refill] comment names the delivered
 #              branch on the task. An impl step that did not succeed behaves exactly
@@ -407,7 +408,9 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
   --branch-only    auto-refill entry: after an impl step that succeeded with a commit on
-                   the branch, end the run there — no review, no tests, no merge, no push,
+                   the branch, run the affected tests for the report only (the [auto-refill]
+                   comment says how many ran and how many are red, or 沒跑到測試; a red never
+                   changes the terminal), then end the run — no review, no merge, no push,
                    no delivery receipt, no close. Terminal "branch_delivered" (branch +
                    commit sha in --out), exit 0, one [auto-refill] comment on the task.
                    Refused with --from-branch (a from-branch run has no impl to stop after).
@@ -1486,7 +1489,7 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
 # stopped after impl on purpose. Same best-effort rule as the [intake] comments: a failed
 # write is one stderr line and never changes the terminal. AUTOPILOT_TICKET_RUN_NO_COMMENT=1
 # suppresses it, exactly as it suppresses intake_comment.
-branch_delivered_comment() { # <branch> <sha7>
+branch_delivered_comment() { # <branch> <sha7> <what the affected tests did>
   [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
   AUTOPILOT_HUB_BREAKER=0 node -e '
     const res = require(process.argv[1]).seatWrite({
@@ -1494,7 +1497,7 @@ branch_delivered_comment() { # <branch> <sha7>
       purpose: "branch_delivered",
     });
     if (!res.ok) process.stderr.write(`ticket-run: branch_delivered comment failed (${res.error || res.status})\n`);
-  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併" >/dev/null || \
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併；${3:-沒跑到測試：回報工具沒有回應}" >/dev/null || \
     echo "ticket-run: branch_delivered comment call failed" >&2
   return 0
 }
@@ -2460,7 +2463,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$BRANCH_ONLY" -eq 1 ]; then
     {
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
-      echo "[dry-run] branch-only: impl 成功即終結 — 不審、不併、不推（terminal branch_delivered，exit 0）"
+      echo "[dry-run] branch-only: impl 成功即終結 — 跑受影響測試只回報；不審、不併、不推（terminal branch_delivered，exit 0）"
     } >&2
     dry_finish
   fi
@@ -3070,19 +3073,33 @@ fi
 
 # ---- --branch-only terminal: impl 成功（分支上有提交）即交分支結束 ----
 # 自動補位的約定（01MATKAC9X5G9PBB9PMWDXQ44C）：refill 自動入口只交分支 — 不審、不併、
-# 不推，不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
+# 不推（受影響測試照跑，結果寫進註記，見 lib/branch-test-report.js），不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
 # exit 0；單上留一則 [auto-refill] 註記。impl 沒成功（或成功但分支上沒有提交——no_op
 # already_equivalent 沒有新 commit）時不走這裡：終結與不加旗標時完全相同。
 if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
   TERMINAL_NOW="branch_delivered"
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  # 只交分支也要跑受影響的測試並回報（report only：紅或沒跑到都照樣交分支、exit 0、不併）。
+  # The suites run code nobody has reviewed yet, so the shipped selector goes inside
+  # isolated-run.sh; a TICKET_RUN_SUITES override (tests) is run as given.
+  TESTS_STARTED="$(now_iso)"
+  TESTS_LOG="$(mktemp -t ticket-run-tests-XXXXXX.log)"
+  BRANCH_TEST_ISOLATE=()
+  [ -n "${TICKET_RUN_SUITES:-}" ] || BRANCH_TEST_ISOLATE=(--isolate "$SELF_DIR/isolated-run.sh")
+  BRANCH_TESTS_JSON="$(node "$SELF_DIR/lib/branch-test-report.js" --repo "$REPO_ROOT" --sha "$COMMIT" --base "$BASE" \
+    --log "$TESTS_LOG" --suites "$SUITES_SCRIPT" ${BRANCH_TEST_ISOLATE[@]+"${BRANCH_TEST_ISOLATE[@]}"} \
+    --timeout "${TICKET_RUN_BRANCH_TEST_TIMEOUT:-1500}")" || BRANCH_TESTS_JSON=""
+  BRANCH_TESTS_LINE="$(printf '%s' "$BRANCH_TESTS_JSON" | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{try{process.stdout.write(JSON.parse(s).line)}catch{}})')"
+  TESTS_STEP_STATUS="$(printf '%s' "$BRANCH_TESTS_JSON" | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{let j={};try{j=JSON.parse(s)}catch{}process.stdout.write(j.status==="ran"?(j.red?"rc=1":"ok"):"skipped")})')"
+  record_step "tests" "$TESTS_STEP_STATUS" "$COMMIT" "$TESTS_LOG" "$TESTS_STARTED" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}"
+  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "$BRANCH_TESTS_LINE"
   write_state "branch_delivered" "$(node -e '
-    const [b, s] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s } }));
-  ' "$BRANCH" "$COMMIT")"
+    const [b, s, report] = process.argv.slice(1);
+    let branch_tests = null;
+    try { branch_tests = JSON.parse(report); } catch {}
+    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s }, branch_tests }));
+  ' "$BRANCH" "$COMMIT" "$BRANCH_TESTS_JSON")"
   cat "$STATE_TMP"
   # Auto-review the delivered branch detached (01MB4VD4YYQT2SYS22A3ZNQSYR): after the
   # terminal JSON is out, before the refill trigger; never changes this run's terminal.

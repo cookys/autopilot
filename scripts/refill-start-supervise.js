@@ -436,6 +436,12 @@ function handOverCmd(cmd, o, branch) {
   return next;
 }
 
+function mayStillRun(o, r) {
+  if (!r.pid) return false; // the command never started
+  const s = scanRuns(o['runs-dir'], r.branch, r.since);
+  return s.unknown || !groupGone(r.owner) || s.list.some((m) => aliveness(o['runs-dir'], m) !== false);
+}
+
 // Why the finished attempt is NOT handed over: '' = hand over, null = not a candidate at all.
 function refusal(o, branch, r) {
   if (state.signal || r.evidence || !o['alt-runner'] || !o['alt-model']) return null;
@@ -504,10 +510,9 @@ async function run(argv) {
   clearInterval(beat);
   // A group that survived TERM and KILL still runs: keep the lease until it expires by itself.
   if (result.stopped === false || (halted && !halted.gone)) say(`process group ${result.pid} is still not empty; execution lease not released`);
-  // An engine in its own session outlives the group; the ticket is still being worked on.
-  else if (scanRuns(o['runs-dir'], result.branch, result.since).list.some((m) => aliveness(o['runs-dir'], m) === true)) {
-    say('an engine run of this ticket is still alive; execution lease not released');
-  } else lease.release();
+  // An engine in its own session outlives the group. Alive or cannot tell: keep the lease, it expires.
+  else if (mayStillRun(o, result)) say('work on this ticket may still be running; execution lease not released');
+  else lease.release();
   // A run this script stopped is never a success, whatever its own TERM trap answered.
   const rc = result.stopped !== null && result.rc === 0 ? SIGNAL_RC.SIGTERM : result.rc;
   process.exitCode = state.signal ? SIGNAL_RC[state.signal] : rc;

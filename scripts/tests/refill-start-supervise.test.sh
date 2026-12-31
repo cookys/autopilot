@@ -676,6 +676,12 @@ assert_eq "$?" "0" "badjson-manifest: not stopped, the command finished by itsel
 assert_eq "$(grep -c 'run records unreadable; not stopping this run' "$SUP_ERR")" "1" \
   "badjson-manifest: exactly one line says the records are unreadable"
 assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "badjson-manifest: one invocation"
+assert_eq "$(grep -c 'exec-lease release' "$CALL_LOG")" "0" "badjson-manifest: cannot tell, so the lease is kept"
+
+reset_case
+run_sup -- "$SANDBOX/bin/no-such-command"
+assert_eq "$?" "127" "no command: exit 127"
+assert_eq "$(grep -c 'exec-lease release' "$CALL_LOG")" "1" "no command: nothing runs, the lease is released"
 
 # ---- 22 (finding 1d). Unreadable records AFTER the exit block the hand-over: one invocation, no
 #          takeover, the command's own exit code stands. ------------------------------------------------

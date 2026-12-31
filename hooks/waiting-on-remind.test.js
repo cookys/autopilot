@@ -2,6 +2,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { waitingReminder } = require('./waiting-on-remind.js');
 
@@ -24,4 +26,60 @@ test('process: exits 0 and emits PostToolUse context', () => {
   });
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.hookEventName, 'PostToolUse');
+});
+
+function fakeHandinBin(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-on-handin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const capture = path.join(root, 'capture.json');
+  const bin = path.join(root, 'fake-handin.js');
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    'const fs = require("fs");',
+    'let d = ""; process.stdin.on("data", (c) => { d += c; }).on("end", () => fs.writeFileSync(process.env.FAKE_HANDIN_CAPTURE, d));',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return { capture, env: { ...process.env, AUTOPILOT_SHOWCASE_HANDIN_BIN: bin, FAKE_HANDIN_CAPTURE: capture, AUTOPILOT_WAITING_ON_REMIND: '0', AUTOPILOT_SHOWCASE_HANDIN: '1' } };
+}
+
+function waitFor(file, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(file)) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  return fs.existsSync(file);
+}
+
+test('task_result done with operator line spawns showcase-handin (even with remind off)', (t) => {
+  const { capture, env } = fakeHandinBin(t);
+  const r = spawnSync('node', [path.join(__dirname, 'waiting-on-remind.js')], {
+    input: JSON.stringify({
+      tool_name: 'mcp__fleet__task_result',
+      tool_input: { result: 'done', message_id: 'T9', content: '給操作員看：已完成上線。\n讀回通過', attachments: ['/tmp/a.png'] },
+      tool_response: {},
+    }),
+    encoding: 'utf8', env,
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.ok(waitFor(capture), 'detached child never wrote the capture');
+  const got = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.equal(got.task_id, 'T9');
+  assert.match(got.text, /給操作員看：/);
+  assert.deepEqual(got.attachments, ['/tmp/a.png']);
+});
+
+test('task_result in_progress with operator line does not spawn showcase-handin', (t) => {
+  const { capture, env } = fakeHandinBin(t);
+  const r = spawnSync('node', [path.join(__dirname, 'waiting-on-remind.js')], {
+    input: JSON.stringify({
+      tool_name: 'mcp__fleet__task_result',
+      tool_input: { result: 'in_progress', task_id: 'T9', content: '給操作員看：已完成上線。' },
+      tool_response: {},
+    }),
+    encoding: 'utf8', env,
+  });
+  assert.equal(r.status, 0);
+  assert.equal(waitFor(capture, 600), false);
 });

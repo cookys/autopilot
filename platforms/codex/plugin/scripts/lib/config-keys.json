@@ -14368,6 +14368,45 @@
       "doc": null,
       "relates": [],
       "note": "Retire advisory threshold: context tokens at or above this size."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_HANDIN",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the automatic showcase-page refresh when a hand-in (task_result done) carries a 「給操作員看：」 line."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_COPY_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/showcase-seat-copy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-seat copy root for the last published showcase folder; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/showcase."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_HANDIN_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only override for the showcase-handin script spawned by waiting-on-remind; not a user knob."
     }
   ]
 }

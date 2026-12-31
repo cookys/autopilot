@@ -65,13 +65,20 @@ function retainEntryLogs(dir, name, env = process.env) {
   const leaf = `${String(name).replace(/[\\/]+/g, '-')}-${process.pid}`;
   const keep = path.join(entryLogRoot(env), leaf);
   try {
-    fs.mkdirSync(keep, { recursive: true });
+    // Engine output was private while it sat in the 0700 scratch directory; keep it that way.
+    fs.mkdirSync(keep, { recursive: true, mode: 0o700 });
+    fs.chmodSync(keep, 0o700);
     for (const file of fs.readdirSync(dir)) {
       if (!/^attempt-\d+\.log$/.test(file)) continue;
-      try { fs.copyFileSync(path.join(dir, file), path.join(keep, file)); } catch {}
+      fs.copyFileSync(path.join(dir, file), path.join(keep, file));
+      fs.chmodSync(path.join(keep, file), 0o600);
     }
-    pruneEntryLogs(env, leaf);
-  } catch {}
+  } catch (e) {
+    // The scratch copy is then the only record: the caller must not delete it.
+    console.error(`警告：紀錄搬不出去 — ${e.message} — 暫存目錄保留：${dir}`);
+    return null;
+  }
+  pruneEntryLogs(env, leaf);
   return keep;
 }
 // Drop everything past the newest ENTRY_LOG_KEEP subdirectories of the logs root, oldest mtime
@@ -86,10 +93,12 @@ function pruneEntryLogs(env = process.env, current = '') {
     try { mtime = fs.statSync(path.join(root, e.name)).mtimeMs; } catch {}
     return { name: e.name, mtime };
   });
-  if (dirs.length <= ENTRY_LOG_KEEP) return;
-  dirs.sort((a, b) => b.mtime - a.mtime);
-  for (const { name } of dirs.slice(ENTRY_LOG_KEEP)) {
-    if (name === current) continue;
+  // This run's directory takes one of the slots, however its mtime sorts.
+  const others = dirs.filter(d => d.name !== current);
+  const room = ENTRY_LOG_KEEP - (dirs.length - others.length);
+  if (others.length <= room) return;
+  others.sort((a, b) => b.mtime - a.mtime);
+  for (const { name } of others.slice(room)) {
     try { fs.rmSync(path.join(root, name), { recursive: true, force: true }); } catch {}
   }
 }
@@ -403,7 +412,9 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const finish = () => {
     if (finished) return logDir;
     finished = true;
-    logDir = retainEntryLogs(dir, name);
+    const kept = retainEntryLogs(dir, name);
+    if (!kept) return logDir;
+    logDir = kept;
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     return logDir;
   };

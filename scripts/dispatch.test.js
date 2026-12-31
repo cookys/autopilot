@@ -569,3 +569,23 @@ test('an interrupt during the sandbox acceptance probe stops the run and removes
   const trees = spawnSync('git', ['-C', f.root, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).stdout;
   assert.doesNotMatch(trees, /dispatch-hetero-entry-check-/, 'sandbox worktree still registered');
 });
+test('retained attempt logs stay private to this user', t => {
+  const f = scratchFixture(t);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(fs.statSync(logDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(logDir, 'attempt-1.log')).mode & 0o777, 0o600);
+});
+test('logs that cannot be copied out stay in the scratch directory, and log_dir says so', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.writeFileSync(root, ''); // a file where the logs root belongs: mkdir fails
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), f.tmp, `log_dir is not the kept scratch directory: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), 'the only attempt log was deleted');
+  assert.match(r.stderr, /紀錄搬不出去/);
+});

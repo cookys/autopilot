@@ -376,7 +376,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
     'codex A': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     'codex B': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     deepseek: roles.pools.deepseek, // the cn_gate seat: pinned field by field in the (deepseek 1) test
-    'deepseek-flash': { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cloud_cn: true, cn_gate: true },
+    'deepseek-flash': { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cloud_cn: true },
     'glm-go': { key: 'glm-go', runner: 'opencode', model: 'opencode-go/glm-5.4', family: 'zhipu', cloud_cn: true },
   });
 
@@ -425,7 +425,8 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
   });
   // 01MASSMV6GZ231ZP3GB69SF3RZ: the paid subscriptions (no reading, free slot) rank
   // before every engine with a reading — minimax first (unknown resets, table order),
-  // the opencode-go GLM runner-up.
+  // the opencode-go deepseek-flash seat runner-up (subscription list order), glm-go
+  // behind it.
   assert.deepEqual(withoutRankedCandidates(res), {
     engine: 'minimax',
     runner: 'cc-shim',
@@ -436,7 +437,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     slack_pts: null,
     used_pct: null,
     expected_pct: null,
-    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'deepseek-flash', reason: 'paid_subscription_free_slot',
     over_pace: false,
     selected_by: 'quota_score',
     quota: 'no_reading',
@@ -453,6 +454,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
       { engine: 'codex', reason: 'unknown' },
       { engine: 'grok', pool: 'grok-cli', slack_pts: 14 },
       { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'deepseek-flash', pool: 'deepseek-flash', slack_pts: null },
       { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
     ],
   });
@@ -466,7 +468,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
     env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },
-    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading
+    exclude: 'minimax,deepseek-flash,glm-go', // the free-slot paid subs outrank every reading
   })), {
     engine: 'glm',
     runner: 'cc-shim',
@@ -518,7 +520,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the claude rejection
+    exclude: 'minimax,deepseek-flash,glm-go', // the free-slot paid subs outrank every reading; this pins the claude rejection
   });
   assert.equal(withClaude.engine, 'glm');
   assert.deepEqual(
@@ -535,7 +537,7 @@ test('(a) reset-weighted quota outranks linear pace; claude rows are never candi
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
   });
   assert.equal(agyClaudeLater.engine, 'glm');
   assert.equal(agyClaudeLater.candidates.some((c) => c.engine === 'agyclaude'), false);
@@ -680,12 +682,13 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
   assert.equal(impl.slack_pts, null);
   assert.equal(impl.over_pace, false);
   // Without the paid subscriptions the slack fallback picks glm (-15), the least-behind
-  // eligible key. glm-go is excluded with minimax: both are admitted no-reading paid subs.
+  // eligible key. The opencode-go seats are excluded with minimax: both subs are admitted
+  // no-reading paid subs.
   const implNoMinimax = selectEngine({
     pace: readFixture('only-ahead.json'),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
   });
   assert.equal(implNoMinimax.engine, 'glm');
   assert.equal(implNoMinimax.selected_by, 'quota_score');
@@ -703,7 +706,7 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
     },
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
   });
   assert.equal(atFloor.engine, 'agy');
   assert.equal(atFloor.slack_pts, -10);
@@ -717,7 +720,7 @@ test('(c) only ahead keys (< -10 slack) -> largest slack chosen with over_pace: 
     },
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
   });
   assert.equal(belowFloor.engine, 'agy');
   assert.equal(belowFloor.slack_pts, -11);
@@ -746,7 +749,7 @@ test('(d) all unknown -> exit 3 with engine: null and reason: pace_unknown', () 
     defaultPacePath({ AUTOPILOT_PACE_FILE: fixturePath('ahead-vs-behind.json'), HOME: '/nonexistent' }),
     fixturePath('ahead-vs-behind.json'),
   );
-  const viaEnv = cli(['--role', 'implementer', '--exclude', 'minimax,glm-go', '--json'], {
+  const viaEnv = cli(['--role', 'implementer', '--exclude', 'minimax,deepseek-flash,glm-go', '--json'], {
     AUTOPILOT_PACE_FILE: fixturePath('ahead-vs-behind.json'),
   });
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
@@ -859,7 +862,7 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
     slack_pts: null,
     used_pct: null,
     expected_pct: null,
-    reset_at: null, score: null, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    reset_at: null, score: null, status: 'paid_free_slot', runner_up: 'deepseek-flash', reason: 'paid_subscription_free_slot',
     over_pace: false,
     selected_by: 'quota_score',
     quota: 'no_reading',
@@ -876,12 +879,13 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
       { engine: 'codex', reason: 'unknown' },
       { engine: 'grok', pool: 'grok-cli(alias 2)', slack_pts: 11 },
       { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'deepseek-flash', pool: 'deepseek-flash', slack_pts: null },
       { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
     ],
   });
 
   // With the paid subs excluded, the alias walk decides: agy(alias 2) +28 beats grok(alias 2) +11.
-  const noPaid = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--exclude', 'minimax,glm-go', '--json'], { MINIMAX_API_KEY: 'test-token' });
+  const noPaid = cli(['--role', 'implementer', '--pace', fixturePath('aliases.json'), '--exclude', 'minimax,deepseek-flash,glm-go', '--json'], { MINIMAX_API_KEY: 'test-token' });
   assert.equal(noPaid.status, 0, noPaid.stderr);
   assert.deepEqual(withoutRankedCandidates(JSON.parse(noPaid.stdout)), {
     engine: 'agy',
@@ -931,7 +935,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
   });
   // 01MASSMV6GZ231ZP3GB69SF3RZ: the ahead-demoted codex reading loses to the admitted
   // paid subscriptions (no reading, under their caps — minimax first by list order,
-  // the opencode-go GLM runner-up); codex keeps its slack in the candidates list.
+  // the opencode-go deepseek-flash seat runner-up); codex keeps its slack in the candidates list.
   assert.deepEqual(withoutRankedCandidates(res), {
     engine: 'minimax',
     runner: 'cc-shim',
@@ -942,7 +946,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
     slack_pts: null,
     used_pct: null,
     expected_pct: null,
-    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'glm-go', reason: 'paid_subscription_free_slot',
+    reset_at: null, score: -Infinity, status: 'paid_free_slot', runner_up: 'deepseek-flash', reason: 'paid_subscription_free_slot',
     over_pace: false,
     selected_by: 'quota_score',
     quota: 'no_reading',
@@ -959,6 +963,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
       { engine: 'codex', pool: 'codex A', slack_pts: -35, basis: 'pace', demoted: 'ahead' },
       { engine: 'grok', reason: 'unknown' },
       { engine: 'minimax', pool: 'minimax', slack_pts: null },
+      { engine: 'deepseek-flash', pool: 'deepseek-flash', slack_pts: null },
       { engine: 'glm-go', pool: 'glm-go', slack_pts: null },
     ],
   });
@@ -985,7 +990,7 @@ test('(g) scarce codex row 35 pts ahead is a known reading with slack -35, not u
     roles,
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go', // the paid subs admitted above are out of scope here: this pins the codex slack walk
+    exclude: 'minimax,deepseek-flash,glm-go', // the paid subs admitted above are out of scope here: this pins the codex slack walk
   });
   assert.equal(bothRes.engine, 'codex');
   assert.equal(bothRes.pool, 'codex B');
@@ -1015,7 +1020,7 @@ test('paid-subscription free slot: no-reading paid subs outrank a reading; at th
   // Negative control: this assertion IS the new ranking — under the old order (paid subs
   // behind every reading) codex would win this pick instead.
   assert.equal(res.engine, 'minimax'); // ratio tie 0 -> the routing table's subscription order
-  assert.equal(res.runner_up, 'glm-go');
+  assert.equal(res.runner_up, 'deepseek-flash'); // first opencode-go seat in the implementer order
   assert.equal(res.reason, 'paid_subscription_free_slot');
   assert.equal(res.status, 'paid_free_slot');
   assert.equal(res.slack_pts, null);
@@ -1032,14 +1037,16 @@ test('paid-subscription free slot: no-reading paid subs outrank a reading; at th
 
 test('paid-subscription free slot: the smallest running/cap ratio first, ties by table order', () => {
   const pace = priorityPace([paceRow('codex A', 3, 10)]);
-  // minimax sits at 1/2 = 0.5 while opencode-go is at 0: glm-go wins despite the later
-  // spot in the routing table's paid_subscriptions order.
+  // minimax sits at 1/2 = 0.5 while opencode-go is at 0: the opencode-go seats win
+  // despite the later spot in the routing table's paid_subscriptions order, and the
+  // implementer-order seat (deepseek-flash) leads its subscription's pair.
   const res = selectEngine({
     pace, role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({ minimax: 1 }),
   });
-  assert.equal(res.engine, 'glm-go');
-  assert.equal(res.runner_up, 'codex', 'minimax at its cap of 1 is not admitted at all');
+  assert.equal(res.engine, 'deepseek-flash');
+  assert.equal(res.runner_up, 'glm-go');
+  assert.equal(res.reason, 'paid_subscription_free_slot');
 
   // Exact tie (both 0): the routing table's paid_subscriptions order — minimax (row 1)
   // before the opencode-go seats (row 3).
@@ -1048,6 +1055,32 @@ test('paid-subscription free slot: the smallest running/cap ratio first, ties by
     paidSubs: paidSubsState({}),
   });
   assert.equal(tie.engine, 'minimax');
+});
+
+test('paid-subscription free slot: deepseek-flash is listed and ranks before glm-go (01MB3F41ZC13C0WNHN7XPHD1HY)', () => {
+  // deepseek-flash carried the deepseek reviewer seat's cn_gate (mechanical-scope-only)
+  // flag: without --scope mechanical the selector silently did not list it at all, while
+  // its opencode-go sister seat glm-go was offered. The flag is gone (routing-table.json
+  // pace._why, 2026-12-31) — with a free opencode-go slot deepseek-flash is a plain
+  // no-reading paid seat: listed, and ranked before glm-go in the implementer order.
+  const res = selectEngine({
+    pace: priorityPace([paceRow('codex A', 3, 10)]),
+    role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}),
+  });
+  assert.equal(res.engine, 'minimax'); // minimax (row 1) leads the ratio tie
+  assert.equal(res.runner_up, 'deepseek-flash');
+  assert.equal(res.reason, 'paid_subscription_free_slot');
+  assert.deepEqual(
+    res.candidates.find((c) => c.engine === 'deepseek-flash'),
+    { engine: 'deepseek-flash', pool: 'deepseek-flash', slack_pts: null },
+  );
+  const ranked = res.ranked_candidates || [];
+  const deepIdx = ranked.findIndex((c) => c.model === 'opencode-go/deepseek-v4.1-flash');
+  const glmIdx = ranked.findIndex((c) => c.model === 'opencode-go/glm-5.4');
+  assert.ok(deepIdx >= 0, `deepseek-flash in ranked_candidates: ${JSON.stringify(ranked)}`);
+  assert.ok(glmIdx >= 0, `glm-go in ranked_candidates: ${JSON.stringify(ranked)}`);
+  assert.ok(deepIdx < glmIdx, `deepseek-flash before glm-go: ${JSON.stringify(ranked)}`);
 });
 
 test('paid-subscription free slot: a twgameproject repo never picks a cloud_cn paid sub', () => {
@@ -1062,7 +1095,7 @@ test('paid-subscription free slot: a twgameproject repo never picks a cloud_cn p
       cwd: gameRepo,
     });
     assert.equal(res.engine, 'codex', 'the reading wins: every cloud_cn paid sub is barred');
-    for (const key of ['minimax', 'glm-go']) {
+    for (const key of ['minimax', 'deepseek-flash', 'glm-go']) {
       assert.equal(res.candidates.find((c) => c.engine === key).reason, 'game_repo_cn_barred');
     }
   } finally {
@@ -1076,7 +1109,7 @@ test('paid-subscription free slot: a standing refusal keeps the subscription out
     pace, role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({}, { refusals: new Map([['minimax', { retry_at: 1798311989 }]]) }),
   });
-  assert.equal(res.engine, 'glm-go', 'the next free paid sub takes the pick');
+  assert.equal(res.engine, 'deepseek-flash', 'the next free paid sub takes the pick');
   assert.equal(res.candidates.find((c) => c.engine === 'minimax').reason, 'quota_exhausted:minimax');
 });
 
@@ -1102,7 +1135,7 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
     pace: priorityPace([paceRow('codex A', 3, 10), paceRow('minimax', 100, 100)]),
     role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({}),
-    exclude: 'glm-go', // the other free-slot paid sub out: this pins the ceiling guard
+    exclude: 'deepseek-flash,glm-go', // the other free-slot paid sub out: this pins the ceiling guard
   });
   assert.equal(over.engine, 'codex', 'a reading over the ceiling never walks the free-slot path');
 
@@ -1110,7 +1143,7 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
   const atCap = selectEngine({
     pace, role: 'implementer', checkEndpoint: allEndpointsReady,
     paidSubs: paidSubsState({ minimax: 1 }),
-    exclude: 'glm-go', // this pins the cap guard
+    exclude: 'deepseek-flash,glm-go', // this pins the cap guard
   });
   assert.equal(atCap.engine, 'codex', 'a subscription at its cap is not admitted through its reading');
   assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
@@ -1566,7 +1599,7 @@ test('quota tie-breaks: score, slack, then configured priority; role model and f
   const pace = priorityPace([paceRow('agy', 40, 50), paceRow('codex A', 40, 60)]);
   // The paid subs are excluded: with a free slot they outrank every reading, and this
   // test pins the tie-breaks among the readings themselves.
-  const run = (role = 'implementer') => selectEngine({ pace, role, checkEndpoint: allEndpointsReady, exclude: 'minimax,glm-go' });
+  const run = (role = 'implementer') => selectEngine({ pace, role, checkEndpoint: allEndpointsReady, exclude: 'minimax,deepseek-flash,glm-go' });
   assert.equal(run().engine, 'codex'); // equal score, codex has larger slack
   pace.rows[0].expected_pct = 60;
   assert.equal(run().engine, 'agy'); // exact tie uses priority
@@ -2054,7 +2087,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     roles: loadRoles(),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go', // the paid subs outrank every reading; this pins the reading walk
+    exclude: 'minimax,deepseek-flash,glm-go', // the paid subs outrank every reading; this pins the reading walk
   });
   assert.equal(resWithCodex.engine, 'codex');
   assert.equal(resWithCodex.selected_by, 'behind_pace');
@@ -2083,7 +2116,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     roles: loadRoles(),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
   });
   assert.equal(resLastResort.engine, 'agy');
   assert.equal(resLastResort.demoted_last_resort, undefined);
@@ -2097,7 +2130,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     fs.writeFileSync(f1, JSON.stringify(withCodex));
     fs.writeFileSync(f2, JSON.stringify(withoutCodexOrGrok));
 
-    const r1 = cli(['--role', 'implementer', '--pace', f1, '--exclude', 'minimax,glm-go', '--json']);
+    const r1 = cli(['--role', 'implementer', '--pace', f1, '--exclude', 'minimax,deepseek-flash,glm-go', '--json']);
     assert.equal(r1.status, 0, r1.stderr);
     const out1 = JSON.parse(r1.stdout);
     assert.equal(out1.engine, 'codex');
@@ -2105,7 +2138,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
     assert.deepEqual(out1.low_keys, []);
     assert.equal(out1.demoted_last_resort, undefined);
 
-    const r2 = cli(['--role', 'implementer', '--pace', f2, '--exclude', 'minimax,glm-go', '--json']);
+    const r2 = cli(['--role', 'implementer', '--pace', f2, '--exclude', 'minimax,deepseek-flash,glm-go', '--json']);
     assert.equal(r2.status, 0, r2.stderr);
     const out2 = JSON.parse(r2.stdout);
     assert.equal(out2.engine, 'agy');
@@ -2119,7 +2152,7 @@ test('(low 3a) quota score ranks codex then agyclaude; low_keys is diagnostic', 
 test('quota score supersedes legacy WARN low demotion; low_keys remains diagnostic', () => {
   const res = selectEngine({ pace: priorityPace([
     paceRow('agy', 10, 40, { status: 'WARN_agy_low' }), paceRow('glm', 38, 40),
-  ]), role: 'implementer', checkEndpoint: allEndpointsReady, exclude: 'minimax,glm-go' });
+  ]), role: 'implementer', checkEndpoint: allEndpointsReady, exclude: 'minimax,deepseek-flash,glm-go' });
   assert.equal(res.engine, 'agy');
   assert.equal(res.selected_by, 'behind_pace');
   assert.deepEqual(res.low_keys, ['agy']);
@@ -2714,7 +2747,7 @@ test('cc-shim named pool matching: --named-endpoint isolates pools and runner-on
       ['--named-endpoint', 'glm'],
       ['--named-runner', 'cc-shim', '--named-model', 'glm-5.3', '--named-endpoint', 'glm'],
     ]) {
-      const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--exclude', 'minimax,glm-go', ...extra]);
+      const r = cli(['--role', 'implementer', '--dispatch', '--pace', pacePath, '--exclude', 'minimax,deepseek-flash,glm-go', ...extra]);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stdout, '');
       assert.match(r.stderr, /pace: glm is at 100% of its 7-day window.*named by caller, dispatching anyway — codex has 87% left/);
@@ -3083,7 +3116,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
-      exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the kimi walk
+      exclude: 'minimax,deepseek-flash,glm-go', // the free-slot paid subs outrank every reading; this pins the kimi walk
     });
     // route6 point 4: kimi's own subscription has a free slot, so kimi's reading no
     // longer keeps it in the measured tier — kimi outranks agy. The audit proxy is
@@ -3111,7 +3144,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
-      exclude: 'minimax,glm-go',
+      exclude: 'minimax,deepseek-flash,glm-go',
     });
     assert.equal(alertRes.engine, 'kimi');
     assert.equal(alertRes.basis, 'pace');
@@ -3139,7 +3172,7 @@ test('behind-pace (5): real pace row for kimi with finite used/expected wins -> 
       now: TAIPEI_1500_DATE,
       env,
       checkEndpoint: allEndpointsReady,
-      exclude: 'minimax,glm-go',
+      exclude: 'minimax,deepseek-flash,glm-go',
     });
     assert.equal(overRes.engine, 'agy');
     assert.equal(overRes.candidates.find((c) => c.engine === 'kimi')?.reason, 'over_ceiling');
@@ -3615,7 +3648,7 @@ test('WARN_ahead demotion: two eligible candidates -> non-ahead picked and ahead
     ]),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; this pins the demotion
+    exclude: 'minimax,deepseek-flash,glm-go', // the free-slot paid subs outrank every reading; this pins the demotion
   });
   assert.equal(res.engine, 'grok');
   const agyCand = res.candidates.find((c) => c.engine === 'agy');
@@ -3630,7 +3663,7 @@ test('WARN_ahead demotion: only eligible candidate is WARN_ahead -> still picked
     ]),
     role: 'implementer',
     checkEndpoint: allEndpointsReady,
-    exclude: 'minimax,glm-go', // the admitted paid subs outrank an ahead-demoted reading; this pins the demotion itself
+    exclude: 'minimax,deepseek-flash,glm-go', // the admitted paid subs outrank an ahead-demoted reading; this pins the demotion itself
   });
   assert.equal(res.engine, 'agy');
   const agyCand = res.candidates.find((c) => c.engine === 'agy');
@@ -3749,7 +3782,7 @@ test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', ()
 // ---- general behind-pace preference (Fleet-Task 01M8NB95C6YD00CKJR5AZ8T52T) ----
 const gbSelect = (rows, extra = {}) => selectEngine({
   pace: priorityPace(rows), pools: loadPools(), roles: loadRoles(), role: 'implementer', checkEndpoint: allEndpointsReady,
-  exclude: 'minimax,glm-go', // the free-slot paid subs outrank every reading; these pin the behind filter
+  exclude: 'minimax,deepseek-flash,glm-go', // the free-slot paid subs outrank every reading; these pin the behind filter
   ...extra,
 });
 
@@ -4446,7 +4479,7 @@ test('claude-native fallback: known candidate wins even when confirmed', () => {
   const r = selectEngine({
     pace: readFixture('ahead-vs-behind.json'),
     role: 'implementer',
-    exclude: 'minimax,glm-go',
+    exclude: 'minimax,deepseek-flash,glm-go',
     checkEndpoint: allEndpointsReady,
     claudeNativeConfirmed: true,
     env: { AUTOPILOT_KIMI_BROKER_SOCK: '/nonexistent-kimi-broker-sock', AUTOPILOT_DISPATCH_RUNS_DIR: '/nonexistent-dispatch-runs' },

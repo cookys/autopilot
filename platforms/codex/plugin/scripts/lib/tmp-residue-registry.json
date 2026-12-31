@@ -1525,6 +1525,13 @@
    "reason": "Round-2 brief handed to the rail by one ticket-run; the path is handed off and the file is age-reaped."
   },
   {
+   "pattern": "auto-review-*",
+   "kind": "scratch",
+   "owner": "scripts/auto-review.js",
+   "retention_days": 1,
+   "reason": "Per-run mkdtemp dir holding the auto-review diff and spec file; removed by the script's finally (rmSync)."
+  },
+  {
    "pattern": "autopilot-tip-verify-changed-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

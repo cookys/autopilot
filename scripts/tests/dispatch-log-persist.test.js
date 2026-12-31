@@ -1,5 +1,6 @@
 'use strict';
 // N4: dispatch usage ledger and shadow logs live in a persistent state dir (not tmpfs) and carry a model.
+require('../lib/test-tmp').isolateTmp('dlp-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

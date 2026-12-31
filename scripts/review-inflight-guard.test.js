@@ -9,13 +9,14 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const GUARD = path.join(__dirname, 'lib', 'review-inflight-guard.js');
 const TASK = '01MAKR2MQWD241R4T6S3KGD50Q';
 const HEAD = 'b5718a2a37839cb776038dd6964a29e52a04d29d';
 
 function dirWith(rows) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-guard-'));
+  const d = mkTestTmp('review-guard-');
   rows.forEach((r, i) => fs.writeFileSync(path.join(d, `review-${i}.manifest.json`), JSON.stringify(r)));
   return d;
 }
@@ -136,7 +137,7 @@ test('no runs dir / no task => allow', () => {
 // refused. Without the lock both scans pass before either writes.
 test('concurrent contenders for same task+head: exactly one passes', async () => {
   const { spawn } = require('node:child_process');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-guard-race-'));
+  const d = mkTestTmp('review-guard-race-');
   const lock = path.join(d, '.review-inflight.lock');
   const contender = (rid) => new Promise((resolve) => {
     const script = `

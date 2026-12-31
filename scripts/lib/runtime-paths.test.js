@@ -16,12 +16,13 @@ const { spawnSync } = require('child_process');
 
 const MODULE = process.env.RUNTIME_PATHS_MODULE || path.join(__dirname, 'runtime-paths.js');
 const rp = require(MODULE);
+const { mkTestTmp } = require('./test-tmp');
 const ME = process.getuid();
 const MYGID = process.getgid();
 const OTHER = ME === 12345 ? 12346 : 12345;
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rtp-'));
+  const root = mkTestTmp('rtp-');
   fs.chmodSync(root, 0o700);
   return fs.realpathSync(root);
 }

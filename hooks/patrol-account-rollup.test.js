@@ -1,5 +1,6 @@
 'use strict';
 // Fail-open notices roll up once per account: one window, shared by every session and every writer.
+require('../scripts/lib/test-tmp').isolateTmp('par-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

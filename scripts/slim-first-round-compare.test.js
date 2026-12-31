@@ -11,8 +11,9 @@ const { spawnSync } = require('child_process');
 
 const CLI = path.join(__dirname, 'slim-first-round-compare.js');
 const { parseArgs, buildComparison, DEFAULT_EXCLUDES } = require(CLI);
+const { mkTestTmp } = require('./lib/test-tmp');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'slimfirst-'));
+const mk = () => mkTestTmp('slimfirst-');
 const write = (dir, name, rows) => { const p = path.join(dir, name); fs.writeFileSync(p, rows.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n'); return p; };
 const run = (args, opts) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: (opts && opts.cwd) || process.cwd(), env: Object.assign({}, process.env, { HOME: mk() }) });
 const CUT = '2026-12-30T17:38:00Z';

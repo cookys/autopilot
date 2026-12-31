@@ -1,6 +1,7 @@
 'use strict';
 // Slim SessionStart prefix, member seat: the injected text stays a short fixed template that carries the required blocks,
 // and never comes out empty (a const reassignment once threw in the slim path and the hook fell back to empty).
+require('../scripts/lib/test-tmp').isolateTmp('sssp-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

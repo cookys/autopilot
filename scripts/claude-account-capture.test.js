@@ -27,6 +27,7 @@ const observation = require('./lib/account-observation');
 const probeLib = require('./lib/account-probe');
 const cooldown = require('./lib/account-cooldown');
 const { holdOsLock, isHeld, installLeakCheck } = require('./lib/account-fixtures/os-lock-holder');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 installLeakCheck(test.after);
 
@@ -381,7 +382,7 @@ test('G40-BL0374: no lock tool on PATH: run is unchanged, the audit says quota_c
   const off = makeFixture({ aliases: [{ alias: 'a' }], responses: { a: resp }, config: { accounts: { quota_capture: 'off' } } });
   const free = makeFixture({ aliases: [{ alias: 'a' }], responses: { a: resp } });
   const savedPath = process.env.PATH;
-  const emptyDir = fs.mkdtempSync(path.join(broken.root, 'nopath-'));
+  const emptyDir = mkTestTmp('nopath-', broken.root);
   try {
     process.env.PATH = emptyDir; // the writer looks for its tool on the process PATH; the shim claude is found through fx.env
     let r1;
@@ -635,7 +636,7 @@ test.after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, forc
 function cliWithManifest(mut) {
   const m = JSON.parse(JSON.stringify(MANIFEST));
   mut(m);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g40-manifest-'));
+  const dir = mkTestTmp('g40-manifest-');
   tmpDirs.push(dir);
   const file = path.join(dir, 'claude.json');
   fs.writeFileSync(file, JSON.stringify(m));

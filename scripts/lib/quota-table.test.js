@@ -8,6 +8,7 @@
 // throwaway git inits with a known origin).
 //
 // Run: node --test scripts/lib/quota-table.test.js
+require('./test-tmp').isolateTmp('qt-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

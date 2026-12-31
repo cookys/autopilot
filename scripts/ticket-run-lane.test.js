@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('trl-');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/ticket-run-lane.test.js
 //

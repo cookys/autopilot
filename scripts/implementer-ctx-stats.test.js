@@ -20,12 +20,13 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const M = require('./implementer-ctx-stats');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SENT = 'SENTINEL_SECRET_TEXT_9f3a';
 const NOW = 1800000000;
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxstat-'));
+  const root = mkTestTmp('ctxstat-');
   const runs = path.join(root, 'runs'); const state = path.join(root, 'state'); const proj = path.join(root, 'proj');
   const results = path.join(root, 'results');
   for (const d of [runs, state, results]) fs.mkdirSync(d, { recursive: true });

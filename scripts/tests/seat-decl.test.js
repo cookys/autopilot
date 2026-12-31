@@ -1,4 +1,5 @@
 'use strict';
+require('../lib/test-tmp').isolateTmp('sd-');
 const test = require('node:test');
 const assert = require('node:assert');
 const { COLUMNS, parseSeatDecl, loginEntries } = require('../lib/seat-decl');

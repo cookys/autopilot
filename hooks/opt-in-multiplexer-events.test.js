@@ -17,6 +17,7 @@
  *
  * Run: node --test hooks/opt-in-multiplexer-events.test.js
  */
+require('../scripts/lib/test-tmp').isolateTmp('oime-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

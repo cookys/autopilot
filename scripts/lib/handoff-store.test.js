@@ -6,9 +6,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const store = require('./handoff-store.js');
+const { mkTestTmp } = require('./test-tmp');
 
 function sandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-store-'));
+  const root = mkTestTmp('ho-store-');
   return { root, env: { ...process.env, AUTOPILOT_HANDOFF_ROOT: root }, dir: (s) => path.join(root, s) };
 }
 const mk = (note) => () => ({ text: `body ${note ? '## 模型段\nn' : 'auto'}\n`, has_model_note: !!note, open_ids: [], summary: 's' });

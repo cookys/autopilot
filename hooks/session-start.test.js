@@ -1,5 +1,6 @@
 'use strict';
 // SessionStart compact injection stays short even when the checkpoint file is fat.
+require('../scripts/lib/test-tmp').isolateTmp('ss-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

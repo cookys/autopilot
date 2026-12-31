@@ -1,6 +1,7 @@
 'use strict';
 // Tests for qc-metric-emit.js — the additive P2.1 QC-event emitter.
 // Run: node --test scripts/qc-metric-emit.test.js
+require('./lib/test-tmp').isolateTmp('qme-');
 
 const { test } = require('node:test');
 const assert = require('node:assert');

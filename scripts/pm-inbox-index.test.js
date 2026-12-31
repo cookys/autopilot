@@ -1,6 +1,7 @@
 // scripts/pm-inbox-index.test.js — PM inbox index: routine items become one line, operator words / decisions stay whole.
 // Negative control: a renderer that indexes everything (mustStayFull => false) fails the "operator words stay full" cases.
 'use strict';
+require('./lib/test-tmp').isolateTmp('pii-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

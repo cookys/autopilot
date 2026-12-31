@@ -2,6 +2,7 @@
 // End-to-end: state-checkpoint.js writeSeatHandoff spawns the real
 // scripts/handoff-write.js, which collects via the real worker profile.
 // Isolated HOME/TMPDIR + a fleet stub; the host ~/.autopilot is never touched.
+require('../scripts/lib/test-tmp').isolateTmp('sch-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

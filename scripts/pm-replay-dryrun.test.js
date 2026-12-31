@@ -1,5 +1,6 @@
 'use strict';
 // isolation-exempt: replay 沙箱會起 bwrap，隔離裡開不了第二層
+require('./lib/test-tmp').isolateTmp('prd-');
 const assert = require('node:assert/strict');
 const { makeManifest } = require('./pm-replay-dryrun.js');
 const { SCREENING_QUOTA } = require('./pm-replay-slice.js');

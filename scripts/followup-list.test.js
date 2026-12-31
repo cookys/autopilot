@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'followup-list.js');
 
@@ -34,7 +35,7 @@ function run(dir, bin, args, extraEnv = {}) {
 }
 
 test('origin field is origin: operator and operator_msg match, P0 matches, same id is one row', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-'));
+  const dir = mkTestTmp('ful-');
   const tasks = [
     { task_id: 'OP1', state: 'running', origin: 'operator', priority: 'P2', title: '交辦甲' },
     { task_id: 'OP2', state: 'waiting', origin: 'operator_msg:9', priority: 'P1', title: '交辦乙' },
@@ -61,7 +62,7 @@ test('origin field is origin: operator and operator_msg match, P0 matches, same 
 });
 
 test('at most 12 rows and 1200 chars; shown plus rest equals total', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-cap-'));
+  const dir = mkTestTmp('ful-cap-');
   const tasks = [];
   for (let i = 0; i < 20; i++) {
     tasks.push({
@@ -89,7 +90,7 @@ test('at most 12 rows and 1200 chars; shown plus rest equals total', () => {
 });
 
 test('fail-reason-uncapped: a multi-line fleet stderr stays one short failure line', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-long-'));
+  const dir = mkTestTmp('ful-long-');
   const bin = path.join(dir, 'fleet');
   const noise = `boom\\n${'stack frame '.repeat(400)}\\n`;
   fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s' "${noise}" >&2\nexit 3\n`, { mode: 0o755 });
@@ -104,7 +105,7 @@ test('fail-reason-uncapped: a multi-line fleet stderr stays one short failure li
 });
 
 test('loadtasks-setup-outside-try: unusable TMPDIR is one failure line, not a throw', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-notmp-'));
+  const dir = mkTestTmp('ful-notmp-');
   const bin = writeFleet(dir, '[]');
   const fl = require('./followup-list.js');
   const missing = path.join(dir, 'no-such-tmp');
@@ -122,7 +123,7 @@ test('loadtasks-setup-outside-try: unusable TMPDIR is one failure line, not a th
 });
 
 test('unreadable fleet is one reason line and not a partial list', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-bad-'));
+  const dir = mkTestTmp('ful-bad-');
   const bin = path.join(dir, 'fleet');
   fs.writeFileSync(bin, '#!/bin/sh\necho \'{"task_id":"LEAK"}\n\'\necho "courier down" >&2\nexit 4\n', { mode: 0o755 });
   const r = run(dir, bin, []);
@@ -134,7 +135,7 @@ test('unreadable fleet is one reason line and not a partial list', () => {
 });
 
 test('pm-tracker-predictable-tmpfile: private mkdtemp dir, O_EXCL, removed after read', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-tmp-'));
+  const dir = mkTestTmp('ful-tmp-');
   const big = [];
   const pad = 'x'.repeat(4000);
   for (let i = 0; i < 400; i++) {
@@ -179,7 +180,7 @@ test('zero-timestamp-as-epoch: created_at_ms 0 is not 1970 and does not sort fir
 });
 
 test('subagent rows: open, assignee is this seat, [子代理] title, empty origin/priority — listed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const dir = mkTestTmp('ful-sub-');
   const tasks = [
     { task_id: 'SUB1', state: 'running', assignee: 'tw/a-1d6fdadb/member', title: '[子代理] 查 X' },
     { task_id: 'NO', state: 'running', origin: 'dispatch', priority: 'P2', title: '別人的' },
@@ -195,7 +196,7 @@ test('subagent rows: open, assignee is this seat, [子代理] title, empty origi
 });
 
 test('subagent rows: open, assignee is another seat, [子代理] title — not listed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const dir = mkTestTmp('ful-sub-');
   const tasks = [
     { task_id: 'SUB2', state: 'running', assignee: 'tw/a-99999999/member', title: '[子代理] 查 Y' },
   ];
@@ -206,7 +207,7 @@ test('subagent rows: open, assignee is another seat, [子代理] title — not l
 });
 
 test('subagent rows: done, assignee is this seat, [子代理] title — not listed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const dir = mkTestTmp('ful-sub-');
   const tasks = [
     { task_id: 'SUB3', state: 'done', assignee: 'tw/a-1d6fdadb/member', title: '[子代理] 查 Z' },
   ];
@@ -217,7 +218,7 @@ test('subagent rows: done, assignee is this seat, [子代理] title — not list
 });
 
 test('subagent rows: @-suffix stripped on both sides; two-segment courier/member matches the seat', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-sub-'));
+  const dir = mkTestTmp('ful-sub-');
   const tasks = [
     { task_id: 'SUBA', state: 'running', assignee: 'tw/a-1d6fdadb/member@sess-1', title: '[子代理] 甲' },
     { task_id: 'SUBB', state: 'open', assignee: 'a-1d6fdadb/member', title: '[子代理] 乙' },
@@ -233,7 +234,7 @@ test('subagent rows: @-suffix stripped on both sides; two-segment courier/member
 });
 
 test('child counts: P0 parent with three open children shows 子單 3（在跑 2）and json fields', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ful-child-'));
+  const dir = mkTestTmp('ful-child-');
   const tasks = [
     { task_id: 'PAR', state: 'running', priority: 'P0', origin: 'dispatch', title: '父單' },
     { task_id: 'C1', state: 'running', parent_id: 'PAR', origin: 'dispatch', priority: 'P2', title: '子一' },

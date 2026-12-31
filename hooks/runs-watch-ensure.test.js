@@ -3,6 +3,7 @@
 // cannot (BL-0336 U1, plan F6 row "boot end-to-end": the unit half that the end-to-end test cannot isolate, because a
 // reader's own ensure would cover a missing call in the writer). Negative control: a copy of the plugin whose runWriter
 // no longer calls ensureRunsDir must fail the same checks.
+require('../scripts/lib/test-tmp').isolateTmp('rwe-');
 
 const test = require('node:test');
 const assert = require('node:assert');

@@ -7,6 +7,7 @@
 // its two fixture files and a throwaway working copy — no live store, no real HOME.
 //
 // Run: node --test scripts/replay-route.test.js
+require('./lib/test-tmp').isolateTmp('rr-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

@@ -23,6 +23,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
+// Scripts under test keep their log directories under TMPDIR; give them one that goes away with this file.
+process.env.TMPDIR = mkTestTmp('land-fields-tmp-');
 
 const LAND_BRANCH = path.join(__dirname, 'land-branch.js');
 const LAND_FIELDS = path.join(__dirname, 'lib', 'land-fields.js');
@@ -32,7 +35,7 @@ const TASK_ID = '01TESTTESTTESTTESTTESTTEST';
 // Load-time guard: a forgotten FLEET_BIN must hit this failing stub, never a
 // real fleet. Each test points FLEET_BIN, AUTOPILOT_FLEET_BIN, and PATH at its
 // own fake and restores these values when it finishes.
-const FAIL_FLEET_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'land-fields-fail-fleet-'));
+const FAIL_FLEET_DIR = mkTestTmp('land-fields-fail-fleet-');
 const FAIL_FLEET = path.join(FAIL_FLEET_DIR, 'fleet');
 fs.writeFileSync(FAIL_FLEET, '#!/bin/sh\necho "land-fields test refused a real fleet call" >&2\nexit 1\n', { mode: 0o755 });
 const SAVED_FLEET_ENV = {
@@ -76,7 +79,7 @@ function git(args, cwd) {
 }
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'land-branch-fields-test-'));
+  return mkTestTmp('land-branch-fields-test-');
 }
 
 // makeRepo: bare remote named remote.git + clone, develop pushed, feat/land one

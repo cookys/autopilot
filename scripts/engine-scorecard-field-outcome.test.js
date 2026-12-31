@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./lib/test-tmp').isolateTmp('esfo-');
 
 require('./lib/test-git-env');
 

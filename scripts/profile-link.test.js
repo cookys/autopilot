@@ -6,12 +6,13 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { run } = require('./profile-link.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'profile-link.js');
 const SENT = 'SENTINEL-DO-NOT-TOUCH';
 
 function mkHome(opts = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plink-'));
+  const home = mkTestTmp('plink-');
   const c = path.join(home, '.claude');
   fs.mkdirSync(c);
   for (const f of ['settings.json', 'CLAUDE.md', '.credentials.json']) fs.writeFileSync(path.join(c, f), f === '.credentials.json' ? SENT : `c:${f}`);

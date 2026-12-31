@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const LIB_DIR = __dirname;
 const RT_JS = path.join(LIB_DIR, 'routing-table.js');
 const { implementerEngine, localRouteForModel } = require('./routing-table.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const URL_ENV = 'AUTOPILOT_ENDPOINT_LLMGW_URL';
 const SET_URL = 'http://127.0.0.1:8080/v1';
@@ -24,7 +25,7 @@ const SET_URL = 'http://127.0.0.1:8080/v1';
 // URL). Every env here points at its own throwaway state dir and a fleet bin
 // that cannot answer, so the pool contributes nothing (Fleet 01MAEC9WN3 round 4).
 function poolIsolatedEnv(extra = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-pool-iso-'));
+  const home = mkTestTmp('rt-pool-iso-');
   return {
     ...process.env,
     AUTOPILOT_FLEET_BIN: path.join(home, 'no-such-fleet'),
@@ -40,7 +41,7 @@ function envWithUrl() {
 function withPendingFixture(fn) {
   const root = process.env.TMPDIR || path.join(LIB_DIR, '..', '..', '.scratch');
   fs.mkdirSync(root, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(root, 'rt-pending-fixture-'));
+  const dir = mkTestTmp('rt-pending-fixture-', root);
   const tablePath = path.join(dir, 'routing-table.json');
   const table = JSON.parse(fs.readFileSync(path.join(LIB_DIR, 'routing-table.json'), 'utf8'));
   table.implementer_engines = {
@@ -93,7 +94,7 @@ test('glimmer-1.5 with url_env unset is endpoint_unset only when explicit', () =
 // inkling2 is switched off in the live table (hangar 01MB5HPG3T49RKKM4G5E8TYT9W). Its cap and
 // override rules are still checked, on a copy of the table with the off status removed.
 function withInklingOn(fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-inkling-on-'));
+  const dir = mkTestTmp('rt-inkling-on-');
   const tablePath = path.join(dir, 'routing-table.json');
   const table = JSON.parse(fs.readFileSync(path.join(LIB_DIR, 'routing-table.json'), 'utf8'));
   delete table.implementer_engines.inkling2.status;
@@ -181,7 +182,7 @@ test('negative control: restoring the explicit status bypass makes pending_serve
       if (!root) continue;
       try {
         fs.mkdirSync(root, { recursive: true });
-        return fs.mkdtempSync(path.join(root, 'rt-pending-serve-neg-'));
+        return mkTestTmp('rt-pending-serve-neg-', root);
       } catch (_err) {
         // try the next writable root
       }

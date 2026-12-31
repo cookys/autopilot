@@ -1,3 +1,4 @@
+require('./test-tmp').isolateTmp('ds-');
 'use strict'
 // dispatch-skip.test.js — the ONE "must not be auto-dispatched" predicate both dispatch
 // entries read (Fleet-Task 01MA3NH4YPFTAHZJJ40EMV91EA).

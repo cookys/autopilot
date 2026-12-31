@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const ROOT = path.join(__dirname, '..');
 const H = 3600 * 1000;
@@ -41,7 +42,7 @@ function env(t, extra = {}) {
 }
 
 function fixture(label) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), `root-live-${label}-`));
+  const base = mkTestTmp(`root-live-${label}-`);
   const t = { base, home: path.join(base, 'home'), modes: path.join(base, 'modes'), live: path.join(base, 'live'), repo: path.join(base, 'repo') };
   for (const d of [t.home, t.modes, path.join(t.live, 'turn'), t.repo]) fs.mkdirSync(d, { recursive: true });
   spawnSync('git', ['init', '-q'], { cwd: t.repo });

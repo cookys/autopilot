@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../lib/test-tmp').isolateTmp('pstio-');
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');

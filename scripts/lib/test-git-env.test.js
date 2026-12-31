@@ -1,6 +1,7 @@
 'use strict';
 // Negative control for scripts/lib/test-git-env.js: an ambient GIT_DIR must not let a fixture's git commands
 // write into the repo that GIT_DIR names. Everything happens under mkdtemp; the real repo is never referenced.
+require('./test-tmp').isolateTmp('tge-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

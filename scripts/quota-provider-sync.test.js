@@ -14,6 +14,7 @@ const { spawnSync } = require('child_process');
 const SRC = path.join(__dirname, 'quota-provider-sync.js');
 const real = require('./quota-provider-sync');
 const observation = require('./lib/account-observation');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const NOW = 1_800_000_000_000;
 const NOW_S = NOW / 1000;
@@ -33,7 +34,7 @@ function mutant(pairs) {
 }
 
 function tmpLive() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qps-'));
+  const d = mkTestTmp('qps-');
   fs.chmodSync(d, 0o700);
   return d;
 }
@@ -1214,7 +1215,7 @@ test('static scan: planted secret reads and token prints are red', () => {
 });
 
 test('shared out dir: file mode 0640 and no token, header or URL query in the record', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qps-shared-'));
+  const root = mkTestTmp('qps-shared-');
   const outDir = path.join(root, 'shared');
   fs.mkdirSync(outDir, { mode: 0o750 });
   fs.chmodSync(outDir, 0o750);
@@ -1245,7 +1246,7 @@ test('shared out dir: file mode 0640 and no token, header or URL query in the re
 });
 
 test('--out-dir refuses a world-writable directory before any request', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qps-ww-'));
+  const root = mkTestTmp('qps-ww-');
   const outDir = path.join(root, 'shared');
   fs.mkdirSync(outDir);
   fs.chmodSync(outDir, 0o777);

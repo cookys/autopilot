@@ -4,6 +4,7 @@
 // every qualification role must headless-derive seat-preview identity.
 // Fleet-Task: 01MAC3914AHBHSPDR3QZWADZG0
 // Run: node --test scripts/engine-qualify-glimmer-exam.test.js
+require('./lib/test-tmp').isolateTmp('eqge-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

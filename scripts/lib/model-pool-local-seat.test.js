@@ -293,3 +293,35 @@ test('verify-tasks qwen4 takes the row model when the old name is only an alias'
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /QWEN4=\{"runner":"cc-shim","model":"glimmer-9","endpoint":"llmgw"\}/);
 });
+
+// Several rows behind one shared endpoint name: each model is its own row.
+function sharedRow(id, aliases, rank) {
+  return {
+    id, model: id, state: 'ok', max_concurrency: 4, free: 2,
+    dispatch: {
+      endpoint: 'llmgw', base_url: url(ip(192, 168, 9, 10), 8780), rank,
+      roles: ['implementer'], family: 'meta', aliases,
+    },
+  };
+}
+
+test('two rows on one endpoint: each is found by name and alias, and removing one leaves the other', () => {
+  const box = sandbox();
+  const one = sharedRow('glimmer-9', ['muse-glimmer-9'], 5);
+  const two = sharedRow('newt-4-flash', ['newt-local'], 10);
+  const lookup = (rows, name) => {
+    const doc = seatDoc(rows, ['glimmer-9']);
+    doc.roles.implementer.local.push('newt-4-flash');
+    doc.role_pools.implementer.local.push({ runner: 'cc-shim', model: 'newt-4-flash', hint: 'published' });
+    writeFleetStub(box, writeDoc(box, doc));
+    fs.rmSync(path.join(box.auto, 'model-pool.cache.json'), { force: true });
+    return runCli(box, ['local-seat', name]).stdout.trim();
+  };
+  const seat = (model) => `table\t${model}\tllmgw`;
+  for (const name of ['glimmer-9', 'muse-glimmer-9']) assert.equal(lookup([one, two], name), seat('glimmer-9'), name);
+  for (const name of ['newt-4-flash', 'newt-local']) assert.equal(lookup([one, two], name), seat('newt-4-flash'), name);
+  for (const name of ['glimmer-9', 'muse-glimmer-9']) assert.equal(lookup([one], name), seat('glimmer-9'), name);
+  for (const name of ['newt-4-flash', 'newt-local']) assert.equal(lookup([one], name), 'none', name);
+  for (const name of ['newt-4-flash', 'newt-local']) assert.equal(lookup([two], name), seat('newt-4-flash'), name);
+  for (const name of ['glimmer-9', 'muse-glimmer-9']) assert.equal(lookup([two], name), 'none', name);
+});

@@ -18,6 +18,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { isolateTmp } = require('./test-tmp');
+isolateTmp('mple-');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const MODEL_POOL_JS = path.join(ROOT, 'scripts', 'lib', 'model-pool.js');

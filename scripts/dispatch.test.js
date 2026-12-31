@@ -441,3 +441,151 @@ test('local seats whose endpoint cannot be made ready are dropped before the run
   assert.match(r.stdout, /不可用：endpoint not ready/);
   assert.equal(f.calls().length, 1); assert.doesNotMatch(f.calls()[0], /--runner local|--endpoint \S*(local|llmgw)/);
 });
+// Scratch-residue tests: the entry allocates its scratch directory under lib/test-tmp's tmpBase(),
+// which honours TMPDIR, so pointing TMPDIR at a directory this test owns makes every leak visible.
+// The attempt logs must survive the scratch directory in the state tree, and an interrupt must not
+// leave the scratch directory behind either.
+const waitFor = async (fn, ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return fn();
+};
+function scratchFixture(t, statuses = ['committed']) {
+  const f = fixture(t, statuses);
+  const tmp = fs.mkdtempSync(path.join(f.root, 'scratch-'));
+  f.env.TMPDIR = tmp;
+  const leftovers = () => fs.readdirSync(tmp).filter(n => n.startsWith('dispatch-hetero-entry'));
+  return { ...f, tmp, leftovers };
+}
+const summaryOf = out => JSON.parse(out.trim().split('\n').at(-1));
+test('a finished dispatch leaves no scratch directory and keeps the attempt log', t => {
+  const f = scratchFixture(t);
+  // The attempt log is the rail's stderr, so give it something to say: an empty file would pass
+  // an existence check without proving the copy carried anything across.
+  const rail = path.join(f.root, 'rail-loud.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\necho "rail stderr line" >&2\nprintf \'{"status":"committed","tip_verify":{"status":"pass"}}\\n\'\n');
+  f.env.DISPATCH_ENTRY_RAIL = rail;
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived the run');
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.ok(logDir.startsWith(path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs')), `log_dir outside the state tree: ${logDir}`);
+  const kept = path.join(logDir, 'attempt-1.log');
+  assert.ok(fs.existsSync(kept), `attempt log not retained in ${logDir}`);
+  assert.match(fs.readFileSync(kept, 'utf8'), /rail stderr line/, 'retained attempt log lost its content');
+});
+test('a red dispatch and an all-engines-failed dispatch leave no scratch directory either', t => {
+  const red = scratchFixture(t, ['verify_failed']);
+  const rr = red.run();
+  assert.equal(rr.status, 1, rr.stdout + rr.stderr);
+  assert.deepEqual(red.leftovers(), [], 'scratch directory outlived a red run');
+  assert.ok(fs.existsSync(path.join(summaryOf(rr.stdout).log_dir, 'attempt-1.log')), 'red run kept no attempt log');
+  const dead = scratchFixture(t, ['no_op', 'no_op', 'no_op']);
+  const dr = dead.run('--engine', 'codex:gpt-5.2-codex');
+  assert.equal(dr.status, 1, dr.stdout + dr.stderr);
+  assert.deepEqual(dead.leftovers(), [], 'scratch directory outlived an all-engines-failed run');
+  const logDir = summaryOf(dr.stdout).log_dir;
+  for (const n of [1, 2, 3]) assert.ok(fs.existsSync(path.join(logDir, `attempt-${n}.log`)), `attempt-${n}.log not retained`);
+});
+test('the red-count write failure names the retained log directory, not the removed scratch one', t => {
+  const f = scratchFixture(t, ['verify_failed']);
+  const file = redFileFor(f, ['true']);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(file); // a directory on the count-file path: every write fails
+  const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived the fail-closed return');
+  const named = /log：(.+)）/.exec(r.stdout);
+  assert.ok(named, `no log path printed:\n${r.stdout}`);
+  assert.ok(fs.existsSync(path.join(named[1], 'attempt-1.log')), `printed log path has no retained log: ${named[1]}`);
+});
+test('an interrupt mid-run removes the scratch directory', async t => {
+  const f = scratchFixture(t, ['sleep']);
+  const rail = path.join(f.root, 'rail-slow.sh');
+  // Long enough to still be running when the signal lands; the idle stop is pushed out of the way.
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nsleep 30\nprintf \'{"status":"committed"}\\n\'\n');
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' } });
+  const exited = new Promise(resolve => child.on('close', resolve));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  // Wait until the engine is actually in flight, so the signal is not a no-op before dispatch starts.
+  const started = await waitFor(() => f.calls().length > 0 && f.leftovers().length > 0, 15000);
+  assert.equal(started, true, 'the dispatch never reached the engine');
+  child.kill('SIGTERM');
+  await exited;
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived an interrupted run');
+});
+test('a hangup mid-attempt exits 129 and removes the scratch directory', async t => {
+  const f = scratchFixture(t, ['sleep']);
+  const rail = path.join(f.root, 'rail-slow.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nsleep 30\nprintf \'{"status":"committed"}\\n\'\n');
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  const started = await waitFor(() => f.calls().length > 0 && f.leftovers().length > 0, 15000);
+  assert.equal(started, true, 'the dispatch never reached the engine');
+  child.kill('SIGHUP');
+  const { code } = await exited;
+  assert.equal(code, 129, 'SIGHUP during an attempt must exit 129, not the SIGTERM code');
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived a hangup');
+});
+test('a branch name with slashes keeps its logs as one direct child of the logs root', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  // Fifty newer runs plus an older hierarchical leftover under the same first segment: a nested
+  // log directory would sit under `a`, whose mtime the run never touches, and be pruned at once.
+  fs.mkdirSync(path.join(root, 'a', 'b', 'old'), { recursive: true });
+  const old = new Date(Date.now() - 3600 * 1000);
+  for (const p of ['a/b/old', 'a/b', 'a']) fs.utimesSync(path.join(root, p), old, old);
+  for (let i = 0; i < 50; i++) fs.mkdirSync(path.join(root, `newer-${i}`));
+  const r = f.run('--name', 'a/b/c');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), root, `log_dir not a direct child of the logs root: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), `retained log pruned away: ${logDir}`);
+  assert.ok(fs.readdirSync(root).length <= 50, 'pruning kept more than 50 directories');
+});
+test('an interrupt during the sandbox acceptance probe stops the run and removes its worktree', async t => {
+  const f = scratchFixture(t);
+  // A stand-in bwrap that marks it has started, then hangs: the signal lands while the probe runs.
+  const bin = path.join(f.root, 'bin');
+  fs.mkdirSync(bin);
+  const mark = path.join(f.root, 'probe-started');
+  fs.writeFileSync(path.join(bin, 'bwrap'), `#!/bin/bash\ntouch '${mark}'\nsleep 30\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, PATH: `${bin}:${f.env.PATH}` } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  assert.equal(await waitFor(() => fs.existsSync(mark), 15000), true, 'the sandbox probe never started');
+  child.kill('SIGTERM');
+  const { signal } = await exited;
+  assert.equal(signal, 'SIGTERM', 'the entry must end on the signal, not carry on');
+  assert.equal(f.calls().length, 0, 'an engine was launched after the interrupt');
+  assert.deepEqual(f.leftovers(), [], 'sandbox scratch directory outlived the interrupt');
+  const trees = spawnSync('git', ['-C', f.root, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(trees, /dispatch-hetero-entry-check-/, 'sandbox worktree still registered');
+});
+test('retained attempt logs stay private to this user', t => {
+  const f = scratchFixture(t);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(fs.statSync(logDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(logDir, 'attempt-1.log')).mode & 0o777, 0o600);
+});
+test('logs that cannot be copied out stay in the scratch directory, and log_dir says so', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.writeFileSync(root, ''); // a file where the logs root belongs: mkdir fails
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), f.tmp, `log_dir is not the kept scratch directory: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), 'the only attempt log was deleted');
+  assert.match(r.stderr, /紀錄搬不出去/);
+});

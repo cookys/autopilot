@@ -1071,8 +1071,23 @@
   },
   {
    "file": "scripts/lib/test-tmp.js",
-   "match": "const dir = fs.mkdtempSync(path.join(base || os.tmpdir(), prefix));",
-   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT and SIGTERM (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+   "match": "const dir = fs.mkdtempSync(path.join(base || tmpBase(), prefix));",
+   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT, SIGTERM and SIGHUP (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "const t = process.env.TMPDIR;",
+   "reason": "tmpBase() resolves the scratch root a caller pointed at; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "if (t && t !== '/tmp' && t !== '/tmp/') return t;",
+   "reason": "tmpBase() skips only the system /tmp so the per-account big disk (lib/big-tmp.js) is used otherwise; the literals are comparison values, not a path in use."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "process.env.TMPDIR = isolatedDir;",
+   "reason": "isolateTmp re-points TMPDIR at the directory it just allocated via mkTestTmp, which is removed on every exit path; it allocates nothing itself."
   },
   {
    "file": "scripts/repo-residue-sweep.js",

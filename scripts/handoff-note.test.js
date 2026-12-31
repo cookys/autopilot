@@ -7,7 +7,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const nv = require('./lib/handoff-note-validate.js');
-const { mkTestTmp } = require('./lib/test-tmp');
+const { mkTestTmp, isolateTmp } = require('./lib/test-tmp');
+isolateTmp('honote-');
 
 const NOTE = path.join(__dirname, 'handoff-note.js');
 const WRITER = path.join(__dirname, 'handoff-write.js');

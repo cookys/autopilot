@@ -1,8 +1,49 @@
 #!/usr/bin/env python3
 """lane-standby.test.py：臨時資料夾 + 假 gauge HTTP 伺服器，不連外網。"""
-import http.server, json, os, subprocess, sys, tempfile, threading, time, unittest
+import atexit, http.server, json, os, pwd, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# Temp isolation (Python twin of scripts/lib/test-tmp.js isolateTmp): when the
+# caller's TMPDIR is the system /tmp (or unset), scratch moves under
+# /fast/<account>/autopilot-tmp when that account dir is ours and writable, so
+# the test leaves nothing in /tmp. Everything this process and its children
+# allocate (os.environ['TMPDIR'], tempfile.tempdir) lands in one mkdtemp dir
+# that atexit removes on exit, on a raise, and on SIGTERM/SIGHUP.
+_tmp_env = os.environ.get("TMPDIR", "")
+_base = _tmp_env
+if _base in ("", "/tmp", "/tmp/"):
+    _base = None
+    try:
+        _home = os.path.join("/fast", pwd.getpwuid(os.getuid()).pw_name)
+        _st = os.lstat(_home)
+        if (stat.S_ISDIR(_st.st_mode) and _st.st_uid == os.getuid()
+                and not _st.st_mode & 0o022 and os.access(_home, os.W_OK | os.X_OK)):
+            _base = os.path.join(_home, "autopilot-tmp")
+            os.makedirs(_base, mode=0o700, exist_ok=True)
+            os.chmod(_base, 0o700)
+    except OSError:
+        _base = None
+    if _base is None:
+        _base = tempfile.gettempdir()
+_SB_TMP = tempfile.mkdtemp(prefix="sb-", dir=_base)
+os.environ["TMPDIR"] = _SB_TMP
+tempfile.tempdir = _SB_TMP
+
+
+def _remove_sb_tmp():
+    shutil.rmtree(_SB_TMP, ignore_errors=True)
+
+
+atexit.register(_remove_sb_tmp)
+
+
+def _standby_signal(signum, _frame):
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, _standby_signal)
+signal.signal(signal.SIGHUP, _standby_signal)
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "lane-standby.py"

@@ -196,6 +196,26 @@ test('two concurrent renewals of the same src run only once', async () => {
   assert.equal(fs.existsSync(lockPathFor(src)), false);
 });
 
+test('late waker does not renew again when a peer already renewed this expiry', async () => {
+  const clock = fakeClock(NOW);
+  const src = path.join(scratch(), 'auth.json');
+  let renewed = false;
+  let runs = 0;
+  const opts = {
+    src,
+    expiresAtMs: NOW + 30 * MIN,
+    maxWaitMs: 75 * MIN,
+    nowFn: clock.nowFn,
+    sleepFn: clock.sleepFn,
+    stillDueFn: () => !renewed,
+    runFn: async () => { runs += 1; renewed = true; },
+  };
+  assert.deepEqual(await renewWhenDue(opts), { renewed: true, reason: 'ran' });
+  assert.deepEqual(await renewWhenDue(opts), { renewed: true, reason: 'renewed_by_other' });
+  assert.equal(runs, 1);
+  assert.equal(fs.existsSync(lockPathFor(src)), false);
+});
+
 test('CLI without --renew-wait-seconds refuses an expired login and never calls codex', () => {
   const root = scratch();
   try {

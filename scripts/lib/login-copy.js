@@ -240,6 +240,7 @@ if (require.main === module) {
         src,
         expiresAtMs: Date.parse(result.expiresAt),
         maxWaitMs: renewWaitSeconds * 1000,
+        stillDueFn: () => makeLoginCopy({ kind, src, hardSeconds, nowMs: Date.now(), marginMs, dryRun: true }).reason === 'insufficient_lifetime',
         log: (msg) => process.stderr.write(`${msg}\n`),
       });
     } catch {

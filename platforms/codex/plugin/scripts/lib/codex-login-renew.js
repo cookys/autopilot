@@ -11,8 +11,10 @@
 // renews it, and reports whether it ran. It never reads, prints, or writes
 // the login file — the expiry is supplied by the caller.
 //
-//   renewWhenDue({ src, expiresAtMs, maxWaitMs, nowFn, sleepFn, runFn, log })
+//   renewWhenDue({ src, expiresAtMs, maxWaitMs, nowFn, sleepFn, runFn, stillDueFn, log })
 //     -> Promise<{ renewed: boolean, reason: string }>
+//   stillDueFn (optional): asked once under the lock; false means a peer
+//   already renewed this expiry while we were waiting, so nothing is run.
 //   reasons: 'ran' | 'renewed_by_other' | 'wait_too_long' | 'renew_failed'
 //
 // The command's output is discarded entirely (stdio 'ignore'); nothing it
@@ -61,7 +63,7 @@ function runResultOk(res) {
   return Boolean(res);
 }
 
-async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now, sleepFn, runFn = defaultRunFn, log } = {}) {
+async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now, sleepFn, runFn = defaultRunFn, stillDueFn, log } = {}) {
   const sleep = typeof sleepFn === 'function'
     ? sleepFn
     : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -126,6 +128,11 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
   if (!acquired) return { renewed: false, reason: 'renew_failed' };
 
   try {
+    if (typeof stillDueFn === 'function') {
+      let due = true;
+      try { due = stillDueFn() !== false; } catch { due = true; }
+      if (!due) return { renewed: true, reason: 'renewed_by_other' };
+    }
     let res;
     try {
       res = await runFn(src);

@@ -1212,6 +1212,18 @@ if [ "${SKIP_BWRAP_WARNING:-}" != 1 ]; then
     *head*) eq 0 0 "bwarn(branch-adv): components names head" ;;
     *) fail "bwarn(branch-adv): components lacks head: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
   esac
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" in
+    *refs*) eq 0 0 "bwarn(branch-adv): components names refs" ;;
+    *) fail "bwarn(branch-adv): components lacks refs: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
+  esac
+  # -- a ref the checkout does not sit on moves: HEAD is unchanged, so only refs may be named
+  boundary_case bwrap "$MUT_TAG"
+  eq '"committed"' "$(status_of)" "bwarn(other-ref): a ref written by another seat does not void the round (rc=$RC)"
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" in
+    *head*) fail "bwarn(other-ref): components names head though HEAD never moved" ;;
+    *refs*) eq 0 0 "bwarn(other-ref): components names refs" ;;
+    *) fail "bwarn(other-ref): components lacks refs: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.components)" ;;
+  esac
   # -- config and hooks still void the round even under the proof
   boundary_case bwrap "$MUT_CFG"
   eq '"boundary_rejected"' "$(status_of)" "bwarn(cfg, proven): a config change still rejects the round (rc=$RC)"

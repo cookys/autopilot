@@ -1528,7 +1528,11 @@ OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --hi
 assert_contains "$OUT" "sibling-hidden" "hide-root hides the sibling workdir"
 OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
-assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
+# Under a shared seat-tmp the cover hides siblings and homes by itself: the "visible" controls need another TMPDIR.
+case "$TEST_TMP" in
+  */seat-tmp/*) _ISO_IN_SHARED=1; echo "SKIP [isolated-run] visible controls: the test directory is under a shared seat-tmp" ;;
+  *) _ISO_IN_SHARED=0; assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root" ;;
+esac
 
 # git commit works in a normal repo and in a linked worktree.
 GIT_WORK="$TEST_TMP/git-work"; mkdir -p "$GIT_WORK"
@@ -1737,7 +1741,7 @@ else
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     case "$OUT" in
       *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-      *) fail "negative control: without the home tmpfs mask, .ssh was still hidden" ;;
+      *) [ "$_ISO_IN_SHARED" = 1 ] || fail "negative control: without the home tmpfs mask, .ssh was still hidden" ;;
     esac
   fi
   rm -f -- "$HOME_MUTANT"
@@ -2391,6 +2395,26 @@ if [ "$R15_RESOLV_IS_RUN_FILE" -eq 1 ]; then
 else
   echo "SKIP [isolated-run] round 15: resolv-restore negative control skipped (no /run resolv target)"
 fi
+
+# --- Other seats' temp and other accounts' homes are covered ------------------
+# Dummy files only. The workdir and the seat's own TMPDIR sit under the covered seat-tmp and must still work.
+_CV="$TEST_TMP/cover"; _CS="$_CV/seat-tmp"
+mkdir -p "$_CS/mine/t" "$_CS/mine/work" "$_CS/other" "$_CV/homes/mate/ref"
+git -C "$_CS/mine/work" init -q
+mkdir -p "$_CV/sdk" "$_CV/homes/shut"; echo dummy > "$_CV/sdk/f"; ln -s "$_CV/sdk" "$_CV/homes/apps"
+echo dummy > "$_CV/homes/shut/f"; chmod 0311 "$_CV/homes/shut"
+echo dummy > "$_CS/other/f"; echo dummy > "$_CV/homes/mate/f"; echo dummy > "$_CV/homes/mate/ref/f"
+_cv_run() {
+  AUTOPILOT_ISO_TEST_HOMES_DIR="$_CV/homes" TMPDIR="$_CS/mine/t" HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" \
+    --workdir "$_CS/mine/work" "$@" -- sh -c \
+    'for f in "$1/other/f" "$2/mate/f" "$2/mate/ref/f" "$2/shut/f"; do [ -r "$f" ] && echo "sees ${f#"$3"/}"; done; [ "$4" = 1 ] || [ -r "$3/sdk/f" ] || echo "sdk lost"; echo x > "$1/mine/work/w" && echo x > "$TMPDIR/w" && echo writable' _ "$_CS" "$_CV/homes" "$_CV" "$_ISO_IN_SHARED" 2>&1
+}
+assert_eq "$(_cv_run)" "writable" "other seats' temp and other accounts' homes are hidden, own workdir and TMPDIR work"
+assert_eq "$(_cv_run --ro "$_CV/homes/mate/ref")" "$(printf 'sees homes/mate/ref/f\nwritable')" "an explicit --ro puts back only the named path"
+mkdir -p "$_CS/mine/home"
+assert_eq "$(FAKE_HOME="$_CS/mine/home"; _cv_run)" "writable" "a HOME inside seat-tmp does not switch the cover off"
+chmod 0755 "$_CV/homes/shut"
+assert_file_exists "$_CS/other/f" "covering leaves the real files alone"
 
 # --- Still required: cargo runs inside ---------------------------------------
 # Use the real home (not FAKE_HOME): rustup cannot find its default toolchain

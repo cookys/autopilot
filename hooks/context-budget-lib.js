@@ -521,7 +521,9 @@ function resetPromptCycle(st) {
 // clearly below the configured compaction point, the tiers are derived from the observed point instead, so the
 // reminder lands before the compaction that actually happens. No observation (or one within 5% of / above the
 // configured point) returns `acw` untouched.
-const OBSERVED_COMPACT_FLOOR = 67_000;
+// Floor: the lowest compaction point Claude Code accepts (autoCompactWindow >= MIN_WINDOW) minus its buffer. A lower
+// reading cannot be a real auto compaction (a transcript misread), so it is ignored, not trusted.
+const OBSERVED_COMPACT_FLOOR = require('../scripts/lib/autocompact-window.js').MIN_WINDOW - require('../scripts/lib/autocompact-window.js').AUTOCOMPACT_BUFFER;
 function observedAcw(st, acw, window) {
   const obs = st && Number.isFinite(st.observedCompactAt) ? st.observedCompactAt : null;
   if (obs === null || obs < OBSERVED_COMPACT_FLOOR) return acw;

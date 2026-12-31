@@ -14144,6 +14144,45 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_RETIRE_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "hooks/subagent-retire.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "off disables the advisory subagent-retire SubagentStop hook."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_RETIRE_COMPACTIONS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "2",
+      "readers": [
+        "hooks/lib/subagent-retire.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Retire advisory threshold: compactions at or above this count."
+    },
+    {
+      "name": "AUTOPILOT_SUBAGENT_RETIRE_CONTEXT_TOKENS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "250000",
+      "readers": [
+        "hooks/lib/subagent-retire.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Retire advisory threshold: context tokens at or above this size."
     }
   ]
 }

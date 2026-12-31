@@ -1691,6 +1691,13 @@
    "owner": "scripts/fast-residue-clean.test.js",
    "retention_days": 1,
    "reason": "Per-run empty fake /proc dir (hermetic FRC_PROC_ROOT default of runClean/runCleanDelete); removed by t.after in the test."
+  },
+  {
+   "pattern": "autopilot-codex-renew-*",
+   "kind": "lock",
+   "owner": "scripts/lib/codex-login-renew.js",
+   "retention_days": null,
+   "reason": "Per-src codex login-renewal lock directory (autopilot-codex-renew-<uid>-<sha256(src)[:16]>.lock); removed by the holder's finally, and a contender removes it once its mtime is over 5 minutes stale."
   }
  ]
 }

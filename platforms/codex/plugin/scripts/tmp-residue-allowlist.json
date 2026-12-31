@@ -1083,6 +1083,11 @@
    "file": "scripts/lib/dispatch-copy-gate.js",
    "match": "git(os.tmpdir(), ['ls-remote'",
    "reason": "os.tmpdir() is only the working directory for the ls-remote probe, run outside the clone so it cannot pick up the clone's config; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/codex-login-renew.js",
+   "match": "cwd: os.tmpdir(),",
+   "reason": "os.tmpdir() is only the working directory for the default codex renewal run (outside any repo, so --skip-git-repo-check holds); it allocates nothing."
   }
  ]
 }

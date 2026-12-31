@@ -1259,8 +1259,10 @@ fi
 # engine/effort@runner. An endpoint runner (cc-shim, anthropic-compatible) is allowed only as
 # engine/effort@runner#endpoint when that endpoint's HOST is a different public host: not the
 # down endpoint's host, and not loopback, private or link-local. transport_security=tls does
-# not make the host public. A name that cannot be resolved is refused. The implementer
-# cloud_fallback_rung allowlist
+# not make the host public. A name whose lookup returns no address is NOT a refusal: that one
+# rung is dropped for this resolve (reason on stderr) and the retreat continues on
+# reviewer_fallback_preference, then the picker walk. An explicit cloud-fallback policy with
+# no rung left still exits 3. The implementer cloud_fallback_rung allowlist
 # is unchanged. Always emitted (null rung when unset). An explicit policy uses the same set as
 # on_engine_unavailable (ask|solo-fallback|wait-reset|cloud-fallback) and is kept. Garbage is
 # coerced to empty and is NOT the carbon default: only a truly unset field becomes cloud-fallback.
@@ -1300,6 +1302,7 @@ if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE_CFG" == gemini-4-carbon-* ]]; then
 fi
 REVIEWER_CLOUD_FALLBACK_RUNG_JSON="null"
 _rcfe=""; _rcff=""; _rcfr=""; _rcfep=""
+_rcf_dropped=0
 if [[ -n "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
   if [[ ! "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" =~ ^([^@[:space:]]+)/([^/@[:space:]]+)@([^/@#[:space:]]+)(#([^[:space:]]+))?$ ]]; then
     echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung (expected engine/effort@runner or engine/effort@runner#endpoint): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
@@ -1405,8 +1408,11 @@ process.stdout.write(j && j.base_url ? String(j.base_url) : "");
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is private; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
         unresolved)
-          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} cannot be resolved: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
-          exit 3 ;;
+          # A lookup that returns no address is a transient condition of this resolve, not a
+          # config refusal: the rung is dropped and the walk goes on. Nothing is dispatched to
+          # the unresolved host. The loopback / link-local / private arms above stay exit 3.
+          echo "resolve-review-loop: reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} cannot be resolved; rung dropped for this resolve, the retreat continues on the next rung: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          _rcf_dropped=1 ;;
         *)
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is not a public tls endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
@@ -1443,14 +1449,24 @@ process.stdout.write(names.map(String).includes(process.argv[2]) ? "1" : "0");
       ;;
     *) echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung runner (must be a cloud runner: codex|agy|grok|cursor|kimi; cc-shim, anthropic-compatible and other local-endpoint runners are refused): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2; exit 3 ;;
   esac
-  if [[ -n "$_rcfep" ]]; then
+  if [[ "$_rcf_dropped" -eq 1 ]]; then
+    : # dropped above; the rung stays null
+  elif [[ -n "$_rcfep" ]]; then
     REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\", \"endpoint\": \"$(json_escape "$_rcfep")\"}"
   else
     REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\"}"
   fi
 fi
-if [[ "$REVIEWER_ON_ENGINE_UNAVAILABLE" == "cloud-fallback" && "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" == "null" ]]; then
-  echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner)" >&2
+# A rung dropped for an unresolvable host is not a missing rung: with preference rungs left,
+# the explicit policy resolves and the retreat walks them. With none left it still fails closed.
+_rcf_has_pref=0
+[[ "$_rcf_dropped" -eq 1 && "$REV_FB_PREF_JSON" != "[]" ]] && _rcf_has_pref=1
+if [[ "$REVIEWER_ON_ENGINE_UNAVAILABLE" == "cloud-fallback" && "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" == "null" && "$_rcf_has_pref" -eq 0 ]]; then
+  if [[ "$_rcf_dropped" -eq 1 ]]; then
+    echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner); endpoint ${_rcfep} host ${_rcf_host} cannot be resolved and no other reviewer fallback rung is left" >&2
+  else
+    echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner)" >&2
+  fi
   exit 3
 fi
 

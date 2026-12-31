@@ -276,5 +276,7 @@ FLEET_ADDRESS=ns/other/alpha bash "$SCRIPT" --task "$TASK" --lease lease-full3 -
 assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/other/alpha ' 'a bare member is completed from FLEET_ADDRESS'
 FAKE_WHOAMI="$WHO" FLEET_ADDRESS=alpha bash "$SCRIPT" --task "$TASK" --lease lease-full4 --expires-at "$FUTURE" --seat alpha >/dev/null 2>&1
 assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/host/alpha ' 'a bare FLEET_ADDRESS still falls back to whoami'
+FAKE_WHOAMI="$WHO" FLEET_ADDRESS=other/alpha bash "$SCRIPT" --task "$TASK" --lease lease-full5 --expires-at "$FUTURE" --seat alpha >/dev/null 2>&1
+assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/host/alpha ' 'a two-part FLEET_ADDRESS still falls back to whoami'
 
 finalize_test

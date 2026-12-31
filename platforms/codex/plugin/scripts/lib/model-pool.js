@@ -1254,8 +1254,8 @@ function dispatchCandidates(role, opts = {}) {
 /**
  * The local implementer seat from the published list (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH).
  * Returns { readable, seat }. `readable` is false only when the model table cannot be
- * read (loadModelPool(...).source === 'builtin'); then seat is null and callers keep their
- * own literals. When readable the table is the only authority — a row present is taken,
+ * read (no source, or a feed with no local_engines section); then seat is null and callers
+ * keep their own literals. When readable the table is the only authority — a row present is taken,
  * an absent one is not, even when the table carries no local row at all:
  *   - a name is given: the first candidate row (role 'implementer', rank ascending) whose
  *     model, id or any alias equals the name (case-insensitive), else null;
@@ -1272,7 +1272,9 @@ function seatRowMatches(row, needle) {
 
 function localSeat(name, opts = {}) {
   const loaded = loadModelPool(opts);
-  const readable = loaded.source !== 'builtin';
+  // A feed without a local_engines section is no table either; an empty section is.
+  const readable = loaded.source !== 'builtin'
+    && (loaded.section_sources || {}).local_engines !== 'builtin';
   if (!readable) return { readable: false, seat: null };
   const list = dispatchCandidates('implementer', opts).list;
   const findRow = (want) => list.find((row) => seatRowMatches(row, want)) || null;

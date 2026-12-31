@@ -192,6 +192,16 @@ test('a named lookup matches model, id or any alias, case-insensitively; unknown
   assert.equal(cliHit.stdout.trim(), 'none');
 });
 
+test('a feed with no local_engines section is unreadable: callers keep their literals', () => {
+  const box = sandbox();
+  const doc = seatDoc([], ['glimmer-9']);
+  delete doc.local_engines;
+  writeFleetStub(box, writeDoc(box, doc));
+  const cli = runCli(box, ['local-seat']);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout.trim(), 'builtin');
+});
+
 test('a readable table with zero local rows prints none — even when S names engines', () => {
   const box = sandbox();
   writeFleetStub(box, writeDoc(box, seatDoc([], ['glimmer-9', 'qwen4-a3b'])));

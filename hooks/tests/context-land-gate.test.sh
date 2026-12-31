@@ -105,6 +105,7 @@ rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 has "$err" '/handoff' && has "$err" 'references/knowledge-routing.md' && has "$err" "$HANDOFF" && ok "T2 message: land checklist with routing doc and handoff path" || bad "T2 message lacks checklist: $err"
 has "$err" 'BACKUP' && bad "T2 message still has the old backup wording" || ok "T2 message has no old backup wording"
 has "$err" '交接寫完就結束這一輪，清對話會自動送' && ok "T2 message tells the model to end the turn after the handoff" || bad "T2 message lacks end-the-turn sentence: $err"
+has "$err" '清完對話先收在途單，再補單' && ok "T2 message tells the model to sweep in-flight tickets before adding new ones" || bad "T2 message lacks sweep-in-flight sentence: $err"
 
 # (p) handoff written but the turn is still running: the next PostToolUse reminds once (exit 0, no block); a second one stays silent
 reset; use_context 160000; fire >/dev/null; write_handoff

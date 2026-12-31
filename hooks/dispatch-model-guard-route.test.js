@@ -49,6 +49,17 @@ test('already-routed prompt is not wrapped again (Route-table reroute / scripts/
   } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
 });
 
+test('brief merely mentioning scripts/dispatch.js (no --engine) is still rerouted', () => {
+  const xdg = fresh();
+  try {
+    writeTable(xdg, { schema: 'route.v1', defaults: {}, overrides: [override('impl-M', [{ runner: 'grok', model: 'grok-test' }])] });
+    const prompt = '先看 scripts/dispatch.js 的用法\n' + brief('implementer');
+    const res = run({ tool_name: 'Agent', cwd: xdg, tool_input: { model: 'sonnet', subagent_type: 'general-purpose', prompt } }, makeEnv(xdg));
+    assert.equal(res.json.hookSpecificOutput.updatedInput.model, 'haiku');
+    assert.match(res.json.hookSpecificOutput.updatedInput.prompt, /Route-table reroute/);
+  } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+});
+
 test('non-Claude engine sets model=haiku and prepends reroute instructions', () => {
   const xdg = fresh();
   try {

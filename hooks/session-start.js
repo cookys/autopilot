@@ -606,9 +606,9 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
         const isPmInterim = x.name === 'pm-interim';
         // A dropped pm-interim still tells the seat where to read the directive.
         const dropText = isPmInterim
-          ? `${dropLine(x.name, n)}\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md`
+          ? `\n${dropLine(x.name, n)}\nPM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md\n`
           : dropLine(x.name, n);
-        const dl = bytes(dropText + '\n');
+        const dl = bytes(isPmInterim ? dropText : dropText + '\n');
         const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
         if (pinned === 'kept' && used + n <= capBytes) {
           emitted.set(x, x.text);
@@ -1651,7 +1651,7 @@ function run() {
     const blocksForBudget = (recovery) => {
       const clearPack = source === 'clear' && resumeParts && resumeParts[0] ? resumeParts[0].pack : null;
       return [
-        pmInterim ? { name: 'pm-interim', text: pmInterim } : null,
+        pmInterim ? { name: 'pm-interim', text: `\n${pmInterim}\n` } : null,
         recovery,
         ...(source === 'clear' && resumeParts
           ? resumeParts.map((p) => ({ name: p.name, text: p.text, pack: p.pack }))

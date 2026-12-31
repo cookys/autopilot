@@ -177,6 +177,7 @@ for (const source of ['startup', 'resume', 'clear', 'compact']) {
       const overrides = fakeFleetHooks(f, `#!/bin/sh\nprintf '%s\\n' '${PM_INTERIM_SENTINEL}'\n`);
       const context = runContext(f, source, overrides);
       assert.strictEqual(context.split(PM_INTERIM_SENTINEL).length - 1, 1, context);
+      assert.ok(context.split('\n').includes(PM_INTERIM_SENTINEL), 'the directive sits on its own line');
     } finally { f.cleanup(); }
   });
 }
@@ -214,7 +215,9 @@ test('pm-interim.sh printing nothing: opening identical to no script at all', ()
     const withEmpty = runContext(f, 'startup', overrides);
     fs.unlinkSync(path.join(f.home, 'fleet-hooks', 'pm-interim.sh'));
     const without = runContext(f, 'startup', overrides);
-    assert.strictEqual(withEmpty, without);
+    // The two runs read a live fleet snapshot whose clock may tick between them.
+    const noClock = (x) => x.replace(/\d{2}:\d{2}:\d{2}Z/g, 'T');
+    assert.strictEqual(noClock(withEmpty), noClock(without));
   } finally { f.cleanup(); }
 });
 
@@ -223,8 +226,9 @@ test('pm-interim too large for the budget: drop line plus read hint', () => {
   try {
     const overrides = fakeFleetHooks(f, "#!/bin/sh\nhead -c 3000 /dev/zero | tr '\\0' 'x'\nprintf '\\n'\n");
     const context = runContext(f, 'startup', overrides);
-    assert.ok(context.includes('[略] pm-interim 3000 bytes'), context);
-    assert.ok(context.includes('PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md'), context);
+    const lines = context.split('\n');
+    assert.ok(lines.includes('[略] pm-interim 3002 bytes'), context);
+    assert.ok(lines.includes('PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md'), context);
     assert.ok(!context.includes('x'.repeat(100)), context);
   } finally { f.cleanup(); }
 });

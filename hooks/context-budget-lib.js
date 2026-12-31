@@ -535,6 +535,7 @@ function observedAcw(st, acw, window) {
 }
 
 module.exports = {
+  OBSERVED_COMPACT_FLOOR,
   resetPromptCycle,
   observedAcw,
   lockStateFile,

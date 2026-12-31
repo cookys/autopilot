@@ -261,7 +261,8 @@ function updateCompactCycleState(input) {
   const observed = auto && typeof input.transcript_path === 'string' && input.transcript_path ? lib.readContextTokens(input.transcript_path) : null;
   mutateBudgetState(input.session_id, (st) => {
     lib.resetPromptCycle(st);
-    if (auto && Number.isFinite(observed) && observed > 0) { st.observedCompactAt = observed; st.observedCompactAtTs = new Date().toISOString(); }
+    // Below the floor is a misread: keep the last good value instead of overwriting it.
+    if (auto && Number.isFinite(observed) && observed >= lib.OBSERVED_COMPACT_FLOOR) { st.observedCompactAt = observed; st.observedCompactAtTs = new Date().toISOString(); }
   });
 }
 

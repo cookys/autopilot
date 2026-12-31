@@ -12,7 +12,7 @@ const lib = require('./context-budget-lib.js');
 const LEAK = ['', 'home', 'bob'].join('/'); // a path the leak scan rejects, built so the file itself holds none
 const HOOK = path.join(__dirname, 'state-checkpoint.js');
 
-function box({ operator = 'ok' } = {}) {
+function box({ operator = 'ok', cacheRead = 150000 } = {}) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-cycle-'));
   const home = path.join(d, 'home'); fs.mkdirSync(home);
   const budget = path.join(d, 'budget'); fs.mkdirSync(budget);
@@ -20,7 +20,7 @@ function box({ operator = 'ok' } = {}) {
   const sidDir = path.join(d, sid); fs.mkdirSync(sidDir);
   const tp = path.join(sidDir, 'transcript.jsonl');
   const rows = [{ type: 'user', message: { content: operator === 'leak' ? `看 ${LEAK}/x` : '做 P1' } },
-    { type: 'assistant', message: { content: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: 150000, cache_creation_input_tokens: 7000, output_tokens: 5 } } }];
+    { type: 'assistant', message: { content: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 7000, output_tokens: 5 } } }];
   fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
   const stub = path.join(d, 'fleet'); fs.writeFileSync(stub, '#!/bin/sh\necho ""\n', { mode: 0o755 });
   const stateFile = path.join(budget, `${sid}.json`);
@@ -60,6 +60,12 @@ test('auto PreCompact records the observed compaction size; manual and unknown r
     b.run('PreCompact', trig ? { trigger: trig } : {});
     assert.equal(b.state().observedCompactAt, want, `trigger=${trig}`);
   }
+});
+
+test('an observation below the floor is a misread and never replaces the last good one', () => {
+  const b = box({ cacheRead: 33000 }); b.seed({ ...busy(), observedCompactAt: 167000 });
+  b.run('PreCompact', { trigger: 'auto' });
+  assert.equal(b.state().observedCompactAt, 167000);
 });
 
 test('the compaction source reaches the log start/final records and the handoff index row (unknown when absent)', () => {

@@ -2343,6 +2343,35 @@ trigger_refill_after_terminal() {
   return 0
 }
 
+# Auto-review on branch delivery (Fleet-Task 01MB4VD4YYQT2SYS22A3ZNQSYR): the --branch-only
+# terminal delivers the branch with NO review — hand it to auto-review.js detached, where an
+# engine from a DIFFERENT family than the implementer reviews it and comments on the ticket
+# (SHIP names the chair to merge; nothing here merges, pushes or closes). Fire-and-forget:
+# never waits, never changes the terminal or stdout — all output rides the run log next to
+# the marker files. AUTOPILOT_AUTO_REVIEW=0 never starts the process (the script itself
+# re-checks the switch and the fleet-repo default, idempotency and every failure mode).
+trigger_auto_review_after_terminal() {
+  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
+  [ -n "${FLEET_TASK:-}" ] || return 0
+  [ -n "${COMMIT:-}" ] || return 0
+  local _ar_script _ar_state
+  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
+  [ -r "$_ar_script" ] || return 0
+  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
+  mkdir -p "$_ar_state" 2>/dev/null || return 0
+  setsid nohup node "$_ar_script" \
+    --task "$FLEET_TASK" \
+    --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
+    --branch "${BRANCH:-}" \
+    --head "$COMMIT" \
+    --base "${BASE:-origin/develop}" \
+    --impl-model "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
+    --impl-runner "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" \
+    >>"$_ar_state/run.log" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+  return 0
+}
+
 dry_finish() {
   write_state "dry_run"
   cat "$STATE_TMP"
@@ -3010,6 +3039,9 @@ if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
     process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s } }));
   ' "$BRANCH" "$COMMIT")"
   cat "$STATE_TMP"
+  # Auto-review the delivered branch detached (01MB4VD4YYQT2SYS22A3ZNQSYR): after the
+  # terminal JSON is out, before the refill trigger; never changes this run's terminal.
+  trigger_auto_review_after_terminal || true
   trigger_refill_after_terminal || true
   exit 0
 fi

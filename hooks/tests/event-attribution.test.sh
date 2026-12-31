@@ -11,7 +11,7 @@ eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
-export AUTOPILOT_LIVE_DIR="$(mktemp -d -p /dev/shm autopilot-test-evattr-XXXXXX)"
+export AUTOPILOT_LIVE_DIR="$(mktemp -d /dev/shm/autopilot-test-evattr-XXXXXX 2>/dev/null || mktemp -d "$TEST_TMP/autopilot-test-evattr-XXXXXX")"
 trap 'rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
@@ -125,7 +125,7 @@ eq "[null,null,null,\"pool-test\",null,null]" "$(echo "$COST" | sed -n 3p)" "cos
 
 # 4b. cost.turn member (capacity AR 9: spend of seats on other hosts): env address, cached whoami, or null; never guessed
 unset FLEET_ADDRESS FLEET_MEMBER AUTOPILOT_FLEET_ADDRESS 2>/dev/null || true
-export XDG_RUNTIME_DIR="$(mktemp -d -p /dev/shm autopilot-test-xdg-XXXXXX)"; chmod 700 "$XDG_RUNTIME_DIR"; trap 'rm -rf "$AUTOPILOT_LIVE_DIR" "$XDG_RUNTIME_DIR"; cleanup_test_tmp' EXIT
+export XDG_RUNTIME_DIR="$(mktemp -d /dev/shm/autopilot-test-xdg-XXXXXX 2>/dev/null || mktemp -d "$TEST_TMP/autopilot-test-xdg-XXXXXX")"; chmod 700 "$XDG_RUNTIME_DIR"; trap 'rm -rf "$AUTOPILOT_LIVE_DIR" "$XDG_RUNTIME_DIR"; cleanup_test_tmp' EXIT
 WHO_OK="$TEST_TMP/fleet-who-ok"; printf '#!/bin/sh\n[ "$1" = whoami ] && echo "nsx/couriery/seatz--claude@sess123" && exit 0\nexit 1\n' > "$WHO_OK"; chmod +x "$WHO_OK"
 WHO_BAD="$TEST_TMP/fleet-who-bad"; printf '#!/bin/sh\nexit 2\n' > "$WHO_BAD"; chmod +x "$WHO_BAD"
 LEDGER_BAK="$LEDGER"; : > "$LEDGER"

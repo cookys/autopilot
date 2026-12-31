@@ -137,7 +137,7 @@ declare -F _wt_finish_minimal_reap >/dev/null 2>&1 \
 git init -q --bare "$TMP/origin.git"
 git init -q "$TMP/repo"
 git -C "$TMP/repo" remote add origin "$TMP/origin.git"
-git -C "$TMP/repo" config user.email t@t.t
+git -C "$TMP/repo" config user.email t@example.invalid
 git -C "$TMP/repo" config user.name t
 git -C "$TMP/repo" checkout -qb main
 git -C "$TMP/repo" commit --allow-empty -q -m base

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-refill-optin.test.sh — automatic refill dispatches only tickets
-# explicitly marked refill_ok (field, else the transitional list). Manual
+# explicitly marked refill_ok (field, else the transitional list) or are unmarked
+# and do not say 不要自動開 (default-on, a7c11ef7a5). Manual
 # (--task + --manual) is exempt. All fixtures are fake; no real fleet.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/dispatch-refill-fixture.sh"
@@ -33,36 +34,51 @@ out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_eq "$rc" "0" "1: refill_ok true exits 0"
 assert_contains "$out" "refill: foreground task=$ID_B" "1: refill_ok true dispatches"
 
-# 2. false / null / absent / string "true" never dispatch, reason no_refill_optin.
-for spec in 'false' 'null' 'absent' '"true"'; do
-  setup_fleet
-  if [ "$spec" = absent ]; then
-    printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"unmarked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
-    # Valid show without the field: the default reads show, but there is no
-    # cmd done_when, so it still refuses no_refill_optin.
-    printf '{"title":"unmarked","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
-  else
-    queue_one "$ID_B" "unmarked" "$spec"
-    show_one "unmarked" "do the thing" open "$spec"
-  fi
-  out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-  assert_contains "$out" "no_refill_optin" "2($spec): unmarked refused (prescan)"
-  assert_contains "$out" "no_refill_optin" "2($spec): reason no_refill_optin"
-  assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "2($spec): ticket-run not called"
+# 2. false / string "true" never dispatch, reason no_refill_optin. null / absent are
+# unmarked and dispatch by default (a7c11ef7a5) unless the body says 不要自動開.
+for spec in 'false' '"true"' 'null' 'absent'; do
+  for deny in no yes; do
+    body="do the thing"; [ "$deny" = yes ] && body="do the thing 不要自動開"
+    case "$spec:$deny" in 'false:yes'|'"true":yes') continue ;; esac
+    setup_fleet
+    if [ "$spec" = absent ]; then
+      printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"unmarked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+      printf '{"title":"unmarked","body":"%s","state":"open","waiting_on":null}\n' "$body" > "$FLEET_MODE_DIR/show_body"
+    else
+      queue_one "$ID_B" "unmarked" "$spec"
+      show_one "unmarked" "$body" open "$spec"
+    fi
+    out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+    case "$spec:$deny" in
+      null:no|absent:no)
+        assert_contains "$out" "refill: foreground task=$ID_B" "2($spec): unmarked dispatches by default"
+        assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "2($spec): ticket-run called once" ;;
+      *)
+        assert_contains "$out" "no_refill_optin" "2($spec,deny=$deny): refused"
+        assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "2($spec,deny=$deny): ticket-run not called" ;;
+    esac
+  done
 done
 
-# 3. queue row lacks the field; task show carries true: task show is NOT a marker
-# source, so the row is unmarked. Under the default it reads show once to judge
-# the cmd done_when (there is none here), refuses, and never calls approvals.
-setup_fleet
-printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
-show_one "show-marked" "do the thing" open true
-out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_eq "$rc" "0" "3: unmarked row (show true) exits 0 without dispatch"
-assert_contains "$out" "no_refill_optin" "3: queue field absent + no list entry is unmarked"
-assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "3: ticket-run not called"
-assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "1" "3: show read once for the default, not as a mark"
-assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals when the default fails"
+# 3. queue row lacks the field: the row is unmarked and dispatches by default. task show is
+# read for the body, not as a mark, but an explicit refill_ok:false there still refuses
+# (922507a673).
+for shown in true false; do
+  setup_fleet
+  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+  show_one "show-marked" "do the thing" open "$shown"
+  out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+  assert_eq "$rc" "0" "3(show $shown): unmarked row exits 0"
+  if [ "$shown" = true ]; then
+    assert_contains "$out" "refill: foreground task=$ID_B" "3: queue field absent + no list entry dispatches by default"
+    assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "3: ticket-run called once"
+    assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "2" "3: show read by the pick and the pinned gate"
+  else
+    assert_contains "$out" "no_refill_optin" "3: show refill_ok:false refuses an unmarked row"
+    assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "3: ticket-run not called"
+    assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals on a refused row"
+  fi
+done
 
 # 4. --task + --manual bypasses the opt-in.
 setup_fleet; show_one "unmarked" "do the thing" open false
@@ -94,7 +110,7 @@ assert_contains "$out" "no_refill_optin" "10: field null + list no does not disp
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 setup_fleet; queue_one "$ID_B" "null not listed" null; show_one "null not listed" "do" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "10: field null + not listed does not dispatch"
+assert_contains "$out" "refill: foreground task=$ID_B" "10: field null + not listed dispatches by default"
 
 # 11. prefix-only list entry does not match.
 printf '%s\tyes\n' "${ID_B:0:12}" > "$AUTOPILOT_REFILL_OK_FILE"
@@ -109,18 +125,17 @@ setup_fleet; queue_one "$ID_B" "conflict" null; show_one "conflict" "do" open nu
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_contains "$out" "no_refill_optin" "12: conflicting duplicate list entries do not dispatch"
 
-# 13. missing list file: nothing dispatches and the output says so.
+# 13. missing list file: it cannot hide an explicit no, so default-on applies.
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 setup_fleet; queue_one "$ID_B" "no list" null; show_one "no list" "do" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "13: missing list file does not dispatch"
-assert_contains "$out" "no_refill_optin" "13: reason no_refill_optin"
+assert_contains "$out" "refill: foreground task=$ID_B" "13: missing list file dispatches an unmarked ticket"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "13: ticket-run called once"
 
 # 6. title/body look like a live-service change, state open, unmarked: never picked.
 setup_fleet; queue_one "$ID_B" "改某台主機的信使設定，線上寫入" null; show_one "改某台主機的信使設定，線上寫入" "線上寫入" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "6: live-looking unmarked ticket is not picked"
-assert_contains "$out" "no_refill_optin" "6: reason no_refill_optin"
+assert_contains "$out" "reason=live_service" "6: live-looking unmarked ticket is not picked, as live_service"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "6: ticket-run not called"
 
 # 15. marked with a go-approval: dispatched — a recorded approval is NOT a skip
@@ -149,25 +164,25 @@ out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_contains "$out" "live_service" "16: 重啟 ticket is not dispatched"
 assert_contains "$out" "live_service" "16: reason live_service"
 
-# 17/18. unmarked comparison tickets: not dispatched.
+# 17/18. unmarked comparison tickets (not live): dispatched by default.
 setup_fleet; queue_one "$ID_B" "寫死的主機名改從設定讀" null; show_one "寫死的主機名改從設定讀" "設定目錄守門名單，缺設定就停用功能" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "17: unmarked comparison ticket is not dispatched"
+assert_contains "$out" "refill: foreground task=$ID_B" "17: unmarked comparison ticket is dispatched"
 setup_fleet; queue_one "$ID_B" "兩支腳本改用 fleet 席位指令" null; show_one "兩支腳本改用 fleet 席位指令" "內文沒定要用哪個指令" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "18: unmarked comparison ticket is not dispatched"
+assert_contains "$out" "refill: foreground task=$ID_B" "18: unmarked comparison ticket is dispatched"
 
 # 7. the skip count is visible when nothing is marked (definite no: field false).
 setup_fleet; queue_one "$ID_B" "only unmarked" false; show_one "only unmarked" "do" open false
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_contains "$out" "no_refill_optin skipped=1" "7: prescan reports the skip count"
 
-# 14. running->open sample with a go approval: not dispatched.
+# 14. running->open sample with a go approval: unmarked, not live, so dispatched.
 printf '%s\n' '{"approvals":[{"by":"pm","scope":"root-window","executors":["claude"],"msg_id":"01X"}]}' > "$APPROVALS_FILE"
 setup_fleet; queue_one "$ID_B" "中樞由舊版整個換成新版：補齊差異、比對、切換工具、速度四條平行" null
 show_one "中樞由舊版整個換成新版：補齊差異、比對、切換工具、速度四條平行" "do" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "14: unmarked sample with approval is not dispatched"
+assert_contains "$out" "refill: foreground task=$ID_B" "14: unmarked sample with approval is dispatched"
 printf '%s\n' '{"approvals":[]}' > "$APPROVALS_FILE"
 
 # Segment (4) timing: no marked tickets -> only queue reads, no show/lock/directory,
@@ -189,8 +204,8 @@ else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
 
-# Default (unmarked): cmd done_when + no wait + not live dispatches; each
-# missing condition refuses. Show carries the done_when_items.
+# Default (unmarked): the old cmd done_when / show-side wait gates are removed (a7c11ef7a5);
+# live_service and a bad-format list still refuse.
 show_cmd() { # title waiting_on_json
   printf '{"title":"%s","body":"do the thing","state":"open","waiting_on":%s,"done_when_items":[{"text":"cmd git log -1 --format=%%s =~ feature"}]}\n' "$1" "$2" > "$FLEET_MODE_DIR/show_body"
 }
@@ -202,8 +217,8 @@ assert_eq "$rc" "0" "D1: unmarked with cmd done_when dispatches"
 assert_contains "$out" "refill: foreground task=$ID_B" "D1: default dispatch"
 setup_fleet; queue_unmarked "$ID_B" "default wait"; show_cmd "default wait" '{"kind":"task"}'
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "D2: unmarked with waiting_on refuses"
-assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D2: ticket-run not called"
+assert_contains "$out" "refill: foreground task=$ID_B" "D2: a show-only wait no longer gates the default"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "1" "D2: ticket-run called once"
 setup_fleet; queue_unmarked "$ID_B" "default live"
 printf '{"title":"default live","body":"重啟線上服務","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n' > "$FLEET_MODE_DIR/show_body"
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
@@ -238,17 +253,23 @@ out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" "0" "F2: queue-row cmd done_when exits 0"
 assert_contains "$out" "refill: foreground task=$ID_B" "F2: queue-row cmd done_when dispatches"
 
-# F3. Whitespace-only command after `cmd` is not an executable condition.
+# F3. Whitespace-only command after `cmd` no longer matters (no done_when gate). A refused
+# unmarked ticket (不要自動開) must still not scan the repository before refusing.
+export TEST_TMP
 setup_fleet; queue_unmarked "$ID_B" "empty cmd"
 printf '{"title":"empty cmd","body":"do the thing","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd   =~ ok"}]}\n' > "$FLEET_MODE_DIR/show_body"
-# Instrument git: a no-command refusal must not scan the repository
-# (no worktree / git work) before refusing.
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "refill: foreground task=$ID_B" "F3: whitespace-only cmd does not gate the default"
+# Instrument git: a refusal must not scan the repository.
 mkdir -p "$TEST_TMP/gitlog-bin"; rm -f "$TEST_TMP/git-calls"
-printf '#!/usr/bin/env bash\nprintf %%s\\n "$*" >> "$TEST_TMP/git-calls"\nexec /usr/bin/git "$@"\n' > "$TEST_TMP/gitlog-bin/git"; chmod +x "$TEST_TMP/gitlog-bin/git"
+printf '#!/usr/bin/env bash\nprintf %%s\\\\n "$*" >> "$TEST_TMP/git-calls"\nexec /usr/bin/git "$@"\n' > "$TEST_TMP/gitlog-bin/git"; chmod +x "$TEST_TMP/gitlog-bin/git"
+setup_fleet; queue_unmarked "$ID_B" "denied"
+printf '{"title":"denied","body":"不要自動開","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
 out="$(PATH="$TEST_TMP/gitlog-bin:$PATH" run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "no_refill_optin" "F3: whitespace-only cmd does not admit the default"
+assert_contains "$out" "no_refill_optin" "F3: a 不要自動開 ticket is refused"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F3: ticket-run not called"
-assert_eq "$(wc -l < "$TEST_TMP/git-calls" 2>/dev/null || echo 0)" "0" "F3: no repository worktree or git scan on the no-command refusal"
+# `rev-parse --local-env-vars` is the env sanitize at entry, not a repository read.
+assert_eq "$(grep -v '^rev-parse --local-env-vars$' "$TEST_TMP/git-calls" 2>/dev/null | grep -c . || true)" "0" "F3: no repository worktree or git scan on the refusal"
 
 # Test 6 negative control: a copy with the opt-in judgment removed PICKS the
 # live-looking ticket — the assertion above goes red without the gate.
@@ -268,7 +289,7 @@ open('$MUTANT_DIR/dispatch-refill.sh', 'w').write(s)
 # not available, so instead verify the mutant still refuses via the pick gate —
 # the negative control that matters is the prescan alone: with the short-circuit
 # removed the run reaches the pick and reports the per-row skip, never a dispatch.
-setup_fleet; queue_one "$ID_B" "改某台主機的信使設定，線上寫入" null; show_one "改某台主機的信使設定，線上寫入" "線上寫入" open null
+setup_fleet; queue_one "$ID_B" "改某台主機的信使設定，線上寫入" false; show_one "改某台主機的信使設定，線上寫入" "線上寫入" open false
 out="$(bash "$MUTANT_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" --dry-run 2>&1)"; rc=$?
 assert_not_contains "$out" "no scan performed" "6-NEG: the no-prescan copy does the full scan"
 assert_contains "$out" "no_refill_optin" "6-NEG: the pick gate names no_refill_optin"

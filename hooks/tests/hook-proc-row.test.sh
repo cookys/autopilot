@@ -196,11 +196,13 @@ proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null | grep -q '"tool":null' && ok fas
 
 # a chain whose node is killed, or dies before its first progress line, wrote no row itself: the wrapper writes one
 # ("path":"abort") and the call is still blocked with the same output. 反例: drop the chain_row calls and both are red.
+# The command carries session-poll-warn's prefilter words (sleep + while): a command the pre-Bash prefilter
+# would drop early-exits the whole chain before node ever starts, and there is no death left to record.
 mkdir -p "$T/dead"
 abort_case() { # abort_case <label> <node body> <expected child_cpu_s test>
   printf '#!/bin/sh\n%s\n' "$2" >"$T/dead/node"; chmod +x "$T/dead/node"
   rm -f "$AUTOPILOT_GUARD_STATS"; mkdir -p "$T/state"
-  out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' | \
+  out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"while true; do sleep 1; done"}}' | \
     PATH="$T/dead:$PATH" AUTOPILOT_GATE_EVENTS=off sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn 2>/dev/null)"; rc=$?
   rows="$(proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null)"
   [ "$rc" -eq 0 ] && case $out in *'"permissionDecision":"deny"'*) : ;; *) false ;; esac && ok "$1-blocked" || no "$1-blocked: rc=$rc $out"
@@ -211,7 +213,7 @@ abort_case chain-startup-death 'exit 1'
 # node noted a step and then ended by itself with 1: its own exit handler wrote the row, so the wrapper adds none
 printf '#!/bin/sh\necho member >&5\nexit 1\n' >"$T/dead/node"
 rm -f "$AUTOPILOT_GUARD_STATS"
-printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' | \
+printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"while true; do sleep 1; done"}}' | \
   PATH="$T/dead:$PATH" AUTOPILOT_GATE_EVENTS=off sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn >/dev/null 2>&1
 [ ! -e "$AUTOPILOT_GUARD_STATS" ] && ok chain-crash-no-second-row || no "chain-crash-no-second-row: $(cat "$AUTOPILOT_GUARD_STATS")"
 # a member that throws makes the chain end with 1; the internal code (160) must not reach the row
@@ -239,7 +241,7 @@ for shell in sh bash; do
   [ "$got" = 'a"b\c d*' ] && ok "seat-escaped-$shell" || no "seat-escaped-$shell: $got"
 done
 # a stats file that cannot be written changes neither output nor exit code of the abort path
-out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' | \
+out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"while true; do sleep 1; done"}}' | \
   { printf '#!/bin/sh\nkill -9 $$\n' >"$T/dead/node"; PATH="$T/dead:$PATH" AUTOPILOT_GATE_EVENTS=off AUTOPILOT_GUARD_STATS="$T/probe.js/x" sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn 2>"$T/abort.err"; })"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | grep -c deny)" = 1 ] && [ ! -s "$T/abort.err" ] && ok abort-write-fail || no "abort-write-fail: rc=$rc $out $(cat "$T/abort.err")"
 # a skipped gate (gates-registry enabled=0) exits without node and still leaves its row

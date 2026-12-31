@@ -49,9 +49,9 @@ _wt_tmp_registry_cleanup_dir() {
 }
 
 # _wt_tmp_owner_marker_matches <marker> <outer-name> <inner-name> [pid] [task]
-# 0 only when the marker is JSON written by a registration for exactly this
-# outer/inner pair: name=<outer-name> and child=<inner-name> (the fields
-# tmp-owner.py records from --name/--child). When [pid] is given the marker's
+# 0 only when the marker is JSON written by a registration for this outer: a
+# marker carrying name/child must say <outer-name>/<inner-name>; one without
+# them (tmp-owner.py as shipped) needs [pid]. When [pid] is given the marker's
 # pid must also equal it (registration passes the dispatcher's $$), which
 # proves this invocation — not a racing process — created the outer. When
 # [task] is given the marker's task must also equal it. Unparsable,
@@ -66,7 +66,11 @@ _wt_tmp_owner_marker_matches() {
     try { m = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
     catch { process.exit(1); }
     if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(1);
-    if (m.name !== process.argv[2] || m.child !== process.argv[3]) process.exit(1);
+    // The shipped tmp-owner.py records no name/child: such a marker is proved by the pid alone,
+    // so the pid is then required. A marker that does carry them must match.
+    if (m.name === undefined && m.child === undefined) {
+      if (!process.argv[4]) process.exit(1);
+    } else if (m.name !== process.argv[2] || m.child !== process.argv[3]) process.exit(1);
     if (process.argv.length > 4 && process.argv[4] !== "") {
       if (String(m.pid) !== process.argv[4]) process.exit(1);
     }

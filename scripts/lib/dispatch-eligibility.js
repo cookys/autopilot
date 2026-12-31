@@ -18,8 +18,8 @@
 //                           for this class (its reasons list only names true exclusions
 //                           of pickable rows); the round names it on stderr.
 //   3. not_dispatchable     the 不可派 marker (dispatch-skip.js marked()).
-//   4. waiting_on           a typed wait on a NON-queued row only — a queued ticket's wait
-//                           was already cleared by task_requeue, so `queued` stays pickable.
+//   4. waiting_on           a typed wait on a NON-queued row (a queued ticket's wait was
+//                           already cleared by task_requeue), and a go: / card: wait on any row.
 //   5. queue_claimed        a `queued` row the queue has already claimed.
 //   6. pinned_to_other_seat the ticket's to/assignee names another seat.
 //   7. no_title / escalation_template / wait_expired / last_fail — title & history classes.
@@ -64,6 +64,8 @@ function findLibDir(start) {
 }
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
+// go: / card: waits for a release or a ruling.
+const isReleaseWait = (w) => /^\s*(go|card):/.test(String((w && typeof w === 'object' ? w.raw : w) || ''))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
 const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
 
@@ -97,11 +99,13 @@ function eligibilityVerdict(row, ctx) {
   const c = ctx || {}
   const state = String(row.state || '')
   if (state === 'waiting') return { ok: false, reason: 'state_waiting' }
+  const held = c.ownHeld === true && (state === 'task_accepted' || state === 'running')
   if (state !== 'open' && state !== 'queued') {
-    return { ok: false, reason: 'state_not_pickable', state }
+    if (!held) return { ok: false, reason: 'state_not_pickable', state }
   }
   if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
-  if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }
+  // Queueing clears a wait, except go: / card: — only the release or the ruling does.
+  if (hasWait(row.waiting_on) && (state !== 'queued' || isReleaseWait(row.waiting_on))) return { ok: false, reason: 'waiting_on' }
   if (state === 'queued' && row.queue_claimed) return { ok: false, reason: 'queue_claimed' }
   if (pinnedToOtherSeat(row, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
   const titleReason = rowTitleReason(row)
@@ -188,6 +192,49 @@ function eligibilityVerdict(row, ctx) {
   return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
 
+// The pinned --task entry: same verdict, only the row and ctx differ.
+// shownRaw = parsed `fleet task show --json` (or null); queueRow = the seat's queue row (or null).
+function pinnedEligibility(shownRaw, queueRow, ctx) {
+  const c = ctx || {}
+  const shown = normalizeShowRow(shownRaw)
+  if (!shown) return { ok: false, reason: 'show_unreadable' }
+  if (!c.manual && c.queueUnreadable) return { ok: false, reason: 'no_refill_optin', detail: 'queue_unreadable' }
+  const h = Array.isArray(c.history) ? c.history : []
+  if (!c.manual && h.length === 2 && h[0] === h[1]) return { ok: false, reason: 'stuck_repeat_failure', detail: h[1] }
+  // state and typed wait are live facts from show (the queue row's only when show carries no state);
+  // everything else is the queue row's, show fills gaps.
+  let row = shown
+  if (queueRow) {
+    const live = shown.state ? shown : queueRow
+    const waitingOn = hasWait(shown.waiting_on) ? shown.waiting_on : queueRow.waiting_on // a wait on either side holds
+    row = { ...shown, ...queueRow, state: live.state, waiting_on: waitingOn, refill_ok: queueRow.refill_ok }
+    if (queueRow.queue_claimed === undefined) delete row.queue_claimed
+  }
+  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } }
+  const v = eligibilityVerdict(row, pinCtxFull)
+  if (!v.ok) return v
+  // The queue row may be stale: judge again with show winning, so a refusal from either side holds.
+  if (queueRow) {
+    const said = Object.fromEntries(Object.entries(shown).filter(([, x]) => x != null && x !== ''))
+    const live = eligibilityVerdict({ ...row, ...said, waiting_on: row.waiting_on, refill_ok: queueRow.refill_ok }, pinCtxFull)
+    if (!live.ok) return live
+  }
+  // A pin names one ticket: it never starts one that is still waiting, whatever its state.
+  return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
+}
+// Early-exit pre-scan: how many queue rows could be opted in at all.
+function countOptin(rows, list) {
+  let marked = 0, skipped = 0
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue
+    const id = typeof r.task_id === 'string' ? r.task_id : (typeof r.id === 'string' ? r.id : '')
+    if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue
+    const m = refillMark(r, list)
+    if (m === 'in' || m === 'unmarked') marked++; else skipped++
+  }
+  return { marked, skipped }
+}
+
 // The stderr line the dispatch-refill entries print for one verdict. The sweep does not
 // use this: it records {id, reason} pairs on stderr and renders its own JSON.
 function formatSkipLine(id, verdict) {
@@ -240,4 +287,4 @@ function readFleetApprovals(fleetBin, id) {
   } catch { return unreadable }
 }
 
-module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals }
+module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin }

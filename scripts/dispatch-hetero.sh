@@ -1751,6 +1751,20 @@ _reexec_self_after_lock_release() {
   exit 1
 }
 
+# engine_signal <status> — the signal that killed the implementation engine, or empty.
+# Only a signal exit (129-160) that left no commit and was not this dispatcher's own
+# watchdog kill counts: a timeout or a real question is never "the engine died"
+# (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2). Lane fallback keys on this field.
+engine_signal() {
+  local rc="${AGENT_EXIT:-0}"
+  [[ "$rc" =~ ^[0-9]+$ ]] && [ "$rc" -ge 129 ] && [ "$rc" -le 160 ] || return 0
+  [ "${WORKER_TIMED_OUT:-0}" -ne 1 ] || return 0
+  [ -z "${OUTCOME_COMMIT:-}" ] || [ "${OUTCOME_COMMIT:-}" = "null" ] || return 0
+  case "${1:-}" in
+    question_suspected|failure|dirty|engine_unavailable|no_op) printf '%s' "$((rc - 128))" ;;
+  esac
+}
+
 lane_after_run_hook() {
   [ -n "${AFTER_RUN_CMD:-}" ] || return 0
   # Finding [resume-final-closeout]: a timeout that will resume is a handoff, not the
@@ -1903,6 +1917,8 @@ lane_after_run_hook() {
       else
         cls="candidate"
       fi
+    elif [ -n "$(engine_signal "$OUTCOME_STATUS")" ]; then
+      cls="retryable_no_commit"
     else
       case "$OUTCOME_STATUS" in
         committed|verify_timeout)
@@ -3795,6 +3811,9 @@ NODE
   [ "${WATCHDOG_DISARMED:-0}" -eq 1 ] && timeout_enforced_json="false"
   emit_timeout_secs="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
   timeout_fields=", \"timed_out\": $timed_out_json, \"timeout_enforced\": $timeout_enforced_json"
+  local _emit_signal
+  _emit_signal="$(engine_signal "$1")"
+  [ -z "$_emit_signal" ] || timeout_fields="$timeout_fields, \"engine_signal\": $_emit_signal"
   # The limits actually adopted for this run and where each came from (flag / default_local /
   # env / default). The watchdog re-resolves (size precheck, detach), so read the resolved
   # seconds when present; the source is fixed at resolution time.

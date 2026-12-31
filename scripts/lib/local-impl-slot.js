@@ -659,6 +659,11 @@ async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS, e
   const ids = Array.isArray(models) ? models.map(m => m?.id).filter(id => typeof id === 'string' && id) : [];
   if (ids.length === 0) return { error: 'model_missing' };
   if (ids.includes(info.model)) return { status: result.status, model: info.model };
+  if (Array.isArray(info.aliases)) {
+    for (const alias of info.aliases) {
+      if (typeof alias === 'string' && alias && ids.includes(alias)) return { status: result.status, model: alias };
+    }
+  }
   // Configured id not listed: keep the family token when the gateway serves it
   // (the pre-registry fallback), then any registry expected_model the gateway
   // serves, and only then the first served id — so a drained legacy alias that
@@ -735,8 +740,12 @@ async function probeCandidateCapacity(info, endpoint, env = process.env, model) 
         return { used: cap(hit.used), max: max(hit.max) };
       }
       if (typeof model === 'string' && model) {
-        const gw = gatewayCapacity(eps, model);
-        if (gw) return gw;
+        const wanted = [...new Set([model, ...(Array.isArray(info.aliases) ? info.aliases : [])]
+          .filter((v) => typeof v === 'string' && v))];
+        for (const name of wanted) {
+          const gw = gatewayCapacity(eps, name);
+          if (gw) return gw;
+        }
       }
     }
   }
@@ -1092,9 +1101,30 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
         max_concurrency: row.max_concurrency, aliases: Array.isArray(row.aliases) ? [...row.aliases] : [] });
       const info = endpointInfo(env, row.endpoint);
       if (row.model) info.model = row.model;
+      if (Array.isArray(row.aliases)) info.aliases = [...row.aliases];
       publishedKnown[key] = info;
     }
-    for (const row of publishedOrder) rowsPerEndpoint.set(row.endpoint, (rowsPerEndpoint.get(row.endpoint) || 0) + 1);
+    // Count every row on the endpoint in the loaded table, not only the
+    // candidates dispatchCandidates kept: a row filtered by role or role pool
+    // still shares the endpoint's served ids, so a single candidate row on a
+    // multi-row endpoint must still get the per-row served check
+    // (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH). dispatchCandidates' skipped
+    // entries carry no endpoint, so count from the same memoized table.
+    try {
+      const doc = require('./model-pool').loadModelPool({ env }).doc;
+      const rows = Array.isArray(doc && doc.local_engines) ? doc.local_engines : [];
+      for (const r of rows) {
+        if (r && r.dispatch && typeof r.dispatch.endpoint === 'string' && r.dispatch.endpoint)
+          rowsPerEndpoint.set(r.dispatch.endpoint, (rowsPerEndpoint.get(r.dispatch.endpoint) || 0) + 1);
+      }
+    } catch { /* table unreadable: candidate count below */ }
+    if (rowsPerEndpoint.size) {
+      for (const row of publishedOrder) {
+        if (!rowsPerEndpoint.has(row.endpoint)) rowsPerEndpoint.set(row.endpoint, 1);
+      }
+    } else {
+      for (const row of publishedOrder) rowsPerEndpoint.set(row.endpoint, (rowsPerEndpoint.get(row.endpoint) || 0) + 1);
+    }
   } catch { /* no readable pool: the in-code table alone, exactly as before */ }
   // Size preference (Fleet 01MAHKD57QE2GQD5DT809D976X): only the published
   // order is re-ranked here; capacity, health and guard checks below run in

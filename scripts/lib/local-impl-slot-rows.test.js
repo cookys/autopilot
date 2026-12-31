@@ -263,6 +263,35 @@ test('J: a full first row does not starve a differently-named second model', asy
   } finally { gw.server.close(); }
 });
 
+// L: A is role-excluded (reviewer only) but still a table row on llmgw; the
+// gateway lists only A and has no slots data. B is the only candidate, yet
+// llmgw carries 2 table rows, so the per-row served check must reject A's id
+// under B's name.
+test('L: role-excluded sibling row still counts for the per-row served check', async () => {
+  const gw = await gateway([MODEL_A], freeBackends(), { slotsStatus: 404 });
+  try {
+    const { got } = await selectPool(sandbox(gw.port, { rowA: { dispatchRoles: ['reviewer'] } }));
+    assert.equal(got.choose, false, `must not choose A as B: ${JSON.stringify(got)}`);
+    assert.ok((got.detail || '').includes(`model_not_served:${MODEL_B}`),
+      `reason names model_not_served:B: ${got.detail}`);
+  } finally { gw.server.close(); }
+});
+
+// M: A is full; B is served only under its alias X (gateway lists A and X,
+// B's backend is keyed by X). Health and capacity must both accept the alias.
+test('M: a row served only under its alias is selectable', async () => {
+  const gw = await gateway([MODEL_A, 'X'], [
+    backend('a-be', { [MODEL_A]: MODEL_A }, { free_for_caller: 0 }),
+    backend('b-be', { X: 'X' }),
+  ]);
+  try {
+    const { got } = await selectPool(sandbox(gw.port, { rowB: { dispatch: { aliases: ['X'] } } }));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw');
+    assert.equal(got.model, 'X', 'the alias id the gateway serves is chosen');
+  } finally { gw.server.close(); }
+});
+
 // K: DeepSeek rank 5, glimmer-1.5 rank 7, dispatch_defaults.engine_by_size.S =
 // ["glimmer-1.5"], size S -> the size order moves glimmer-1.5 ahead and it is
 // chosen (the row match must not ride the shared endpoint name).

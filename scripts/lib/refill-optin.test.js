@@ -88,6 +88,25 @@ test('readRefillOkList reports missing / unreadable / bad_format and never write
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
+test('HOLD-UNMARKED is an intentional pause: bad_format + held, unless another bad line exists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refill-optin-test-'))
+  try {
+    const f = path.join(dir, 'hold.tsv')
+    fs.writeFileSync(f, `# paused\nHOLD-UNMARKED\n`)
+    const heldOnly = readRefillOkList(f)
+    assert.equal(heldOnly.status, 'bad_format')
+    assert.equal(heldOnly.held, true)
+    fs.writeFileSync(f, `HOLD-UNMARKED\ngarbage\n`)
+    const withGarbage = readRefillOkList(f)
+    assert.equal(withGarbage.status, 'bad_format')
+    assert.equal(withGarbage.held, false)
+    fs.writeFileSync(f, `${ID}\tyes\n`)
+    const normal = readRefillOkList(f)
+    assert.equal(normal.status, 'ok')
+    assert.equal(normal.held, false)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('default path follows the state-dir resolution, env override wins', () => {
   assert.equal(refillOkFilePath({ HOME: '/h', AUTOPILOT_REFILL_OK_FILE: '/x.tsv' }), '/x.tsv')
   assert.equal(refillOkFilePath({ HOME: '/h', AUTOPILOT_STATE_DIR: '/s' }), '/s/refill-ok.tsv')

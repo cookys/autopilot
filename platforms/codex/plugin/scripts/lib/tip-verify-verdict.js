@@ -31,8 +31,55 @@ const PASSED_SHAPES = [/^=+ .*?\b(\d+) passed\b/gm, /^test result: ok\. (\d+) pa
 // Proof that tests ran when no number comes with it.
 const RAN_MARKS = /^(?:not ok \d+|--- (?:PASS|FAIL):|ok\s+\S+\s+(?:[\d.]+s|\(cached\))|rc=\d+ \S+|test result:|PASS \[[^\]]+\]|FAIL(?::| \[)|\s*(?:✔|✖|✗) )/m;
 
+// A runner that says nothing but its progress dots. pytest's `[ NN%]` is its own proof; a bare dot
+// line counts only when the command names a test runner (an ellipsis is not a test).
+const PYTEST_DOTS = /^[.sxXFE]*\.[.sxXFE]*\s+\[\s*\d+%\]$/m;
+const BARE_DOTS = /^[.sxX]*\.[.sxX]*$/m;
+const DOT_RUNNERS = /\b(?:pytest|unittest|node\s+(?:\S+\s+)*--test\b|mocha|jest|vitest|rspec)/;
+
+// A tool's own statement that tests it was asked for never ran. Exact wordings only.
+const DECLARED_NOT_RUN = [
+  /^mods: claude is not on PATH; the engine tests did NOT run\b.*$/m,
+  /^[\w./-]+: missing-dependency: [\w.+-]+ (?:is )?not (?:installed|found)\b.*$/m,
+];
+const NO_COMMAND = /^(?:\S*(?:ba|z)?sh: (?:line )?\d+: [\w.+-]+: (?:command )?not found|[\w.+-]+: command not found)$/m;
+// A framework reporting its own skip: a refused sandbox beside one is that skip, not a test lost.
+const SKIP_REPORT = /\bSKIP(?:PED)?\b|#\s*[Ss]kip\b|\b[1-9]\d* skipped\b/;
+
+function declaredNotRun(output) {
+  const text = String(output || '');
+  for (const re of DECLARED_NOT_RUN) {
+    const m = re.exec(text);
+    if (m) return m[0].trim().slice(0, 300);
+  }
+  return '';
+}
+// The line saying some tests never ran in a command that is otherwise accepted (rc 0, or as red as
+// the base), else ''. A refused nested sandbox counts only when other tests ran, nothing is marked
+// failed and no skip is reported (a run where nothing ran is notRunLine's).
+function partialNotRun(output) {
+  const text = String(output || '');
+  const said = declaredNotRun(text);
+  if (said) return said;
+  const m = NOT_RUN_LINES.exec(text);
+  if (!m || FAILURE_MARKS.test(text) || SKIP_REPORT.test(text) || !evidence(text).ran) return '';
+  return m[0].trim().slice(0, 300);
+}
+// The line saying a red command could not run for want of a program, else ''. Any failure mark, or a
+// wrapper entry red for another reason than 127, keeps it a red. `bare`: a plain "command not found"
+// with rc 127 also counts (the gate host has no base run to compare with).
+function missingProgramLine(output, rc, bare) {
+  const text = String(output || '');
+  if (FAILURE_MARKS.test(text)) return '';
+  if ([...text.matchAll(/^rc=(\d+) \S+/gm)].some((m) => m[1] !== '0' && m[1] !== '127')) return '';
+  const said = declaredNotRun(text);
+  if (said) return said;
+  const m = bare && rc === 127 ? NO_COMMAND.exec(text) : null;
+  return m ? m[0].trim().slice(0, 300) : '';
+}
+
 // { ran, count }: count is null when tests ran but the output gives no number.
-function evidence(output) {
+function evidence(output, cmd) {
   const text = String(output || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '');
   const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
   const lines = (re) => (text.match(re) || []).length;
@@ -42,7 +89,8 @@ function evidence(output) {
     + PASSED_SHAPES.reduce((n, re) => n + sum(re), 0)
     + sum(/^PASS \[[^\]]+\]\s+(\d+) assertions/gm) + sum(/^Ran (\d+) tests? in /gm);
   if (count > 0) return { ran: true, count };
-  return { ran: RAN_MARKS.test(text), count: null };
+  const dots = PYTEST_DOTS.test(text) || (DOT_RUNNERS.test(String(cmd || '')) && BARE_DOTS.test(text));
+  return { ran: RAN_MARKS.test(text) || dots, count: null };
 }
 // The line that says the command never ran its tests, else ''. A failure mark or any sign that a
 // test ran wins. A wrapper's non-zero `rc=N path` line is no such sign: it is printed for a suite
@@ -72,7 +120,11 @@ function summarize(tip) {
   }
   const u = tip.unverified;
   if (!u) return null;
-  if (u.kind === 'env_error') return unchecked('not_run', u.line);
+  if (u.kind === 'env_error') {
+    const got = unchecked('not_run', u.line);
+    if (tip.ran && tip.ran.any) got.text += `（${tip.ran.unknown ? '有跑一部分，題數不明' : `已跑 ${tip.ran.count} 題`}）`;
+    return got;
+  }
   if (u.kind === 'no_matching_test') return unchecked('no_matching_test', `沒有對應測試，要補驗收指令：${u.line}`);
   return unchecked('inconclusive', `底版同樣紅、結束碼相同，列不出新紅：${u.line}`);
 }
@@ -87,6 +139,10 @@ function classify(row) {
       const m = s.cmd.test(cmd) && rc === s.rc && !(s.red && s.red.test(tipText)) && s.line.exec(tipText);
       if (m) return { kind: 'no_matching_test', line: m[0].trim() };
     }
+  }
+  if (tipIds.length === 0 && crash.length === 0) {
+    const gone = missingProgramLine(tipText, rc, false);
+    if (gone) return { kind: 'env_error', line: gone };
   }
   if (!baseline || baseline.base_rc === null || baseline.base_rc === undefined) return null;
   if (baseline.base_rc === 0 || baseline.base_rc !== rc) return null;
@@ -113,7 +169,7 @@ function verdict(reds) {
   if (got.some((g) => !g)) return null;
   return got.sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind))[0];
 }
-module.exports = { classify, verdict, failedEntries, evidence, notRunLine, summarize };
+module.exports = { classify, verdict, failedEntries, evidence, notRunLine, partialNotRun, missingProgramLine, summarize };
 
 // CLI: tip_verify JSON on stdin -> the summary object, or `null`.
 if (require.main === module) {

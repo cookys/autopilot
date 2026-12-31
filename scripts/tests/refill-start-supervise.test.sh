@@ -190,6 +190,13 @@ case "$mode" in
     manifest "r-$$" "$$" "$log" "${FAKE_LOG_FORMAT:-codex-chrome}"
     write_out '{"terminal":"impl_failed"}'
     exec sleep "${FAKE_SLEEP:-5}" ;;
+  stuck-term-trap)
+    # Traps SIGTERM and answers 0: alive past the window with NO manifest and no --out, so the
+    # supervisor stops the group, and the command's own trap says success.
+    trap 'exit 0' TERM
+    sleep "${FAKE_SLEEP:-5}" &
+    wait
+    exit 0 ;;
   setsid-child)
     # A manifest pid belonging to a process the command started in its OWN session (setsid):
     # that process must survive the supervisor's group stop, and block the hand-over.
@@ -558,6 +565,19 @@ run_sup --rotation-fd 10 -- "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" \
 assert_eq "$?" "0" "rotation-fd: success"
 assert_contains "$(cat "$SANDBOX/rot.out" 2>/dev/null)" "rotated-from-command" "rotation-fd: the command wrote to fd 10"
 exec 10>&-
+
+# ---- 18. stopped by the supervisor, and the command's OWN TERM trap answers 0: the exit code is
+#          still 143 (a run this script stopped is never a success), one invocation, lease released. --
+reset_case
+FAKE_CMD_MODE="stuck-term-trap"; FAKE_SLEEP="5"
+run_sup --evidence-secs 0.5 -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "143" "stopped-term-trap: the exit code is 143, not the command's own 0"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "stopped-term-trap: only one invocation"
+assert_nofile "$OUT_FILE" "stopped-term-trap: the command wrote no --out"
+assert_nofile "$OUT_FILE.takeover" "stopped-term-trap: no takeover"
+settle 50 grep -q 'exec-lease release' "$CALL_LOG"
+assert_contains "$(cat "$CALL_LOG")" "exec-lease release" "stopped-term-trap: the lease is released"
 
 echo "$TEST_NAME: passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

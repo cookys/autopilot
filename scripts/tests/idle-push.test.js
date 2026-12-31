@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { mkTestTmp } = require('../lib/test-tmp');
 const { spawn, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', 'idle-push.js');
@@ -57,7 +58,7 @@ function world(tickets, members = ['w--claude']) {
 }
 
 function sandbox(w) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-push-'));
+  const dir = mkTestTmp('idle-push-');
   const fleet = path.join(dir, 'fleet');
   fs.writeFileSync(fleet, FAKE, { mode: 0o755 });
   const save = (x) => fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify(x));

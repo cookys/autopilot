@@ -12,6 +12,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const test = require('node:test');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'review-seat-report.js');
 
@@ -21,7 +22,7 @@ function load() {
 }
 
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-'));
+  return mkTestTmp('seat-report-');
 }
 
 function writeJson(file, value) {
@@ -1162,7 +1163,7 @@ test('26 tar-only month matches the directory report, row for row', () => {
   assert.ok(fs.existsSync(path.join(bucketDir, `${path.basename(monthDir)}.tar.gz`)));
   fs.rmSync(monthDir, { recursive: true, force: true });
   const fromDir = totalsOf(['--archive', dirRoot, '--json'], home);
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', tarRoot, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const fromTar = { report: JSON.parse(cli.stdout), text: load().formatText(JSON.parse(cli.stdout)) };
@@ -1186,7 +1187,7 @@ test('27 identical tar and directory are both read and not double-counted', () =
   const { monthDir, bucketDir, month } = findMonthDir(root);
   assert.ok(fs.existsSync(monthDir));
   assert.ok(fs.existsSync(path.join(bucketDir, `${month}.tar.gz`)));
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const both = JSON.parse(cli.stdout);
@@ -1221,7 +1222,7 @@ test('28 a tar.gz with a .. member is refused and leaves no marker', () => {
   assert.strictEqual(packed.status, 0, packed.stderr);
   const listed = spawnSync('tar', ['-tzf', tarFile], { encoding: 'utf8' });
   assert.ok(listed.stdout.split('\n').some((line) => line.split('/').includes('..')), listed.stdout);
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1243,7 +1244,7 @@ test('29 a corrupt tar.gz is skipped and the process exits 0', () => {
   const source = tmp();
   writeSeatLedger(source, '[corrupt] still counted');
   fs.cpSync(source, path.join(root, 'legacy-flat'), { recursive: true });
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1307,7 +1308,7 @@ test('30 tar phases a,b plus directory phase c equal a directory of a,b,c', () =
   removePhaseTree(monthDir, 'review-a');
   removePhaseTree(monthDir, 'review-b');
 
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1348,7 +1349,7 @@ test('31 a symlink member is refused and does not write outside the archive', ()
   assert.strictEqual(listed.status, 0, listed.stderr);
   assert.ok(listed.stdout.split('\n').some((line) => line.startsWith('l') && line.includes(' x -> ')), listed.stdout);
   assert.ok(listed.stdout.includes('x/evil'), listed.stdout);
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1372,7 +1373,7 @@ test('32 a fifo member is refused as a special member', () => {
   const tarFile = path.join(bucket, '2026-06.tar.gz');
   const packed = spawnSync('tar', ['-czf', tarFile, '-C', scratch, 'pipe'], { encoding: 'utf8' });
   assert.strictEqual(packed.status, 0, packed.stderr);
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1405,7 +1406,7 @@ test('33 a nested tar is not expanded and a non-month name is skipped', () => {
   assert.strictEqual(packed.status, 0, packed.stderr);
   fs.copyFileSync(nestedTar, path.join(bucket, 'foo.tar.gz'));
   fs.writeFileSync(path.join(bucket, '2026-7.tar.gz'), fs.readFileSync(nestedTar));
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);
@@ -1443,7 +1444,7 @@ test('34 same ledger-id in a tar and its sibling directory counts once', () => {
   const dirOnly = load().buildReport([imported], { dedupeGenerations: true });
   assert.strictEqual(dirOnly.totals.findings, 2);
   assert.strictEqual(dirOnly.totals.generations, 2);
-  const childTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-report-tmp-'));
+  const childTmp = mkTestTmp('seat-report-tmp-');
   const cli = runCli(['--archive', root, '--json'], home, { TMPDIR: childTmp });
   assert.strictEqual(cli.status, 0, cli.stderr);
   const report = JSON.parse(cli.stdout);

@@ -1,6 +1,7 @@
 'use strict';
 // fleet send 的輸出認得已送出（舊提交 c46da8f6b47，新版缺失補回）：CLI 可能在 JSON ack 前後印人類行（「已送出 <id>」），
 // 整段 JSON.parse 失敗就會把已送出的答覆留成 pending_dispatch 並報「not JSON」。三則：人類行+JSON、JSON 單行、無 ack 報錯。
+require('./lib/test-tmp').isolateTmp('odso-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

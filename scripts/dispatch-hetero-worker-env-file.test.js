@@ -2,6 +2,7 @@
 // node --test scripts/dispatch-hetero-worker-env-file.test.js
 // Worker env must travel via a 0600 file, never argv (Fleet-Task
 // 01MB28SD3B1DRYQYZH89R1HNEC). Fake tokens only; scan results are counts only.
+require('./lib/test-tmp').isolateTmp('dhwef-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

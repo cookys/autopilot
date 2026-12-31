@@ -7,6 +7,7 @@
 // case broker records per-case wall/tokens/solved, builds the row `usage`
 // block, prices it only when asked, and the scorecard accepts the row.
 // Adapter stubs stand in for the provider; the broker/runner wire is real.
+require('./lib/test-tmp').isolateTmp('equ-');
 
 const assert = require('assert');
 const crypto = require('crypto');

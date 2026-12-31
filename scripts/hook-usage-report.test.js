@@ -11,10 +11,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const CLI = path.join(__dirname, 'hook-usage-report.js');
 const NOW = Date.UTC(2026, 11, 25, 9, 0, 0);
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hook-usage-'));
+const mk = () => mkTestTmp('hook-usage-');
 const row = (o) => JSON.stringify(Object.assign({ schema: 'hook_usage/1', host: 'h', os_user: 'u', seat: 's', hook: 'k', runs: 0, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, cpu_s: 0, timed_runs: 0, hist: {}, in_chain: false }, o));
 
 // Five hosts, host-a carrying two accounts; host-a/root's 20:00 hour appears in TWO packs (the next day's overlap:

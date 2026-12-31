@@ -4,6 +4,7 @@
 // (absent file = all non-hot, invalid = hard error), the base-ref config loader (the CLI
 // reads the policy from <base>, so a branch cannot edit or delete it), and the CLI
 // end-to-end against a throwaway git repo. No real fleet, no real config dir is touched.
+require('./test-tmp').isolateTmp('hp-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

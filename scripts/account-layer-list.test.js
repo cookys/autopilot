@@ -8,6 +8,7 @@
 //     require.cache must be in the list and in the static closure. Catches any eager load, whatever the syntax.
 // assertCovered / assertRuntimeCovered are the ONLY checks; the real tests and every negative control call them.
 // Negative controls mutate temp copies / in-memory lists, never production code.
+require('./lib/test-tmp').isolateTmp('all-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

@@ -1,5 +1,6 @@
 'use strict';
 // A failed whoami lookup must not be memoized: the next call for the same session retries and sees the recovered courier.
+require('../scripts/lib/test-tmp').isolateTmp('fsm-');
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');

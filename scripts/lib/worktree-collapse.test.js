@@ -4,6 +4,7 @@
 // (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Every negative control below runs the same
 // scenario against a deliberately broken copy of the module (.mut-*.js, same dir, fixed
 // paths, removed at the end) and must be red there before the real module is green.
+require('./test-tmp').isolateTmp('wc-');
 const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync, spawnSync, spawn } = require('child_process');
@@ -11,13 +12,14 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { mkTestTmp } = require('./test-tmp');
 
 const MODULE = path.resolve(__dirname, 'worktree-collapse.js');
 const DIR = path.resolve(__dirname);
 const mutantsToClean = [];
 
 function tmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return mkTestTmp(prefix);
 }
 
 function git(dir, args, opts = {}) {

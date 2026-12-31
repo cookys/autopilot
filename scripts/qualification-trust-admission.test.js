@@ -27,6 +27,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const REPO = path.resolve(__dirname, '..');
 const FIX = path.join(REPO, 'hooks', 'tests', 'fixtures', 'qualification-registry');
@@ -37,7 +38,7 @@ const NOW_ISO = '2026-10-16T12:00:00Z';
 const HEX64 = 'ab'.repeat(32);
 
 function tmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `qta-${prefix}-`));
+  return mkTestTmp(`qta-${prefix}-`);
 }
 
 function baseDoc() {

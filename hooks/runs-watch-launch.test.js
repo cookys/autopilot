@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const REPO = path.resolve(__dirname, '..');
 const SRC = path.join(REPO, 'src/status/watcher-launch.js');
@@ -18,7 +19,7 @@ function load(file) {
   return require(file);
 }
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'wl-'));
+  return mkTestTmp('wl-');
 }
 function mutated(from, to) {
   const dir = tmp();

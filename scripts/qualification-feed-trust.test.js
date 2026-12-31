@@ -48,6 +48,7 @@ const METRICS = path.join(REPO, 'scripts', `qualification-${'metrics'}.js`);
 const TRUST = path.join(REPO, 'scripts', 'qualification-feed-trust.js');
 const OPEN = path.join(REPO, 'scripts', 'open-decision.js');
 const metricsLib = require(`./lib/qualification-${'metrics'}.js`);
+const { mkTestTmp } = require('./lib/test-tmp');
 // qualification-feed-trust.js gates with Date.now() and a 30-day window. A committed
 // generated_at ages out of that window (red after 2026-11-15T09:00Z). Stamp from this run.
 const RUN_MS = Date.now();
@@ -61,7 +62,7 @@ const STALE_AT = isoUtc(RUN_MS - 31 * 24 * 60 * 60 * 1000);
 const HEX64 = 'ab'.repeat(32);
 
 function tmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `qft-${prefix}-`));
+  return mkTestTmp(`qft-${prefix}-`);
 }
 
 function baseDoc() {

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./lib/test-tmp').isolateTmp('qcp-');
 require('./lib/test-git-env');
 // Implementer exam path vs the Chinese-cloud gate (PM ruling 01M8Z5F6PJD31GXF81ZDK7S99Z): before this change the live
 // rail sent each synthetic case raw from a git exam repo, so a restricted operator (MiniMax) was refused

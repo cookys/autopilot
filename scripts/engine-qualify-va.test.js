@@ -9,6 +9,7 @@
 // the rendered spec is sufficient); deviant modes prove every red line fires
 // end-to-end through the REAL sandbox transport; transport-parity and
 // fail-closed paths are exercised.
+require('./lib/test-tmp').isolateTmp('eqv-');
 
 const assert = require('assert');
 const fs = require('fs');

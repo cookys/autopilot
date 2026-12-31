@@ -2,6 +2,7 @@
 // Fixtures only (fake runs dir, fake /proc, fake clock). Detection cases live in scripts/stuck-hand-check.test.js.
 // Negative control: a different session id must get nothing; a second delivery must be empty.
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('shl-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');

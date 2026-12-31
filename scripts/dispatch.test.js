@@ -6,6 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
+// Scripts under test keep their log directories under TMPDIR; give them one that goes away with this file.
+process.env.TMPDIR = mkTestTmp('dispatch-test-tmp-');
 const entry = path.join(__dirname, 'dispatch.js');
 const id = '01MAZ2KH0M8PA7RWEECFH80R8E';
 function redFileFor(f, commands) {
@@ -28,7 +31,7 @@ else
 fi
 `;
 function fixture(t, statuses = ['committed']) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
+  const root = mkTestTmp('entry-test-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (...args) => { const p = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); };
   git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
@@ -158,7 +161,7 @@ test('committed with passing tip verification reports tested', t => { const f = 
 test('target pre-commit failure retries', t => { const f = fixture(t, ['target_precommit_failed', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
 test('--repo works when started from an unrelated directory', t => {
   const f = fixture(t);
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-elsewhere-'));
+  const elsewhere = mkTestTmp('entry-elsewhere-');
   t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
   const r = spawnSync(process.execPath, [entry, id, path.relative(elsewhere, f.brief), 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: elsewhere, env: f.env, encoding: 'utf8', timeout: 15000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);

@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('rwb-');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/release-wait-backfill.test.js
 // release-wait-backfill.js: five cases over one fake fleet and one fake repo.

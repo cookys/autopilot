@@ -35,6 +35,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPTS = __dirname;
 const TICKET_RUN = path.join(SCRIPTS, 'ticket-run.sh');
@@ -102,7 +103,7 @@ function suiteSeam() {
 }
 
 function makeWorld(prefix) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `ticket-run-cg-${prefix}-`));
+  const root = mkTestTmp(`ticket-run-cg-${prefix}-`);
   process.env.__CG_HOME = path.join(root, 'home');
   fs.mkdirSync(process.env.__CG_HOME, { recursive: true });
   const repo = path.join(root, 'repo');

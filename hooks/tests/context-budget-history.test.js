@@ -9,6 +9,7 @@
 // directly to stand in for hook calls. The trackNote→record wiring is exercised against a fixture
 // pointer file (read-only use of handoff-store's resolveDir/readPointer); the full store write path
 // stays covered by the shell suites (context-land-gate.test.sh).
+require('../../scripts/lib/test-tmp').isolateTmp('cbh-');
 require('../../scripts/lib/test-git-env');
 const test = require('node:test');
 const assert = require('node:assert');

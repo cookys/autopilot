@@ -25,12 +25,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
+// Scripts under test keep their log directories under TMPDIR; give them one that goes away with this file.
+process.env.TMPDIR = mkTestTmp('land-test-tmp-');
 
 const LAND_BRANCH = path.join(__dirname, 'land-branch.js');
 const TASK_ID = '01TESTTESTTESTTESTTESTTEST';
 const TARGET_TASK = '01TESTTESTTESTTESTTESTTES2';
 
-const FAIL_FLEET_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'land-branch-fail-fleet-'));
+const FAIL_FLEET_DIR = mkTestTmp('land-branch-fail-fleet-');
 const FAIL_FLEET = path.join(FAIL_FLEET_DIR, 'fleet');
 fs.writeFileSync(FAIL_FLEET, '#!/bin/sh\necho "land-branch test refused a real fleet call" >&2\nexit 1\n', { mode: 0o755 });
 const SAVED_FLEET_ENV = {
@@ -76,7 +79,7 @@ function git(args, cwd) {
 }
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'land-branch-test-'));
+  return mkTestTmp('land-branch-test-');
 }
 
 // makeRepo: bare remote + clone, develop pushed, feat/land one commit ahead carrying

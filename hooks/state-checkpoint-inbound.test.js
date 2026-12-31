@@ -4,6 +4,7 @@
  * Run: node --test hooks/state-checkpoint-inbound.test.js
  */
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('sci-');
 
 const { test } = require('node:test');
 const assert = require('node:assert');

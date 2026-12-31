@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 require('./lib/test-reaper.js').installReaper(); // no child outlives this file: reaped on exit and on TERM/INT/HUP
 
 const CLI = path.join(__dirname, 'session-mode.js');
@@ -22,7 +23,7 @@ const IDENT = 'git-common-dir:/tmp/some-repo/.git';
 const SID = 'bind-sess-1';
 
 function sandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bind-root-'));
+  const dir = mkTestTmp('bind-root-');
   const markers = path.join(dir, 'markers');
   fs.mkdirSync(markers, { recursive: true });
   return { dir, markers, home: path.join(dir, 'home') };

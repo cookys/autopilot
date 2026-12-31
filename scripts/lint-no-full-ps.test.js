@@ -10,6 +10,7 @@
 // THIS file stays green in the repo scan: every banned literal is assembled from
 // fragments (const P = 'p' + 's'), so no source line here contains a contiguous
 // whole-table ps call, and the fixture text lives only in a temp root.
+require('./lib/test-tmp').isolateTmp('lnfp-');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

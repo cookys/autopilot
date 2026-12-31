@@ -11,11 +11,12 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const R = require('./account-registry.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const LIB = path.join(__dirname, 'account-registry.js');
 
 function mk() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acct-reg-'));
+  const root = mkTestTmp('acct-reg-');
   const home = path.join(root, 'fakehome');
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   const dir = path.join(home, '.config', 'autopilot', 'accounts');
@@ -350,7 +351,7 @@ test('1: FIFO at token / registry path is refused promptly (no open hang)', () =
     const fs=require('fs'),path=require('path'),os=require('os'),cp=require('child_process');
     const R=require(${JSON.stringify(LIB)});
     const which=process.argv[1];
-    const root=fs.mkdtempSync(path.join(os.tmpdir(),'acct-fifo-'));
+    const root=process.argv[2];
     const home=path.join(root,'h');fs.mkdirSync(path.join(home,'.claude'),{recursive:true});
     const dir=path.join(root,'accts');fs.mkdirSync(dir,{mode:0o700});
     const reg=path.join(dir,'registry.json');
@@ -361,7 +362,7 @@ test('1: FIFO at token / registry path is refused promptly (no open hang)', () =
     try{R.checkRegistry({realHome:home,accountsDir:dir,env:{}});console.log('NOERR');}catch(e){console.log(e.reason);}
   `;
   for (const [which, want] of [['token', 'token_not_regular_file'], ['registry', 'registry_not_regular_file']]) {
-    const r = spawnSync(process.execPath, ['-e', script, which], { encoding: 'utf8', timeout: 5000, input: '' });
+    const r = spawnSync(process.execPath, ['-e', script, which, mkTestTmp('acct-fifo-')], { encoding: 'utf8', timeout: 5000, input: '' });
     assert.strictEqual(r.error, undefined, which + ' hung (timeout)');
     assert.strictEqual(r.stdout.trim(), want, which);
   }

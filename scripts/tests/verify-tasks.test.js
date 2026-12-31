@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../lib/test-tmp').isolateTmp('vt-');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

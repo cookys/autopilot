@@ -267,6 +267,90 @@ test('normalize show keeps inner-only fields readable, outer wins on conflict', 
   assert.equal(clash.title, 'outer title')
 })
 
+// ---- the unmarked-only auto-open scope (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C) ------------------------
+// A marked ('in') ticket never enters the scope: with the third argument omitted / null the
+// judgment keeps its legacy behavior. The scope applies only to an { seatRepo } argument,
+// after the live_service / human-only checks, in the order category, size, repo.
+const { AUTO_OPEN_REPOS, AUTO_OPEN_SIZES, unmarkedOnlyKind } = require('./refill-optin.js')
+
+test('unmarked scope: the allow-lists are exported and small', () => {
+  assert.deepEqual(AUTO_OPEN_REPOS, ['autopilot', 'fleet'])
+  assert.deepEqual(AUTO_OPEN_SIZES, ['XS', 'S'])
+})
+
+test('unmarked scope: null / omitted third argument keeps the legacy behavior', () => {
+  assert.equal(nonAutoDispatchKind({ title: '加一道 read-guard 規則', size: 'S' }, null), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '要操作員判斷後才動' }, null), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok' }, null, null), null, 'no size, no seat repo, no scope')
+})
+
+test('unmarked scope: the five categories refuse, first hit in list order wins', () => {
+  const u = { seatRepo: 'autopilot' }
+  // guard_change — and a text-fix clause about the SAME word drops out
+  assert.equal(nonAutoDispatchKind({ title: '加一道 read-guard 規則', size: 'S' }, null, u), 'guard_change')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: 'hook 沒有證據時要擋放行', size: 'S' }, null, u), 'guard_change')
+  assert.equal(unmarkedOnlyKind({ title: '修守門文件的錯字' }), null)
+  assert.equal(unmarkedOnlyKind({ title: '補測試守門題的文案' }), null)
+  // operator_or_pm_ruling — a record of a past ruling is not a request for one
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '要操作員判斷後才動', size: 'S' }, null, u), 'operator_or_pm_ruling')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: 'PM 裁定第 1 項', size: 'S' }, null, u), null)
+  // permission_or_consent
+  assert.equal(nonAutoDispatchKind({ title: '持鎖席可同意准換信差', size: 'S' }, null, u), 'permission_or_consent')
+  // token_or_login — 「帳號不對」 and switch-pool and a bare token do not match
+  assert.equal(nonAutoDispatchKind({ title: '信差自動換帳號：權杖登入的席要走重開流程', size: 'S' }, null, u), 'token_or_login')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: 'restart、switch-pool、revive 都走同一套檢查', size: 'S' }, null, u), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '登記不符、帳號不對、額度等', size: 'S' }, null, u), null)
+  // data_delete — one clause must BOTH delete and name a data object
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '附件列出的 23 件從待辦移除', size: 'S' }, null, u), 'data_delete')
+  assert.equal(nonAutoDispatchKind({ title: '清掉多席未結單，一次讀回', size: 'S' }, null, u), null)
+})
+
+test('unmarked scope: size needs at least one size, and all of them in XS/S', () => {
+  const u = { seatRepo: 'autopilot' }
+  assert.equal(nonAutoDispatchKind({ title: '清掉多席未結單，一次讀回', size: 'M' }, null, u), 'size_not_small')
+  assert.equal(nonAutoDispatchKind({ title: '分支衛生：逐項合併、接手或封存' }, null, u), 'size_not_small')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 's ' }, null, u), null, 'trimmed, upper-cased')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, { size: 'XS' }, u), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', task: { size: 'L' } }, null, u), 'size_not_small')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'XS' }, { task: { size: 'S' } }, u), null)
+})
+
+test('unmarked scope: the ticket repo markers win over the seat repo, and all must be open', () => {
+  const u = (seatRepo) => ({ seatRepo })
+  // own markers (project / repo field, whole-line `repo: <name>`, [repo:<name>] tag)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', repo: 'hangar' }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'hangar' }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: 'repo: hangar\n讀回' }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: '[repo:hangar] 收尾', size: 'S' }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: '做 [repo:hangar] 的檢查' }, null, u('autopilot')), 'repo_not_open')
+  // an open own marker passes even on a closed seat
+  assert.equal(nonAutoDispatchKind({ title: '[repo:fleet] 收尾', size: 'S' }, null, u('hangar')), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'fleet' }, null, u('hangar')), null)
+  // no marker at all: the seat repo decides; an empty seat repo refuses
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, null, u('hangar')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, null, u('fleet')), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, null, u('')), 'repo_not_open')
+})
+
+test('unmarked scope: the can-open and refuse-to-open sample tickets judge as specified', () => {
+  const u = (seatRepo) => ({ seatRepo })
+  // refuse (all size S, seat repo open): the category refuses before size / repo
+  assert.equal(nonAutoDispatchKind({ title: '信差自動換帳號：權杖登入的席要走重開流程', size: 'S' }, null, u('fleet')), 'token_or_login')
+  assert.equal(nonAutoDispatchKind({ title: '持鎖席可同意准換信差', size: 'S' }, null, u('fleet')), 'permission_or_consent')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: '附件列出的 23 件從待辦移除' }, null, u('fleet')), 'data_delete')
+  assert.equal(nonAutoDispatchKind({ title: '清掉多席未結單，一次讀回', size: 'M' }, null, u('fleet')), 'size_not_small')
+  assert.equal(nonAutoDispatchKind({ title: '分支衛生：逐項合併、接手或封存', size: 'unknown' }, null, u('fleet')), 'size_not_small')
+  // can open (all size S): mentions and text fixes are not requests
+  assert.equal(nonAutoDispatchKind(
+    { title: '重開席位：能不能開要在停舊行程之前查完', size: 'S', body: '登記不符、帳號不對、額度等\nrestart、switch-pool、revive 都走同一套檢查' },
+    null, u('fleet')), null)
+  assert.equal(nonAutoDispatchKind(
+    { title: 'hook 召回期限那題在忙的主機會假紅', size: 'S', body: 'PM 裁定第 1 項\n把產品的期限那行拿掉會紅\n正式 hook 沒有證據會卡' },
+    null, u('autopilot')), null)
+  assert.equal(nonAutoDispatchKind({ title: '修守門文件的錯字', size: 'S' }, null, u('autopilot')), null)
+  assert.equal(nonAutoDispatchKind({ title: '補測試守門題的文案', size: 'S' }, null, u('autopilot')), null)
+})
+
 test('humanOnlyKind: naming hardware without changing it stays pickable', () => {
   assert.equal(humanOnlyKind({ title: 'Add GPU status telemetry', body: '讀出顯示卡時脈寫進面板' }), null)
   assert.equal(humanOnlyKind({ title: '調整輪詢頻率', body: 'change the polling frequency; set the clock skew' }), null)
@@ -281,4 +365,18 @@ test('humanOnlyKind: a text clause does not hide a second request on the same li
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後的分支' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後分支' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除快取後檢查分支' }), null)
+})
+
+test('unmarked scope: an unresolved seat, nested markers, prose progress and a plain ruling request all refuse', () => {
+  const u = (seatRepo) => ({ seatRepo })
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'fleet' }, null, u('')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', task: { body: '讀回\nrepo: hangar' } }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, { task: { title: '[repo:hangar] 收尾' } }, u('autopilot')), 'repo_not_open')
+  for (const progress of ['派單器的重試邏輯已修完，還差測試', '巡檢腳本改好一半']) {
+    assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', progress }, null, u('autopilot')), 'seat_progress')
+  }
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: '此案需裁示，請 PM 二選一' }, null, u('fleet')), 'operator_or_pm_ruling')
+  for (const body of ['依 PM 裁示，照甲案做', '已裁定用甲案', '這件不需裁示']) {
+    assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body }, null, u('fleet')), null, body)
+  }
 })

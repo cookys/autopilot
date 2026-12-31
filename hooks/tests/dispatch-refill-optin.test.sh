@@ -22,7 +22,7 @@ open(p,'w').write(s)
 PY
 
 queue_one() { # id title refill_ok_json
-  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s","refill_ok":%s}\n]\n' "$1" "$2" "$3" > "$FLEET_MODE_DIR/queue"
+  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"size":"S","priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s","refill_ok":%s}\n]\n' "$1" "$2" "$3" > "$FLEET_MODE_DIR/queue"
 }
 show_one() { # title body state refill_ok_json
   printf '{"title":"%s","body":"%s","state":"%s","waiting_on":null,"refill_ok":%s}\n' "$1" "$2" "$3" "$4" > "$FLEET_MODE_DIR/show_body"
@@ -42,7 +42,7 @@ for spec in 'false' '"true"' 'null' 'absent'; do
     case "$spec:$deny" in 'false:yes'|'"true":yes') continue ;; esac
     setup_fleet
     if [ "$spec" = absent ]; then
-      printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"unmarked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+      printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"size":"S","priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"unmarked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
       printf '{"title":"unmarked","body":"%s","state":"open","waiting_on":null}\n' "$body" > "$FLEET_MODE_DIR/show_body"
     else
       queue_one "$ID_B" "unmarked" "$spec"
@@ -65,7 +65,7 @@ done
 # (922507a673).
 for shown in true false; do
   setup_fleet
-  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+  printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"size":"S","priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
   show_one "show-marked" "do the thing" open "$shown"
   out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
   assert_eq "$rc" "0" "3(show $shown): unmarked row exits 0"
@@ -165,7 +165,7 @@ assert_contains "$out" "live_service" "16: 重啟 ticket is not dispatched"
 assert_contains "$out" "live_service" "16: reason live_service"
 
 # 17/18. unmarked comparison tickets (not live): dispatched by default.
-setup_fleet; queue_one "$ID_B" "寫死的主機名改從設定讀" null; show_one "寫死的主機名改從設定讀" "設定目錄守門名單，缺設定就停用功能" open null
+setup_fleet; queue_one "$ID_B" "寫死的主機名改從設定讀" null; show_one "寫死的主機名改從設定讀" "設定目錄名單，缺設定就停用功能" open null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_contains "$out" "refill: foreground task=$ID_B" "17: unmarked comparison ticket is dispatched"
 setup_fleet; queue_one "$ID_B" "兩支腳本改用 fleet 席位指令" null; show_one "兩支腳本改用 fleet 席位指令" "內文沒定要用哪個指令" open null
@@ -209,7 +209,7 @@ fi
 show_cmd() { # title waiting_on_json
   printf '{"title":"%s","body":"do the thing","state":"open","waiting_on":%s,"done_when_items":[{"text":"cmd git log -1 --format=%%s =~ feature"}]}\n' "$1" "$2" > "$FLEET_MODE_DIR/show_body"
 }
-queue_unmarked() { printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s"}\n]\n' "$ID_B" "$2" > "$FLEET_MODE_DIR/queue"; }
+queue_unmarked() { printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"size":"S","priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s"}\n]\n' "$ID_B" "$2" > "$FLEET_MODE_DIR/queue"; }
 rm -f "$AUTOPILOT_REFILL_OK_FILE"
 setup_fleet; queue_unmarked "$ID_B" "default cmd"; show_cmd "default cmd" null
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
@@ -247,7 +247,7 @@ assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F1: ti
 # omits done_when. The final gate must judge the default on both rows,
 # not show alone.
 setup_fleet
-printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"queue cmd","done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"size":"S","priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"queue cmd","done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
 printf '{"title":"queue cmd","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
 out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" "0" "F2: queue-row cmd done_when exits 0"

@@ -1679,7 +1679,7 @@ pinned_verdict_run() {
           try { const r = JSON.parse(line); if (r && r.task === process.argv[3] && r.reason) history.push(r.reason); } catch {}
         }
       } catch {}
-      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]), waitShow: (q) => { try { const r = require("child_process").spawnSync(process.argv[8], ["task", "show", q.task_id, "--json"], { encoding: "utf8", timeout: 20000 }); if (!r || r.status !== 0) return null; const out = typeof r.stdout === "string" ? r.stdout : ""; if (!out.trim()) return null; const a = out.indexOf("{"); const b = out.lastIndexOf("}"); if (a === -1 || b <= a) return null; return JSON.parse(out.slice(a, b + 1)); } catch { return null; } } };
+      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, repoRoot: process.argv[10] || "", queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]), waitShow: (q) => { try { const r = require("child_process").spawnSync(process.argv[8], ["task", "show", q.task_id, "--json"], { encoding: "utf8", timeout: 20000 }); if (!r || r.status !== 0) return null; const out = typeof r.stdout === "string" ? r.stdout : ""; if (!out.trim()) return null; const a = out.indexOf("{"); const b = out.lastIndexOf("}"); if (a === -1 || b <= a) return null; return JSON.parse(out.slice(a, b + 1)); } catch { return null; } } };
       const v = elig.pinnedEligibility(shownRaw, queueRow, ctx);
       if (v.ok) { process.stdout.write("ok"); return; }
       if (v.reason !== "state_waiting" && v.reason !== "state_not_pickable" && v.reason !== "waiting_on") {
@@ -1691,7 +1691,7 @@ pinned_verdict_run() {
       else if (v.reason === "self_opened_recent") extra = v.ageMin || "";
       else extra = v.detail || "";
       process.stdout.write(v.reason + "\t" + extra);
-    });' "$REFILL_ELIGIBILITY_JS" "$qrow" "$id" "$manual" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" <<<"$show_json"
+    });' "$REFILL_ELIGIBILITY_JS" "$qrow" "$id" "$manual" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REPO_ROOT" <<<"$show_json"
 }
 
 # A version that already completed or failed confirmed stays settled — the same
@@ -1832,7 +1832,7 @@ if [ -n "$TARGET" ]; then
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
         // readable, everything else is unreadable.
         const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+        const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1867,7 +1867,7 @@ if [ -n "$TARGET" ]; then
         // id<TAB>mark<TAB>revision: mark first (never empty on an ok verdict)
         // so an EMPTY revision cannot collapse into it under IFS=tab read.
         for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -2300,7 +2300,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
     // readable, everything else is unreadable.
     const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+    const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
@@ -2326,7 +2326,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure

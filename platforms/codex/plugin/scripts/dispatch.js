@@ -7,11 +7,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const config = require('./lib/dispatch-config');
+const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
+// The interrupts this entry traps so its scratch directory does not outlive the run.
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
 function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
 function parse(args) {
@@ -33,16 +36,57 @@ function acceptance(text) {
   const section = text.match(/^##\s+Acceptance\s*\r?\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im);
   return section ? [...section[1].matchAll(/```(?:bash|sh|shell)?\s*\n([\s\S]*?)```/gi)].map(m => m[1].trim()).filter(Boolean) : [];
 }
+// State root for this run's persistent records: XDG_STATE_HOME, else HOME/.local/state. Shared by
+// the red tally and the retained attempt logs so both land under the same tree.
+function stateDir(env = process.env) {
+  return env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
+}
 // Cross-run tally of acceptance reds per ticket + acceptance set
 // (01MAZ2KH0M8PA7RWEECFH80R8E): a red is status verify_failed; two reds force
 // the next run onto another engine; three reds stop the ticket.
 function redStateFile(id, commands, env = process.env) {
-  const state = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
   // JSON of the array, not join('\n'): ["a\nb"] and ["a","b"] must not share a
   // red count (round-1 review acceptance-key-collision). Empty set: empty string.
   const key = commands.length ? JSON.stringify(commands) : '';
   const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
-  return path.join(state, 'autopilot', 'dispatch-red', `${id}-${hash}.json`);
+  return path.join(stateDir(env), 'autopilot', 'dispatch-red', `${id}-${hash}.json`);
+}
+// How many retained attempt-log directories to keep. Older ones go: the record is for reading a
+// recent run, not for archiving every dispatch this host ever made.
+const ENTRY_LOG_KEEP = 50;
+function entryLogRoot(env = process.env) { return path.join(stateDir(env), 'autopilot', 'dispatch-entry-logs'); }
+// The scratch directory holds the prompt and the attempt log of every engine tried. The log is the
+// only record of what an engine actually said, so it is copied out to the state tree before the
+// scratch directory is removed, and the caller reports the retained path. Copy then remove rather
+// than rename: the two roots are usually on different filesystems.
+function retainEntryLogs(dir, name, env = process.env) {
+  const keep = path.join(entryLogRoot(env), `${name}-${process.pid}`);
+  try {
+    fs.mkdirSync(keep, { recursive: true });
+    for (const file of fs.readdirSync(dir)) {
+      if (!/^attempt-\d+\.log$/.test(file)) continue;
+      try { fs.copyFileSync(path.join(dir, file), path.join(keep, file)); } catch {}
+    }
+    pruneEntryLogs(env);
+  } catch {}
+  return keep;
+}
+// Drop everything past the newest ENTRY_LOG_KEEP subdirectories of the logs root, oldest mtime
+// first. Only subdirectories of that one root are ever removed.
+function pruneEntryLogs(env = process.env) {
+  const root = entryLogRoot(env);
+  let names;
+  try { names = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
+  const dirs = names.filter(e => e.isDirectory()).map(e => {
+    let mtime = 0;
+    try { mtime = fs.statSync(path.join(root, e.name)).mtimeMs; } catch {}
+    return { name: e.name, mtime };
+  });
+  if (dirs.length <= ENTRY_LOG_KEEP) return;
+  dirs.sort((a, b) => b.mtime - a.mtime);
+  for (const { name } of dirs.slice(ENTRY_LOG_KEEP)) {
+    try { fs.rmSync(path.join(root, name), { recursive: true, force: true }); } catch {}
+  }
 }
 function loadReds(file) {
   try {
@@ -140,11 +184,25 @@ function probe(e) {
 function sandbox(repo, base, commands) {
   if (!commands.length) return false;
   if (run('which', ['bwrap']).status !== 0) { console.log('沒有 bwrap，驗收沒試跑'); return false; }
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-check-'));
+  const temp = fs.mkdtempSync(path.join(tmpBase(), 'dispatch-hetero-entry-check-'));
   const wt = path.join(temp, 'tree');
-  if (run('git', ['-C', repo, 'worktree', 'add', '--detach', wt, base], { timeout: 20000 }).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); fs.rmSync(temp, { recursive: true, force: true }); return false; }
+  // The worktree and the scratch directory must not outlive this call. The finally covers a throw
+  // inside the loop; the exit and signal hooks cover an interrupt in the window around it, where
+  // nothing else would run.
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { git(repo, 'worktree', 'remove', '--force', wt); } catch {}
+    try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
+  };
+  const onSignal = sig => { cleanup(); release(); process.kill(process.pid, sig); };
+  const release = () => { process.off('exit', cleanup); for (const sig of SIGNALS) process.off(sig, onSignal); };
+  process.on('exit', cleanup);
+  for (const sig of SIGNALS) process.on(sig, onSignal);
   let fatal = false; const start = Date.now();
   try {
+    if (run('git', ['-C', repo, 'worktree', 'add', '--detach', wt, base], { timeout: 20000 }).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); return false; }
     for (const cmd of commands) {
       const tests = cmd.match(/(?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[\w.-]+/g) || [];
       if (tests.some(f => git(repo, 'cat-file', '-e', `${base}:${f}`).status !== 0)) { console.log('驗收檔還不存在（本次要新增），沒試跑'); continue; }
@@ -157,7 +215,7 @@ function sandbox(repo, base, commands) {
       else if (p.status !== 0) console.log(`驗收在 base 上是紅的 rc=${p.status}`);
       else console.log('驗收在沙箱裡跑得起來');
     }
-  } finally { git(repo, 'worktree', 'remove', '--force', wt); fs.rmSync(temp, { recursive: true, force: true }); }
+  } finally { cleanup(); release(); }
   return fatal;
 }
 function fleet(action, engine, o, name, status) {
@@ -202,9 +260,9 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
-  const onInt = () => { signal = 'SIGINT'; send(signal); };
-  const onTerm = () => { signal = 'SIGTERM'; send(signal); };
-  process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
+  // Every trapped interrupt is relayed to the child and remembered as this attempt's cause.
+  const handlers = Object.fromEntries(SIGNALS.map(sig => [sig, () => { signal = sig; send(sig); }]));
+  for (const sig of SIGNALS) process.on(sig, handlers[sig]);
   const poll = setInterval(() => {
     // Never from stderr: anything that reaches it could point the watch at another directory.
     const state = readState();
@@ -221,7 +279,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));
   await new Promise(resolve => { child.on('error', resolve); child.on('close', resolve); });
-  clearInterval(poll); clearTimeout(killTimer); process.off('SIGINT', onInt); process.off('SIGTERM', onTerm);
+  clearInterval(poll); clearTimeout(killTimer); for (const sig of SIGNALS) process.off(sig, handlers[sig]);
   const lines = output.trim().split('\n'); let result;
   for (const line of lines) { try { const obj = JSON.parse(line); if (obj && typeof obj === 'object' && !Array.isArray(obj)) result = obj; } catch {} }
   const logText = fs.readFileSync(log, 'utf8');
@@ -290,7 +348,28 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
   if (git(repo, 'check-ref-format', '--branch', branch).status !== 0) { console.error('分支名稱無效 — 更換 --name'); return 2; }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-'));
+  const dir = fs.mkdtempSync(path.join(tmpBase(), 'dispatch-hetero-entry-'));
+  // The scratch directory holds this run's prompt and every attempt's log. The log is the only
+  // record of what an engine said, so it is copied into the state tree and the directory is
+  // removed — on the normal path, on the fail-closed return, and on an interrupt. `finish` is
+  // re-entrant: whichever gets there first does the work, the rest are no-ops.
+  let finished = false, logDir = dir, inFlight = false;
+  const finish = () => {
+    if (finished) return logDir;
+    finished = true;
+    logDir = retainEntryLogs(dir, name);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    return logDir;
+  };
+  const onSignal = sig => {
+    // An attempt owns the signal while its child runs: attempt() forwards it and reports the
+    // reason. Only between attempts is this entry free to clean up and pass the signal on.
+    if (inFlight) return;
+    finish(); release(); process.kill(process.pid, sig);
+  };
+  const release = () => { process.off('exit', finish); for (const sig of SIGNALS) process.off(sig, onSignal); };
+  process.on('exit', finish);
+  for (const sig of SIGNALS) process.on(sig, onSignal);
   // One prompt file per attempt (01MB34Q1 item 1): when the previous attempt failed
   // with a retryable status, the next engine's question carries the previous reason
   // verbatim, so the redispatch is not blind.
@@ -300,36 +379,40 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
   let last, usedBranch = branch;
   let counted = 0;
-  for (let i = 0; i < Math.min(8, engines.length) && counted < 3; i++) {
-    usedBranch = branch + (i ? `-r${i + 1}` : '');
-    const logFile = path.join(dir, `attempt-${i + 1}.log`);
-    const promptFile = path.join(dir, `prompt-${i + 1}.md`);
-    const prev = attempts.at(-1);
-    fs.writeFileSync(promptFile, prev && retry.includes(prev.status)
-      ? basePrompt + `\n## 上次失敗原因（換引擎重派）\n${prev.reason}\n`
-      : basePrompt);
-    last = await attempt(engines[i], o, repo, base, usedBranch, promptFile, logFile, `${name}-${i + 1}`);
-    attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
-    if (last.status !== 'engine_unavailable') counted++;
-    if (last.status === 'verify_failed') {
-      const entry = { engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() };
-      let fresh;
-      try {
-        // Re-read under the lock and append: a concurrent run's red is never
-        // overwritten by this run's stale snapshot.
-        fresh = withRedLock(redFile, () => { const cur = loadReds(redFile); cur.push(entry); saveReds(redFile, cur); return cur; });
-      } catch (e) {
-        // Fail closed (round-1 review red-count-write-failure): an unrecorded
-        // red would let every later run start from zero and never switch or stop.
-        console.log(`錯誤：驗收紅計數寫不進去 — ${e.message} — 紅沒記上，計數不可信，停下（log：${dir}）`);
-        return 1;
+  try {
+    for (let i = 0; i < Math.min(8, engines.length) && counted < 3; i++) {
+      usedBranch = branch + (i ? `-r${i + 1}` : '');
+      const logFile = path.join(dir, `attempt-${i + 1}.log`);
+      const promptFile = path.join(dir, `prompt-${i + 1}.md`);
+      const prev = attempts.at(-1);
+      fs.writeFileSync(promptFile, prev && retry.includes(prev.status)
+        ? basePrompt + `\n## 上次失敗原因（換引擎重派）\n${prev.reason}\n`
+        : basePrompt);
+      inFlight = true;
+      try { last = await attempt(engines[i], o, repo, base, usedBranch, promptFile, logFile, `${name}-${i + 1}`); } finally { inFlight = false; }
+      attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
+      if (last.status !== 'engine_unavailable') counted++;
+      if (last.status === 'verify_failed') {
+        const entry = { engine: last.engine, runner: last.runner, model: last.model, output: redOutput(last.result, logFile), at: new Date().toISOString() };
+        let fresh;
+        try {
+          // Re-read under the lock and append: a concurrent run's red is never
+          // overwritten by this run's stale snapshot.
+          fresh = withRedLock(redFile, () => { const cur = loadReds(redFile); cur.push(entry); saveReds(redFile, cur); return cur; });
+        } catch (e) {
+          // Fail closed (round-1 review red-count-write-failure): an unrecorded
+          // red would let every later run start from zero and never switch or stop.
+          const log = finish();
+          console.log(`錯誤：驗收紅計數寫不進去 — ${e.message} — 紅沒記上，計數不可信，停下（log：${log}）`);
+          return 1;
+        }
+        if (fresh.length >= 3) console.log(redStopLine(fresh));
+      } else if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
+        try { withRedLock(redFile, () => { try { fs.unlinkSync(redFile); } catch {} }); } catch {}
       }
-      if (fresh.length >= 3) console.log(redStopLine(fresh));
-    } else if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
-      try { withRedLock(redFile, () => { try { fs.unlinkSync(redFile); } catch {} }); } catch {}
+      if (last.signal || !retry.includes(last.status)) break;
     }
-    if (last.signal || !retry.includes(last.status)) break;
-  }
+  } finally { finish(); release(); }
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
@@ -347,7 +430,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
     startAutoReview(o, repo, base, usedBranch, last);
   }
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

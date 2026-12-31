@@ -170,6 +170,7 @@ wait "$first_pid" 2>/dev/null || true
 # A new branch avoids the previous dispatch's retained branch.
 OUT="$(cd "$SBX" && "$SCRIPT" --branch fix/recovery --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)" || true
 assert_eq "$([ -d "$first_wt" ] && echo yes || echo no)" no "interrupted dispatch is reaped"
+assert_eq "$(no_command_not_found "$OUT" && echo clean || echo broken)" clean "the startup inflight sweep has every helper it calls"
 assert_eq "$(git -C "$SBX" show "refs/archive/dispatch/$first_id:recovery.txt" 2>/dev/null)" recoverable "interrupted changes are archived"
 
 finalize_test

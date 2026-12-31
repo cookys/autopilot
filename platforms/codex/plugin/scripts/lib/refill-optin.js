@@ -147,22 +147,32 @@ function defaultRefillEligible(row, shown, listStatus) {
   return true
 }
 
-// Parse one refill-ok.tsv text. Returns { map: Map<id, 'yes'|'no'>, bad: boolean }.
+// Parse one refill-ok.tsv text. Returns { map: Map<id, 'yes'|'no'>, bad: boolean, held: boolean }.
 // A line is: <26-char id> <whitespace> yes|no (a tab or any run of spaces),
 // extra columns ignored, `#` comments and blank lines skipped, a leading UTF-8
 // BOM stripped. Any malformed line sets bad (the caller treats affected
 // tickets as unmarked and says so); a duplicate id with conflicting values
-// resolves to 'no' (a duplicate with the same value is fine).
+// resolves to 'no' (a duplicate with the same value is fine). A line that is
+// exactly HOLD-UNMARKED is an intentional pause: bad stays true, held is true
+// only when no other malformed line is present.
 function parseRefillOkList(text) {
   const map = new Map()
   let bad = false
+  let heldSeen = false
+  let otherBad = false
   for (const raw of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
+    if (line === 'HOLD-UNMARKED') {
+      heldSeen = true
+      bad = true
+      continue
+    }
     const parts = line.split(/\s+/)
     if (parts.length < 2 || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(parts[0].trim())
       || !['yes', 'no'].includes(parts[1].trim())) {
       bad = true
+      otherBad = true
       continue
     }
     const id = parts[0].trim()
@@ -171,10 +181,10 @@ function parseRefillOkList(text) {
     if (prev !== undefined && prev !== val) map.set(id, 'no')
     else map.set(id, val)
   }
-  return { map, bad }
+  return { map, bad, held: heldSeen && !otherBad }
 }
 
-// Read the list file once. Returns { map, status } where status is 'ok',
+// Read the list file once. Returns { map, status, held } where status is 'ok',
 // 'missing', 'unreadable' or 'bad_format' (bad_format keeps the parsed map
 // for the well-formed lines but the caller must still report it). NEVER writes.
 function readRefillOkList(file) {
@@ -182,10 +192,10 @@ function readRefillOkList(file) {
   try {
     text = fs.readFileSync(file, 'utf8')
   } catch (e) {
-    return { map: new Map(), status: e && e.code === 'ENOENT' ? 'missing' : 'unreadable' }
+    return { map: new Map(), status: e && e.code === 'ENOENT' ? 'missing' : 'unreadable', held: false }
   }
-  const { map, bad } = parseRefillOkList(text)
-  return { map, status: bad ? 'bad_format' : 'ok' }
+  const { map, bad, held } = parseRefillOkList(text)
+  return { map, status: bad ? 'bad_format' : 'ok', held }
 }
 
 // Default list path: <state dir>/refill-ok.tsv, state dir resolved exactly the

@@ -314,6 +314,8 @@ test_exact_inventory_recovers_after_post_delete_crash() {
   hook="$TEST_TMP/kill-reaper-after-delete.sh"
   cat > "$hook" <<'EOF'
 #!/usr/bin/env bash
+# Only the reaper itself: an orphan's parent is the user's systemd.
+tr '\0' ' ' < "/proc/$PPID/cmdline" | grep -q 'reap-dispatch-branches\.sh' || exit 9
 kill -KILL "$PPID"
 EOF
   chmod +x "$hook"
@@ -361,6 +363,8 @@ test_write_ahead_reaped_ref_remains_unresolved_while_live() {
   hook="$TEST_TMP/kill-reaper-before-delete.sh"
   cat > "$hook" <<'EOF'
 #!/usr/bin/env bash
+# Only the reaper itself: an orphan's parent is the user's systemd.
+tr '\0' ' ' < "/proc/$PPID/cmdline" | grep -q 'reap-dispatch-branches\.sh' || exit 9
 kill -KILL "$PPID"
 EOF
   chmod +x "$hook"

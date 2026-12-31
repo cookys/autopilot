@@ -2539,7 +2539,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   # A ticket that already has a merge commit must still be dispatchable for follow-up
   # fixes; without this the rail refuses with already_merged. A repair round (and its
   # no_op / timeout re-dispatches) is such a follow-up; round 1 keeps the refusal.
-  { [ "$ALLOW_MERGED" -eq 1 ] || [ "$IMPL_FIX_ROUND" -eq 1 ]; } && impl_args+=(--allow-merged)
+  { [ "$ALLOW_MERGED" -eq 1 ] || [ "${IMPL_FIX_ROUND:-0}" -eq 1 ]; } && impl_args+=(--allow-merged)
   IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
   # Lane-busy retry (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still
   # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 75.

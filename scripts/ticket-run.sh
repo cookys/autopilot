@@ -2568,7 +2568,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       [ "$lane_now" -lt "$lane_deadline" ] || break
     fi
     # stdout is the result document; stderr is the log. Never parse stderr.
-    timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+    AUTOPILOT_REVIEW_BY_CALLER=1 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
     IMPL_RC=$?
     IMPL_ENDED="$(now_iso)"
     # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
@@ -2836,6 +2836,26 @@ escalate_finish() { # detail-json
   finish "escalated" 3 "$1"
 }
 
+# clean_tip_ahead_of_base — print $BRANCH's tip when it holds commits $BASE lacks (the base may
+# have advanced since the branch was cut) and neither the attempt's worktree nor any holding
+# the branch has uncommitted work; rc 1 otherwise, including when git cannot say.
+clean_tip_ahead_of_base() {
+  local tip ahead held wt dirty
+  tip="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || return 1
+  git_t merge-base "$BASE" "$tip" >/dev/null 2>&1 || return 1
+  ahead="$(git_t rev-list --count "$BASE..$tip" 2>/dev/null)" || return 1
+  [ "$ahead" -gt 0 ] || return 1
+  held="$(git_t worktree list --porcelain 2>/dev/null \
+    | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b{print w}')" || return 1
+  while IFS= read -r wt; do
+    [ -n "$wt" ] && [ -d "$wt" ] || continue
+    dirty="$(timeout "$TIMEOUT_GIT" git -C "$wt" status --porcelain --untracked-files=all -- . \
+      ':(exclude).autopilot-worktree' ':(exclude).autopilot-worktree.lock' 2>/dev/null)" || return 1
+    [ -z "$dirty" ] || return 1
+  done <<<"$WORKTREE"$'\n'"$held"
+  printf '%s' "$tip"
+}
+
 retry_noop() { # active brief
   # depth0-E: status=no_op is NOT a failure — the implementer judged the work already done
   # or refused it. One re-dispatch on the partner seat of the local<->terra pair, after one
@@ -2869,6 +2889,19 @@ retry_noop() { # active brief
   # retry cap requires to stay terminal impl_failed sailed on toward review/tests/merge.
   # Every round-1/round-2 ladder entry clears it before impl/retry (see the reset lines);
   # a flag that survives into the next round is the stale case this guards.
+  # A round-1 re-dispatch on a reused branch that answers already_equivalent while the branch
+  # already holds commits (an earlier attempt died after committing) has that tip as its
+  # delivery: review it now; asking the partner seat could only lose the commit.
+  local tip
+  if [ "$ROUNDS" -eq 1 ] && [ "$IMPL_REDISPATCH" -eq 1 ] && [ "$IMPL_STATUS" = "no_op" ] \
+      && [ "$NOOP_KIND" = "already_equivalent" ] && tip="$(clean_tip_ahead_of_base)"; then
+    IMPL_NOOP_EQUIVALENT=1
+    COMMIT="$tip"
+    completion_open_row "$COMMIT"
+    intake_comment "handin" "${tip:0:12}" "-" "-" "-" "-" "ticket" \
+      --detail "no_op kind=already_equivalent 分支已有提交，拿尖端進審查與合併"
+    return 0
+  fi
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
     NOOP_KIND="${NOOP_KIND:-unclassified}"
     intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \

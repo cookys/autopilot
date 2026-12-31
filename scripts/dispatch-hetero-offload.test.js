@@ -320,6 +320,7 @@ if (args[0] === 'dispatch') {
     // Negative control: the send itself fails (rc != 0) — the controller must refuse
     // with offload_target_unavailable and never fall back to a local run.
     log('dispatch failed (send_fails mode)');
+    process.stderr.write('ts=2026-12-31T00:00:00Z fleet-courierd: warning: unknown config key ignored\\n');
     process.stderr.write('fleet: hub refused the dispatch\\n');
     process.exit(7);
   }
@@ -916,6 +917,9 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   // The prompt file dispatch() writes lives next to the clone (opts.promptDir unset):
   // read it back for the exact inline-brief equality assertion below.
   const promptPath = path.join(path.dirname(cloneRepo), 'prompt-feat_offload-ok.txt');
+  // What the dispatch entry reads to know the work is not in a local worktree.
+  const stateFile = path.join(dir, 'entry.state');
+  env.AUTOPILOT_ENTRY_STATE_FILE = stateFile;
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
@@ -926,6 +930,7 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
     assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
   }
   assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'missing', 'offloaded\n', combined);
   assert.strictEqual(parsed.branch, 'feat/offload-ok', combined);
   assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
 
@@ -2426,6 +2431,9 @@ test('offload send failure: a non-zero fleet dispatch refuses offload_target_una
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'refused', combined);
+  // fleet's own refusal is what gets reported, not the config warning printed before it.
+  assert.match(parsed.error, /failed \(rc=7; the task may exist server-side\): fleet: hub refused the dispatch /, combined);
+  assert.match(res.stderr, /offload refused .*may exist server-side.*hub refused the dispatch/, combined);
   assert.strictEqual(parsed.reason, 'offload_target_unavailable', combined);
   assert.strictEqual(parsed.branch, null, combined);
   assert.strictEqual(parsed.offload && parsed.offload.task, null,

@@ -205,6 +205,7 @@ process.stdin.on("end", () => {
       unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ENDPOINT
       export AUTOPILOT_LOCAL_FIRST=0
       [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+      [ -z "${_ENTRY_STATE_FILE:-}" ] || export AUTOPILOT_ENTRY_STATE_FILE="$_ENTRY_STATE_FILE"
       exec "$0" "${bw_args[@]}" < /dev/null
       echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75
@@ -570,6 +571,30 @@ elif [ -n "${AUTOPILOT_CLONE_POOL_CONFIG:-}" ] && [ -n "${AUTOPILOT_CLONE_POOL_N
   fi
 fi
 # END clone-pool default borrow
+# The dispatch entry's private status file (dispatch.js). Read once and dropped from the environment,
+# so no engine, hook or verify command sees it; the two `exec "$0"` sites put it back.
+unset _ENTRY_STATE_FILE
+_ENTRY_STATE_FILE="${AUTOPILOT_ENTRY_STATE_FILE:-}"
+unset AUTOPILOT_ENTRY_STATE_FILE
+# The file holds the current manifest path and at most one mark (offloaded, verify_until=N).
+_ENTRY_MARK=""
+# _entry_state_write [mark] — an argument replaces the mark (empty clears it), none keeps it.
+# Temp file then mv, so the entry never reads half a line.
+_entry_state_write() {
+  [ "$#" -eq 0 ] || _ENTRY_MARK="$1"
+  [ -n "${_ENTRY_STATE_FILE:-}" ] || return 0
+  local tmp="${_ENTRY_STATE_FILE}.${BASHPID}.tmp"
+  if {
+    [ -z "${MANIFEST_FILE:-}" ] || printf 'manifest=%s\n' "$MANIFEST_FILE"
+    [ -z "${_ENTRY_MARK:-}" ] || printf '%s\n' "$_ENTRY_MARK"
+  } > "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$_ENTRY_STATE_FILE" 2>/dev/null || true; fi
+  return 0
+}
+# _entry_state_verify <seconds the verify may still take> — the entry counts idleness again once it passes.
+_entry_state_verify() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 0
+  _entry_state_write "verify_until=$(( $(date +%s) + $1 + 60 ))"
+}
 # The dispatcher's OWN path (never the state file a detached child sources: there $0 is that file).
 # Used for the no-commit ledger row's rerun command, which must be re-runnable by the caller.
 _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
@@ -815,49 +840,104 @@ _digest_lock_note() {
   echo "digest-lock: $1" >&2
   local mf="${MANIFEST_FILE:-}"
   [ -n "$mf" ] && [ -f "$mf" ] || return 0
-  node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
+  # Bounded: this runs between the list and the release (and inside the 5s stop budget when signalled).
+  local -a _note_bound=(timeout -k 2 5)
+  if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _note_bound=(timeout -k 0.5 1); fi
+  "${_note_bound[@]}" node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
   return 0
+}
+# _digest_fleet_reason <output> — the fleet CLI's own words for a refused or failed call: the
+# last line that is neither a courier warning nor a lock row, bounded to 200 characters.
+_digest_fleet_reason() {
+  local line reason=""
+  while IFS= read -r line; do
+    case "$line" in ''|'{'*|'fleet-courierd:'*|'ts='*) ;; *) reason="$line" ;; esac
+  done <<<"$1"
+  printf '%s' "${reason:0:200}"
 }
 _digest_lock_release() {
   [ -n "${DIGEST_LOCK_NAME:-}" ] || return 0
   local fleet
   fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
-  # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
-  local out holder
+  # name. Every command here is guarded so `set -e` cannot skip the note or the clearing.
+  local out list="" list_rc=0 rel_rc=0 verdict="" parse_rc=0 why errf
   # A stop signal must finish the whole exit inside 5s (engine stop already spent
   # its grace). Shorten both hub calls and SIGKILL them if they ignore the stop
   # (`timeout -k 0.5 1`); a release that does not land is recorded and the TTL is
-  # what frees the name. A normal exit keeps the plain 10s bound.
+  # what frees the name. A normal exit keeps the 10s bound, with KILL 2s later.
   local -a _digest_rel_argv
-  _digest_rel_argv=(timeout 10)
+  _digest_rel_argv=(timeout -k 2 10)
   if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _digest_rel_argv=(timeout -k 0.5 1); fi
-  # Ownership is read from the hub row itself: `mine:true` (this member took it) or, when the
-  # row does not say so, a holder equal to the one recorded at acquire. The real CLI's
-  # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
-  # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
-  # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
-  holder="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>/dev/null | node -e '
-    const s = require("fs").readFileSync(0, "utf8");
-    let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
-    catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
-    const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
-    if (!row) process.exit(1);
-    if (row.mine === false) process.exit(1);
-    if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
-    if (typeof row.holder !== "string") process.exit(1);
-    process.stdout.write("holder:" + row.holder);
-  ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
-  if [ "$holder" != "mine:" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "holder:$DIGEST_LOCK_HOLDER" ]; }; then
-    _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched (list query failed or the row is not ours)"
-    DIGEST_LOCK_NAME=""
-    return 0
+  # The list is read to the end BEFORE the parser starts, never piped live into it: on the
+  # fleet host `fleet lock list --json | node` (readFileSync on a pipe still being written)
+  # aborted node with heap corruption in roughly one run in three (rc 134/139, 2026-12-31,
+  # Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT) and every abort left the lock held for 24 h.
+  # stderr is kept apart so a warning can never be read as part of the list.
+  errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || errf=""
+  list="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>"${errf:-/dev/null}")" || list_rc=$?
+  if [ "$list_rc" -ne 0 ]; then
+    why=""
+    if [ -n "$errf" ]; then why="$(_digest_fleet_reason "$(cat "$errf" 2>/dev/null || true)")" || why=""; fi
+    verdict="unread:lock list query failed (rc $list_rc${why:+: $why})"
+  else
+    # Ownership is read from the hub row itself: `mine:true` (this courier took it) or, when the
+    # row does not say so, a non-empty holder equal to the one recorded at acquire. The real CLI's
+    # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
+    # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
+    # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
+    # "gone" is said only of a list that was read completely and lacks the row.
+    # The parser is bounded like the hub calls: one that hangs counts as an unreadable list, and
+    # the release below still happens.
+    verdict="$(printf '%s\n' "$list" | "${_digest_rel_argv[@]}" node -e '
+      const s = require("fs").readFileSync(0, "utf8");
+      const lines = s.split(/\n/).filter((l) => l.trim() && !/^(fleet-courierd:|fleet lock:|warning:|ts=)/.test(l));
+      const text = lines.join("\n");
+      let rows;
+      if (!text) process.exit(3);
+      try { const v = JSON.parse(text); rows = Array.isArray(v) ? v : [v]; }
+      catch { try { rows = lines.map((l) => JSON.parse(l)); } catch { process.exit(3); } }
+      if (!rows.every((o) => o && typeof o.name === "string")) process.exit(3);
+      const row = rows.find((o) => o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
+      if (!row) { process.stdout.write("gone"); process.exit(0); }
+      const who = String(row.member || row.holder || "?").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+      if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
+      if (row.mine !== false && process.argv[2] !== "" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
+      process.stdout.write("other:" + who);
+    ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>/dev/null)" || parse_rc=$?
+    if [ "$parse_rc" -ne 0 ]; then
+      verdict="unread:lock list query failed (the answer could not be read, parser rc $parse_rc)"
+    fi
   fi
-  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
-  case "$out" in
-    "released:"*) : ;;
-    *) _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${out:-<empty>})" ;;
+  case "$verdict" in
+    mine:) ;;
+    gone)
+      _digest_lock_note "$DIGEST_LOCK_NAME is no longer held (already released or expired); nothing to release"
+      DIGEST_LOCK_NAME=""
+      if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
+      return 0 ;;
+    other:*)
+      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: the row is not ours (held by ${verdict#other:}); leaving lock untouched"
+      DIGEST_LOCK_NAME=""
+      if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
+      return 0 ;;
+    *)
+      # Not reading the list is no evidence about the row. The release itself is judged by
+      # holder on the courier, so trying it cannot free another member's lock.
+      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: ${verdict#unread:}; trying the release, which only the holder may do" ;;
   esac
+  # The courier judges the releaser by its process ancestry, not by `mine`: a releaser whose
+  # parent is gone (or that runs under another seat) is refused `not_holder` on stderr.
+  # stdout alone is the reply that says it was released; stderr alone says why not.
+  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>"${errf:-/dev/null}")" || rel_rc=$?
+  case "$rel_rc:"$'\n'"$out" in
+    0:*$'\n'"released:"*) : ;;
+    *)
+      why=""
+      if [ -n "$errf" ]; then why="$(_digest_fleet_reason "$(cat "$errf" 2>/dev/null || true)")" || why=""; fi
+      _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${why:-<empty>}; rc $rel_rc)" ;;
+  esac
+  if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
   DIGEST_LOCK_NAME=""
   return 0
 }
@@ -1747,6 +1827,7 @@ _reexec_self_after_lock_release() {
   _BOUNDARY_DETAIL_DIR=""
   declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+  [ -z "${_ENTRY_STATE_FILE:-}" ] || export AUTOPILOT_ENTRY_STATE_FILE="$_ENTRY_STATE_FILE"
   exec "$0" "$@" < /dev/null
   exit 1
 }
@@ -2226,7 +2307,7 @@ no_redirect_relay_start() {
 oc_plan_drop() { # <keep 0|1>
   [ -n "${OC_PLAN_DIR:-}" ] || return 0
   if [ "$1" = 1 ] && [ -n "${LOG:-}" ]; then
-    node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
+    timeout -k 2 10 node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
   fi
   rm -rf -- "$OC_PLAN_DIR"
   OC_PLAN_DIR=""
@@ -2243,6 +2324,13 @@ oc_janitor_start() {
 oc_janitor_release() {
   [ -n "${OC_JANITOR_WFD:-}" ] || return 0
   exec {OC_JANITOR_WFD}>&- || true
+  # A janitor that never exits is killed after 10s; the entry allows 30s for the whole exit.
+  local _oj_i
+  for (( _oj_i = 0; _oj_i < 100; _oj_i++ )); do
+    kill -0 "$OC_JANITOR_WAIT" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL "$OC_JANITOR_WAIT" 2>/dev/null || true
   wait "$OC_JANITOR_WAIT" 2>/dev/null || true
   exec {OC_JANITOR_RFD}<&- 2>/dev/null || true
   OC_JANITOR_WFD=""
@@ -2251,6 +2339,10 @@ oc_janitor_release() {
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # The digest lock goes before anything below that can take long: the entry SIGKILLs 30s after its
+  # TERM. The janitor only reaps this run's own engine and data dir and needs no lock. (The call
+  # further down is then a no-op.)
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
   # opencode per-run data home: the rail drops it after the run. Still set here = interrupt or
   # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
   oc_janitor_release
@@ -2855,6 +2947,21 @@ remove_own_worktree_after_release() {
   if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
   printf 'dispatch-hetero: removed worktree %s; archive %s\n' "$wt" "$WORKTREE_ARCHIVE_REF" >&"${HETERO_ORIG_STDERR:-2}"
   return 0
+}
+
+# _repo_root_common_git_dir <dir> — the dir's physical git common dir. Defined above the
+# startup inflight sweep that calls it: defined further down it answered `command not found`
+# once per worktree and every inflight recovery failed.
+_repo_root_common_git_dir() {
+  local d="$1" g=""
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$g" ] || return 1
+  case "$g" in
+    /*) (cd "$g" 2>/dev/null && pwd -P) ;;
+    *)  (cd "$d/$g" 2>/dev/null && pwd -P) ;;
+  esac
 }
 
 # preserve_committed_in_main_repo — Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79:
@@ -7887,6 +7994,8 @@ write_manifest() {
   [ -n "${1:-}" ] && MANIFEST_PID_RECORDED="$1"
   local safe_id; safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
   MANIFEST_FILE="$MANIFEST_DIR_PATH/${safe_id}.manifest.json"
+  # The dispatch entry learns which manifest (so which worktree) to watch from here, not from stderr.
+  declare -F _entry_state_write >/dev/null 2>&1 && _entry_state_write || true
   local tmp="$MANIFEST_FILE.tmp.$$"
   local runner="agy"
   [ "${IS_CODEX:-0}" -eq 1 ] && runner="codex"
@@ -9551,6 +9660,22 @@ _digest_seat_id_candidates() {
   ' 2>/dev/null || true
   return 0
 }
+# _digest_lock_row_desc <lock-list-output> <ticket> — "<member or courier> (expires <time>)"
+# for the ACTIVE digest:<ticket> row; "unknown holder" when the row cannot be read.
+_digest_lock_row_desc() {
+  local d=""
+  d="$(printf '%s\n' "$1" | node -e '
+    const s = require("fs").readFileSync(0, "utf8");
+    let rows = [];
+    try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
+    catch { for (const l of s.split(/\n/)) { try { rows.push(JSON.parse(l)); } catch {} } }
+    const row = rows.find((o) => o && o.name === "digest:" + process.argv[1] && (!o.state || o.state === "ACTIVE"));
+    if (!row) process.exit(1);
+    const one = (x) => String(x == null || x === "" ? "unknown" : x).replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+    process.stdout.write(one(row.member || row.holder) + " (expires " + one(row.expires_at) + ")");
+  ' "$2" 2>/dev/null)" || d=""
+  printf '%s' "${d:-unknown holder}"
+}
 # digestExpiresEpoch — the ONE expiry parser (locklk5, locklk8). A positive
 # integer number, or a string that is YYYY-MM-DDTHH:MM:SS with an optional
 # fraction and a required trailing Z. A digit string is not a time: strings
@@ -9586,9 +9711,13 @@ digest_self_held_check() {
   _dsh_list="$1"; _dsh_ticket="$2"; _dsh_self="$3"; _dsh_dir="$4"; _dsh_seats="$5"
   DIGEST_SELF_DEAD_LOCK=0
   DIGEST_SELF_DEAD_EXPIRES_AT=""
-  _dsh_out="$(node -e "${_DIGEST_EXPIRES_FN}"'
+  # The list goes in on stdin: as one argv it passed the kernel's 128 KiB per-argument limit
+  # (2,100+ rows = 430 KB), node never started (`Argument list too long`) and neither the
+  # live-run refusal nor the dead-run takeover ran (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT).
+  _dsh_out="$(printf '%s' "$_dsh_list" | node -e "${_DIGEST_EXPIRES_FN}"'
     const fs = require("fs"), path = require("path");
-    const [s, want, self, dir, seatIds] = process.argv.slice(1);
+    const [want, self, dir, seatIds] = process.argv.slice(1);
+    const s = fs.readFileSync(0, "utf8");
     const ids = new Set((seatIds || "").split(/\s+/).filter(Boolean));
     const alive = (pid) => {
       if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -9683,7 +9812,7 @@ digest_self_held_check() {
       process.stdout.write("self-dead " + JSON.stringify(selfHeld.expires_at));
     }
     process.exit(0);
-  ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
+  ' "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
   _dsh_rc=$?
   if [ "$_dsh_rc" -eq 0 ] && [ "${_dsh_out%% *}" = "self-dead" ] && [ "$_dsh_out" != "self-dead" ]; then
     DIGEST_SELF_DEAD_LOCK=1
@@ -9817,7 +9946,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     fi
     _digest_wait="${AUTOPILOT_DIGEST_LOCK_WAIT_SECONDS:-300}"; [[ "$_digest_wait" =~ ^[0-9]+$ ]] || _digest_wait=300
     _digest_deadline=$((SECONDS + _digest_wait))
-    _digest_waiting=0 _digest_confirmed=0 _digest_last_holder=""
+    _digest_waiting=0 _digest_confirmed=0 _digest_last_holder="" _digest_announced=0
     _digest_poll=5
     _digest_pre_holder_rc=0
     _digest_pre_holder="$(printf '%s\n' "${_digest_pre:-}" | node -e '
@@ -9881,10 +10010,17 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(one(held.holder));
 ' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
-          unset _digest_list_raw
           if [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
             _digest_confirmed=1
             _digest_last_holder="$_digest_holder"
+            # Say what is being waited for before the wait starts: up to 300 s of silence
+            # left callers with an empty log and no way to tell which lock, whose, until when.
+            if [ "$_digest_announced" -eq 0 ]; then
+              _digest_announced=1
+              _digest_left=$((_digest_deadline - SECONDS)); [ "$_digest_left" -gt 0 ] || _digest_left=0
+              echo "digest-lock: digest:${FLEET_TASK_RESOLVED} is held by $(_digest_lock_row_desc "$_digest_list_raw" "$FLEET_TASK_RESOLVED"); waiting up to ${_digest_left}s for it" >&2
+              unset _digest_left
+            fi
             if [ "$_digest_waiting" -eq 0 ] && [ "$SECONDS" -ge "$_digest_deadline" ]; then
               echo "digest-lock: digest:${FLEET_TASK_RESOLVED} held by ${_digest_holder}; the ticket is already being dispatched — refusing to start" >&2
               # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE.
@@ -9903,6 +10039,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
             echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
             break
           fi
+          unset _digest_list_raw
           # Confirmed contention with an unusable list answer (or a refreshed holder
           # while waiting): treat as still held — retry the acquire until the deadline.
           _digest_waiting=1
@@ -13184,6 +13321,8 @@ run_tip_verify() {
   fi
   # Ctl never runs tip-verify / suite gates on this host (rule: ctl 不跑測試).
   if dispatch_host_is_ctl; then
+    # upload (120) + dispatch (60) + the gate wait (limit + 300)
+    _entry_state_verify "$(( ${VERIFY_TIMEOUT:-1800} + 480 ))"
     run_tip_verify_remote
     return $?
   fi
@@ -13196,7 +13335,14 @@ run_tip_verify() {
     printf '%s' "$TIP_VERIFY_CMDS_JSON" > "$cmdfile" || tip_verify_rc=1
   fi
   if [ "$tip_verify_rc" -eq 0 ]; then
+    # Each command may run at the tip and again on the base; the slot wait comes first.
+    local _es_n _es_run
+    _es_n="$(printf '%s' "$TIP_VERIFY_CMDS_JSON" | timeout -k 2 10 node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).length))}catch{process.stdout.write("1")}' 2>/dev/null)" || _es_n=1
+    [[ "$_es_n" =~ ^[1-9][0-9]*$ ]] || _es_n=1
+    _es_run=$(( _es_n * 2 * ${VERIFY_TIMEOUT:-1800} ))
+    _entry_state_verify "$(( ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} + _es_run ))"
     _verify_slot_acquire
+    _entry_state_verify "$_es_run"
     tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" "$SELF_DIR" "${SPARSE_EXCLUDED_JSON:-[]}" <<'NODE'
 const fs = require("fs");
 const path = require("path");
@@ -14909,6 +15055,22 @@ offload_require_base_on_origin() {
   offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
 }
 
+# offload_fleet_error_text — what fleet itself said when a send failed, on one line: the
+# captured stderr without its config/deprecation warning lines, else stdout, else those
+# warnings. Taking the first stderr line reported only an unrelated config warning.
+offload_fleet_error_text() {
+  local src line text=""
+  for src in "${OFFLOAD_CAP_ERR:-}" "${OFFLOAD_CAP_OUT:-}"; do
+    while IFS= read -r line; do
+      case "$line" in ''|*'fleet-courierd: warning:'*) continue ;; esac
+      text="${text:+$text; }$line"
+    done <<<"$src"
+    [ -z "$text" ] || break
+  done
+  [ -n "$text" ] || text="$(printf '%s' "${OFFLOAD_CAP_ERR:-no output}" | head -n 1)"
+  printf '%s' "${text:0:600}"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -15185,7 +15347,7 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}; the task may exist server-side): $(offload_fleet_error_text) (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
     printf 'dispatch-hetero: warn: fleet dispatch stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
@@ -15216,11 +15378,12 @@ process.stdin.on("end", () => {
     # Same ambiguity as a failed send: no id back does not prove no task exists. The
     # phase is already "submitted" (set above the call) and the counters stay unknown.
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id; the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch): $(printf '%s' "$out" | head -n 1)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id (the task may exist server-side): $(offload_fleet_error_text) (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
+  _entry_state_write offloaded
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
   # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
@@ -15721,6 +15884,9 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # original task, not just a status with commit=-. Extracted BEFORE the temp is
   # removed; empty for a committed result with no error.
   _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
+  # The executor's actual engine, for the auto-review handoff below — read before the
+  # temp is removed; the controller's own RUNNER/MODEL are only what it asked for.
+  _ar_impl="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write([String(d.model||""),String(d.runner||"")].join("\t"))}catch{}' "$result_file" 2>/dev/null || true)"
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
   # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
   # The child task is the executor channel (offload-intake.js answers on it) and stays;
@@ -15742,6 +15908,9 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # receipt, so a committed result reaching here is committed AND bound AND locally
   # re-derived.
   offload_accept_child "$fleet_bin" "$task_id"
+  # This controller exit never reaches the foreground/background emit exits, so a
+  # committed remote result gets its own auto-review handoff here (guards inside).
+  start_auto_review_direct "$receipt_status" "$receipt_sha" "${_ar_impl%%$'\t'*}" "${_ar_impl#*$'\t'}" || true
   case "$receipt_status" in
     committed) exit 0 ;;
     *) exit 1 ;;
@@ -22920,6 +23089,7 @@ classify_outcome() {
         fi
         run_tip_verify
         _tip_verify_rc=$?
+        _entry_state_write ""
         if [ "$_tip_verify_rc" -eq 2 ]; then
           # Tip re-run timed out. The commit is already delivered and the tree is
           # clean: a slow verification queue is an environment fact, not a verdict
@@ -23327,18 +23497,6 @@ _emit_question_waiting_event() {
   return 0
 }
 
-_repo_root_common_git_dir() {
-  local d="$1" g=""
-  [ -n "$d" ] && [ -d "$d" ] || return 1
-  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
-  [ -n "$g" ] || return 1
-  case "$g" in
-    /*) (cd "$g" 2>/dev/null && pwd -P) ;;
-    *)  (cd "$d/$g" 2>/dev/null && pwd -P) ;;
-  esac
-}
-
 # Fetch the committed candidate branch from the worktree's clone back into --repo-root.
 # Equivalent to `git fetch <clone> refs/heads/<branch>:refs/heads/<branch>` in --repo-root:
 # never uses --force or a '+' refspec, never touches HEAD/working tree/checked-out branch,
@@ -23568,6 +23726,63 @@ auto_publish_committed() {
   return 0
 }
 
+# start_auto_review_direct — direct rail runs have no ticket-run.sh / dispatch.js to
+# start auto-review, so hand a committed result to auto-review.js detached, exactly
+# like ticket-run.sh's trigger_auto_review_after_terminal: never waits, never writes
+# stdout, never changes the outcome. Optional args override the terminal globals for
+# the offload controller path, which validates a remote receipt instead of running
+# the worker itself: $1 status $2 commit $3 impl-model $4 impl-runner.
+# Guards mirror the other two call sites; every refusal is a silent return 0.
+start_auto_review_direct() {
+  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
+  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" != "1" ] || return 0
+  [ "${AUTOPILOT_REVIEW_BY_CALLER:-}" != "1" ] || return 0
+  local _ar_status="${1:-${OUTCOME_STATUS:-}}" _ar_commit="${2:-${OUTCOME_COMMIT:-}}"
+  [ "$_ar_status" = "committed" ] || return 0
+  [[ "$_ar_commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  [ -n "${HETERO_FLEET_TASK_ID:-}" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  local _ar_script _ar_state _ar_runner
+  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
+  [ -r "$_ar_script" ] || return 0
+  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
+  mkdir -p "$_ar_state" 2>/dev/null || return 0
+  # The runner/model that ACTUALLY ran: RUNNER/MODEL and the IS_* flags are final by
+  # the terminal points (set_runner_flags runs after every fallback switch), so the
+  # emit() mapping names the same engine the result JSON reported.
+  _ar_runner="agy"
+  [ "${IS_CODEX:-0}" -eq 1 ] && _ar_runner="codex"
+  [ "${IS_GROK:-0}" -eq 1 ] && _ar_runner="grok"
+  [ "${IS_CCSHIM:-0}" -eq 1 ] && _ar_runner="cc-shim"
+  [ "${IS_PI:-0}" -eq 1 ] && _ar_runner="pi"
+  [ "${IS_CURSOR:-0}" -eq 1 ] && _ar_runner="cursor"
+  [ "${IS_OPENCODE:-0}" -eq 1 ] && _ar_runner="opencode"
+  [ "${IS_KIMI:-0}" -eq 1 ] && _ar_runner="kimi"
+  [ "${IS_QODER:-0}" -eq 1 ] && _ar_runner="qoderclicn"
+  [ "${IS_CNATIVE:-0}" -eq 1 ] && _ar_runner="claude-native"
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _ar_runner="local"
+  # Own subshell with the ticket-lock and saved-stderr descriptors closed (the
+  # fleet_relay_step idiom): a review runs for many minutes, and an inherited lock fd
+  # would refuse the next dispatch of the same ticket, an inherited stderr would keep a
+  # caller that reads to EOF waiting.
+  (
+    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
+    _fleet_run_nolock setsid nohup node "$_ar_script" \
+      --task "$HETERO_FLEET_TASK_ID" \
+      --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
+      --branch "$BRANCH" \
+      --head "$_ar_commit" \
+      --base "${BASE:-origin/develop}" \
+      --impl-model "${3:-${MODEL:-}}" \
+      --impl-runner "${4:-$_ar_runner}" \
+      >>"$_ar_state/run.log" 2>&1 </dev/null
+  ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+  return 0
+}
+
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
@@ -23667,6 +23882,7 @@ detached_main() {
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
     # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
     # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true # before the janitor wait
     oc_janitor_release
     oc_plan_drop 1
     exit "$1"
@@ -23814,6 +24030,7 @@ detached_main() {
   printf '%s' "$json" > "$payload_tmp"
   bash "$run_ledger" write-result --path "$RESULT_FILE" --payload-file "$payload_tmp" >/dev/null 2>&1 || true
   rm -f "$payload_tmp"
+  start_auto_review_direct || true
   # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code.
   # Background chain (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): when this seat's death is a
   # retryable engine_unavailable AND the parent may still chain onto the next seat AND that
@@ -24130,7 +24347,7 @@ dispatch_detached_run() {
     # Worktree collapse: the collapse function crosses via declare -f above, and its
     # keep-list path must cross with it — under set -u an unbound name kills the fold
     # mid-flight (the tree then never collapses in the detached child).
-    declare -p WT_COLLAPSE_KEEP_FILE 2>/dev/null || true
+    declare -p WT_COLLAPSE_KEEP_FILE _ENTRY_STATE_FILE _ENTRY_MARK 2>/dev/null || true
     declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
@@ -24142,7 +24359,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts start_auto_review_direct _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two
@@ -24729,6 +24946,7 @@ target_release_step || true
 clean_worktree_artifacts || true
 collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+start_auto_review_direct || true
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
 # AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit
 # below — before the ticket/digest locks are released — so exactly one process calls it once.

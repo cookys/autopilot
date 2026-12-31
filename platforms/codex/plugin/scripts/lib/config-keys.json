@@ -12965,6 +12965,93 @@
       "summary": "Set to 1 so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code."
     },
     {
+      "name": "AUTOPILOT_REFILL_START_LEASE",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-start-supervise.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+        "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"
+      ],
+      "summary": "Switch for refill's start-evidence watch and fleet execution lease around ticket-run. \"1\" on, \"0\" off; unset it is on only when the repo-root's origin URL names the fleet repository. Off leaves the dispatch command unchanged."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds to wait for start evidence before reporting that a still-running dispatch has none (default 180)."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds between execution-lease heartbeats (default 200)."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Switch for scripts/idle-push.js, run by refill-sweep.sh: push tickets idle for 2 h to their seat, call the PM after 1 h more. 1 forces it on, 0 off; unset it runs only for seats whose checkout origin names the fleet repository."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_DRY_RUN",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 1 to make scripts/idle-push.js list what it would push and send nothing (no ledger write); the sweep --dry-run does the same."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_NOW_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Fixed clock (epoch ms) for scripts/idle-push.js tests."
+    },
+    {
       "name": "AUTOPILOT_AUTO_REVIEW",
       "kind": "env",
       "audience": "user",
@@ -13074,6 +13161,34 @@
       "doc": null,
       "relates": [],
       "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_BY_CALLER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AUTO_REVIEW"
+      ],
+      "note": "Set to 1 in the child-process environment only by scripts/ticket-run.sh and scripts/offload-intake.js when spawning dispatch-hetero.sh: the caller owns the review, so the rail's start_auto_review_direct must not also launch auto-review.js. Unset (direct rail calls) lets the rail hand a committed result to auto-review itself."
+    },
+    {
+      "name": "AUTOPILOT_ENTRY_STATE_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set by scripts/dispatch.js when spawning dispatch-hetero.sh: a private file where the rail writes offloaded or verify_until=<epoch> so the entry does not stop a quiet run as idle. The rail reads it once and removes it from the environment."
     },
     {
       "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",

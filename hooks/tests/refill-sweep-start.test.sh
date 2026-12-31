@@ -124,7 +124,7 @@ const fs = require('fs');
 process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
 BOARD
 export REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js"
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 cat > "$FAKE_DIR/check.js" <<'CHECK'
 process.exit(0);
 CHECK

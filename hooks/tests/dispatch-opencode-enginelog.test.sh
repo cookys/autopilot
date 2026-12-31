@@ -43,6 +43,8 @@ case "$mode" in
   dterm) # detached child: nearest ancestor outside the worker's own session
     sid="$(ps -o sid= -p $$ | tr -d ' ')"; p=$PPID
     while [ "$p" -gt 1 ] && [ "$(ps -o sid= -p "$p" | tr -d ' ')" = "$sid" ]; do p="$(awk '/^PPid:/{print $2}' /proc/$p/status)"; done
+    # The walk ends at the user's systemd when the dispatcher is already gone: never signal that.
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'dispatch-hetero\.sh' || { echo "no-dispatcher" > "$STUB_DIR/sent-$mode"; exit 9; }
     echo "$p" > "$STUB_DIR/sent-$mode"; kill -TERM "$p"
     sleep 20; : > "$STUB_DIR/finished-$mode" ;;
 esac
@@ -59,7 +61,13 @@ for c in git ps; do
 done
 export PATH="$TEST_TMP/bin:$PATH"
 
-for mode in fail timeout term dterm kill; do
+MODES="fail timeout term dterm kill"
+# The signal modes look for an ancestor to signal. They run only where this account's systemd is
+# out of sight (isolated-run.sh: own pid namespace), so a wrong ancestor can never be the account.
+if pgrep -x -u "$(id -u)" systemd >/dev/null 2>&1; then
+  MODES="fail timeout"; echo "SKIP: term dterm kill need scripts/isolated-run.sh (this account's systemd is visible)"
+fi
+for mode in $MODES; do
   echo "$mode" > "$TEST_TMP/mode"; rm -f "$TEST_TMP/slow"
   extra=(); [ "$mode" != timeout ] || extra=(--timeout 3s)
   [ "$mode" != dterm ] || extra=(--ledger "$TEST_TMP/ledger.jsonl" --run-id enginelog-dterm --stage impl)

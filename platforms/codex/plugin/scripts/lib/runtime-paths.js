@@ -31,8 +31,10 @@
 //                           can be created at all) — the ownership rules are never loosened; only
 //                           worktrees and the sandbox stay on the fast root. ensureRailTmpdir is the
 //                           TMPDIR twin.
-//                           A TMPDIR the user chose is never moved. The shell side prints the one
-//                           fallback line; the JS functions only carry the facts.
+//                           A TMPDIR the user chose is moved in ONE case only: a parent of it belongs
+//                           to another user (the same home-private candidate; runsDir answers the same
+//                           for readers). The shell side prints the one fallback line; the JS
+//                           functions only carry the facts.
 //                           The fast candidate is only fallen back from when the RAIL assigned it:
 //                           TMPDIR unset or /tmp, or AUTOPILOT_FAST_TMPDIR — set by fast-tmp.sh and the
 //                           broken-TMPDIR pick at assignment time — still names the current TMPDIR.
@@ -132,8 +134,8 @@ function isExistingDir(ctx, target) {
 // $AUTOPILOT_DISPATCH_RUNS_DIR; else a TMPDIR the user set to something private (not the shared /tmp root);
 // else the RAM-backed chain (XDG, existing /run/user/<uid>, existing /dev/shm, then /tmp/autopilot-<uid>).
 // Does not call userRuntimeBase: that helper stays "writable XDG else /tmp" for its other callers.
-// lstat of the two optional parents only; nothing is created here.
-function runsDir(env = process.env, deps) {
+// lstat of the two optional parents only for those; nothing is created on that path.
+function _namedRunsDir(env, deps) {
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
   const t = env.TMPDIR;
   if (t && t.replace(/\/+$/, '') !== '/tmp') return path.join(t, RUNS_DIR_NAME);
@@ -144,6 +146,40 @@ function runsDir(env = process.env, deps) {
   if (isExistingDir(ctx, runUser)) return ctx.path.join(runUser, 'autopilot', RUNS_DIR_NAME);
   if (isExistingDir(ctx, '/dev/shm')) return ctx.path.join('/dev/shm', `autopilot-${ctx.uid}`, RUNS_DIR_NAME);
   return ctx.path.join('/tmp', `autopilot-${ctx.uid}`, RUNS_DIR_NAME);
+}
+
+// Why the user's TMPDIR is refused, ONLY when the refusal is that one of its parents belongs to
+// another user (a data disk such as /data owned by a different account); else null. Every other
+// refusal (a link, others-writable, a leaf that is not ours) stays a refusal.
+function _foreignParentWhy(env, deps) {
+  const t = env.TMPDIR || '';
+  if (!t || t.replace(/\/+$/, '') === '/tmp') return null;
+  const v = evaluateTmpdir(env, deps);
+  return v.decision === 'refuse' && v.kind === 'foreign-parent' ? v.reason : null;
+}
+
+// The runs dir when TMPDIR cannot carry it: home-private, else the plain chain. Home is taken only
+// when BOTH its directories are usable: with an unusable home tmp the shell exports /tmp, and a
+// child of that export resolves the plain chain, so this caller must resolve it too.
+function _homeOrPlainRunsDir(env, deps) {
+  const p = homePrivateRunsDir(env, deps);
+  if (homeCandidateUsable(p, deps) && homeCandidateUsable(homePrivateTmpdir(env, deps), deps)) return p;
+  const { TMPDIR: _drop, ...plainEnv } = env;
+  return _namedRunsDir(plainEnv, deps);
+}
+
+// The ONE resolution every reader and writer uses. A TMPDIR under a parent owned by another user
+// is not used (Fleet-Task 01MAXC1BQV50RAR62NZK2FKSQ0). A TMPDIR equal to the home-private tmp is
+// what that fallback exports to child processes, so it names the same home-private runs dir as
+// the caller that still holds the original TMPDIR.
+function runsDir(env = process.env, deps) {
+  if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
+  const t = env.TMPDIR;
+  if (t && t.replace(/\/+$/, '') !== '/tmp') {
+    const homeTmp = homePrivateTmpdir(env, deps);
+    if ((homeTmp && path.resolve(t) === path.resolve(homeTmp)) || _foreignParentWhy(env, deps) !== null) return _homeOrPlainRunsDir(env, deps);
+  }
+  return _namedRunsDir(env, deps);
 }
 
 function tmpdirOf(env = process.env) {
@@ -221,7 +257,7 @@ function railRunsDir(env = process.env, deps) {
   if (cand === null) return runsDir(env, deps); // no fast root, or a TMPDIR the user chose: never touched
   const { fastTmp } = cand;
   const f = (deps && deps.fs) || realFs;
-  const fastRuns = runsDir({ ...env, TMPDIR: fastTmp }, deps);
+  const fastRuns = _namedRunsDir({ ...env, TMPDIR: fastTmp }, deps);
   // The writer's fallback drops TMPDIR (the refused fast candidate must not be inherited), so
   // the reader's fallback drops it too and lands on the same plain chain.
   const plain = () => { const { TMPDIR: _drop, ...plainEnv } = env; return runsDir(plainEnv, deps); };
@@ -325,7 +361,7 @@ function evaluatePrivateDir(target, deps, linkDepth = 0) {
     }
     if (!st.isDirectory()) return refuse(abs, `${next} exists and is not a directory`);
     if (!isLeaf) {
-      if (st.uid !== ctx.uid && st.uid !== 0) return refuse(abs, `${next} is owned by ${ownerText(st)}; every parent of a private directory must belong to this user or root`);
+      if (st.uid !== ctx.uid && st.uid !== 0) return { ...refuse(abs, `${next} is owned by ${ownerText(st)}; every parent of a private directory must belong to this user or root`), kind: 'foreign-parent' };
       if (othersCanWrite(st, ctx)) {
         const sticky = (st.mode & 0o1000) !== 0;
         if (!(st.uid === 0 && sticky)) return refuse(abs, `${next} is writable by other users${st.uid === 0 ? ' and has no sticky bit' : ''} (mode ${(st.mode & 0o7777).toString(8)}); refusing to place a private directory below it`);
@@ -439,7 +475,7 @@ function ensureTmpdir(env = process.env, deps) {
 // not usable does the fast-root=off plain chain answer (runsDir's chain for runs, /tmp for
 // a temp dir). Worktrees and the sandbox stay on the fast root. A fallback is only ever taken for the fast candidate (TMPDIR unset, /tmp,
 // or a rail-assigned <root>/tmp — see AUTOPILOT_FAST_TMPDIR above); any other TMPDIR is the user's
-// own choice and is checked, never moved. Every return carries `fallback: { from, why }` when the
+// own choice and is checked, never moved — except for a foreign-owned parent (_foreignParentWhy). Every return carries `fallback: { from, why }` when the
 // fast candidate was refused, so the caller can print one line naming what was used and why.
 // The fast candidate is only ever fallen back from when the RAIL assigned it: TMPDIR
 // unset or /tmp (the rail's own default case), or AUTOPILOT_FAST_TMPDIR — set by
@@ -465,8 +501,12 @@ function ensureRailRunsDir(env = process.env, deps) {
   // An explicit AUTOPILOT_DISPATCH_RUNS_DIR wins over everything: no fast-candidate question.
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return ensureRunsDir(env, deps);
   const cand = _fastCandidateRefusal(env, deps);
-  if (cand === null) return ensureRunsDir(env, deps);
-  const attempt = ensureRunsDir({ ...env, TMPDIR: cand.fastTmp }, deps);
+  if (cand === null) {
+    const why = _foreignParentWhy(env, deps);
+    const r = ensureRunsDir(env, deps); // runsDir has already moved off a foreign-parent TMPDIR
+    return why === null ? r : { ...r, fallback: { from: env.TMPDIR, why, what: 'TMPDIR' } };
+  }
+  const attempt = ensurePrivateDir(_namedRunsDir({ ...env, TMPDIR: cand.fastTmp }, deps), deps);
   if (attempt.ok) return { ...attempt, fallback: undefined };
   // Home-private first (the ONE shared judgment, homeCandidateUsable: ensurePrivateDir(p).ok —
   // verdict AND whether the directory can be created; never loosened): the manifest is small, so
@@ -486,21 +526,28 @@ function ensureRailRunsDir(env = process.env, deps) {
   return { ok: true, path: plain.path, reason: null, fallback: { from: cand.fastTmp, why: attempt.reason } };
 }
 
-function ensureRailTmpdir(env = process.env, deps) {
-  const cand = _fastCandidateRefusal(env, deps);
-  if (cand === null) return ensureTmpdir(env, deps);
-  const attempt = ensureTmpdir({ ...env, TMPDIR: cand.fastTmp }, deps);
-  if (attempt.ok) return { ok: true, path: attempt.path, reason: null, fallback: undefined };
-  // Same home-private fallback and the same shared judgment (homeCandidateUsable) as the runs
-  // dir, then /tmp.
+// Home-private tmp (the same shared judgment as the runs dir), then /tmp.
+function _tmpdirAfterRefusal(env, deps, fallback) {
   const home = homePrivateTmpdir(env, deps);
   if (home) {
     const homeAttempt = ensurePrivateDir(home, deps);
-    if (homeAttempt.ok) return { ok: true, path: homeAttempt.path, reason: null, fallback: { from: cand.fastTmp, why: attempt.reason } };
+    if (homeAttempt.ok) return { ok: true, path: homeAttempt.path, reason: null, fallback };
   }
-  const fallback = ensureTmpdir({ ...env, TMPDIR: '/tmp' }, deps);
-  if (!fallback.ok) return { ok: false, path: fallback.path, reason: fallback.reason, fallback: { from: cand.fastTmp, why: attempt.reason } };
-  return { ok: true, path: fallback.path, reason: null, fallback: { from: cand.fastTmp, why: attempt.reason } };
+  const last = ensureTmpdir({ ...env, TMPDIR: '/tmp' }, deps);
+  if (!last.ok) return { ok: false, path: last.path, reason: last.reason, fallback };
+  return { ok: true, path: last.path, reason: null, fallback };
+}
+
+function ensureRailTmpdir(env = process.env, deps) {
+  const cand = _fastCandidateRefusal(env, deps);
+  if (cand === null) {
+    const why = _foreignParentWhy(env, deps);
+    if (why === null) return ensureTmpdir(env, deps);
+    return _tmpdirAfterRefusal(env, deps, { from: env.TMPDIR, why, what: 'TMPDIR' });
+  }
+  const attempt = ensureTmpdir({ ...env, TMPDIR: cand.fastTmp }, deps);
+  if (attempt.ok) return { ok: true, path: attempt.path, reason: null, fallback: undefined };
+  return _tmpdirAfterRefusal(env, deps, { from: cand.fastTmp, why: attempt.reason });
 }
 
 // Stale sandbox scratch left under a shared root (e.g. /tmp) when TMPDIR later fell back
@@ -756,8 +803,15 @@ function _procReferences(candidates, ctx, deps) {
   return { unknown: null, byPath };
 }
 
+// A directory made a moment ago is not stale: a dispatch creates its scratch first and opens its
+// proxy socket and bwrap later, so for some seconds nothing in /proc names it. On a loaded host one
+// /proc pass is slower than that gap, and 22 live runs lost their socket dir on 2026-12-31
+// (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N).
+const STALE_SANDBOX_MIN_AGE_MS = 60 * 60 * 1000;
+
 function reapStaleSandboxTmpdirs(root = '/tmp', deps) {
   const ctx = defaults(deps);
+  const minAgeMs = deps && deps.minAgeMs !== undefined ? deps.minAgeMs : STALE_SANDBOX_MIN_AGE_MS;
   const f = ctx.fs;
   const kept = { removed: [], skipped: [] };
   let entries;
@@ -771,6 +825,7 @@ function reapStaleSandboxTmpdirs(root = '/tmp', deps) {
     if (st.isSymbolicLink()) { kept.skipped.push({ path: p, reason: `${p} is a symbolic link; never removed` }); continue; }
     if (!st.isDirectory()) { kept.skipped.push({ path: p, reason: `${p} is not a directory` }); continue; }
     if (st.uid !== ctx.uid) { kept.skipped.push({ path: p, reason: `${p} is owned by ${ownerText(st)}, not this user` }); continue; }
+    if (minAgeMs > 0 && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < minAgeMs) { kept.skipped.push({ path: p, reason: `${p} changed less than ${Math.round(minAgeMs / 60000)} min ago; a starting dispatch may own it` }); continue; }
     candidates.push(p);
   }
   if (candidates.length === 0) return kept;
@@ -823,7 +878,8 @@ if (require.main === module) {
     process.exit(0);
   }
   if (!ensure) {
-    const printed = what === 'runs-dir' ? runsDir(process.env) : what === 'rail-runs-dir' ? railRunsDir(process.env) : tmpdirOf(process.env);
+    // runs-dir names the same directory with and without --ensure.
+    const printed = what === 'tmpdir' ? tmpdirOf(process.env) : railRunsDir(process.env);
     process.stdout.write(`${printed}\n`);
     process.exit(0);
   }
@@ -838,12 +894,12 @@ if (require.main === module) {
     r = ensureRailTmpdir(process.env);
   }
   if (r.ok) {
-    if (r.fallback) process.stderr.write(`dispatch: fast-root candidate ${r.fallback.from} refused by the private-directory check (${r.fallback.why}); using ${r.path} instead\n`);
+    if (r.fallback) process.stderr.write(`dispatch: ${r.fallback.what || 'fast-root candidate'} ${r.fallback.from} refused by the private-directory check (${r.fallback.why}); using ${r.path} instead\n`);
     process.stdout.write(`${r.path}\n`);
     process.exit(0);
   }
   let msg = `${what === 'runs-dir' ? 'dispatch runs directory' : 'temp directory'} unusable: ${r.reason}`;
-  if (r.fallback) msg += ` (the fast-root candidate ${r.fallback.from} was also refused: ${r.fallback.why})`;
+  if (r.fallback) msg += ` (the ${r.fallback.what || 'fast-root candidate'} ${r.fallback.from} was also refused: ${r.fallback.why})`;
   process.stderr.write(`${msg}\n`);
   process.exit(1);
 }

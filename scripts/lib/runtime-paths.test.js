@@ -16,12 +16,13 @@ const { spawnSync } = require('child_process');
 
 const MODULE = process.env.RUNTIME_PATHS_MODULE || path.join(__dirname, 'runtime-paths.js');
 const rp = require(MODULE);
+const { mkTestTmp } = require('./test-tmp');
 const ME = process.getuid();
 const MYGID = process.getgid();
 const OTHER = ME === 12345 ? 12346 : 12345;
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rtp-'));
+  const root = mkTestTmp('rtp-');
   fs.chmodSync(root, 0o700);
   return fs.realpathSync(root);
 }
@@ -542,13 +543,60 @@ test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent fall
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`));
 });
 
-test('ensureRailTmpdir: a user-chosen TMPDIR that fails the private walk is refused, never moved', () => {
-  const { root, mem } = foreignParentFixture();
+test('ensureRailTmpdir: a user-chosen TMPDIR that fails the private walk for another reason than parent ownership is refused, never moved', () => {
+  const root = fixture();
   const chosen = path.join(root, 'chosen');
+  const mem = memFs({
+    '/': { uid: 0, gid: 0, mode: 0o1755 },
+    '/tmp': { uid: 0, gid: 0, mode: 0o1777 },
+    [root]: { uid: ME, gid: OTHER, mode: 0o40777 },
+  }, ME);
   const r = rp.ensureRailTmpdir({ TMPDIR: chosen }, memDeps(mem));
   assert.strictEqual(r.ok, false);
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.match(r.reason, /writable by other users/);
+  assert.strictEqual(r.fallback, undefined);
+});
+
+// A TMPDIR the user chose under a parent owned by another user (/data owned by uid 1001): tmp and
+// the records go home-private, and every resolution names that one directory.
+test('chosen TMPDIR under a foreign parent: tmp and runs dir fall back home-private, reader and writer agree', () => {
+  const { root, mem } = foreignParentFixture();
+  const chosen = path.join(root, 'seat-tmp', 'me');
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: 'off', TMPDIR: chosen };
+  const deps = memDeps(mem);
+  const runs = path.join('/nonexistent-home', '.autopilot', 'dispatch-runs');
+  const tmp = path.join('/nonexistent-home', '.autopilot', 'tmp');
+  const t = rp.ensureRailTmpdir(env, deps);
+  assert.strictEqual(t.ok, true, t.reason);
+  assert.strictEqual(t.path, tmp);
+  assert.strictEqual(t.fallback.from, chosen);
+  assert.match(t.fallback.why, new RegExp(`uid ${OTHER}`));
+  const w = rp.ensureRailRunsDir(env, deps);
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(w.path, runs);
+  assert.strictEqual(w.fallback.from, chosen);
+  assert.strictEqual(rp.runsDir(env, deps), runs, 'plain reader');
+  assert.strictEqual(rp.railRunsDir(env, deps), runs, 'rail reader');
+  assert.strictEqual(rp.ensureRunsDir(env, deps).path, runs, 'dispatch-status reader');
+  // After the shell exported the fallback TMPDIR, children still name the same runs dir.
+  assert.strictEqual(rp.runsDir({ ...env, TMPDIR: tmp }, deps), runs);
+  assert.strictEqual(rp.ensureRailRunsDir({ ...env, TMPDIR: tmp }, deps).path, runs);
+  assert.ok(!mem.calls.mkdir.some((p) => p.startsWith(root)), 'nothing is created under the foreign parent');
+  // The ownership rule itself is unchanged.
+  assert.strictEqual(rp.evaluateTmpdir(env, deps).decision, 'refuse');
+  assert.strictEqual(rp.evaluatePrivateDir(path.join(chosen, 'x'), deps).decision, 'refuse');
+});
+
+test('chosen TMPDIR under a foreign parent with an unusable home tmp: caller and child of the exported /tmp name one runs dir', () => {
+  const { root, mem } = foreignParentFixture();
+  mem.tree.set('/nonexistent-home', { isDir: true, uid: ME, gid: MYGID, mode: 0o40700 });
+  mem.tree.set('/nonexistent-home/.autopilot', { isDir: true, uid: ME, gid: MYGID, mode: 0o40700 });
+  mem.tree.set('/nonexistent-home/.autopilot/tmp', { isDir: true, uid: OTHER, gid: OTHER, mode: 0o40700 });
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: 'off', TMPDIR: path.join(root, 'seat-tmp') };
+  const deps = memDeps(mem);
+  const child = { ...env, TMPDIR: rp.ensureRailTmpdir(env, deps).path };
+  assert.strictEqual(child.TMPDIR, '/tmp');
+  assert.strictEqual(rp.runsDir(env, deps), rp.runsDir(child, deps));
 });
 
 test('ensureRailRunsDir: a usable fast root still wins (ensure, not just print)', () => {
@@ -565,22 +613,24 @@ test('ensureRailRunsDir: a usable fast root still wins (ensure, not just print)'
 // assignment: the rail must check it, never silently move it to a fallback. Only a
 // rail-assigned value (AUTOPILOT_FAST_TMPDIR marker, set by fast-tmp.sh / the broken-TMPDIR
 // pick) may be fallen back from.
-test('ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved', () => {
+test('ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp under a foreign parent is reported as TMPDIR, not as the fast-root candidate', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'a user-selected directory must not be silently moved');
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'));
+  assert.strictEqual(r.fallback.what, 'TMPDIR');
+  assert.strictEqual(r.fallback.from, env.TMPDIR);
 });
 
-test('ensureRailTmpdir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved', () => {
+test('ensureRailTmpdir: a user-selected TMPDIR equal to <root>/tmp under a foreign parent is reported as TMPDIR, not as the fast-root candidate', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'a user-selected directory must not be silently moved');
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
+  assert.strictEqual(r.fallback.what, 'TMPDIR');
+  assert.strictEqual(r.fallback.from, env.TMPDIR);
 });
 
 test('ensureRailRunsDir: a rail-assigned fast TMPDIR (marker set) still falls back on refusal', () => {
@@ -601,12 +651,12 @@ test('ensureRailTmpdir: a rail-assigned fast TMPDIR (marker set) still falls bac
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
-test('ensureRailRunsDir: a rail-assigned TMPDIR that was later changed is not fallen back from', () => {
+test('ensureRailRunsDir: a rail-assigned TMPDIR that was later changed counts as the user TMPDIR', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: '/some/other/dir' };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'the marker names a different dir: current TMPDIR is not rail-assigned');
-  assert.strictEqual(r.fallback, undefined);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.fallback.what, 'TMPDIR', 'the marker names a different dir: current TMPDIR is not rail-assigned');
 });
 
 test('railRunsDir: a fast root under a parent owned by another user degrades without creating <root>/tmp', () => {
@@ -659,13 +709,16 @@ test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades t
   const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(r, w.path, 'reader and writer land on the same runs directory');
+  assert.strictEqual(w.fallback.what, undefined, 'the marked TMPDIR is the rail candidate, not a user TMPDIR');
   assert.notStrictEqual(r, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'not the refused fast path');
   assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }, { fs: o.fs, uid: ME }), 'the fallback is the plain chain');
   assert.ok(!o.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the refused fast root');
-  // The same path WITHOUT the marker is the user's choice: the reader reports it (the writer
-  // refuses it without moving), exactly like any other explicit TMPDIR.
-  const user = rp.railRunsDir({ ...env, AUTOPILOT_FAST_TMPDIR: '' }, { fs: o.fs, home });
-  assert.strictEqual(user, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'an unmarked equal TMPDIR stays the user-s answer');
+  // Without the marker the same path is the user's own TMPDIR under a foreign parent; this home sits
+  // under that parent too, so it is unusable as well and reader and writer take the plain chain.
+  const userEnv = { ...env, AUTOPILOT_FAST_TMPDIR: '' };
+  const user = rp.railRunsDir(userEnv, { fs: o.fs, home });
+  assert.strictEqual(user, rp.ensureRailRunsDir(userEnv, { fs: o.fs, home }).path);
+  assert.ok(!user.startsWith(root), 'nothing under the foreign parent is named');
 });
 
 // runs-leaf-reader-mismatch: the writer's verdict targets the RESOLVED RUNS DIRECTORY
@@ -757,6 +810,21 @@ function fakeProc(dir, refs) {
   return dir;
 }
 
+// Fixtures are made just now; these cases are about ownership and liveness, not age.
+const reapAnyAge = (root, deps) => rp.reapStaleSandboxTmpdirs(root, { minAgeMs: 0, ...deps });
+
+test('reapStaleSandboxTmpdirs: a directory made moments ago is kept even when no process names it yet', () => {
+  const root = fixture();
+  const dir = path.join(root, 'dispatch-hetero-examseal-sock-ABC123');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root } });
+  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  assert.deepStrictEqual(r.removed, []);
+  assert.strictEqual(fs.existsSync(dir), true);
+  assert.match(r.skipped[0].reason, /starting dispatch/);
+  assert.deepStrictEqual(reapAnyAge(root, { procDir: proc }).removed, [dir]);
+});
+
 test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox dirs', () => {
   const root = fixture();
   const stale = path.join(root, 'dispatch-hetero-sandbox-ABC123');
@@ -766,7 +834,7 @@ test('reapStaleSandboxTmpdirs: removes only own, unused dispatch-hetero sandbox 
   for (const d of [stale, busy, foreign, other]) fs.mkdirSync(d, { mode: 0o700 });
   const o = overlay({ [foreign]: { uid: OTHER } });
   const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: busy } });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: o.fs, procDir: proc });
+  const r = reapAnyAge(root, { fs: o.fs, procDir: proc });
   assert.deepStrictEqual(r.removed, [stale]);
   assert.strictEqual(fs.existsSync(stale), false);
   assert.ok(fs.existsSync(busy) && fs.existsSync(foreign) && fs.existsSync(other), 'in-use, foreign, and non-matching dirs stay');
@@ -779,20 +847,20 @@ test('reapStaleSandboxTmpdirs: /proc unreadable means unknown liveness — the d
   const root = fixture();
   const dir = path.join(root, 'dispatch-hetero-sandbox-ABC123');
   fs.mkdirSync(dir, { mode: 0o700 });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: path.join(root, 'no-proc') }); // readdir throws ENOENT
+  const r = reapAnyAge(root, { procDir: path.join(root, 'no-proc') }); // readdir throws ENOENT
   assert.deepStrictEqual(r.removed, [], 'fail closed: nothing is removed');
   assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
   assert.strictEqual(r.skipped.length, 1);
   assert.match(r.skipped[0].reason, /proc/i, r.skipped[0].reason);
   // An empty /proc is just as much a verdict nobody can read: no process listed, no process ruled out.
   const empty = fakeProc(path.join(root, 'proc-empty'), {});
-  const r2 = rp.reapStaleSandboxTmpdirs(root, { procDir: empty });
+  const r2 = reapAnyAge(root, { procDir: empty });
   assert.deepStrictEqual(r2.removed, []);
   assert.strictEqual(fs.existsSync(dir), true);
   assert.match(r2.skipped[0].reason, /no process/i, r2.skipped[0].reason);
   // With a readable /proc that lists a process, the very same directory IS reaped.
   const seen = fakeProc(path.join(root, 'proc-seen'), { '4242': { cwd: root } });
-  const r3 = rp.reapStaleSandboxTmpdirs(root, { procDir: seen });
+  const r3 = reapAnyAge(root, { procDir: seen });
   assert.deepStrictEqual(r3.removed, [dir]);
 });
 
@@ -807,7 +875,7 @@ test('reapStaleSandboxTmpdirs: a live process holding a descriptor inside the di
   fs.mkdirSync(path.dirname(payload), { mode: 0o700 });
   fs.writeFileSync(payload, '');
   const proc = fakeProc(path.join(root, 'proc'), { '4242': { cwd: root, fds: { 7: payload } } });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a descriptor inside the directory is ownership, not just cwd');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /4242/, r.skipped[0].reason);
@@ -840,7 +908,7 @@ test('reapStaleSandboxTmpdirs: a live bwrap arm holding its scratch by bind moun
     unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm, '4243': proxy });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a bind mount and a bound socket are references, with no ordinary fd in the scratch');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [busy, busy2].sort(), 'both live directories are named');
   assert.match(r.skipped.find((s) => s.path === busy).reason, /mount/, r.skipped.find((s) => s.path === busy).reason);
@@ -864,7 +932,7 @@ test('reapStaleSandboxTmpdirs: an arm whose mount and socket live elsewhere does
     unix: `Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 03 7331 ${sock}\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'a mount or socket outside the candidate is no reference to it');
   assert.deepStrictEqual(r.skipped, []);
 });
@@ -881,7 +949,7 @@ test('reapStaleSandboxTmpdirs: a directory spelled in a pid\'s cmdline or enviro
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
     '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv}\0TERM=xterm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the directory spelled in cmdline or environ is referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd, byEnv].sort());
   assert.match(r.skipped.find((s) => s.path === byCmd).reason, /command line/);
@@ -901,7 +969,7 @@ test('reapStaleSandboxTmpdirs: a cmdline that names two candidates keeps both, e
   const proc = fakeProc(path.join(root, 'proc'), {
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd1}\0${byCmd1}\0--bind\0${byCmd2}\0${byCmd2}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one cmdline are referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byCmd1, byCmd2].sort());
   for (const s of r.skipped) {
@@ -919,7 +987,7 @@ test('reapStaleSandboxTmpdirs: an environ that names two candidates keeps both, 
   const proc = fakeProc(path.join(root, 'proc'), {
     '4243': { cwd: root, environ: `PATH=/usr/bin\0TMPDIR=${byEnv1}\0EXTRA=${byEnv2}\0TERM=xterm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'both directories spelled in the one environ are referenced');
   assert.deepStrictEqual(r.skipped.map((s) => s.path).sort(), [byEnv1, byEnv2].sort());
   for (const s of r.skipped) {
@@ -938,7 +1006,7 @@ test('reapStaleSandboxTmpdirs: a cmdline that names one candidate reaps the othe
   const proc = fakeProc(path.join(root, 'proc'), {
     '4242': { cwd: root, cmdline: `bwrap\0--bind\0${byCmd}\0${byCmd}\0--chdir\0/scratch\0sh\0-c\0arm\0` },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'the candidate the cmdline does not spell is not referenced');
   assert.strictEqual(fs.existsSync(byCmd), true);
   assert.deepStrictEqual(r.skipped.map((s) => s.path), [byCmd]);
@@ -965,7 +1033,7 @@ test('reapStaleSandboxTmpdirs: an EACCES same-uid peer fails closed even when th
   const masked = Object.assign(Object.create(fs), {
     readlinkSync: (p) => { if (p === path.join(peer, 'cwd')) throw denied; return fs.readlinkSync(p); },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  const r = reapAnyAge(root, { fs: masked, procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'a masked same-uid peer is not "nobody is using it"');
   assert.strictEqual(fs.existsSync(dir), true, 'the directory stays');
   assert.strictEqual(r.skipped.length, 1);
@@ -986,7 +1054,7 @@ test('reapStaleSandboxTmpdirs: an EACCES foreign-uid daemon is ignored (not ours
   const masked = Object.assign(Object.create(o.fs), {
     readlinkSync: (p) => { if (p === path.join(daemon, 'cwd')) throw denied; return o.fs.readlinkSync(p); },
   });
-  const r = rp.reapStaleSandboxTmpdirs(root, { fs: masked, procDir: proc });
+  const r = reapAnyAge(root, { fs: masked, procDir: proc });
   assert.deepStrictEqual(r.removed, [dir], 'a daemon we cannot read is ignored, not fail-closed');
 });
 
@@ -999,7 +1067,7 @@ test('reapStaleSandboxTmpdirs: a symlinked root spelling still matches the canon
   const aliasRoot = path.join(realRoot, 'alias-root');
   fs.symlinkSync(realRoot, aliasRoot); // the same directory, spelled through a link
   const proc = fakeProc(path.join(realRoot, 'proc'), { '4242': { cwd: dir } }); // kernel-resolved spelling
-  const r = rp.reapStaleSandboxTmpdirs(aliasRoot, { procDir: proc });
+  const r = reapAnyAge(aliasRoot, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the live process keeps the directory however the root is spelled');
   assert.strictEqual(fs.existsSync(dir), true);
   assert.match(r.skipped[0].reason, /4242/);
@@ -1027,7 +1095,7 @@ test('reapStaleSandboxTmpdirs: a peer mount on the same device whose root is the
   // mount root / — so the candidate is /dispatch-hetero-sandbox-ARM1 on that device.
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the host mount point and the sandbox mount point differ; the same device still holds the candidate');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /mount root/, r.skipped[0].reason);
@@ -1046,7 +1114,7 @@ test('reapStaleSandboxTmpdirs: a mount root on another device is a different dir
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [stale], 'the major:minor is part of the address: same root, other device, other directory');
 });
 
@@ -1063,7 +1131,7 @@ test('reapStaleSandboxTmpdirs: a same-device mount root INSIDE the candidate kee
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
   fs.mkdirSync(path.join(proc, 'self'));
   fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), `12 0 8:17 / ${root} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`);
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'holding a subdirectory of the candidate is holding the candidate');
 });
 
@@ -1082,7 +1150,7 @@ test('reapStaleSandboxTmpdirs: a candidate referenced only by the mount point is
     mountinfo: `28 25 8:17 /unrelated-root ${busy} rw,relatime - ext4 /dev/nvme0n1p1 rw\n`,
   };
   const proc = fakeProc(path.join(root, 'proc'), { '4242': arm });
-  const r = rp.reapStaleSandboxTmpdirs(root, { procDir: proc });
+  const r = reapAnyAge(root, { procDir: proc });
   assert.deepStrictEqual(r.removed, [], 'the mount point alone names the candidate');
   assert.strictEqual(fs.existsSync(busy), true);
   assert.match(r.skipped[0].reason, /mount point/, r.skipped[0].reason);

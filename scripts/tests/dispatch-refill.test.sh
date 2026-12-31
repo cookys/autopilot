@@ -590,7 +590,9 @@ printf '%s\n' '{"chains":{"implementer":["agy","grok","glm"]}}' > "$TEST_TMP/pin
 out="$(AUTOPILOT_FALLBACK_CHAIN_FILE="$TEST_TMP/pinseat-chain.json" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'pinseat (c): no resolvable engine returns the failed-run rc'
 assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '1' 'pinseat (c): no resolvable engine does not retry'
-assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok glm cursor)' 'pinseat (c): total failure logs one line, not silent'
+# zhipu is a repo-allowlist family (aa82f7c8a2, PM 01MB4ZW4868): this sandbox repo is off the
+# allowlist, so the glm seat is skipped before any resolve and is not among the tried.
+assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok cursor)' 'pinseat (c): total failure logs one line, not silent'
 # ============================== --target: the water-level round (lane-pipe-cutover u1) =============================
 # The queue-owner quota state machine is absorbed into dispatch-refill's --target N: strictly
 # single shot (no resident mode, no watch, no sleep loop, and no --once flag exists), ONE
@@ -2122,7 +2124,7 @@ case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
-  'task show') echo '{"title":"mark-prop","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
+  'task show') echo '{"title":"mark-prop","repo":"autopilot","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
  'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac

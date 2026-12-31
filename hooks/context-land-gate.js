@@ -356,7 +356,7 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
     // afterStop: the courier found the pane busy, which it is while this Stop runs. The worker sends once it is over.
-    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && (seatAutoRestart().holdsUntilDone(backgroundPayload) || Date.now() - bgSince < rc.maxS * 1000)
+    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && (seatAutoRestart().holdsUntilDone(backgroundPayload, { pastBackground: seatAutoRestart().clearsPastBackground(cfg) }) || Date.now() - bgSince < rc.maxS * 1000)
       ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
@@ -375,6 +375,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     cur.handoffAt = handoffAt;
+    if (cfg.machineHandoff) cur.machineHandoff = true;
+    else delete cur.machineHandoff;
     // `calls` moves with every tool call: a changed value means the seat went back to work.
     if (afterStop) cur.afterStop = { at: Date.now(), calls: st.calls || 0, tries: 0 };
     else delete cur.afterStop;
@@ -546,8 +548,15 @@ function main() {
     // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
     const handoffAt = handoffAtOverride !== undefined ? handoffAtOverride : (gate ? Date.parse(gate.ts) : mtimeMs(landed));
     let backgroundTimedOut = false;
-    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
-      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
+    // A machine handoff is not the model's: until a newer note replaces it, the clear waits as it always did.
+    // The override is only passed when the machine retries ran out. A note newer than the machine record is the model's.
+    const machine = handoffAtOverride !== undefined
+      || (st.machineHandoff && pending.includes(st.machineHandoff.tier) && !(handoffAt > Date.parse(st.machineHandoff.at)));
+    const landCfg = machine ? { ...cfg, machineHandoff: true } : cfg;
+    const pastBackground = seatAutoRestart().clearsPastBackground(landCfg);
+    if (pastBackground) seatAutoRestart().annotateBackground(payload);
+    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart', pastBackground })) {
+      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, payload, payload)) {
         st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
         fs.writeFileSync(stateFile, JSON.stringify(st));
         // One spelling, one line: the state row and the log both say background-work; the spool line below
@@ -560,9 +569,9 @@ function main() {
       backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
         && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
     }
-    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
-    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
-    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
+    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
+    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: landCfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, null, payload, true);
     const logDecision = seatAutoRestart().logDecision;
     const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
     logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
@@ -700,12 +709,12 @@ function main() {
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;
       st.tierPrompted[top] = count + 1;
-      prompt(`Context ${top.toUpperCase()} 已觸發。${need}${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
+      prompt(`Context ${top.toUpperCase()} 已觸發。${need}${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。清完對話先收在途單，再補單。${gateHint('用 handoff-note 交模型段 JSON，再結束 turn', 'autopilot:handoff')}`);
       fs.writeFileSync(stateFile, JSON.stringify(st));
       return;
     }
     st.tierPrompted[top] = count + 1;
-    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。`
+    prompt(`Context ${top.toUpperCase()} 已觸發，但 handoff 檔還沒寫（或比觸發時間舊）。先回答落地清單、把沒寫回 repo 的東西落地，再執行 /handoff（autopilot:handoff skill），handoff 寫到 ${sessionPath}。${count === 0 ? '這是第一次提示；下一次 Stop 還沒交會再提示一次，再沒有會由程式自動產機器交接存檔。' : '這是第二次提示；下一次 Stop 還沒交會由程式自動產機器交接存檔。'}交接寫完就結束這一輪，清對話會自動送。清完對話先收在途單，再補單。`
       + gateHint('先回答落地清單並執行 /handoff（handoff 要新於觸發時間），再結束 turn', 'autopilot:handoff'));
     fs.writeFileSync(stateFile, JSON.stringify(st));
   } finally {

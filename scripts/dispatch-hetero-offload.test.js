@@ -266,6 +266,7 @@ const pushControl = ${JSON.stringify(pushControl)};
 const legacyIntake = ${JSON.stringify(legacyIntake)};
 const digestLock = ${JSON.stringify(opts.digestLock === true)};
 const keptDoc = ${JSON.stringify(opts.keptDoc || null)};
+const verdictDoc = ${JSON.stringify(opts.verdict || null)};
 const resultError = ${JSON.stringify(resultError)};
 const resultErrorNull = ${JSON.stringify(resultErrorNull)};
 const resultErrorMissing = ${JSON.stringify(resultErrorMissing)};
@@ -320,6 +321,7 @@ if (args[0] === 'dispatch') {
     // Negative control: the send itself fails (rc != 0) — the controller must refuse
     // with offload_target_unavailable and never fall back to a local run.
     log('dispatch failed (send_fails mode)');
+    process.stderr.write('ts=2026-12-31T00:00:00Z fleet-courierd: warning: unknown config key ignored\\n');
     process.stderr.write('fleet: hub refused the dispatch\\n');
     process.exit(7);
   }
@@ -500,6 +502,7 @@ if (args[0] === 'dispatch') {
       });
     }
     if (refused && resultError) doc.error = resultError;
+    if (verdictDoc) doc.verify_verdict = verdictDoc;
     if (resultErrorNull) doc.error = null;
     if (resultErrorMissing) delete doc.error;
     // Bundle modes: the executor ships the candidate as a fleet bundle instead of
@@ -858,6 +861,7 @@ function dispatch(cwd, env, branch, opts = {}) {
     args.push('--runner', opts.runner || 'grok', '--pin-reason', 'test fixture', '--model', opts.model || 'grok-4.5');
   }
   if (opts.endpoint) args.push('--endpoint', opts.endpoint);
+  if (opts.base) args.push('--base', opts.base);
   args.push(
     '--prompt-file', prompt,
     '--branch', branch,
@@ -915,6 +919,9 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   // The prompt file dispatch() writes lives next to the clone (opts.promptDir unset):
   // read it back for the exact inline-brief equality assertion below.
   const promptPath = path.join(path.dirname(cloneRepo), 'prompt-feat_offload-ok.txt');
+  // What the dispatch entry reads to know the work is not in a local worktree.
+  const stateFile = path.join(dir, 'entry.state');
+  env.AUTOPILOT_ENTRY_STATE_FILE = stateFile;
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
@@ -925,6 +932,7 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
     assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
   }
   assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'missing', 'offloaded\n', combined);
   assert.strictEqual(parsed.branch, 'feat/offload-ok', combined);
   assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
 
@@ -986,6 +994,75 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
 // (b) ordering: the executor's terminal receipt line is published BEFORE the
 // [offload:json] ref comment. The stub records call order; assert the receipt line
 // precedes the comment on the task.
+test('offload base not on origin: refused before any task is created; pushing it lets the same dispatch through', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-unpushed-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  const first = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  const out = `${first.res.stdout || ''}\n${first.res.stderr || ''}`;
+  assert.strictEqual(first.res.status, 3, out);
+  assert.match(out, /offload_base_not_pushed/);
+  const log = path.join(dir, 'fleet-calls.log');
+  assert.ok(!fs.existsSync(log) || !/^dispatch /m.test(fs.readFileSync(log, 'utf8')), 'no task may be created');
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], env);
+  const second = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  assert.strictEqual(second.res.status, 0, `${second.res.stdout}\n${second.res.stderr}`);
+});
+
+test('offload base unverifiable: a failing fetch is refused with the git error, not as an unpushed base', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-fetchfail-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  git(cloneRepo, ['remote', 'set-url', 'origin', path.join(dir, 'gone.git')], env);
+  const { res } = dispatch(cloneRepo, env, 'feat/offload-fetchfail');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 3, out);
+  assert.match(out, /offload_base_fetch_failed/);
+  assert.match(out, /gone\.git/);
+});
+
+test('offload base check asks origin as it is now: a deleted branch does not count, an untracked one does, no origin refuses', { timeout: 120000 }, () => {
+  const dir = mk('offload-base-current-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'side.txt'), 'side\n');
+  git(cloneRepo, ['add', 'side.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'side'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/side'], env);
+  // only develop is tracked, as in a single-branch clone
+  git(cloneRepo, ['config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop'], env);
+  git(cloneRepo, ['update-ref', '-d', 'refs/remotes/origin/side'], env, { allowFail: true });
+  const onSide = dispatch(cloneRepo, env, 'feat/offload-side', { base });
+  // the fake executor works from develop, so only the pre-dispatch check is asserted here
+  assert.match(onSide.res.stderr, /offload: dispatched to /, `${onSide.res.stdout}\n${onSide.res.stderr}`);
+  git(cloneRepo, ['update-ref', 'refs/remotes/origin/side', base], env);
+  git(path.join(dir, 'origin.git'), ['update-ref', '-d', 'refs/heads/side'], env);
+  const gone = dispatch(cloneRepo, env, 'feat/offload-gone', { base });
+  assert.match(`${gone.res.stdout}\n${gone.res.stderr}`, /offload_base_not_pushed/);
+  git(cloneRepo, ['remote', 'remove', 'origin'], env);
+  const none = dispatch(cloneRepo, env, 'feat/offload-noorigin', { base });
+  assert.strictEqual(none.res.status, 3, `${none.res.stdout}\n${none.res.stderr}`);
+  assert.match(`${none.res.stdout}\n${none.res.stderr}`, /offload_base_remote_unverifiable/);
+});
+
+test('offload base fetch error: userinfo is removed up to the last @', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-redact-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env }).stdout.trim();
+  const shim = path.join(dir, 'git-shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *offload-base-check*) echo "fatal: unable to access 'https://user:pa@ss@example.com/repo?sig=qqzz'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const { res } = dispatch(cloneRepo, { ...env, PATH: `${shim}:${env.PATH}` }, 'feat/offload-redact');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.match(out, /offload_base_fetch_failed.*https:\/\/example\.com\/repo/);
+  assert.doesNotMatch(out, /ss@example|user:pa|qqzz/);
+});
+
 test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
   const dir = mk('offload-order-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
@@ -2356,6 +2433,9 @@ test('offload send failure: a non-zero fleet dispatch refuses offload_target_una
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'refused', combined);
+  // fleet's own refusal is what gets reported, not the config warning printed before it.
+  assert.match(parsed.error, /failed \(rc=7; the task may exist server-side\): fleet: hub refused the dispatch /, combined);
+  assert.match(res.stderr, /offload refused .*may exist server-side.*hub refused the dispatch/, combined);
   assert.strictEqual(parsed.reason, 'offload_target_unavailable', combined);
   assert.strictEqual(parsed.branch, null, combined);
   assert.strictEqual(parsed.offload && parsed.offload.task, null,
@@ -4716,3 +4796,36 @@ test('intake: run on a task that is not an offload, it refuses and leaves that t
   assert.strictEqual(state, 'running');
   assert.match(comments.map((c) => c.text).join('\n'), /^offload-intake declined: .*\n\[dispatch:offload-intake\] - declined sha=- log=-$/);
 });
+
+// Verification that never ran is not collected; every other outcome is, as before
+// (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E). `oldintake` cases send no verify_verdict.
+const HELD_TICKET = '01M0FF40ADTESTTASK0000000R';
+for (const c of [
+  { name: 'not-run', status: 'verify_env_error', held: true,
+    verdict: { kind: 'not_verified', cause: 'not_run', text: '沒驗到：bwrap: refused' }, error: '沒驗到：bwrap: refused; kept',
+    want: /沒驗到：bwrap: refused，要人補跑/ },
+  { name: 'oldintake-env', status: 'verify_env_error', held: true, error: 'env problem: bwrap refused; kept',
+    want: /沒驗到：env problem: bwrap refused，要人補跑/ },
+  { name: 'failed', status: 'verify_failed', held: false, error: 'tip verification failed' },
+  { name: 'inconclusive', status: 'verify_inconclusive', held: false, error: 'base red',
+    verdict: { kind: 'not_verified', cause: 'inconclusive', text: '沒驗到：base red' } },
+  { name: 'syntax-only', status: 'committed', held: false,
+    verdict: { kind: 'syntax_only', cause: null, text: '只查了語法' }, want: /reason=只查了語法/ },
+]) {
+  test(`offload verify verdict ${c.name}: ${c.held ? 'child left for a person' : 'child collected'}`, { timeout: 90000 }, () => {
+    const dir = mk(`offload-vv-${c.name}-`);
+    const fx = setupFixture(dir, {
+      target: 'ns/build/courier', pollInterval: 1, receiptStatus: c.status, verdict: c.verdict || null,
+      executor: c.status === 'committed' ? 'ok' : 'refused', resultError: c.error || null,
+    });
+    fx.env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+    const { res, parsed } = dispatch(fx.cloneRepo, fx.env, `feat/offload-vv-${c.name}`, { fleetTask: HELD_TICKET });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.ok(parsed && parsed.status === c.status, combined);
+    assert.strictEqual(res.status, c.status === 'committed' ? 0 : 1, combined);
+    const calls = fs.readFileSync(fx.w.calls, 'utf8');
+    assert.strictEqual(/^task accept /m.test(calls), !c.held, calls);
+    assert.strictEqual(calls.includes('要人補跑（子單'), c.held, calls);
+    if (c.want) assert.match(calls, c.want, calls);
+  });
+}

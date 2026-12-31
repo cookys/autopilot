@@ -4,6 +4,7 @@
 // bulk in `comments`); the script's own output stays under 200 KB and both sides agree on
 // the rows the Fleet tab reads (count, id, state, first title line). The real fleet CLI is
 // never called: FLEET_BIN points at the fake.
+require('../../scripts/lib/test-tmp').isolateTmp('fr-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

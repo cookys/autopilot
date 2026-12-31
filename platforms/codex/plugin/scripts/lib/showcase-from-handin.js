@@ -32,6 +32,7 @@ const { spawnSync } = require('child_process');
 
 const { LINE_RE, firstValidOperatorLine } = require('./operator-line');
 const showcasePublish = require('./showcase-publish');
+const { versionFromOutput } = require('./showcase-seat-copy');
 
 const IMAGE_RE = /\.(?:png|jpe?g|gif|webp|svg|avif)$/i;
 const LOG_MAX = 5;
@@ -208,7 +209,8 @@ function publishShowcaseDir(dir, env = process.env) {
       return { status: 'failed', detail: [showcasePublish.fullText(result.stdout), showcasePublish.fullText(result.stderr)].filter(Boolean).join('\n') || `showcase-publish exited ${status}` };
     }
     const urlMatch = /\/open\/[0-9a-fA-F]{32}/.exec(`${result.stdout || ''}\n${result.stderr || ''}`);
-    return urlMatch ? { status: 'published', url: urlMatch[0] } : { status: 'published' };
+    const version = versionFromOutput(result.stdout);
+    return { status: 'published', ...(urlMatch ? { url: urlMatch[0] } : {}), ...(version === null ? {} : { version }) };
   } catch (error) {
     return { status: 'failed', detail: String(error.message || error) };
   }

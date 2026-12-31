@@ -119,7 +119,8 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
   const perSeatPct = (typeof seat === 'string' && seat !== '' && cfg.t2PctBySeat && typeof cfg.t2PctBySeat === 'object')
     ? cfg.t2PctBySeat[String(seat).toLowerCase()] : undefined;
-  const effectiveRatio = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100 ? perSeatPct / 100 : cfg.t2Ratio;
+  const seatPctSet = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100;
+  const effectiveRatio = seatPctSet ? perSeatPct / 100 : cfg.t2Ratio;
   // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite effectiveRatio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
   const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(effectiveRatio);
@@ -136,9 +137,9 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
       t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * effectiveRatio) : cap;
-    } else if (cap > 0 && point > BASE_WINDOW && point < window) {
+    } else if (!seatPctSet && cap > 0 && point > BASE_WINDOW && point < window) {
       // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
-      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
+      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500). A percentage set for this one seat wins over that margin.
       t2 = cap;
     }
   }
@@ -283,7 +284,7 @@ function landMessage(label, k, pct, threshold, handoffPath, seat) {
     '1. 本 session 有沒有還沒寫回 repo 的東西：文件、skill、SOP、討論結論、發現、知識、plan、決策紀錄、memory？\n' +
     '2. 有的話寫去哪：照 references/knowledge-routing.md 的去向表（先跑 scripts/resolve-knowledge-routing.sh 取本專案的實際路徑），用 learn / distill 落地。\n' +
     `3. 然後執行 /handoff（autopilot:handoff skill）${where}。\n` +
-    '這是提示，不會擋你；同門檻每個 session 只提示這一次。交接寫完就結束這一輪，清對話會自動送。';
+    '這是提示，不會擋你；同門檻每個 session 只提示這一次。交接寫完就結束這一輪，清對話會自動送。清完對話先收在途單，再補單。';
 }
 
 // Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.

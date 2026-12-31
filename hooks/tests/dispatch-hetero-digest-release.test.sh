@@ -26,6 +26,8 @@ extract() { # <script> -> function text (_digest_lock_note + _digest_lock_releas
              # release's loud-record path lives in the note helper, so both must cross)
   awk '
     /^_digest_lock_note\(\) \{/    { p = 1 }
+    /^_digest_node_note\(\) \{/    { p = 1 }
+    /^_digest_fleet_reason\(\) \{/ { p = 1 }
     /^_digest_lock_release\(\) \{/ { p = 1 }
     p { print }
     p && /^}/ { p = 0 }
@@ -42,10 +44,9 @@ extract "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$T/new.fn"
 # Pre-fix body: require the recorded holder (parsed from acquire output) to equal the hub holder.
 node -e '
   const fs=require("fs"); let t=fs.readFileSync(process.argv[1],"utf8");
-  const cur="  if [ \"$holder\" != \"mine:\" ] && { [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"holder:$DIGEST_LOCK_HOLDER\" ]; }; then";
-  const old="  if [ -z \"$DIGEST_LOCK_HOLDER\" ] || [ \"$holder\" != \"$DIGEST_LOCK_HOLDER\" ]; then";
+  const cur="    if (row.mine === true) { process.stdout.write(\"mine:\"); process.exit(0); }\n";
   if (!t.includes(cur)) process.exit(1);
-  fs.writeFileSync(process.argv[2], t.split(cur).join(old));
+  fs.writeFileSync(process.argv[2], t.split(cur).join(""));
 ' "$T/new.fn" "$T/old.fn" || { echo 'FAIL cannot build pre-fix control' >&2; exit 1; }
 
 run_state() { # <fn-file> <terminal state> -> 0 if lock gone at end

@@ -378,6 +378,11 @@ if (process.env.FAKE_RAIL_MODE === 'lane_busy') {
   }) + '\n');
   process.exit(75);
 }
+if (process.env.FAKE_RAIL_DOC) {
+  // A non-committed rail document for the verification sentence cases (vv-*).
+  process.stdout.write(JSON.stringify({ ...result, branch: null, commit: null, ...JSON.parse(process.env.FAKE_RAIL_DOC) }) + '\n');
+  process.exit(0);
+}
 process.stdout.write(JSON.stringify(result) + '\n');
 process.exit(0);
 EOF
@@ -900,6 +905,25 @@ else
   fail "e: [ctl-gate] rc=3 (comments: $(tr '\n' ';' < "$STATE_E/comments.jsonl" 2>/dev/null))"
 fi
 check_not "e: no command after the failing one ran" test -f "$GATE_E_LATER"
+
+# ================= (vg) ctl gate: a test run that never started is not a pass =====
+vg_case() { # vg_case <name> <commands-json> <expected rc> <not_run: yes|no>
+  local s p; s="$(new_state "vg-$1")"
+  p="$(node -e 'process.stdout.write(JSON.stringify({schema:1,kind:"hetero_ctl_gate",repo:"no-origin-fixture",commit:process.argv[1],commands:JSON.parse(process.argv[2])}))' "$SHA_GATE" "$2")"
+  write_task "$s" "$p"
+  run_intake "$REPO_KNOWN" "$s" "$s/rail-args.txt"
+  local said=no
+  grep -q '^\[ctl-gate\] not_run bwrap: No permissions' "$s/comments.jsonl" && said=yes
+  if [ "$RC" -eq 0 ] && grep -q "^\[ctl-gate\] rc=$3\$" "$s/comments.jsonl" && [ "$said" = "$4" ]; then
+    pass "vg-$1: rc=$3 not_run=$4"
+  else
+    fail "vg-$1: expected rc=$3 not_run=$4 (rc=$RC comments=$(tr '\n' ';' < "$s/comments.jsonl" 2>/dev/null))"
+  fi
+}
+NS_CMD='echo \"bwrap: No permissions to create a new namespace\"'
+vg_case piped "[\"$NS_CMD | tail -1\",\"true\"]" 125 yes
+vg_case nonzero "[\"$NS_CMD; exit 1\"]" 1 yes
+vg_case later-real-red "[\"$NS_CMD\",\"exit 3\"]" 3 no
 
 # ================= (f) ctl gate, unknown repo: declined, nothing executed ==========
 STATE_F="$(new_state f)"
@@ -2881,6 +2905,27 @@ if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G6/rail-args.txt" ] && [ "$(git_fetches)" -
 else
   fail "g6: origin is a different repo (rc=$RC fetches=$(git_fetches) comments=$(head -1 "$STATE_G6/comments.jsonl" 2>/dev/null))"
 fi
+
+# ================= (vv) the verification sentence on the ticket and the progress note =====
+vv_case() { # vv_case <name> <rail-doc-json> <expected sentence>
+  local s; s="$(new_state "vv-$1")"
+  write_task "$s" "$PAYLOAD_A"
+  INTAKE_EXTRA_ENV="FAKE_RAIL_DOC=$2"
+  run_intake "$REPO_KNOWN" "$s" "$s/rail-args.txt"
+  INTAKE_EXTRA_ENV=""
+  if [ "$RC" -eq 0 ] && grep -qxF "[verify] $3" "$s/comments.jsonl" && grep -rqF "；$3" "$s"; then
+    pass "vv-$1: comment and progress note carry the sentence"
+  else
+    fail "vv-$1: sentence missing (rc=$RC comments=$(tr '\n' ';' < "$s/comments.jsonl" 2>/dev/null))"
+  fi
+  if grep -q '^\[dispatch:offload-intake\] [^ ]* [a-z_]* sha=[^ ]* log=[^ ]*$' "$s/comments.jsonl"; then
+    pass "vv-$1: receipt line keeps the grammar an older ctl parses"
+  else
+    fail "vv-$1: receipt grammar (comments=$(tr '\n' ';' < "$s/comments.jsonl" 2>/dev/null))"
+  fi
+}
+vv_case notrun '{"status":"verify_env_error","error":"沒驗到：bwrap: no; x","verify_verdict":{"kind":"not_verified","cause":"not_run","text":"沒驗到：bwrap: no"}}' '沒驗到：bwrap: no，要人補跑'
+vv_case oldrail '{"status":"verify_env_error","error":"環境問題，測試沒跑起來：bwrap: no; abc 沒有驗過"}' '沒驗到：環境問題，測試沒跑起來：bwrap: no，要人補跑'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

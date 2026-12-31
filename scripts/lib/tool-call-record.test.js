@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const T = require('./tool-call-record.js');
+const { mkTestTmp } = require('./test-tmp');
 
 // Fake secret, assembled by concatenation so no contiguous key-looking literal lands in this file.
 const SECRET = 'sk-ant-' + 'api03-' + 'Zx9qQw7Lm4' + 'Tt2Vb8Nc5' + 'Yr6Hj3Gs1' + 'Pd4Fk7Wq2' + 'Zm8Xn5';
@@ -36,7 +37,7 @@ function toolResult(id, content, isError) {
 }
 
 test('a multiple tool_use blocks pair with their tool_results in transcript order', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-a';
   writeTranscript(dir, sid, [
     user('do things'),
@@ -72,7 +73,7 @@ test('a multiple tool_use blocks pair with their tool_results in transcript orde
 });
 
 test('b exit code: success without the line is 0, error without a readable code is null', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-b';
   writeTranscript(dir, sid, [
     assistant([toolUse('s1', 'Bash', { command: 'true' })]),
@@ -93,7 +94,7 @@ test('b exit code: success without the line is 0, error without a readable code 
 });
 
 test('c command over 300 chars is truncated; redaction runs before truncation', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-c';
   const long = 'echo ' + 'x'.repeat(500);
   writeTranscript(dir, sid, [
@@ -107,7 +108,7 @@ test('c command over 300 chars is truncated; redaction runs before truncation', 
 });
 
 test('d fake secret in a command is redacted and never appears in the serialized rows', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-d';
   writeTranscript(dir, sid, [
     assistant([toolUse('k1', 'Bash', { command: `deploy --token ${SECRET}` })]),
@@ -121,7 +122,7 @@ test('d fake secret in a command is redacted and never appears in the serialized
 });
 
 test('e tool output content, prompts and assistant text never reach the rows', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-e';
   writeTranscript(dir, sid, [
     user('PROMPT-MARKER-do-not-leak'),
@@ -138,7 +139,7 @@ test('e tool output content, prompts and assistant text never reach the rows', (
 });
 
 test('f rows carry host and the isolated flag', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-f';
   writeTranscript(dir, sid, [
     assistant([toolUse('h1', 'Bash', { command: 'hostname' })]),
@@ -154,7 +155,7 @@ test('f rows carry host and the isolated flag', () => {
 });
 
 test('g illegal session id and missing config dir return null; CLI prints an error object and exits 0', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   assert.strictEqual(T.collect(dir, '../etc/passwd'), null);
   assert.strictEqual(T.collect(dir, ''), null);
   assert.strictEqual(T.collect('/nonexistent-config-dir-xyz', 'sess-g'), null);
@@ -173,7 +174,7 @@ test('g illegal session id and missing config dir return null; CLI prints an err
 });
 
 test('h CLI writes one jsonl row per call and prints {"path","count"}; bad --out still exits 0 with an error', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-h';
   const out = path.join(dir, 'calls.jsonl');
   writeTranscript(dir, sid, [
@@ -214,7 +215,7 @@ test('h CLI writes one jsonl row per call and prints {"path","count"}; bad --out
 });
 
 test('i transcript with no tool calls yields an empty record with count 0', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-i';
   writeTranscript(dir, sid, [user('just talk'), assistant([{ type: 'text', text: 'hello' }])]);
   const rows = T.collect(dir, sid);
@@ -238,7 +239,7 @@ test('j1 the worktree prefix is swapped to "." before redaction, so the path sur
     T.commandFor('Bash', { command: `cat ${FAKE_WT}/scripts/x.js` }).includes('[REDACTED:base64]'),
     'premise: without the swap the worktree path is redacted as base64',
   );
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-j1';
   writeTranscript(dir, sid, [
     assistant([toolUse('w1', 'Bash', { command: `cat ${FAKE_WT}/scripts/x.js` })]),
@@ -249,7 +250,7 @@ test('j1 the worktree prefix is swapped to "." before redaction, so the path sur
 });
 
 test('j2 a concatenated fake secret in the same command is still redacted while the worktree path goes relative', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-j2';
   writeTranscript(dir, sid, [
     assistant([toolUse('w2', 'Bash', { command: `deploy --token ${SECRET} ${FAKE_WT}/scripts/x.js` })]),
@@ -263,7 +264,7 @@ test('j2 a concatenated fake secret in the same command is still redacted while 
 });
 
 test('j3 the worker home prefix is swapped to "~"', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-j3';
   writeTranscript(dir, sid, [
     assistant([toolUse('w3', 'Bash', { command: `cat ${FAKE_HOME}/notes.txt` })]),
@@ -274,7 +275,7 @@ test('j3 the worker home prefix is swapped to "~"', () => {
 });
 
 test('j4 the prefix is swapped only at a boundary: "<wt>-other" stays untouched', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-j4';
   writeTranscript(dir, sid, [
     assistant([toolUse('w4', 'Bash', { command: `diff ${FAKE_WT}/y.js ${FAKE_WT}-other/x.js` })]),
@@ -289,7 +290,7 @@ test('j4 the prefix is swapped only at a boundary: "<wt>-other" stays untouched'
 });
 
 test('j5 without --worktree/--home (or with empty values) the record matches the pre-swap behavior', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-j5';
   writeTranscript(dir, sid, [
     assistant([toolUse('w5', 'Bash', { command: `cat ${FAKE_WT}/scripts/x.js` })]),
@@ -303,7 +304,7 @@ test('j5 without --worktree/--home (or with empty values) the record matches the
 });
 
 test('k CLI accepts --worktree and --home; the written rows carry the swapped paths', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-k';
   const out = path.join(dir, 'calls.jsonl');
   writeTranscript(dir, sid, [
@@ -337,7 +338,7 @@ test('k CLI accepts --worktree and --home; the written rows carry the swapped pa
 // exit_code 7 instead of 0, and the erroring Read row 7 instead of null).
 
 test('l a tool_use whose tool_result never arrived records null, not a fake success', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-l';
   writeTranscript(dir, sid, [
     assistant([toolUse('n1', 'Bash', { command: 'echo done' })]),
@@ -353,7 +354,7 @@ test('l a tool_use whose tool_result never arrived records null, not a fake succ
 });
 
 test('m "Exit code" is parsed for Bash only: a Read result starting with it is not an exit code', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const dir = mkTestTmp('tcr-');
   const sid = 'sess-m';
   writeTranscript(dir, sid, [
     assistant([
@@ -371,4 +372,26 @@ test('m "Exit code" is parsed for Bash only: a Read result starting with it is n
   assert.strictEqual(rows[0].exit_code, 0); // not 7: for Read those words are content
   assert.strictEqual(rows[1].exit_code, 7); // Bash still parses the same head
   assert.strictEqual(rows[2].exit_code, null); // a non-Bash error without a real code
+});
+
+test('n the record file is owner-only (600), both when new and when a wider file already exists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const sid = 'sess-n';
+  writeTranscript(dir, sid, [
+    assistant([toolUse('tu1', 'Bash', { command: 'echo one' })]),
+    user([toolResult('tu1', 'ok')]),
+  ]);
+  const fresh = path.join(dir, 'fresh.jsonl');
+  const wide = path.join(dir, 'wide.jsonl');
+  fs.writeFileSync(wide, 'old\n');
+  fs.chmodSync(wide, 0o664);
+  for (const out of [fresh, wide]) {
+    const cli = spawnSync(process.execPath, [
+      path.join(__dirname, 'tool-call-record.js'), '--config-dir', dir, '--session', sid, '--out', out,
+    ], { encoding: 'utf8' });
+    assert.strictEqual(JSON.parse(cli.stdout).count, 1);
+    assert.strictEqual(fs.statSync(out).mode & 0o777, 0o600);
+    assert.strictEqual(fs.readFileSync(out, 'utf8').trim().split('\n').length, 1);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 });

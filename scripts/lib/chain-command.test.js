@@ -1,5 +1,6 @@
 'use strict';
 // Tests for scripts/lib/chain-command.js and the hook-harness-matrix caller (BL-0241, g1 class A).
+require('./test-tmp').isolateTmp('cc-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -123,21 +124,26 @@ test('strips the inline missing-file let-through guard and unwraps to the bare s
     for (const group of hooks[event] || [])
       for (const h of group.hooks || []) if (/^f=/.test(h.command || '')) guarded[event].push(h.command);
   }
-  assert.deepEqual(guarded.Stop.map((c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop()), ['dirty-protected-paths', 'stop-aggregator-prefilter']);
-  assert.deepEqual(guarded.SubagentStop.map((c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop()), ['per-turn-gate-subagent']);
+  const stem = (c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop();
+  assert.deepEqual(guarded.Stop.map(stem), ['opt-in-multiplexer-stop', 'dirty-protected-paths', 'unmerged-ship-advisory', 'stop-aggregator-prefilter']);
+  assert.deepEqual(guarded.SubagentStop.map(stem), ['per-turn-gate-subagent']);
+  const byStem = {};
+  for (const event of ['Stop', 'SubagentStop']) for (const c of guarded[event]) byStem[stem(c)] = c;
   // each guard unwraps to exactly the node command the bare sh form would have given
-  assert.equal(unwrapHookCommand(guarded.Stop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
-  assert.equal(unwrapHookCommand(guarded.Stop[1]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate');
-  assert.equal(unwrapHookCommand(guarded.SubagentStop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js');
+  assert.equal(unwrapHookCommand(byStem['opt-in-multiplexer-stop']), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js');
+  assert.equal(unwrapHookCommand(byStem['dirty-protected-paths']), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
+  assert.equal(unwrapHookCommand(byStem['unmerged-ship-advisory']), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.js');
+  assert.equal(unwrapHookCommand(byStem['stop-aggregator-prefilter']), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate');
+  assert.equal(unwrapHookCommand(byStem['per-turn-gate-subagent']), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js');
   // and the unwrapped aggregator guard still parses as the chain (its members stay credited)
   assert.deepEqual(
-    parseChainCommand(unwrapHookCommand(guarded.Stop[1])),
+    parseChainCommand(unwrapHookCommand(byStem['stop-aggregator-prefilter'])),
     { members: ['native-msg-record', 'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate'], chain: 'stop-aggregator' },
   );
   // negative control: a mutated guard (the exec target no longer the literal "$f") is not the
   // pinned shape and must NOT be stripped — it is returned as written
-  const mutated = guarded.Stop[0].replace('; exec sh "$f"', '; exec sh $f');
-  assert.notEqual(mutated, guarded.Stop[0], 'mutation must change the command');
+  const mutated = byStem['dirty-protected-paths'].replace('; exec sh "$f"', '; exec sh $f');
+  assert.notEqual(mutated, byStem['dirty-protected-paths'], 'mutation must change the command');
   assert.equal(unwrapHookCommand(mutated), mutated, 'a mutated guard must not unwrap');
 });
 

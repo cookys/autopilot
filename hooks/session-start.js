@@ -540,6 +540,7 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
 // noncompact-byte-budget): startup, resume, compact and clear are all measured on the FINAL composed string
 // in UTF-8 bytes, at this one site. compose's own limit compares character lengths, which under-counts CJK.
 const INJECT_MAX_BYTES = 2400;
+const PM_INTERIM_HINT = 'PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md';
 
 // source=compact only (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): after a compaction the harness's own
 // continuation note tells the model to read the full transcript log; a subagent once followed it and
@@ -603,7 +604,14 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
     const adjudicatePlain = () => {
       for (const x of plain) {
         const n = bytes(x.text);
-        const dl = bytes(dropLine(x.name, n) + '\n');
+        const isPmInterim = x.name === 'pm-interim';
+        // A dropped pm-interim still tells the seat where to read the directive.
+        const dropText = isPmInterim
+          ? `\n${dropLine(x.name, n)}\n${PM_INTERIM_HINT}\n`
+          : dropLine(x.name, n);
+        const dl = bytes(isPmInterim ? dropText : dropText + '\n');
+        // No room for the full drop text: the read reminder outranks the byte count.
+        const hintOnly = `\n${PM_INTERIM_HINT}\n`;
         const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
         if (pinned === 'kept' && used + n <= capBytes) {
           emitted.set(x, x.text);
@@ -613,8 +621,11 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
         }
         if (pinned === 'dropped') {
           if (used + dl <= capBytes) {
-            emitted.set(x, dropLine(x.name, n));
+            emitted.set(x, dropText);
             used += dl;
+          } else if (isPmInterim && used + bytes(hintOnly) <= capBytes) {
+            emitted.set(x, hintOnly);
+            used += bytes(hintOnly);
           }
           dropped.push({ name: x.name, bytes: n });
           continue;
@@ -624,8 +635,12 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
           used += n;
           kept.push(x.name);
         } else if (used + dl <= capBytes) {
-          emitted.set(x, dropLine(x.name, n));
+          emitted.set(x, dropText);
           used += dl;
+          dropped.push({ name: x.name, bytes: n });
+        } else if (isPmInterim && used + bytes(hintOnly) <= capBytes) {
+          emitted.set(x, hintOnly);
+          used += bytes(hintOnly);
           dropped.push({ name: x.name, bytes: n });
         } else {
           // Not even the one-line marker fits: the block goes, silently.
@@ -1207,6 +1222,26 @@ function runFleetTmuxEnv(env) {
   }
 }
 
+// PM interim directive: the fleet plugin's pm-interim.sh sits beside tmux-env.sh
+// and prints the PM's temporary instruction (nothing when there is none). Any
+// failure — missing script, error, timeout, signal, non-zero exit — yields ''
+// so SessionStart output is byte-identical to a fleet without it.
+function readFleetPmInterim(env) {
+  try {
+    const tmuxEnv = resolveFleetTmuxEnvSh(env);
+    if (!tmuxEnv) return '';
+    const script = path.join(path.dirname(tmuxEnv), 'pm-interim.sh');
+    if (!fs.existsSync(script)) return '';
+    const r = spawnSync('bash', [script], { timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, env });
+    // Over the pipe buffer: a directive exists but cannot be carried; leave the read reminder.
+    if (r.error && r.error.code === 'ENOBUFS') return PM_INTERIM_HINT;
+    if (r.error || r.signal || r.status !== 0) return '';
+    return String(r.stdout || '').replace(/\s+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 function run() {
   try {
     runFleetTmuxEnv(process.env);
@@ -1612,12 +1647,16 @@ function run() {
     // so exactly one copy rides whichever pass wins (review: single occurrence). Non-compact sources
     // prefix nothing and are byte-identical to before.
     const compactHintPrefix = source === 'compact' ? `${COMPACT_NO_READLOG_HINT}\n` : '';
+    // PM interim directive rides first in every budget pass (main and refit share
+    // blocksForBudget), verbatim; empty output adds no block at all.
+    const pmInterim = readFleetPmInterim(process.env);
     // clear (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): the resume and handoff parts are separate named blocks
     // sharing one compact-shape packer; the order of output is unchanged (resume, then handoff).
     // Every other source keeps the single whole resume block, exactly as before.
     const blocksForBudget = (recovery) => {
       const clearPack = source === 'clear' && resumeParts && resumeParts[0] ? resumeParts[0].pack : null;
       return [
+        pmInterim ? { name: 'pm-interim', text: `\n${pmInterim}\n` } : null,
         recovery,
         ...(source === 'clear' && resumeParts
           ? resumeParts.map((p) => ({ name: p.name, text: p.text, pack: p.pack }))
@@ -1780,4 +1819,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, resolveFleetTmuxEnvSh, runFleetTmuxEnv, readRecentListed, writeRecentListed };
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, resolveFleetTmuxEnvSh, runFleetTmuxEnv, readFleetPmInterim, readRecentListed, writeRecentListed };

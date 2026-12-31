@@ -40,11 +40,12 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const test = require('node:test');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'list-standin-reviews.js');
 
 function tmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`));
+  return mkTestTmp(`${prefix}-`);
 }
 
 function write(file, value) {

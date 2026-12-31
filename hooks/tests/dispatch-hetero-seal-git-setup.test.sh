@@ -59,7 +59,7 @@ SEAL_OLD_FN_HEREDOC
 OLD_FN=""
 for c in $(git -C "$REPO_ROOT" log --format=%H -n 400 -- scripts/dispatch-hetero.sh 2>/dev/null); do
   cand="$(git -C "$REPO_ROOT" show "$c:scripts/dispatch-hetero.sh" 2>/dev/null | sed -n '/^opencode_seal_git_setup() {/,/^}/p')"
-  if [ -n "$cand" ] && ! printf '%s\n' "$cand" | grep -q -- '--stdout'; then
+  if [ -n "$cand" ] && ! grep -q -- '--stdout' <<<"$cand"; then
     OLD_FN="$cand"
     break
   fi

@@ -28,12 +28,13 @@ const REPO = path.resolve(__dirname, '..');
 const FIX = path.join(REPO, 'hooks', 'tests', 'fixtures', 'qualification-registry');
 const metrics = require('./lib/qualification-metrics.js');
 const trust = require('./lib/qualification-trust.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const NOW_ISO = '2026-10-16T12:00:00Z';
 const NOW_MS = Date.parse(NOW_ISO);
 
 function tmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `qt-${prefix}-`));
+  return mkTestTmp(`qt-${prefix}-`);
 }
 
 function baseDoc() {

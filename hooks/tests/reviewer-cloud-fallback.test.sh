@@ -644,6 +644,57 @@ AUTOPILOT_ENDPOINT_NX_URL="https://no-such-host.invalid/v1" AUTOPILOT_ENDPOINT_N
 assert_eq "$?" "3" "unresolvable fallback host exits 3"
 assert_contains "$(cat "$TEST_TMP/resolve.err")" "cannot be resolved" "unresolvable refusal says it cannot be resolved"
 
+# Fleet-Task 01MB5T3JKXD0ECQ6XB0R6RP4X1: a fallback host that does not resolve drops THAT rung
+# only. reviewer_cloud_fallback_rung holds one rung; the rungs after it are the
+# reviewer_fallback_preference walk, so the drop hands the retreat to them. A DNS blip used to
+# exit 3 here and block every review dispatch. The loopback / private / link-local refusals
+# above are unchanged: those are still exit 3. With no other rung the explicit cloud-fallback
+# policy still fails closed (the NX case above stays exit 3).
+# Negative control: put `exit 3` back in the `unresolved)` arm of the host-class case in
+# scripts/resolve-review-loop.sh (reviewer_cloud_fallback_rung) and the "resolves" and
+# "rung dropped" assertions below go red; the loopback / private assertions stay green.
+# The nx endpoint is scoped to these calls (the NX case above scopes it the same way).
+NX_THEN_GLM_CFG="$TEST_TMP/reviewer-nx-then-glm.md"
+bl_0591_cfg "$NX_THEN_GLM_CFG" "glm-5.3/high@cc-shim#glm"
+sed -i 's|^- reviewer_cloud_fallback_rung: grok-4.7/high@codex$|- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#nx|' "$NX_THEN_GLM_CFG"
+assert_contains "$(cat "$NX_THEN_GLM_CFG")" "reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#nx" "nx-then-glm fixture names the unresolvable rung"
+nx_scoped() { # run a command with the unresolvable endpoint defined
+  ( export AUTOPILOT_ENDPOINT_NX_URL="https://no-such-host.invalid/v1" AUTOPILOT_ENDPOINT_NX_TOKEN="fake"
+    "$@" )
+}
+set +e
+nx_scoped env REVIEW_LOOP_CONFIG_OVERRIDE="$NX_THEN_GLM_CFG" bash "$RESOLVE" >"$TEST_TMP/nx-then-glm.out" 2>"$TEST_TMP/nx-then-glm.err"
+NX_THEN_GLM_RC=$?
+set -uo pipefail
+assert_eq "$NX_THEN_GLM_RC" "0" "unresolvable rung with a second rung resolves"
+assert_contains "$(cat "$TEST_TMP/nx-then-glm.err")" "cannot be resolved" "the dropped rung names the host that cannot be resolved"
+assert_contains "$(cat "$TEST_TMP/nx-then-glm.err")" "rung dropped" "the dropped rung says it is dropped"
+assert_not_contains "$(cat "$TEST_TMP/nx-then-glm.err")" "invalid reviewer_cloud_fallback_rung" "an unresolvable host is not reported as an invalid rung"
+NX_THEN_GLM_JSON="$(json_line "$(cat "$TEST_TMP/nx-then-glm.out")")"
+assert_eq "$(jget "$NX_THEN_GLM_JSON" reviewer_cloud_fallback_rung)" "null" "only the unresolvable rung is dropped from the resolved rung"
+assert_contains "$(jget "$NX_THEN_GLM_JSON" reviewer_fallback_preference)" "glm-5.3/high@cc-shim#glm" "the second rung is kept"
+printf 'busy' > "$MODE_FILE"
+nx_scoped bl_0591_review "$NX_THEN_GLM_CFG" "nx-then-glm" "GLM-5.3"
+NX_OUT="$(json_line "$(cat "$TEST_TMP/out-nx-then-glm")")"
+assert_eq "$(jget "$NX_OUT" probe.decision)" "busy" "nx-then-glm probe is busy"
+assert_eq "$(jget "$NX_OUT" served_by)" "glm-5.3/high@cc-shim#glm" "the retreat takes the rung after the dropped one"
+assert_eq "$(row_count "$TEST_TMP/cap-nx-then-glm")" "1" "nx-then-glm retreat writes one cloud-fallbacks row"
+assert_contains "$(cat "$TEST_TMP/bl0591-claude-argv")" "192.0.2.10" "nx-then-glm retreat calls the second rung's endpoint"
+assert_not_contains "$(cat "$TEST_TMP/bl0591-claude-argv")" "$SRV_PORT" "nx-then-glm retreat never calls the endpoint that just failed"
+
+# Inherited policy (no explicit reviewer_on_engine_unavailable): the dropped rung leaves the
+# same walk an unset rung has. The resolve must not fail.
+NX_INHERIT_CFG="$TEST_TMP/reviewer-nx-inherit.md"
+write_reviewer_cfg "$NX_INHERIT_CFG" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#nx
+- on_engine_unavailable: cloud-fallback"
+set +e
+nx_scoped env REVIEW_LOOP_CONFIG_OVERRIDE="$NX_INHERIT_CFG" bash "$RESOLVE" >"$TEST_TMP/nx-inherit.out" 2>"$TEST_TMP/nx-inherit.err"
+NX_INHERIT_RC=$?
+set -uo pipefail
+assert_eq "$NX_INHERIT_RC" "0" "unresolvable rung under the inherited policy resolves"
+assert_contains "$(cat "$TEST_TMP/nx-inherit.err")" "rung dropped" "inherited policy: the dropped rung says it is dropped"
+assert_eq "$(jget "$(json_line "$(cat "$TEST_TMP/nx-inherit.out")")" reviewer_cloud_fallback_rung)" "null" "inherited policy: only the unresolvable rung is dropped"
+
 SAME_CFG="$TEST_TMP/reviewer-same-host.md"
 bad_cfg "$SAME_CFG" "- reviewer_on_engine_unavailable: cloud-fallback" "- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#twin"
 AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://192.0.2.10:9" AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="fake" \

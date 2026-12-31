@@ -695,6 +695,20 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "base green 
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base green tip red is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_only"]' "base green tip red names tip_only"
 
+# bats prints `not ok N name` with no ` - ` between the number and the name: the id must
+# still be read, or every bats red arrives as an unnamed red.
+run_case tv-base-bats-name --verify-cmd 'if test -f ok.txt; then printf "not ok 1 第一題\n"; exit 1; fi; exit 0'
+assert_eq "$EXIT" "3" "bats-format tip red exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "bats-format tip red is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "bats-format base is green"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["第一題"]' "bats-format red names 第一題 without a dash"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["第一題"]' "bats-format new_reds names 第一題"
+
+# A bats name that itself starts with a hyphen (a CLI-flag test) keeps that hyphen: only a
+# dash followed by whitespace is the TAP separator.
+run_case tv-base-bats-flag-name --verify-cmd 'if test -f ok.txt; then printf "not ok 1 --help prints usage\n"; exit 1; fi; exit 0'
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["--help prints usage"]' "bats-format red keeps a leading --flag"
+
 # Duration suffix: the same red with different timings on base and tip is not a new red.
 manifest_get() { # field → JSON of manifest field
   local id runs
@@ -881,7 +895,7 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary a
 
 # Base run killed by a signal (ok.txt is absent only on the base worktree) still records a baseline.
 # SIGKILL the timeout parent: SIGTERM is caught and reaped as exit 143, which is a normal exit.
-run_case tv-base-signal --verify-cmd 'if test ! -f ok.txt; then kill -KILL "$PPID"; sleep 3; exit 1; fi; printf "FAIL: tip_red\n"; exit 1'
+run_case tv-base-signal --verify-cmd 'if test ! -f ok.txt; then [ "$(cat /proc/$PPID/comm)" = timeout ] || exit 1; kill -KILL "$PPID"; sleep 3; exit 1; fi; printf "FAIL: tip_red\n"; exit 1'
 assert_eq "$EXIT" "3" "base signal exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "base signal is verify_failed"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$BASE_SHA_SBX" "base signal records the base sha"
@@ -1024,8 +1038,8 @@ run_case tv-iso-write --verify-cmd 'printf "iso\n" > iso-write-check.txt && test
 assert_eq "$EXIT" "0" "iso write exits 0"
 assert_eq "$(jget "$J" tip_verify.status)" "pass" "iso write tip_verify pass"
 
-# Isolation that cannot start (fake bwrap exiting 1) is a failure, never a
-# bare run: the command must not execute and the tail names the cause.
+# Isolation that cannot start (fake bwrap exiting 1) is "not verified", never a
+# bare run or a red test: the command must not execute and the tail names the cause.
 # Clear the nested-isolation markers so isolated-run.sh really tries bwrap
 # instead of exec-ing directly in this suite's outer namespace.
 FAKE_BWRAP_BIN="$TEST_TMP/fake-bwrap-bin"
@@ -1035,8 +1049,9 @@ chmod +x "$FAKE_BWRAP_BIN/bwrap"
 rm -f "$SBX/iso-never-ran.txt"
 PATH="$FAKE_BWRAP_BIN:$PATH" AUTOPILOT_ISOLATED= AUTOPILOT_ISO_MARKER= AUTOPILOT_ISO_TOKEN= AUTOPILOT_ISO_OUTER_PIDNS= \
   run_case tv-iso-unavailable --verify-cmd 'touch ../../iso-never-ran.txt'
-assert_eq "$EXIT" "3" "iso unavailable exits 3"
-assert_eq "$(jget "$J" status)" "verify_failed" "iso unavailable is verify_failed"
+assert_eq "$EXIT" "0" "iso unavailable exits 0"
+assert_eq "$(jget "$J" status)" "verify_env_error" "iso unavailable is verify_env_error"
+assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "iso unavailable verdict is not_run"
 assert_eq "$(jget "$J" tip_verify.status)" "fail" "iso unavailable tip_verify fail"
 assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "iso unavailable rc is 1"
 assert_contains "$(jget "$J" tip_verify.commands.0.tail)" "隔離起不來" "iso unavailable tail names isolation failure"

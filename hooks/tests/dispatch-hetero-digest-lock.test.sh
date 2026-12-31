@@ -93,7 +93,7 @@ case "$1 $2" in
         # _digest_lock_release refuses to release a row the caller does not hold (mine:false),
         # so a lane's own lock must read back mine:true from its own cleanup.
         mine=false; [ "$h" = "$me" ] && mine=true
-        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":%s}\n' "$n" "$h" "$mine"
+        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":%s,"expires_at":"2027-01-01T00:00:00Z"}\n' "$n" "$h" "$mine"
       done < "$state"
     fi
     exit 0
@@ -265,6 +265,9 @@ node -e '
   || { echo 'FAIL pre-held lock did not refuse with the refill holder' >&2; cat "$TEST_TMP/dl3.out" "$TEST_TMP/dl3.err" >&2; exit 1; }
 grep -q "held by refill" "$TEST_TMP/dl3.err" \
   || { echo 'FAIL pre-held refusal did not print the holder' >&2; cat "$TEST_TMP/dl3.err" >&2; exit 1; }
+# The wait says up front which lock, whose, until when (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT).
+grep -q "digest:$TASK is held by refill (expires 2027-01-01T00:00:00Z); waiting up to 0s" "$TEST_TMP/dl3.err" \
+  || { echo 'FAIL the wait was not announced with holder and expiry' >&2; cat "$TEST_TMP/dl3.err" >&2; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/dl3; then
   echo 'FAIL pre-held refusal created its branch' >&2
   exit 1

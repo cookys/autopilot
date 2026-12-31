@@ -14,6 +14,7 @@ const { spawnSync } = require('child_process');
 const LIB_DIR = __dirname;
 const RT = require('./routing-table').load();
 const { loadFallbackChain } = require('./fallback-chain.js');
+const { mkTestTmp } = require('./test-tmp');
 
 // A writable temp root: the verify command runs under `env -u TMPDIR` on hosts where
 // /tmp is read-only, so probe and fall back (same shape as dispatch-ticket.test.sh).
@@ -22,7 +23,7 @@ const mk = () => {
   for (const root of candidates) {
     if (!root) continue;
     try {
-      return fs.mkdtempSync(path.join(root, 'fbchain-'));
+      return mkTestTmp('fbchain-', root);
     } catch (_err) {
       // try the next root
     }

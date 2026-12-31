@@ -54,7 +54,7 @@ scripts/noncq.js add --lane A --kind K --brief F --accept S [--accept S]...
   --prefer k1,k2 [--input F]... [--needs-shell] [--wall 20m] [--expires 72h]
   [--diff F --spec F]
 scripts/noncq.js list [--state S] [--json]
-scripts/noncq.js drain --pace <pace.v1.json> [--dry-run] [--json]
+scripts/noncq.js drain [--pace <pace.v1.json>] [--dry-run] [--json]
 ```
 
 `add` copies files in and prints the id. Exit 2 on bad input.
@@ -72,6 +72,13 @@ is measured. Over 150000 bytes refuses with exit 2.
 `list` prints `needs_shell=true|false`. `--json` includes the field.
 
 ## Drain rules
+
+Input: without `--pace` (and without `AUTOPILOT_PACE_FILE`), drain reads the
+live `fleet seats --quota --json` table through `scripts/lib/quota-table.js`,
+the same reader as pace-select. An unreadable table dispatches nothing: reap and
+expiry still run, stderr names the reason, `--json` carries `quota_error`, exit 0.
+`--pace` is for replay and tests; a file generated over an hour ago qualifies no
+engine. An engine whose 5-hour window is full and not yet reset is skipped.
 
 Pace file schema `capacity.pace/1` with `rows[]`. A pool qualifies only when:
 
@@ -156,7 +163,7 @@ send once:
 
 ```
 [noncq-empty] <engine> waste_pct_if_unused=<n> pool=<pool name>
-lane backlog items tagged `noncq-ok`
+lane backlog items that are ready and non-private
 ```
 
 The number comes from one pace row; `pool=<pool name>` names that row, so an

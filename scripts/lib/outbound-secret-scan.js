@@ -4,6 +4,12 @@
  * (dispatch-review.sh / dispatch-author.sh / dispatch-hetero.sh call it right before the runner spawn).
  *
  *   node outbound-secret-scan.js [--categories] [--allow FILE] [--host-facts[=strict]] FILE...
+ *   node outbound-secret-scan.js --source-paths P...
+ *   Source-path guard mode (--source-paths): check the PATHS only (never the file content)
+ *   against the seat memory / conversation-record shape — a `.claude` or `.claude-*`
+ *   directory segment with a `projects` directory segment after it that has something below
+ *   it. Exit 0 none hit, 1 any hit (one stderr line naming the path), 2 the flag carries no
+ *   path. No other scan runs in this mode; the FILE... usage above is unchanged.
  *   Exit 0 clean, 1 hit, 2 unreadable (missing file; also a bad --host-facts= value). With
  *   --host-facts also: 3 the host-name list env is unset (one warning line, the three
  *   built-in host-fact kinds still scanned; the calling rail warns and sends), 4 the env is
@@ -572,13 +578,54 @@ function loadHostNames(file) {
   return names;
 }
 
+// --- source-path guard (privateSourcePath) ----------------------------------
+// Seat memory dirs and conversation records live under a `.claude` / `.claude-*` home
+// segment with a `projects` directory below it (e.g. ~/.claude/projects/<project>/memory/,
+// the pool shape .claude-pools/t/projects/...). A dispatch source file under one of those
+// must never leave the seat. Path-only: no file content is read.
+function privateSourcePathHits(absPath) {
+  const segs = absPath.split('/');
+  let claudeAt = -1;
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i] === '.claude' || segs[i].startsWith('.claude-')) { claudeAt = i; break; }
+  }
+  if (claudeAt === -1) return false;
+  for (let j = claudeAt + 1; j < segs.length; j++) {
+    if (segs[j] !== 'projects') continue;
+    // Something must sit below `projects` (a file or directory segment): the bare
+    // `.../projects` directory itself is not a source-file location.
+    for (let k = j + 1; k < segs.length; k++) if (segs[k] !== '') return true;
+    return false;
+  }
+  return false;
+}
+
+/** Is `p` a source path under a seat memory dir or conversation record? Compares
+ * path.resolve(p) and fs.realpathSync(p) (the latter only when it resolves) — path
+ * strings only, never reads the file. Returns the matched path string, else null. */
+function privateSourcePath(p) {
+  if (typeof p !== 'string' || p === '') return null;
+  const candidates = [path.resolve(p)];
+  try { candidates.push(fs.realpathSync(p)); } catch { /* unresolvable: the resolved string alone */ }
+  for (const c of candidates) if (privateSourcePathHits(c)) return c;
+  return null;
+}
+
 function main(argv) {
   let allowFile;
   let categoriesOnly = false;
   let hostFactsMode = '';   // '', 'on' (--host-facts / --host-facts=), 'strict'
+  let sourcePathsMode = false;
+  const sourcePaths = [];
   const files = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--allow') allowFile = argv[++i];
+    else if (argv[i] === '--source-paths') {
+      sourcePathsMode = true;
+      // Every remaining argument is a path, also one that starts with '-'.
+      sourcePaths.push(...argv.slice(i + 1));
+      break;
+    }
     else if (argv[i] === '--categories') categoriesOnly = true;
     else if (argv[i] === '--host-facts') hostFactsMode = 'on';
     else if (argv[i].startsWith('--host-facts=')) {
@@ -594,6 +641,18 @@ function main(argv) {
       process.stdout.write('Usage: outbound-secret-scan.js [--categories] [--allow FILE] [--host-facts[=strict]] FILE...\n');
       return 0;
     } else files.push(argv[i]);
+  }
+  if (sourcePathsMode) {
+    // Source-path guard mode: paths only (privateSourcePath reads no content), no other scan.
+    if (sourcePaths.length === 0) { process.stderr.write('outbound-secret-scan: --source-paths requires at least one path\n'); return 2; }
+    for (const p of sourcePaths) {
+      const hit = privateSourcePath(p);
+      if (hit) {
+        process.stderr.write(`outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：${hit}\n`);
+        return 1;
+      }
+    }
+    return 0;
   }
   if (files.length === 0) { process.stderr.write('outbound-secret-scan: no files\n'); return 2; }
   if (prefixListMissing) process.stderr.write('outbound-secret-scan: hooks/_shared/secret-patterns.js not found next to scripts/, token-prefix list skipped\n');
@@ -648,4 +707,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { scanText, decodeStrict, loadAllow, sha256 };
+module.exports = { scanText, decodeStrict, loadAllow, sha256, privateSourcePath };

@@ -230,10 +230,12 @@ poll_gone() { # <pid> <seconds> -> rc 0 once the pid is gone (deadline <seconds>
 # signal at all: the old `${tp:-0}` cleanup turned an empty record into `kill -KILL 0`, which
 # takes down the whole process group (this test shell included).
 kill_pids() {
-  local p
+  local p c
   for p in "$@"; do
     case "$p" in '' | *[!0-9]*) continue ;; esac
     [ "$p" -gt 1 ] 2>/dev/null || continue
+    # A recorded parent can be the user's systemd, and an unreadable name proves nothing: signal neither.
+    c="$(cat "/proc/$p/comm" 2>/dev/null)" || c=""; [ -n "$c" ] && [ "$c" != systemd ] || continue
     kill -KILL "$p" 2>/dev/null || true
   done
 }
@@ -362,7 +364,7 @@ kill -0 "$tp" 2>/dev/null
 assert_eq "0" "$?" "negative control: with forwarding disabled the timeout SURVIVES the TERM (red)"
 wait "$dr" 2>/dev/null
 # cleanup: only pids this test recorded
-kill -KILL "$ep" "$tp" "$dr" 2>/dev/null || true
+kill_pids "$ep" "$tp" "$dr"
 
 # --- a record missing the pid: cleanup sends no signal to anything ----------------------------
 # The old `${tp:-0}` cleanup turned an empty record into `kill -KILL 0` — the whole process

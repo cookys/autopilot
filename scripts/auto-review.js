@@ -38,6 +38,12 @@
 // Work-field writes (task work ...) happen ONLY when AUTOPILOT_AUTO_REVIEW_WORK=1 (default
 // off), through the same seat-write entry with purpose auto_review_work.
 //
+// A comment is a record, not a wake-up: once a FINAL outcome is known, lib/review-wake.js sends
+// the project chair ONE fleet message (可收 for SHIP, 要人處理 otherwise) pointing at the
+// review file written under the state dir. It never merges either — the merge stays the
+// chair's. The wake is deduped per (task, head-12, conclusion), so an `already` re-run that
+// never got its message out can send it late without waking the chair twice.
+//
 // Every fleet WRITE goes through lib/fleet-seat-write.js seatWrite (parked in the seat
 // outbox on a seat-identity refusal); `fleet` is never called directly for writes. Reads
 // (task show, owners) resolve the binary through lib/fleet-task.js bin(). Every exit is 0
@@ -52,6 +58,7 @@ const { spawnSync } = require('child_process');
 const { familyOfEngine } = require('./lib/stage-write.js');
 const fleetTask = require('./lib/fleet-task.js');
 const { seatWrite } = require('./lib/fleet-seat-write.js');
+const { notify: reviewWake } = require('./lib/review-wake.js');
 
 const GIT_TIMEOUT_MS = 60 * 1000;
 const FLEET_READ_TIMEOUT_MS = 15 * 1000;
@@ -222,11 +229,39 @@ function parseReviewJson(stdout) {
 // ---- the run --------------------------------------------------------------------------
 
 // Marker state, shared between run() and main() (main writes the final outcome last).
-const ctx = { markerPath: null, markerCreated: false, commentFailed: null };
+const ctx = { markerPath: null, markerCreated: false, commentFailed: null, reviewFile: '', branch: '', wake: null };
+
+// What each terminal outcome owes the chair. SHIP is 可收 (the merge stays the chair's); every
+// other terminal result is 要人處理. `off` owes nothing — nothing was decided.
+const WAKE = {
+  ship: { conclusion: 'accept', next: '主席審閱後合併（不自動合併）' },
+  not_ship: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
+  no_reviewer: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
+  no_verdict: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
+};
 
 function stateDir() {
   return process.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR
     || path.join(process.env.HOME || os.homedir(), '.local', 'state', 'autopilot', 'auto-review');
+}
+
+// The review record the wake-up message points at, so the message itself stays four lines and
+// the chair can still read the whole opinion. Under the state dir, never in the repo. '' when
+// the write fails or nothing was reviewed — the message then says `-`.
+function writeReviewFile(dir, task, sha12, result) {
+  const file = path.join(dir, `${task}-${sha12}.review.txt`);
+  try {
+    fs.writeFileSync(file, [
+      `verdict: ${result.verdict}`,
+      `reviewer: ${result.runner}/${result.model}`,
+      '',
+      String(result.findings || '').trim(),
+      '',
+    ].join('\n'));
+    return file;
+  } catch {
+    return '';
+  }
 }
 
 // Available trio seats whose family is known and differs from the implementer's, in pool order.
@@ -264,10 +299,32 @@ function resendComment(task, markerPath) {
   return { resent: true };
 }
 
+// Record what an outcome owes the chair. main() sends it once the marker is final.
+function setWake(outcome, verdict) {
+  const w = WAKE[outcome];
+  if (!w) return;
+  ctx.wake = { conclusion: w.conclusion, verdict: verdict || '', reviewFile: ctx.reviewFile, next: w.next };
+}
+
+// The wake-up an EXISTING marker owes, read back off that marker. A marker with no terminal
+// outcome (a review still running, or one that died before writing) owes nothing: this run is
+// the one that will conclude, and concluding is what sends.
+function setWakeFromMarker(markerPath) {
+  let marker;
+  try { marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')); } catch { return; }
+  const w = WAKE[marker && marker.outcome];
+  if (!w) return;
+  ctx.reviewFile = typeof marker.review_file === 'string' ? marker.review_file : '';
+  // The conclusion belongs to the branch it was reached on, not to whatever this rerun names.
+  ctx.branch = typeof marker.branch === 'string' ? marker.branch : '';
+  setWake(marker.outcome, typeof marker.verdict === 'string' ? marker.verdict : '');
+}
+
 function run(args) {
   const sha12 = args.head.slice(0, 12);
   const finish = (outcome, text, extra = {}) => {
     if (text) taskComment(args.task, text);
+    setWake(outcome, extra.verdict);
     return { outcome, task: args.task, branch: args.branch, head12: sha12, ...extra };
   };
 
@@ -288,7 +345,13 @@ function run(args) {
     }), { flag: 'wx' });
     ctx.markerCreated = true;
   } catch (e) {
-    if (e && e.code === 'EEXIST') return { outcome: 'already', task: args.task, head12: sha12, ...resendComment(args.task, ctx.markerPath) };
+    if (e && e.code === 'EEXIST') {
+      // No review here, but the wake-up this head owes may never have gone out (an older run
+      // wrote the marker, or the send failed after it). Ask once more from the marker's own
+      // outcome; the dedup claim in review-wake.js is what stops a genuine duplicate.
+      setWakeFromMarker(ctx.markerPath);
+      return { outcome: 'already', task: args.task, head12: sha12, ...resendComment(args.task, ctx.markerPath) };
+    }
     // The state dir is unwritable: fail closed — no review, one 未審 comment.
     return finish('no_verdict', `[auto-review] 未審 ${args.branch} ${sha12}：狀態檔無法建立（${collapse(e && e.message, 120)}）。`, { reason: 'state marker unwritable' });
   }
@@ -362,6 +425,10 @@ function run(args) {
       return finish('no_verdict', `[auto-review] 未審 ${args.branch} ${sha12}：審查者未給出判定。`, { reason: 'no verdict from the review pool' });
     }
 
+    // The reviewer's findings on disk (state dir, never the repo) so the wake-up message can
+    // point at them instead of carrying the whole opinion. '' when nothing was reviewed.
+    ctx.reviewFile = writeReviewFile(dir, args.task, sha12, result);
+
     // 7. Comment (+ 8b/8c work writes). Never merges, pushes or closes: the merge is the
     // chair's, named in the comment.
     if (result.verdict === SHIP_VERDICT) {
@@ -370,6 +437,7 @@ function run(args) {
       if (workOn) {
         workWrite(['task', 'work', args.task, '--repo', repo, '--branch', args.branch, '--step', 'merge', '--head', args.head]);
       }
+      setWake('ship', result.verdict);
       return { outcome: 'ship', task: args.task, branch: args.branch, head12: sha12, verdict: result.verdict, reviewer: `${result.runner}/${result.model}`, impl };
     }
     const findings = collapse(result.findings, 600);
@@ -377,6 +445,7 @@ function run(args) {
     if (workOn) {
       workWrite(['task', 'work', args.task, '--repo', repo, '--branch', args.branch, '--step', 'write', '--head', args.head, '--reason', 'review_failed', '--note', collapse(result.findings, 200)]);
     }
+    setWake('not_ship', result.verdict);
     return { outcome: 'not_ship', task: args.task, branch: args.branch, head12: sha12, verdict: result.verdict, reviewer: `${result.runner}/${result.model}`, findings };
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -402,11 +471,28 @@ function main() {
     const reason = String((e && e.message) || e);
     result = { outcome: 'no_verdict', task: args.task, branch: args.branch, head12: args.head.slice(0, 12), reason };
     taskComment(args.task, `[auto-review] 未審 ${args.branch} ${args.head.slice(0, 12)}：${collapse(reason, 200)}。`);
+    setWake('no_verdict', '');
   }
   if (ctx.commentFailed) result.write_failed = ctx.commentFailed.error;
   if (ctx.markerCreated && ctx.markerPath) {
     const owed = ctx.commentFailed ? { pending_comment: ctx.commentFailed.text } : {};
-    try { fs.writeFileSync(ctx.markerPath, JSON.stringify({ ...result, ...owed, finished_ms: Date.now() })); } catch { /* best effort */ }
+    try {
+      // The marker records the conclusion, the branch and where the reviewer's opinion landed
+      // (`review_file`) — the last one is what the `already` path reads back to re-send a
+      // wake-up that never went out.
+      fs.writeFileSync(ctx.markerPath, JSON.stringify({
+        ...result, branch: args.branch, review_file: ctx.reviewFile, ...owed, finished_ms: Date.now(),
+      }));
+    } catch { /* best effort */ }
+  }
+  // The wake-up goes out LAST, once the marker already records the conclusion: a chair woken by
+  // a message that the marker then contradicts is worse than one woken a moment later. Never
+  // merges — review-wake.js sends a message and nothing else.
+  if (ctx.wake) {
+    reviewWake({
+      repoRoot: args.repoRoot, task: args.task, branch: ctx.branch || args.branch, head: args.head,
+      conclusion: ctx.wake.conclusion, verdict: ctx.wake.verdict, reviewFile: ctx.wake.reviewFile, next: ctx.wake.next,
+    }, process.env);
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

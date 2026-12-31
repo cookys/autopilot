@@ -1,6 +1,7 @@
 'use strict';
 // config-path.js cost ledger paths: the default ledger lives outside the Claude config dir; a legacy
 // <config dir>/metrics/costs.jsonl is merged by readers only when cost-ledgers.list registered it.
+require('./test-tmp').isolateTmp('cpc-');
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');

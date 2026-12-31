@@ -824,7 +824,7 @@ fi
 # refresh blanked, expiry gate against this seat's --timeout + 10 minutes.
 # Never a bare cp — a live refresh credential in the seat copy would rotate
 # against the original and strand the account when the seat is deleted.
-node "$_SELF/login-copy.js" --kind codex --src "$AUTH_FILE" --dst "$SEAT_ROOT/home/.codex/auth.json" --hard-seconds "$_cr_timeout_s" \
+node "$_SELF/login-copy.js" --kind codex --src "$AUTH_FILE" --dst "$SEAT_ROOT/home/.codex/auth.json" --hard-seconds "$_cr_timeout_s" --renew-wait-seconds "${AUTOPILOT_CODEX_RENEW_WAIT_S:-4500}" \
   || { printf 'cleanroom-launch: login copy refused (see login-copy message above); engine not started\n' >&2; exit 2; }
 _cnf_why="$(codex_no_fast_reason "$MODEL")"
 if [ -n "$_cnf_why" ]; then

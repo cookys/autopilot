@@ -16,11 +16,12 @@ const dispatch = require('../src/status/events/sources/dispatch');
 const qc = require('../src/status/events/sources/qc');
 const redact = require('../src/status/events/redact');
 const personal = require('./lib/personal-data-redact');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const cleanup = [];
 test.after(() => { for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true }); });
 function fresh() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-dq-'));
+  const dir = mkTestTmp('status-events-dq-');
   cleanup.push(dir);
   return buildFixture({ dir });
 }

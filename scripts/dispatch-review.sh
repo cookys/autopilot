@@ -39,6 +39,11 @@
 #                               #   01MA1HY7AEYEPF35RGCFV7XERG) and the receipt records read_sha = the commit read.
 #                               #   An unreadable sha or failed pin returns no_verdict without starting a reviewer.
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
+#       [--last-message]        # opt-in: parse verdict/findings from the engine's LAST message only
+#                               #   (codex: --output-last-message sidecar when written, else last
+#                               #   assistant message extracted from stdout; other runners: last
+#                               #   message/section/frame of the normalized parse input). Same frame
+#                               #   locator and content battery; verdict vocabulary unchanged.
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
 #       [--timeout 5m]          # WALL-CLOCK CAP FOR EVERY RUNNER, not just agy (default 5m).
@@ -365,6 +370,7 @@ HEADLOCK_CALLER_ROOT=""   # caller cwd toplevel captured before the pin's cd (ma
 DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
 NO_ENGINE_SWITCH=0 # --no-engine-switch: never run the one-shot no-verdict-frame engine switch
+LAST_MESSAGE=0     # --last-message: parse verdict/findings from the engine's last message only
 RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; ENDPOINT_SUPPLIED=0; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
@@ -403,6 +409,7 @@ while [[ $# -gt 0 ]]; do
     --spec-file) SPEC_FILE="${2:-}"; shift 2 ;;
     --allow-narrative) ALLOW_NARRATIVE="${2:-}"; shift 2 ;;
     --raw-answer) RAW_ANSWER=1; shift ;;
+    --last-message) LAST_MESSAGE=1; shift ;;
     --pack-file) PACK_FILE="${2:-}"; shift 2 ;;
     --effort)    EFFORT="${2:-}"; EFFORT_EXPLICIT=1; shift 2 ;;
     --timeout)   TIMEOUT="${2:-}"; shift 2 ;;
@@ -1671,6 +1678,14 @@ fi
 if [[ -n "$PACK_FILE" ]]; then
   [[ -f "$PACK_FILE" && -r "$PACK_FILE" ]] || die_precondition "--pack-file must be a readable regular file"
 fi
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。三個輸入檔路徑都查（沒給的略過）；命中走既有前置失敗（error 含路徑）。
+for _osp_f in "${DIFF_FILE:-}" "${SPEC_FILE:-}" "${PACK_FILE:-}"; do
+  [ -n "$_osp_f" ] || continue
+  _osp_msg="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$_osp_f" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$_osp_f}"
+done
+unset _osp_f _osp_msg
 # Blind-evidence gate (four-layer K1, references/four-layer-design.md): the assembled
 # reviewer payload (spec + pack — the surfaces an orchestrator could launder implementer
 # narrative through) must carry obligations/receipts, never completion claims. Fail closed;
@@ -2825,6 +2840,8 @@ BLOCK_FILE="$(mktemp -t dispatch-review-block-XXXXXX)"
 FRAME_CLOSE_FILE=""
 CODEX_OUT=""
 CODEX_ERR=""
+CODEX_LAST_MSG_FILE=""   # --last-message codex --output-last-message sidecar (sentinel until written); trap-reaped
+LAST_MESSAGE_FILE=""     # --last-message extracted last-message text (PARSE_INPUT); trap-reaped
 GROK_CWD=""   # set only on the grok path; cleaned by the trap so it can't leak on interrupt
 GROK_PARSE="" # grok glued-preamble normalized parse target (v2.36.4); trap-reaped like the other rails
 QODER_CWD=""  # set only on the qoderclicn path; same trap-reap rationale
@@ -2864,6 +2881,8 @@ cleanup() {
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
   [ -n "$FRAME_CLOSE_FILE" ] && rm -f "$FRAME_CLOSE_FILE"
   [ -n "$CODEX_OUT" ] && rm -f "$CODEX_OUT"
+  [ -n "$CODEX_LAST_MSG_FILE" ] && rm -f "$CODEX_LAST_MSG_FILE"
+  [ -n "$LAST_MESSAGE_FILE" ] && rm -f "$LAST_MESSAGE_FILE"
   [ -n "$IDLE_MARKER" ] && rm -f "$IDLE_MARKER"
   [ -n "$GROK_CWD" ] && rm -rf "$GROK_CWD"
   # Collect before the trap deletes a scratch the explicit path did not reach.
@@ -3123,7 +3142,10 @@ review_manifest_finalize() {
   REVIEW_MANIFEST_ENDED_EPOCH="$(date +%s)"
   if [ -n "${REVIEW_STARTED_EPOCH:-}" ] && [ "$REVIEW_MANIFEST_ENDED_EPOCH" -le "$REVIEW_STARTED_EPOCH" ]; then
     REVIEW_MANIFEST_ENDED_EPOCH="$((REVIEW_STARTED_EPOCH + 1))"
-    REVIEW_MANIFEST_ENDED="$(date -u -d "@$REVIEW_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+    # BL-0486: derive UTC from the clamped epoch via the node runtime this script
+    # already requires — `date -d` is GNU-only, node's toISOString is UTC and
+    # always renders the fixed YYYY-MM-DDTHH:mm:ssZ form.
+    REVIEW_MANIFEST_ENDED="$(node -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString().replace(/\.000Z$/, "Z"))' "$REVIEW_MANIFEST_ENDED_EPOCH")"
   fi
   write_review_manifest
 }
@@ -3552,6 +3574,12 @@ if [[ "$RUNNER" = "codex" ]]; then
   # mktemp here is the fallback when that block was skipped.
   [ -n "$CODEX_OUT" ] || CODEX_OUT="$(mktemp -t dispatch-review-codex-out-XXXXXX)"
   [ -n "$CODEX_ERR" ] || CODEX_ERR="$(mktemp -t dispatch-review-codex-err-XXXXXX)"
+  CODEX_LAST_MSG_ARGS=()
+  if [ "$LAST_MESSAGE" -eq 1 ] && [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" != "1" ]]; then
+    CODEX_LAST_MSG_FILE="$(mktemp -t dispatch-review-lastmsg-sidecar-XXXXXX)"
+    printf '__LAST_MESSAGE_UNWRITTEN__\n' > "$CODEX_LAST_MSG_FILE"
+    CODEX_LAST_MSG_ARGS=(--output-last-message "$CODEX_LAST_MSG_FILE")
+  fi
   if [[ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ]]; then
     # Cleanroom path: the launcher owns the wall-clock cap (no outer timeout).
     _CLEANROOM_LAUNCHER="${AUTOPILOT_CLEANROOM_LAUNCHER:-$_REVIEW_SELF_DIR/lib/cleanroom-launch.sh}"
@@ -3601,7 +3629,7 @@ if [[ "$RUNNER" = "codex" ]]; then
   ${_RV_BUS_PFX[@]+"${_RV_BUS_PFX[@]}"} ${_RV_SCOPE_PFX[@]+"${_RV_SCOPE_PFX[@]}"} timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox "$_codex_sandbox_mode" \
       -c "model_reasoning_effort=\"$EFFORT\"" \
-      --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR" &
+      --disable fast_mode --disable ultrafast_mode ${CODEX_LAST_MSG_ARGS[@]+"${CODEX_LAST_MSG_ARGS[@]}"} < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR" &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and codex
   # down with it (BL-0420 rail); see _acct_forward.
   _ACCT_CHILD=$!
@@ -4738,6 +4766,152 @@ fi
 
 
 # --- parse verdict (fail-closed and fail-toward-block) ---
+# --last-message (opt-in): narrow PARSE_INPUT to the engine's LAST message only, then run
+# the unchanged locator + validate_review_block below. Never falls back to an earlier
+# message when the last one has no usable frame, and never widens the verdict vocabulary.
+if [ "$LAST_MESSAGE" -eq 1 ]; then
+  _lm_sidecar_written=0
+  if [ -n "$CODEX_LAST_MSG_FILE" ] && [ -f "$CODEX_LAST_MSG_FILE" ] \
+     && [ "$(cat "$CODEX_LAST_MSG_FILE" 2>/dev/null)" != "__LAST_MESSAGE_UNWRITTEN__" ]; then
+    _lm_sidecar_written=1
+  fi
+  if [ "$_lm_sidecar_written" -eq 1 ]; then
+    PARSE_INPUT="$CODEX_LAST_MSG_FILE"
+  else
+    LAST_MESSAGE_FILE="$(mktemp -t dispatch-review-lastmsg-parse-XXXXXX)"
+    if node -e '
+const fs = require("fs");
+const inPath = process.argv[1], outPath = process.argv[2], begin = process.argv[3], end = process.argv[4] || "";
+let raw = "";
+try { raw = fs.readFileSync(inPath, "utf8"); } catch (_e) { process.exit(1); }
+let out = null;
+
+function textBlocks(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  const parts = [];
+  for (const b of content) {
+    if (typeof b === "string") parts.push(b);
+    else if (b && b.type === "text" && typeof b.text === "string") parts.push(b.text);
+  }
+  return parts.join("\n");
+}
+function eventText(ev) {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return null;
+  if (ev.type === "item.completed" && ev.item && ev.item.type === "agent_message" && typeof ev.item.text === "string") return ev.item.text;
+  if (ev.type === "agent_message") {
+    if (typeof ev.text === "string") return ev.text;
+    if (typeof ev.message === "string") return ev.message;
+  }
+  if (ev.msg && typeof ev.msg === "object" && ev.msg.type === "agent_message") {
+    if (typeof ev.msg.message === "string") return ev.msg.message;
+    if (typeof ev.msg.text === "string") return ev.msg.text;
+  }
+  if (ev.type === "assistant" && ev.message) {
+    const t = textBlocks(ev.message.content);
+    if (t !== null) return t;
+  }
+  if (ev.role === "assistant") {
+    const t = textBlocks(ev.content);
+    if (t !== null) return t;
+  }
+  if (ev.message && typeof ev.message === "object" && ev.message.role === "assistant") {
+    const t = textBlocks(ev.message.content);
+    if (t !== null) return t;
+  }
+  if (ev.type === "result" && typeof ev.result === "string") return ev.result;
+  if (ev.type === "text" && ev.part && typeof ev.part.text === "string") return ev.part.text;
+  return null;
+}
+
+const trimmed = raw.trim();
+if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+  try {
+    const j = JSON.parse(trimmed);
+    if (Array.isArray(j)) {
+      for (const ev of j) {
+        if (typeof ev === "string") out = ev;
+        else { const t = eventText(ev); if (t !== null) out = t; }
+      }
+    } else if (j && typeof j === "object") {
+      const t = eventText(j);
+      if (t !== null) out = t;
+      else if (typeof j.response === "string") out = j.response;
+    }
+  } catch (_e) {}
+}
+
+const lines = raw.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+const sectionNames = new Set(["codex", "assistant", "user", "exec", "thinking", "tokens used"]);
+const inFrame = new Array(lines.length).fill(false);
+let frameDepth = 0;
+for (let i = 0; i < lines.length; i += 1) {
+  if (lines[i] === begin) { inFrame[i] = true; frameDepth += 1; }
+  else if (lines[i] === end) { inFrame[i] = true; if (frameDepth > 0) frameDepth -= 1; }
+  else if (frameDepth > 0) inFrame[i] = true;
+}
+let lastHdr = -1;
+for (let i = 0; i < lines.length; i += 1) {
+  const t = lines[i].trim();
+  if ((t === "codex" || t === "assistant") && !inFrame[i]) lastHdr = i;
+}
+
+// Sectioned transcript (codex/assistant sections): the LAST section is the last message.
+// Taking it first is what makes a frameless final message fail closed instead of falling
+// back to the frame from an earlier section.
+if (out === null && lastHdr >= 0) {
+  const body = [];
+  let inside = false;
+  for (let i = lastHdr + 1; i < lines.length; i += 1) {
+    if (lines[i] === begin) inside = true;
+    else if (lines[i] === end) inside = false;
+    if (!inside && sectionNames.has(lines[i].trim())) break;
+    body.push(lines[i]);
+  }
+  while (body.length && body[body.length - 1].trim() === "") body.pop();
+  if (body.length >= 2 && body[body.length - 2].trim() === "tokens used" && /^[\d,]+$/.test(body[body.length - 1].trim())) {
+    body.splice(body.length - 2, 2);
+  }
+  out = body.join("\n");
+}
+
+let lastBegin = -1;
+for (let i = 0; i < lines.length; i += 1) if (lines[i] === begin) lastBegin = i;
+
+if (out === null && lastBegin >= 0) {
+  const tail = lines.slice(lastBegin);
+  while (tail.length && tail[tail.length - 1].trim() === "") tail.pop();
+  if (tail.length >= 2 && tail[tail.length - 2].trim() === "tokens used" && /^[\d,]+$/.test(tail[tail.length - 1].trim())) {
+    tail.splice(tail.length - 2, 2);
+  }
+  out = tail.join("\n");
+}
+
+if (out === null) {
+  let lastText = null;
+  for (const line of raw.split("\n")) {
+    const s = line.trim();
+    if (!s.startsWith("{")) continue;
+    let ev;
+    try { ev = JSON.parse(s); } catch (_e) { continue; }
+    const t = eventText(ev);
+    if (t !== null) lastText = t;
+  }
+  if (lastText !== null) out = lastText;
+}
+
+if (out === null) out = raw;
+if (out.length && !out.endsWith("\n")) out += "\n";
+fs.writeFileSync(outPath, out);
+' "$PARSE_INPUT" "$LAST_MESSAGE_FILE" "$BEGIN" "$END"; then
+      PARSE_INPUT="$LAST_MESSAGE_FILE"
+    else
+      rm -f "$LAST_MESSAGE_FILE"; LAST_MESSAGE_FILE=""
+      emit_no_verdict "last-message extraction failed — capture unreadable"
+    fi
+  fi
+fi
+
 # Recheck callers own a narrower answer schema (fixed/not_fixed by blocker id). Keep
 # the dispatcher responsible for runner setup and transport, but do not route that
 # JSON through the ordinary findings/verdict format parser.

@@ -8,12 +8,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const lib = require('./context-budget-lib.js');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const LEAK = ['', 'home', 'bob'].join('/'); // a path the leak scan rejects, built so the file itself holds none
 const HOOK = path.join(__dirname, 'state-checkpoint.js');
 
 function box({ operator = 'ok', cacheRead = 150000 } = {}) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-cycle-'));
+  const d = mkTestTmp('ckpt-cycle-');
   const home = path.join(d, 'home'); fs.mkdirSync(home);
   const budget = path.join(d, 'budget'); fs.mkdirSync(budget);
   const sid = 'sess-cycle';

@@ -228,18 +228,24 @@
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_TEST_GATE_CMD  trusted space-split Bash template (like REGATE_CMD),
 #                       replaces the affected-suites gate when set non-empty: the tests
-#                       step runs `timeout $TIMEOUT_TESTS <cmd>` inside the run worktree
+#                       step runs `timeout $TIMEOUT_TEST_GATE <cmd>` inside the run worktree
 #                       with GATE_WORKTREE=<run worktree> and GATE_BASE=<base> in env and
 #                       no argument appended. The template is expanded after both are set,
 #                       so a single-quoted config value may name $GATE_BASE / $GATE_WORKTREE
 #                       (fleet: `bash deploy/gate-select.sh --base "$GATE_BASE"`). The gate's rc is authoritative: the --known-red
 #                       deduction never runs under it, rc!=0 goes red through the generic
-#                       path with the gate's own rc, and an unresolvable first word
+#                       path with the gate's own rc (5 is reserved for hot_path and becomes 1), and an unresolvable first word
 #                       (command -v or an existing executable path) finishes red with
 #                       reason test_gate_cmd_not_found. When no gate is configured and the
 #                       default gate's selection is empty, the run is red (exit 1
 #                       unchanged) and prints one explicit "no test gate configured: ..."
 #                       line on stderr and in the detail.
+#   TICKET_RUN_TEST_GATE_TIMEOUT  seconds the custom gate above may run (positive integer,
+#                       default 900: a repo gate with a 600s budget of its own must fit;
+#                       anything else falls back to 900). Only the custom gate reads it;
+#                       the default affected-suites gate keeps TIMEOUT_TESTS (300s). A
+#                       caller wrapping the whole closeout (lane-launch timeouts.closeout)
+#                       has to be longer than review + this.
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_LAND_HOSTS / TICKET_RUN_LAND_KIND / TICKET_RUN_LAND_NEXT
 #                       when set, forwarded to land-branch as --hosts/--kind/--next for the
@@ -339,6 +345,9 @@ WRITE_OUTBOX_JS="${AUTOPILOT_FLEET_WRITE_OUTBOX_JS:-$SELF_DIR/lib/fleet-write-ou
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
 TIMEOUT_TESTS=300
+# Custom test gate only (TICKET_RUN_TEST_GATE_CMD); see the header.
+TIMEOUT_TEST_GATE="${TICKET_RUN_TEST_GATE_TIMEOUT:-900}"
+[[ "$TIMEOUT_TEST_GATE" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_TEST_GATE" -ge 1 ] || TIMEOUT_TEST_GATE=900
 TIMEOUT_GIT=120
 TIMEOUT_LIVE=300
 
@@ -2276,6 +2285,9 @@ close_merged_ticket() { # — called with the terminal; fires only on a merged, 
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
+  # Exit 5 means hot_path and nothing else (callers defer on it). A red test gate hands
+  # its own rc through, so a gate that exits 5 is reported as 1; detail keeps tests_rc.
+  if [ "$rc" = 5 ] && [ "$terminal" != "hot_path" ]; then rc=1; fi
   # A --live readback runs on EVERY terminal path (merged, failed, skipped): it reads
   # what is actually live, independent of whether this run's merge succeeded.
   if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ]; then
@@ -2316,10 +2328,62 @@ finish() { # terminal exit_code [extra_json_object]
   close_merged_ticket "$terminal"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
+  # The chair wake-up (Fleet-Task 01MB4VD4YYQT2SYS22A3ZNQSYR): the ticket comment above is a
+  # record nobody is paged for, so a FINAL conclusion also sends the chair ONE fleet message.
+  # stdout is already spent (the state JSON went out above) and this must never move rc.
+  wake_chair_after_review "$terminal" || true
   # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:
   # a refill failure must not rewrite rc or the state file.
   trigger_refill_after_terminal || true
   exit "$rc"
+}
+
+# wake_chair_after_review <terminal> — one fleet MESSAGE to the project chair through
+# lib/review-wake.js when this run reached a FINAL review conclusion. The comment is the
+# record; the message is the wake-up. Nothing here merges, pushes or closes.
+#
+# Skipped when: no ticket (FLEET_TASK empty), the run never reviewed anything (LAST_REVIEW is
+# still the "-:-" default and this is not a --from-branch run, which starts AT review), the
+# head is not a 40-hex sha, or AUTOPILOT_TICKET_RUN_NO_COMMENT=1 (the caller already asked
+# for a quiet run — the same switch that suppresses every other comment here).
+#
+# 可收 (accept) only for merged and hot_path; every other terminal is 要人處理 (human). The
+# review receipt path rides as the review file, and the CLI's own JSON goes to /dev/null:
+# finish()'s stdout is exactly the state record and stays that way.
+wake_chair_after_review() { # <terminal>
+  local terminal="$1"
+  [ -n "${FLEET_TASK:-}" ] || return 0
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  # "-:-" is the "nothing was reviewed" default; --from-branch starts at review, so it counts
+  # even before a receipt exists.
+  if [ "${FROM_BRANCH:-0}" -ne 1 ] && [ "${LAST_REVIEW:--:-}" = "-:-" ]; then return 0; fi
+  # resolve_tip sets HEAD_SHA before any review, so it names the reviewed commit; a branch tip
+  # read now could already have moved past it.
+  local head="${HEAD_SHA:-${COMMIT:-}}"
+  if [ "${#head}" -ne 40 ]; then echo "ticket-run: 主席沒叫：查不到提交（task $FLEET_TASK）" >&2; return 0; fi
+  case "$head" in *[!0-9a-fA-F]*) return 0 ;; esac
+  local script="$SELF_DIR/lib/review-wake.js"
+  [ -r "$script" ] || return 0
+  # LAST_REVIEW is "<receipt 路徑>:<verdict>"; the message carries the path, not the verdict.
+  local review="${LAST_REVIEW:--:-}"
+  review="${review%:*}"
+  [ "$review" = "-" ] && review=""
+  local conclusion next
+  case "$terminal" in
+    merged)   conclusion=accept; next="已併入，做讀回驗收" ;;
+    hot_path) conclusion=accept; next="已審過，排班車併" ;;
+    *)        conclusion=human;  next="看審查檔，決定重派或改任務書" ;;
+  esac
+  node "$script" \
+    --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
+    --task "$FLEET_TASK" \
+    --branch "${BRANCH:-}" \
+    --head "$head" \
+    --conclusion "$conclusion" \
+    --verdict "$terminal" \
+    --review-file "$review" \
+    --next "$next" >/dev/null || true
+  return 0
 }
 
 # After a terminal --out write: one setsid background `--target` round when
@@ -2568,7 +2632,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       [ "$lane_now" -lt "$lane_deadline" ] || break
     fi
     # stdout is the result document; stderr is the log. Never parse stderr.
-    timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+    AUTOPILOT_REVIEW_BY_CALLER=1 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
     IMPL_RC=$?
     IMPL_ENDED="$(now_iso)"
     # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
@@ -2836,6 +2900,26 @@ escalate_finish() { # detail-json
   finish "escalated" 3 "$1"
 }
 
+# clean_tip_ahead_of_base — print $BRANCH's tip when it holds commits $BASE lacks (the base may
+# have advanced since the branch was cut) and neither the attempt's worktree nor any holding
+# the branch has uncommitted work; rc 1 otherwise, including when git cannot say.
+clean_tip_ahead_of_base() {
+  local tip ahead held wt dirty
+  tip="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || return 1
+  git_t merge-base "$BASE" "$tip" >/dev/null 2>&1 || return 1
+  ahead="$(git_t rev-list --count "$BASE..$tip" 2>/dev/null)" || return 1
+  [ "$ahead" -gt 0 ] || return 1
+  held="$(git_t worktree list --porcelain 2>/dev/null \
+    | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b{print w}')" || return 1
+  while IFS= read -r wt; do
+    [ -n "$wt" ] && [ -d "$wt" ] || continue
+    dirty="$(timeout "$TIMEOUT_GIT" git -C "$wt" status --porcelain --untracked-files=all -- . \
+      ':(exclude).autopilot-worktree' ':(exclude).autopilot-worktree.lock' 2>/dev/null)" || return 1
+    [ -z "$dirty" ] || return 1
+  done <<<"$WORKTREE"$'\n'"$held"
+  printf '%s' "$tip"
+}
+
 retry_noop() { # active brief
   # depth0-E: status=no_op is NOT a failure — the implementer judged the work already done
   # or refused it. One re-dispatch on the partner seat of the local<->terra pair, after one
@@ -2869,6 +2953,19 @@ retry_noop() { # active brief
   # retry cap requires to stay terminal impl_failed sailed on toward review/tests/merge.
   # Every round-1/round-2 ladder entry clears it before impl/retry (see the reset lines);
   # a flag that survives into the next round is the stale case this guards.
+  # A round-1 re-dispatch on a reused branch that answers already_equivalent while the branch
+  # already holds commits (an earlier attempt died after committing) has that tip as its
+  # delivery: review it now; asking the partner seat could only lose the commit.
+  local tip
+  if [ "$ROUNDS" -eq 1 ] && [ "$IMPL_REDISPATCH" -eq 1 ] && [ "$IMPL_STATUS" = "no_op" ] \
+      && [ "$NOOP_KIND" = "already_equivalent" ] && tip="$(clean_tip_ahead_of_base)"; then
+    IMPL_NOOP_EQUIVALENT=1
+    COMMIT="$tip"
+    completion_open_row "$COMMIT"
+    intake_comment "handin" "${tip:0:12}" "-" "-" "-" "-" "ticket" \
+      --detail "no_op kind=already_equivalent 分支已有提交，拿尖端進審查與合併"
+    return 0
+  fi
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
     NOOP_KIND="${NOOP_KIND:-unclassified}"
     intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
@@ -4098,12 +4195,18 @@ if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
     ' "$TICKET_RUN_TEST_GATE_CMD")"
   fi
 fi
+# AUTOPILOT_MODS_REAL_CLAUDE (mods/lib/real-claude-env.sh) is passed through unchanged to the suites;
+# unset or empty keeps the sentinel claude (rc 97) behaviour.
+mods_real_claude="${AUTOPILOT_MODS_REAL_CLAUDE:-}"
+if [ -n "$mods_real_claude" ]; then
+  export AUTOPILOT_MODS_REAL_CLAUDE="$mods_real_claude"
+fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from
   # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /
   # GATE_BASE in env. The default suites gate never runs.
   ( cd "$RUN_WT" && GATE_WORKTREE="$RUN_WT" GATE_BASE="$BASE" \
-      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
+      timeout "$TIMEOUT_TEST_GATE" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
 else
   ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 fi

@@ -2,6 +2,7 @@
 // isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('./lib/test-tmp').isolateTmp('eqtl-');
 
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // # RED at 572041858: AssertionError [ERR_ASSERTION]: implementer truncated undecided sitting is no_verdict / actual 'failed' expected 'no_verdict' at engine-qualify-truncated-locked.test.js:38 via line 300.

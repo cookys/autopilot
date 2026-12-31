@@ -17,7 +17,5 @@
   "test-runner",
   "work-order-adopt"
  ],
- "opt_in_sub_stems": {
-  "subagent-refill-hint": "subagent-refill"
- }
+ "opt_in_sub_stems": {}
 }

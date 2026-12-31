@@ -332,12 +332,15 @@ refill_optin_status_line() { # <status> <file>
 # fleet_show_row <id> — prints the parsed `fleet task show` row (object or
 # {task: object}) as one JSON object, or nothing when the read fails.
 fleet_show_row() {
-  timeout 20 "$FLEET" task show "$1" --json 2>/dev/null | node -e '
+  local raw="" fleet_rc=0
+  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || fleet_rc=$?
+  printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
       try { process.stdout.write(JSON.stringify(JSON.parse(s.slice(start, end + 1)))); } catch {}
-    });'
+    });' || return
+  return "$fleet_rc"  # a complete answer is still printed; the caller sees fleet's own exit code
 }
 
 # fleet_approvals_row <id> — prints {"status":"ok","approvals":[...]} or
@@ -1171,6 +1174,12 @@ a3b_chain_key_alias() {
   esac
 }
 
+# impl_is_takeover_skip — the chain walk must not hand a never-started run back to the same seat
+# (resolve_takeover_engine sets TAKEOVER_SKIP; empty everywhere else).
+impl_is_takeover_skip() {
+  [ -n "${TAKEOVER_SKIP:-}" ] && [ "${impl_runner:-}/${impl_model:-}" = "$TAKEOVER_SKIP" ]
+}
+
 resolve_a3b_fallback() {
   local keys="" key="" chain_json="" alias_key="" tried=""
   chain_json="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null)" || chain_json=""
@@ -1217,14 +1226,14 @@ resolve_a3b_fallback() {
       continue
     fi
     case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac
-    if resolve_engine "$key" && ! impl_is_local_a3b; then
+    if resolve_engine "$key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
     # The key is a family the resolver does not serve as-is: retry it through the routing-table
     # engine key that actually exists (grok -> cursor, the grok-4.7-low seat). An unmapped key
     # (agy, glm) is retired as-is — no other alias is ever injected.
     if alias_key="$(a3b_chain_key_alias "$key")" && [ -n "$alias_key" ] \
-       && resolve_engine "$alias_key" && ! impl_is_local_a3b; then
+       && resolve_engine "$alias_key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
   done <<< "$keys"
@@ -1234,7 +1243,7 @@ resolve_a3b_fallback() {
   case " $tried " in
     *" cursor "*) : ;; # already refused through the chain itself; no duplicate resolve
     *) tried="${tried:+$tried }cursor"
-       if resolve_engine cursor && ! impl_is_local_a3b; then
+       if resolve_engine cursor && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
          return 0
        fi ;;
   esac
@@ -1662,7 +1671,7 @@ pinned_verdict_run() {
       if (!manual) {
         if (lr.status === "missing") process.stderr.write("refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped\n");
         else if (lr.status === "unreadable") process.stderr.write("refill: refill-ok list unreadable; unmarked tickets skipped\n");
-        else if (lr.status === "bad_format") process.stderr.write("refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
+        else if (lr.status === "bad_format") process.stderr.write(lr.held ? "refill: refill-ok list holds unmarked tickets on purpose (HOLD-UNMARKED); unmarked tickets skipped\n" : "refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
       }
       const history = [];
       try {
@@ -1670,7 +1679,7 @@ pinned_verdict_run() {
           try { const r = JSON.parse(line); if (r && r.task === process.argv[3] && r.reason) history.push(r.reason); } catch {}
         }
       } catch {}
-      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]) };
+      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, repoRoot: process.argv[10] || "", queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]), waitShow: (q) => { try { const r = require("child_process").spawnSync(process.argv[8], ["task", "show", q.task_id, "--json"], { encoding: "utf8", timeout: 20000 }); if (!r || r.status !== 0) return null; const out = typeof r.stdout === "string" ? r.stdout : ""; if (!out.trim()) return null; const a = out.indexOf("{"); const b = out.lastIndexOf("}"); if (a === -1 || b <= a) return null; return JSON.parse(out.slice(a, b + 1)); } catch { return null; } } };
       const v = elig.pinnedEligibility(shownRaw, queueRow, ctx);
       if (v.ok) { process.stdout.write("ok"); return; }
       if (v.reason !== "state_waiting" && v.reason !== "state_not_pickable" && v.reason !== "waiting_on") {
@@ -1682,7 +1691,7 @@ pinned_verdict_run() {
       else if (v.reason === "self_opened_recent") extra = v.ageMin || "";
       else extra = v.detail || "";
       process.stdout.write(v.reason + "\t" + extra);
-    });' "$REFILL_ELIGIBILITY_JS" "$qrow" "$id" "$manual" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" <<<"$show_json"
+    });' "$REFILL_ELIGIBILITY_JS" "$qrow" "$id" "$manual" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REPO_ROOT" <<<"$show_json"
 }
 
 # A version that already completed or failed confirmed stays settled — the same
@@ -1823,7 +1832,7 @@ if [ -n "$TARGET" ]; then
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
         // readable, everything else is unreadable.
         const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+        const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1858,7 +1867,7 @@ if [ -n "$TARGET" ]; then
         // id<TAB>mark<TAB>revision: mark first (never empty on an ok verdict)
         // so an EMPTY revision cannot collapse into it under IFS=tab read.
         for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -2291,7 +2300,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
     // readable, everything else is unreadable.
     const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+    const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
@@ -2317,7 +2326,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
@@ -2441,7 +2450,8 @@ if [ "${classify_action:-}" = "candidate" ]; then
   else
     # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
     # An unreadable body simply has no engine line and falls to the default seat.
-    engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
+    engine_raw="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || engine_raw=""
+    engine_body="$(printf '%s' "$engine_raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         let j; try { j = JSON.parse(s); } catch { process.exit(0); }
         if (!j || typeof j !== "object") process.exit(0);
@@ -2797,6 +2807,35 @@ mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs d
 out_file="$out_dir/refill-$pick_id.json"
 rm -f "$out_file" || { echo "dispatch-refill: cannot clear old output: $out_file" >&2; exit 1; }
 
+# ---- 6-pre. start evidence + execution lease (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N) -------------------
+# Switch AUTOPILOT_REFILL_START_LEASE (unset: on only in the fleet repo). On, ticket-run runs under
+# scripts/refill-start-supervise.js: it holds `fleet task exec-lease` while the run is in flight and,
+# when the engine never started (no evidence, old process confirmed stopped), hands the ticket to the
+# next seat of the fallback chain once. Off, both arrays stay empty and the argv below is unchanged.
+# A ticket that named its engine is never handed over.
+sup=()        # first attempt
+sup_retry=()  # the a3b retreat: lease only, no further hand-over
+start_supervisor="$SELF_DIR/refill-start-supervise.js"
+if [ -r "$start_supervisor" ] && node "$start_supervisor" enabled --repo-root "$REPO_ROOT"; then
+  sup_retry=(node "$start_supervisor" run --task "$pick_id" --seat "$SEAT" --repo-root "$REPO_ROOT"
+    --branch "$branch" --out "$out_file" --runs-dir "$out_dir" --fleet "$FLEET" --rotation-fd "$rotation_fd"
+    ${AUTOPILOT_REFILL_START_EVIDENCE_SECS:+--evidence-secs "$AUTOPILOT_REFILL_START_EVIDENCE_SECS"}
+    ${AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS:+--heartbeat-secs "$AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"})
+  sup=("${sup_retry[@]}")
+  if [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ]; then
+    _o_runner="$impl_runner" _o_model="$impl_model" _o_endpoint="$impl_endpoint" _o_local="${impl_local:-}"
+    TAKEOVER_SKIP="$impl_runner/$impl_model"
+    if resolve_a3b_fallback; then
+      sup+=(--alt-runner "$impl_runner" --alt-model "$impl_model" ${impl_endpoint:+--alt-endpoint "$impl_endpoint"})
+    fi
+    TAKEOVER_SKIP=""
+    impl_runner="$_o_runner" impl_model="$_o_model" impl_endpoint="$_o_endpoint" impl_local="$_o_local"
+  fi
+  sup+=(--)
+  sup_retry+=(--)
+fi
+rm -f "$out_file.takeover"
+
 if [ "$FOREGROUND" -eq 1 ]; then
   # ---- 6a. foreground dispatch: run ticket-run in-process, wait for it, return its rc --------------
   # The courier-lease transfer layer (scripts/refill-adapter.sh) runs the whole leased ticket in the
@@ -2872,7 +2911,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-    setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -2887,12 +2926,12 @@ if [ "$FOREGROUND" -eq 1 ]; then
   # fires ONLY on the exact local a3b identity AND a structured engine_unavailable terminal field
   # of the run's --out. A named engine_req stays blocked; do not substitute.
   if [ "$fg_rc" -ne 0 ] && impl_is_local_a3b && [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ] \
-     && out_engine_unavailable "$out_file"; then
+     && [ ! -e "$out_file.takeover" ] && out_engine_unavailable "$out_file"; then
     if resolve_a3b_fallback; then
       rm -f "$out_file"
       AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
         AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-        setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+        setsid ${sup_retry[@]+"${sup_retry[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
         ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -3024,7 +3063,7 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   # kill and the lease outcome would never fire. Run ticket-run as a CHILD, record its pid, wait
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q AUTOPILOT_SESSION_MODE_DIR=%q' "$rotation_fd" "$bg_mode_dir"
-  printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+  printf ' %q' setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"}
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"

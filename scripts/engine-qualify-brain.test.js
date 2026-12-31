@@ -8,6 +8,7 @@
 // from claim-vs-receipt contradictions; campaign position from the harness-echoed
 // action_receipts); deviant modes prove each family line and each fail-closed
 // outcome can fire end-to-end through the real sandbox transport.
+require('./lib/test-tmp').isolateTmp('eqb-');
 
 const assert = require('assert');
 const crypto = require('crypto');

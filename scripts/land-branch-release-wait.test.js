@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('lbrw-');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/land-branch-release-wait.test.js
 // Pushed and unpushed merges never register a release wait, including on fleet

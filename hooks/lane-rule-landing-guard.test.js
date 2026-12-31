@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('lrlg-');
 process.env.AUTOPILOT_FLEET_READ_CACHE = '0'; // these fixtures rewrite their fake fleet between reads of one task
 
 // The lane-rule-landing-guard hook retired (batch-C teardown 2026-12-25): these cases now test the

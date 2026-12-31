@@ -28,7 +28,10 @@
 #    closeout_ok once the adapter marker was gone. no_ticket is terminal manual
 #    handling: the adapter exits 1 so the dispatcher's receipt records
 #    closeout_failed, never a clean closeout.
-#    Exit 0 on a completed closeout (including a skipped receipt); non-zero on a
+#    ticket-run rc=5 (terminal hot_path: reviewed and tested, merge left for the
+#    train) is a DEFERRED closeout, not a failure: adapter receipt `deferred`
+#    with reason hot_path, exit 0, worktree kept.
+#    Exit 0 on a completed or deferred closeout (including a skipped receipt); non-zero on a
 #    failed closeout — the dispatcher records closeout_rc in its own receipt and
 #    the dispatcher's stdout JSON/exit are never rewritten.
 #
@@ -228,6 +231,15 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
         --phase lane-end --integration-ref "${BASE#origin/}" >/dev/null 2>&1 || true
     fi
     write_receipt ok
+    exit 0
+  fi
+  # rc=5 is ticket-run's hot_path terminal: nothing failed, the merge waits for the
+  # train. A non-zero exit here would record closeout_failed, which makes
+  # lane-launch refuse every later dispatch of this task+branch. No residue
+  # closeout: the candidate is not merged yet, so the worktree stays.
+  if [ "$tr_rc" = 5 ]; then
+    echo "lane-pipe after-run: ticket-run exited 5 (hot_path) — merge deferred" >&2
+    write_receipt deferred ",\"reason\":\"hot_path\",\"ticket_run_rc\":5"
     exit 0
   fi
   # A non-zero ticket-run keeps its own --out terminal state; this adapter

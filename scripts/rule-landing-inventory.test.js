@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const inv = require('./rule-landing-inventory.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'rule-landing-inventory.js');
 const RULES = [
@@ -16,7 +17,7 @@ const RULES = [
 ].join('\n');
 
 function mkRepo({ wireLanded = true, wireUnwired = false } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-'));
+  const root = mkTestTmp('rli-');
   fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(root, 'CLAUDE.md'), `# Rules\n${RULES}\n`);
@@ -84,7 +85,7 @@ test('ownerFor: CODEOWNERS wins, then path map, else PM', () => {
 
 test('memory dir is scanned only when given; MEMORY.md skipped; owner PM', () => {
   const root = mkRepo();
-  const mem = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-mem-'));
+  const mem = mkTestTmp('rli-mem-');
   fs.writeFileSync(path.join(mem, 'a.md'), '- 一律先問 PM\n');
   fs.writeFileSync(path.join(mem, 'MEMORY.md'), '- 一律索引\n');
   assert.equal(inv.buildReport({ root }).counts.total, 3);
@@ -102,7 +103,7 @@ function fakeFleet(dir, tasksFile) {
 
 test('--open-tickets: dedup across runs, closed ticket allows a new one, lookup failure opens nothing', () => {
   const root = mkRepo();
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-f-'));
+  const d = mkTestTmp('rli-f-');
   const tasks = path.join(d, 'tasks.json');
   fs.writeFileSync(tasks, '[]');
   const f = fakeFleet(d, tasks);
@@ -131,7 +132,7 @@ test('--open-tickets: dedup across runs, closed ticket allows a new one, lookup 
 
 test('default is dry-run: no fleet call at all', () => {
   const root = mkRepo();
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-f-'));
+  const d = mkTestTmp('rli-f-');
   fs.writeFileSync(path.join(d, 't.json'), '[]');
   const f = fakeFleet(d, path.join(d, 't.json'));
   const r = spawnSync('node', [SCRIPT, '--root', root, '--json'], { env: { ...process.env, FLEET_BIN: f.bin, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl'), AUTOPILOT_PATROL_ROLLUP_STATE: path.join(d, 'rollup.json') }, encoding: 'utf8' });
@@ -141,7 +142,7 @@ test('default is dry-run: no fleet call at all', () => {
 });
 
 test('C1: own error exits 0 and notifies patrol', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rli-f-'));
+  const d = mkTestTmp('rli-f-');
   const r = spawnSync('node', [SCRIPT, '--bogus'], { env: { ...process.env, AUTOPILOT_STOP_AUDIT: path.join(d, 'a.jsonl'), AUTOPILOT_PATROL_NOTICES: path.join(d, 'p.jsonl'), AUTOPILOT_PATROL_ROLLUP_STATE: path.join(d, 'rollup.json') }, encoding: 'utf8' });
   assert.equal(r.status, 0);
   const row = JSON.parse(fs.readFileSync(path.join(d, 'p.jsonl'), 'utf8').trim().split('\n')[0]);

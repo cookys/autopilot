@@ -19,12 +19,13 @@ const { readLines, headHashOf, HINT_MIN_BYTES } = require('../src/status/events/
 const cost = require('../src/status/events/sources/cost');
 const decision = require('../src/status/events/sources/decision');
 const runledger = require('../src/status/events/sources/runledger');
+const { mkTestTmp } = require('./lib/test-tmp');
 const { buildFixture, goldenEvents, sha256hex } = fixtureLib;
 
 const cleanup = [];
 test.after(() => { for (const dir of cleanup) { try { fs.chmodSync(dir, 0o700); } catch (_e) { /* gone */ } fs.rmSync(dir, { recursive: true, force: true }); } });
 function tmp() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-tail-'));
+  const dir = mkTestTmp('status-events-tail-');
   cleanup.push(dir);
   return dir;
 }

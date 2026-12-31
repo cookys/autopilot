@@ -9,6 +9,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isolateTmp } = require('../test-tmp');
+isolateTmp('hpc-');
 const common = require('./common.js');
 const worker = require('./worker.js');
 const pm = require('./pm.js');

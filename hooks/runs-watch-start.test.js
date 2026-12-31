@@ -5,6 +5,7 @@
 //     cannot be opened, an explicit live dir refused), so the next hook and the band read the same reason;
 //   * two sessions starting at once: the loser never overwrites the winner's record and is never reported as a failure.
 // Each row has a negative control: a copy of the plugin with that one line broken must fail the same checks.
+require('../scripts/lib/test-tmp').isolateTmp('rws-');
 
 const test = require('node:test');
 const assert = require('node:assert');

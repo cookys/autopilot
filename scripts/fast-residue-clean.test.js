@@ -151,6 +151,15 @@ test('clean pushed clone is deleted with --delete', (t) => {
   assert.ok(summary.freedBytes > 0);
 });
 
+test('one borrower re-scan covers a batch instead of one per item', (t) => {
+  const base = makeBase(t);
+  const cs = ['c1', 'c2', 'c3'].map((n) => clone(base, n));
+  const { summary } = runCleanDelete(base, [], {}, t);
+  assert.equal(summary.deleted, 3);
+  assert.equal(summary.borrowRescans, 1);
+  for (const c of cs) assert.equal(fs.existsSync(c), false);
+});
+
 test('clean pushed worktree is deleted with --delete', (t) => {
   const base = makeBase(t);
   const main = clone(base, 'main1');
@@ -272,6 +281,24 @@ keepTest('nested repo is kept', (base) => {
   git(['init', '-b', 'main', nested], nested);
   return c;
 });
+
+// Ignored build dirs pass the cleanliness check, so only the nested-repo check can keep the clone.
+for (const [what, linked] of [['objects', 'objects'], ['refs', 'refs'], ['dangling objects', 'objects']]) {
+  test(`nested bare repo with symlinked ${what} is kept`, (t) => {
+    const base = makeBase(t);
+    const c = clone(base, 'outer');
+    const inner = path.join(c, 'target', 'salvage.git');
+    fs.mkdirSync(path.dirname(inner));
+    git(['init', '--bare', '-b', 'main', inner], c);
+    const store = path.join(base.base, `store-${linked}`);
+    fs.renameSync(path.join(inner, linked), store);
+    fs.symlinkSync(what.startsWith('dangling') ? `${store}-gone` : store, path.join(inner, linked));
+    fs.appendFileSync(path.join(c, '.git', 'info', 'exclude'), 'target/\n');
+    const { list } = runCleanDelete(base, [], {}, t);
+    assert.equal(fs.existsSync(inner), true, 'inner repo must survive --delete');
+    assert.equal(list.find((e) => e.path === c)?.reason, 'nested-repo');
+  });
+}
 
 keepTest('unreadable remote is kept as unknown', (base) => {
   const c = clone(base, 'clone1');
@@ -677,6 +704,95 @@ test('fixture pid list without pid 1 does not fail the run closed', (t) => {
 // end up holding the lock, and a lock that changed hands to a live holder
 // must never be deleted.
 
+// 01MB2KGM: one unreadable directory used to keep every candidate.
+const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+// Call before makeBase: hooks run in order, and makeBase's cleanup needs the modes back.
+function lockDirs(t) {
+  const dirs = [];
+  t.after(() => { for (const d of dirs) { try { fs.chmodSync(d, 0o755); } catch { /* gone */ } } });
+  return (dir) => { fs.mkdirSync(dir, { recursive: true }); dirs.push(dir); fs.chmodSync(dir, 0o000); };
+}
+
+test('an unreadable directory keeps only what it overlaps; the rest is still deleted', { skip: asRoot }, (t) => {
+  const lockDir = lockDirs(t);
+  const base = makeBase(t);
+  const good = clone(base, 'good');
+  const outer = clone(base, 'outer');
+  fs.writeFileSync(path.join(outer, '.git', 'info', 'exclude'), 'locked/\n');
+  const inner = path.join(outer, 'locked');
+  lockDir(inner);
+  const beside = path.join(base.scanRoot, 'beside-locked');
+  lockDir(beside);
+  const { summary, list } = runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(good), false, 'a readable clean clone is deleted');
+  assert.equal(fs.existsSync(outer), true, 'the clone holding the unreadable dir stays');
+  const kept = list.find((e) => e.path === outer);
+  assert.equal(kept.reason, 'scan-error');
+  assert.equal(kept.blockedBy, inner, 'the list names the directory that blocked it');
+  assert.equal(summary.deleted, 1);
+  assert.ok(summary.scanErrors.some((e) => e.path === beside && e.error === 'EACCES'));
+});
+
+test('a missing or unreadable borrow root still keeps everything', { skip: asRoot }, (t) => {
+  const lockDir = lockDirs(t);
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const locked = path.join(base.base, 'borrow-locked');
+  lockDir(locked);
+  for (const dir of [path.join(base.base, 'no-such-dir'), locked]) {
+    const { summary, list } = runCleanDelete(base, ['--borrow-root', dir], {}, t);
+    assert.equal(summary.deleted, 0);
+    assert.equal(list.find((e) => e.path === c).reason, 'scan-error');
+    assert.equal(fs.existsSync(c), true);
+  }
+});
+
+test('an unreadable alternates file still keeps everything (unknown victim)', { skip: asRoot }, (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const other = clone(base, 'other');
+  const alt = path.join(other, '.git', 'objects', 'info', 'alternates');
+  fs.writeFileSync(alt, path.join(c, '.git', 'objects') + '\n');
+  fs.chmodSync(alt, 0o000);
+  const { summary } = runCleanDelete(base, [], {}, t);
+  assert.equal(summary.deleted, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+function ageTree(dir, hours) {
+  const at = new Date(Date.now() - hours * 3600000);
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) ageTree(p, hours); else fs.lutimesSync(p, at, at);
+  }
+  fs.utimesSync(dir, at, at);
+}
+
+test('--skip-unreadable-foreign-procs-under: only under that dir, idle 24h, and never when the path is mentioned', { skip: asRoot }, (t) => {
+  const uid = process.getuid() + 1;
+  const cases = [
+    { name: 'old and under', deleted: 1 },
+    { name: 'written recently', hours: 2, deleted: 0 },
+    { name: 'outside the dir', under: 'elsewhere', deleted: 0 },
+    { name: 'command line names it', cmd: true, deleted: 0 },
+    { name: 'cwd inside it', cwd: true, deleted: 0 },
+    { name: 'flag absent', flag: false, deleted: 0 },
+  ];
+  for (const k of cases) {
+    const base = makeBase(t);
+    const c = clone(base, 'clone1');
+    ageTree(c, k.hours ?? 30);
+    const fix = makeProcFixture(t, { uids: { 4300: uid } });
+    fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00' + (k.cmd ? c + '\x00' : ''), cwd: k.cwd ? c : '/', root: '/', exe: '/bin/job', fdMode: 0o000 });
+    const flag = k.flag === false ? [] : ['--skip-unreadable-foreign-procs-under', k.under ? path.join(base.base, k.under) : base.scanRoot];
+    const { summary } = runCleanDelete(base, flag, fix.env, t);
+    assert.equal(summary.deleted, k.deleted, k.name);
+    assert.equal(fs.existsSync(c), k.deleted === 0, k.name);
+    if (k.deleted) assert.equal(summary.foreignProcsSkipped, 1);
+  }
+});
+
+
 const DEAD_PID = '2147483647'; // kill(pid, 0) -> ESRCH
 
 // acquireLock signals "held" with process.exit, which must not end the test
@@ -732,4 +848,79 @@ test('acquireLock preserves a replacement lock at its original path', (t) => {
     assert.match(r.stderr, /lock held|could not acquire/);
   } finally { fs.statSync = realStat; }
   assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
+});
+
+// --- incremental mode (--since-stamp / --max-depth) ---
+
+function runRawClean(base, extra = [], envExtra = {}, t = null) {
+  const env = { ...process.env, ...envExtra };
+  if (env.FRC_PROC_ROOT === undefined) env.FRC_PROC_ROOT = emptyProcRoot(t);
+  if (env.FRC_PROC_UIDS === undefined) env.FRC_PROC_UIDS = '{}';
+  return spawnSync(process.execPath, [
+    SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0', ...extra,
+  ], { encoding: 'utf8', timeout: 120000, env });
+}
+
+function readList(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+test('--since-stamp: fresh clone not listed until now moves 24h past its birth', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const stamp = path.join(base.base, 'stamp.txt');
+  const listOut = path.join(base.base, 'list.jsonl');
+  const first = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], {}, t);
+  assert.equal(first.summary.incremental, true);
+  assert.equal(typeof first.summary.elapsedMs, 'number');
+  assert.equal(first.summary.scanned, 0);
+  assert.equal(readList(listOut).length, 0);
+  assert.equal(fs.existsSync(c), true);
+
+  const future = Date.now() + 24.5 * 3600000;
+  const second = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(second.summary.scanned, 1);
+  const entry = readList(listOut).find((e) => e.path === c);
+  assert.ok(entry, 'clone must be listed in the window');
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'borrow-unchecked');
+  assert.equal(fs.existsSync(c), true, 'incremental mode never deletes');
+  assert.equal(fs.readFileSync(stamp, 'utf8').trim(), String(future));
+
+  // Same stamp again, now +1h: the window has slid past the birth.
+  const third = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], { FRC_NOW_MS: String(future + 3600000) }, t);
+  assert.equal(third.summary.scanned, 0);
+  assert.equal(readList(listOut).length, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('--since-stamp with --delete is a usage error and deletes nothing', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const r = runRawClean(base, ['--since-stamp', path.join(base.base, 'stamp.txt'), '--delete', '--audit', path.join(base.base, 'audit.jsonl')], {}, t);
+  assert.notEqual(r.status, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('--max-depth 1 hides a depth-2 clone, --max-depth 2 sees it', (t) => {
+  const base = makeBase(t);
+  const sub = path.join(base.scanRoot, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  const c = path.join(sub, 'clone1');
+  git(['clone', base.remote, c], base.base);
+  const future = Date.now() + 24.5 * 3600000;
+  const shallow = runClean(base, ['--since-stamp', path.join(base.base, 'stamp1.txt'), '--max-depth', '1', '--list-out', path.join(base.base, 'list1.jsonl')], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(shallow.summary.scanned, 0);
+  const deep = runClean(base, ['--since-stamp', path.join(base.base, 'stamp2.txt'), '--max-depth', '2', '--list-out', path.join(base.base, 'list2.jsonl')], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(deep.summary.scanned, 1);
+  assert.equal(readList(path.join(base.base, 'list2.jsonl'))[0].path, c);
+});
+
+test('--max-depth without --since-stamp is a usage error', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const r = runRawClean(base, ['--max-depth', '2'], {}, t);
+  assert.notEqual(r.status, 0);
+  assert.equal(fs.existsSync(c), true);
 });

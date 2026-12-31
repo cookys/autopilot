@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { isolateTmp } = require('./lib/test-tmp');
+isolateTmp('howr-');
 
 const WRITER = path.join(__dirname, 'handoff-write.js');
 const LEAK = ['', 'home', 'bob'].join('/'); // a path the leak scan rejects, built so the file holds none

@@ -25,6 +25,7 @@
 //   - reverting the count-bounded dead-holder wait turns (A1)/(A2) red;
 //   - reverting the endpoint-precheck reclassification turns (B1) red;
 //   - reverting the fleet-task concurrency clamp turns (C1) red.
+require('./lib/test-tmp').isolateTmp('eqil-');
 
 const assert = require('assert');
 const fs = require('fs');

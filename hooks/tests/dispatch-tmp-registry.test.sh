@@ -169,6 +169,17 @@ assert_file_exists "$(dirname "$WT")/extra" "d: extra file untouched"
 rm -f -- "$(dirname "$WT")/.tmp-owner.json" "$(dirname "$WT")/extra"; rmdir "$(dirname "$WT")" 2>/dev/null || true
 git -C "$SBX" branch -D feat/tmpreg-d2 >/dev/null 2>&1 || true
 
+# --- h: success closeout removes its own tree AND the registry-only outer ---
+# remove_own_worktree_after_release (no --keep-worktree) is the path an ordinary dispatch takes.
+REL_H="$TEST_TMP/release-h"; make_release "$REL_H" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-h.log"; : > "$TMP_OWNER_LOG"
+OUT="$(RUN_KEEP=0 run_dispatch "$REAL_SCRIPT" feat/tmpreg-h "$REL_H" TMP_OWNER_REAL_FORMAT=1)"; EXIT=$?
+assert_eq "$EXIT" "0" "h: dispatch succeeds"
+WT="$(wt_of "$OUT")"; assert_neq "$WT" "" "h: result names the worktree"
+assert_file_absent "$WT" "h: own worktree removed at closeout"
+assert_file_absent "$(dirname "$WT")" "h: registry-only outer removed at closeout"
+git -C "$SBX" branch -D feat/tmpreg-h >/dev/null 2>&1 || true
+
 # --- g1: flat (no fleet) removal keeps the empty WORKTREE_PARENT ---
 # _wt_tmp_registry_cleanup_outer used to rmdir any empty outer, deleting the
 # caller's parent. With no .tmp-owner.json it must stay.

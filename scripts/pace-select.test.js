@@ -4,6 +4,7 @@
  * Tests for scripts/lib/pace-reading.js, scripts/lib/routing-table.json#pace, and scripts/pace-select.js.
  * Run: node --test scripts/pace-select.test.js
  */
+require('./lib/test-tmp').isolateTmp('ps-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -4082,6 +4083,16 @@ test('three consecutive discards in the dispatch records stop the engine (negati
     assert.equal(res.engine, 'agy', 'the stopped codex is not picked');
     assert.equal(res.candidates.some((c) => c.engine === 'codex'), false,
       'the stopped codex is not among the pickable candidates');
+    // The live caller passes no clock: these old failures have expired, fresh ones have not.
+    const stoppedNow = () => selectEngine({ ...base, now: undefined, env: { AUTOPILOT_DISPATCH_RUNS_DIR: stoppedDir } })
+      .stopped.map((x) => x.engine);
+    assert.deepEqual(stoppedNow(), [], 'an old streak expires without an explicit clock');
+    fs.rmSync(stoppedDir, { recursive: true, force: true });
+    fs.mkdirSync(stoppedDir);
+    writeManifests(stoppedDir, ['f1', 'f2', 'f3'].map((id) => manifest({
+      run_id: id, final_status: 'failed', commit: '', ended_at: new Date(Date.now() - 60000).toISOString(),
+    })));
+    assert.deepEqual(stoppedNow(), ['codex'], 'a fresh streak still stops');
   } finally {
     fs.rmSync(stoppedDir, { recursive: true, force: true });
   }

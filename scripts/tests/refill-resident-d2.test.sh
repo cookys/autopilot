@@ -88,7 +88,7 @@ export AUTOPILOT_FLEET_BIN="$FAKE/fleet"
 export REFILL_SWEEP_BOARD_JS="$FAKE/board.js"
 export REFILL_SWEEP_CHECK_MERGED_JS="$FAKE/check.js"
 export REFILL_SWEEP_REFILL_SH="$FAKE/refill"
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"alpha","gw_in_flight":0},{"seat":"beta","gw_in_flight":0}]}' > "$FAKE/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"alpha","gw_in_flight":0},{"seat":"beta","gw_in_flight":0}]}' > "$FAKE/board"
 cat > "$FAKE/board.js" <<'BOARD'
 const fs = require("fs");
 process.stdout.write(fs.readFileSync(process.env.FAKE + "/board", "utf8"));

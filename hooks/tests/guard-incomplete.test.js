@@ -6,6 +6,7 @@
 // The registered entry (hooks/fleet-hook-run.sh post-tool-chain --pre ...) runs with stub members that hang, throw, run
 // out of memory or are killed. Negative controls run the same checks on broken copies of the tree.
 // Temp HOME / state / TMPDIR only; the stubs carry no real command.
+require('../../scripts/lib/test-tmp').isolateTmp('gi-');
 
 const { test } = require('node:test');
 const assert = require('node:assert');

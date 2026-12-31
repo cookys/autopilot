@@ -678,7 +678,7 @@ trap 'cleanup_test_tmp' EXIT
 # A: the state check is the only thing naming the waiting ticket. Remove it and the
 # ticket falls through unnamed (its state is not open/queued, so it is still dropped,
 # but silently — the reasons list loses state_waiting).
-sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (state === 'waiting') return { ok: false, reason: 'state_waiting' }|if (false) return { ok: false, reason: 'state_waiting' }|"
+sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (state === 'waiting') {|if (false) {|"
 if cmp -s "$ELIG_JS" "$MUT_ELIG"; then
   fail 'caseX: state mutant identical to the real module (mutation anchor missed)'
 else
@@ -1215,7 +1215,7 @@ mkdir -p "$OPTIN_DIR"
 rm -f "$OPTIN_DIR/refill-ok.tsv"
 make_locks 0
 board_live 0
-printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"no opt-in field ticket 不要自動開\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"size\":\"S\",\"title\":\"no opt-in field ticket 不要自動開\"}]" > "$FAKE_DIR/queue"
 optin_run() { # <script> -> stdout
   AUTOPILOT_REFILL_OK_FILE="$OPTIN_DIR/refill-ok.tsv" \
     REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
@@ -1232,6 +1232,7 @@ optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it r
   cp "$REPO_ROOT/scripts/lib/refill-optin.js" "$1/lib/refill-optin.js"
   cp "$REPO_ROOT/scripts/lib/refill-defaults.json" "$1/lib/refill-defaults.json"
   cp "$REPO_ROOT/scripts/lib/state-dir.js" "$1/lib/state-dir.js"
+  cp "$REPO_ROOT/scripts/lib/dispatch-config.js" "$1/lib/dispatch-config.js"
 }
 out="$(optin_run "$SCRIPT")"; optin_rc=$?
 assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
@@ -1324,7 +1325,7 @@ case "$1 $2" in
 esac
 FLEET
 chmod +x "$FAKE_DIR/fleet"
-printf '%s\n' "[{\"task_id\":\"$SHOWONLY_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$SHOWONLY_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"size\":\"S\",\"title\":\"show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
 make_locks 0; board_live 0
 out="$(AUTOPILOT_REFILL_OK_FILE="$SHOWONLY_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$SHOWONLY_DIR/stderr")"; showonly_rc=$?
 assert_eq "$showonly_rc" '0' 'prescan-show-only: dry run exits 0'
@@ -1342,7 +1343,7 @@ fi
 MISS_TICKET=01MAF66Q4AGGJJN8P9SA8T8MHH
 MISS_DIR="$TEST_TMP/prescan-missing-show-only"; mkdir -p "$MISS_DIR"
 rm -f "$MISS_DIR/refill-ok.tsv"
-printf '%s\n' "[{\"task_id\":\"$MISS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"missing-list show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$MISS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"size\":\"S\",\"title\":\"missing-list show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
 make_locks 0; board_live 0
 out="$(AUTOPILOT_REFILL_OK_FILE="$MISS_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$MISS_DIR/stderr")"; miss_rc=$?
 assert_eq "$miss_rc" '0' 'prescan-missing-show-only: dry run exits 0'

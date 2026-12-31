@@ -63,7 +63,7 @@ while [[ $# -gt 0 ]]; do
     # loop then spins on the same argv forever. Require the operand before shifting.
     --field) [[ $# -ge 2 ]] || { echo "--field requires a value" >&2; exit 2; }; FIELD="$2"; shift 2 ;;
     --target) [[ $# -ge 2 ]] || { echo "--target requires a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
-    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done

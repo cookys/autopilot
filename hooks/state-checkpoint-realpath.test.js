@@ -1,4 +1,5 @@
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('scr-');
 
 require('../scripts/lib/test-git-env');
 /**

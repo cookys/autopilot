@@ -1,4 +1,5 @@
 'use strict';
+require('../../scripts/lib/test-tmp').isolateTmp('rd-');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,6 +28,14 @@ test('brief, base and role-only dispatch', t => {
   assert.equal(calls[0][calls[0].indexOf('--base')+1],'abcdef1234567890');
   for (const flag of ['--runner','--model','--endpoint','--effort']) assert.equal(calls[0].includes(flag), false, `role-only dispatch omits ${flag}`);
   const brief=fs.readFileSync(path.join(dir,'brief'),'utf8'); assert.match(brief,/fix the regression/); assert.match(brief,/failed output: test broke/); assert.match(brief,/task body/);
+});
+test('only a reopened ticket dispatches with --allow-merged', t => {
+  for (const [trigger, want] of [[null, true], ['reopen', true], ['dispatch_failed', false], ['review_fix', false]]) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const r=run({...env,TASK_STATE:'open'}, trigger ? ['--trigger',trigger] : []); assert.equal(r.status,0,r.stderr);
+    const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls[0].includes('--allow-merged'), want, `trigger ${trigger}`);
+  }
 });
 test('dispatch failure is recorded once, with no second engine', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

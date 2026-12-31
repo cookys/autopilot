@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { readHandoff, conflicts, readerMode, seatOfAddress, CAPS } = require('./handoff-read.js');
 const nv = require('./handoff-note-validate.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const ID1 = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 const ID2 = '01M8Q7AVS0DF2PRNWNXBK7J5H9';
@@ -23,7 +24,7 @@ const note = (over = {}) => ({
 });
 
 function sandbox() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-read-'));
+  const d = mkTestTmp('ho-read-');
   const root = path.join(d, 'root');
   const legacy = path.join(d, 'legacy');
   fs.mkdirSync(root); fs.mkdirSync(legacy);

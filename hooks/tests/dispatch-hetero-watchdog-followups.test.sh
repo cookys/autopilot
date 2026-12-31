@@ -1364,10 +1364,10 @@ assert_runner_tree_waits_for_live_child() {
   WORKER_SID="$sid"
   live="$(_runner_tree_live_pids)"; rc=$?
   assert_eq "$rc" "0" "runner tree live: query rc"
-  if ! printf '%s\n' "$live" | grep -qx "$child"; then
+  if ! grep -qx "$child" <<<"$live"; then
     fail "runner tree live: same-session background child $child not listed (live='$live')"
   fi
-  if printf '%s\n' "$live" | grep -qx "$outsider"; then
+  if grep -qx "$outsider" <<<"$live"; then
     fail "runner tree live: other-session pid $outsider listed (live='$live')"
   fi
   ( sleep 1.5; : > "$releasefile" ) &
@@ -1390,7 +1390,7 @@ assert_runner_tree_waits_for_live_child() {
   fi
   wait "$l1" 2>/dev/null || true
   live="$(_runner_tree_live_pids)"
-  if printf '%s\n' "$live" | grep -qx "$child"; then
+  if grep -qx "$child" <<<"$live"; then
     fail "runner tree live: child $child still listed after wait (live='$live')"
   fi
   if [ "$child_alive_at_return" != 0 ]; then
@@ -1632,11 +1632,11 @@ STUB
   out="$(_runner_tree_live_pids)"; rc=$?
   PATH="$saved"
   assert_eq "$rc" "0" "runner tree self/zombie: rc"
-  if printf '%s\n' "$out" | grep -qx "$self_pid"; then fail "runner tree self/zombie: self $self_pid listed (out='$out')"; fi
-  if printf '%s\n' "$out" | grep -qx "$zombie1" || printf '%s\n' "$out" | grep -qx "$zombie2"; then
+  if grep -qx "$self_pid" <<<"$out"; then fail "runner tree self/zombie: self $self_pid listed (out='$out')"; fi
+  if grep -qx "$zombie1" <<<"$out" || grep -qx "$zombie2" <<<"$out"; then
     fail "runner tree self/zombie: zombie listed (out='$out')"
   fi
-  if ! printf '%s\n' "$out" | grep -qx "$live1" || ! printf '%s\n' "$out" | grep -qx "$live2"; then
+  if ! grep -qx "$live1" <<<"$out" || ! grep -qx "$live2" <<<"$out"; then
     fail "runner tree self/zombie: live pids missing (out='$out')"
   fi
   unset WORKER_SID
@@ -1691,10 +1691,10 @@ STUB
   assert_eq "$rc2" "0" "runner tree count: many-process query rc"
   assert_eq "$n1" "1" "runner tree count: one-process call is one ps query"
   assert_eq "$n2" "1" "runner tree count: many-process call is one ps query"
-  if ! printf '%s\n' "$out1" | grep -qx "$one_child"; then
+  if ! grep -qx "$one_child" <<<"$out1"; then
     fail "runner tree count: one-process child $one_child missing (out='$out1')"
   fi
-  if ! printf '%s\n' "$out2" | grep -qx "$many_child"; then
+  if ! grep -qx "$many_child" <<<"$out2"; then
     fail "runner tree count: many-process child $many_child missing (out='$out2')"
   fi
   unset WORKER_SID

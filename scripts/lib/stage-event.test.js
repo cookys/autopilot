@@ -10,11 +10,12 @@ const os = require('os');
 const path = require('path');
 const test = require('node:test');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./test-tmp');
 
 const SE_PATH = path.join(__dirname, 'stage-event.js');
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'stage-event-test-'));
+  return mkTestTmp('stage-event-test-');
 }
 
 // Create a stub fleet binary that appends its args (one JSON array per line) to a log file.

@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { main, isoWeekFile } = require('./pm-go.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const TASK = '01M99ZEN2K5QDGD8B08CM31YKB';
 const FULL = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -42,7 +43,7 @@ function fake({ prefixOk = true, ancestor = true, ancestorDir = null, failMatch 
 function setup(opts) {
   const f = fake(opts);
   const out = [], err = [];
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-go-'));
+  const dir = mkTestTmp('pm-go-');
   const ledger = path.join(dir, 'ledger.md');
   const ctx = { runner: f.runner, io: { out: (s) => out.push(s), err: (s) => err.push(s) }, now: () => new Date('2026-12-08T03:00:00Z') };
   return { f, out, err, ledger, ctx };

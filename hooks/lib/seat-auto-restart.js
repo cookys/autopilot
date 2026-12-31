@@ -204,6 +204,42 @@ function runningRows(payload) {
     .filter((row) => row && row.id && !BG_DONE.has(String(row.status || '').toLowerCase()));
 }
 
+// PM 01MB6PF5 (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W): for the seats on context_budget.clear_with_background_include,
+// the clear after a handoff the model wrote no longer waits for shells and subagents (they survive `seat clear`). A
+// restart ends the process and keeps waiting; so does a machine handoff (config.machineHandoff: the model wrote none)
+// and, as before, the boundary clear (no handoff: its caller never asks).
+function clearsPastBackground(config, address) {
+  if (!config || config.autoRestart !== true || config.autoAction === 'restart' || config.machineHandoff) return false;
+  const inc = config.clearWithBackgroundInclude;
+  if (!Array.isArray(inc) || inc.length === 0) return false;
+  return seatIncluded({ autoRestartInclude: inc }, address || require('../../scripts/lib/fleet-task.js').ownerAddress());
+}
+
+// Before such a clear, note on each surviving row what the new conversation needs: the ticket it works on and what it
+// is waiting for. The fields travel with the rows (the deferral carries them to the worker's clear).
+function annotateBackground(payload) {
+  for (const row of runningRows(payload)) {
+    const type = rowType(row);
+    if (!BG_CLEAR_SURVIVES.has(type)) continue;
+    let task = null;
+    if (type === 'subagent') {
+      try { task = require('../subagent-fleet-task.js').readTaskIdFromSubagent(payload, String(row.id)); } catch { /* unmarked */ }
+    }
+    if (!task) task = (/\b01[0-9A-HJKMNP-TV-Z]{6,24}\b/.exec(`${row.description || ''} ${row.command || ''}`) || [])[0];
+    row.ap_task = task || '未標';
+    row.ap_waiting = '完成通知（結果隨通知帶回）';
+    if (type === 'subagent') continue;
+    row.ap_waiting = '完成通知';
+    try {
+      const file = path.join(process.env.CLAUDE_CODE_TMPDIR || '/tmp', `claude-${process.getuid()}`,
+        path.basename(path.dirname(payload.transcript_path)), payload.session_id, 'tasks', `${path.basename(String(row.id))}.output`);
+      if (fs.existsSync(file)) row.ap_waiting = `完成通知；輸出檔 ${file}`;
+    } catch { /* no transcript path: the completion notice names the file */ }
+  }
+}
+
+const annotations = (row) => (row.ap_task ? { task_id: row.ap_task, waiting_for: String(row.ap_waiting || '').slice(0, 600) } : {});
+
 // The running work the new conversation has to pick up again: id, type, description.
 function backgroundList(payload) {
   const scrub = require('../../scripts/lib/handoff-scrub.js');
@@ -211,7 +247,7 @@ function backgroundList(payload) {
   return runningRows(payload).map((row) => {
     let description = one(row.description, 100);
     if (scrub.scan(description, 'background').length) description = '（說明含主機或路徑，略）';
-    return { id: one(row.id, 64), type: one(rowType(row), 32), description };
+    return { id: one(row.id, 64), type: one(rowType(row), 32), description, ...annotations(row) };
   });
 }
 
@@ -219,7 +255,7 @@ function backgroundJsonItems(payload) {
   if (!payload || (!Object.hasOwn(payload, 'background_tasks') && !Object.hasOwn(payload, 'session_crons'))) return null;
   const clean = (v, max) => String(v || '').replace(/[\s<>]+/g, ' ').trim().slice(0, max);
   const items = runningRows(payload).filter((r) => BG_CLEAR_SURVIVES.has(rowType(r))).map((r) => ({
-    kind: rowType(r) === 'bash' ? 'shell' : rowType(r), id: clean(r.id, 64), summary: clean(r.description, 200), survives_clear: true,
+    kind: rowType(r) === 'bash' ? 'shell' : rowType(r), id: clean(r.id, 64), summary: clean(r.description, 200), survives_clear: true, ...annotations(r),
   }));
   for (const r of (Array.isArray(payload.session_crons) ? payload.session_crons : [])) {
     if (r) items.push({ kind: 'cron', id: clean(r.id, 64), summary: clean(r.prompt || r.summary || r.description || r.command, 200), survives_clear: false });
@@ -227,15 +263,15 @@ function backgroundJsonItems(payload) {
   return items;
 }
 
-// Work the background timeout must never force past.
-function holdsUntilDone(payload) { return runningRows(payload).some((r) => BG_CLEAR_SURVIVES.has(rowType(r))); }
+// Work the background timeout must never force past (none for a clear that does not wait for it).
+function holdsUntilDone(payload, { pastBackground = false } = {}) { return !pastBackground && runningRows(payload).some((r) => BG_CLEAR_SURVIVES.has(rowType(r))); }
 
 // Count the distinct bound works from the Stop payload and the session's agent stamps. Under survivesClear the stamps
 // (subagents only) are skipped, but only when the payload carries background_tasks to judge and list them from.
-function hasRunningBackgroundWork(payload, sid, env = process.env, { survivesClear = false } = {}) {
+function hasRunningBackgroundWork(payload, sid, env = process.env, { survivesClear = false, pastBackground = false } = {}) {
   const ids = new Set();
   for (const row of runningRows(payload)) {
-    ids.add(String(row.id));
+    if (!(survivesClear && pastBackground && BG_CLEAR_SURVIVES.has(rowType(row)))) ids.add(String(row.id));
   }
   if (survivesClear && Array.isArray(payload && payload.background_tasks)) return ids.size;
   if (sid) {
@@ -420,7 +456,7 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     } catch { /* no recent failure */ }
     const handoff = tier !== 'boundary';
     const survivesClear = handoff && action === 'clear';
-    const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear });
+    const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear, pastBackground: survivesClear && clearsPastBackground(config, addr) });
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
     // A reply that may have been a press is resent only for the same trigger, and only while still over its threshold.
     const fire = (state && state.landFire && state.landFire[tier]) || {};
@@ -565,4 +601,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { backgroundJsonItems, writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, holdsUntilDone, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { backgroundJsonItems, writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, holdsUntilDone, clearsPastBackground, annotateBackground, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

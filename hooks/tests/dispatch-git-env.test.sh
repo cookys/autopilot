@@ -251,7 +251,7 @@ git -C "$PRIV" add secret.txt
 git -C "$PRIV" -c user.name=t -c user.email=t commit -q -m base
 git -C "$PRIV" branch -m privmain
 git -C "$PRIV" branch develop
-printf 'Create one file.\n' > "$TEST_TMP/brief.md"
+printf '任務類型：純程式碼\nCreate one file.\n' > "$TEST_TMP/brief.md"
 
 # make_hetero_stub <tag> <observed-file> — a claude stub that records its cwd, the git
 # common dir its environment resolves (the repo the rail judged: the worker worktree

@@ -987,7 +987,7 @@ if [ "$1 $2" = "task show" ]; then
   exit 0
 fi
 if [ "$1 $2" = "task comment" ]; then
-  if printf '%s\n' "$@" | grep -qE '[0-9a-fA-F]{32,}'; then
+  if grep -qE '[0-9a-fA-F]{32,}' <<<"$@"; then
     echo "refused: secret_detected: comment matched credential pattern 'long_hex_run'" >&2
     exit 1
   fi

@@ -776,7 +776,7 @@ OUT="$( (
     --branch feat/codex-brief-title --prompt-file "$TITLE_BRIEF" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "wrapper commit with a titled brief exits 0"
-assert_eq "dispatch-hetero(codex): edits on feat/codex-brief-title" "$(git -C "$SBX" log -1 --pretty=%s feat/codex-brief-title)" "titled brief keeps the wrapper subject"
+assert_contains "$(git -C "$SBX" log -1 --pretty=%s feat/codex-brief-title)" "dispatch-hetero(codex): edits on feat/codex-brief-title[" "titled brief keeps the wrapper subject, title stays out of it"
 TITLE_BODY="$(git -C "$SBX" log -1 --pretty=%b feat/codex-brief-title)"
 assert_contains "$TITLE_BODY" "任務書標題：Fix the widget, ask <email> about " "wrapper commit body names the brief title"
 assert_contains "$TITLE_BODY" "1 file changed" "wrapper commit body carries the diffstat"

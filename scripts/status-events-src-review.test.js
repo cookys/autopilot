@@ -11,11 +11,12 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { buildFixture, goldenEvents, sha256hex, FOREIGN_BASE } = require('./lib/events-fixture');
 const review = require('../src/status/events/sources/review');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const cleanup = [];
 test.after(() => { for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true }); });
 function fresh() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-review-'));
+  const dir = mkTestTmp('status-events-review-');
   cleanup.push(dir);
   return buildFixture({ dir });
 }

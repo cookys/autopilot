@@ -8,9 +8,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const CLI = path.join(__dirname, 'usage-daily-report.js');
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'usagedaily-'));
+const mk = () => mkTestTmp('usagedaily-');
 const NOW = Date.UTC(2026, 11, 9, 12, 0, 0);
 const hAgo = (h) => NOW - h * 3600000;
 const iso = (h) => new Date(hAgo(h)).toISOString();

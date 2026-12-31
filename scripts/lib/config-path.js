@@ -188,7 +188,7 @@ function normWindowOverride(raw) {
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
-  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], boundaryClearMin: 100_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
+  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], clearWithBackgroundInclude: [], boundaryClearMin: 100_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
   try {
     const user = JSON.parse(fs.readFileSync(configPath({ env, home: o.home }), 'utf8'));
     const cb = user && user.context_budget;
@@ -220,6 +220,7 @@ function readContextBudget(opts) {
       if (typeof cb.auto_restart === 'boolean') cfg.autoRestart = cb.auto_restart;
       if (Array.isArray(cb.auto_restart_exclude)) cfg.autoRestartExclude = cb.auto_restart_exclude.filter((x) => typeof x === 'string');
       if (Array.isArray(cb.auto_restart_include)) cfg.autoRestartInclude = cb.auto_restart_include.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+      if (Array.isArray(cb.clear_with_background_include)) cfg.clearWithBackgroundInclude = cb.clear_with_background_include.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
       if (cb.boundary_clear_min !== undefined) {
         if (Number.isFinite(cb.boundary_clear_min) && cb.boundary_clear_min >= 0) cfg.boundaryClearMin = cb.boundary_clear_min;
         else cfg.warnings.push(`context_budget boundary_clear_min ${JSON.stringify(cb.boundary_clear_min)} is not a number >= 0, so it is ignored`);

@@ -101,6 +101,19 @@
       "note": "Colon-separated extra host directories to cover with an empty tmpfs inside isolated-run.sh's namespace; test-only seam for asserting service-channel hiding."
     },
     {
+      "name": "AUTOPILOT_ISO_TEST_HOMES_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test seam: one directory used in place of /home when covering other accounts' homes."
+    },
+    {
       "name": "AUTOPILOT_ISO_MARKER",
       "kind": "env",
       "audience": "internal",
@@ -579,6 +592,22 @@
         "context_budget.auto_restart"
       ],
       "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty (default): no seat, the early paths stay off. Needs `auto_restart` true; `auto_restart_exclude` beats the list."
+    },
+    {
+      "name": "context_budget.clear_with_background_include",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Seat names whose conversation clear after a model-written handoff no longer waits for running background shells and subagents; they are listed in the handoff with ticket and awaited result. Empty (default): no seat, the clear waits. A restart, a machine handoff, the task-boundary clear and monitors are unaffected. Needs `auto_restart` true."
     },
     {
       "name": "context_budget.boundary_clear_min",
@@ -2829,7 +2858,7 @@
         "AUTOPILOT_NONCQ_DIR",
         "AUTOPILOT_FLEET_BIN"
       ],
-      "summary": "Fleet address for [noncq-empty] reports from scripts/noncq.js drain. The report's second line names lane backlog items tagged noncq-ok. Falls back to AUTOPILOT_PM_ADDRESS; with neither, drain prints one stderr line only."
+      "summary": "Fleet address for [noncq-empty] reports from scripts/noncq.js drain. The report's second line names ready, non-private lane backlog items. Falls back to AUTOPILOT_PM_ADDRESS; with neither, drain prints one stderr line only."
     },
     {
       "name": "AUTOPILOT_NONCQ_RAIL_DIR",
@@ -4302,6 +4331,34 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_CODEX_RENEW_STATE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/codex-login-renew.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only location of the codex renewal lock files; default is .local/state/autopilot/codex-renew under the passwd home."
+    },
+    {
+      "name": "AUTOPILOT_CODEX_RENEW_WAIT_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "threshold",
+      "default": 4500,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/cleanroom-launch.sh",
+        "scripts/lib/nonclaude-home-deny.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds a codex login-copy may wait for codex to renew its own login when the remaining lifetime is insufficient (passed as --renew-wait-seconds to login-copy.js). Unit: seconds. Default 4500; 0 means do not wait."
+    },
+    {
       "name": "AUTOPILOT_COMPACTION_POINTS_FILE",
       "kind": "env",
       "audience": "internal",
@@ -5409,6 +5466,21 @@
         "AUTOPILOT_LOCAL_BUSY_NEXT"
       ],
       "note": "Comma-separated local engine endpoints the paused-engine switch chain (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN) already tried, carried across the re-exec onto the next local engine so each engine runs at most once per dispatch."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_PAUSED_FROM_RUN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_PAUSED_NEXT"
+      ],
+      "note": "Predecessor run id of a paused-engine handoff (Fleet-Task 01MB4T41B4TRKXWNM1XTPJQZ3R), carried across the re-exec. It only names the handoff record; the record must match the live worktree before the HEAD/clean reuse checks are relaxed."
     },
     {
       "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",
@@ -11710,6 +11782,19 @@
       "note": "File the grok live probe reads its result from instead of running the binary."
     },
     {
+      "name": "AUTOPILOT_GROK_USAGE_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/grok-usage-observe.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Binary the grok usage observer runs instead of the default grok CLI."
+    },
+    {
       "name": "AUTOPILOT_OPEN_FLEET_TASKS_DIR",
       "kind": "env",
       "audience": "internal",
@@ -12965,6 +13050,93 @@
       "summary": "Set to 1 so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code."
     },
     {
+      "name": "AUTOPILOT_REFILL_START_LEASE",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-start-supervise.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+        "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"
+      ],
+      "summary": "Switch for refill's start-evidence watch and fleet execution lease around ticket-run. \"1\" on, \"0\" off; unset it is on only when the repo-root's origin URL names the fleet repository. Off leaves the dispatch command unchanged."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds to wait for start evidence before reporting that a still-running dispatch has none (default 180)."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds between execution-lease heartbeats (default 200)."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Switch for scripts/idle-push.js, run by refill-sweep.sh: push tickets idle for 2 h to their seat, call the PM after 1 h more. 1 forces it on, 0 off; unset it runs only for seats whose checkout origin names the fleet repository."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_DRY_RUN",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 1 to make scripts/idle-push.js list what it would push and send nothing (no ledger write); the sweep --dry-run does the same."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_NOW_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Fixed clock (epoch ms) for scripts/idle-push.js tests."
+    },
+    {
       "name": "AUTOPILOT_AUTO_REVIEW",
       "kind": "env",
       "audience": "user",
@@ -13074,6 +13246,34 @@
       "doc": null,
       "relates": [],
       "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_BY_CALLER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AUTO_REVIEW"
+      ],
+      "note": "Set to 1 in the child-process environment only by scripts/ticket-run.sh and scripts/offload-intake.js when spawning dispatch-hetero.sh: the caller owns the review, so the rail's start_auto_review_direct must not also launch auto-review.js. Unset (direct rail calls) lets the rail hand a committed result to auto-review itself."
+    },
+    {
+      "name": "AUTOPILOT_ENTRY_STATE_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set by scripts/dispatch.js when spawning dispatch-hetero.sh: a private file where the rail writes offloaded or verify_until=<epoch> so the entry does not stop a quiet run as idle. The rail reads it once and removes it from the environment."
     },
     {
       "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",
@@ -14253,6 +14453,45 @@
       "doc": null,
       "relates": [],
       "note": "Retire advisory threshold: context tokens at or above this size."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_HANDIN",
+      "kind": "env",
+      "audience": "user",
+      "group": "context",
+      "default": "on",
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "summary": "Set to \"0\" to turn off the automatic showcase-page refresh when a hand-in (task_result done) carries a 「給操作員看：」 line."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_COPY_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/showcase-seat-copy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-seat copy root for the last published showcase folder; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/showcase."
+    },
+    {
+      "name": "AUTOPILOT_SHOWCASE_HANDIN_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "hooks/waiting-on-remind.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only override for the showcase-handin script spawned by waiting-on-remind; not a user knob."
     }
   ]
 }

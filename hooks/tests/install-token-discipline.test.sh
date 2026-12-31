@@ -6,6 +6,12 @@
 # Does not source hooks/tests/lib.sh: no git operations.
 set -uo pipefail
 
+# Everything this file allocates goes under one scratch root that is removed on exit.
+SCRATCH_ROOT="$(mktemp -d)" || exit 1
+RM_BIN="$(command -v rm)"  # resolved now: a case below may narrow PATH
+trap '"$RM_BIN" -rf "$SCRATCH_ROOT"' EXIT
+export TMPDIR="$SCRATCH_ROOT"
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/install-token-discipline.js"
 BEGIN='<!-- autopilot:token-discipline begin v1 -->'

@@ -61,6 +61,12 @@ test('a relayed run that really failed still moves to the next engine', t => {
   const f = remoteRail(t, `sleep 1\nprintf '{"status":"failure","error":"remote failed"}\\n'`);
   const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2);
 });
+test('a relay that lands just as the idle stop fires is not redispatched', t => {
+  const f = fixture(t); const rail = path.join(f.root, 'race-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\ntrap '${REMOTE.trim().replace(/'/g, '"')}; echo "{\\"status\\":\\"failure\\"}"; exit 1' TERM\nsleep 5 &\nwait\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail; const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
+});
 for (const [what, body] of [['times out', `printf '{"status":"refused","reason":"offload_wait_timeout","error":"remote task 01REMOTE continues"}\\n'; exit 3`], ['leaves no result', 'exit 1']]) {
   test(`a relayed run whose wait ${what} is not redispatched`, t => {
     const f = remoteRail(t, body); const r = f.run();

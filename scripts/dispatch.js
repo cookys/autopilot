@@ -213,7 +213,8 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const stderr = logText.trim().split('\n').filter(Boolean).at(-1) || '';
   remote = remote || remoteTask(logText);
   // No verdict about the remote task means it may still be running: a second engine would double the work.
-  const remoteOpen = remote && !result;
+  // idle here: the relay line landed right after the poll read the log, so the stop hit only the local side.
+  const remoteOpen = remote && (idle || !result);
   const status = remoteOpen ? '遠端還沒有結果' : idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
   worktree = result?.worktree || worktree;
   // The reason is NEVER empty (01MB34Q1 item 5): a result without `error` may still

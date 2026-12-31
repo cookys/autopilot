@@ -46,6 +46,12 @@ const QUOTA_TTL_MS = 60000;
 const CODEX_RESET_GROUP_MS = 10 * 60 * 1000;
 const CYCLE_MS = 7 * 24 * 3600 * 1000;
 const PROBE_TIMEOUT_MS = 5000;
+// How long a percentage must have stayed the same, by observation time, before it is
+// called a frozen gauge. The gauge is a whole percent and each courier re-observes the
+// account minutes to hours apart (codex, 2026-12-31: about 2 points an hour fleet-wide,
+// newest two observers 30 minutes apart with the same value), so two equal reads close
+// together say nothing. Two hours is several points of normal use.
+const FROZEN_GAUGE_SPAN_MS = 2 * 3600 * 1000;
 const FLEET_ARGV = ['seats', '--quota', '--json'];
 
 // harness (+pool for the two-pool agy account) -> pace-select engine key.
@@ -72,6 +78,18 @@ function recencyMs(row) {
   if (last !== null) return last;
   const poll = finiteNum(row.read_at_ms);
   return poll !== null ? poll : -Infinity;
+}
+
+// When the weekly number was actually observed: the seven_day window's seen_at_ms,
+// else the row's seven_day_seen_at_ms, else the row's read time (recencyMs).
+function observedAtMs(row) {
+  let best = null;
+  for (const w of Array.isArray(row.windows) ? row.windows : []) {
+    if (!w || w.kind !== 'seven_day') continue;
+    const v = finiteNum(w.seen_at_ms);
+    if (v !== null && (best === null || v > best)) best = v;
+  }
+  return best ?? finiteNum(row.seven_day_seen_at_ms) ?? recencyMs(row);
 }
 
 // Reset time of a harness row, in precedence order (task 01MASSMV6GZ231ZP3GB69SF3RZ):
@@ -151,7 +169,9 @@ function engineReadings(rows, completed = null) {
       const knownAliases = new Set(known.map((row) => row.alias || ''));
       let rows = [...known, ...latestByAccount(allRows).filter((row) => !knownAliases.has(row.alias || ''))];
       if (key === 'codex') rows = voidOldCycleCodex(rows);
-      const available = rows.filter((row) => {
+      // codex aliases are ONE account: the newest observer decides. An older observer's
+      // lower number must not outvote a newer one that says the account is used up.
+      const available = key === 'codex' ? rows : rows.filter((row) => {
         const value = reading(row);
         const until = reset(row);
         return value === null || value < 100 || (until !== null && until <= Date.now());
@@ -171,7 +191,7 @@ function engineReadings(rows, completed = null) {
       five_hour_pct: finiteNum(fiveSource.five_hour_pct),
       five_hour: fiveHourOf(fiveSource),
       reset_ms: resetMsOf(newest),
-      last_read_ms: finiteNum(newest.last_read_ms) ?? finiteNum(newest.read_at_ms),
+      last_read_ms: Number.isFinite(observedAtMs(newest)) ? observedAtMs(newest) : null,
       stale: newest.stale === true,
       untrusted: untrustedOf(key, keyRows, completed),
       source: typeof newest.source === 'string' ? newest.source : null,
@@ -183,9 +203,11 @@ function engineReadings(rows, completed = null) {
 
 // Untrusted readings (route5b point 7) never enter the score as a current value —
 // they count as "no reading", never as a full tank. Two independent conditions:
-//   - frozen gauge: within the same window, the engine completed at least one
-//     dispatch after the previous reading while the percentage stayed exactly the
-//     same (the caller injects the completion times — see engineReadings above);
+//   - frozen gauge: within the same window, the percentage has been observed exactly
+//     the same for at least FROZEN_GAUGE_SPAN_MS up to the newest observation, and the
+//     engine completed a dispatch inside that stretch (a dispatch finished after the
+//     newest observation cannot show in it). The caller injects the completion times
+//     — see engineReadings above;
 //   - the row's status column is present and not 1 ("in use"). Absent column: the
 //     rule is skipped.
 function untrustedOf(key, keyRows, completed) {
@@ -196,20 +218,23 @@ function untrustedOf(key, keyRows, completed) {
   // The quota row names a status and it is not 1 (in use): the reading is untrusted.
   if (Object.prototype.hasOwnProperty.call(newest, 'status') && newest.status !== 1) return true;
   if (!completed || typeof completed.get !== 'function') return false;
-  const newestAt = recencyMs(newest);
-  // Previous reading of the SAME window (same reset time), older than the newest.
+  const newestAt = observedAtMs(newest);
   const reset = resetMsOf(newest);
-  let prev = null;
-  for (const row of numbered) {
-    if (row === newest) continue;
-    if (reset === null || resetMsOf(row) !== reset) continue; // different window: no evidence
-    const at = recencyMs(row);
-    if (at < newestAt && (prev === null || at > recencyMs(prev))) prev = row;
+  if (reset === null) return false;
+  // Walk back from the newest over the SAME window while the number stays the same.
+  const history = numbered
+    .filter((row) => resetMsOf(row) !== null && Math.abs(resetMsOf(row) - reset) <= CODEX_RESET_GROUP_MS)
+    .map((row) => ({ at: observedAtMs(row), used: row.seven_day_pct }))
+    .filter((p) => p.at <= newestAt)
+    .sort((a, b) => b.at - a.at);
+  let since = newestAt;
+  for (const p of history) {
+    if (p.used !== newest.seven_day_pct) break; // the gauge moved
+    since = p.at;
   }
-  if (!prev) return false;
-  if (finiteNum(prev.seven_day_pct) !== finiteNum(newest.seven_day_pct)) return false; // the gauge moved
+  if (!(newestAt - since >= FROZEN_GAUGE_SPAN_MS)) return false;
   const done = completed.get(key) || [];
-  return done.some((t) => typeof t === 'number' && t > recencyMs(prev));
+  return done.some((t) => typeof t === 'number' && t > since && t <= newestAt);
 }
 
 // codex only: rows whose reset times differ by more than 10 minutes are different
@@ -795,6 +820,7 @@ module.exports = {
   QUOTA_TTL_MS,
   CODEX_RESET_GROUP_MS,
   FIVE_HOUR_WINDOW_MS,
+  FROZEN_GAUGE_SPAN_MS,
   engineKeysOf,
   engineKeyOfManifest,
   engineReadings,

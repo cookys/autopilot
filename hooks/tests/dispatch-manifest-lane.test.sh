@@ -159,13 +159,13 @@ for f in "$HETERO" "$AUTHOR"; do
 done
 
 # size: the manifest carries a top-level `size` (XS|S|M|L|XL): $AUTOPILOT_DISPATCH_SIZE, else the brief's `Size:` header, else the rail fallback.
-# A dispatch always records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): anything outside the five values falls back without blocking — hetero to S (one stderr line), author to "unknown"; a header size is case-normalized (m -> M). RED on the base: the rails wrote no top-level `size` key ('<absent>').
+# A dispatch always records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): anything outside the five values falls back without blocking — both rails to "unknown" (one stderr line); a header size is case-normalized (m -> M). RED on the base: the rails wrote no top-level `size` key ('<absent>').
 SZM="$(brief szm.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: M\n\ncreate ok.txt\n')"
 SZBAD="$(brief szbad.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: HUGE\n\ncreate ok.txt\n')"
 SZLOW="$(brief szlow.txt 'Engine: sonnet | Role: implementer | Lane: x | Size: m\n\ncreate ok.txt\n')"
 size_of() { local rail="$1" pf="$2" d="$3"; shift 3; run_rail "$rail" "$pf" "$d" "$@" >/dev/null; mf_get "$(one_manifest "$d")" size; }
 for rail in hetero author; do
-  [ "$rail" = hetero ] && _fb="S" || _fb="unknown"
+  _fb="unknown"
   eq "M" "$(size_of $rail "$SZM" "$MANIFEST_TMP/s-$rail-m")" "$rail: brief Size: M -> manifest size M"
   eq "$_fb" "$(size_of $rail "$NONE" "$MANIFEST_TMP/s-$rail-none")" "$rail: no Size -> $_fb"
   eq "$_fb" "$(size_of $rail "$SZBAD" "$MANIFEST_TMP/s-$rail-bad")" "$rail: invalid Size -> $_fb"

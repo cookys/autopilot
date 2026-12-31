@@ -292,7 +292,7 @@ test('sandbox_outbox_setup writes outbox next_evidence_due.json only when flag v
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(state, { recursive: true });
   const c = cp.spawnSync('bash', [path.join(SCRIPTS, 'outbox-collect.sh'), TASK, '--dest', dest], {
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: w, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_STATE_DIR: state },
+    env: { PATH: process.env.PATH, HOME: home, TMPDIR: w, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_STATE_DIR: state, AUTOPILOT_ACCOUNTS_DIR: path.join(w, 'accounts') },
     encoding: 'utf8',
   });
   assert.strictEqual(c.status, 0, `outbox-collect failed: ${c.stdout}\n${c.stderr}`);

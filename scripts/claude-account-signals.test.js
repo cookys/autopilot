@@ -77,7 +77,7 @@ function world() {
   };
   const cleanup = () => {
     // only pids this test recorded or spawned
-    for (const pid of recorded()) { try { if (fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim() !== 'systemd') process.kill(pid, 'SIGKILL'); } catch (_) { /* gone */ } }
+    for (const pid of recorded()) { try { const c = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); if (c && c !== 'systemd') process.kill(pid, 'SIGKILL'); } catch (_) { /* gone */ } }
     for (const p of procs) { try { p.kill('SIGKILL'); } catch (_) { /* gone */ } }
     fx.cleanup();
   };

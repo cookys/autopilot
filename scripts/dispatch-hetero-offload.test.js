@@ -916,6 +916,9 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
   // The prompt file dispatch() writes lives next to the clone (opts.promptDir unset):
   // read it back for the exact inline-brief equality assertion below.
   const promptPath = path.join(path.dirname(cloneRepo), 'prompt-feat_offload-ok.txt');
+  // What the dispatch entry reads to know the work is not in a local worktree.
+  const stateFile = path.join(dir, 'entry.state');
+  env.AUTOPILOT_ENTRY_STATE_FILE = stateFile;
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ok');
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
@@ -926,6 +929,7 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
     assert.ok(k in parsed, `missing frozen field ${k}\n${combined}`);
   }
   assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'missing', 'offloaded\n', combined);
   assert.strictEqual(parsed.branch, 'feat/offload-ok', combined);
   assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
 

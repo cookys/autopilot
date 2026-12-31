@@ -91,24 +91,26 @@ test('idle stop says so as the reason; cleanup notes are never the failure reaso
 function quietRail(t, body) {
   const f = fixture(t, []);
   const rail = path.join(f.root, 'rail-quiet.sh');
-  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\ndone_ok() { printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; }\nif [ "$(wc -l < "$CALLS")" != 1 ]; then done_ok; exit 0; fi\nmf="$PWD/.git/quiet.manifest.json"\n${body}\n`);
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\ndone_ok() { printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; }\nif [ "$(wc -l < "$CALLS")" != 1 ]; then done_ok; exit 0; fi\nmark() { printf '%s\\n' "$1" > "$AUTOPILOT_ENTRY_STATE_FILE"; }\n${body}\n`);
   const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '1200' }, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return f;
 }
-const manifest = extra => `printf '{"worktree":"%s"${extra}}\\n' "$PWD" > "$mf"; echo "dispatch-hetero: run_id=x manifest=$mf log=x" >&2`;
+const stoppedAsIdle = f => { assert.equal(f.calls().length, 2); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/); };
 test('a forwarded run is not stopped for having no local changes', t => {
-  const f = quietRail(t, `echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01TASK' >&2\nsleep 3; done_ok`);
+  const f = quietRail(t, `mark offloaded\nsleep 3; done_ok`);
   assert.equal(f.calls().length, 1);
 });
 test('a local run in its tip verify is not idle', t => {
-  const f = quietRail(t, `${manifest(',"verify_started_epoch":1')}\nsleep 3; done_ok`);
+  const f = quietRail(t, `mark "verify_until=$(( $(date +%s) + 60 ))"\nsleep 3; done_ok`);
   assert.equal(f.calls().length, 1);
 });
-test('a local run that is quiet outside a tip verify is still stopped', t => {
-  const f = quietRail(t, `${manifest(',"verify_started_epoch":1')}\nsleep 1; ${manifest('')}\nsleep 8; done_ok`);
-  assert.equal(f.calls().length, 2);
-  assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/);
+test('an offload line on stderr does not exempt a quiet run', t => {
+  stoppedAsIdle(quietRail(t, `echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01TASK' >&2\nsleep 8; done_ok`));
+});
+test('a verify mark that has expired does not exempt a quiet run', t => {
+  // the manifest stamp is what an engine or a mark nobody cleared could leave behind
+  stoppedAsIdle(quietRail(t, `mf="$PWD/.git/quiet.manifest.json"; printf '{"worktree":"%s","verify_started_epoch":1}\\n' "$PWD" > "$mf"; echo "dispatch-hetero: run_id=x manifest=$mf log=x" >&2\nmark verify_until=1\nsleep 8; done_ok`));
 });
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });

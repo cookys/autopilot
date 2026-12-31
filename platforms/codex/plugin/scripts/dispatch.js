@@ -175,18 +175,18 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   if (engine.effort) args.push('--effort', engine.effort);
   args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
+  // Private to this attempt (the log directory is a 0700 mkdtemp). Only the rail learns the path and
+  // writes there what the local worktree cannot show: the run was forwarded, or a verify is running.
+  const stateFile = `${log}.state`;
+  fs.rmSync(stateFile, { force: true });
   const fd = fs.openSync(log, 'w');
   // AUTOPILOT_ENTRY_AUTO_PUBLISH: the entry owns the branch lifecycle, so the rail may
   // auto-push a committed branch to origin (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0). This is
   // the flag, NOT --publish-branch: an explicit --publish-branch makes a failed push a
   // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
-  const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } });
+  const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1', AUTOPILOT_ENTRY_STATE_FILE: stateFile } });
   fs.closeSync(fd);
   let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
-  // The idle stop judges the local worktree, so it only applies while that is where work happens:
-  // a forwarded run has none on this host (the rail's own wall/idle/hard limits and its bounded
-  // wait cover it), and a tip verify changes nothing in it (bounded by the verify timeout).
-  let forwarded = false, verifying = false;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   const onInt = () => { signal = 'SIGINT'; send(signal); };
@@ -195,17 +195,19 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const poll = setInterval(() => {
     try {
       const logText = fs.readFileSync(log, 'utf8');
-      if (/^dispatch-hetero: offload: dispatched to \S+ as task \S+/m.test(logText)) forwarded = true;
       const matches = [...logText.matchAll(/\bmanifest=([^\s]+)/g)];
-      if (matches.length) {
-        const manifest = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8'));
-        worktree = manifest.worktree || worktree;
-        verifying = Boolean(manifest.verify_started_epoch);
-      }
+      if (matches.length) worktree = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8')).worktree || worktree;
     } catch {}
     const current = fingerprint(worktree);
-    if (current !== last || verifying) { changed = Date.now(); last = current; }
-    if (!idle && !forwarded && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
+    // The idle stop judges the local worktree. A forwarded run has none on this host (the rail's own
+    // limits and bounded wait cover it); a verify changes nothing in it, and its mark expires, so a
+    // mark nobody clears cannot switch the stop off. Unreadable or unknown content counts as no mark.
+    let state = '';
+    try { state = fs.readFileSync(stateFile, 'utf8').trim(); } catch {}
+    const until = /^verify_until=(\d+)$/.exec(state);
+    const elsewhere = state === 'offloaded' || (until !== null && Date.now() < Number(until[1]) * 1000);
+    if (current !== last || elsewhere) { changed = Date.now(); last = current; }
+    if (!idle && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
       idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));

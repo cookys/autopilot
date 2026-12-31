@@ -13076,6 +13076,19 @@
       "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
     },
     {
+      "name": "AUTOPILOT_ENTRY_STATE_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set by scripts/dispatch.js when spawning dispatch-hetero.sh: a private file where the rail writes offloaded or verify_until=<epoch> so the entry does not stop a quiet run as idle. The rail reads it once and removes it from the environment."
+    },
+    {
       "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",
       "kind": "env",
       "audience": "internal",

@@ -136,6 +136,15 @@ took=$((SECONDS - started))
 assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "hung parser: the release is still tried ($out)"
 assert_contains "$out" "the answer could not be read, parser rc " "hung parser: recorded as an unreadable list"
 
+# the manifest note that precedes the release is bounded too: a node that hangs everywhere must
+# still end in the release
+printf '{}\n' > "$T/note.manifest.json"
+started=$SECONDS
+out="$(PATH="$T/shim:$PATH" AFTER_RUN_SIGNALLED=1 MANIFEST_FILE="$T/note.manifest.json" release)"
+took=$((SECONDS - started))
+[ "$took" -lt 12 ] || fail "a hung manifest note held up the release: ${took}s"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "hung note: the release is still reached"
+
 # 3. the self-held check with a list past the 128 KiB argv limit
 RUNS="$T/runs"; mkdir -p "$RUNS"
 node -e '

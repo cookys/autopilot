@@ -205,6 +205,7 @@ process.stdin.on("end", () => {
       unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ENDPOINT
       export AUTOPILOT_LOCAL_FIRST=0
       [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+      [ -z "${_ENTRY_STATE_FILE:-}" ] || export AUTOPILOT_ENTRY_STATE_FILE="$_ENTRY_STATE_FILE"
       exec "$0" "${bw_args[@]}" < /dev/null
       echo "bench-window: no next engine after ${maxs}s (${from}); exec of ${to} failed" >&2
       return 75
@@ -570,6 +571,23 @@ elif [ -n "${AUTOPILOT_CLONE_POOL_CONFIG:-}" ] && [ -n "${AUTOPILOT_CLONE_POOL_N
   fi
 fi
 # END clone-pool default borrow
+# The dispatch entry's private status file (dispatch.js). Read once and dropped from the environment,
+# so no engine, hook or verify command sees it; the two `exec "$0"` sites put it back.
+unset _ENTRY_STATE_FILE
+_ENTRY_STATE_FILE="${AUTOPILOT_ENTRY_STATE_FILE:-}"
+unset AUTOPILOT_ENTRY_STATE_FILE
+# _entry_state_write <line, empty clears> — temp file then mv, so the entry never reads half a line.
+_entry_state_write() {
+  [ -n "${_ENTRY_STATE_FILE:-}" ] || return 0
+  local tmp="${_ENTRY_STATE_FILE}.${BASHPID}.tmp"
+  if printf '%s\n' "$1" > "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$_ENTRY_STATE_FILE" 2>/dev/null || true; fi
+  return 0
+}
+# _entry_state_verify <seconds the verify may still take> — the entry counts idleness again once it passes.
+_entry_state_verify() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 0
+  _entry_state_write "verify_until=$(( $(date +%s) + $1 + 60 ))"
+}
 # The dispatcher's OWN path (never the state file a detached child sources: there $0 is that file).
 # Used for the no-commit ledger row's rerun command, which must be re-runnable by the caller.
 _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
@@ -815,15 +833,10 @@ _digest_lock_note() {
   echo "digest-lock: $1" >&2
   local mf="${MANIFEST_FILE:-}"
   [ -n "$mf" ] && [ -f "$mf" ] || return 0
-  node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
-  return 0
-}
-# _manifest_verify_phase on|off — the dispatch entry (dispatch.js) stops a run whose worktree has
-# stopped changing; a tip verify changes nothing there, so the manifest says one is running.
-_manifest_verify_phase() {
-  local mf="${MANIFEST_FILE:-}"
-  [ -n "$mf" ] && [ -f "$mf" ] || return 0
-  node -e 'const fs=require("fs"),[f,on]=process.argv.slice(1);try{const j=JSON.parse(fs.readFileSync(f,"utf8"));if(on==="on")j.verify_started_epoch=Math.floor(Date.now()/1000);else delete j.verify_started_epoch;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
+  # Bounded: this runs between the list and the release (and inside the 5s stop budget when signalled).
+  local -a _note_bound=(timeout -k 2 5)
+  if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _note_bound=(timeout -k 0.5 1); fi
+  "${_note_bound[@]}" node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
   return 0
 }
 # _digest_fleet_reason <output> — the fleet CLI's own words for a refused or failed call: the
@@ -1807,6 +1820,7 @@ _reexec_self_after_lock_release() {
   _BOUNDARY_DETAIL_DIR=""
   declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+  [ -z "${_ENTRY_STATE_FILE:-}" ] || export AUTOPILOT_ENTRY_STATE_FILE="$_ENTRY_STATE_FILE"
   exec "$0" "$@" < /dev/null
   exit 1
 }
@@ -2286,7 +2300,7 @@ no_redirect_relay_start() {
 oc_plan_drop() { # <keep 0|1>
   [ -n "${OC_PLAN_DIR:-}" ] || return 0
   if [ "$1" = 1 ] && [ -n "${LOG:-}" ]; then
-    node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
+    timeout -k 2 10 node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
   fi
   rm -rf -- "$OC_PLAN_DIR"
   OC_PLAN_DIR=""
@@ -2303,6 +2317,13 @@ oc_janitor_start() {
 oc_janitor_release() {
   [ -n "${OC_JANITOR_WFD:-}" ] || return 0
   exec {OC_JANITOR_WFD}>&- || true
+  # cleanup() releases the digest lock after this: a janitor that never exits is killed after 30s.
+  local _oj_i
+  for (( _oj_i = 0; _oj_i < 300; _oj_i++ )); do
+    kill -0 "$OC_JANITOR_WAIT" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL "$OC_JANITOR_WAIT" 2>/dev/null || true
   wait "$OC_JANITOR_WAIT" 2>/dev/null || true
   exec {OC_JANITOR_RFD}<&- 2>/dev/null || true
   OC_JANITOR_WFD=""
@@ -13287,6 +13308,8 @@ run_tip_verify() {
   fi
   # Ctl never runs tip-verify / suite gates on this host (rule: ctl 不跑測試).
   if dispatch_host_is_ctl; then
+    # upload (120) + dispatch (60) + the gate wait (limit + 300)
+    _entry_state_verify "$(( ${VERIFY_TIMEOUT:-1800} + 480 ))"
     run_tip_verify_remote
     return $?
   fi
@@ -13299,7 +13322,14 @@ run_tip_verify() {
     printf '%s' "$TIP_VERIFY_CMDS_JSON" > "$cmdfile" || tip_verify_rc=1
   fi
   if [ "$tip_verify_rc" -eq 0 ]; then
+    # Each command may run at the tip and again on the base; the slot wait comes first.
+    local _es_n _es_run
+    _es_n="$(printf '%s' "$TIP_VERIFY_CMDS_JSON" | timeout -k 2 10 node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).length))}catch{process.stdout.write("1")}' 2>/dev/null)" || _es_n=1
+    [[ "$_es_n" =~ ^[1-9][0-9]*$ ]] || _es_n=1
+    _es_run=$(( _es_n * 2 * ${VERIFY_TIMEOUT:-1800} ))
+    _entry_state_verify "$(( ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} + _es_run ))"
     _verify_slot_acquire
+    _entry_state_verify "$_es_run"
     tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" "$SELF_DIR" "${SPARSE_EXCLUDED_JSON:-[]}" <<'NODE'
 const fs = require("fs");
 const path = require("path");
@@ -15325,6 +15355,7 @@ process.stdin.on("end", () => {
   OFFLOAD_PHASE="submitted"
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
+  _entry_state_write offloaded
 
   # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
   # The poll interval is offload_poll_seconds (20s default); reads stay capped
@@ -23021,10 +23052,9 @@ classify_outcome() {
               ;;
           esac
         fi
-        _manifest_verify_phase on
         run_tip_verify
         _tip_verify_rc=$?
-        _manifest_verify_phase off
+        _entry_state_write ""
         if [ "$_tip_verify_rc" -eq 2 ]; then
           # Tip re-run timed out. The commit is already delivered and the tree is
           # clean: a slow verification queue is an environment fact, not a verdict
@@ -24223,7 +24253,7 @@ dispatch_detached_run() {
     # Worktree collapse: the collapse function crosses via declare -f above, and its
     # keep-list path must cross with it — under set -u an unbound name kills the fold
     # mid-flight (the tree then never collapses in the detached child).
-    declare -p WT_COLLAPSE_KEEP_FILE 2>/dev/null || true
+    declare -p WT_COLLAPSE_KEEP_FILE _ENTRY_STATE_FILE 2>/dev/null || true
     declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
@@ -24235,7 +24265,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _manifest_verify_phase _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two

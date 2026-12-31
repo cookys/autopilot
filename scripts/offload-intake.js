@@ -752,8 +752,20 @@ function checkRepoKnown(root, f) {
     ? { desc: `payload base_sha ${f.baseSha}`, has: () => repoHasCommit(root, f.baseSha) }
     : { desc: `payload base ${f.base}`, has: () => repoHasRef(root, f.base) };
   const res = fetchUntilPresent(root, { desc: probe.desc, has: probe.has, repo: f.repo || null });
-  if (res.ok) return { ok: true };
-  return { ok: false, reason: absentReason(probe.desc, res, '') };
+  if (!res.ok) return { ok: false, reason: absentReason(probe.desc, res, '') };
+  if (f.baseSha) fetchForBaseName(root, f.base);
+  return { ok: true };
+}
+
+// The rail is handed the base NAME. A clone can hold base_sha (it sits on another
+// branch) without ever having fetched that name: fetch once. Whatever the outcome,
+// the run goes on and the rail judges the name — this adds no decline.
+function fetchForBaseName(root, base) {
+  if (!base || repoHasRef(root, base)) return;
+  const got = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
+  if (got.rc !== 0) {
+    process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${got.rc}): ${redactCredentials(firstLine(got.err))}\n`);
+  }
 }
 
 // --- payload.repo candidate-clone fallback (dispatch kind only) ------------------

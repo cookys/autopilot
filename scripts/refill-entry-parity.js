@@ -48,8 +48,8 @@ for (const row of rows) {
   for (const e of Object.keys(counts)) counts[e][v[e]] = (counts[e][v[e]] || 0) + 1
   // The one legal pin difference: the seat's own task_accepted / running ticket.
   if (v.scan === 'state_not_pickable' && v.pinned !== v.scan && (row.state === 'task_accepted' || row.state === 'running') &&
-      // ownHeld explains it only if the pin agrees on ok/refused and its refusal is past the state gate.
-      !v.pinned.startsWith('state_') && (v.pinned === 'ok') === eligibilityVerdict(row, { ...base, optin, ownHeld: true }).ok) {
+      // ownHeld explains it only if the pin then gives the same verdict (show fills the gaps in the queue row).
+      v.pinned === label(eligibilityVerdict({ ...normalizeShowRow(shownRaw), ...row }, { ...base, optin, ownHeld: true }))) {
     relaxed++
     if (v.target === v.scan) continue
   }

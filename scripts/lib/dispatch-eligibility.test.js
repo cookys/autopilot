@@ -426,3 +426,20 @@ test('parity report: a held-state gap not explained by ownHeld is a difference',
   assert.equal(r.status, 1, r.stdout + r.stderr)
   assert.match(r.stdout, /differences=1/)
 })
+
+test('pinned: the show row assignment holds even when the queue row is stale', () => {
+  const v = pinnedEligibility(shownRow({ state: 'running', assignee: 'ns/box/beta' }), row({ state: 'running', assignee: 'ns/box/alpha' }), pinCtx({}))
+  assert.equal(v.reason, 'pinned_to_other_seat')
+})
+
+test('parity report: two different refusals are a difference', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'running', title: 'Escalation: x', waiting_on: null, refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'running', title: 'Escalation: x', waiting_on: 'task:01BBBBBBBBBBBBBBBBBBBBBBBB' })))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+})

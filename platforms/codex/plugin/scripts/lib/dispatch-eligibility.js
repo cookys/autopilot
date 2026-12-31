@@ -214,6 +214,7 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
   if (!v.ok) return v
   // The queue row may be stale: a restriction the show row still carries holds.
   if (notDispatchable(shown)) return { ok: false, reason: 'not_dispatchable' }
+  if (queueRow && pinnedToOtherSeat(shown, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
   const shownTitleReason = queueRow ? rowTitleReason(shown) : null
   if (shownTitleReason) return { ok: false, reason: shownTitleReason }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.

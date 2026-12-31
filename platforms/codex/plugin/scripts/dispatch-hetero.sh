@@ -21561,6 +21561,11 @@ if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRA
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
   [ "$_ca_topup" -eq 1 ] && _wrap_subject="WIP(dispatch-hetero/$_runner_label): uncommitted tracked edits on $BRANCH"
+  _wrap_shortstat="$(_wt_git diff --cached --shortstat 2>/dev/null || true)"
+  _wrap_shortstat="$(printf '%s' "$_wrap_shortstat" | tr -d '[:space:]')"
+  if [ -n "$_wrap_shortstat" ]; then
+    _wrap_subject="${_wrap_subject}[${_wrap_shortstat}]"
+  fi
   _wrap_msgs=()
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
     _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")

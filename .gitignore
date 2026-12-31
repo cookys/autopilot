@@ -47,6 +47,9 @@ target/
 
 # worktree-orphan marker (never shipped)
 .orphaned_at
+# per-worktree dispatch marker and lifetime lock written by dispatch scripts
+.autopilot-worktree
+.autopilot-worktree.lock
 eval-repo-*/
 orch-eval-scratch-home-*/
 # .claude/settings.json is TRACKED since v2.34.23 (carries the CLAUDE_CODE_ENABLE_TODO_TOOLS

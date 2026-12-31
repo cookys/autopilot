@@ -832,42 +832,54 @@ _digest_lock_release() {
   local fleet
   fleet="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
-  # name.
-  local out list list_rc=0 verdict parse_rc=0 why
+  # name. Every command here is guarded so `set -e` cannot skip the note or the clearing.
+  local out list="" list_rc=0 rel_rc=0 verdict="" parse_rc=0 why errf
   # A stop signal must finish the whole exit inside 5s (engine stop already spent
   # its grace). Shorten both hub calls and SIGKILL them if they ignore the stop
   # (`timeout -k 0.5 1`); a release that does not land is recorded and the TTL is
-  # what frees the name. A normal exit keeps the plain 10s bound.
+  # what frees the name. A normal exit keeps the 10s bound, with KILL 2s later.
   local -a _digest_rel_argv
-  _digest_rel_argv=(timeout 10)
+  _digest_rel_argv=(timeout -k 2 10)
   if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _digest_rel_argv=(timeout -k 0.5 1); fi
   # The list is read to the end BEFORE the parser starts, never piped live into it: on the
   # fleet host `fleet lock list --json | node` (readFileSync on a pipe still being written)
   # aborted node with heap corruption in roughly one run in three (rc 134/139, 2026-12-31,
   # Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT) and every abort left the lock held for 24 h.
-  list="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>&1)" || list_rc=$?
+  # stderr is kept apart so a warning can never be read as part of the list.
+  errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || errf=""
+  list="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>"${errf:-/dev/null}")" || list_rc=$?
   if [ "$list_rc" -ne 0 ]; then
-    why="$(_digest_fleet_reason "$list")"
-    _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: lock list query failed (rc $list_rc${why:+: $why}); leaving lock untouched"
-    DIGEST_LOCK_NAME=""
-    return 0
+    why=""
+    if [ -n "$errf" ]; then why="$(_digest_fleet_reason "$(cat "$errf" 2>/dev/null || true)")" || why=""; fi
+    verdict="unread:lock list query failed (rc $list_rc${why:+: $why})"
+  else
+    # Ownership is read from the hub row itself: `mine:true` (this courier took it) or, when the
+    # row does not say so, a non-empty holder equal to the one recorded at acquire. The real CLI's
+    # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
+    # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
+    # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
+    # "gone" is said only of a list that was read completely and lacks the row.
+    verdict="$(printf '%s\n' "$list" | node -e '
+      const s = require("fs").readFileSync(0, "utf8");
+      const lines = s.split(/\n/).filter((l) => l.trim() && !/^(fleet-courierd:|fleet lock:|warning:|ts=)/.test(l));
+      const text = lines.join("\n");
+      let rows;
+      if (!text) process.exit(3);
+      try { const v = JSON.parse(text); rows = Array.isArray(v) ? v : [v]; }
+      catch { try { rows = lines.map((l) => JSON.parse(l)); } catch { process.exit(3); } }
+      if (!rows.every((o) => o && typeof o.name === "string")) process.exit(3);
+      const row = rows.find((o) => o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
+      if (!row) { process.stdout.write("gone"); process.exit(0); }
+      const who = String(row.member || row.holder || "?").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+      if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
+      if (row.mine !== false && process.argv[2] !== "" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
+      process.stdout.write("other:" + who);
+    ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>/dev/null)" || parse_rc=$?
+    if [ "$parse_rc" -ne 0 ]; then
+      verdict="unread:lock list query failed (the answer could not be read, parser rc $parse_rc)"
+    fi
   fi
-  # Ownership is read from the hub row itself: `mine:true` (this courier took it) or, when the
-  # row does not say so, a holder equal to the one recorded at acquire. The real CLI's
-  # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
-  # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
-  # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
-  verdict="$(printf '%s\n' "$list" | node -e '
-    const s = require("fs").readFileSync(0, "utf8");
-    let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
-    catch { try { rows = s.split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
-    const row = rows.find(o => o && o.name === process.argv[1] && (!o.state || o.state === "ACTIVE"));
-    if (!row) { process.stdout.write("gone"); process.exit(0); }
-    const who = String(row.member || row.holder || "?").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
-    if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
-    if (row.mine !== false && typeof row.holder === "string" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
-    process.stdout.write("other:" + who);
-  ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>/dev/null)" || parse_rc=$?
+  if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
   case "$verdict" in
     mine:) ;;
     gone)
@@ -879,18 +891,18 @@ _digest_lock_release() {
       DIGEST_LOCK_NAME=""
       return 0 ;;
     *)
-      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: lock list query failed (the answer could not be read, parser rc $parse_rc); leaving lock untouched"
-      DIGEST_LOCK_NAME=""
-      return 0 ;;
+      # Not reading the list is no evidence about the row. The release itself is judged by
+      # holder on the courier, so trying it cannot free another member's lock.
+      _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: ${verdict#unread:}; trying the release, which only the holder may do" ;;
   esac
   # The courier judges the releaser by its process ancestry, not by `mine`: a releaser whose
   # parent is gone (or that runs under another seat) is refused `not_holder` on stderr.
-  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>&1)"
-  case $'\n'"$out" in
-    *$'\n'"released:"*) : ;;
+  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>&1)" || rel_rc=$?
+  case "$rel_rc:"$'\n'"$out" in
+    0:*$'\n'"released:"*) : ;;
     *)
-      why="$(_digest_fleet_reason "$out")"
-      _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${why:-<empty>})" ;;
+      why="$(_digest_fleet_reason "$out")" || why=""
+      _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${why:-<empty>}; rc $rel_rc)" ;;
   esac
   DIGEST_LOCK_NAME=""
   return 0

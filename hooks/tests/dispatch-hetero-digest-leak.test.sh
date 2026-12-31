@@ -18,11 +18,17 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 case "$1 $2" in
   'lock list')
     rm -f "$FAKE_DIR/list-done"
+    row() { printf '{"name":"%s","holder":"box","member":"ns/box/me","state":"ACTIVE","mine":true}' "$FAKE_NAME"; }
     case "${FAKE_LIST:-held}" in
       held) printf '{"name":"%s","holder":"box","member":"ns/box/me","state":"ACTIVE","mine":true}\n' "$FAKE_NAME" ;;
       foreign) printf '{"name":"%s","holder":"other","member":"ns/other/you","state":"ACTIVE","mine":false}\n' "$FAKE_NAME" ;;
       gone) printf '{"name":"%s","holder":"box","state":"EXPIRED","mine":true}\n' "$FAKE_NAME" ;;
       fail) echo 'could not list locks: seat_mismatch' >&2; exit 1 ;;
+      blank) printf '\n' ;;
+      warned-array) echo 'fleet-courierd: warning: noise' >&2; echo 'fleet-courierd: warning: noise'; printf '[%s]\n' "$(row)" ;;
+      broken) row; printf '\n{"name":"trunc\n' ;;
+      empty-holder) printf '{"name":"%s","holder":"","member":"ns/other/you","state":"ACTIVE"}\n' "$FAKE_NAME" ;;
+      deaf) trap '' TERM; exec sleep 30 ;;
     esac
     sleep "${FAKE_LIST_TAIL:-0}"
     : > "$FAKE_DIR/list-done" ;;
@@ -33,7 +39,8 @@ case "$1 $2" in
       echo "not_holder: claim '$3' is held by member ns/box/me: only the holder may release it" >&2
       exit 1
     fi
-    printf 'released: %s\n' "$3" ;;
+    printf 'released: %s\n' "$3"
+    exit "${FAKE_RELEASE_RC:-0}" ;;
 esac
 exit 0
 FLEET
@@ -56,11 +63,12 @@ awk '
 
 release() { # -> the helper's stderr
   rm -f "$FAKE_DIR/released"
-  ( set -uo pipefail
+  ( set -euo pipefail
     _fleet_run_nolock() { "$@"; }
     . "$T/release.fn"
     DIGEST_LOCK_NAME="$NAME" DIGEST_LOCK_HOLDER=""
-    _digest_lock_release ) 2>&1
+    _digest_lock_release
+    [ -z "$DIGEST_LOCK_NAME" ] && echo returned ) 2>&1
 }
 
 # 1. a node that aborts, as the real one did, when the list writer has not finished
@@ -80,14 +88,34 @@ assert_contains "$out" "$NAME is no longer held" "row gone: says so"
 assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "row gone: no release call"
 out="$(FAKE_LIST=fail release)"
 assert_contains "$out" "lock list query failed (rc 1: could not list locks: seat_mismatch)" "query failed: rc and the CLI's reason"
-assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "query failed: no release call"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "query failed: the release is still tried"
 out="$(FAKE_LIST=foreign release)"
 assert_contains "$out" "the row is not ours (held by ns/other/you)" "not ours: names the holder"
 assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "not ours: no release call"
 out="$(FAKE_REFUSE=1 release)"
 assert_contains "$out" "release answered: not_holder: claim '$NAME' is held by member ns/box/me" "refused release: the CLI's reason is kept"
 out="$(release)"
-assert_eq "$out" "" "a normal release is silent"
+assert_eq "$out" "returned" "a normal release is silent"
+
+out="$(FAKE_RELEASE_RC=1 release)"
+assert_contains "$out" "; rc 1)" "released: with a non-zero rc is a failed release"
+assert_contains "$out" "returned" "a failed release still reaches the note and the clearing under set -e"
+out="$(FAKE_LIST=blank release)"
+assert_contains "$out" "the answer could not be read" "blank list: unreadable, not gone"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "blank list: the release is tried"
+out="$(FAKE_LIST=broken release)"
+assert_contains "$out" "the answer could not be read" "one unparsable row: unreadable"
+out="$(FAKE_LIST=warned-array release)"
+assert_eq "$out" "returned" "warning line plus array: read and released"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "warning line plus array: release call"
+out="$(FAKE_LIST=empty-holder release)"
+assert_contains "$out" "the row is not ours (held by ns/other/you)" "empty holder is never a match"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "" "empty holder: no release call"
+started=$SECONDS
+out="$(FAKE_LIST=deaf release)"
+took=$((SECONDS - started))
+[ "$took" -lt 22 ] || fail "a fleet that ignores TERM was not killed: ${took}s"
+assert_contains "$out" "lock list query failed (rc " "deaf fleet: recorded as a failed query"
 
 # 3. the self-held check with a list past the 128 KiB argv limit
 RUNS="$T/runs"; mkdir -p "$RUNS"

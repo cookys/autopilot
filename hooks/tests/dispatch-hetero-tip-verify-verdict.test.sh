@@ -206,6 +206,23 @@ assert_eq "$(jget "$J" verify_verdict.text)" "測試過（題數不明）" "node
 run_case vv-ellipsis --verify-cmd 'test -f ok.txt; echo "..."'
 assert_eq "$(jget "$J" verify_verdict.text)" "只查了語法" "an ellipsis is not a test"
 
+# --- before the worker starts: one line about the commands, never a refusal ---
+NOTE='要補測試指令'
+BRIEF_TEST="$TEST_TMP/prompt-brief-test.txt"
+printf 'edit the tree\n\n## Acceptance\n```bash\ntest -f ok.txt\n./run-tests.sh || true\n```\n' > "$BRIEF_TEST"
+BRIEF_STATIC="$TEST_TMP/prompt-brief-static.txt"
+printf 'edit the tree\n\n## Acceptance\n```bash\ntest -f ok.txt\nbash -n ok.txt || true\ngrep -q "a|b;c" ok.txt || true\n```\n' > "$BRIEF_STATIC"
+CASE_PROMPT="$BRIEF_TEST" run_case vv-note-test
+assert_eq "$(printf '%s\n' "$OUT" | grep -c "$NOTE")" "0" "a brief with a test command: no reminder"
+CASE_PROMPT="$BRIEF_STATIC" run_case vv-note-static
+assert_eq "$(printf '%s\n' "$OUT" | grep -c "^dispatch-hetero: 提醒：驗收指令只有字面或語法檢查，$NOTE")" "1" "static only: reminded once"
+assert_eq "$(jget "$J" status)" "committed" "static only: still dispatched and collected"
+mkdir -p "$SBX/.claude"
+printf '## Test Command\n```bash\ntrue_suite=1 ./run-tests.sh || true\n./run-tests.sh || true\n```\n' > "$SBX/.claude/quality-gate-config.md"
+run_case vv-note-default
+assert_eq "$(printf '%s\n' "$OUT" | grep -c '^dispatch-hetero: 帶上 repo 預設驗收指令：./run-tests.sh || true$')" "1" "the repo default is named"
+rm -rf "$SBX/.claude"
+
 # --- the ticket's closing line: line 1 keeps its grammar, the sentence is line 2 ---
 TICKET_LOG="$TEST_TMP/ticket-fleet.log"
 TICKET_FLEET="$TEST_TMP/ticket-fleet"

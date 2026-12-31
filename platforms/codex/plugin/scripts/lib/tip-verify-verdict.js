@@ -169,7 +169,27 @@ function verdict(reds) {
   if (got.some((g) => !g)) return null;
   return got.sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind))[0];
 }
-module.exports = { classify, verdict, failedEntries, evidence, notRunLine, partialNotRun, missingProgramLine, summarize };
+// Commands that only read the text or parse it. Anything not listed may run a test.
+const STATIC_STEP = /^(?:!\s*)?(?:(?:ba)?sh\s+-n|node\s+(?:--check|-c)|python3?\s+-m\s+py_compile|git\s+(?:diff\s+(?:\S+\s+)*--(?:check|quiet|exit-code)|grep)|grep|rg|test|\[\[?|shellcheck|jq|cmp|diff|sha256sum|cat|head|tail|wc|ls|echo|printf|cd|true)(?:\s|$)/;
+function staticOnly(cmds) {
+  if (!Array.isArray(cmds) || !cmds.length) return false;
+  return cmds.every((c) => {
+    const bare = String(c).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, 'Q');
+    if (/\$\(|`/.test(bare)) return false;
+    return bare.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).filter(Boolean).every((s) => STATIC_STEP.test(s));
+  });
+}
+// The one line printed before a dispatch, or ''. It never changes what is run.
+function beforeDispatchNote(source, cmds) {
+  if (!Array.isArray(cmds) || !cmds.length) return '';
+  const only = staticOnly(cmds);
+  if (source === 'repo_config') {
+    return `帶上 repo 預設驗收指令：${oneLine(cmds.join(' ; '))}${only ? '（只有字面或語法檢查，要補測試指令）' : ''}`;
+  }
+  return only ? '提醒：驗收指令只有字面或語法檢查，要補測試指令（任務書 ## Acceptance 或 --verify-cmd）' : '';
+}
+
+module.exports = { staticOnly, beforeDispatchNote, classify, verdict, failedEntries, evidence, notRunLine, partialNotRun, missingProgramLine, summarize };
 
 // CLI: tip_verify JSON on stdin -> the summary object, or `null`.
 if (require.main === module) {

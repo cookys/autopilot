@@ -702,6 +702,9 @@
 # itself, or a refused sandbox beside other tests with no failure and no skip reported);
 # the text then adds how many ran. A ctl gate pass carries no
 # verdict (the gate host returns only an rc).
+# Before any worker starts, one stderr line may say which repo default came along, or
+# that the flag/brief/default commands only read or parse text and a test command is
+# still wanted. A reminder only: nothing is added, changed or refused.
 # Result JSON, when this path runs:
 #   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
 #     "source": "flag"|"brief"|"repo_config",

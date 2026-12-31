@@ -12983,6 +12983,16 @@ NODE
   tip_verify_refuse # empty-grace-refuse
 }
 
+# One line before any worker starts: which repo default came along, or that the commands only
+# read the text. A reminder only; it changes neither the commands nor the outcome.
+remind_tip_verify_commands() {
+  [ -n "${TIP_VERIFY_CMDS_JSON:-}" ] && [ -n "${TIP_VERIFY_SOURCE:-}" ] || return 0
+  local note=""
+  note="$(node -e 'try{process.stdout.write(require(process.argv[1]).beforeDispatchNote(process.argv[2],JSON.parse(process.argv[3])))}catch{}' \
+    "$SELF_DIR/lib/tip-verify-verdict.js" "$TIP_VERIFY_SOURCE" "$TIP_VERIFY_CMDS_JSON" 2>/dev/null || true)"
+  [ -z "$note" ] || printf 'dispatch-hetero: %s\n' "$note" >&2
+}
+
 # run_base_preflight — with --base-preflight, run the resolved acceptance
 # commands at BASE_SHA before any worktree/worker exists. Reuses the
 # tip_verify command resolution (TIP_VERIFY_CMDS_JSON). A red base is an
@@ -16212,6 +16222,7 @@ if [ -z "$REUSE_WORKTREE" ] \
   REUSE_BRANCH_TIP_RESOLVED=1
 fi
 resolve_tip_verify_commands
+remind_tip_verify_commands
 run_base_preflight
 ctl_require_gate_host_before_worker
 # Claim the durable implementation tuple before branch/worktree/manifest

@@ -344,7 +344,7 @@ kill_pids() { # KILL only integer arguments > 1: never `kill 0` (whole process g
     case "$p" in '' | *[!0-9]*) continue ;; esac
     [ "$p" -gt 1 ] 2>/dev/null || continue
     # A recorded parent can be the user's systemd, and an unreadable name proves nothing: signal neither.
-    c="$(cat "/proc/$p/comm" 2>/dev/null)"; [ -n "$c" ] && [ "$c" != systemd ] || continue
+    c="$(cat "/proc/$p/comm" 2>/dev/null)" || c=""; [ -n "$c" ] && [ "$c" != systemd ] || continue
     kill -KILL "$p" 2>/dev/null || true
   done
 }

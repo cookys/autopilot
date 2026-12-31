@@ -391,6 +391,21 @@ function runNodeJson(repo, scriptFile, args) {
   }
 }
 
+// engine-scorecard.js refuses a store written before qualification lost its expiry (2026-10-26)
+// until the one-time `strip-expiry` migration has run, and names that migration in its error.
+// Replacing that error with the generic reason made every seat read as unqualified with no
+// stated cause (BL-0342), so the one refusal that names the migration is quoted; every other
+// read failure keeps the generic reason. The match is the reader's own remediation phrase, not
+// the bare word: an unrelated failure's stack trace can carry a path that contains it.
+const STRIP_EXPIRY_REFUSAL_RE = /run once: node scripts\/engine-scorecard\.js strip-expiry/;
+
+function scorecardReadFailureReason(err) {
+  const detail = err && typeof err.message === 'string' ? err.message : '';
+  const migrationLine = detail.split('\n').find((line) => STRIP_EXPIRY_REFUSAL_RE.test(line));
+  if (migrationLine) return `engine: failed to read scorecard state: ${migrationLine.trim()}`;
+  return 'engine: failed to read scorecard state';
+}
+
 function runResolverJson(repo, scriptPath, args, envOverrides = {}) {
   const result = spawnSync('bash', [scriptPath, ...args], {
     cwd: repo,
@@ -1353,7 +1368,7 @@ function checkPolicy(contract, repo, contractSha, resolvedEngine, options = {}) 
   try {
     scoreRows = runNodeJson(repo, scoreScript, ['current', '--role', storeRole]);
   } catch (err) {
-    reasons.push('engine: failed to read scorecard state');
+    reasons.push(scorecardReadFailureReason(err));
   }
 
   let engineAssurance = null;

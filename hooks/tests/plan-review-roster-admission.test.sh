@@ -192,13 +192,19 @@ fi
 
 # implementer runner filter: implementer on grok, topology offers only grok => nothing recommended
 IMPL="$TEST_TMP/impl.md"
-printf -- '- plan_review: auto\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n' > "$IMPL"
+printf -- '- plan_review: auto\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n- allow_same_runner_dual_seat: off\n' > "$IMPL"
 GROK_TOPO="$TEST_TMP/grok-topology.json"
 printf '%s' '{"schema_version":1,"consult_ladder":[{"engine":"grok-fixture","effort":"high","runner":"grok","family":"xai","endpoint":""}]}' > "$GROK_TOPO"
 CFG_USE="$IMPL" run_resolver "$GROK_TOPO" --field plan_reviewer_engine
 assert_eq "$R_EXIT" "4" "implementer-runner-only topology still stops"
 assert_not_contains "$R_ERR" "grok-fixture/high@grok" "the menu never offers a seat on the implementer runner"
 assert_contains "$R_ERR" "none found" "and says no usable seat exists"
+# control: with the dual seat explicitly allowed, the implementer-runner seat IS offered
+IMPL_ON="$TEST_TMP/impl-on.md"
+printf -- '- plan_review: auto\n- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n- allow_same_runner_dual_seat: on\n' > "$IMPL_ON"
+CFG_USE="$IMPL_ON" run_resolver "$GROK_TOPO" --field plan_reviewer_engine
+assert_eq "$R_EXIT" "4" "dual seat on: the stop still fires on a panel-less topology"
+assert_contains "$R_ERR" "grok-fixture/high@grok" "dual seat on: the implementer-runner seat IS offered in the menu"
 # a mixed topology recommends the non-implementer seat only, and the round trip has no exit 3
 MIX_TOPO="$TEST_TMP/mix-topology.json"
 printf '%s' '{"schema_version":1,"consult_ladder":[{"engine":"grok-fixture","effort":"high","runner":"grok","family":"xai","endpoint":""},{"engine":"gpt-fixture","effort":"max","runner":"codex","family":"openai","endpoint":""}]}' > "$MIX_TOPO"
@@ -340,7 +346,7 @@ assert_contains "$PR_ERR" "required seat has no fallback" "same-family-only topo
 # negative control 3: a candidate on the implementer's own runner is never added (same rule the
 # resolver applies to config-declared seats)
 IMPL_CFG="$TEST_TMP/impl-grok.md"
-printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n' > "$IMPL_CFG"
+printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n- allow_same_runner_dual_seat: off\n' > "$IMPL_CFG"
 M4="$TEST_TMP/pr-m4.json"; mk_manifest "$M4" prr-implrunner
 PR_CFG="$IMPL_CFG" run_pr implrunner "$M4" "$TOPO_OK"
 assert_not_contains "$PR_ERR" "added auto-fb" "implementer-runner candidate (grok) is not added as a fallback"
@@ -392,7 +398,7 @@ mkdir -p "$TEST_TMP/nocodex-cap" "$TEST_TMP/nocodex-acc"
 
 # implementer on grok: the xai ladder entry is skipped (implementer's runner), the next family wins
 IMPL_GROK_CFG="$TEST_TMP/impl-grok2.md"
-printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n' > "$IMPL_GROK_CFG"
+printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: grok\n- implementer_engine: grok-fixture\n- implementer_effort: high\n- allow_same_runner_dual_seat: off\n' > "$IMPL_GROK_CFG"
 M5="$TEST_TMP/pr-m5.json"; mk_manifest "$M5" prr-nocodex-grok
 run_pr_nocodex nocodex-grok "$M5" "$TOPO_MIX" "$IMPL_GROK_CFG"
 assert_eq "$PR_EXIT" "0" "codex missing: the panel completes through the topology fallback"
@@ -404,7 +410,7 @@ assert_not_contains "$PR_ERR" "family openai" "codex missing: no second openai s
 
 # implementer on kimi: the moonshot entry that leads the ladder is skipped, GLM-5.3 is next
 IMPL_KIMI_CFG="$TEST_TMP/impl-kimi.md"
-printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: kimi\n- implementer_engine: kimi-code/k3.1-pro\n- implementer_effort: high\n' > "$IMPL_KIMI_CFG"
+printf -- '- override: implementer | until 2099-01-01 | test fixture seat\n- implementer_runner: kimi\n- implementer_engine: kimi-code/k3.1-pro\n- implementer_effort: high\n- allow_same_runner_dual_seat: off\n' > "$IMPL_KIMI_CFG"
 TOPO_KIMI_FIRST="$TEST_TMP/pr-topo-kimifirst.json"
 cat > "$TOPO_KIMI_FIRST" <<'JSON'
 {"plan_review_panel":[],"reviewer_ladder":[

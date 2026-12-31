@@ -92,22 +92,53 @@ function distribution(values) {
 
 function probeInjection(members) {
   const root = path.resolve(__dirname, '..');
+  const os = require('node:os');
+  const spawn = require('node:child_process').spawnSync;
   const out = [];
+  // Preflight once: a seat without user namespaces (or without bwrap at all) cannot build the
+  // sandbox below, and the probe must not take the whole report down with it. When the namespace
+  // is unavailable every member is measured with the same clean environment, run directly. A
+  // member that fails in either shape is still a finding: the throw below is unchanged.
+  const namespace = spawn('bwrap', ['--unshare-all', '--clearenv', 'true'], { timeout: 10000, encoding: 'utf8' });
+  const namespaced = namespace.status === 0;
   for (const event of events) for (const row of members.values()) {
     if (!row.registrations.some(r => r.event === event)) continue;
-    // Fresh mount, network, PID and IPC namespaces per member. Expose source directories only.
-    const args = ['--die-with-parent','--unshare-all','--clearenv','--ro-bind','/usr','/usr',
-      '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--symlink','usr/bin','/bin',
-      '--ro-bind',process.execPath,'/runtime/node','--dev','/dev','--proc','/proc','--tmpfs','/tmp',
-      '--dir','/probe-home','--dir','/workspace','--chdir','/workspace','--setenv','HOME','/probe-home',
-      '--setenv','PATH','/runtime:/usr/bin','--setenv','CLAUDE_PLUGIN_ROOT','/plugin'];
-    for (const dir of ['hooks','scripts','src','references','skills','.claude-plugin']) {
-      args.push('--ro-bind',path.join(root,dir),'/plugin/'+dir);
+    let run;
+    if (namespaced) {
+      // Fresh mount, network, PID and IPC namespaces per member. Expose source directories only.
+      const args = ['--die-with-parent','--unshare-all','--clearenv','--ro-bind','/usr','/usr',
+        '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--symlink','usr/bin','/bin',
+        '--ro-bind',process.execPath,'/runtime/node','--dev','/dev','--proc','/proc','--tmpfs','/tmp',
+        '--dir','/probe-home','--dir','/workspace','--chdir','/workspace','--setenv','HOME','/probe-home',
+        '--setenv','PATH','/runtime:/usr/bin','--setenv','CLAUDE_PLUGIN_ROOT','/plugin'];
+      for (const dir of ['hooks','scripts','src','references','skills','.claude-plugin']) {
+        args.push('--ro-bind',path.join(root,dir),'/plugin/'+dir);
+      }
+      args.push('/runtime/node','/plugin/hooks/'+row.member+'.js');
+      run = spawn('bwrap', args, { timeout: 15000, encoding:'utf8',
+        input: JSON.stringify({hook_event_name:event, source:'resume', session_id:'synthetic-session',
+          cwd:'/workspace', prompt:'synthetic', trigger:'manual'}) });
+    } else {
+      // The same clean environment without the sandbox: one mkdtemp root holding a fresh empty
+      // home and a real empty workspace in place of /workspace, which the payload points at so
+      // members see the same shape. Removed in the finally; no scratch prefix escapes the run.
+      let scratch;
+      try {
+        scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-member-probe-'));
+        const home = path.join(scratch, 'home');
+        const work = path.join(scratch, 'workspace');
+        const tmp = path.join(scratch, 'tmp');
+        fs.mkdirSync(home);
+        fs.mkdirSync(work);
+        fs.mkdirSync(tmp);
+        run = spawn(process.execPath, [path.join(root, 'hooks', row.member + '.js')], { timeout: 15000, encoding:'utf8', cwd: work,
+          env: { HOME: home, TMPDIR: tmp, PATH: process.env.PATH || '/usr/bin', CLAUDE_PLUGIN_ROOT: root },
+          input: JSON.stringify({hook_event_name:event, source:'resume', session_id:'synthetic-session',
+            cwd: work, prompt:'synthetic', trigger:'manual'}) });
+      } finally {
+        if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+      }
     }
-    args.push('/runtime/node','/plugin/hooks/'+row.member+'.js');
-    const run = require('node:child_process').spawnSync('bwrap', args, { timeout: 15000, encoding:'utf8',
-      input: JSON.stringify({hook_event_name:event, source:'resume', session_id:'synthetic-session',
-        cwd:'/workspace', prompt:'synthetic', trigger:'manual'}) });
     if (run.status !== 0) throw Error('probe '+event+'/'+row.member+': '+(run.error?.code || run.stderr || run.status));
     const result = run.stdout.trim() ? JSON.parse(run.stdout) : {};
     out.push({event, member:row.member, context:Buffer.byteLength(result.hookSpecificOutput?.additionalContext || ''),

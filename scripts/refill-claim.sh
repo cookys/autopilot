@@ -47,7 +47,7 @@ set -uo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 usage() {
-  echo "refill-claim: usage: version|acquire|bind|hold|release|count|reconcile (see header)" >&2
+  echo "refill-claim: usage: version|acquire|bind|hold|release|guard|count|settled|reconcile|completion-enqueue|completion-guard|completion-gc (see header)" >&2
   exit 2
 }
 

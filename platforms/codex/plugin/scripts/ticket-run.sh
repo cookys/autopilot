@@ -2445,6 +2445,26 @@ trigger_auto_review_after_terminal() {
 # unreviewed: lib/branch-test-report.js runs it inside isolated-run.sh and posts one comment.
 # A TICKET_RUN_SUITES override (tests) runs that selector as given.
 # TICKET_RUN_BRANCH_TEST_WAIT=1 (tests) waits for it.
+#
+# The ticket must not promise a result comment it cannot deliver: before launch the state dir
+# and the result file's directory must be writable (the caller pre-checks); after the report
+# process exits, a missing or empty result (crash before the first line) is patched with one
+# 沒驗到 comment in the same shape. Best effort: the wrapper never changes the terminal.
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
 trigger_branch_tests() {
   local _bt_args=(
     "$SELF_DIR/lib/branch-test-report.js" --repo "$REPO_ROOT" --sha "$COMMIT" --base "$BASE"
@@ -2455,9 +2475,15 @@ trigger_branch_tests() {
   [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] || _bt_args+=(--post "$FLEET_TASK")
   if [ "${TICKET_RUN_BRANCH_TEST_WAIT:-0}" = "1" ]; then
     AUTOPILOT_HUB_BREAKER=0 node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+    _bt_ensure_result
     return 0
   fi
-  AUTOPILOT_HUB_BREAKER=0 setsid nohup node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null &
+  # The wrapper subshell outlives this run: it waits for node and patches a missing result.
+  # node itself stays setsid+nohup so the slot's death cannot take it with it.
+  (
+    setsid nohup node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+    _bt_ensure_result
+  ) &
   disown 2>/dev/null || true
   return 0
 }
@@ -3157,18 +3183,29 @@ if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
   # 只交分支也要跑受影響的測試並回報（report only：紅或沒驗到都照樣交分支、exit 0、不併）。
   # The tests run DETACHED (trigger_branch_tests): this run holds the dispatch slot, a cold build
   # does not belong inside it. So the step is "skipped" here and the result is its own comment.
+  # Pre-check the state dir and a write in it first: if the report cannot even start, the ticket
+  # would wait forever for a result comment — say 啟動不了 now, synchronously, instead of
+  # promising 結果下一則 that never arrives.
   _bt_dir="${AUTOPILOT_BRANCH_TEST_STATE_DIR:-$HOME/.local/state/autopilot/branch-tests}"
-  mkdir -p "$_bt_dir" 2>/dev/null || true
-  TESTS_LOG="$_bt_dir/${FLEET_TASK:-run}-${COMMIT:0:12}.log"
-  record_step "tests" "skipped" "$COMMIT" "$TESTS_LOG" "$(now_iso)" "$(now_iso)"
+  if mkdir -p "$_bt_dir" 2>/dev/null && : >"$_bt_dir/.write-check" 2>/dev/null; then
+    rm -f "$_bt_dir/.write-check" 2>/dev/null
+    TESTS_LOG="$_bt_dir/${FLEET_TASK:-run}-${COMMIT:0:12}.log"
+    record_step "tests" "skipped" "$COMMIT" "$TESTS_LOG" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試另行在跑，結果下一則"
+  else
+    TESTS_LOG=""
+    record_step "tests" "skipped" "$COMMIT" "" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試回報啟動不了（狀態目錄不可寫）"
+  fi
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試另行在跑，結果下一則"
   write_state "branch_delivered" "$(node -e '
     const [b, s, log] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s }, branch_tests: { log, result: `${log}.result` } }));
   ' "$BRANCH" "$COMMIT" "$TESTS_LOG")"
   cat "$STATE_TMP"
-  trigger_branch_tests || true
+  if [ -n "$TESTS_LOG" ]; then
+    trigger_branch_tests || true
+  fi
   # Auto-review the delivered branch detached (01MB4VD4YYQT2SYS22A3ZNQSYR): after the
   # terminal JSON is out, before the refill trigger; never changes this run's terminal.
   trigger_auto_review_after_terminal || true

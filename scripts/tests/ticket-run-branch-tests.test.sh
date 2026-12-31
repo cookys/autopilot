@@ -5,13 +5,19 @@
 #   suites-green / -new-red / -old-red   結果另貼一則；紅的跟底版比，既有的不算到分支頭上
 #   suites-none          沒測試可跑：「只查了語法」或「沒驗到：原因」
 #   suites-detached      ticket-run 不等測試跑完就結束（不占派工名額）
+#   suites-json-fail     --json 選題失敗或解析不出：全綠也不得報測試過（涵蓋範圍確認不到）
+#   suites-timeout       rc 124 的 suite 是逾時未驗到，不是紅
+#   suites-base-timeout  底版重播被切斷：「底版跑不起來」，不用已跑部分斷言新增紅
+#   state-dir-unwritable 狀態目錄不可寫：同步貼「啟動不了」，不許諾永遠不來的下一則
 #   fleet-shaped         courier-test.sh 在隔離裡跑：家目錄、席位變數讀不到；新增紅／既有紅／
-#                        編不起來／逾時
-#   hangar-shaped        走 bin/tests-affected.sh；沒有 bats 就是「沒驗到」
+#                        編不起來／逾時／底版逾時
+#   hangar-shaped        走 bin/tests-affected.sh；沒有 bats 就是「沒驗到」；全 SKIP 不算過；
+#                        題名撞名用 檔::題 身分；底版只跑完一部分算「底版跑不起來」
 #
 # All rails are fakes (hooks/tests/lib/ticket-run-prelude.sh plus the stubs below); no real
 # cargo, ticket, engine or fleet. isolated-run.sh is faked too (a test already runs inside it and
 # cannot nest one): the fake records what it was asked for.
+
 __HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 export TEST_NAME="ticket-run-branch-tests"
 SCRIPT="$__HERE/scripts/ticket-run.sh"
@@ -23,17 +29,39 @@ export AUTOPILOT_BRANCH_TEST_STATE_DIR="$TEST_TMP/bt-state"
 mkdir -p "$AUTOPILOT_BRANCH_TEST_SCRATCH"
 
 # The prelude's fake suites prints rc lines only for reds; this one answers per REPORT_MODE.
+# --files is the base replay: it runs the saved list in the base tree through this same
+# (fake) runner, exactly like affected-suites --files --run would.
 cat > "$FAKE_SUITES" <<'EOF'
-const mode = require('fs').readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim();
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const mode = fs.readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim();
 const out = (s) => process.stdout.write(s);
+if (process.argv.includes('--files')) {
+  if (mode === 'red-base-timeout') process.exit(124); // the whole base replay is killed
+  const i = process.argv.indexOf('--files');
+  const files = [];
+  for (let k = i + 1; k < process.argv.length && !process.argv[k].startsWith('--'); k++) files.push(process.argv[k]);
+  let failed = 0;
+  for (const f of files) {
+    const r = spawnSync(f.endsWith('.js') ? 'node' : 'bash', f.endsWith('.js') ? ['--test', f] : [f], { cwd: process.cwd() });
+    const rc = r.status === null ? 137 : r.status;
+    if (rc !== 0) failed += 1;
+    out(`rc=${rc} ${f}\n`);
+  }
+  out(`summary: ${files.length} run, ${failed} failed\n`);
+  process.exit(failed ? 1 : 0);
+}
 if (process.argv.includes('--json')) {
+  if (mode === 'jsonfail') process.exit(3); // the --json selection call itself failed
+  if (mode === 'jsonbroken') { out('no document here\n'); process.exit(0); }
   const unreferenced = mode === 'uncovered' ? ['orphan.sh'] : [];
   out('fast-gate: plan\n' + JSON.stringify({ unreferenced }, null, 2) + '\n');
   process.exit(0);
 }
 if (mode === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
-if (mode === 'green' || mode === 'slow' || mode === 'uncovered') out('rc=0 a.test.sh\nrc=0 b.test.js\nsummary: 2 run, 0 failed\n');
-if (mode === 'red') { out('rc=0 a.test.sh\nrc=1 b.test.sh\nsummary: 2 run, 1 failed\n'); process.exit(1); }
+if (mode === 'timeout') { out('rc=0 a.test.sh\nrc=124 b.test.sh\nsummary: 2 run, 0 failed\n'); process.exit(1); }
+if (mode === 'green' || mode === 'slow' || mode === 'uncovered' || mode === 'jsonfail' || mode === 'jsonbroken') out('rc=0 a.test.sh\nrc=0 b.test.js\nsummary: 2 run, 0 failed\n');
+if (mode === 'red' || mode === 'red-base-timeout') { out('rc=0 a.test.sh\nrc=1 b.test.sh\nsummary: 2 run, 1 failed\n'); process.exit(1); }
 if (mode === 'none') { out('empty suites is not a pass: not every changed file is documentation\nsummary: 0 run, 1 failed\n'); process.exit(1); }
 EOF
 
@@ -79,6 +107,51 @@ assert_eq "$TICKET_RC" '0' 'detached: exits 0'
 assert_not_contains "$(fleet_log)" '測試：測試過' 'detached: ticket-run returned before the tests ended'
 for _ in $(seq 60); do case "$(fleet_log)" in *'測試：測試過'*) break ;; esac; sleep 1; done
 assert_contains "$(fleet_log)" '測試：測試過（2 題' 'detached: the result comment arrives later'
+
+# ---- coverage is fail-closed -----------------------------------------------------------------
+# The --json document is the coverage proof: a call that fails or a document that cannot be
+# parsed leaves coverage unknown, and a green run over unknown coverage is not 測試過.
+run_mode sjf jsonfail
+assert_contains "$(fleet_log)" '測試：沒驗到：涵蓋範圍確認不到（其餘 2 支沒紅）' 'jsonfail: a failed --json selection is not a pass'
+assert_not_contains "$(fleet_log)" '測試：測試過' 'jsonfail: not reported as passed'
+
+run_mode sjb jsonbroken
+assert_contains "$(fleet_log)" '測試：沒驗到：涵蓋範圍確認不到（其餘 2 支沒紅）' 'jsonbroken: an unparseable document is not a pass'
+assert_not_contains "$(fleet_log)" '測試：測試過' 'jsonbroken: not reported as passed'
+
+# A suite killed by its cap (rc 124) is unverified, never red — green or red alike it must not
+# become 新增紅 on its own.
+run_mode stt timeout
+assert_contains "$(fleet_log)" '1 支逾時未驗到' 'timeout: the timed-out suite is named'
+assert_contains "$(fleet_log)" '測試：沒驗到' 'timeout: says nothing was verified'
+assert_not_contains "$(fleet_log)" '新增紅' 'timeout: not charged as a new red'
+assert_not_contains "$(fleet_log)" '測試：測試過' 'timeout: not reported as passed'
+
+# The base replay is the same list through the same runner; killed mid-replay it answers
+# 底版跑不起來, and the already-run part may not assert 新增紅. (The red file must exist on
+# the base so the replay actually starts.)
+make_repo srt
+printf 'exit 1\n' > "$WORK/b.test.sh"
+git -C "$WORK" add b.test.sh && git -C "$WORK" commit -qm 'base already red'
+git -C "$WORK" push -q origin develop
+git -C "$WORK" checkout -q feat/ticket && git -C "$WORK" merge -q --no-edit develop && git -C "$WORK" checkout -q develop
+printf 'committed' > "$MODE_DIR/hetero"
+printf 'red-base-timeout\n' > "$MODE_DIR/suites"
+TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/srt-out.json" --branch-only
+assert_contains "$(fleet_log)" '紅 1 支測試檔（共跑 2；沒驗到：底版跑不起來，逾時，分不出新增）' 'base timeout: the partial base cannot answer what was already red'
+assert_not_contains "$(fleet_log)" '新增紅' 'base timeout: not charged as a new red'
+
+# The state dir must hold the report's log/result: if it cannot be created, the delivery says
+# 啟動不了 now instead of promising a result comment that never comes.
+make_repo sl
+printf 'committed' > "$MODE_DIR/hetero"
+printf 'green' > "$MODE_DIR/suites"
+touch "$TEST_TMP/bt-ro"
+AUTOPILOT_BRANCH_TEST_STATE_DIR="$TEST_TMP/bt-ro/bt" TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/sl-out.json" --branch-only
+assert_eq "$TICKET_RC" '0' 'unwritable state dir: still exits 0 (report only)'
+assert_contains "$TICKET_OUT" '"terminal": "branch_delivered"' 'unwritable state dir: the branch is still delivered'
+assert_contains "$(fleet_log)" '沒驗到：測試回報啟動不了' 'unwritable state dir: says the report cannot start'
+assert_not_contains "$(fleet_log)" '結果下一則' 'unwritable state dir: does not promise a result comment'
 
 # ---- repos with their own selector -------------------------------------------------------------
 FAKE_ISO="$TEST_TMP/fake-isolate.sh"
@@ -142,6 +215,23 @@ printf 'sleep 60\n' > "$FL/mode"
 commit "$FL" slow
 assert_contains "$(report "$FL" --timeout 8)" '沒驗到：逾時' 'fleet: a timeout says so'
 
+# A base run that times out is 底版跑不起來: the branch reds stand, but no 新增紅 may be
+# asserted from a base that never finished. (The mode file plays both trees by box name;
+# base is re-pointed so its tree carries the mode too.)
+cat > "$FL/mode" <<'EOF'
+case "$(basename "$(dirname "$PWD")")" in
+  base) sleep 30 ;;
+  *) printf 'gate-fast: 1 binaries, 6 tests passed, 1 binaries failed, pool 4, wall 1s, scope affected\n'
+     printf 'gate-fast: ---- fleet-hook:all exit 101; failing: m::old, m::fresh\n'
+     exit 101 ;;
+esac
+EOF
+commit "$FL" base-slow
+git -C "$FL" branch -f base HEAD
+OUT="$(report "$FL" --timeout 8)"
+assert_contains "$OUT" '沒驗到：底版跑不起來，逾時' 'fleet: a timed-out base cannot answer what was already red'
+assert_not_contains "$OUT" '新增紅' 'fleet: a timed-out base is not a new red'
+
 HG="$TEST_TMP/hangar-shaped"
 shaped "$HG"
 mkdir -p "$HG/bin"
@@ -185,5 +275,95 @@ exit 1
 EOF
 commit "$HG" nested-bwrap
 assert_contains "$(report "$HG")" '沒驗到：hangar 的測試要自己開隔離' 'hangar: a nested sandbox that cannot start is not a run'
+
+# ---- hangar: identity and base completeness --------------------------------------------------
+# A whole-SKIP run (rc 0, nothing passed) proves nothing.
+cat > "$HG/mode" <<'EOF'
+printf 'SELECT tests/a.bats <- x (name)\nok 1 one # SKIP\nok 2 two # SKIP\n# file tests/a.bats elapsed 1s\n'
+EOF
+commit "$HG" allskip
+OUT="$(report "$HG")"
+assert_contains "$OUT" '2 題 SKIP 不算過' 'hangar all-SKIP: says the skips'
+assert_contains "$OUT" '沒驗到' 'hangar all-SKIP: not a pass'
+assert_not_contains "$OUT" '測試過' 'hangar all-SKIP: not reported as passed'
+
+# A red case's identity is file::name: the same test name in the OTHER file is a new red,
+# not absorbed by a same-named base red.
+HGA="$TEST_TMP/hangar-attr"
+shaped "$HGA"
+mkdir -p "$HGA/bin" "$HGA/tests"
+printf 'a\n' > "$HGA/tests/a.bats"
+printf 'b\n' > "$HGA/tests/b.bats"
+printf '. ./mode\n' > "$HGA/bin/tests-affected.sh"
+cat > "$HGA/bin/run-tests.sh" <<'EOF'
+case "$(basename "$(dirname "$PWD")")" in
+  base) printf '# file tests/a.bats elapsed 1s\nnot ok 1 same\n# file tests/b.bats elapsed 1s\nok 9 nine\n'; exit 1 ;;
+  *) . ./mode ;;
+esac
+EOF
+printf ':\n' > "$HGA/mode"
+commit "$HGA" base
+git -C "$HGA" branch base
+cat > "$HGA/mode" <<'EOF'
+printf 'SELECT tests/a.bats <- x (name)\nSELECT tests/b.bats <- y (name)\n'
+printf '# file tests/a.bats elapsed 1s\nok 1 diff\nnot ok 2 same\n'
+printf '# file tests/b.bats elapsed 1s\nok 3 diff\nnot ok 4 same\n'
+exit 1
+EOF
+commit "$HGA" red
+OUT="$(report "$HGA")"
+assert_contains "$OUT" '新增紅 1 題、底版本來就紅 1 題' 'hangar: a same-named test in another file is a new red'
+
+# A red that carries no file attribution (no # file before it) matches by bare name only:
+# a clean match over such names may not be claimed as 沒有新增紅.
+HGU="$TEST_TMP/hangar-unattr"
+shaped "$HGU"
+mkdir -p "$HGU/bin" "$HGU/tests"
+printf 'a\n' > "$HGU/tests/a.bats"
+printf '. ./mode\n' > "$HGU/bin/tests-affected.sh"
+cat > "$HGU/bin/run-tests.sh" <<'EOF'
+case "$(basename "$(dirname "$PWD")")" in
+  base) printf 'not ok 1 same\n# file tests/a.bats elapsed 1s\nok 2 two\n'; exit 1 ;;
+  *) . ./mode ;;
+esac
+EOF
+printf ':\n' > "$HGU/mode"
+commit "$HGU" base
+git -C "$HGU" branch base
+cat > "$HGU/mode" <<'EOF'
+printf 'SELECT tests/a.bats <- x (name)\nnot ok 1 same\n# file tests/a.bats elapsed 1s\nok 2 two\n'
+exit 1
+EOF
+commit "$HGU" unattr
+OUT="$(report "$HGU")"
+assert_contains "$OUT" '分不出新增' 'hangar unattributed: says the difference cannot be told'
+assert_not_contains "$OUT" '沒有新增紅' 'hangar unattributed: a bare-name match is not 沒有新增紅'
+
+# A base that reports only some of the selected files is partial: 底版跑不起來, never 新增紅.
+HG4="$TEST_TMP/hangar-partial"
+shaped "$HG4"
+mkdir -p "$HG4/bin" "$HG4/tests"
+printf 'a\n' > "$HG4/tests/a.bats"
+printf 'b\n' > "$HG4/tests/b.bats"
+printf '. ./mode\n' > "$HG4/bin/tests-affected.sh"
+cat > "$HG4/bin/run-tests.sh" <<'EOF'
+case "$(basename "$(dirname "$PWD")")" in
+  base) printf '# file tests/a.bats elapsed 1s\nnot ok 1 same\n'; exit 1 ;;
+  *) . ./mode ;;
+esac
+EOF
+printf ':\n' > "$HG4/mode"
+commit "$HG4" base
+git -C "$HG4" branch base
+cat > "$HG4/mode" <<'EOF'
+printf 'SELECT tests/a.bats <- x (name)\nSELECT tests/b.bats <- y (name)\n'
+printf '# file tests/a.bats elapsed 1s\nnot ok 1 same\n'
+printf '# file tests/b.bats elapsed 1s\nnot ok 2 other\n'
+exit 1
+EOF
+commit "$HG4" red2
+OUT="$(report "$HG4")"
+assert_contains "$OUT" '沒驗到：底版跑不起來' 'hangar partial base: a base that ran some files is not a complete base'
+assert_not_contains "$OUT" '新增紅' 'hangar partial base: no new red is asserted'
 
 finalize_test

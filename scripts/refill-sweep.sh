@@ -3263,17 +3263,32 @@ done <<< "$seats"
 # Tickets nobody started and nothing moved for 2 h go to their seat (scripts/idle-push.js: switch,
 # seat gates, caps and ledger live there). Tickets this round saw running are excluded. Never changes
 # the sweep's stdout or exit code; --dry-run lists only.
+# The non-dry round does not wait for the push: idle-push runs detached (setsid -f, nohup when
+# setsid is missing) in a new session with fd 9 — this sweep's single-instance lock — closed. Its
+# one JSON line goes to <state>/idle-push.log only when something was really pushed/escalated,
+# sent>0, or there is an error. Running ids travel as repeated --exclude flags (no spill file), so
+# a round with nothing to push writes no file at all (idle-push's own probe path writes nothing too).
 if [ "${AUTOPILOT_IDLE_PUSH:-}" != "0" ] && [ "${#idle_seat_args[@]}" -gt 0 ]; then
-  idle_exclude="$(refill_json_spill idle-exclude "$(printf '%s' "$idle_rows" \
-    | grep -oE '"skipped_running":\[[^]]*\]' | grep -oE '[0-9A-HJKMNP-TV-Z]{26}' || true)")" || idle_exclude=""
-  if [ -n "$idle_exclude" ]; then
-    idle_dry=()
-    [ "$DRY_RUN" -ne 1 ] || idle_dry=(--dry-run)
-    idle_out="$(timeout 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" --exclude-file "$idle_exclude" \
-      ${idle_dry[@]+"${idle_dry[@]}"} "${idle_seat_args[@]}")" || echo "refill-sweep: idle-push failed rc=$?" >&2
+  idle_excludes=()
+  while IFS= read -r idle_id; do
+    [ -n "$idle_id" ] || continue
+    idle_excludes+=(--exclude "$idle_id")
+  done < <(printf '%s' "$idle_rows" | grep -oE '"skipped_running":\[[^]]*\]' | grep -oE '[0-9A-HJKMNP-TV-Z]{26}' || true)
+  if [ "$DRY_RUN" -eq 1 ]; then
+    idle_out="$(timeout 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      ${idle_excludes[@]+"${idle_excludes[@]}"} --dry-run "${idle_seat_args[@]}")" || echo "refill-sweep: idle-push failed rc=$?" >&2
     case "$idle_out" in
       *'"push":[{'*|*'"escalate":[{'*|*'"error"'*) echo "refill-sweep: idle-push $idle_out" >&2 ;;
     esac
+  elif command -v setsid >/dev/null 2>&1; then
+    # Detached: the sweep returns at once; timeout -k 10 120 bounds the detached round.
+    setsid -f timeout -k 10 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      --log "$state_dir/idle-push.log" ${idle_excludes[@]+"${idle_excludes[@]}"} "${idle_seat_args[@]}" \
+      </dev/null >/dev/null 2>&1 9>&-
+  else
+    nohup timeout -k 10 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      --log "$state_dir/idle-push.log" ${idle_excludes[@]+"${idle_excludes[@]}"} "${idle_seat_args[@]}" \
+      </dev/null >/dev/null 2>&1 9>&- &
   fi
 fi
 

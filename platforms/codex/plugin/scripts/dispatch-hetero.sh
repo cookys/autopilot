@@ -18084,7 +18084,7 @@ prepare_managed_codex_home() {
     # refresh blanked, expiry gate against this run's hard deadline + 10 min.
     # Never a bare cp — a live refresh credential in the copy would rotate
     # against the original and strand the account when the copy is deleted.
-    if ! node "$SELF_DIR/lib/login-copy.js" --kind codex --src "$auth_src" --dst "$MANAGED_CODEX_HOME/auth.json" --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)"; then
+    if ! node "$SELF_DIR/lib/login-copy.js" --kind codex --src "$auth_src" --dst "$MANAGED_CODEX_HOME/auth.json" --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)" --renew-wait-seconds "${AUTOPILOT_CODEX_RENEW_WAIT_S:-4500}"; then
       rm -rf -- "$MANAGED_CODEX_HOME"
       MANAGED_CODEX_HOME=""
       exit 1

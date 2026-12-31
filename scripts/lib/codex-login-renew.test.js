@@ -1,0 +1,192 @@
+'use strict';
+// codex-login-renew.test.js — all clocks, sleeps and codex runs are fakes;
+// the real codex is never invoked. JWT fixtures are built at runtime with
+// obviously fake values.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const { renewWhenDue, lockPathFor } = require('./codex-login-renew');
+
+const NOW = 1766400000000; // fixed clock
+const MIN = 60 * 1000;
+
+function fakeClock(start) {
+  const state = { now: start };
+  return {
+    state,
+    nowFn: () => state.now,
+    sleepFn: async (ms) => { state.now += ms; },
+  };
+}
+function b64url(obj) {
+  return Buffer.from(JSON.stringify(obj)).toString('base64url');
+}
+function fakeJwt(expSeconds) {
+  return `${b64url({ alg: 'none', typ: 'JWT' })}.${b64url({ exp: expSeconds })}.FAKE-SIGNATURE-NOT-REAL`;
+}
+function codexFixture(expiresAtMs) {
+  return JSON.stringify({
+    auth_mode: 'chatgpt',
+    OPENAI_API_KEY: null,
+    last_refresh: new Date(expiresAtMs - 60 * MIN).toISOString(),
+    tokens: {
+      id_token: 'FAKE-ID-NOT-REAL',
+      access_token: fakeJwt(Math.floor(expiresAtMs / 1000)),
+      refresh_token: 'FAKE-REFRESH-NOT-REAL',
+      account_id: 'FAKE-ACCOUNT-NOT-REAL',
+    },
+  });
+}
+function scratch() {
+  return fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'codex-renew-test-'));
+}
+
+test('waits until 4 minutes before expiry, then runs exactly once', async () => {
+  const clock = fakeClock(NOW);
+  const src = '/fake/home/.codex/auth.json';
+  let runs = 0;
+  const logs = [];
+  const r = await renewWhenDue({
+    src,
+    expiresAtMs: NOW + 30 * MIN,
+    maxWaitMs: 75 * MIN,
+    nowFn: clock.nowFn,
+    sleepFn: clock.sleepFn,
+    runFn: async () => { runs += 1; },
+    log: (m) => logs.push(m),
+  });
+  assert.deepEqual(r, { renewed: true, reason: 'ran' });
+  assert.equal(runs, 1);
+  assert.equal(clock.state.now, NOW + 26 * MIN, 'slept only to expiry minus 4 minutes');
+  assert.equal(logs.length, 5, 'logged every 5 minutes while waiting');
+  assert.equal(logs[0], `codex 登入 ${new Date(NOW + 30 * MIN).toISOString()} 到期，等到 ${new Date(NOW + 26 * MIN).toISOString()} 續期`);
+  assert.equal(fs.existsSync(lockPathFor(src)), false, 'lock released');
+});
+
+test('wait longer than the cap returns wait_too_long without sleeping or running', async () => {
+  const clock = fakeClock(NOW);
+  let runs = 0;
+  let sleeps = 0;
+  const r = await renewWhenDue({
+    src: '/fake/home2/.codex/auth.json',
+    expiresAtMs: NOW + 30 * MIN,
+    maxWaitMs: 10 * MIN,
+    nowFn: clock.nowFn,
+    sleepFn: async (ms) => { sleeps += 1; clock.state.now += ms; },
+    runFn: async () => { runs += 1; },
+    log: () => {},
+  });
+  assert.deepEqual(r, { renewed: false, reason: 'wait_too_long' });
+  assert.equal(runs, 0);
+  assert.equal(sleeps, 0);
+  assert.equal(clock.state.now, NOW);
+});
+
+test('already expired runs immediately without sleeping', async () => {
+  const clock = fakeClock(NOW);
+  let runs = 0;
+  const r = await renewWhenDue({
+    src: '/fake/home3/.codex/auth.json',
+    expiresAtMs: NOW - MIN,
+    maxWaitMs: 0,
+    nowFn: clock.nowFn,
+    sleepFn: async () => { throw new Error('must not sleep'); },
+    runFn: async () => { runs += 1; },
+  });
+  assert.deepEqual(r, { renewed: true, reason: 'ran' });
+  assert.equal(runs, 1);
+});
+
+test('failed run returns renew_failed and releases the lock', async () => {
+  const clock = fakeClock(NOW);
+  const src = '/fake/home4/.codex/auth.json';
+  const r = await renewWhenDue({
+    src,
+    expiresAtMs: NOW - MIN,
+    maxWaitMs: 0,
+    nowFn: clock.nowFn,
+    sleepFn: clock.sleepFn,
+    runFn: async () => ({ status: 1 }),
+  });
+  assert.deepEqual(r, { renewed: false, reason: 'renew_failed' });
+  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  const r2 = await renewWhenDue({
+    src,
+    expiresAtMs: NOW - MIN,
+    maxWaitMs: 0,
+    nowFn: clock.nowFn,
+    sleepFn: clock.sleepFn,
+    runFn: async () => { throw new Error('spawn failed'); },
+  });
+  assert.deepEqual(r2, { renewed: false, reason: 'renew_failed' });
+  assert.equal(fs.existsSync(lockPathFor(src)), false);
+});
+
+test('two concurrent renewals of the same src run only once', async () => {
+  const src = '/fake/concurrent/.codex/auth.json';
+  let runs = 0;
+  const runFn = () => new Promise((resolve) => setTimeout(() => { runs += 1; resolve({ status: 0 }); }, 300));
+  const [a, b] = await Promise.all([
+    renewWhenDue({ src, expiresAtMs: Date.now() - MIN, maxWaitMs: 0, runFn }),
+    renewWhenDue({ src, expiresAtMs: Date.now() - MIN, maxWaitMs: 0, runFn }),
+  ]);
+  assert.equal(runs, 1);
+  assert.deepEqual([a.reason, b.reason].sort(), ['ran', 'renewed_by_other']);
+  assert.equal(fs.existsSync(lockPathFor(src)), false);
+});
+
+test('CLI without --renew-wait-seconds refuses an expired login and never calls codex', () => {
+  const root = scratch();
+  try {
+    const src = path.join(root, 'auth.json');
+    fs.writeFileSync(src, codexFixture(Date.now() - MIN), { mode: 0o600 });
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    const marker = path.join(root, 'called');
+    fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nprintf called >> ${marker}\nexit 0\n`, { mode: 0o755 });
+    const dst = path.join(root, 'copy.json');
+    const r = spawnSync(process.execPath, [
+      path.join(__dirname, 'login-copy.js'), '--kind', 'codex', '--src', src, '--dst', dst, '--hard-seconds', '3600',
+    ], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(fs.existsSync(marker), false, 'fake codex must not be called');
+    assert.equal(fs.existsSync(dst), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI with --renew-wait-seconds renews via fake codex and copies with blanked refresh', () => {
+  const root = scratch();
+  try {
+    const src = path.join(root, 'auth.json');
+    fs.writeFileSync(src, codexFixture(Date.now() - MIN), { mode: 0o600 });
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    // Fake codex: rewrite $CODEX_HOME/auth.json with a fresh expiry.
+    fs.writeFileSync(path.join(bin, 'codex'), `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const exp = Math.floor(Date.now() / 1000) + 8 * 3600;
+const doc = { auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: {
+  id_token: 'FAKE-ID-NOT-REAL',
+  access_token: b64({ alg: 'none' }) + '.' + b64({ exp }) + '.FAKE-SIGNATURE-NOT-REAL',
+  refresh_token: 'FAKE-REFRESH-NOT-REAL', account_id: 'FAKE-ACCOUNT-NOT-REAL' } };
+fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), JSON.stringify(doc), { mode: 0o600 });
+`, { mode: 0o755 });
+    const dst = path.join(root, 'copy.json');
+    const r = spawnSync(process.execPath, [
+      path.join(__dirname, 'login-copy.js'), '--kind', 'codex', '--src', src, '--dst', dst,
+      '--hard-seconds', '3600', '--renew-wait-seconds', '60',
+    ], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(r.status, 0, r.stderr);
+    const copy = JSON.parse(fs.readFileSync(dst, 'utf8'));
+    assert.equal(copy.tokens.refresh_token, '', 'copy refresh field blanked');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

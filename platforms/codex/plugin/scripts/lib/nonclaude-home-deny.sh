@@ -239,7 +239,7 @@ nonclaude_home_deny_prepare_codex_home() {
     # refresh blanked, expiry gate against the hard deadline + 10 minutes.
     # Never a bare cp — a live refresh credential in the copy would rotate
     # against the original and strand the account when the copy is deleted.
-    if ! node "$NONCLAUDE_HOME_DENY_LIB_DIR/login-copy.js" --kind codex --src "$src" --dst "$dir/auth.json" --hard-seconds "$hard_seconds"; then
+    if ! node "$NONCLAUDE_HOME_DENY_LIB_DIR/login-copy.js" --kind codex --src "$src" --dst "$dir/auth.json" --hard-seconds "$hard_seconds" --renew-wait-seconds "${AUTOPILOT_CODEX_RENEW_WAIT_S:-4500}"; then
       NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_login_expired"
       rm -rf -- "$dir"
       return 1

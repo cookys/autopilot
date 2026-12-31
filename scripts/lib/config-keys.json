@@ -4302,6 +4302,21 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_CODEX_RENEW_WAIT_S",
+      "kind": "env",
+      "audience": "internal",
+      "class": "threshold",
+      "default": 4500,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/cleanroom-launch.sh",
+        "scripts/lib/nonclaude-home-deny.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds a codex login-copy may wait for codex to renew its own login when the remaining lifetime is insufficient (passed as --renew-wait-seconds to login-copy.js). Unit: seconds. Default 4500; 0 means do not wait."
+    },
+    {
       "name": "AUTOPILOT_COMPACTION_POINTS_FILE",
       "kind": "env",
       "audience": "internal",

@@ -128,7 +128,8 @@ cp -a "$HOOKS_DIR/." "$MUTANT_PREFIX_HOOKS/"
 ln -sfn "$REPO_ROOT/scripts" "$TEST_TMP/scripts"
 sed_mutate "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" 's#^  return s === .*#  return /^(?:sonnet|opus|haiku|fable|claude-)/i.test(String(m || "").trim()); // mutant: old alias-prefix matcher#'
 MUTANT_PREFIX_OUT="$(ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_STATE_DIR="$TEST_TMP/btr-state" node "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" <<< "$PAYLOAD_LOCAL_ALIAS_NAMED")"
-assert_model_dropped "$MUTANT_PREFIX_OUT" "alias-prefix-mutant: negative-control RED — the old matcher rewrites sonnet-local"
+# Old matcher rewrites sonnet-local (drops model via updatedInput); the real hook preserves it (no updatedInput, checked above).
+assert_contains "$MUTANT_PREFIX_OUT" '"updatedInput"' "alias-prefix-mutant: negative-control RED — the old matcher rewrites sonnet-local"
 
 # Exercise model overrides and private-address boundaries independently.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'

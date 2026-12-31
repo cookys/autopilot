@@ -142,6 +142,93 @@ test('resolveFleetTmuxEnvSh: bare PATH name resolves through PATH, not the cwd',
   } finally { f.cleanup(); }
 });
 
+function runContext(f, source, overrides = {}) {
+  const env = { ...f.env, ...overrides };
+  for (const k of Object.keys(overrides)) if (overrides[k] === undefined) delete env[k];
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ source, cwd: f.home }),
+    encoding: 'utf8',
+    env,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const parsed = JSON.parse(r.stdout);
+  return parsed.hookSpecificOutput?.additionalContext ?? parsed.additional_context ?? '';
+}
+
+// A fake fleet hooks dir: a no-op tmux-env.sh (so resolveFleetTmuxEnvSh finds
+// the dir via the override) plus the given pm-interim.sh body beside it.
+function fakeFleetHooks(f, pmInterimBody) {
+  const hooksDir = path.join(f.home, 'fleet-hooks');
+  fs.mkdirSync(hooksDir, { recursive: true });
+  const tmuxSh = path.join(hooksDir, 'tmux-env.sh');
+  fs.writeFileSync(tmuxSh, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  if (pmInterimBody !== null) {
+    fs.writeFileSync(path.join(hooksDir, 'pm-interim.sh'), pmInterimBody, { mode: 0o755 });
+  }
+  return { AUTOPILOT_FLEET_TMUX_ENV_SH: tmuxSh };
+}
+
+const PM_INTERIM_SENTINEL = 'PM-INTERIM-SENTINEL-LINE';
+
+for (const source of ['startup', 'resume', 'clear', 'compact']) {
+  test(`pm-interim.sh output rides the ${source} opening exactly once`, () => {
+    const f = baseFixture();
+    try {
+      const overrides = fakeFleetHooks(f, `#!/bin/sh\nprintf '%s\\n' '${PM_INTERIM_SENTINEL}'\n`);
+      const context = runContext(f, source, overrides);
+      assert.strictEqual(context.split(PM_INTERIM_SENTINEL).length - 1, 1, context);
+    } finally { f.cleanup(); }
+  });
+}
+
+test('pm-interim.sh missing: opening completes without it', () => {
+  const f = baseFixture();
+  try {
+    const context = runContext(f, 'startup', fakeFleetHooks(f, null));
+    assert.ok(!context.includes(PM_INTERIM_SENTINEL));
+  } finally { f.cleanup(); }
+});
+
+test('pm-interim.sh exiting 1: opening completes without its output', () => {
+  const f = baseFixture();
+  try {
+    const overrides = fakeFleetHooks(f, `#!/bin/sh\nprintf '%s\\n' '${PM_INTERIM_SENTINEL}'\nexit 1\n`);
+    const context = runContext(f, 'startup', overrides);
+    assert.ok(!context.includes(PM_INTERIM_SENTINEL));
+  } finally { f.cleanup(); }
+});
+
+test('pm-interim.sh sleeping past the timeout: opening completes without it', () => {
+  const f = baseFixture();
+  try {
+    const overrides = fakeFleetHooks(f, '#!/bin/sh\nsleep 5\n');
+    const context = runContext(f, 'startup', overrides);
+    assert.ok(!context.includes(PM_INTERIM_SENTINEL));
+  } finally { f.cleanup(); }
+});
+
+test('pm-interim.sh printing nothing: opening identical to no script at all', () => {
+  const f = baseFixture();
+  try {
+    const overrides = fakeFleetHooks(f, '#!/bin/sh\nexit 0\n');
+    const withEmpty = runContext(f, 'startup', overrides);
+    fs.unlinkSync(path.join(f.home, 'fleet-hooks', 'pm-interim.sh'));
+    const without = runContext(f, 'startup', overrides);
+    assert.strictEqual(withEmpty, without);
+  } finally { f.cleanup(); }
+});
+
+test('pm-interim too large for the budget: drop line plus read hint', () => {
+  const f = baseFixture();
+  try {
+    const overrides = fakeFleetHooks(f, "#!/bin/sh\nhead -c 3000 /dev/zero | tr '\\0' 'x'\nprintf '\\n'\n");
+    const context = runContext(f, 'startup', overrides);
+    assert.ok(context.includes('[略] pm-interim 3000 bytes'), context);
+    assert.ok(context.includes('PM 暫時指示放不下，開工前先讀 ~/.config/fleet-rules/pm-interim.md'), context);
+    assert.ok(!context.includes('x'.repeat(100)), context);
+  } finally { f.cleanup(); }
+});
+
 test('resolveFleetTmuxEnvSh: override wins, then binary-tree walk, then null', () => {
   const { resolveFleetTmuxEnvSh } = require('./session-start.js');
   const f = baseFixture();

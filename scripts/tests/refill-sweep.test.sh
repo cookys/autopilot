@@ -1663,7 +1663,7 @@ kill -TERM "$pend_holder"; wait "$pend_holder" || true
 assert_file_exists "$PENDING_DIR/aaaaaaaaaaaaaaaa" 'pending-G: a replay cut short by a stop keeps its request'
 # Dot names are never requests.
 printf '%s\0' --seat beta > "$PENDING_DIR/.run.bbbbbbbbbbbbbbbb"
-AUTOPILOT_FLEET_BIN="$PEND_G_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_G_DIR/out" 2>"$PEND_G_DIR/stderr"
+env BASHOPTS=dotglob AUTOPILOT_FLEET_BIN="$PEND_G_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_G_DIR/out" 2>"$PEND_G_DIR/stderr"
 assert_contains "$(cat "$PEND_G_DIR/stderr")" 'replaying pending request aaaaaaaaaaaaaaaa' 'pending-G: the next round serves an interrupted request'
 assert_eq "$(find "$PENDING_DIR" -type f -printf '%f\n')" '.run.bbbbbbbbbbbbbbbb' 'pending-G: a served request is gone and a dot file is left alone'
 # H: a contended round that cannot save its request says so.

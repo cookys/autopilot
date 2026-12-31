@@ -1362,15 +1362,20 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
       for _file in "${_pending_files[@]}"; do
         [ "${sweep_lock_stop:-0}" -eq 0 ] || return 0
         [ -f "$_file" ] || continue
+        # Dot files are another round's half-written request, even when `dotglob` is inherited.
+        case "${_file##*/}" in .*) continue ;; esac
         mapfile -d '' _args < "$_file"
         # Deleted first: a holder killed outright must not leave a request its child may still be serving.
         rm -f "$_file" || continue
-        echo "refill-sweep: replaying pending request $(basename "$_file")" >&2
-        REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${_args[@]+"${_args[@]}"} 9>&- &
-        sweep_lock_child=$!
-        # A stop that arrived while this child was being started found only the finished one to signal.
-        [ "${sweep_lock_stop:-0}" -eq 0 ] || kill "$sweep_lock_child" 2>/dev/null || true
-        wait "$sweep_lock_child" || true
+        # A stop that arrived since the check above starts nothing; the request is put back below.
+        if [ "${sweep_lock_stop:-0}" -eq 0 ]; then
+          echo "refill-sweep: replaying pending request ${_file##*/}" >&2
+          REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${_args[@]+"${_args[@]}"} 9>&- &
+          sweep_lock_child=$!
+          # A stop that arrived while this child was being started found only the finished one to signal.
+          [ "${sweep_lock_stop:-0}" -eq 0 ] || kill "$sweep_lock_child" 2>/dev/null || true
+          wait "$sweep_lock_child" || true
+        fi
         # Stopped mid-replay: the child is gone and the request was not served, so it is put back.
         if [ "${sweep_lock_stop:-0}" -ne 0 ]; then
           # The signal ends `wait` early: the child must really be gone before a new holder may serve this.

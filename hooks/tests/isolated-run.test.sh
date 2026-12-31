@@ -1530,7 +1530,7 @@ OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- s
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
 # Under a shared seat-tmp the cover hides siblings and homes by itself: the "visible" controls need another TMPDIR.
 case "$TEST_TMP" in
-  /fast/*/seat-tmp/*) _ISO_IN_SHARED=1; echo "SKIP [isolated-run] visible controls: the test directory is under a shared seat-tmp" ;;
+  */seat-tmp/*) _ISO_IN_SHARED=1; echo "SKIP [isolated-run] visible controls: the test directory is under a shared seat-tmp" ;;
   *) _ISO_IN_SHARED=0; assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root" ;;
 esac
 
@@ -2401,16 +2401,19 @@ fi
 _CV="$TEST_TMP/cover"; _CS="$_CV/seat-tmp"
 mkdir -p "$_CS/mine/t" "$_CS/mine/work" "$_CS/other" "$_CV/homes/mate/ref"
 git -C "$_CS/mine/work" init -q
+mkdir -p "$_CV/sdk" "$_CV/homes/shut"; echo dummy > "$_CV/sdk/f"; ln -s "$_CV/sdk" "$_CV/homes/apps"
+echo dummy > "$_CV/homes/shut/f"; chmod 0311 "$_CV/homes/shut"
 echo dummy > "$_CS/other/f"; echo dummy > "$_CV/homes/mate/f"; echo dummy > "$_CV/homes/mate/ref/f"
 _cv_run() {
   AUTOPILOT_ISO_TEST_HOMES_DIR="$_CV/homes" TMPDIR="$_CS/mine/t" HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" \
     --workdir "$_CS/mine/work" "$@" -- sh -c \
-    'for f in "$1/other/f" "$2/mate/f" "$2/mate/ref/f"; do [ -r "$f" ] && echo "sees ${f#"$3"/}"; done; echo x > "$1/mine/work/w" && echo x > "$TMPDIR/w" && echo writable' _ "$_CS" "$_CV/homes" "$_CV" 2>&1
+    'for f in "$1/other/f" "$2/mate/f" "$2/mate/ref/f" "$2/shut/f"; do [ -r "$f" ] && echo "sees ${f#"$3"/}"; done; [ -r "$3/sdk/f" ] || echo "sdk lost"; echo x > "$1/mine/work/w" && echo x > "$TMPDIR/w" && echo writable' _ "$_CS" "$_CV/homes" "$_CV" 2>&1
 }
 assert_eq "$(_cv_run)" "writable" "other seats' temp and other accounts' homes are hidden, own workdir and TMPDIR work"
 assert_eq "$(_cv_run --ro "$_CV/homes/mate/ref")" "$(printf 'sees homes/mate/ref/f\nwritable')" "an explicit --ro puts back only the named path"
 mkdir -p "$_CS/mine/home"
 assert_eq "$(FAKE_HOME="$_CS/mine/home"; _cv_run)" "writable" "a HOME inside seat-tmp does not switch the cover off"
+chmod 0755 "$_CV/homes/shut"
 assert_file_exists "$_CS/other/f" "covering leaves the real files alone"
 
 # --- Still required: cargo runs inside ---------------------------------------

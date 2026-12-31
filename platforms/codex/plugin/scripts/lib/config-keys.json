@@ -111,7 +111,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Colon-separated extra host directories to cover with an empty tmpfs inside isolated-run.sh's namespace; test-only seam for asserting service-channel hiding."
+      "note": "Test seam: one directory used in place of /home when covering other accounts' homes."
     },
     {
       "name": "AUTOPILOT_ISO_MARKER",

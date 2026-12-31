@@ -1546,7 +1546,10 @@ async function switchEngineFor(opts = {}) {
     .flatMap((s) => String(s).split(',')).map((s) => s.trim().toLowerCase()).filter(Boolean));
   const tableRows = tableRowsForSize(opts.size, env);
   if (tableRows) {
-    const rowNamed = tableRows.find((r) => tableRowMatchesName(r, opts.model)) || null;
+    // The same model may sit on two endpoints: a named endpoint picks its own row.
+    const wantEndpoint = String(opts.endpoint || '').trim().toLowerCase();
+    const rowNamed = tableRows.find((r) => tableRowMatchesName(r, opts.model)
+      && (!wantEndpoint || String(r.endpoint || '').toLowerCase() === wantEndpoint)) || null;
     const named = rowNamed
       ? { ...rowNamed, model: (typeof opts.model === 'string' && opts.model.trim()) || rowNamed.model }
       : resolveNamedCandidate(opts.model, opts.endpoint, env);

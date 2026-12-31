@@ -445,12 +445,12 @@ assert_contains "$(cat "$TICKET_RUN_ARGS_FILE" 2>/dev/null)" "--fleet-task $ID_B
 # RED: the mutant drops BOTH eligibility checks (the state gate and the typed-wait gate) — the
 # pinned waiting ticket then dispatches like any other startable one. Shown RED before GREEN.
 MUT13_DIR="$TEST_TMP/mutant13-scripts"; mkdir -p "$MUT13_DIR"
-sed_mutant "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh" 's|if (state !== "open" \&\& state !== "queued" \&\& state !== "task_accepted" \&\& state !== "running") { process.stdout.write|if (false) { process.stdout.write|' \
+cp "$SCRIPT" "$MUT13_DIR/dispatch-refill.sh"; cp -r "$REPO_ROOT/scripts/lib" "$MUT13_DIR/lib"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (!held) return { ok: false, reason: 'state_not_pickable', state }|if (false) return null|" \
   || fail "case13: negative control: mutation anchor missed (state gate)"
-sed_mutate "$MUT13_DIR/dispatch-refill.sh" 's|if (raw !== null && raw !== undefined && String(raw).trim() !== "")|if (false)|' \
+sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (state !== 'queued' \&\& hasWait(row.waiting_on)) return|if (false) return|" \
   || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
 ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT13_DIR/check-fleet-task-merged.js"
-ln -s "$REPO_ROOT/scripts/lib" "$MUT13_DIR/lib"
 setup_fleet
 printf '{"title":"waiting ticket","body":"do the thing","state":"open","waiting_on":"release:x","refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 rm -f "$TICKET_RUN_ARGS_FILE"
@@ -495,10 +495,10 @@ assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest" "case14b: 
 # RED: the mutant restores the open+queued-only gate — the queued pin is refused again (the
 # pre-fix failure shape), proving the queued acceptance is what makes 14a green.
 MUT14_DIR="$TEST_TMP/mutant14-scripts"; mkdir -p "$MUT14_DIR"
-sed_mutant "$SCRIPT" "$MUT14_DIR/dispatch-refill.sh" 's|if (state !== "open" \&\& state !== "queued" \&\& state !== "task_accepted" \&\& state !== "running") { process.stdout.write|if (state !== "open") { process.stdout.write|' \
+cp "$SCRIPT" "$MUT14_DIR/dispatch-refill.sh"; cp -r "$REPO_ROOT/scripts/lib" "$MUT14_DIR/lib"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT14_DIR/lib/dispatch-eligibility.js" "s|if (state !== 'open' \&\& state !== 'queued') {|if (state !== 'open') {|" \
   || fail "case14: negative control: mutation anchor missed"
 ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT14_DIR/check-fleet-task-merged.js"
-ln -s "$REPO_ROOT/scripts/lib" "$MUT14_DIR/lib"
 setup_fleet
 printf '{"title":"queued ticket","body":"do the thing","state":"queued","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 rm -f "$TICKET_RUN_ARGS_FILE"
@@ -564,10 +564,10 @@ clear_lease_store
 # itself, fleet 01MA5AK0K3HWX02JVDS3B8V4NF), proving the held-state acceptance is what makes
 # 15a green.
 MUT15_DIR="$TEST_TMP/mutant15-scripts"; mkdir -p "$MUT15_DIR"
-sed_mutant "$SCRIPT" "$MUT15_DIR/dispatch-refill.sh" 's|if (state !== "open" \&\& state !== "queued" \&\& state !== "task_accepted" \&\& state !== "running") { process.stdout.write|if (state !== "open" \&\& state !== "queued") { process.stdout.write|' \
+cp "$SCRIPT" "$MUT15_DIR/dispatch-refill.sh"; cp -r "$REPO_ROOT/scripts/lib" "$MUT15_DIR/lib"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT15_DIR/lib/dispatch-eligibility.js" "s|const held = c.ownHeld === true \&\& .*$|const held = false|" \
   || fail "case15: negative control: mutation anchor missed"
 ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT15_DIR/check-fleet-task-merged.js"
-ln -s "$REPO_ROOT/scripts/lib" "$MUT15_DIR/lib"
 setup_fleet
 printf '{"title":"accepted ticket","body":"do the thing","state":"task_accepted","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 rm -f "$TICKET_RUN_ARGS_FILE"

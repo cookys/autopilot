@@ -198,10 +198,12 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
   if (!c.manual && c.queueUnreadable) return { ok: false, reason: 'no_refill_optin', detail: 'queue_unreadable' }
   const h = Array.isArray(c.history) ? c.history : []
   if (!c.manual && h.length === 2 && h[0] === h[1]) return { ok: false, reason: 'stuck_repeat_failure', detail: h[1] }
-  // state and typed wait are live facts from show; everything else is the queue row's, show fills gaps.
+  // state and typed wait are live facts from show (the queue row's only when show carries no state);
+  // everything else is the queue row's, show fills gaps.
   let row = shown
   if (queueRow) {
-    row = { ...shown, ...queueRow, state: shown.state, waiting_on: shown.waiting_on, refill_ok: queueRow.refill_ok }
+    const live = shown.state ? shown : queueRow
+    row = { ...shown, ...queueRow, state: live.state, waiting_on: live.waiting_on, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
   return eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })

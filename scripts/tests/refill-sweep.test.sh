@@ -1619,6 +1619,17 @@ assert_eq "$rc" '0' 'pending-D: the holder round exits 0'
 assert_eq "$(pending_count)" '0' 'pending-D: the mid-round request was replayed by the same holder'
 assert_contains "$(cat "$PEND_D_DIR/stderr")" "replaying pending request $PEND_D_HASH" 'pending-D: stderr names the mid-round replay'
 assert_contains "$(cat "$PEND_D_DIR/calls" 2>/dev/null)" '--assignee ns/box/beta' 'pending-D: the mid-round replay used its arguments'
+# F: a holder told to stop leaves the request file for the next round.
+rm -f "$PEND_D_DIR/started" "$PEND_D_DIR/release" "$PEND_D_DIR/stderr"
+rm -rf "$PENDING_DIR"
+AUTOPILOT_FLEET_BIN="$PEND_D_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_D_DIR/out" 2>"$PEND_D_DIR/stderr" &
+pend_holder=$!
+i=0; while [ "$i" -lt 100 ] && [ ! -f "$PEND_D_DIR/started" ]; do i=$((i + 1)); sleep 0.05; done
+write_pending 'ffffffffffffffff' --repo-root "$REPO_ROOT" --seat beta --dry-run
+kill -TERM "$pend_holder"; : > "$PEND_D_DIR/release"
+wait "$pend_holder" || true
+assert_file_exists "$PENDING_DIR/ffffffffffffffff" 'pending-F: a stopped holder leaves the request file'
+assert_not_contains "$(cat "$PEND_D_DIR/stderr")" 'replaying pending request' 'pending-F: a stopped holder replays nothing'
 # E: a dry-run round does not consume a pending file.
 rm -rf "$PENDING_DIR"
 write_pending 'eeeeeeeeeeeeeeee' --repo-root "$REPO_ROOT" --seat beta --dry-run

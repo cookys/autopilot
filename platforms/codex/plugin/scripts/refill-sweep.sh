@@ -1360,6 +1360,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
       shopt -u nullglob
       [ "${#_pending_files[@]}" -gt 0 ] || break
       for _file in "${_pending_files[@]}"; do
+        [ "${sweep_lock_stop:-0}" -eq 0 ] || return 0
         [ -f "$_file" ] || continue
         mapfile -d '' _args < "$_file"
         rm -f "$_file"
@@ -1384,7 +1385,9 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
   fi
   REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} 9>&- &
   sweep_lock_child=$!
-  trap 'kill "$sweep_lock_child" 2>/dev/null || true' TERM INT HUP
+  # A stopped round must not go on to replay: the request files stay for the next round.
+  sweep_lock_stop=0
+  trap 'sweep_lock_stop=1; kill "$sweep_lock_child" 2>/dev/null || true' TERM INT HUP
   wait "$sweep_lock_child"
   sweep_lock_rc=$?
   if [ "$DRY_RUN" -ne 1 ]; then

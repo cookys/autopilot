@@ -227,7 +227,7 @@ test('an image edited in place is not overwritten by its original', (t) => {
   assert.strictEqual(fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', rel), 'utf8'), 'edited');
 });
 
-test('an image edited in place, and the page showing it, survive a hand-in with another image', (t) => {
+test('an image edited in place, and the page showing it, survive later hand-ins with other images', (t) => {
   const { root, env } = setup(t);
   const shot = path.join(root, 'shot.png');
   fs.writeFileSync(shot, 'one');
@@ -238,6 +238,10 @@ test('an image edited in place, and the page showing it, survive a hand-in with 
   fs.writeFileSync(path.join(savedCopy(ADDR, env).path, rel), 'edited');
   fs.writeFileSync(shot, 'two');
   runHandin(env, { task_id: 'T18', text: TEXT, attachments: [shot] });
+  env.PORTAL_VERSION = String(savedCopy(ADDR, env).version);
+  fs.writeFileSync(shot, 'three');
+  runHandin(env, { task_id: 'T19', text: TEXT, attachments: [shot] });
+  assert.match(publishedShowcase(env).images[0], new RegExp(require('node:crypto').createHash('sha256').update('three').digest('hex').slice(0, 32)));
   const out = path.join(env.PUBLISH_RECORD_DIR, 'published');
   assert.strictEqual(fs.readFileSync(path.join(out, rel), 'utf8'), 'edited');
   assert.ok(fs.readFileSync(path.join(out, 'pages', 'index.html'), 'utf8').includes(path.basename(rel)));

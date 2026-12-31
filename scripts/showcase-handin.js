@@ -125,11 +125,15 @@ function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
-// An image a hand-in added whose bytes no longer match its name: someone edited it in place.
-function isEditedAutoImage(workDir, rel) {
-  const m = typeof rel === 'string' ? AUTO_IMAGE_RE.exec(rel) : null;
-  const file = m && path.join(workDir, rel);
-  return Boolean(m) && fs.existsSync(file) && sha256(fs.readFileSync(file)).slice(0, 32) !== m[1];
+// True when any image a hand-in added no longer matches its name: someone edited it in place.
+// Reads the folder, not SHOWCASE.json, whose images list only names the latest attachments.
+function hasEditedAutoImage(workDir) {
+  const dir = path.join(workDir, 'handin');
+  if (!fs.existsSync(dir)) return false;
+  return fs.readdirSync(dir).some((name) => {
+    const m = AUTO_IMAGE_RE.exec(`handin/${name}`);
+    return Boolean(m) && sha256(fs.readFileSync(path.join(dir, name))).slice(0, 32) !== m[1];
+  });
 }
 
 // True only for a page buildNewPage wrote that nobody has edited since.
@@ -193,7 +197,7 @@ function main() {
       if (spec && typeof spec.title === 'string' && spec.title) title = spec.title;
       if (spec && Array.isArray(spec.images)) preservedImages = spec.images;
       generated = isGeneratedPage(path.join(workDir, 'pages', 'index.html'))
-        && !(preservedImages || []).some((rel) => isEditedAutoImage(workDir, rel));
+        && !hasEditedAutoImage(workDir);
     }
 
     const images = collectImages(input.attachments, workDir);

@@ -39,6 +39,10 @@ function fallbackLine(note) {
   }
 }
 
+// Endpoint is always re-derived from the selected model: even when the runner
+// matches the original seat, the original endpoint must not be reused (the
+// model may belong to a different endpoint family). `orig` is kept only for
+// call-site compatibility and is deliberately not consulted.
 function deriveEndpoint(runner, model, orig) {
   if (!LOCAL_RUNNERS.has(runner)) return '';
   const m = String(model || '').toLowerCase();

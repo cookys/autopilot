@@ -372,3 +372,25 @@ test('m "Exit code" is parsed for Bash only: a Read result starting with it is n
   assert.strictEqual(rows[1].exit_code, 7); // Bash still parses the same head
   assert.strictEqual(rows[2].exit_code, null); // a non-Bash error without a real code
 });
+
+test('n the record file is owner-only (600), both when new and when a wider file already exists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-'));
+  const sid = 'sess-n';
+  writeTranscript(dir, sid, [
+    assistant([toolUse('tu1', 'Bash', { command: 'echo one' })]),
+    user([toolResult('tu1', 'ok')]),
+  ]);
+  const fresh = path.join(dir, 'fresh.jsonl');
+  const wide = path.join(dir, 'wide.jsonl');
+  fs.writeFileSync(wide, 'old\n');
+  fs.chmodSync(wide, 0o664);
+  for (const out of [fresh, wide]) {
+    const cli = spawnSync(process.execPath, [
+      path.join(__dirname, 'tool-call-record.js'), '--config-dir', dir, '--session', sid, '--out', out,
+    ], { encoding: 'utf8' });
+    assert.strictEqual(JSON.parse(cli.stdout).count, 1);
+    assert.strictEqual(fs.statSync(out).mode & 0o777, 0o600);
+    assert.strictEqual(fs.readFileSync(out, 'utf8').trim().split('\n').length, 1);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

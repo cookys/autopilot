@@ -2829,7 +2829,7 @@
         "AUTOPILOT_NONCQ_DIR",
         "AUTOPILOT_FLEET_BIN"
       ],
-      "summary": "Fleet address for [noncq-empty] reports from scripts/noncq.js drain. The report's second line names lane backlog items tagged noncq-ok. Falls back to AUTOPILOT_PM_ADDRESS; with neither, drain prints one stderr line only."
+      "summary": "Fleet address for [noncq-empty] reports from scripts/noncq.js drain. The report's second line names ready, non-private lane backlog items. Falls back to AUTOPILOT_PM_ADDRESS; with neither, drain prints one stderr line only."
     },
     {
       "name": "AUTOPILOT_NONCQ_RAIL_DIR",

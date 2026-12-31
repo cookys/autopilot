@@ -756,6 +756,9 @@ reap_cnative_config_dir() {
   return 0
 }
 reap_sandbox_config_dir() {
+  # Interrupted between the broker's "&" and its PID assignment: $! already names it.
+  if [ -n "${FLEET_BROKER_LAUNCH_PREV+x}" ] && [ -z "${FLEET_BROKER_PID:-}" ] && [ "${!:-}" != "$FLEET_BROKER_LAUNCH_PREV" ]; then FLEET_BROKER_PID="${!:-}"; fi
+  unset FLEET_BROKER_LAUNCH_PREV
   if [ -n "${FLEET_BROKER_PID:-}" ]; then kill "$FLEET_BROKER_PID" 2>/dev/null || true; wait "$FLEET_BROKER_PID" 2>/dev/null || true; FLEET_BROKER_PID=""; fi
   if [ -n "${FLEET_BROKER_DIR:-}" ]; then rm -rf -- "$FLEET_BROKER_DIR"; FLEET_BROKER_DIR=""; fi
   if [ -n "${SANDBOX_TMP:-}" ]; then
@@ -5760,10 +5763,24 @@ ccshim_exam_seal_setup() {
     || { OPENCODE_SEAL_FAIL_CLASS="seal_git_setup_failed"; opencode_seal_step_fail "sealed git dir for $WT could not be prepared" "${OPENCODE_SEAL_GIT_ERR:-no diagnostic}"; return 1; }
   opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
   opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
+  # Fleet-readonly broker (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): the broker
+  # runs on the HOST outside the seal; only its socket dir + bin/fleet shim are
+  # bound in below, and AUTOPILOT_FLEET_READONLY_SOCKET rides the seal env.
+  # The real fleet binary, courier socket, hub config and home are never bound.
+  # Failure is fatal with a named reason — never a silent old-mask fallback.
+  if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
+    fleet_readonly_broker_start "$SANDBOX_TMP" || return 1
+    opencode_seal_mount_ok "$FLEET_BROKER_DIR" "$FLEET_BROKER_DIR" \
+      || { opencode_seal_step_fail "mount source rejected ($FLEET_BROKER_DIR)"; return 1; }
+  fi
   # Additive mounts and env for THIS seal, appended into the argv below. Binds stay
   # before --remount-ro / (nothing may attach after the root goes read-only); env
   # stays before --chdir (everything after -- is the engine command).
   local _seal_extra_mounts=() _seal_extra_env=()
+  if [ "${FLEET_READONLY:-0}" -eq 1 ] && [ -n "${FLEET_BROKER_DIR:-}" ]; then
+    _seal_extra_mounts+=(--ro-bind "$FLEET_BROKER_DIR" "$FLEET_BROKER_DIR")
+    _seal_extra_env+=(--setenv AUTOPILOT_FLEET_READONLY_SOCKET "$FLEET_BROKER_DIR/s")
+  fi
   # Sandbox outbox leaf (plan 2026-12-19 P1; daily local readback): the SAME leaf the
   # host-root path binds, created OUTSIDE the sandbox by sandbox_outbox_setup, bound
   # writable ONLY at its own path, AUTOPILOT_OUTBOX as the single extra env var, and
@@ -5815,6 +5832,9 @@ ccshim_exam_seal_setup() {
   # The cargo executable dir rides the sandbox PATH (Fleet-Task 01MAEA6AGY):
   # bare `cargo` must resolve inside the seal the way it does on the host.
   local _seal_path="/opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin"
+  if [ -n "${FLEET_BROKER_DIR:-}" ] && [ "${FLEET_READONLY:-0}" -eq 1 ]; then
+    _seal_path="$FLEET_BROKER_DIR/bin:$_seal_path"
+  fi
   if [ "$_seal_cargo_n" -gt 0 ]; then
     _seal_path="$_seal_path:$_seal_cargo/bin"
   fi
@@ -6016,6 +6036,95 @@ sandbox_build_out_cleanup() {
   else
     printf 'sandbox: build output kept (rm failed): %s\n' "$leaf" >&2
     SANDBOX_BUILD_OUT_DIR=""
+  fi
+  return 0
+}
+# fleet_readonly_broker_start <parent-dir>: start the host-side fleet-readonly
+# broker (scripts/lib/fleet-readonly-broker.js) with its shim staged at
+# $FLEET_BROKER_DIR/bin/fleet, and wait for its socket. Shared by the old
+# whole-root mask (sandbox_setup) and the sealed exam sandbox
+# (ccshim_exam_seal_setup): the broker always runs on the HOST; only the
+# socket dir (and the shim) is bound into the worker, never the real fleet
+# binary, courier socket, hub config, or home. PID/dir land in the globals
+# FLEET_BROKER_PID / FLEET_BROKER_DIR, which reap_sandbox_config_dir already
+# kills and removes, so no broker is orphaned. Any failure sets
+# OPENCODE_SEAL_PROXY_ERR (named fleet-readonly/broker) and returns 1 — callers
+# fail closed, never fall back silently. The socket path obeys the 107-char
+# cap: an over-long parent relocates to the short sock root when available,
+# and still over-long fails loudly.
+fleet_readonly_broker_start() {
+  local _fr_parent="${1:-}" _fr_engine="cc-shim"
+  # Engine label for the broker's message prefix, derived from the runner flags
+  # (same mapping as the runner-name helper) without calling it: the detach
+  # test's reachability scan is word-naive and would pull the whole rail in.
+  [ "${IS_CODEX:-0}" -eq 1 ] && _fr_engine="codex"
+  [ "${IS_GROK:-0}" -eq 1 ] && _fr_engine="grok"
+  [ "${IS_PI:-0}" -eq 1 ] && _fr_engine="pi"
+  [ "${IS_CURSOR:-0}" -eq 1 ] && _fr_engine="cursor"
+  [ "${IS_OPENCODE:-0}" -eq 1 ] && _fr_engine="opencode"
+  [ "${IS_KIMI:-0}" -eq 1 ] && _fr_engine="kimi"
+  [ "${IS_QODER:-0}" -eq 1 ] && _fr_engine="qoderclicn"
+  [ "${IS_CNATIVE:-0}" -eq 1 ] && _fr_engine="claude-native"
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _fr_engine="local"
+  local _fr_fleet_bin _fr_broker_js _fr_ticket
+  _fr_fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  _fr_broker_js="$SELF_DIR/lib/fleet-readonly-broker.js"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${FLEET_READONLY_BROKER_JS:-}" ]; then
+    _fr_broker_js="$FLEET_READONLY_BROKER_JS"
+  fi
+  if ! command -v "$_fr_fleet_bin" >/dev/null 2>&1; then
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker: fleet binary not found: $_fr_fleet_bin"
+    printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    return 1
+  fi
+  if [ ! -f "$_fr_broker_js" ]; then
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker: broker script not found: $_fr_broker_js"
+    printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    return 1
+  fi
+  local _fr_base="$_fr_parent" _fr_probe
+  _fr_probe="$_fr_base/fleet-readonly-XXXXXX/s"
+  if [ "${#_fr_probe}" -gt 107 ] && declare -F opencode_seal_short_sock_root >/dev/null 2>&1; then
+    local _fr_short
+    _fr_short="$(opencode_seal_short_sock_root)"
+    [ -n "$_fr_short" ] && _fr_base="$_fr_short"
+  fi
+  FLEET_BROKER_DIR="$(mktemp -d "$_fr_base/fleet-readonly-XXXXXX")" || {
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker: broker dir creation failed under $_fr_base"
+    printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    return 1
+  }
+  _fr_probe="$FLEET_BROKER_DIR/s"
+  if [ "${#_fr_probe}" -gt 107 ]; then
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker socket path too long (${#_fr_probe} > 107): $FLEET_BROKER_DIR/s"
+    printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    rm -rf -- "$FLEET_BROKER_DIR"; FLEET_BROKER_DIR=""
+    return 1
+  fi
+  mkdir -p "$FLEET_BROKER_DIR/bin" || return 1
+  cp "$SELF_DIR/lib/fleet-readonly-shim.js" "$FLEET_BROKER_DIR/bin/fleet" || return 1
+  chmod 755 "$FLEET_BROKER_DIR/bin/fleet" || return 1
+  _fr_ticket="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+  FLEET_BROKER_LAUNCH_PREV="${!:-}"
+  node "$_fr_broker_js" "$FLEET_BROKER_DIR/s" "$_fr_fleet_bin" "$_fr_ticket" "$_fr_engine" "${DISPATCH_RUN_ID:-}" &
+  FLEET_BROKER_PID=$!
+  unset FLEET_BROKER_LAUNCH_PREV
+  local _fr_n
+  for _fr_n in {1..100}; do
+    [ -S "$FLEET_BROKER_DIR/s" ] && break
+    kill -0 "$FLEET_BROKER_PID" 2>/dev/null || break
+    sleep 0.02
+  done
+  # The socket file outlives a crashed broker, so require the process and a real connection.
+  if ! kill -0 "$FLEET_BROKER_PID" 2>/dev/null || ! node -e '
+    const s = require("net").connect(process.argv[1], () => process.exit(0));
+    s.on("error", () => process.exit(1)); setTimeout(() => process.exit(1), 3000);' "$FLEET_BROKER_DIR/s"; then
+    kill "$FLEET_BROKER_PID" 2>/dev/null || true
+    wait "$FLEET_BROKER_PID" 2>/dev/null || true
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker did not start (socket $FLEET_BROKER_DIR/s missing or not accepting connections)"
+    printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    FLEET_BROKER_PID=""
+    return 1
   fi
   return 0
 }
@@ -6230,28 +6339,7 @@ sandbox_setup() {
     ap_fleet_tmux_mask_into SANDBOX_ARGV
   fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
-    local fleet_bin
-    fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
-    command -v "$fleet_bin" >/dev/null 2>&1 || return 1
-    # Plan 2026-12-19-sandbox-outbox P2 (Fleet-Task 01MA7EBAFSQSQH32QBSQSS1MKT): the broker is
-    # read-only + LIMITED WRITE. The allowed ticket id crosses the boundary as argv from OUTSIDE
-    # the sandbox — never from the sandbox's own self-report — together with the engine and
-    # dispatch-id that build the `[sandbox <engine> <dispatch-id>]` message prefix. The broker
-    # re-derives the ticket's child set from the real fleet on every write request.
-    local broker_ticket="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
-    FLEET_BROKER_DIR="$(mktemp -d "$SANDBOX_TMP/fleet-readonly-XXXXXX")" || return 1
-    mkdir -p "$FLEET_BROKER_DIR/bin" || return 1
-    cp "$SELF_DIR/lib/fleet-readonly-shim.js" "$FLEET_BROKER_DIR/bin/fleet" || return 1
-    chmod 755 "$FLEET_BROKER_DIR/bin/fleet" || return 1
-    node "$SELF_DIR/lib/fleet-readonly-broker.js" "$FLEET_BROKER_DIR/s" "$fleet_bin" "$broker_ticket" "$(current_runner_name)" "${DISPATCH_RUN_ID:-}" &
-    FLEET_BROKER_PID=$!
-    local n
-    for n in {1..100}; do
-      [ -S "$FLEET_BROKER_DIR/s" ] && break
-      kill -0 "$FLEET_BROKER_PID" 2>/dev/null || return 1
-      sleep 0.02
-    done
-    [ -S "$FLEET_BROKER_DIR/s" ] || return 1
+    fleet_readonly_broker_start "$SANDBOX_TMP" || return 1
     SANDBOX_ARGV+=(--bind "$FLEET_BROKER_DIR" "$FLEET_BROKER_DIR")
     SANDBOX_ARGV+=(--setenv AUTOPILOT_FLEET_READONLY_SOCKET "$FLEET_BROKER_DIR/s")
   fi
@@ -6291,8 +6379,9 @@ sandbox_setup() {
   # Old whole-root mask list (kept, not deleted — Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
   # Since the remote cc-shim route with --sandbox bwrap moved to the sealed exam
   # sandbox, exactly TWO seats still reach this mask list:
-  #   1. a --fleet-readonly dispatch (the exam root provides no fleet read-only broker);
+  #   1. a --fleet-readonly dispatch on a remote endpoint (host-root broker seat);
   #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1).
+  # Local --fleet-readonly dispatches run sealed (ccshim_exam_seal_setup broker).
   # Every other sandboxed dispatch is sealed (ccshim_exam_seal_setup) and never
   # binds the whole root, so these masks are its only remaining users.
   # sandbox-hide-creds
@@ -8669,8 +8758,8 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # through the same preflights an explicit request would. Explicit
 # --sandbox-root exam keeps working (the exam program's own call); an explicit
 # --sandbox-root host on a local endpoint is refused, not silently remapped —
-# no escape hatch, retreat is the revert. --fleet-readonly is refused too: the
-# exam root provides no fleet read-only broker. Fail closed everywhere; the
+# no escape hatch, retreat is the revert. --fleet-readonly rides the same seal (host broker, socket+shim only).
+# Fail closed everywhere; the
 # dispatch never downgrades to the old mask.
 #
 # Remote arm (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): a cc-shim route whose FINAL
@@ -8679,7 +8768,7 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # endpoint key only in the host proxy, fake key inside — instead of the old
 # whole-root mask. Only that caller is touched: a remote dispatch without
 # --sandbox bwrap keeps its behaviour exactly. Two seats stay on the old mask on
-# purpose: --fleet-readonly (the exam root has no fleet read-only broker) and the
+# purpose: --fleet-readonly on a remote endpoint (host-root broker seat) and the
 # local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1) — both
 # checked only after the unreadable-list refusal below. An explicit
 # --sandbox-root host on a remote endpoint with --sandbox bwrap is refused, never
@@ -8710,9 +8799,8 @@ _local_sealed_root_default() {
     fi
     return 0
   fi
-  if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
-    die_precondition "本機端點 ${ENDPOINT} 不支援 --fleet-readonly：考試根不提供 fleet 唯讀代理（exam root has no fleet-readonly broker）"
-  fi
+  # Local endpoints run sealed with --fleet-readonly too: the host broker's
+  # socket + shim enter the seal via ccshim_exam_seal_setup.
   if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
     die_precondition "本機端點 ${ENDPOINT} 只走密封沙箱：省略 --sandbox-root（本機引擎固定 exam sealed sandbox，不退回舊遮罩）"
   fi
@@ -23942,7 +24030,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
     declare -f dispatch_sandbox_marker_write wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit target_precommit_rework_once _tpc_credential_hit _tpc_credential_gate dispatch_remove_own_worktree 2>/dev/null || true
-    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name fleet_readonly_broker_start sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true

@@ -1367,6 +1367,8 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
         echo "refill-sweep: replaying pending request $(basename "$_file")" >&2
         REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${_args[@]+"${_args[@]}"} 9>&- &
         sweep_lock_child=$!
+        # A stop that arrived while this child was being started found only the finished one to signal.
+        [ "${sweep_lock_stop:-0}" -eq 0 ] || kill "$sweep_lock_child" 2>/dev/null || true
         wait "$sweep_lock_child" || true
       done
     done

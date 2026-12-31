@@ -1074,7 +1074,9 @@ function claudeFamilyOf(model) {
 }
 function alreadyRoutedPrompt(prompt) {
   if (/^Implementer-route: /m.test(prompt)) return true;
+  if (/^Route-table reroute:/m.test(prompt)) return true;
   if (prompt.indexOf('dispatch-hetero.sh') !== -1) return true;
+  if (prompt.indexOf('scripts/dispatch.js') !== -1) return true;
   return prompt.indexOf('dispatch-author.sh') !== -1 && /--runner\b/.test(prompt);
 }
 function headField(prompt, name, lines = 8) {

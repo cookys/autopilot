@@ -38,6 +38,17 @@ test('override to claude-native:opus sets model=opus without Model-Reason', () =
   } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
 });
 
+test('already-routed prompt is not wrapped again (Route-table reroute / scripts/dispatch.js)', () => {
+  const xdg = fresh();
+  try {
+    writeTable(xdg, { schema: 'route.v1', defaults: {}, overrides: [override('impl-M', [{ runner: 'grok', model: 'grok-test' }])] });
+    for (const already of ['Route-table reroute: impl-M -> grok:grok-test\n' + brief('implementer'), 'node scripts/dispatch.js 01ARZ3NDEKTSV4RRFFQ69G5FAV M --engine grok:grok-test\n' + brief('implementer')]) {
+      const res = run({ tool_name: 'Agent', cwd: xdg, tool_input: { model: 'sonnet', subagent_type: 'general-purpose', prompt: already } }, makeEnv(xdg));
+      assert.equal(res.json, null, 'already-routed prompt must not be rewritten');
+    }
+  } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+});
+
 test('non-Claude engine sets model=haiku and prepends reroute instructions', () => {
   const xdg = fresh();
   try {

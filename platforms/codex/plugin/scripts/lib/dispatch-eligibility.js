@@ -127,7 +127,7 @@ function noRefillOptinDetail(mark) {
 function eligibilityVerdict(row, ctx) {
   if (!row || typeof row !== 'object') return { ok: true }
   const c = ctx || {}
-  if (hasWait(row.waiting_on) && waitDone(row, c)) {
+  if (waitDone(row, c)) {
     row = { ...row, waiting_on: null, state: row.state === 'waiting' ? 'open' : row.state }
   }
   const state = String(row.state || '')
@@ -269,7 +269,8 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
     if (!live.ok) return live
   }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
-  return hasWait(row.waiting_on) && !waitDone(row, pinCtxFull) ? { ok: false, reason: 'waiting_on' } : v
+  if (waitDone(row, pinCtxFull)) return v
+  return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
 function countOptin(rows, list) {

@@ -159,9 +159,8 @@ function backgroundLines(dir, source, now) {
     const active = items.filter((r) => r.survives_clear !== false);
     const restart = items.filter((r) => r.survives_clear === false);
     const line = (r) => `- ${r.id}（${r.kind}）${r.summary || ''}${bgWait(r)}`;
-    // A row the clear did not wait for must not drop out of sight: say how many are only in the file.
-    const more = active.slice(BG_ROWS).some((r) => r.task_id) ? [`- 另有 ${active.length - BG_ROWS} 件，見 ${path.join(dir, 'background.json')}`] : [];
-    return [...active.slice(0, BG_ROWS).map(line), ...more, ...(restart.length ? ['要重起', ...restart.slice(0, BG_ROWS).map(line)] : [])];
+    const group = (rows) => [...rows.slice(0, BG_ROWS).map(line), ...(rows.length > BG_ROWS ? [`- 另有 ${rows.length - BG_ROWS} 件，見 ${path.join(dir, 'background.json')}`] : [])];
+    return [...group(active), ...(restart.length ? ['要重起', ...group(restart)] : [])];
   }
   const bg = source === 'clear' ? store.readBackground(dir) : null;
   if (!bg || now - bg.at > BG_FRESH_MS) return [];

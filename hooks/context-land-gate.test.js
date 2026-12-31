@@ -1534,3 +1534,20 @@ test('switch on: more running jobs than the list shows are counted and pointed t
     assert.match(text, /另有 3 件，見 .*background\.json/);
   } finally { rm(t.sb); }
 });
+
+for (const [group, payload] of [
+  ['running rows without a ticket', null],
+  ['rows to restart', { session_crons: Array.from({ length: 12 }, (_, i) => ({ id: `cron${i}`, prompt: 'p' })) }],
+]) {
+  test(`the handoff counts what the list leaves out: ${group}`, () => {
+    const t = deferSandbox();
+    try {
+      const items = payload ? require('./lib/seat-auto-restart.js').backgroundJsonItems(payload)
+        : Array.from({ length: 12 }, (_, i) => ({ id: `job${i}`, kind: 'shell', summary: 'w', survives_clear: true }));
+      const env = { ...t.sb.env, ...t.env };
+      require('../scripts/lib/handoff-store.js').writeBackgroundJson(t.seat, t.env.FLEET_ADDRESS, { sessionId: 'bg-more', items }, env);
+      const text = require('../scripts/lib/handoff-read.js').readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+      assert.match(text, /另有 2 件，見 .*background\.json/);
+    } finally { rm(t.sb); }
+  });
+}

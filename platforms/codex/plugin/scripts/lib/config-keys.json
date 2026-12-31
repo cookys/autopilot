@@ -101,6 +101,19 @@
       "note": "Colon-separated extra host directories to cover with an empty tmpfs inside isolated-run.sh's namespace; test-only seam for asserting service-channel hiding."
     },
     {
+      "name": "AUTOPILOT_ISO_TEST_HOMES_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Colon-separated extra host directories to cover with an empty tmpfs inside isolated-run.sh's namespace; test-only seam for asserting service-channel hiding."
+    },
+    {
       "name": "AUTOPILOT_ISO_MARKER",
       "kind": "env",
       "audience": "internal",

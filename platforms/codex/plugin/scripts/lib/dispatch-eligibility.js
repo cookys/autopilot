@@ -97,8 +97,9 @@ function eligibilityVerdict(row, ctx) {
   const c = ctx || {}
   const state = String(row.state || '')
   if (state === 'waiting') return { ok: false, reason: 'state_waiting' }
+  const held = c.ownHeld === true && (state === 'task_accepted' || state === 'running')
   if (state !== 'open' && state !== 'queued') {
-    return { ok: false, reason: 'state_not_pickable', state }
+    if (!held) return { ok: false, reason: 'state_not_pickable', state }
   }
   if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
   if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }
@@ -188,6 +189,36 @@ function eligibilityVerdict(row, ctx) {
   return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
 
+// The pinned --task entry: same verdict, only the row and ctx differ.
+// shownRaw = parsed `fleet task show --json` (or null); queueRow = the seat's queue row (or null).
+function pinnedEligibility(shownRaw, queueRow, ctx) {
+  const c = ctx || {}
+  const shown = normalizeShowRow(shownRaw)
+  if (!shown) return { ok: false, reason: 'show_unreadable' }
+  if (!c.manual && c.queueUnreadable) return { ok: false, reason: 'no_refill_optin', detail: 'queue_unreadable' }
+  const h = Array.isArray(c.history) ? c.history : []
+  if (!c.manual && h.length === 2 && h[0] === h[1]) return { ok: false, reason: 'stuck_repeat_failure', detail: h[1] }
+  // state and typed wait are live facts from show; everything else is the queue row's, show fills gaps.
+  let row = shown
+  if (queueRow) {
+    row = { ...shown, ...queueRow, state: shown.state, waiting_on: shown.waiting_on, refill_ok: queueRow.refill_ok }
+    if (queueRow.queue_claimed === undefined) delete row.queue_claimed
+  }
+  return eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })
+}
+// Early-exit pre-scan: how many queue rows could be opted in at all.
+function countOptin(rows, list) {
+  let marked = 0, skipped = 0
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue
+    const id = typeof r.task_id === 'string' ? r.task_id : (typeof r.id === 'string' ? r.id : '')
+    if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue
+    const m = refillMark(r, list)
+    if (m === 'in' || m === 'unmarked') marked++; else skipped++
+  }
+  return { marked, skipped }
+}
+
 // The stderr line the dispatch-refill entries print for one verdict. The sweep does not
 // use this: it records {id, reason} pairs on stderr and renders its own JSON.
 function formatSkipLine(id, verdict) {
@@ -240,4 +271,4 @@ function readFleetApprovals(fleetBin, id) {
   } catch { return unreadable }
 }
 
-module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals }
+module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals, pinnedEligibility, countOptin }

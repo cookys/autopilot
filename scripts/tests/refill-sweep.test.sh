@@ -1525,6 +1525,108 @@ assert_eq "$rc" '0' 'lock: the next round after the main is killed exits 0'
 assert_not_contains "$out" 'already running' 'lock: a killed round releases the lock even with a live child behind it'
 assert_contains "$out" '"seat":"ns/box/alpha"' 'lock: the next round acquires the lock and runs'
 kill -9 "$lock_bgpid" 2>/dev/null || true
+# ---- pending requests: a real round that loses the lock is replayed, not dropped -----------
+# A: held lock + real round leaves one request file (deduped by argument list).
+# B: held lock + --dry-run writes nothing and creates no pending directory.
+# C: a pending file is replayed by the next free-lock real round.
+# D: a file added while the holder runs is replayed by that same holder.
+# E: a --dry-run round does not consume a pending file.
+PENDING_DIR="$AUTOPILOT_STATE_DIR/refill-sweep.pending"
+pending_count() { find "$PENDING_DIR" -type f ! -name '.*' 2>/dev/null | wc -l | tr -d ' '; }
+pending_only_file() { find "$PENDING_DIR" -type f ! -name '.*' 2>/dev/null | head -1; }
+write_pending() { # <name> <arg>...
+  local _name="$1"; shift
+  mkdir -p "$PENDING_DIR"
+  printf '%s\0' "$@" > "$PENDING_DIR/$_name"
+}
+rm -rf "$PENDING_DIR"
+exec 9>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"; flock -n 9
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pending-A: a real round that loses the lock exits 0'
+assert_contains "$out" 'already running' 'pending-A: the contended real round still prints already running'
+assert_eq "$(pending_count)" '1' 'pending-A: exactly one request file is left'
+printf '%s\0' --repo-root "$REPO_ROOT" --seat alpha > "$TEST_TMP/pending-expected"
+if cmp -s "$(pending_only_file)" "$TEST_TMP/pending-expected"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail 'pending-A: the request file holds the NUL-separated original arguments'; fi
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pending-A: the repeated request exits 0'
+assert_eq "$(pending_count)" '1' 'pending-A: the same request twice is still one file'
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat beta 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pending-A: a different request exits 0'
+assert_eq "$(pending_count)" '2' 'pending-A: a different --seat is a second file'
+exec 9>&-
+# B
+rm -rf "$PENDING_DIR"
+exec 9>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"; flock -n 9
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pending-B: a dry-run round that loses the lock exits 0'
+assert_contains "$out" 'already running' 'pending-B: the contended dry run prints already running'
+assert_file_absent "$PENDING_DIR" 'pending-B: a dry run creates no pending directory'
+exec 9>&-
+# C: pre-placed request is replayed by a free-lock real round; the stub logs its args.
+PEND_C_DIR="$TEST_TMP/pending-c"; mkdir -p "$PEND_C_DIR"
+cat > "$PEND_C_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PEND_C_DIR/calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$PEND_C_DIR/fleet"
+export PEND_C_DIR
+board_live 0; make_locks 0
+rm -rf "$PENDING_DIR"
+PEND_C_HASH="$(printf '%s\0' --repo-root "$REPO_ROOT" --seat beta --dry-run | sha256sum | cut -c1-16)"
+write_pending "$PEND_C_HASH" --repo-root "$REPO_ROOT" --seat beta --dry-run
+out="$(AUTOPILOT_FLEET_BIN="$PEND_C_DIR/fleet" timeout 30 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha 2>"$PEND_C_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'pending-C: the free-lock real round exits 0'
+assert_eq "$(pending_count)" '0' 'pending-C: the replayed request file is gone'
+assert_contains "$(cat "$PEND_C_DIR/stderr")" "replaying pending request $PEND_C_HASH" 'pending-C: stderr names the replayed request'
+assert_contains "$(cat "$PEND_C_DIR/calls" 2>/dev/null)" '--assignee ns/box/beta' 'pending-C: the replayed arguments were really used'
+# D: a request added while the holder runs is replayed by that same holder.
+PEND_D_DIR="$TEST_TMP/pending-d"; mkdir -p "$PEND_D_DIR"
+cat > "$PEND_D_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PEND_D_DIR/calls"
+case "$1 $2" in
+  'directory --local') : > "$PEND_D_DIR/started"; printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') while [ ! -f "$PEND_D_DIR/release" ]; do sleep 0.1; done; printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$PEND_D_DIR/fleet"
+export PEND_D_DIR
+board_live 0; make_locks 0
+rm -rf "$PENDING_DIR"
+AUTOPILOT_FLEET_BIN="$PEND_D_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_D_DIR/out" 2>"$PEND_D_DIR/stderr" &
+pend_holder=$!
+i=0; while [ "$i" -lt 100 ] && [ ! -f "$PEND_D_DIR/started" ]; do i=$((i + 1)); sleep 0.05; done
+[ -f "$PEND_D_DIR/started" ] || fail 'pending-D: the holder round never started'
+PEND_D_HASH="$(printf '%s\0' --repo-root "$REPO_ROOT" --seat beta --dry-run | sha256sum | cut -c1-16)"
+write_pending "$PEND_D_HASH" --repo-root "$REPO_ROOT" --seat beta --dry-run
+: > "$PEND_D_DIR/release"
+wait "$pend_holder"; rc=$?
+assert_eq "$rc" '0' 'pending-D: the holder round exits 0'
+assert_eq "$(pending_count)" '0' 'pending-D: the mid-round request was replayed by the same holder'
+assert_contains "$(cat "$PEND_D_DIR/stderr")" "replaying pending request $PEND_D_HASH" 'pending-D: stderr names the mid-round replay'
+assert_contains "$(cat "$PEND_D_DIR/calls" 2>/dev/null)" '--assignee ns/box/beta' 'pending-D: the mid-round replay used its arguments'
+# E: a dry-run round does not consume a pending file.
+rm -rf "$PENDING_DIR"
+write_pending 'eeeeeeeeeeeeeeee' --repo-root "$REPO_ROOT" --seat beta --dry-run
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$TEST_TMP/pending-e-stderr")"; rc=$?
+assert_eq "$rc" '0' 'pending-E: the dry-run round exits 0'
+assert_file_exists "$PENDING_DIR/eeeeeeeeeeeeeeee" 'pending-E: the dry run leaves the pending file in place'
+assert_not_contains "$(cat "$TEST_TMP/pending-e-stderr")" 'replaying pending request' 'pending-E: the dry run replays nothing'
+rm -rf "$PENDING_DIR"
 # ---- approvals exit 3/5: approvals are informational only --------------------------------------------
 # `fleet task approvals` exit 3 is "no matching approvals" and exit 5 a scope
 # mismatch — neither gates eligibility any more (01MATKAC9X5G9PBB9PMWDXQ44C):

@@ -11,7 +11,12 @@
 # at most max_start_per_round per seat per round, one log per task under
 # <state>/refill-sweep/ and one JSON row {at,seat,task,log,pid} per start in
 # <state>/refill-sweep-starts.jsonl. The sweep's own single-instance lock (fd 9) is closed for
-# every spawned child, so a started run never holds the next round out.
+# every spawned child, so a started run never holds the next round out. A real round that
+# finds the lock held leaves a request file in <state>/refill-sweep.pending/ (one per
+# distinct argument list, named by the first 16 hex of the NUL-joined args' sha256) instead
+# of dropping its trigger; the holder replays those files, as fresh children, after its own
+# child finishes and while it still holds the lock. A --dry-run round writes and replays
+# nothing.
 #
 # WHY a ticket is never restarted: the candidate list itself excludes everything the six running
 # signals and the active digest:<id> locks say is in flight, and each started dispatch holds
@@ -1323,17 +1328,68 @@ fi
 # so none of its children (claim/store probes, fleet/board/node reads, detached starts, or a
 # stray background child) can inherit the lock. A killed round therefore releases the lock
 # the instant the main process dies, while a live round still holds it against the next run.
+# A real (non-dry-run) round that finds the lock held does not lose its trigger: it leaves a
+# request file under $state_dir/refill-sweep.pending/ (one per distinct argument list) and
+# retries the lock once; the holder replays each pending file, as a fresh child, after its
+# own child finishes and while it still holds fd 9. A --dry-run round that finds the lock
+# held writes nothing and replays nothing.
 if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
+  refill_sweep_pending_dir="$state_dir/refill-sweep.pending"
+  refill_sweep_write_pending() {
+    mkdir -p "$refill_sweep_pending_dir" 2>/dev/null || return 1
+    if [ "${#ORIGINAL_ARGS[@]}" -gt 0 ]; then
+      refill_sweep_pending_hash="$(printf '%s\0' "${ORIGINAL_ARGS[@]}" | sha256sum | cut -c1-16)"
+    else
+      refill_sweep_pending_hash="$(printf '' | sha256sum | cut -c1-16)"
+    fi
+    [ -n "$refill_sweep_pending_hash" ] || return 1
+    refill_sweep_pending_tmp="$(mktemp "$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX" 2>/dev/null)" || return 1
+    if [ "${#ORIGINAL_ARGS[@]}" -gt 0 ]; then
+      printf '%s\0' "${ORIGINAL_ARGS[@]}" > "$refill_sweep_pending_tmp" || { rm -f "$refill_sweep_pending_tmp"; return 1; }
+    else
+      : > "$refill_sweep_pending_tmp" || { rm -f "$refill_sweep_pending_tmp"; return 1; }
+    fi
+    mv -f "$refill_sweep_pending_tmp" "$refill_sweep_pending_dir/$refill_sweep_pending_hash" 2>/dev/null || return 1
+  }
+  refill_sweep_replay_pending() {
+    [ -d "$refill_sweep_pending_dir" ] || return 0
+    local _pass _file _args=()
+    for _pass in 1 2 3 4 5; do
+      shopt -s nullglob
+      local _pending_files=( "$refill_sweep_pending_dir"/* )
+      shopt -u nullglob
+      [ "${#_pending_files[@]}" -gt 0 ] || break
+      for _file in "${_pending_files[@]}"; do
+        [ -f "$_file" ] || continue
+        mapfile -d '' _args < "$_file"
+        rm -f "$_file"
+        echo "refill-sweep: replaying pending request $(basename "$_file")" >&2
+        REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${_args[@]+"${_args[@]}"} 9>&- &
+        sweep_lock_child=$!
+        wait "$sweep_lock_child" || true
+      done
+    done
+  }
   exec 9>"$lock_file" || { echo "refill-sweep: cannot open lock file: $lock_file" >&2; exit 1; }
   if ! flock -n 9; then
-    echo "refill-sweep: already running"
-    exit 0
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "refill-sweep: already running"
+      exit 0
+    fi
+    refill_sweep_write_pending || true
+    if ! flock -n 9; then
+      echo "refill-sweep: already running"
+      exit 0
+    fi
   fi
   REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} 9>&- &
   sweep_lock_child=$!
   trap 'kill "$sweep_lock_child" 2>/dev/null || true' TERM INT HUP
   wait "$sweep_lock_child"
   sweep_lock_rc=$?
+  if [ "$DRY_RUN" -ne 1 ]; then
+    refill_sweep_replay_pending || true
+  fi
   exit "$sweep_lock_rc"
 fi
 unset REFILL_SWEEP_LOCK_CHILD

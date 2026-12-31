@@ -1517,6 +1517,16 @@ OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- s
   'test -f "$1/.local/bin/fixture-tool" && echo tool-visible; printf "x\n" >> "$1/.local/bin/fixture-tool" 2>/dev/null && echo tool-writable || echo tool-readonly' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "tool-visible" "tool path .local/bin bound back"
 assert_contains "$OUT" "tool-readonly" "tool path is read-only inside"
+# bats' own program directory (bats in .local/bin runs it): that subdirectory alone,
+# read-only; the rest of .local/libexec stays hidden (Fleet-Task 01MB6KY1RR39HWPWCYF2VGTG03).
+mkdir -p "$FAKE_HOME/.local/libexec/bats-core"
+printf 'libexec-payload-ok\n' > "$FAKE_HOME/.local/libexec/bats-core/bats"
+printf 'other\n' > "$FAKE_HOME/.local/libexec/other-helper"
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'cat "$1/.local/libexec/bats-core/bats" 2>/dev/null; printf "x\n" 2>/dev/null >> "$1/.local/libexec/bats-core/bats" && echo libexec-writable || echo libexec-readonly; test -e "$1/.local/libexec/other-helper" && echo sibling-seen || echo sibling-unseen' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "libexec-payload-ok" "bats-core program directory readable inside"
+assert_contains "$OUT" "libexec-readonly" "bats-core program directory is read-only inside"
+assert_contains "$OUT" "sibling-unseen" "other files under .local/libexec stay hidden"
 # Workdir is writable.
 OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
 assert_contains "$OUT" "work-writable" "workdir writable inside"

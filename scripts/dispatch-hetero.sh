@@ -2365,6 +2365,11 @@ cleanup() {
   # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
   oc_janitor_release
   oc_plan_drop 1
+  # Build output leaf (buildout1): the worker is done, so the multi-GB cargo tree goes with the
+  # dispatch. FIRST among the slow steps below (lane hook, release sweep): a caller that
+  # SIGKILLs a slow closeout must not strand it. Guarded inside (inode + tmp parent + not a
+  # symlink); best-effort, never fails EXIT.
+  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   # Chain-successor sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
   # local-busy successor that ends before spawning its own detached child still owes the
   # waiter <run>.<stage>.exit — the previous hop deferred it and nobody else is left.
@@ -2458,9 +2463,6 @@ cleanup() {
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
-  # Build output leaf (buildout1): the worker is done, so the multi-GB cargo tree goes with the
-  # dispatch. Guarded inside (inode + state root + not a symlink); best-effort, never fails EXIT.
-  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
@@ -23891,7 +23893,7 @@ detached_main() {
   # prompt copy: a TERM before the tail (or a failed prompt cp, where the temp is still
   # PROMPT_FILE) must still leave no dispatch-hetero-scaffold-prompt-* in the temp root
   # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
-  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true' EXIT
+  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true; declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -24386,7 +24388,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container _worker_env_file_write _worker_env_file_cleanup _worker_env_file_start_deleter _worker_env_file_is_ignored _worker_env_file_chain _worker_env_file_arm_traps _worker_env_file_disarm_traps worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch publish_public_guard publish_public_dest_host publish_public_dest_repo publish_public_ssh_hostname publish_public_norm_host heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
@@ -24491,6 +24493,11 @@ dispatch_detached_run() {
   local _detach_parent_starttime
   _detach_parent_starttime="$(_proc_stat_start_ppid "$$" 2>/dev/null || true)"
   _detach_parent_starttime="${_detach_parent_starttime%% *}"
+  # The build output leaf is already in the state file. Give it up BEFORE the spawn: a signal
+  # between spawn and hand-over would let the parent reap what the child is writing into.
+  # Restored after the wait, when the child is gone (or never started).
+  local _bo_handover="${SANDBOX_BUILD_OUT_DIR:-}"
+  SANDBOX_BUILD_OUT_DIR=""
   if [ -n "${WT_LOCK_FD:-}" ]; then
     DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
@@ -24555,6 +24562,9 @@ dispatch_detached_run() {
   DIGEST_LOCK_NAME=""
   DIGEST_LOCK_HOLDER=""
   wait "$child"; local wait_rc=$?
+  # The child is gone: a leaf it left behind (SIGKILL) is this parent's to reap again.
+  SANDBOX_BUILD_OUT_DIR="$_bo_handover"
+  [ -z "$_bo_handover" ] || [ ! -e "$_bo_handover" ] || sandbox_build_out_cleanup || true
   # Reaching here means the caller was NOT killed → relay the durable result transparently.
   local out_rc="$wait_rc"
   if [ -f "$EXIT_FILE" ]; then out_rc="$(cat "$EXIT_FILE" 2>/dev/null || echo "$wait_rc")"; fi

@@ -15,6 +15,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const HOOKS = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
 const lib = require('./post-tool-chain-lib.js');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const all = HOOKS.PostToolUse.flatMap((g) => g.hooks.map((h) => ({ matcher: g.matcher, command: h.command })));
 const pick = (re) => { const found = all.filter((h) => re.test(h.command)); assert.equal(found.length, 1, String(re)); return found[0]; };
@@ -28,7 +29,7 @@ const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 function sandbox({ tokens = 10, fleet = '' } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-fold-'));
+  const dir = mkTestTmp('ptc-fold-');
   dirs.push(dir);
   for (const d of ['home', 'state', 'tmp', 'live', 'cb', 'fleet-state', 'repo', path.join(SID, 'subagents')]) fs.mkdirSync(path.join(dir, d), { recursive: true });
   fs.chmodSync(path.join(dir, 'live'), 0o700);

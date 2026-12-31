@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('../../scripts/lib/test-tmp');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
@@ -23,7 +24,7 @@ function writableTmp(prefix) {
     if (!base) continue;
     try {
       fs.mkdirSync(base, { recursive: true });
-      return fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
+      return fs.realpathSync(mkTestTmp(prefix, base));
     } catch (err) { lastErr = err; }
   }
   throw lastErr || new Error('no writable scratch base');

@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const nv = require('./lib/handoff-note-validate.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const NOTE = path.join(__dirname, 'handoff-note.js');
 const WRITER = path.join(__dirname, 'handoff-write.js');
@@ -19,7 +20,7 @@ const INTENT = '把交接模型段入口做完並過驗證，讓每個席位壓�
 
 // Sandbox: handoff root, a fake `fleet` (FLEET_BIN) whose resume text can change between runs, a throwaway git repo as cwd.
 function sandbox({ resume = RESUME_A, fail = false } = {}) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-note-'));
+  const d = mkTestTmp('ho-note-');
   const resumeFile = path.join(d, 'resume.txt');
   fs.writeFileSync(resumeFile, resume);
   const stub = path.join(d, 'fleet');

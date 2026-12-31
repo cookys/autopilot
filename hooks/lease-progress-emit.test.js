@@ -8,13 +8,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const HOOK = path.join(__dirname, 'lease-progress-emit.js');
 const TASK = '01M8YECCBY1D3TY3K26JRCZN6H';
 const SID = 'sess-lease-emit-1';
 
 function setup({ task = TASK, fleetExit = 0 } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lease-emit-'));
+  const dir = mkTestTmp('lease-emit-');
   const log = path.join(dir, 'events.jsonl');
   const stub = path.join(dir, 'fleet');
   fs.writeFileSync(stub, `#!/usr/bin/env bash\nif [ "$1" = event ]; then cat >> "${log}"; exit ${fleetExit}; fi\nexit 1\n`, { mode: 0o755 });

@@ -11,7 +11,7 @@ const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
-const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
+const help = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -29,8 +29,20 @@ function parse(args) {
     } else if (a.startsWith('-')) throw Error(`未知參數 ${a}`);
     else positional.push(a);
   }
-  if (positional.length !== 3) throw Error('需要三個位置參數');
+  if (positional.length < 2 || positional.length > 3) throw Error('需要單號、任務書，大小可省');
   return { id: positional[0], brief: positional[1], size: positional[2], ...options };
+}
+// No size given: the task book's header line ("Size: M", alone or in a "a | b" header),
+// then the task ticket, else "unknown" with one line — never a reason not to dispatch.
+function fillSize(id, text) {
+  const head = text.split(/\r?\n/).slice(0, 8).join('\n');
+  const named = head.match(/(?:^|\|)[ \t]*Size[ \t]*:[ \t]*(XS|S_compile|S|M|L|XL)[ \t]*(?:\||$)/im)?.[1].toUpperCase().replace('S_COMPILE', 'S_compile');
+  if (named) return named;
+  const r = run(process.execPath, [path.join(__dirname, 'lib', 'dispatch-task-size.js'), id], { timeout: 8000 });
+  const ticket = r.status === 0 ? String(r.stdout || '').trim() : '';
+  if (sizes.includes(ticket)) return ticket;
+  console.log('提醒：任務書和任務單都沒寫大小，記為 unknown（選引擎當 S）');
+  return 'unknown';
 }
 function acceptance(text) {
   const section = text.match(/^##\s+Acceptance\s*\r?\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im);
@@ -175,8 +187,9 @@ function engineNames(o, repo) {
   const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
   const ctx = { seat, repo: repoName, poolDoc };
   const get = key => config.effectiveItem(key, ctx)?.value;
-  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`);
-  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(o.size, routing.load());
+  const size = o.size === 'unknown' ? 'S' : o.size;
+  let names = get(`engine_by_repo.${repoName}.${size}`) || get(`engine_by_size.${size}`);
+  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
   names.push(...require('./lib/implementer-order').orderedSeats().map(s => `${s.runner}:${s.model}`));
   // --engine picks who goes first; the table still backs it up when it is down.
@@ -295,7 +308,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   if (engine.local) args.push('--sandbox', 'bwrap');
   if (engine.endpoint) args.push('--endpoint', engine.endpoint);
   if (engine.effort) args.push('--effort', engine.effort);
-  args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
+  args.push('--model', engine.model, '--fleet-task', o.id, ...(o.size === 'unknown' ? [] : ['--size', o.size]), '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   // Private to this attempt (the log directory is a 0700 mkdtemp). Only the rail learns the path and
   // writes there which manifest is current and what the local worktree cannot show: the run was
@@ -494,7 +507,7 @@ async function main() {
   let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${help}`); return 2; }
   const problems = [];
   if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(o.id)) problems.push('單號格式錯誤 — 使用 26 碼 ULID');
-  if (!sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
+  if (o.size !== undefined && !sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
   let text = ''; try { text = fs.readFileSync(path.resolve(o.brief), 'utf8'); } catch { problems.push('任務書讀不到 — 提供可讀檔案'); }
   const repo = path.resolve(o.repo || git(process.cwd(), 'rev-parse', '--show-toplevel').stdout?.trim() || process.cwd());
   if (git(repo, 'remote', 'get-url', 'origin').status === 0 && run('git', ['-C', repo, 'fetch', '-q', 'origin'], { timeout: 10000 }).status !== 0) console.log('警告：無法 fetch origin');
@@ -502,6 +515,7 @@ async function main() {
   if (git(repo, 'rev-parse', '--verify', `${base}^{commit}`).status !== 0) problems.push(`在 ${repo} 找不到提交 ${base} — 用 --repo 指到含它的 repo，或改 --base`);
   else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
+  if (o.size === undefined) o.size = fillSize(o.id, text);
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');

@@ -591,3 +591,24 @@ test('logs that cannot be copied out stay in the scratch directory, and log_dir 
   assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), 'the only attempt log was deleted');
   assert.match(r.stderr, /紀錄搬不出去/);
 });
+
+// Fleet-Task 01MASSMV6GZ231ZP3GB69SF3RZ: the size may be left out — task book, then the
+// ticket, else "unknown" with one line; never a reason not to dispatch.
+for (const [name, header, ticket, want] of [
+  ['the task book header', 'Engine: x | Size: m\n', 'exit 1', 'M'],
+  ['the ticket', '', `printf '{\\n  "size": "L"\\n}\\n'`, 'L'],
+  ['nothing', '', 'exit 1', null],
+]) {
+  test(`size left out is filled from ${name}`, t => {
+    const f = fixture(t);
+    fs.writeFileSync(f.brief, header + fs.readFileSync(f.brief, 'utf8'));
+    const bin = path.join(f.root, 'fleet');
+    fs.writeFileSync(bin, `#!/bin/bash\n${ticket}\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [entry, id, f.brief, '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, FLEET_BIN: bin }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(f.calls().length, 1);
+    if (want) assert.match(f.calls()[0], new RegExp(`--size ${want} `));
+    else assert.doesNotMatch(f.calls()[0], /--size/);
+    assert.equal(/記為 unknown/.test(r.stdout), want === null, r.stdout);
+  });
+}

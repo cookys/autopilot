@@ -7654,7 +7654,7 @@ local_paused_next_retry() {
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 1
   local _lp_line _lp_pick _lp_to_model _lp_to_endpoint _lp_to_sandbox _lp_states _lp_exhausted
   _lp_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --switch-engine --model "${MODEL:?}" --endpoint "${ENDPOINT:-}" \
-    ${DISPATCH_SIZE_VALUE:+"--size" "$DISPATCH_SIZE_VALUE"} --assume-dead \
+    ${DISPATCH_SIZE_VALUE:+"--size" "${DISPATCH_SIZE_VALUE/#unknown/S}"} --assume-dead \
     ${LOCAL_PAUSED_SKIP:+"--skip-endpoint" "$LOCAL_PAUSED_SKIP"} 2>/dev/null)" || _lp_line=""
   _lp_pick="$(node -e 'const f=["","","","",""];let o;try{o=JSON.parse(process.argv[1])}catch{};if(o&&o.switch&&o.to){f[0]=String(o.to.model||"");f[1]=String(o.to.endpoint||"");f[2]=String(o.to.sandbox||"")}if(o&&o.states&&typeof o.states==="object"){f[3]=Object.entries(o.states).map(([k,v])=>k+"="+v).join(" ");f[4]=JSON.stringify(o.states)}process.stdout.write(f.join("\n"))' "$_lp_line")" || _lp_pick=""
   _lp_to_model="$(printf '%s\n' "$_lp_pick" | sed -n '1p')"
@@ -10258,14 +10258,15 @@ elif declare -F dispatch_size_value >/dev/null 2>&1; then
 fi
 # Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): --size wins, then the
 # task book (the brief header the resolver just read), then the task ticket. When nothing
-# names one, the size falls back to S with one stderr line — the dispatch itself is never
-# blocked, and S is always a hub-valid value.
+# names one, the record says "unknown" with one stderr line — the dispatch itself is never
+# blocked. Where a size only routes (local slot choice) or the hub requires one (offload
+# send), "unknown" is read as S.
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
 fi
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
-  DISPATCH_SIZE_VALUE="S"
-  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; falling back to size=S" >&2
+  DISPATCH_SIZE_VALUE="unknown"
+  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; recording size=unknown" >&2
 fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"
@@ -10838,7 +10839,7 @@ if [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 1 ]; then
   _sw_flags=()
   [ "$PIN_REASON_SUPPLIED" -eq 1 ] && _sw_flags+=(--pinned)
   [ -n "${LOCAL_PAUSED_SKIP:-}" ] && _sw_flags+=(--skip-endpoint "$LOCAL_PAUSED_SKIP")
-  _sw_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --switch-engine --model "$MODEL" --endpoint "${ENDPOINT:-}" ${DISPATCH_SIZE_VALUE:+"--size" "$DISPATCH_SIZE_VALUE"} ${_sw_flags[@]+"${_sw_flags[@]}"} 2>/dev/null)" || _sw_line=""
+  _sw_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --switch-engine --model "$MODEL" --endpoint "${ENDPOINT:-}" ${DISPATCH_SIZE_VALUE:+"--size" "${DISPATCH_SIZE_VALUE/#unknown/S}"} ${_sw_flags[@]+"${_sw_flags[@]}"} 2>/dev/null)" || _sw_line=""
   _sw_parsed="$(node -e 'const f=["","","","","","","",""];let o;try{o=JSON.parse(process.argv[1])}catch{};if(o&&o.switch&&o.to){f[0]=String(o.to.model||"");f[1]=String(o.to.endpoint||"");f[2]=String(o.to.sandbox||"");f[3]=String(o.from&&o.from.model||"");f[4]=String(o.from&&o.from.endpoint||"");f[5]=String(o.free==null?"":o.free)}if(o){f[6]=String(o.detail||"");if(o.states&&typeof o.states==="object")f[7]=JSON.stringify(o.states)}process.stdout.write(f.join("\n"))' "$_sw_line")"
   _sw_to_model="$(printf '%s\n' "$_sw_parsed" | sed -n '1p')"
   if [ -n "$_sw_to_model" ]; then
@@ -10972,7 +10973,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   export LOCAL_SLOT_FLEET_TASK_RAW
   _slot_args=(--prompt-file "$PROMPT_FILE" --cwd "$(pwd)")
   # A record-only "unknown" never reaches a fleet-facing call: only XS|S|M|L|XL does.
-  case "${DISPATCH_SIZE_VALUE:-}" in XS|S|M|L|XL) _slot_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
+  case "${DISPATCH_SIZE_VALUE:-}" in unknown) _slot_args+=(--size S) ;; XS|S|M|L|XL) _slot_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
   _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" "${_slot_args[@]}")"
   _dc_eng="$(node -e 'const o=JSON.parse(process.argv[1]); process.stdout.write([o.engine_source||"", o.engine_config_version==null?"":String(o.engine_config_version), o.engine_config_item||""].join("\t"))' "$_slot_line" 2>/dev/null || true)"
   IFS=$'\t' read -r ENGINE_SOURCE ENGINE_CONFIG_VERSION ENGINE_CONFIG_ITEM <<< "$_dc_eng"
@@ -15503,7 +15504,7 @@ const payload = {
 };
 process.stdout.write(JSON.stringify(payload) + "\n");
 ' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
-    "$(_offload_payload_runner)" "${OFFLOAD_SUP_MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE:-}" \
+    "$(_offload_payload_runner)" "${OFFLOAD_SUP_MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE/#unknown/}" \
     "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
     "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
     "${OFFLOAD_SUP_ENDPOINT:-}" \
@@ -15532,8 +15533,8 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   # classified value the local path stamps — never an invented one (the size source
   # contract is "never guessed"): an empty size sends without the flag and the hub's
   # own refusal surfaces through offload_target_unavailable. A record-only "unknown"
-  # (nothing named a size) sends without the flag for the same reason.
-  case "${DISPATCH_SIZE_VALUE:-}" in XS|S|M|L|XL) send_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
+  # (nothing named a size) sends S, so a missing size never blocks the dispatch.
+  case "${DISPATCH_SIZE_VALUE:-}" in unknown) send_args+=(--size S) ;; XS|S|M|L|XL) send_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
   # Nest under the caller's fleet task when there is one; otherwise this is deliberately
   # a root (a shell dispatch has no "current task" to inherit).
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then

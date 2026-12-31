@@ -746,8 +746,8 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "mktemp -d \"$SANDBOX_TMP/fleet-readonly-XXXXXX\"",
-   "reason": "Allocates fleet-readonly-* inside this dispatch own bwrap scratch dir (registered dispatch-hetero-sandbox-* root); the SANDBOX_TMP rm -rf in the EXIT cleanup path removes it."
+   "match": "mktemp -d \"$_fr_base/fleet-readonly-XXXXXX\"",
+   "reason": "Allocates the registered fleet-readonly-* broker dir under a caller parent (sandbox scratch dir or short sock root) chosen by fleet_readonly_broker_start; the $_fr_base variable root is not prefix-extractable by the gate. Removed by reap_sandbox_config_dir (kills the broker PID, rm -rf the dir) on normal and abort paths."
   },
   {
    "file": "scripts/dispatch-hetero.sh",
@@ -798,6 +798,11 @@
    "file": "scripts/dispatch-refill.sh",
    "match": "mktemp \"$SCRATCH_ROOT/dispatch-refill-wrap-XXXXXX.sh\"",
    "reason": "Allocates the registered dispatch-refill-wrap-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The detached wrapper cleanup trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "file": "scripts/refill-sweep.sh",
+   "match": "mktemp \"$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX\"",
+   "reason": "Allocates the registered .refill-sweep-pending.* staging prefix under $state_dir/refill-sweep.pending/ (not a TMPDIR literal, so the gate cannot extract the prefix). The file is mv'd into place as the hash-named pending request on success and rm -f'd on write failure; a kill between mktemp and mv leaves a dot-prefixed file that replay ignores."
   },
   {
    "file": "scripts/refill-sweep.sh",
@@ -1073,6 +1078,11 @@
    "file": "scripts/repo-residue-sweep.js",
    "match": "const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();",
    "reason": "Picks the directory that the tmp sweep lists; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/dispatch-copy-gate.js",
+   "match": "git(os.tmpdir(), ['ls-remote'",
+   "reason": "os.tmpdir() is only the working directory for the ls-remote probe, run outside the clone so it cannot pick up the clone's config; it allocates nothing."
   }
  ]
 }

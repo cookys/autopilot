@@ -216,7 +216,9 @@ function postCompactCheck(input) {
 
 // Arm one post-compact size measurement in the context-budget state file. Measurement itself
 // happens on the next context-budget read. This does not change what the checkpoint writes.
-function armPostCompactSizeCheck(sessionId) {
+// Read-modify-write of the session's context-budget state under the same short lock as context-budget.js.
+// No lock => proceed unlocked (advisory, fail open). `mutate(st)` edits the state in place.
+function mutateBudgetState(sessionId, mutate) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return;
   const { resolveLiveDir, sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
   const sid = sanitizeSessionId(sessionId);
@@ -225,20 +227,43 @@ function armPostCompactSizeCheck(sessionId) {
   fs.mkdirSync(stDir, { recursive: true });
   const file = path.join(stDir, `${sid}.json`);
   let st = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0 };
-  // Same short lock as context-budget.js; no lock ⇒ proceed unlocked (advisory, fail open).
   const release = require('./context-budget-lib.js').lockStateFile(file);
   try {
-  try {
-    const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (cur && typeof cur === 'object' && !Array.isArray(cur)) st = cur;
-  } catch { /* absent or corrupt: a fresh state still carries the arm */ }
-  if (!Number.isFinite(st.calls)) st.calls = 0;
-  st.postCompactGen = (Number.isFinite(st.postCompactGen) ? st.postCompactGen : 0) + 1;
-  st.postCompactArmedAt = Date.now();
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(st));
-  fs.renameSync(tmp, file);
+    try {
+      const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (cur && typeof cur === 'object' && !Array.isArray(cur)) st = cur;
+    } catch { /* absent or corrupt: a fresh state still carries the change */ }
+    if (!Number.isFinite(st.calls)) st.calls = 0;
+    mutate(st);
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(st));
+    fs.renameSync(tmp, file);
+    // The fire sidecar restores landFire when the state file is missing: keep it in step with a reset.
+    if (!st.landFire) { try { if (fs.existsSync(`${file}.fires`)) fs.writeFileSync(`${file}.fires`, JSON.stringify({ landFire: {}, lastContext: st.lastContext })); } catch { /* best effort */ } }
   } finally { if (release) release(); }
+}
+
+function armPostCompactSizeCheck(sessionId) {
+  mutateBudgetState(sessionId, (st) => {
+    st.postCompactGen = (Number.isFinite(st.postCompactGen) ? st.postCompactGen : 0) + 1;
+    st.postCompactArmedAt = Date.now();
+    // The compaction ends the cycle: ask for a handoff again on the next climb to a tier.
+    require('./context-budget-lib.js').resetPromptCycle(st);
+  });
+}
+
+// PreCompact: the cycle that ends here is over (reset the prompt counters even when PostCompact never arrives), and an
+// AUTO compaction records the context size it happened at, so the tiers can sit below the compaction point the
+// session really has. A manual /compact (or an unknown trigger) says nothing about that point and records nothing.
+function updateCompactCycleState(input) {
+  const lib = require('./context-budget-lib.js');
+  const auto = compactTriggerOf(input) === 'auto';
+  const observed = auto && typeof input.transcript_path === 'string' && input.transcript_path ? lib.readContextTokens(input.transcript_path) : null;
+  mutateBudgetState(input.session_id, (st) => {
+    lib.resetPromptCycle(st);
+    // Below the floor is a misread: keep the last good value instead of overwriting it.
+    if (auto && Number.isFinite(observed) && observed >= lib.OBSERVED_COMPACT_FLOOR) { st.observedCompactAt = observed; st.observedCompactAtTs = new Date().toISOString(); }
+  });
 }
 
 // Seat sessions: write a fresh machine section to the seat store before anything reads it, so the
@@ -323,12 +348,35 @@ function saveRecentFillSnapshot(input) {
   }
 }
 
+// What PreCompact reports as `trigger`: auto (the context filled) or manual (/compact). Anything else is unknown.
+function compactTriggerOf(input) {
+  const t = input && typeof input.trigger === 'string' ? input.trigger.trim().toLowerCase() : '';
+  return t === 'auto' || t === 'manual' ? t : 'unknown';
+}
+
+// One log line per PreCompact seat handoff, reason codes only (never transcript or operator text), so a
+// compaction that left no handoff file can be told apart from one that did.
+function logSeatHandoff(input, seat, result, codes) {
+  try {
+    appendLog({ ts: new Date().toISOString(), hostname: os.hostname(), session_id: input.session_id || '<unknown>', status: 'seat_handoff', result, codes, seat: seat || null, compact_trigger: compactTriggerOf(input) });
+  } catch { /* logging never blocks compaction */ }
+}
+
 function writeSeatHandoff(input) {
   const spawnHandoff = (seat, role) => {
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../scripts/handoff-write.js'),
-      '--seat', seat, '--role', role, '--trigger', 'precompact',
+      '--seat', seat, '--role', role, '--trigger', 'precompact', '--compact-trigger', compactTriggerOf(input),
       '--session-id', input.session_id || '', '--transcript-path', input.transcript_path || '', '--cwd', input.cwd || process.cwd()], { encoding: 'utf8', timeout: 20000 });
-    if (r.status !== 0) process.stderr.write(`[state-checkpoint] seat handoff not written: ${String((r.error && r.error.code) || r.stderr).trim().slice(0, 200)}\n`);
+    if (r.status !== 0) {
+      const m = /^reason_code=([a-z_]+)$/m.exec(String(r.stderr || ''));
+      const code = (r.error && r.error.code === 'ETIMEDOUT') ? 'timeout' : m ? m[1] : r.error ? String(r.error.code || 'spawn_error').toLowerCase() : `exit_${r.status}`;
+      logSeatHandoff(input, seat, 'failed', [code]);
+      process.stderr.write(`[state-checkpoint] seat handoff not written: ${code}\n`);
+      return;
+    }
+    let codes = [];
+    try { const j = JSON.parse(String(r.stdout || '').trim().split('\n').pop()); if (Array.isArray(j.missing)) codes = j.missing; } catch { /* stdout shape is advisory */ }
+    logSeatHandoff(input, seat, codes.length ? 'degraded' : 'ok', codes);
   };
   try {
     const res = require('./lib/pm-resume.js').resolveSeatResult(input, fleetHookEnv());
@@ -389,7 +437,9 @@ function writeSeatHandoff(input) {
     // Ensure state dir exists
     if (!fs.existsSync(STATE_DIR)) fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
-    appendLog({ ts: timestamp, hostname: os.hostname(), session_id: sessionId, status: 'start', transcript_path: transcriptPath });
+    appendLog({ ts: timestamp, hostname: os.hostname(), session_id: sessionId, status: 'start', transcript_path: transcriptPath, compact_trigger: compactTriggerOf(input) });
+
+    try { updateCompactCycleState(input); } catch (err) { process.stderr.write(`[state-checkpoint] compact cycle state skipped: ${String(err && err.message).slice(0, 120)}\n`); }
 
     writeSeatHandoff(input);
 
@@ -550,6 +600,7 @@ function writeSeatHandoff(input) {
       session_id: sessionId,
       status,
       reason: failureReason,
+      compact_trigger: compactTriggerOf(input),
       turns_captured: kept,
       total_records: total,
       filtered_out: filteredOut,

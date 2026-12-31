@@ -2432,8 +2432,8 @@ test('offload send failure: a non-zero fleet dispatch refuses offload_target_una
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'refused', combined);
   // fleet's own refusal is what gets reported, not the config warning printed before it.
-  assert.match(parsed.error, /failed \(rc=7\): fleet: hub refused the dispatch;/, combined);
-  assert.match(res.stderr, /offload refused .*hub refused the dispatch/, combined);
+  assert.match(parsed.error, /failed \(rc=7; the task may exist server-side\): fleet: hub refused the dispatch /, combined);
+  assert.match(res.stderr, /offload refused .*may exist server-side.*hub refused the dispatch/, combined);
   assert.strictEqual(parsed.reason, 'offload_target_unavailable', combined);
   assert.strictEqual(parsed.branch, null, combined);
   assert.strictEqual(parsed.offload && parsed.offload.task, null,

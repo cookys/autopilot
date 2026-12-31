@@ -15347,7 +15347,7 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}): $(offload_fleet_error_text); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} failed (rc=${rc}; the task may exist server-side): $(offload_fleet_error_text) (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
     printf 'dispatch-hetero: warn: fleet dispatch stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
@@ -15378,7 +15378,7 @@ process.stdin.on("end", () => {
     # Same ambiguity as a failed send: no id back does not prove no task exists. The
     # phase is already "submitted" (set above the call) and the counters stay unknown.
     rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id: $(offload_fleet_error_text); the task may exist server-side (submission is ambiguous, not a confirmed non-dispatch)"
+    offload_refuse "offload_target_unavailable" "fleet dispatch on ${OFFLOAD_TARGET} returned no task id (the task may exist server-side): $(offload_fleet_error_text) (submission is ambiguous, not a confirmed non-dispatch)"
   fi
   OFFLOAD_TASK_ID="$task_id"
   OFFLOAD_PHASE="submitted"

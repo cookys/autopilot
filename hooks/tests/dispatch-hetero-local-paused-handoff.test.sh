@@ -91,6 +91,7 @@ KEPT_WT="$(git -C "$SBX" worktree list --porcelain | awk '/^worktree /{w=substr(
 INST="$(node -e 'const c=require("crypto"),fs=require("fs"),p=require("path").resolve(process.argv[1]),s=fs.statSync(p,{bigint:true});process.stdout.write(c.createHash("sha256").update(JSON.stringify({birthtime_ns:s.birthtimeNs.toString(),device:s.dev.toString(),inode:s.ino.toString(),schema:1,worktree:p})).digest("hex"))' "$KEPT_WT")"
 PRED="$(sed -n 's/^run_id=//p' "$KEPT_WT/.autopilot-worktree")"
 BASE1="$(git -C "$SBX" rev-parse origin/develop)"
+export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$(sed -n 's/^root_run_id=//p' "$KEPT_WT/.autopilot-worktree")"
 assert_neq "$BASE1" "$(git -C "$KEPT_WT" rev-parse HEAD)" "kept: the retained tree is past its base"
 export LOCAL_BUSY_REDISPATCH=1 AUTOPILOT_LOCAL_PAUSED_FROM_RUN="${PRED:-none}"
 run kept --base "$BASE1" --reuse-worktree "$KEPT_WT" --expected-worktree-instance "$INST"
@@ -98,5 +99,20 @@ unset LOCAL_BUSY_REDISPATCH AUTOPILOT_LOCAL_PAUSED_FROM_RUN
 assert_eq "precondition_failed" "$(jget status)" "forged: reuse with a moved HEAD is refused"
 assert_contains "$JSON$(cat "$TEST_TMP/kept.err")" "HEAD does not match --base" "forged: refused at the HEAD check"
 assert_eq "1" "$(wc -l < "$TEST_TMP/claude-calls" | tr -d ' ')" "forged: no engine started"
+
+# (3) a record that fits the tree but was left by another process (a dispatch killed between
+# writing it and re-exec) serves nobody.
+REC_DIR="$(git -C "$KEPT_WT" rev-parse --path-format=absolute --git-common-dir)/autopilot/residue"
+mkdir -p "$REC_DIR"
+printf 'schema=1\nowner_pid=1\npredecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s\n' \
+  "$PRED" "$(realpath "$KEPT_WT")" "$INST" feat/handoff-kept "$BASE1" "$(git -C "$KEPT_WT" rev-parse HEAD)" \
+  "$(printf '%s' "$(git -C "$KEPT_WT" status --porcelain --ignore-submodules=dirty)" | sha256sum | awk '{ print $1 }')" \
+  > "$REC_DIR/$PRED.paused-handoff"
+export LOCAL_BUSY_REDISPATCH=1 AUTOPILOT_LOCAL_PAUSED_FROM_RUN="$PRED"
+run kept --base "$BASE1" --reuse-worktree "$KEPT_WT" --expected-worktree-instance "$INST"
+unset LOCAL_BUSY_REDISPATCH AUTOPILOT_LOCAL_PAUSED_FROM_RUN
+assert_eq "precondition_failed" "$(jget status)" "stale record: another process's record is refused"
+assert_contains "$JSON$(cat "$TEST_TMP/kept.err")" "HEAD does not match --base" "stale record: refused at the HEAD check"
+assert_eq "1" "$(wc -l < "$TEST_TMP/claude-calls" | tr -d ' ')" "stale record: no engine started"
 
 finalize_test

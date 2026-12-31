@@ -2365,6 +2365,11 @@ cleanup() {
   # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
   oc_janitor_release
   oc_plan_drop 1
+  # Build output leaf (buildout1): the worker is done, so the multi-GB cargo tree goes with the
+  # dispatch. FIRST among the slow steps below (lane hook, release sweep): a caller that
+  # SIGKILLs a slow closeout must not strand it. Guarded inside (inode + tmp parent + not a
+  # symlink); best-effort, never fails EXIT.
+  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   # Chain-successor sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
   # local-busy successor that ends before spawning its own detached child still owes the
   # waiter <run>.<stage>.exit — the previous hop deferred it and nobody else is left.
@@ -2458,9 +2463,6 @@ cleanup() {
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
-  # Build output leaf (buildout1): the worker is done, so the multi-GB cargo tree goes with the
-  # dispatch. Guarded inside (inode + state root + not a symlink); best-effort, never fails EXIT.
-  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
@@ -23891,7 +23893,7 @@ detached_main() {
   # prompt copy: a TERM before the tail (or a failed prompt cp, where the temp is still
   # PROMPT_FILE) must still leave no dispatch-hetero-scaffold-prompt-* in the temp root
   # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
-  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true' EXIT
+  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true; [ -n "${TPC_PRECOMMIT_REMINDER_FILE:-}" ] && rm -f -- "$TPC_PRECOMMIT_REMINDER_FILE" 2>/dev/null || true; [ -n "${TPC_REWORK_PROMPT_FILE:-}" ] && rm -f -- "$TPC_REWORK_PROMPT_FILE" 2>/dev/null || true; declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -24515,6 +24517,10 @@ dispatch_detached_run() {
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
   SCRATCH_HOME=""
+  # The build output leaf crosses the same way: the child is writing into it, so an
+  # interrupted parent must not reap it. Restored after the wait, when the child is gone.
+  local _bo_handover="${SANDBOX_BUILD_OUT_DIR:-}"
+  SANDBOX_BUILD_OUT_DIR=""
   # The exam prompt snapshot crosses in the state file: the child reaps it (detached_main tail)
   # and this parent must never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
   _exam_prompt_copy=""
@@ -24555,6 +24561,9 @@ dispatch_detached_run() {
   DIGEST_LOCK_NAME=""
   DIGEST_LOCK_HOLDER=""
   wait "$child"; local wait_rc=$?
+  # The child is gone: a leaf it left behind (SIGKILL) is this parent's to reap again.
+  SANDBOX_BUILD_OUT_DIR="$_bo_handover"
+  [ -z "$_bo_handover" ] || [ ! -e "$_bo_handover" ] || sandbox_build_out_cleanup || true
   # Reaching here means the caller was NOT killed → relay the durable result transparently.
   local out_rc="$wait_rc"
   if [ -f "$EXIT_FILE" ]; then out_rc="$(cat "$EXIT_FILE" 2>/dev/null || echo "$wait_rc")"; fi

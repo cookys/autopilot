@@ -715,6 +715,11 @@
    "path": "evals/agent-roles/foreman-slim-seat-table.md",
    "category": "host",
    "reason": "seat readiness table: fleet directory seat addresses (namespace prefixes) are the subject under test; no personal data, source blob 8e6a9eb1"
+  },
+  {
+   "path": "hooks/tests/redo-dispatch.test.js",
+   "category": "email",
+   "reason": "test fixture: public cookys/* git@ and user:pass@ remote URL shapes are the subject under test (repo normalization for repo_mismatch); no personal data or real credential"
   }
  ]
 }

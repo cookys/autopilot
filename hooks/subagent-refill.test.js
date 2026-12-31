@@ -302,6 +302,34 @@ test('a stop with own background work keeps the start record, so the final stop 
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('deferred refill: a refresh never takes the marker of a stop newer than its console read', async () => {
+  const sb = sandbox();
+  const hold = path.join(sb.root, 'hold');
+  stopWithoutCache(sb, 'sess-g1', { CONSOLE_HOLD: hold });
+  assert.equal(await until(() => fs.existsSync(`${hold}.reached`)), true);
+  const dir = sidDir(sb, 'sess-g1');
+  const newer = `${JSON.stringify({ at_ms: Date.now(), gen: 'newer-gen', agent_id: 'child-new' })}\n`;
+  fs.writeFileSync(path.join(dir, 'stop-generation'), 'newer-gen');
+  fs.writeFileSync(path.join(dir, 'refill-due.json'), newer);
+  fs.writeFileSync(`${hold}.release`, '');
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-g1')), 1500), false, 'the stale read publishes nothing');
+  assert.equal(fs.readFileSync(path.join(dir, 'refill-due.json'), 'utf8'), newer, 'the newer marker is left in place');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: a delayed older stop does not overwrite the newer marker', () => {
+  const sb = sandbox();
+  const dir = sidDir(sb, 'sess-g2');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'stop-generation'), 'newer-gen');
+  fs.writeFileSync(path.join(dir, 'refill-due.json'), 'newer marker');
+  const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(HOOK)}).deferRefill({ session_id: 'sess-g2', agent_id: 'old' }, 'older-gen', Date.now())`], { encoding: 'utf8', timeout: 10000, env: envOf(sb) });
+  assert.equal(r.status, 0);
+  assert.equal(fs.readFileSync(path.join(dir, 'refill-due.json'), 'utf8'), 'newer marker');
+  assert.equal(fs.existsSync(path.join(dir, 'refresh.mark')), false, 'no refresh is started for a superseded stop');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 function writeDelivered(sb, sid, rec) {
   const dir = path.dirname(pendingFile(sb, sid));
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

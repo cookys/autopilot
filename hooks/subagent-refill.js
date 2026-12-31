@@ -1057,18 +1057,41 @@ function dueFile(dir) {
   return path.join(dir, 'refill-due.json');
 }
 
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+// Every write and claim of the marker happens under the stop lock, next to the generation it belongs to.
 function deferRefill(payload, gen, now) {
   const sessionId = payload.session_id;
   try {
     const dir = refillDir(sessionId);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${dueFile(dir)}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ at_ms: now, gen, agent_id: payload.agent_id, transcript_path: payload.transcript_path, cwd: payload.cwd })}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, dueFile(dir));
-    spawnRefresh(sessionId);
+    let written = false;
+    withStopLock(dir, () => {
+      // A newer stop already claimed the generation: its marker or result must not be overwritten.
+      if (fs.readFileSync(generationFile(dir), 'utf8') !== gen) return;
+      const tmp = `${dueFile(dir)}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify({ at_ms: now, gen, agent_id: payload.agent_id, transcript_path: payload.transcript_path, cwd: payload.cwd })}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, dueFile(dir));
+      written = true;
+    });
+    if (written) spawnRefresh(sessionId);
   } catch (err) {
     audit(sessionId, `refill defer failed ${err.message}`);
   }
+}
+
+// Takes the marker only while it still belongs to `gen`, the one the console read was started for. A newer marker
+// stays for the refresh its own stop started.
+function claimDue(dir, gen) {
+  let due = null;
+  withStopLock(dir, () => {
+    const cur = readJson(dueFile(dir));
+    if (!cur || cur.gen !== gen) return;
+    fs.unlinkSync(dueFile(dir));
+    due = cur;
+  });
+  return due;
 }
 
 function spawnRefresh(sessionId) {
@@ -1081,10 +1104,10 @@ function spawnRefresh(sessionId) {
 
 function retryDeferred(sessionId) {
   const dir = refillDir(sessionId);
-  let due = null;
-  try { due = JSON.parse(fs.readFileSync(dueFile(dir), 'utf8')); } catch { return; }
-  if (!due || !(Date.now() - due.at_ms < TEN_MIN_MS)) {
-    try { fs.unlinkSync(dueFile(dir)); } catch { /* gone */ }
+  const due = readJson(dueFile(dir));
+  if (!due) return;
+  if (!(Date.now() - due.at_ms < TEN_MIN_MS)) {
+    claimDue(dir, due.gen);
     return;
   }
   try { if (Date.now() - fs.statSync(path.join(dir, 'refresh.mark')).mtimeMs < REFRESH_RETRY_MS) return; } catch { /* none yet */ }
@@ -1094,7 +1117,9 @@ function retryDeferred(sessionId) {
 function refillRefreshMain(sessionId) {
   if (!sessionId || disabled() || !refillHintEnabled()) return;
   const dir = refillDir(sessionId);
-  if (!fs.existsSync(dueFile(dir))) return;
+  // Read before the console: the result may only be used for the stop that was waiting when the read began.
+  const waiting = readJson(dueFile(dir));
+  if (!waiting) return;
   let address = cachedOwnerAddress(sessionId);
   if (!address) {
     const r = require('../scripts/lib/fleet-task.js').whoamiSession(sessionId, { binPath: fleetBin(), timeoutMs: 10000 });
@@ -1103,12 +1128,7 @@ function refillRefreshMain(sessionId) {
   if (!address) { audit(sessionId, 'refill refresh skipped address unresolved'); return; }
   const res = runConsole(fleetBin(), address, 15000);
   if (res.error || res.status !== 0) { audit(sessionId, `refill refresh console failed ${res.error ? res.error.code : `rc ${res.status}`}`); return; }
-  // One rename decides which refresh computes; a newer stop has already removed or replaced the marker.
-  const claim = claimQueueFile(dueFile(dir));
-  if (!claim) return;
-  let due = null;
-  try { due = JSON.parse(fs.readFileSync(claim, 'utf8')); } catch { /* torn */ }
-  try { fs.unlinkSync(claim); } catch { /* gone */ }
+  const due = claimDue(dir, waiting.gen);
   const now = Date.now();
   if (!due || !(now - due.at_ms < TEN_MIN_MS)) return;
   const payload = { session_id: sessionId, agent_id: due.agent_id, transcript_path: due.transcript_path, cwd: due.cwd };
@@ -2417,7 +2437,7 @@ function runHook(stdin) {
   return 0;
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost, runHook, relayDeferredRefill }; // tests, advisory-relay
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost, runHook, relayDeferredRefill, deferRefill }; // tests, advisory-relay
 
 if (require.main === module) {
   try {

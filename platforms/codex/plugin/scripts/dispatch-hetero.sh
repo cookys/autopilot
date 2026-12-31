@@ -846,6 +846,23 @@ _digest_lock_note() {
   "${_note_bound[@]}" node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
   return 0
 }
+# _digest_node_note <where> <rc> <errfile> — record a node abort (>=128, e.g. a
+# double-free on a still-written pipe) while parsing a lock list. A sub-128 rc is
+# an ordinary parse failure and stays silent. Only the fixed libc / node / V8 abort
+# phrase that opens an errfile line reaches the note (last 3 phrases); the rest of that line
+# and every other stderr line is dropped, so no variable text can land in the record.
+_digest_node_note() {
+  local _nn_rc="${2:-0}" _nn_msg=""
+  local _nn_known='^(node: \.\./|double free or corruption|free\(\): |malloc\(\): |malloc_consolidate\(\): |munmap_chunk\(\): |corrupted (size|double-linked)|terminate called|FATAL ERROR: |# (Fatal|Check failed)|\*\*\* stack smashing)'
+  case "$_nn_rc" in ''|*[!0-9-]*) return 0 ;; esac
+  [ "$_nn_rc" -ge 128 ] || return 0
+  if [ -n "${3:-}" ] && [ -f "$3" ]; then
+    _nn_msg="$(grep -aoE "$_nn_known" -- "$3" 2>/dev/null | tail -n 3 | tr '\n' ' ' | tr -cd '\11\40-\176' | tail -c 300)" || _nn_msg=""
+  fi
+  _nn_msg=$(printf '%s' "$_nn_msg" | sed -e 's/[[:space:]]*$//' 2>/dev/null) || true
+  _digest_lock_note "node aborted at $1 (rc $_nn_rc): $_nn_msg"
+  return 0
+}
 # _digest_fleet_reason <output> — the fleet CLI's own words for a refused or failed call: the
 # last line that is neither a courier warning nor a lock row, bounded to 200 characters.
 _digest_fleet_reason() {
@@ -904,7 +921,8 @@ _digest_lock_release() {
       if (row.mine === true) { process.stdout.write("mine:"); process.exit(0); }
       if (row.mine !== false && process.argv[2] !== "" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
       process.stdout.write("other:" + who);
-    ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>/dev/null)" || parse_rc=$?
+    ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>"${errf:-/dev/null}")" || parse_rc=$?
+    _digest_node_note "digest lock release verdict" "$parse_rc" "${errf:-}"
     if [ "$parse_rc" -ne 0 ]; then
       verdict="unread:lock list query failed (the answer could not be read, parser rc $parse_rc)"
     fi
@@ -9714,6 +9732,8 @@ digest_self_held_check() {
   # The list goes in on stdin: as one argv it passed the kernel's 128 KiB per-argument limit
   # (2,100+ rows = 430 KB), node never started (`Argument list too long`) and neither the
   # live-run refusal nor the dead-run takeover ran (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT).
+  _dsh_errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || _dsh_errf=""
+  _dsh_rc=0
   _dsh_out="$(printf '%s' "$_dsh_list" | node -e "${_DIGEST_EXPIRES_FN}"'
     const fs = require("fs"), path = require("path");
     const [want, self, dir, seatIds] = process.argv.slice(1);
@@ -9812,8 +9832,9 @@ digest_self_held_check() {
       process.stdout.write("self-dead " + JSON.stringify(selfHeld.expires_at));
     }
     process.exit(0);
-  ' "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
-  _dsh_rc=$?
+  ' "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>"${_dsh_errf:-/dev/null}")" || _dsh_rc=$?
+  _digest_node_note "digest_self_held_check" "$_dsh_rc" "${_dsh_errf:-}"
+  if [ -n "${_dsh_errf:-}" ]; then rm -f -- "$_dsh_errf" 2>/dev/null || true; fi
   if [ "$_dsh_rc" -eq 0 ] && [ "${_dsh_out%% *}" = "self-dead" ] && [ "$_dsh_out" != "self-dead" ]; then
     DIGEST_SELF_DEAD_LOCK=1
     DIGEST_SELF_DEAD_EXPIRES_AT="${_dsh_out#* }"
@@ -9915,6 +9936,8 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       # are not the same hold. digestExpiresEpoch is not this comparison — it only
       # decides whether the pre-list expiry is a usable time and where the window
       # sits. All three, or the name is left for the acquire.
+      _digest_recheck_errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || _digest_recheck_errf=""
+      _digest_recheck_rc=0
       _digest_recheck_ok="$(printf '%s' "$_digest_recheck" | node -e "${_DIGEST_EXPIRES_FN}"'
     const s = require("fs").readFileSync(0, "utf8");
     const ids = new Set(String(process.argv[3] || "").split(/\s+/).filter(Boolean));
@@ -9931,7 +9954,11 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     const expiresSame = (typeof now === "number" && typeof was === "number" && now === was)
       || (typeof now === "string" && typeof was === "string" && now === was);
     if (ours && memberOk && expiresSame) process.stdout.write("1");
-  ' "$FLEET_TASK_RESOLVED" "$DIGEST_SELF_DEAD_EXPIRES_AT" "$_digest_seat_ids" 2>/dev/null)" || _digest_recheck_ok=""
+  ' "$FLEET_TASK_RESOLVED" "$DIGEST_SELF_DEAD_EXPIRES_AT" "$_digest_seat_ids" 2>"${_digest_recheck_errf:-/dev/null}")" || _digest_recheck_rc=$?
+      if [ "$_digest_recheck_rc" -ne 0 ]; then _digest_recheck_ok=""; fi
+      _digest_node_note "digest stale recheck" "$_digest_recheck_rc" "${_digest_recheck_errf:-}"
+      if [ -n "${_digest_recheck_errf:-}" ]; then rm -f -- "$_digest_recheck_errf" 2>/dev/null || true; fi
+      unset _digest_recheck_rc _digest_recheck_errf
       if [ "$_digest_recheck_ok" = 1 ]; then
         _digest_stale="$(_fleet_run_nolock timeout 10 "$_digest_fleet" lock release "digest:${FLEET_TASK_RESOLVED}" 2>/dev/null)"
         case "$_digest_stale" in
@@ -9948,6 +9975,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     _digest_deadline=$((SECONDS + _digest_wait))
     _digest_waiting=0 _digest_confirmed=0 _digest_last_holder="" _digest_announced=0
     _digest_poll=5
+    _digest_pre_holder_errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || _digest_pre_holder_errf=""
     _digest_pre_holder_rc=0
     _digest_pre_holder="$(printf '%s\n' "${_digest_pre:-}" | node -e '
   const s = require("fs").readFileSync(0, "utf8");
@@ -9962,12 +9990,14 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   if (!held) process.exit(1);
   const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(one(held.holder));
-' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_pre_holder_rc=$?
+' "$FLEET_TASK_RESOLVED" 2>"${_digest_pre_holder_errf:-/dev/null}")" || _digest_pre_holder_rc=$?
+    _digest_node_note "digest pre-holder" "$_digest_pre_holder_rc" "${_digest_pre_holder_errf:-}"
+    if [ -n "${_digest_pre_holder_errf:-}" ]; then rm -f -- "$_digest_pre_holder_errf" 2>/dev/null || true; fi
     if [ "$_digest_pre_holder_rc" -eq 0 ] && [ -n "$_digest_pre_holder" ]; then
       _digest_confirmed=1
       _digest_last_holder="$_digest_pre_holder"
     fi
-    unset _digest_pre_holder _digest_pre_holder_rc
+    unset _digest_pre_holder _digest_pre_holder_rc _digest_pre_holder_errf
     _digest_first=1
     while :; do
       # Deadline first, acquire second (same rule as the ticket loop): a sleep
@@ -9995,6 +10025,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
         *)
           _digest_list_rc=0
           _digest_list_raw="$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_list_rc=$?
+          _digest_holder_errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || _digest_holder_errf=""
           _digest_holder_rc=0
           _digest_holder="$(printf '%s\n' "$_digest_list_raw" | node -e '
   const s = require("fs").readFileSync(0, "utf8");
@@ -10009,7 +10040,10 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   if (!held) process.exit(1);
   const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
   process.stdout.write(one(held.holder));
-' "$FLEET_TASK_RESOLVED" 2>/dev/null)" || _digest_holder_rc=$?
+' "$FLEET_TASK_RESOLVED" 2>"${_digest_holder_errf:-/dev/null}")" || _digest_holder_rc=$?
+          _digest_node_note "digest wait-loop holder" "$_digest_holder_rc" "${_digest_holder_errf:-}"
+          if [ -n "${_digest_holder_errf:-}" ]; then rm -f -- "$_digest_holder_errf" 2>/dev/null || true; fi
+          unset _digest_holder_errf
           if [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -eq 0 ] && [ -n "$_digest_holder" ]; then
             _digest_confirmed=1
             _digest_last_holder="$_digest_holder"
@@ -10035,7 +10069,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
             fi
             # Waiting on confirmed contention: a readable holder only refreshes the
             # last-known holder; keep waiting until the deadline below.
-          elif [ "$_digest_confirmed" -ne 1 ]; then
+          elif [ "$_digest_confirmed" -ne 1 ] && ! { [ "$_digest_list_rc" -eq 0 ] && [ "$_digest_holder_rc" -ge 128 ]; }; then
             echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
             break
           fi
@@ -24359,7 +24393,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts start_auto_review_direct _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_node_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts start_auto_review_direct _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two

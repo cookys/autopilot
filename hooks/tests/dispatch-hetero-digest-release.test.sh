@@ -26,6 +26,7 @@ extract() { # <script> -> function text (_digest_lock_note + _digest_lock_releas
              # release's loud-record path lives in the note helper, so both must cross)
   awk '
     /^_digest_lock_note\(\) \{/    { p = 1 }
+    /^_digest_node_note\(\) \{/    { p = 1 }
     /^_digest_fleet_reason\(\) \{/ { p = 1 }
     /^_digest_lock_release\(\) \{/ { p = 1 }
     p { print }

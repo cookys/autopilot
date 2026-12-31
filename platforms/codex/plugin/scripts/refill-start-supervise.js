@@ -12,13 +12,28 @@
 // repository is named `fleet`.
 //
 // Lease: acquire before the run, heartbeat from this process (no background loop to orphan),
-// release on every exit. Not granted -> one warning, the run goes ahead.
+// release on every exit. NO CONFIRMED LEASE, NO START: acquire counts as held only on exit 0 with
+// an integer fencing_token — a denial OR an unreadable answer (timeout, spawn error, garbage) is
+// not held, the command is never spawned and the run exits 75. The hand-over releases then
+// re-acquires the same way and starts attempt 2 only when that acquire is confirmed; otherwise
+// --out is left in place, no marker is written and the first attempt's code stands. A heartbeat
+// that fails while the run is in flight never stops the run.
 //
-// Start evidence: a run manifest of this branch whose log carries engine output. Past the window
-// with none, ONLY the process group this script spawned is stopped (TERM, grace, KILL); another
-// engine takes over only when that group is empty and every manifest says its run is dead. Never
-// stopped: a run that showed evidence, a run waiting for its lane, and a run whose engine writes
-// its log only at the end (log_format plain) — silence proves nothing there.
+// Start evidence: a run manifest of this branch whose log carries engine output, read WHOLE and
+// incrementally (a per-log read offset; the first 64 KiB is not the whole story). Past the window
+// with none, ONLY the process group this script spawned is stopped (TERM, grace, KILL), and the
+// grace period re-checks the logs so an engine that only writes once it is asked to stop still
+// counts as evidence. UNREADABLE IS UNKNOWN, NEVER "NOT STARTED": a runs-dir that cannot be
+// listed, a manifest of this attempt that cannot be read, a log that cannot be opened or read, and
+// an --out that EXISTS but cannot be parsed all mean "cannot tell" — at the deadline that buys one
+// more window instead of a stop, and after the exit it blocks the hand-over. Another engine takes
+// over only when that group is empty, every manifest says its run is dead and nothing is unknown.
+// Never stopped: a run that showed evidence, a run waiting for its lane, and a run whose engine
+// writes its log only at the end (log_format plain) — silence proves nothing there.
+//
+// Ownership: no signal (TERM, escalation, the signal handler) is sent until the group is confirmed
+// to be the one this script spawned — the leader's start time (/proc <pid> stat field 22) must
+// still match, so a recycled pid is never signalled.
 
 const fs = require('fs');
 const path = require('path');
@@ -61,6 +76,7 @@ function parse(argv) {
 function createLease(o) {
   let token = null;
   let warned = false;
+  let lastCode = '';
   const call = (op, extra) => spawnSync(o.fleet, ['task', 'exec-lease', op, '--task', o.task, ...extra],
     { encoding: 'utf8', timeout: 15000 });
   const code = (r) => (String(r.stderr || '').match(/capacity:\s*(\S+)/) || [])[1]
@@ -69,16 +85,22 @@ function createLease(o) {
     if (!warned) say(`execution lease ${what} failed (${code(r)}); dispatch continues`);
     warned = true;
   };
+  // Held ONLY on exit 0 with an integer fencing_token. A denial and an unreadable answer (timeout,
+  // spawn error, garbage on stdout) both return false — the caller decides what a missing lease
+  // means; this function never lets one through as if it were held.
   function acquire() {
     const r = call('acquire', ['--holder', o.seat, '--epoch', String(EPOCH), '--ttl-s', String(TTL_S)]);
     let got = null;
     try { got = JSON.parse(r.stdout).fencing_token; } catch {}
-    if (r.status === 0 && Number.isInteger(got)) token = got;
-    else warn('acquire', r);
+    lastCode = code(r);
+    if (r.status === 0 && Number.isInteger(got)) { token = got; return true; }
+    token = null;
+    return false;
   }
   const held = () => ['--epoch', String(EPOCH), '--fencing-token', String(token)];
   return {
     acquire,
+    get code() { return lastCode; },
     beat() {
       if (token === null) { acquire(); return; }
       const r = call('heartbeat', held());
@@ -95,28 +117,88 @@ function createLease(o) {
 }
 
 // ---- run manifests -----------------------------------------------------------------------------
-function manifests(dir, branch, since) {
-  let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
-  const found = [];
+// Which manifests of this attempt exist, AND whether any record we needed could not be read.
+// `unknown` is the point-1 answer: a runs-dir that cannot be listed (any error, ENOENT/ENOTDIR
+// included), and a manifest of THIS attempt that cannot be read or parsed. An unreadable manifest
+// whose mtime is older than attempt start - 5 s is not this attempt's, so it is ignored, not
+// unknown; one we cannot even stat is treated as this attempt's.
+function scanRuns(dir, branch, since) {
+  const res = { list: [], unknown: false };
+  let names;
+  try { names = fs.readdirSync(dir); } catch { res.unknown = true; return res; }
   for (const name of names) {
     if (!name.endsWith('.manifest.json')) continue;
-    try {
-      const m = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (m.branch === branch && Number(m.started_epoch) >= since - 5) found.push(m);
-    } catch {}
+    const file = path.join(dir, name);
+    let raw = null;
+    try { raw = fs.readFileSync(file, 'utf8'); } catch {}
+    let m = null;
+    if (raw !== null) { try { m = JSON.parse(raw); } catch {} }
+    if (m === null) {
+      let mt = null;
+      try { mt = fs.statSync(file).mtimeMs / 1000; } catch {}
+      if (mt === null || mt >= since - 5) res.unknown = true;
+      continue;
+    }
+    if (m.branch === branch && Number(m.started_epoch) >= since - 5) res.list.push(m);
   }
-  return found;
+  return res;
 }
 
-function hasOutput(m) {
+// The whole log of one manifest, read incrementally. true / false, plus `ok`: false when the log
+// could not be opened or read at all (a missing log_path counts) — that is the unknown answer, and
+// it is NOT the same as "no output yet".
+//
+// Reading: keep a per-log_path offset and read from it to EOF in 64 KiB chunks. The offset advances
+// past COMPLETE lines only — an unfinished last line is evaluated here but re-read next time, and a
+// full 64 KiB chunk that carries no newline at all is evaluated as one line and consumed. Once a log
+// has shown output the answer is remembered. A file that shrank below the offset restarts from 0.
+const CHUNK = 65536;
+const logOffsets = new Map();
+
+function readLog(logPath) {
+  if (!logPath) return { output: false, ok: false };
+  let st = logOffsets.get(logPath);
+  if (!st) { st = { off: 0, seen: false }; logOffsets.set(logPath, st); }
+  if (st.seen) return { output: true, ok: true };
   let fd;
+  try { fd = fs.openSync(logPath, 'r'); } catch { return { output: false, ok: false }; }
   try {
-    fd = fs.openSync(m.log_path, 'r');
-    const buf = Buffer.alloc(65536);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    return buf.toString('utf8', 0, n).split('\n').some((l) => l.trim() && !NOT_ENGINE.test(l));
-  } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+    let size = 0;
+    try { size = fs.fstatSync(fd).size; } catch { return { output: false, ok: false }; }
+    if (size < st.off) st.off = 0;
+    const buf = Buffer.alloc(CHUNK);
+    let complete = '';
+    let pending = '';
+    let pos = st.off;
+    for (;;) {
+      let n;
+      try { n = fs.readSync(fd, buf, 0, buf.length, pos); } catch { return { output: false, ok: false }; }
+      if (n <= 0) break;
+      let nl = -1;
+      for (let i = n - 1; i >= 0; i -= 1) if (buf[i] === 0x0a) { nl = i; break; }
+      if (nl >= 0) {
+        complete += buf.toString('utf8', 0, nl + 1);
+        st.off = pos + nl + 1;
+        pending = buf.toString('utf8', nl + 1, n);
+      } else if (n === CHUNK) {
+        complete += buf.toString('utf8', 0, n);
+        st.off = pos + n;
+        pending = '';
+      } else {
+        pending += buf.toString('utf8', 0, n);
+      }
+      pos += n;
+    }
+    const output = `${complete}${pending}`.split('\n').some((l) => l.trim() && !NOT_ENGINE.test(l));
+    if (output) st.seen = true;
+    return { output, ok: true };
+  } finally { try { fs.closeSync(fd); } catch {} }
+}
+
+// Evidence from one manifest's log: true / false / null, where null is "cannot tell".
+function logEvidence(m) {
+  const r = readLog(m.log_path);
+  return r.ok ? r.output : null;
 }
 
 // true / false / null (cannot tell) — the same answer dispatch-status.js gives everyone else.
@@ -134,28 +216,116 @@ function some(node, test) {
   if (!node || typeof node !== 'object') return false;
   return Object.entries(node).some(([k, v]) => test(k, v) || some(v, test));
 }
-const readOut = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; } };
+// An --out that is simply ABSENT keeps its usual meaning: no verdict yet (undefined). One that
+// EXISTS but cannot be read or parsed is UNKNOWN, not "no verdict" — a symbol the callers below
+// treat as neither busy nor failed, so nothing is concluded from it and the hand-over is blocked.
+const OUT_UNKNOWN = Symbol('unreadable-out');
+function readOut(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? undefined : OUT_UNKNOWN; }
+  try { return JSON.parse(raw); } catch { return OUT_UNKNOWN; }
+}
 const isBusy = (doc) => some(doc, (k, v) => BUSY_KEYS.has(k) && typeof v === 'string'
   && (v.trim() === 'lane_busy' || v.trim().startsWith('lane_busy:') || BUSY.has(v.trim())));
 const implFailed = (doc) => some(doc, (k, v) => k === 'terminal' && v === 'impl_failed');
 
 // ---- one attempt -------------------------------------------------------------------------------
-function groupGone(pid) {
-  try { process.kill(-pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+// A pid is a number that gets reused. Before ANY signal, confirm the group is still the one this
+// script spawned: the leader's start time (/proc <pid> stat field 22, parsed after the last ')'
+// because comm may contain spaces and parens) must still match.
+function procStat(procRoot, pid) {
+  try {
+    const raw = fs.readFileSync(path.join(procRoot, String(pid), 'stat'), 'utf8');
+    const close = raw.lastIndexOf(')');
+    if (close < 0) return null;
+    // Fields after comm: state is 3, pgrp is 5, the start time is 22.
+    const f = raw.slice(close + 1).trim().split(/\s+/);
+    if (f.length < 20) return null;
+    return { pgrp: Number(f[2]), start: f[19] };
+  } catch { return null; }
 }
-const killGroup = (pid, sig) => { try { process.kill(-pid, sig); } catch {} };
+
+function createOwner(child, procRoot = '/proc') {
+  const lead = procStat(procRoot, child.pid);
+  return { pid: child.pid, child, start: lead ? lead.start : null, members: new Map(), procRoot };
+}
+
+// Record every live process whose group is this one, so a leader that dies first does not lose it.
+function refreshMembers(owner) {
+  owner.members.clear();
+  let names;
+  try { names = fs.readdirSync(owner.procRoot); } catch { return; }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    const st = procStat(owner.procRoot, name);
+    if (st && st.pgrp === owner.pid) owner.members.set(name, st.start);
+  }
+}
+
+// Is the group still the one this script spawned? Leader stat readable and its start matches ->
+// refresh the members and yes. Readable with a different start -> no, the number is someone else's.
+// Leader gone -> yes only if a recorded member still carries that start AND pgrp == pid (then
+// refresh). No start at all (no /proc) -> only a child that has not been reaped can still be ours.
+function ownsGroup(owner) {
+  if (owner.start === null) {
+    return owner.child.exitCode === null && owner.child.signalCode === null;
+  }
+  const lead = procStat(owner.procRoot, owner.pid);
+  if (lead) {
+    if (lead.start !== owner.start) return false;
+    refreshMembers(owner);
+    return true;
+  }
+  for (const [mpid, mstart] of owner.members) {
+    const st = procStat(owner.procRoot, mpid);
+    if (st && st.start === mstart && st.pgrp === owner.pid) { refreshMembers(owner); return true; }
+  }
+  return false;
+}
+
+// True only when the signal was allowed out: ownership confirmed. Ownership unconfirmed means the
+// signal was NOT sent, and the caller says so.
+function signalGroup(owner, sig) {
+  if (!ownsGroup(owner)) return false;
+  try { process.kill(-owner.pid, sig); } catch {}
+  return true;
+}
+
+// ESRCH means the group is empty. So does a leader stat that is readable but carries a different
+// start: the number belongs to someone else now. Anything else means "not gone".
+function groupGone(owner) {
+  try { process.kill(-owner.pid, 0); } catch (e) { if (e.code === 'ESRCH') return true; }
+  const lead = procStat(owner.procRoot, owner.pid);
+  return !!(lead && owner.start !== null && lead.start !== owner.start);
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// TERM, wait up to the grace period, KILL. True only when the group is confirmed empty.
-async function stopGroup(pid, graceMs) {
-  killGroup(pid, 'SIGTERM');
-  for (let t = 0; t < graceMs && !groupGone(pid); t += 100) await sleep(100);
-  if (!groupGone(pid)) killGroup(pid, 'SIGKILL');
-  for (let t = 0; t < 5000 && !groupGone(pid); t += 100) await sleep(100);
-  return groupGone(pid);
+// TERM, wait up to the grace period, KILL. `check` — only the start-evidence stop passes one — is
+// consulted inside the grace loop and once more right before the KILL: when it reports that
+// evidence appeared or the state went unknown and the group is still alive, the KILL is withheld and
+// the run is treated as evidenced instead of stopped. Returns { gone, rescued }.
+async function stopGroup(owner, graceMs, check) {
+  if (!signalGroup(owner, 'SIGTERM')) {
+    say(`not stopping: process group ${owner.pid} ownership cannot be confirmed`);
+    return { gone: groupGone(owner), rescued: false };
+  }
+  for (let t = 0; t < graceMs && !groupGone(owner); t += 100) {
+    await sleep(100);
+    if (groupGone(owner)) break;
+    if (check && check()) return { gone: false, rescued: true };
+  }
+  if (!groupGone(owner)) {
+    if (check && check()) return { gone: false, rescued: true };
+    if (!signalGroup(owner, 'SIGKILL')) {
+      say(`not escalating: process group ${owner.pid} ownership cannot be confirmed`);
+    }
+  }
+  for (let t = 0; t < 5000 && !groupGone(owner); t += 100) await sleep(100);
+  return { gone: groupGone(owner), rescued: false };
 }
 
-const state = { child: null, signal: null };
+const state = { child: null, owner: null, signal: null };
 
 function attempt(o, branch, cmd) {
   const since = Math.floor(Date.now() / 1000);
@@ -167,10 +337,13 @@ function attempt(o, branch, cmd) {
   }
   const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio });
   state.child = child;
+  const owner = createOwner(child);
+  state.owner = owner;
   const windowMs = Number(o['evidence-secs']) * 1000;
   let deadline = Date.now() + windowMs;
   let evidence = false;
   let decided = false;
+  let saidUnknown = false;
   let stopping = null;
 
   child.stderr.on('data', (chunk) => {
@@ -179,20 +352,43 @@ function attempt(o, branch, cmd) {
     if (LANE_WAIT.test(String(chunk))) deadline = Date.now() + windowMs;
   });
 
+  // The grace-period re-check: every log read again from its offset, plus the unknown state. true
+  // means "evidence appeared or the state went unknowable — do not KILL this group".
+  const recheck = () => {
+    const s = scanRuns(o['runs-dir'], branch, since);
+    if (s.unknown) return true;
+    if (s.list.some((m) => logEvidence(m) !== false)) return true;
+    return readOut(o.out) === OUT_UNKNOWN;
+  };
+
   const poll = setInterval(() => {
+    // Record the group's members while the leader is still alive — including once evidence is in,
+    // so a later hand-over check has the list it needs.
+    ownsGroup(owner);
     if (evidence || stopping || state.signal) return;
-    const found = manifests(o['runs-dir'], branch, since);
-    if (found.some((m) => hasOutput(m) && aliveness(o['runs-dir'], m) === true)) { evidence = true; return; }
+    const s = scanRuns(o['runs-dir'], branch, since);
+    const found = s.list;
+    const logs = found.map((m) => logEvidence(m));
+    const doc = readOut(o.out);
+    const unknown = s.unknown || logs.some((e) => e === null) || doc === OUT_UNKNOWN;
+    if (found.some((m, i) => logs[i] === true && aliveness(o['runs-dir'], m) === true)) { evidence = true; return; }
     if (decided || Date.now() < deadline) return;
-    if (found.some(hasOutput)) { evidence = true; return; }
-    if (isBusy(readOut(o.out))) { deadline = Date.now() + windowMs; return; }
+    if (logs.some((e) => e === true)) { evidence = true; return; }
+    if (isBusy(doc)) { deadline = Date.now() + windowMs; return; }
+    if (unknown) {
+      // Nothing shows evidence but something cannot be read. Stopping on an unreadable record would
+      // be guessing, so buy one more window; a later fully readable "no output" may still stop it.
+      if (!saidUnknown) { saidUnknown = true; say('run records unreadable; not stopping this run'); }
+      deadline = Date.now() + windowMs;
+      return;
+    }
     decided = true;
     if (found.some((m) => !STREAMING.has(m.log_format))) {
       say(`no start evidence after ${o['evidence-secs']}s, but this engine writes its log only at the end; not stopping it`);
       return;
     }
     say(`no start evidence after ${o['evidence-secs']}s; stopping this run's own process group ${child.pid}`);
-    stopping = stopGroup(child.pid, Number(o['grace-secs']) * 1000);
+    stopping = stopGroup(owner, Number(o['grace-secs']) * 1000, recheck);
   }, Number(o['poll-secs']) * 1000);
 
   return new Promise((resolve) => {
@@ -201,9 +397,14 @@ function attempt(o, branch, cmd) {
       if (done) return;
       done = true;
       clearInterval(poll);
-      const stopped = stopping ? await stopping : null;
-      if (!evidence) evidence = manifests(o['runs-dir'], branch, since).some(hasOutput);
-      resolve({ rc, signal, evidence, stopped, since, pid: child.pid });
+      const st = stopping ? await stopping : null;
+      // A late rescue is evidence: no 143 override, the child's own exit code is the result.
+      const rescued = !!(st && st.rescued);
+      const stopped = st ? (rescued ? null : st.gone) : null;
+      const s = scanRuns(o['runs-dir'], branch, since);
+      const logs = s.list.map((m) => logEvidence(m));
+      const unknown = s.unknown || logs.some((e) => e === null) || readOut(o.out) === OUT_UNKNOWN;
+      resolve({ rc, signal, evidence: evidence || rescued || logs.some((e) => e === true), stopped, unknown, since, pid: child.pid, owner });
     };
     child.on('error', (e) => { say(`cannot run ${cmd[0]}: ${e.code}`); finish(127, null); });
     child.on('exit', (code, signal) => finish(signal ? (SIGNAL_RC[signal] || 128) : code, signal));
@@ -244,8 +445,10 @@ function refusal(o, branch, r) {
     if (!(doc === undefined ? r.signal !== null : implFailed(doc))) return null;
   }
   if (isBusy(doc)) return null;
-  if (!groupGone(r.pid)) return 'its process group is not empty';
-  if (manifests(o['runs-dir'], branch, r.since).some((m) => aliveness(o['runs-dir'], m) !== false)) {
+  // Any unreadable record blocks the hand-over: taking over on a guess is worse than not taking over.
+  if (r.unknown) return 'its run records are unreadable';
+  if (!groupGone(r.owner)) return 'its process group is not empty';
+  if (scanRuns(o['runs-dir'], branch, r.since).list.some((m) => aliveness(o['runs-dir'], m) !== false)) {
     return 'an engine run of it is alive or cannot be checked';
   }
   return '';
@@ -263,10 +466,14 @@ async function run(argv) {
     process.on(sig, () => {
       if (state.signal) return;
       state.signal = sig;
-      if (state.child) stopGroup(state.child.pid, Number(o['grace-secs']) * 1000);
+      if (state.owner) stopGroup(state.owner, Number(o['grace-secs']) * 1000);
     });
   }
-  lease.acquire();
+  // No confirmed lease, no start. Nothing is spawned and the run ends 75 (temporarily unavailable).
+  if (!lease.acquire()) {
+    say(`execution lease not held (${lease.code}); not starting`);
+    process.exit(75);
+  }
   const beat = setInterval(() => lease.beat(), Number(o['heartbeat-secs']) * 1000);
 
   let result = await attempt(o, o.branch, cmd);
@@ -277,13 +484,18 @@ async function run(argv) {
     if (!branch) say('not handing over: no free branch name');
     else {
       lease.release();
-      fs.rmSync(o.out, { force: true });
-      fs.writeFileSync(`${o.out}.takeover`, `${JSON.stringify({ from_branch: o.branch, runner: o['alt-runner'], model: o['alt-model'] })}\n`);
-      say(`engine never started; handing over to ${o['alt-runner']}/${o['alt-model']} on ${branch}`);
-      lease.acquire();
-      // lease.acquire is synchronous: a signal that arrived meanwhile is delivered after this tick.
-      await sleep(0);
-      if (!state.signal) result = await attempt(o, branch, handOverCmd(cmd, o, branch));
+      // The hand-over needs its own confirmed lease. Without one there is no second attempt: --out
+      // stays where it is, no marker is written, and the first attempt's code stands.
+      if (!lease.acquire()) {
+        say(`not handing over: execution lease not held (${lease.code})`);
+      } else {
+        fs.rmSync(o.out, { force: true });
+        fs.writeFileSync(`${o.out}.takeover`, `${JSON.stringify({ from_branch: o.branch, runner: o['alt-runner'], model: o['alt-model'] })}\n`);
+        say(`engine never started; handing over to ${o['alt-runner']}/${o['alt-model']} on ${branch}`);
+        // lease.acquire is synchronous: a signal that arrived meanwhile is delivered after this tick.
+        await sleep(0);
+        if (!state.signal) result = await attempt(o, branch, handOverCmd(cmd, o, branch));
+      }
     }
   }
 
@@ -312,4 +524,7 @@ function main(argv) {
   return usage('usage: enabled|run');
 }
 
-main(process.argv.slice(2));
+// Exported so the ownership rules can be tested on a real process without running a dispatch.
+module.exports = { createOwner, ownsGroup, signalGroup, groupGone };
+
+if (require.main === module) main(process.argv.slice(2));

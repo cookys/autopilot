@@ -75,14 +75,16 @@ export CALL_LOG SANDBOX
 git init -q -b main "$REPO_DIR" 2>/dev/null || git init -q "$REPO_DIR"
 
 # ---- fake fleet: logs every argv; answers `task exec-lease` with a fencing token -------------------
-# Mode files (per case): $SANDBOX/acquire_fail  -> acquire answers capacity: lease_conflict, exit 1
-#                        $SANDBOX/expire_once   -> ONE heartbeat answers capacity: lease_expired
+# Mode files (per case): $SANDBOX/acquire_fail        -> acquire answers capacity: lease_conflict, exit 1
+#                        $SANDBOX/acquire_garbage    -> acquire prints non-JSON on stdout, exit 0
+#                        $SANDBOX/acquire_deny_second-> the SECOND acquire onward is denied
+#                        $SANDBOX/expire_once        -> ONE heartbeat answers capacity: lease_expired
 cat > "$FLEET_BIN" <<'EOF'
 #!/usr/bin/env bash
 # Fake fleet for refill-start-supervise.test.sh. Logs every argv to $CALL_LOG, then answers
 # `task exec-lease <op>`: acquire mints an incrementing fencing token on stdout; heartbeat and
-# release answer ok. The mode files redirect one call into the failure shapes the supervisor must
-# survive (lease_conflict on acquire, lease_expired on a single heartbeat).
+# release answer ok. The mode files redirect calls into the shapes the supervisor must survive or
+# must refuse to start on (lease_conflict / garbage on acquire, lease_expired on a heartbeat).
 printf 'fleet %s\n' "$*" >> "$CALL_LOG"
 case "$1 ${2:-}" in
   "task exec-lease") ;;
@@ -92,6 +94,13 @@ op="${3:-}"
 case "$op" in
   acquire)
     if [ -f "$SANDBOX/acquire_fail" ]; then
+      printf 'capacity: lease_conflict\n' >&2; exit 1
+    fi
+    if [ -f "$SANDBOX/acquire_garbage" ]; then
+      printf 'not json at all\n'
+      exit 0
+    fi
+    if [ -f "$SANDBOX/acquire_deny_second" ] && [ -f "$SANDBOX/token-counter" ]; then
       printf 'capacity: lease_conflict\n' >&2; exit 1
     fi
     n=$(( $(cat "$SANDBOX/token-counter" 2>/dev/null || echo 0) + 1 ))
@@ -178,6 +187,48 @@ case "$mode" in
     manifest "r-$$" "$dp" "$log" "${FAKE_LOG_FORMAT:-codex-chrome}"
     write_out '{"terminal":"impl_failed"}'
     exit 1 ;;
+  implfail-badlog)
+    # Failed with an UNREADABLE log — log_path is a directory, so open succeeds and read fails with
+    # EISDIR. That is unknown, never "not started", so the hand-over must be refused.
+    dp="$(dead_pid)"
+    mkdir -p "$SANDBOX/not-a-log"
+    manifest "r-$$" "$dp" "$SANDBOX/not-a-log" "${FAKE_LOG_FORMAT:-codex-chrome}"
+    write_out '{"terminal":"impl_failed"}'
+    exit 1 ;;
+  badlog-dir)
+    # Live past the window with a streaming manifest whose log_path is a DIRECTORY: unreadable.
+    mkdir -p "$SANDBOX/not-a-log"
+    manifest "r-$$" "$$" "$SANDBOX/not-a-log" codex-chrome
+    sleep "${FAKE_SLEEP:-2}"
+    write_out '{"terminal":"merged"}'; exit 0 ;;
+  badjson-manifest)
+    # A FRESH manifest holding invalid JSON: this attempt's record cannot be read -> unknown.
+    printf '{"run_id":"r-%s","branch":"%s", this is not json\n' "$$" "$fb_branch" \
+      > "$SANDBOX/runs/r-$$.manifest.json"
+    sleep "${FAKE_SLEEP:-2}"
+    write_out '{"terminal":"merged"}'; exit 0 ;;
+  biglog)
+    # More than 64 KiB of preflight noise BEFORE the one engine line: the first 65536 bytes of this
+    # log carry no evidence, the whole log does.
+    log="$SANDBOX/runs/log-$$.big"
+    : > "$log"
+    for ((i = 0; i < 2000; i += 1)); do
+      printf 'engine-preflight: padding-padding-padding-padding-padding-%s\n' "$i" >> "$log"
+    done
+    printf 'step 1: reading the repo\n' >> "$log"
+    manifest "r-$$" "$$" "$log" codex-chrome
+    sleep "${FAKE_SLEEP:-2}"
+    write_out '{"terminal":"merged"}'; exit 0 ;;
+  term-rescue)
+    # Traps TERM, appends engine output to its OWN log, keeps running a short while, then exits 0.
+    # The supervisor must re-check the logs during the grace period and withhold the SIGKILL.
+    log="$SANDBOX/runs/log-$$.rescue"
+    printf 'engine-preflight: all checks nominal\n' > "$log"
+    manifest "r-$$" "$$" "$log" codex-chrome
+    trap "printf 'step 1: reading the repo\n' >> '$log'; sleep 4" TERM
+    sleep "${FAKE_SLEEP:-8}" &
+    wait
+    exit 0 ;;
   lanebusy)
     write_out '{"status":"lane_busy"}'; exit 1 ;;
   alive-sleep)
@@ -256,7 +307,8 @@ run_sup() { # "$@" = case-specific flags, then -- <cmd> [args...]; rc via $?, ou
 cmd_lines() { sed -n '/^cmd /p' "$CALL_LOG"; }
 reset_case() {
   : > "$CALL_LOG"
-  rm -f "$SANDBOX/acquire_fail" "$SANDBOX/expire_once" "$SANDBOX/token-counter" \
+  rm -f "$SANDBOX/acquire_fail" "$SANDBOX/acquire_garbage" "$SANDBOX/acquire_deny_second" \
+    "$SANDBOX/expire_once" "$SANDBOX/token-counter" \
     "$SANDBOX/setsid-child.pid" "$SANDBOX/cmd-child.pid" "$SANDBOX/cmd.pid" "$SANDBOX/rot.out"
   rm -f "$RUNS_DIR"/*.manifest.json "$RUNS_DIR"/log-* "$OUT_FILE" "$OUT_FILE.takeover"
   FAKE_CMD_MODE="ok"; FAKE_CMD_MODE2=""; FAKE_SLEEP=""; FAKE_RC=""; FAKE_LOG_FORMAT=""; FAKE_SETSID_SECS=""
@@ -334,17 +386,28 @@ assert_eq "$(grep 'exec-lease release' "$CALL_LOG" | tail -n 1)" \
   "lease_expired: the NEW token is the one released"
 assert_ge "$(grep -c 'exec-lease heartbeat' "$CALL_LOG")" "2" "lease_expired: heartbeats kept going"
 
-# ---- 5. acquire fails: exactly ONE warning line, the command still runs, NO release call. ---------
+# ---- 5. acquire DENIED: no confirmed lease, no start — exit 75, the command is never spawned,
+#         and there is nothing to release. -----------------------------------------------------------
 reset_case
 FAKE_CMD_MODE="ok"
 : > "$SANDBOX/acquire_fail"
 run_sup --heartbeat-secs 10 -- "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" \
   --impl-runner r-first --impl-model m-first
-assert_eq "$?" "0" "acquire-fail: the command still runs, exit 0"
-assert_eq "$(grep -c 'execution lease acquire failed' "$SUP_ERR")" "1" "acquire-fail: exactly one warning line"
-assert_contains "$(cat "$SUP_ERR")" "lease_conflict" "acquire-fail: the warning names the capacity"
-assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "acquire-fail: the command ran once"
-assert_eq "$(grep -c 'exec-lease release' "$CALL_LOG")" "0" "acquire-fail: no release call"
+assert_eq "$?" "75" "acquire-denied: exit 75, nothing started"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "0" "acquire-denied: the command never ran"
+assert_eq "$(grep -c 'not starting' "$SUP_ERR")" "1" "acquire-denied: exactly one 'not starting' line"
+assert_contains "$(cat "$SUP_ERR")" "lease_conflict" "acquire-denied: the reason is named"
+assert_eq "$(grep -c 'exec-lease release' "$CALL_LOG")" "0" "acquire-denied: no release call"
+
+# ---- 5b. acquire answers garbage on stdout with rc 0: not a confirmed lease either — same 75. -------
+reset_case
+FAKE_CMD_MODE="ok"
+: > "$SANDBOX/acquire_garbage"
+run_sup --heartbeat-secs 10 -- "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" \
+  --impl-runner r-first --impl-model m-first
+assert_eq "$?" "75" "acquire-garbage: exit 75, nothing started"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "0" "acquire-garbage: the command never ran"
+assert_eq "$(grep -c 'not starting' "$SUP_ERR")" "1" "acquire-garbage: exactly one 'not starting' line"
 
 # ---- 6. SIGTERM to the supervisor: exit 143, the command's child processes are gone, the lease
 #         is released. --------------------------------------------------------------------------------
@@ -578,6 +641,142 @@ assert_nofile "$OUT_FILE" "stopped-term-trap: the command wrote no --out"
 assert_nofile "$OUT_FILE.takeover" "stopped-term-trap: no takeover"
 settle 50 grep -q 'exec-lease release' "$CALL_LOG"
 assert_contains "$(cat "$CALL_LOG")" "exec-lease release" "stopped-term-trap: the lease is released"
+
+# ============================ review findings 1-5 ====================================================
+
+# ---- 19 (finding 1a). An UNREADABLE log is unknown, never "not started": a streaming manifest whose
+#          log_path is a DIRECTORY (open succeeds, read fails EISDIR), live past the window. -----------
+reset_case
+FAKE_CMD_MODE="badlog-dir"; FAKE_SLEEP="2"
+run_sup --evidence-secs 0.5 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "0" "badlog-dir: not stopped, the command finished by itself"
+assert_eq "$(grep -c 'run records unreadable; not stopping this run' "$SUP_ERR")" "1" \
+  "badlog-dir: exactly one line says the records are unreadable"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "badlog-dir: one invocation"
+assert_nofile "$OUT_FILE.takeover" "badlog-dir: no takeover"
+
+# ---- 20 (finding 1b). A --runs-dir that is a REGULAR FILE cannot be listed: unknown, so not stopped. -
+reset_case
+FAKE_CMD_MODE="ok-sleep"; FAKE_SLEEP="2"
+run_sup --evidence-secs 0.5 --runs-dir "$FAKE_CMD" --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "0" "runs-dir-is-file: not stopped, the command finished by itself"
+assert_eq "$(grep -c 'run records unreadable; not stopping this run' "$SUP_ERR")" "1" \
+  "runs-dir-is-file: exactly one line says the records are unreadable"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "runs-dir-is-file: one invocation"
+
+# ---- 21 (finding 1c). A FRESH manifest holding invalid JSON is this attempt's unreadable record. -----
+reset_case
+FAKE_CMD_MODE="badjson-manifest"; FAKE_SLEEP="2"
+run_sup --evidence-secs 0.5 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "0" "badjson-manifest: not stopped, the command finished by itself"
+assert_eq "$(grep -c 'run records unreadable; not stopping this run' "$SUP_ERR")" "1" \
+  "badjson-manifest: exactly one line says the records are unreadable"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "badjson-manifest: one invocation"
+
+# ---- 22 (finding 1d). Unreadable records AFTER the exit block the hand-over: one invocation, no
+#          takeover, the command's own exit code stands. ------------------------------------------------
+reset_case
+FAKE_CMD_MODE="implfail-badlog"
+run_sup --evidence-secs 60 --heartbeat-secs 60 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "1" "implfail-badlog: the command's own exit 1 stands"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "implfail-badlog: exactly one invocation"
+assert_contains "$(cat "$SUP_ERR")" "not handing over: its run records are unreadable" \
+  "implfail-badlog: one line says why"
+assert_nofile "$OUT_FILE.takeover" "implfail-badlog: no takeover marker"
+
+# ---- 23 (finding 2). The grace period RE-CHECKS: an engine that only writes once it is asked to stop
+#          is still evidence — no SIGKILL, its own exit code stands, no hand-over, no 143 override. ----
+reset_case
+FAKE_CMD_MODE="term-rescue"; FAKE_SLEEP="8"
+run_sup --evidence-secs 0.5 --grace-secs 2 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "0" "term-rescue: not killed, the command's own exit 0 stands"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "term-rescue: one invocation, no hand-over"
+assert_contains "$(cat "$SANDBOX"/runs/log-*.rescue 2>/dev/null)" "step 1: reading the repo" \
+  "term-rescue: the TERM trap did append its engine line"
+assert_nofile "$OUT_FILE.takeover" "term-rescue: no takeover"
+
+# ---- 24 (finding 3). The WHOLE log, not just its first 64 KiB: engine output past byte 65536 counts. -
+reset_case
+FAKE_CMD_MODE="biglog"; FAKE_SLEEP="2"
+run_sup --evidence-secs 1 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "0" "biglog: not stopped, the command finished by itself"
+assert_not_contains "$(cat "$SUP_ERR")" "stopping this run" "biglog: never stopped"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "biglog: one invocation"
+assert_nofile "$OUT_FILE.takeover" "biglog: no takeover"
+
+# ---- 25 (finding 4). Ownership before every signal: a recycled pid is never signalled. A detached
+#          `sleep` victim stands in for the run — a wrong start time must not signal it, the right
+#          one must. ------------------------------------------------------------------------------------
+reset_case
+cat > "$SANDBOX/own-test.js" <<'EOF'
+'use strict';
+const { spawn } = require('child_process');
+const fs = require('fs');
+const sup = require(process.argv[2]);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const state = (pid) => { // the state field of /proc <pid> stat; null when the entry is gone
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return raw.slice(raw.lastIndexOf(')') + 1).trim().split(/\s+/)[0];
+  } catch { return null; }
+};
+
+(async () => {
+  const victim = spawn('sleep', ['30'], { detached: true });
+  victim.unref();
+  await wait(300); // let the new group settle in /proc before its start time is recorded
+
+  if (typeof victim.pid !== 'number') { console.log('NO-PID'); process.exit(1); }
+  const good = sup.createOwner(victim);
+  if (good.start === null) { console.log('NO-PROC-START'); process.exit(1); }
+  const bad = sup.createOwner(victim);
+  bad.start = String(Number(bad.start) + 1000000); // a start time that belongs to nobody
+
+  // A wrong start time means the pid is someone else's now: no signal may go out, and the victim
+  // must still be running afterwards.
+  if (sup.signalGroup(bad, 'SIGTERM')) { console.log('BAD-OWNER-SIGNALLED'); process.exit(1); }
+  if (sup.ownsGroup(bad)) { console.log('BAD-OWNER-OWNS'); process.exit(1); }
+  if (sup.groupGone(good)) { console.log('VICTIM-ALREADY-GONE'); process.exit(1); }
+  if (state(victim.pid) !== 'S' && state(victim.pid) !== 'R') {
+    console.log(`VICTIM-NOT-RUNNING (${state(victim.pid)})`); process.exit(1);
+  }
+
+  // The right owner may signal it. node has to reap the child for its /proc entry to go away, so
+  // wait for the exit event, then ask groupGone.
+  if (!sup.signalGroup(good, 'SIGTERM')) { console.log('GOOD-OWNER-REFUSED'); process.exit(1); }
+  const reaped = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), 5000);
+    victim.on('exit', () => { clearTimeout(t); resolve(true); });
+  });
+  const gone = sup.groupGone(good);
+  console.log(gone ? 'VICTIM-DIED' : `VICTIM-ALIVE (reaped=${reaped})`);
+  process.exit(gone ? 0 : 1);
+})();
+EOF
+timeout 60 node "$SANDBOX/own-test.js" "$SUP" > "$SANDBOX/own.out" 2>"$SANDBOX/own.err"
+assert_eq "$?" "0" "ownership: the wrong start was refused and the right owner's signal landed"
+assert_contains "$(cat "$SANDBOX/own.out" 2>/dev/null)" "VICTIM-DIED" "ownership: the victim died"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "0" "ownership: no dispatch was started"
+
+# ---- 26 (finding 5). The hand-over re-acquire is DENIED: one invocation, --out left in place, no
+#          marker, and the first attempt's code stands. --------------------------------------------------
+reset_case
+FAKE_CMD_MODE="implfail-manifest"
+: > "$SANDBOX/acquire_deny_second"
+run_sup --evidence-secs 60 --heartbeat-secs 60 --alt-runner alt-r --alt-model alt-m -- \
+  "$FAKE_CMD" --branch "$BRANCH" --out "$OUT_FILE" --impl-runner r-first --impl-model m-first
+assert_eq "$?" "1" "handover-denied: the first attempt's code stands"
+assert_eq "$(grep -c '^cmd ' "$CALL_LOG")" "1" "handover-denied: exactly one invocation"
+assert_eq "$(grep -c 'not handing over: execution lease not held' "$SUP_ERR")" "1" \
+  "handover-denied: exactly one line says so"
+assert_file "$OUT_FILE" "handover-denied: --out is left in place"
+assert_nofile "$OUT_FILE.takeover" "handover-denied: no takeover marker"
 
 echo "$TEST_NAME: passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1049,11 +1049,11 @@ test('offload base fetch error: userinfo is removed up to the last @', { timeout
   const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env }).stdout.trim();
   const shim = path.join(dir, 'git-shim');
   fs.mkdirSync(shim);
-  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *offload-base-check*) echo "fatal: unable to access 'https://user:pa@ss@example.com/repo'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *offload-base-check*) echo "fatal: unable to access 'https://user:pa@ss@example.com/repo?sig=qqzz'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
   const { res } = dispatch(cloneRepo, { ...env, PATH: `${shim}:${env.PATH}` }, 'feat/offload-redact');
   const out = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.match(out, /offload_base_fetch_failed.*https:\/\/example\.com\/repo/);
-  assert.doesNotMatch(out, /ss@example|user:pa/);
+  assert.doesNotMatch(out, /ss@example|user:pa|qqzz/);
 });
 
 test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {

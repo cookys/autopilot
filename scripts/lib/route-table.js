@@ -123,6 +123,25 @@ function normalizeEngines(v) {
   return out;
 }
 
+// Vendors the PM can stop dispatching to: an engine on one of these is used only while the hub roster (the local
+// model-pool cache, read-only) lists that exact runner+model in some role pool. Stopping = the roster drops it.
+const GATED_RUNNERS = new Set(['kimi', 'opencode', 'qoderclicn', 'cc-shim', 'anthropic-compatible']);
+const GATED_MODELS = /kimi|moonshot|qoder|opencode/i;
+
+// '' when the engine may be dispatched, else why not. An unreadable roster stops every gated engine.
+function stopReason(engine, env) {
+  if (!GATED_RUNNERS.has(engine.runner) && !GATED_MODELS.test(engine.model)) return '';
+  try {
+    const cache = require('./model-pool').loadCache(env);
+    if (!cache.ok) return '停派判斷讀不到中樞名單';
+    const listed = Object.values(cache.doc.role_pools || {}).some((pool) =>
+      [...(pool.cloud || []), ...(pool.local || [])].some((s) => s && s.runner === engine.runner && s.model === engine.model));
+    return listed ? '' : `停派（中樞名單 ${cache.doc.version} 版未列）`;
+  } catch {
+    return '停派判斷讀不到中樞名單';
+  }
+}
+
 // The injected whoami(env) must answer the "ns/courier" prefix (two segments), or '' on failure — the member
 // name comes from env and is appended by ownSeat.
 function defaultWhoami(env) {
@@ -181,17 +200,29 @@ function lookup(role, { env = process.env, now = Date.now(), seat, whoami } = {}
       ranked.push({ r, i, specific, at: Number.isFinite(r.at) ? r.at : 0 });
     });
     ranked.sort((a, b) => (Number(b.specific) - Number(a.specific)) || (b.at - a.at) || (a.i - b.i));
+    const skipped = [];
+    const allowed = (list) => list.filter((e) => {
+      const why = stopReason(e, env);
+      if (why) skipped.push({ runner: e.runner, model: e.model, why });
+      return !why;
+    });
+    // Every engine of the table stopped: the built-in choice applies and the ledger says why.
+    const stopped = () => ({ engines: [], source: 'fallback', id: null, until: null, reason: null, skipped,
+      note: `改派全被擋：${skipped.map((k) => `${k.runner}:${k.model} ${k.why}`).join('；')}` });
     for (const { r } of ranked) {
-      const engines = normalizeEngines(r.engines);
-      if (engines.length > 0) {
-        return { engines, source: 'override', id: r.id ?? null, until: r.until ?? null, reason: r.reason ?? null, note: null };
-      }
-      // every engine of the row dropped out: treat the row as absent and keep going
+      const listed = normalizeEngines(r.engines);
+      // every engine of the row is malformed: treat the row as absent and keep going
+      if (listed.length === 0) continue;
+      const engines = allowed(listed);
+      if (engines.length === 0) return stopped();
+      return { engines, source: 'override', id: r.id ?? null, until: r.until ?? null, reason: r.reason ?? null, note: null, skipped };
     }
     const defaults = loaded.data.defaults && typeof loaded.data.defaults === 'object' && !Array.isArray(loaded.data.defaults) ? loaded.data.defaults : null;
-    const defEngines = defaults ? normalizeEngines(defaults[role]) : [];
-    if (defEngines.length > 0) {
-      return { engines: defEngines, source: 'default', id: null, until: null, reason: null, note: null };
+    const listed = defaults ? normalizeEngines(defaults[role]) : [];
+    if (listed.length > 0) {
+      const engines = allowed(listed);
+      if (engines.length === 0) return stopped();
+      return { engines, source: 'default', id: null, until: null, reason: null, note: null, skipped };
     }
     const allExpired = mine.length > 0 && mine.every((r) => Number.isFinite(r.until) && r.until <= now);
     return { engines: [], source: 'fallback', id: null, until: null, reason: null, note: allExpired ? '過期' : '沒設定' };
@@ -209,12 +240,14 @@ function cleanReason(v) {
 
 function describe(result) {
   const r = result || {};
+  const skip = r.source !== 'fallback' && Array.isArray(r.skipped) && r.skipped.length
+    ? `；跳過 ${r.skipped.map((k) => `${k.runner}:${k.model} ${k.why}`).join('、')}` : '';
   if (r.source === 'override') {
     const id = r.id == null ? '' : String(r.id);
     const until = Number.isFinite(r.until) ? new Date(r.until).toISOString() : '';
-    return `模型來源=表（暫時改派 ${id}，到 ${until}，${cleanReason(r.reason)}）`;
+    return `模型來源=表（暫時改派 ${id}，到 ${until}，${cleanReason(r.reason)}）${skip}`;
   }
-  if (r.source === 'default') return '模型來源=表（預設）';
+  if (r.source === 'default') return `模型來源=表（預設）${skip}`;
   return `模型來源=備援（${isStr(r.note) || '沒設定'}）`;
 }
 

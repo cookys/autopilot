@@ -235,3 +235,40 @@ test('CLI: lookup prints one JSON line with line; missing role exits 2', () => {
   });
   assert.strictEqual(bad.status, 2);
 });
+
+test('stopped vendors are skipped with a reason; listed in the roster = allowed', () => {
+  const d = stateHome();
+  const home = path.join(d, 'ap');
+  fs.mkdirSync(home);
+  const env = envFor(d, { AUTOPILOT_HOME: home });
+  const gated = [eng('kimi', 'kimi-code/k3'), eng('opencode', 'go/x'), eng('qoderclicn', 'q'), eng('cc-shim', 'MiniMax-M4'), eng('anthropic-compatible', 'glm-6')];
+  // all stopped: the built-in choice applies, and the reason is recorded
+  writeTable(d, table({ [ROLE]: [eng('codex', 'def')] }, [row({ engines: gated })]));
+  let r = R.lookup(ROLE, { env, now: 1500 });
+  assert.strictEqual(r.source, 'fallback');
+  assert.deepStrictEqual(r.engines, []);
+  assert.strictEqual(r.skipped.length, gated.length);
+  assert.ok(R.describe(r).includes('改派全被擋'));
+  // the next engine of the row takes over
+  writeTable(d, table({}, [row({ engines: [gated[0], eng('codex', 'next')] })]));
+  r = R.lookup(ROLE, { env, now: 1500 });
+  assert.deepStrictEqual(r.engines.map((e) => e.model), ['next']);
+  assert.ok(R.describe(r).includes('跳過 kimi:kimi-code/k3'));
+  // the same for a default list
+  writeTable(d, table({ [ROLE]: [gated[1]] }));
+  assert.strictEqual(R.lookup(ROLE, { env, now: 1500 }).source, 'fallback');
+});
+
+test('a gated runner listed in the roster is dispatched', () => {
+  const d = stateHome();
+  const home = path.join(d, 'ap');
+  fs.mkdirSync(home);
+  const pool = require('./model-pool');
+  const env = envFor(d, { AUTOPILOT_HOME: home });
+  const doc = pool.builtinDoc();
+  doc.role_pools = { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'qwen4-a3b', hint: 't' }] } };
+  fs.writeFileSync(pool.cachePath(env), JSON.stringify(doc));
+  assert.ok(pool.loadCache(env).ok, pool.loadCache(env).why);
+  writeTable(d, table({ [ROLE]: [eng('cc-shim', 'qwen4-a3b')] }));
+  assert.deepStrictEqual(R.lookup(ROLE, { env, now: 1500 }).engines.map((e) => e.model), ['qwen4-a3b']);
+});

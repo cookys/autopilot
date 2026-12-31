@@ -265,7 +265,7 @@ test('(ra-mm) minimax and kimi on allowlisted origins are repo_allowlist; a work
   assert.equal(omm.allowed, true, JSON.stringify(omm));
   assert.equal(omm.cls, 'repo_allowlist');
   // A linked worktree of the fleet repo shares the repo origin.
-  execFileSync('git', ['-C', fleet, 'commit', '-q', '--allow-empty', '-m', 'base']);
+  execFileSync('git', ['-C', fleet, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base']);
   const wt = path.join(root, 'fleet-wt');
   execFileSync('git', ['-C', fleet, 'worktree', 'add', '-q', wt, '-b', 'wt-ra']);
   const wtm = run(wt, { runner: 'cc-shim', model: 'minimax-m4', endpoint: 'minimax' });

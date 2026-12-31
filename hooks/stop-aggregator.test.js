@@ -103,7 +103,12 @@ const payloadOf = (session, tp, active, cwd = PM) => ({ hook_event_name: 'Stop',
 
 test('registration: hooks.json routes the blocking Stop hooks through ONE aggregator, none directly', () => {
   const cmd = registeredCommand();
-  assert.equal(cmd.split(' ').slice(2).join(' '), MEMBERS.join(' '));
+  // The registration is wrapped in the inline missing-file let-through guard
+  // (`f=…; [ -f "$f" ] || { …; exit 0; }; exec sh "$f" <members…>`): the members are the
+  // arguments of the final exec, not tokens 2..n of the raw command.
+  const tail = cmd.match(/exec sh "\$f" (.+)$/);
+  assert.ok(tail, 'the Stop registration ends with exec sh "$f" <members>');
+  assert.equal(tail[1], MEMBERS.join(' '));
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
   const direct = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => MEMBERS.some((m) => new RegExp(`/${m}\\.js`).test(c)));
   assert.deepEqual(direct.filter((c) => !/stop-aggregator(\.js|-prefilter\.sh)/.test(c)), [], 'no member is registered a second way');

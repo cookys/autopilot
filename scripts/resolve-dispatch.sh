@@ -325,7 +325,14 @@ if [[ "$ROLE" == "implementer" ]]; then
   # L/XL/S_compile name an engine the published list may not carry (GLM flash, 27B): take the
   # head of that size's chain while its gateway slot is free, before the published-list probe.
   if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 && "${SIZE_VALUE:-}" =~ ^(L|XL|S_compile)$ ]]; then
-    read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    head_model="" head_endpoint=""
+    if [[ "${SIZE_VALUE:-}" =~ ^(L|XL)$ ]]; then
+      head_line="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-head --size "$SIZE_VALUE" 2>/dev/null || true)"
+      if [[ -n "$head_line" ]]; then read -r head_model head_endpoint <<< "$head_line"; fi
+    fi
+    if [[ -z "${head_model:-}" ]]; then
+      read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    fi
     switched="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-engine --model "$head_model" --endpoint "$head_endpoint" --size "$SIZE_VALUE")" || switched=""
     route="$(node -e 'try {const r=JSON.parse(process.argv[1]); const to=r.to||(r.detail==="named_free"?r.from:null); if(to) console.log(JSON.stringify({model:to.model,runner:"local",endpoint:to.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$switched")"
   fi

@@ -288,13 +288,13 @@ function hangar(c, { changed, mergeBase }) {
   const extra = { selected };
   if (c.a.list) return notRun(`只列選題，選到 ${selected.length} 支${unmapped.length ? `、${unmapped.length} 檔挑不到` : ''}`, extra);
   if (timedOut(r.rc) || r.rc === 4) return notRun('逾時', extra);
-  if (/missing-dependency: bats/.test(r.out)) return notRun(`隔離環境裡沒有 bats（單 01MB6KY1），選到的 ${selected.length} 支沒跑`, extra);
+  if (/missing-dependency: bats|bats-core\/bats'?: No such file|\bbats: (command )?not found/.test(r.out)) return notRun(`隔離環境裡沒有 bats（單 01MB6KY1），選到的 ${selected.length} 支沒跑`, extra);
   const t = parseTap(r.out);
   if (!selected.length) {
     if (r.rc === 0 && /^format check: no \[ERROR\]/m.test(r.out)) return verdict('syntax_only', '只查了語法（純文件，只過格式檢查）', extra);
     return syntax(c, changed, unmapped.length ? `${unmapped.length} 個改動檔挑不到測試` : `選題工具 rc=${r.rc}`, extra);
   }
-  const count = t.passed || t.files.length;
+  const count = t.passed || (r.rc === 0 ? t.files.length : 0);
   const unit = t.passed || t.red.length ? '題' : '支測試檔';
   const note = [unmapped.length && `${unmapped.length} 個改動檔挑不到測試`, t.skipped && `${t.skipped} 題 SKIP 不算過`].filter(Boolean).join('、');
   if (t.red.length) {
@@ -308,6 +308,8 @@ function hangar(c, { changed, mergeBase }) {
     } else if (baseTree) base = { red: [] };
     return redVerdict(t.red, t.passed + t.red.length, base, '題', note ? `；${note}` : '', extra);
   }
+  if (!count && r.rc !== 0) return notRun(`沒有任何一題跑起來 (rc=${r.rc})`, extra);
+  if (r.rc !== 0 && r.rc !== 3 && !t.passed) return notRun(`選到的 ${selected.length} 支沒跑出題目 (rc=${r.rc})`, extra);
   if (r.rc !== 0 && r.rc !== 3) return verdict('red', `紅：選到的 ${selected.length} 支測試 rc=${r.rc}，不算測試過`, { failed: 1, ...extra });
   if (!count) return notRun(note || '沒有任何一題跑起來', extra);
   if (unmapped.length) return notRun(`${note}（其餘 ${count} ${unit}沒紅）`, { ran: count, ...extra });

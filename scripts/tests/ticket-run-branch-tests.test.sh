@@ -155,5 +155,13 @@ printf 'SELECT tests/a.bats <- x (name)\nok 1 one\nok 2 two\n# file tests/a.bats
 EOF
 commit "$HG" green
 assert_contains "$(report "$HG")" '測試過（2 題）' 'hangar: counted cases'
+cat > "$HG/mode" <<'EOF'
+echo 'SELECT tests/a.bats <- x (name)'
+echo "env: '/h/.local/libexec/bats-core/bats': No such file or directory"
+echo '# file tests/a.bats elapsed 0s'
+exit 1
+EOF
+commit "$HG" broken-bats
+assert_contains "$(report "$HG")" '沒驗到：隔離環境裡沒有 bats' 'hangar: a broken bats wrapper is not a red'
 
 finalize_test

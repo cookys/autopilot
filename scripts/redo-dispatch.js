@@ -309,16 +309,14 @@ function normalizeRepo(url) {
 // The hetero_dispatch JSON line in the task body, when it carries a non-empty
 // `repo`; null when the body has no such JSON (then behaviour is unchanged).
 function heteroDispatchRepo(task) {
-  for (const text of [task.body, task.description]) {
-    if (typeof text !== 'string') continue;
-    for (const line of text.split('\n')) {
-      const t = line.trim();
-      if (!t.startsWith('{')) continue;
-      try {
-        const doc = JSON.parse(t);
-        if (doc && doc.kind === 'hetero_dispatch' && typeof doc.repo === 'string' && doc.repo.trim()) return doc.repo;
-      } catch { /* not the dispatch line */ }
-    }
+  if (typeof task.body !== 'string') return null;
+  for (const line of task.body.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const doc = JSON.parse(t);
+      if (doc && doc.kind === 'hetero_dispatch' && typeof doc.repo === 'string' && doc.repo.trim()) return doc.repo;
+    } catch { /* not the dispatch line */ }
   }
   return null;
 }

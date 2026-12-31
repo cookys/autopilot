@@ -158,7 +158,13 @@ async function main() {
   try {
     const key = stateKey(o);
     const countFile = path.join(o.stateDir, `${key}.count`), blockedFile = path.join(o.stateDir, `${key}.blocked`);
-    const count = readCount(countFile, o.label);
+    let count = readCount(countFile, o.label);
+    // Upgrade path: an owner lane first seen after the plain-label counter existed must inherit
+    // the legacy count, or a label blocked under the old scheme would run again from zero.
+    if (o.owner && count === 0 && !fs.existsSync(countFile)) {
+      const legacy = readCount(path.join(o.stateDir, `${o.label}.count`), o.label);
+      if (legacy > 0) count = legacy;
+    }
     if (o.mode === 'check') { if (count >= 3) blocked(o, count, blockedFile); process.exitCode = count >= 3 ? 75 : 0; return; }
     if (o.reset) { resetLabel(o, countFile, blockedFile, count); return; }
     if (o.mode === 'wrap' && count >= 3) { blocked(o, count, blockedFile); process.exitCode = 75; return; }

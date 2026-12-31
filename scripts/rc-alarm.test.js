@@ -96,6 +96,16 @@ test('unowned reset clears every owner lane of the label and reports the worst c
   assert.equal(fs.existsSync(marker), true);
 });
 
+test('owner lane first seen after a legacy plain-label block inherits the legacy count', t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.state, { recursive: true });
+  fs.writeFileSync(path.join(f.state, 'legacy.count'), '3\n');
+  assert.equal(f.run(['check', '--label', 'legacy', '--state-dir', f.state, '--owner', OWNER]).status, 75);
+  const marker = path.join(f.root, 'ran');
+  assert.equal(wrap(f, ['touch', marker], 'legacy', ['--lead', LEAD, '--owner', OWNER]).status, 75);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('record and check update/read blocked state', t => {
   const f = fixture(t);
   for (let i = 1; i <= 3; i++) assert.equal(f.run(['record', '--label', 'recorded', '--lead', LEAD, '--owner', OWNER, '--rc', '9', '--last-line', 'error', '--state-dir', f.state]).status, 0);

@@ -12924,9 +12924,9 @@ ctl_require_gate_host_before_worker() {
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
-  # This gate child is a separate execution channel from any offload_run in the same
+  # This gate child is a separate execution channel from any offload round in the same
   # process: reset the close/record funnel state so a prior run's flags never suppress
-  # this gate's record or close (same reset as the offload_run entry).
+  # this gate's record or close (same reset as the offload entry).
   OFFLOAD_RECORD_DONE=""
   OFFLOAD_CHILD_CLOSED=""
   OFFLOAD_CORRECTION_DONE=""
@@ -24089,7 +24089,7 @@ dispatch_detached_run() {
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
+    declare -f codex_notes_copyback engine_signal _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).

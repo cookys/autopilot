@@ -164,7 +164,8 @@ function suites(a, { wt, scratch, sh }) {
   const home = path.join(scratch, 'home');
   fs.mkdirSync(home);
   const inner = ['node', a.suites, ...sel];
-  const cmd = a.isolate ? ['bash', a.isolate, '--workdir', wt, '--', ...inner] : inner;
+  // Homes are empty inside isolate, and the selector usually lives under one: bring its own dir back.
+  const cmd = a.isolate ? ['bash', a.isolate, '--workdir', wt, '--ro', path.dirname(path.resolve(a.suites)), '--', ...inner] : inner;
   const r = sh(cmd[0], cmd.slice(1), wt, { ...process.env, HOME: home });
   if (a.list) return notRun('只列選題', { selected: r.out.split('\n').filter(Boolean) });
   const s = parseSuites(r.out);

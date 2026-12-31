@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
+const { isolateTmp } = require('../scripts/lib/test-tmp');
+isolateTmp('xp-');
 
 const CLI = path.resolve(__dirname, '../tools/release/export-public.js');
 const { classify } = require(CLI);

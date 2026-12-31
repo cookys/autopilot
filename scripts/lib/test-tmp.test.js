@@ -88,3 +88,90 @@ test('mkTestTmp honours an explicit base and returns a unique existing dir', () 
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('tmpBase uses bigTmpRoot when TMPDIR is unset or /tmp', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-bigroot-'));
+  try {
+    const code = `const { tmpBase } = require(${JSON.stringify(HELPER)});console.log(tmpBase());`;
+    for (const variant of [undefined, '/tmp']) {
+      const env = { ...process.env, AUTOPILOT_BIG_TMP: base };
+      if (variant === undefined) delete env.TMPDIR; else env.TMPDIR = variant;
+      const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), base, `TMPDIR=${variant}`);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('tmpBase keeps a caller-set TMPDIR that is not /tmp', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-keep-'));
+  try {
+    const code = `const { tmpBase } = require(${JSON.stringify(HELPER)});console.log(tmpBase());`;
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, TMPDIR: base } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), base);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('isolateTmp re-points child os.tmpdir at the dir and removes it on exit', async () => {
+  const code =
+    `const { isolateTmp } = require(${JSON.stringify(HELPER)});`
+    + "const d=isolateTmp('test-tmp-iso-');console.log(d);"
+    + "console.log(require('node:child_process').spawnSync(process.execPath,['-e','console.log(require(\"node:os\").tmpdir())'],{encoding:'utf8'}).stdout.trim());"
+    + "console.log(isolateTmp('other-')===d?'same':'diff');";
+  const child = spawn(process.execPath, ['-e', code], { encoding: 'utf8' });
+  let out = '';
+  let exitCode;
+  const exited = new Promise((resolve) => child.on('exit', (c) => { exitCode = c; resolve(); }));
+  const firstLine = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('child did not print its dir (helper missing?)')), 10000);
+    child.stdout.on('data', (c) => {
+      out += c;
+      const i = out.indexOf('\n');
+      if (i !== -1) { clearTimeout(timer); resolve(out.slice(0, i)); }
+    });
+    child.on('error', reject);
+  });
+  const dir = await firstLine;
+  assert.ok(fs.existsSync(dir), 'dir exists while the child runs');
+  await exited;
+  assert.equal(exitCode, 0, out);
+  const [d, childTmpdir, again] = out.trim().split('\n');
+  assert.equal(childTmpdir, d, 'the spawned child sees the isolated dir as os.tmpdir()');
+  assert.equal(again, 'same', 'a second isolateTmp call returns the same dir');
+  assert.equal(fs.existsSync(dir), false, 'dir removed after exit');
+});
+
+test('isolateTmp removes the directory when the child throws', () => {
+  const code =
+    `const { isolateTmp } = require(${JSON.stringify(HELPER)});`
+    + "const d=isolateTmp('test-tmp-iso-throw-');console.log(d);throw new Error('boom');";
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  assert.notEqual(r.status, 0);
+  assert.equal(fs.existsSync(r.stdout.trim()), false, 'dir removed after throw');
+});
+
+test('isolateTmp removes the directory on SIGTERM', async () => {
+  const code =
+    `const { isolateTmp } = require(${JSON.stringify(HELPER)});`
+    + "const d=isolateTmp('test-tmp-iso-term-');console.log(d);setInterval(()=>{},1000);";
+  const child = spawn(process.execPath, ['-e', code], { encoding: 'utf8' });
+  const dir = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('child did not print its dir (helper missing?)')), 10000);
+    let out = '';
+    child.stdout.on('data', (c) => {
+      out += c;
+      if (out.trim()) { clearTimeout(timer); resolve(out.trim()); }
+    });
+    child.on('error', reject);
+    child.on('exit', () => { clearTimeout(timer); reject(new Error('child exited before printing dir')); });
+  });
+  assert.ok(fs.existsSync(dir), 'dir exists while child runs');
+  child.kill('SIGTERM');
+  await new Promise((resolve) => child.on('exit', resolve));
+  assert.equal(fs.existsSync(dir), false, 'dir removed after SIGTERM');
+});

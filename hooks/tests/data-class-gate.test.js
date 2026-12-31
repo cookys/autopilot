@@ -9,7 +9,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { mkTestTmp } = require('../../scripts/lib/test-tmp');
+const { mkTestTmp, isolateTmp } = require('../../scripts/lib/test-tmp');
+isolateTmp('dcg-');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');

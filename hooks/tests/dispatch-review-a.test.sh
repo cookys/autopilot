@@ -3,6 +3,7 @@
 # dispatch-review.sh test, shard a (split from dispatch-review.test.sh for wall time).
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
+export AUTOPILOT_REVIEW_INFLIGHT_GUARD=0
 
 # 1. --help
 HELP_OUT="$("$SCRIPT" --help 2>&1)"; assert_eq "0" "$?" "--help exit code"

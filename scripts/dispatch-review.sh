@@ -3131,7 +3131,10 @@ review_manifest_finalize() {
   REVIEW_MANIFEST_ENDED_EPOCH="$(date +%s)"
   if [ -n "${REVIEW_STARTED_EPOCH:-}" ] && [ "$REVIEW_MANIFEST_ENDED_EPOCH" -le "$REVIEW_STARTED_EPOCH" ]; then
     REVIEW_MANIFEST_ENDED_EPOCH="$((REVIEW_STARTED_EPOCH + 1))"
-    REVIEW_MANIFEST_ENDED="$(date -u -d "@$REVIEW_MANIFEST_ENDED_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+    # BL-0486: derive UTC from the clamped epoch via the node runtime this script
+    # already requires — `date -d` is GNU-only, node's toISOString is UTC and
+    # always renders the fixed YYYY-MM-DDTHH:mm:ssZ form.
+    REVIEW_MANIFEST_ENDED="$(node -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString().replace(/\.000Z$/, "Z"))' "$REVIEW_MANIFEST_ENDED_EPOCH")"
   fi
   write_review_manifest
 }

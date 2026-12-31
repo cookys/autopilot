@@ -5439,6 +5439,21 @@
       "note": "Comma-separated local engine endpoints the paused-engine switch chain (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN) already tried, carried across the re-exec onto the next local engine so each engine runs at most once per dispatch."
     },
     {
+      "name": "AUTOPILOT_LOCAL_PAUSED_FROM_RUN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_PAUSED_NEXT"
+      ],
+      "note": "Predecessor run id of a paused-engine handoff (Fleet-Task 01MB4T41B4TRKXWNM1XTPJQZ3R), carried across the re-exec. It only names the handoff record; the record must match the live worktree before the HEAD/clean reuse checks are relaxed."
+    },
+    {
       "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",
       "kind": "env",
       "audience": "internal",

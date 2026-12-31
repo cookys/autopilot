@@ -319,6 +319,12 @@ unset AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL
 # re-exports the list with its own endpoint appended.
 LOCAL_PAUSED_SKIP="${AUTOPILOT_LOCAL_PAUSED_NEXT:-}"
 unset AUTOPILOT_LOCAL_PAUSED_NEXT
+# Paused-engine handoff (Fleet-Task 01MB4T41B4TRKXWNM1XTPJQZ3R): the predecessor run id only
+# says which record to look up; _paused_handoff_verified decides. HANDOFF_START_SHA is the
+# HEAD this attempt took over (empty on every other path) and never comes from the env.
+PAUSED_HANDOFF_FROM_RUN="${AUTOPILOT_LOCAL_PAUSED_FROM_RUN:-}"
+unset AUTOPILOT_LOCAL_PAUSED_FROM_RUN
+HANDOFF_START_SHA=""
 
 # qualified default below (grok-4.7, codex gpt-6.1-terra, agy the fleet pool default, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
@@ -7665,6 +7671,16 @@ process.stdout.write(JSON.stringify(o));
 ' "${LOCAL_FALLBACK_JSON:-null}" "$_lp_from" "$_lp_err" "${_lp_to_model}@${_lp_to_endpoint:-none}")" || _lp_preset=""
   local _lp_inst=""
   _lp_inst="$(_wt_instance_hash "$WT" 2>/dev/null || true)"
+  # Publish the handoff record while this process still holds the tree locks. A tree with
+  # work on it that earns no record would only die at the reuse check and bury this result.
+  local _lp_from_run=""
+  if _paused_handoff_write "$WT" "${DISPATCH_RUN_ID:-}" "$_lp_inst"; then
+    _lp_from_run="$DISPATCH_RUN_ID"
+  elif [ "$(_wt_git rev-parse --verify HEAD 2>/dev/null)" != "${BASE_SHA:-}" ] \
+      || [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then
+    OUTCOME_ERR="${OUTCOME_ERR:-}; local paused-switch skipped: the worktree cannot be handed over (uncommitted or unverifiable work)"
+    return 1
+  fi
   # Rebuild argv with the next engine pinned; --branch and every other caller flag
   # travel, so the final success carries the originally requested branch. The sandbox
   # travels with the engine (same rule as the opening switch's SANDBOX="$_sw_to_sandbox"):
@@ -7673,17 +7689,20 @@ process.stdout.write(JSON.stringify(o));
   local -a _lp_args=()
   local _i=0 _a
   local _lp_caller_sandbox="" _lp_saw_sandbox=0
+  # --base is replaced by the resolved commit: a moving ref must not re-resolve mid-round.
   while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
     _a="${ORIG_ARGS[$_i]}"
     case "$_a" in
       --model|--endpoint) _i=$((_i + 2)) ;;
       --model=*|--endpoint=*) _i=$((_i + 1)) ;;
+      --base) _i=$((_i + 2)) ;;
+      --base=*) _i=$((_i + 1)) ;;
       --sandbox) _lp_caller_sandbox="${ORIG_ARGS[$((_i + 1))]}"; _lp_saw_sandbox=1; _i=$((_i + 2)) ;;
       --sandbox=*) _lp_caller_sandbox="${_a#--sandbox=}"; _lp_saw_sandbox=1; _i=$((_i + 1)) ;;
       *) _lp_args+=("$_a"); _i=$((_i + 1)) ;;
     esac
   done
-  _lp_args+=(--model "$_lp_to_model")
+  _lp_args+=(--base "${BASE_SHA:?}" --model "$_lp_to_model")
   [ -n "$_lp_to_endpoint" ] && _lp_args+=(--endpoint "$_lp_to_endpoint")
   if [ -n "$_lp_to_sandbox" ]; then
     _lp_args+=(--sandbox "$_lp_to_sandbox")
@@ -7706,6 +7725,7 @@ process.stdout.write(JSON.stringify(o));
   unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
   export LOCAL_BUSY_REDISPATCH=1
   export AUTOPILOT_LOCAL_PAUSED_NEXT="${LOCAL_PAUSED_SKIP:+${LOCAL_PAUSED_SKIP},}${ENDPOINT:-}"
+  export AUTOPILOT_LOCAL_PAUSED_FROM_RUN="$_lp_from_run"
   export AUTOPILOT_LOCAL_FALLBACK_PRESET="$_lp_preset"
   release_local_lease 2>/dev/null || true
   printf 'local-paused-next: %s@%s 停收 (%s); trying %s@%s\n' "${MODEL:?}" "${ENDPOINT:-none}" "${CLASSIFIED_ERROR:-}" "$_lp_to_model" "${_lp_to_endpoint:-none}" >&2
@@ -7746,6 +7766,59 @@ _resume_timeout_residue_path() {
   esac
   [ -n "$common" ] || return 1
   printf '%s/autopilot/residue/%s.timeout-resume' "$common" "$run"
+}
+
+# Paused-engine handoff record, beside the timeout-residue one. local_paused_next_retry
+# publishes it for a tree whose tracked files are all committed (classify_outcome's capture
+# commit ran first); it pins base, HEAD, branch, instance and the exact status output, so the
+# next engine continues only on precisely the tree that was handed over.
+_paused_handoff_path() {
+  local path=""
+  path="$(_resume_timeout_residue_path "${1:-}" "${2:-}")" || return 1
+  printf '%s.paused-handoff' "${path%.timeout-resume}"
+}
+
+_paused_handoff_status_digest() {
+  local out=""
+  out="$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" || return 1
+  printf '%s' "$out" | sha256sum | awk '{ print $1 }'
+}
+
+_paused_handoff_fields() { # <canon-wt> <run> <instance> — the record the tree as it stands earns
+  local canon="$1" run="$2" inst="$3" head="" tracked="" digest=""
+  [ -n "${BASE_SHA:-}" ] && [ -n "${BRANCH:-}" ] || return 1
+  [[ "$inst" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [ "$(_wt_git symbolic-ref --quiet --short HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
+  head="$(_wt_git rev-parse --verify HEAD 2>/dev/null)" || return 1
+  _wt_git merge-base --is-ancestor "$BASE_SHA" "$head" 2>/dev/null || return 1
+  tracked="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" || return 1
+  [ -z "$tracked" ] || return 1
+  digest="$(_paused_handoff_status_digest)" || return 1
+  _wt_read_schema2_marker "$canon/.autopilot-worktree" || return 1
+  [ "$_WT_MARKER_RUN_ID" = "$(printf '%s' "$run" | tr -c 'A-Za-z0-9._-' '-')" ] || return 1
+  printf 'schema=1\npredecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s\n' \
+    "$run" "$canon" "$inst" "$BRANCH" "$BASE_SHA" "$head" "$digest"
+}
+
+_paused_handoff_write() {
+  local wt="${1:-}" run="${2:-}" inst="${3:-}" path="" canon="" fields=""
+  path="$(_paused_handoff_path "$wt" "$run")" || return 1
+  canon="$(realpath "$wt" 2>/dev/null)" || return 1
+  fields="$(_paused_handoff_fields "$canon" "$run" "$inst")" || return 1
+  mkdir -p -- "$(dirname -- "$path")" || return 1
+  rm -f -- "$path"
+  ( umask 077; printf '%s\n' "$fields" > "$path" ) || return 1
+}
+
+# The env only names the predecessor: the record must equal what the live tree earns now.
+_paused_handoff_verified() {
+  local wt="${1:-}" run="${PAUSED_HANDOFF_FROM_RUN:-}" path="" canon="" fields=""
+  [ "${LOCAL_BUSY_REDISPATCH:-}" = "1" ] && [ -n "$run" ] || return 1
+  path="$(_paused_handoff_path "$wt" "$run")" || return 1
+  [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  canon="$(realpath "$wt" 2>/dev/null)" || return 1
+  fields="$(_paused_handoff_fields "$canon" "$run" "$(_wt_instance_hash "$canon")")" || return 1
+  [ "$(cat "$path")" = "$fields" ]
 }
 
 # Write the timeout-residue record maybe_resume_on_timeout publishes before re-exec.
@@ -17037,10 +17110,17 @@ NODE
     || die_precondition "retained worktree expand failed: $WT ($(printf '%s' "$_wt_expand_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let o=null;try{o=JSON.parse(s)}catch{};process.stdout.write(o&&o.reason?o.reason:"error")})'))"
   [ "$(_wt_git symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$BRANCH" ] \
     || die_precondition "retained worktree branch does not match --branch"
-  [ "$(_wt_git rev-parse HEAD 2>/dev/null || true)" = "$BASE_SHA" ] \
-    || die_precondition "retained worktree HEAD does not match --base"
-  [ -z "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ] \
-    || die_precondition "retained worktree is dirty"
+  if _paused_handoff_verified "$WT"; then
+    # Committed work of the paused engine rides along: BASE_SHA stays the diff base, and
+    # this HEAD only tells compute_artifacts where this attempt's own edits start.
+    HANDOFF_START_SHA="$(_wt_git rev-parse --verify HEAD)"
+    rm -f -- "$(_paused_handoff_path "$WT" "$PAUSED_HANDOFF_FROM_RUN")"
+  else
+    [ "$(_wt_git rev-parse HEAD 2>/dev/null || true)" = "$BASE_SHA" ] \
+      || die_precondition "retained worktree HEAD does not match --base"
+    [ -z "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ] \
+      || die_precondition "retained worktree is dirty"
+  fi
   _wt_read_schema2_marker "$WT/.autopilot-worktree" \
     || die_precondition "retained worktree marker is invalid"
   [ "$_WT_MARKER_BRANCH" = "$BRANCH" ] \
@@ -21369,7 +21449,10 @@ _ca_topup=0
 # Tracked changes anywhere (any path, skip dirs included) — the topup trigger and the
 # first half of the pending-changes check below.
 _ca_tracked="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
-if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] && [ -n "$_ca_tracked" ]; then
+# "Did this worker commit?" is asked against the HEAD it started on: after a paused-engine
+# handoff that is past DIFF_BASE_SHA, and its new files still need the capture sweep.
+_ca_start="${HANDOFF_START_SHA:-$DIFF_BASE_SHA}"
+if [ -n "$_ca_head" ] && [ "$_ca_head" != "$_ca_start" ] && [ -n "$_ca_tracked" ]; then
   _ca_topup=1
 fi
 # Untracked scratch/cache/large residue (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): computed ONCE;
@@ -21378,7 +21461,7 @@ fi
 compute_scratch_skips
 # Pending changes = tracked changes, or untracked files MINUS the skip list. A plain
 # `status --porcelain` here would see the skip items and misreport the tree as dirty.
-if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
+if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
    && { [ -n "$_ca_tracked" ] || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; }; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   if [ "$_ca_topup" -eq 1 ]; then
@@ -23032,7 +23115,7 @@ classify_outcome() {
     OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
     OUTCOME_ERR="$WRAPPER_SECRET_ERROR"; OUTCOME_EXIT=1
   elif [ "$HEAD_SHA" != "${CONTENT_BASE_SHA:-$DIFF_BASE_SHA}" ] \
-       && [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] \
+       && { [ "${WRAPPER_COMMITTED:-0}" -ne 1 ] || [ -n "${HANDOFF_START_SHA:-}" ]; } \
        && [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] \
        && ! run_wrapper_write_scope_check range; then
     # The implementer committed ITSELF (HEAD moved past the content base) — the
@@ -24198,7 +24281,7 @@ dispatch_detached_run() {
   declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT BASE_PREFLIGHT BASE_PREFLIGHT_JSON TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG REVIEWER_BOOKED_JSON WORKER_STARTED_AT \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER WATCHDOG_BROKER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HANDOFF_START_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \

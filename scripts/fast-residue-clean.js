@@ -183,10 +183,19 @@ function discover(root) {
   const found = [];
   const scanErrors = [];
   // Stack of dirs to visit. `.claude` is entered only via its worktrees child.
-  const visit = (dir) => {
+  const visit = (dir, isTop = false) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    catch (e) {
+      if (e.code !== 'ENOENT') {
+        // An unreadable sub-directory (EACCES/EPERM) blocks only its own
+        // subtree; an unreadable top-level root still fails the run closed.
+        const rec = { path: dir, error: e.code || String(e.message || e) };
+        if (!isTop && (e.code === 'EACCES' || e.code === 'EPERM')) rec.scope = 'subtree';
+        scanErrors.push(rec);
+      }
+      return;
+    }
     for (const ent of entries) {
       const p = path.join(dir, ent.name);
       if (ent.isSymbolicLink()) continue;
@@ -219,7 +228,7 @@ function discover(root) {
       visit(p);
     }
   };
-  visit(root);
+  visit(root, true);
   return { found, scanErrors };
 }
 
@@ -773,10 +782,19 @@ function collectBorrowAndRefs(roots, candidates) {
   const scanErrors = [];
   const alternates = []; // {borrower, targetReal}
   const refs = []; // {source, target}
-  const visit = (dir) => {
+  const visit = (dir, isTop = false) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    catch (e) {
+      if (e.code !== 'ENOENT') {
+        // An unreadable sub-directory (EACCES/EPERM) blocks only its own
+        // subtree; an unreadable top-level root still fails the run closed.
+        const rec = { path: dir, error: e.code || String(e.message || e) };
+        if (!isTop && (e.code === 'EACCES' || e.code === 'EPERM')) rec.scope = 'subtree';
+        scanErrors.push(rec);
+      }
+      return;
+    }
     // alternates for this dir (bare: objects/, clone: .git/objects/)
     const altLocations = [
       { file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') },
@@ -826,7 +844,7 @@ function collectBorrowAndRefs(roots, candidates) {
   };
   for (const r of roots) {
     if (!isDir(r)) { scanErrors.push({ path: r, error: 'ENOENT' }); continue; }
-    visit(r);
+    visit(r, true);
   }
   // commondir references from discovered candidates' gitDirs
   for (const cand of candidates) {
@@ -901,11 +919,19 @@ function main() {
   const borrowScan = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
   ctx.borrowScan = borrowScan;
   scanErrors.push(...borrowScan.scanErrors);
-  const globalAbort = scanErrors.length > 0;
+  // Only non-subtree scan errors (unreadable roots, bad alternates, readlink
+  // failures, other errnos) abort the whole run. A subtree error (EACCES/
+  // EPERM on readdir of a sub-directory) blocks only the candidates that
+  // overlap it. scanErrors keeps growing during the delete loop (fresh
+  // re-scans), so overlaps are read from the live list on every check.
+  const globalAbort = scanErrors.some((e) => e.scope !== 'subtree');
+  const overlapsSubtreeError = (p) => scanErrors.some(
+    (e) => e.scope === 'subtree' && (inside(p, e.path) || inside(e.path, p)),
+  );
 
   const results = [];
   for (const cand of found) {
-    const ev = globalAbort && cand.type !== 'bare' && cand.type !== 'other'
+    const ev = cand.type !== 'bare' && cand.type !== 'other' && (globalAbort || overlapsSubtreeError(cand.path))
       ? { verdict: 'keep', reason: 'scan-error', head: null, remote: null }
       : evaluate(cand, ctx);
     results.push({ ...cand, ...ev });
@@ -940,13 +966,18 @@ function main() {
       // Re-scan borrower/reference state unconditionally right before each
       // deletion: a new borrower (alternates, symlink, .git, commondir) may
       // appear after the first pass and must be seen before anything is
-      // removed. A scan error keeps the rest of the batch.
+      // removed. A non-subtree scan error keeps the rest of the batch; a
+      // subtree error only blocks the items that overlap it.
       {
         const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
         scanErrors.push(...fresh.scanErrors);
-        if (fresh.scanErrors.length) break;
+        if (fresh.scanErrors.some((e) => e.scope !== 'subtree')) break;
         ctx.borrowScan = fresh;
       }
+      // Subtree errors from the first scan and every fresh re-scan are in
+      // scanErrors by now: skip only this item when it overlaps one, do not
+      // delete it.
+      if (overlapsSubtreeError(res.path)) { failed++; continue; }
       // Every gate runs again right before this item is removed. The
       // remote check must be live: drop the first-pass ls-remote cache
       // so a remote that moved since the scan is seen fresh.

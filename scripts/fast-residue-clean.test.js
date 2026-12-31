@@ -733,3 +733,82 @@ test('acquireLock preserves a replacement lock at its original path', (t) => {
   } finally { fs.statSync = realStat; }
   assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
 });
+
+// --- subtree-scoped scan errors (01MB2KGMFGYM697YT6RDBG1SCQ): an unreadable
+// (EACCES/EPERM) sub-directory blocks only the candidates overlapping it ---
+
+// A 0o000 directory is still fully readable to root, so the EACCES path
+// cannot be exercised under root: mark the test skipped and bail out.
+function skipIfRoot(t) {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('requires non-root: root reads 0o000 directories without EACCES');
+    return true;
+  }
+  return false;
+}
+
+test('unreadable unrelated directory is a subtree scan-error, clean clone still deleted', (t) => {
+  if (skipIfRoot(t)) return;
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const locked = path.join(base.scanRoot, 'locked-dir');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o000);
+  try {
+    const { summary, list } = runCleanDelete(base, [], {}, t);
+    assert.equal(fs.existsSync(c), false, 'the clean clone must be deleted');
+    assert.equal(summary.deleted, 1);
+    assert.equal(list.find((e) => e.path === c).verdict, 'delete');
+    assert.ok(summary.scanErrors.some((e) => e.path === locked),
+      `scanErrors must list the unreadable dir, got ${JSON.stringify(summary.scanErrors)}`);
+  } finally {
+    // Restored before makeBase's cleanup runs (t.after hooks are FIFO) so
+    // the temp tree can be removed.
+    fs.chmodSync(locked, 0o700);
+  }
+});
+
+test('unreadable sub-directory inside a candidate keeps that candidate only', (t) => {
+  if (skipIfRoot(t)) return;
+  const base = makeBase(t);
+  const clean = clone(base, 'clean1');
+  const blocked = clone(base, 'blocked1');
+  const locked = path.join(blocked, 'locked-subdir');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o000);
+  try {
+    const { summary, list } = runCleanDelete(base, [], {}, t);
+    assert.equal(fs.existsSync(blocked), true, 'candidate with an unreadable subdir must survive');
+    const entry = list.find((e) => e.path === blocked);
+    assert.equal(entry.verdict, 'keep');
+    assert.equal(entry.reason, 'scan-error');
+    assert.equal(fs.existsSync(clean), false, 'the other clean clone must still be deleted');
+    assert.equal(summary.deleted, 1);
+    assert.ok(summary.scanErrors.some((e) => e.path === locked),
+      `scanErrors must list the unreadable subdir, got ${JSON.stringify(summary.scanErrors)}`);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+  }
+});
+
+test('unreadable --borrow-root fails the whole run closed (eligible 0)', (t) => {
+  if (skipIfRoot(t)) return;
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const borrowRoot = path.join(base.base, 'borrow-root');
+  fs.mkdirSync(borrowRoot);
+  fs.chmodSync(borrowRoot, 0o000);
+  try {
+    const { summary, list } = runCleanDelete(base, ['--borrow-root', borrowRoot], {}, t);
+    assert.equal(summary.eligible, 0, `an unreadable borrow root must fail the run closed: ${JSON.stringify(summary)}`);
+    assert.equal(summary.deleted, 0);
+    assert.equal(fs.existsSync(c), true, 'clone must survive');
+    const entry = list.find((e) => e.path === c);
+    assert.equal(entry.verdict, 'keep');
+    assert.equal(entry.reason, 'scan-error');
+    assert.ok(summary.scanErrors.some((e) => e.path === borrowRoot),
+      `scanErrors must list the unreadable borrow root, got ${JSON.stringify(summary.scanErrors)}`);
+  } finally {
+    fs.chmodSync(borrowRoot, 0o700);
+  }
+});

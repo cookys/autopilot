@@ -423,6 +423,13 @@ test('(zai) 01MB3F41 zhipu (z.ai direct) takes a code-only brief from autopilot 
     assert.equal(got.cls === 'repo_allowlist', allowed, slug);
     fs.rmSync(cwd, { recursive: true, force: true });
   }
+  // An allowed repo still takes code only: host facts and credential-shaped text stay refused.
+  const cwd = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  for (const contents of ['Contact testhost-a for access.\n', 'Authorization: Bearer ' + 'fixture-token-' + '0123456789\n']) {
+    const got = check({ runner: 'cc-shim', model: 'glm-5.3', endpoint: 'glm', cwd, files: [brief(cwd, contents)], env });
+    assert.equal(got.allowed, false);
+    assert.equal(got.cls, 'restricted_operator_brief_scan');
+  }
 }));
 test('(oc-ds-g) opencode beam-free is not a barred family', () => fixture((root) => {
   const cwd = withOrigin(root, 'https://github.com/other/x.git');

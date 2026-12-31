@@ -183,9 +183,9 @@ EOF
 
 # ---- throwaway repo with a bare remote --------------------------------------------------------------
 WORK="$TEST_TMP/repo"; mkdir -p "$WORK"
-git init -q --bare "$TEST_TMP/remote.git"
+git init -q --bare "$TEST_TMP/autopilot.git"
 git init -q -b develop "$WORK"
-git -C "$WORK" remote add origin "$TEST_TMP/remote.git"
+git -C "$WORK" remote add origin "$TEST_TMP/autopilot.git"
 git -C "$WORK" config protocol.file.allow always   # the sandbox pins protocol.*=never via env; a repo-level allow beats it
 git -C "$WORK" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 git -C "$WORK" push -q origin develop

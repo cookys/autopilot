@@ -2124,7 +2124,7 @@ case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
-  'task show') echo '{"title":"mark-prop","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
+  'task show') echo '{"title":"mark-prop","repo":"autopilot","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
  'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac

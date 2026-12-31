@@ -12,14 +12,15 @@
 // ORDER (load-bearing, first match wins):
 //   1. row.refill_ok === false, or list entry `no` → no (beats everything).
 //   2. row.refill_ok === true, or list entry `yes` → opt-in.
-//   3. Unmarked (field missing / null / '' and no list entry) → opt-in only
-//      when the default applies: list readable (not unreadable / bad_format),
-//      a machine-checkable `cmd ... =~ ...` done_when item, not live_service,
-//      and no waiting_on / not waiting / not blocked (defaultRefillEligible
-//      plus the live_service check in dispatch-eligibility).
+//   3. Unmarked (field missing / null / '' and no list entry) → opt-in when the
+//      list is readable (not unreadable / bad_format), the ticket does not say
+//      不要自動開, and the UNMARKED-ONLY AUTO-OPEN SCOPE below holds (size, repo,
+//      no seat-written progress, and the five unmarked-only categories); a marked
+//      ticket never enters it.
 //   4. anything else (string "true", number, object) → no, and the list is
 //      NEVER consulted for such rows.
-// Reason for every no: no_refill_optin.
+// Reason for every no: no_refill_optin (the unmarked size / repo / progress refusals
+// carry detail unmarked_size / unmarked_repo / unmarked_seat_progress).
 //
 // fleet 欄位上線後刪除: the list fallback below exists only until the fleet
 // `refill_ok` column ships; once every row carries the boolean, delete
@@ -260,17 +261,125 @@ function humanOnlyKind(row) {
   return null
 }
 
-// THE one non-auto-dispatch judgment, extended (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): it
-// answers 'live_service' for the running-service keywords and one of the three human-only kind
-// names otherwise, or null when nothing refuses. `row` and `shown` are judged separately so an
-// empty field on one cannot hide the other's text — the same rule isLiveService already followed.
-// Callers keep ONE call site and render the kind from the return value.
-function nonAutoDispatchKind(row, shown) {
+// ---- the unmarked-only auto-open scope (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C) -------------------------
+// An UNMARKED ticket may auto-open only inside this scope. A MARKED ticket (refill_ok true /
+// list yes) is NEVER subject to it: nonAutoDispatchKind applies the scope only when its third
+// argument ({ seatRepo }) is present, and only AFTER its live_service / human-only checks pass,
+// in the order category, seat progress, size, repo — first hit wins.
+const AUTO_OPEN_REPOS = ['autopilot', 'fleet']
+const AUTO_OPEN_SIZES = ['XS', 'S']
+
+// The five unmarked-only categories. Same line-by-line, clause-by-clause, TEXT_FIX_RE-dropping
+// pass as humanOnlyKind, so a clause about WORDS (修守門文件的錯字) is not a guard change.
+// A mention is not a request: the verb must precede the ruler (operator_or_pm_ruling), the
+// token clause names a switch / login, and data_delete needs ONE clause that both deletes
+// and names a data object — so 清掉多席未結單, 帳號不對, and switch-pool do not match.
+const UNMARKED_GUARD_RE = /守門|擋放|放行(規則|名單)|read-guard|[a-z]+-guard\b|\bguard(s|rail)?\b|hooks?[^，。]{0,12}(擋|放行|\bblock\b|\bdeny\b)/i
+const UNMARKED_PM_RULING_RE = /(要|需要?|待|等|由|請|問|經)\s*(操作員|\boperator\b|\bPM\b)[^，。；]{0,10}?(裁|判斷|決定|同意|核准|拍板|確認|看過)/i
+const UNMARKED_CONSENT_RE = /權限|授權|(?<!已)同意|\bpermissions?\b|\bconsent\b|\bauthori[sz](e|ed|ation)\b/i
+const UNMARKED_TOKEN_RE = /權杖|換(帳)?號|換帳號|帳號(切換|池)|登入|\blogin\b|\boauth\b|\b(auth|access|refresh)[ _-]?token/i
+const UNMARKED_DATA_OBJECT_RE = /待辦|backlog|資料|檔案|紀錄|記錄|目錄|條目|\bdata\b|\bfiles?\b|\brecords?\b|\bentries\b/i
+// The ticket's repo markers — the SAME rule scripts/dispatch-ticket.sh reads: the project /
+// repo field, a whole-line `repo: <name>` in the body, a `[repo:<name>]` in the title or body.
+const REPO_LINE_RE = /^[ \t]*repo[ \t]*[：:][ \t]*([A-Za-z0-9._-]+)[ \t]*$/gim
+const REPO_TAG_RE = /\[repo[ \t]*[：:][ \t]*([A-Za-z0-9._-]+)[ \t]*\]/gi
+
+// Which of the five unmarked-only categories a row's text names, or null.
+function unmarkedOnlyKind(row) {
+  if (!row || typeof row !== 'object') return null
+  const asks = []
+  for (const line of liveServiceText(row).split('\n')) {
+    for (const c of line.split(CLAUSE_SPLIT_RE)) if (!TEXT_FIX_RE.test(c)) asks.push(c)
+  }
+  if (asks.some((c) => UNMARKED_GUARD_RE.test(c))) return 'guard_change'
+  if (asks.some((c) => UNMARKED_PM_RULING_RE.test(c))) return 'operator_or_pm_ruling'
+  if (asks.some((c) => UNMARKED_CONSENT_RE.test(c))) return 'permission_or_consent'
+  if (asks.some((c) => UNMARKED_TOKEN_RE.test(c))) return 'token_or_login'
+  if (asks.some((c) => DELETE_RE.test(c) && UNMARKED_DATA_OBJECT_RE.test(c))) return 'data_delete'
+  return null
+}
+
+// Work already done on the ticket. The sweep's in-flight signals (digest lock, live child,
+// last_progress_at, progress comments) are all time-windowed — they answer "running right now" —
+// so a half-finished ticket idle past the window would be opened and redone. An unmarked ticket
+// whose progress carries a line the SEAT wrote does not auto-open. System lines do not count:
+// the hub / hook tags below (an [auto] block drags repo/ref/committed lines with it) and the
+// bare accept acknowledgement. A [stage:…] / [live_by:…] tag is dropped, the text beside it counts.
+const PROGRESS_SYSTEM_LINE_RE = /^(\[(auto|running-truth|requeue|waiting|waiting_on cleared|dispatch|patrol)\b|(repo|ref|committed|observed_at|source)[ \t]*:|(acknowledged|accepted)$|巡檢|派單)/i
+const PROGRESS_TAG_RE = /\[(stage|live_by)\b[^\]]*\]/gi
+
+function hasSeatProgress(row, shown) {
+  return [row, row && row.task, shown, shown && shown.task].some((r) => r && typeof r.progress === 'string' &&
+    r.progress.split('\n').some((line) => {
+      const text = line.replace(PROGRESS_TAG_RE, '').trim()
+      return text !== '' && !PROGRESS_SYSTEM_LINE_RE.test(text)
+    }))
+}
+
+// 'size_not_small' unless at least one size exists and every one of them is in AUTO_OPEN_SIZES.
+function unmarkedSizeKind(row, shown) {
+  const sizes = []
+  for (const r of [row, row && row.task, shown, shown && shown.task]) {
+    if (!r || typeof r !== 'object') continue
+    const s = String(r.size == null ? '' : r.size).trim().toUpperCase()
+    if (s) sizes.push(s)
+  }
+  if (sizes.length === 0) return 'size_not_small'
+  return sizes.every((s) => AUTO_OPEN_SIZES.includes(s)) ? null : 'size_not_small'
+}
+
+// The ticket's own repo markers, from row and shown (fields + text markers, both layers).
+function ticketRepoMarkers(row, shown) {
+  const markers = []
+  const push = (v) => { const t = String(v == null ? '' : v).trim(); if (t) markers.push(t) }
+  for (const r of [row, shown]) {
+    if (!r || typeof r !== 'object') continue
+    push(r.project)
+    push(r.repo)
+    if (r.task && typeof r.task === 'object') { push(r.task.project); push(r.task.repo) }
+    const title = typeof r.title === 'string' ? r.title : ''
+    const body = typeof r.body === 'string' ? r.body : ''
+    for (const m of body.matchAll(REPO_LINE_RE)) markers.push(m[1])
+    for (const m of title.matchAll(REPO_TAG_RE)) markers.push(m[1])
+    for (const m of body.matchAll(REPO_TAG_RE)) markers.push(m[1])
+  }
+  return markers
+}
+
+// 'repo_not_open' when the markers (or, markerless, the seat repo) leave any repo outside
+// AUTO_OPEN_REPOS. An empty seat repo refuses: a seat with no resolvable repo never opens
+// an unmarked ticket.
+function unmarkedRepoKind(row, shown, seatRepo) {
+  const markers = ticketRepoMarkers(row, shown)
+  if (markers.length > 0) return markers.every((m) => AUTO_OPEN_REPOS.includes(m)) ? null : 'repo_not_open'
+  return AUTO_OPEN_REPOS.includes(String(seatRepo || '').trim()) ? null : 'repo_not_open'
+}
+
+// THE one non-auto-dispatch judgment, extended (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) with the
+// unmarked-only scope (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): it answers 'live_service' for the
+// running-service keywords, one of the human-only / unmarked-only kind names, 'seat_progress', 'size_not_small',
+// or 'repo_not_open', and null when nothing refuses. `row` and `shown` are judged separately so
+// an empty field on one cannot hide the other's text — the same rule isLiveService already
+// followed. `unmarked` ({ seatRepo }) turns on the scope for an UNMARKED ticket; omitted / null
+// keeps the legacy behavior for a marked one. Callers keep ONE call site and render the kind
+// from the return value.
+function nonAutoDispatchKind(row, shown, unmarked) {
   for (const r of [row, shown]) {
     if (!r || typeof r !== 'object') continue
     if (isLiveService(r)) return 'live_service'
     const kind = humanOnlyKind(r)
     if (kind) return kind
+  }
+  if (unmarked && typeof unmarked === 'object') {
+    for (const r of [row, shown]) {
+      if (!r || typeof r !== 'object') continue
+      const kind = unmarkedOnlyKind(r)
+      if (kind) return kind
+    }
+    if (hasSeatProgress(row, shown)) return 'seat_progress'
+    const sizeKind = unmarkedSizeKind(row, shown)
+    if (sizeKind) return sizeKind
+    return unmarkedRepoKind(row, shown, unmarked.seatRepo)
   }
   return null
 }
@@ -286,6 +395,8 @@ function isAutoOpenDenied(row, shown) {
 module.exports = {
   LIVE_SERVICE_KEYWORDS,
   HETERO_OFFLOAD_TITLE_RE,
+  AUTO_OPEN_REPOS,
+  AUTO_OPEN_SIZES,
   isRefillOptedIn,
   refillMark,
   hasCmdDoneWhen,
@@ -297,6 +408,7 @@ module.exports = {
   liveServiceText,
   isLiveService,
   humanOnlyKind,
+  unmarkedOnlyKind,
   nonAutoDispatchKind,
   isAutoOpenDenied,
   shownRefillOkDenied,

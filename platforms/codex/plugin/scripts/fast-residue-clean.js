@@ -5,6 +5,15 @@
 //   node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]...
 //     [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>]
 //     [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...
+//     [--since-stamp <file> [--max-depth <n>]]
+//
+// --since-stamp <file> (incremental, list-only): only candidates whose
+// birthtime falls in (prev - 24h, now - 24h], where prev is the stamp file's
+// contents (or now - 1h when missing/invalid). The borrower scan is skipped,
+// so would-be `delete` verdicts are reported as keep/borrow-unchecked, and
+// on success `now` is written back to the stamp atomically. --max-depth <n>
+// (only with --since-stamp) caps discovery depth; FRC_NOW_MS overrides now
+// in incremental mode only.
 //
 // --skip-unreadable-foreign-procs-under <dir> (PM ruling, 01MB2KGM): on a shared
 // host a non-root run can never read the fd/maps of other users' processes, so by
@@ -43,12 +52,12 @@ const HEX40 = /^[0-9a-f]{40}$/;
 const foreignProcs = { under: [], minIdleMin: 24 * 60, skipped: new Set() };
 
 function usage() {
-  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...\n');
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]... [--since-stamp <file>] [--max-depth <n>]\n');
   process.exit(2);
 }
 
 function parseArgs(argv) {
-  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, only: null };
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, only: null, sinceStamp: null, maxDepth: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
@@ -56,6 +65,8 @@ function parseArgs(argv) {
     else if (a === '--borrow-root') opts.borrowRoots.push(need());
     else if (a === '--remote-dir') opts.remoteDirs.push(need());
     else if (a === '--delete') opts.delete = true;
+    else if (a === '--since-stamp') opts.sinceStamp = need();
+    else if (a === '--max-depth') { const n = Number(need()); if (!Number.isInteger(n) || n < 1) usage(); opts.maxDepth = n; }
     else if (a === '--skip-unreadable-foreign-procs-under') foreignProcs.under.push(path.resolve(need()));
     else if (a === '--min-idle-min') { const n = Number(need()); if (!Number.isFinite(n) || n < 0) usage(); opts.minIdleMin = n; }
     else if (a === '--audit') opts.audit = need();
@@ -64,7 +75,10 @@ function parseArgs(argv) {
     else usage();
   }
   if (!opts.root || (opts.delete && !opts.audit)) usage();
+  if (opts.sinceStamp && opts.delete) usage();
+  if (opts.maxDepth !== null && (!opts.sinceStamp || opts.delete)) usage();
   opts.root = path.resolve(opts.root);
+  if (opts.sinceStamp) opts.sinceStamp = path.resolve(opts.sinceStamp);
   opts.borrowRoots = opts.borrowRoots.map((d) => path.resolve(d));
   opts.remoteDirs = opts.remoteDirs.map((d) => path.resolve(d));
   return opts;
@@ -196,11 +210,14 @@ function classifyGitFile(dir) {
   return gitDir;
 }
 
-function discover(root) {
+function discover(root, maxDepth = null) {
   const found = [];
   const scanErrors = [];
+  const within = (depth) => maxDepth === null || depth <= maxDepth;
   // Stack of dirs to visit. `.claude` is entered only via its worktrees child.
-  const visit = (dir) => {
+  // Depth: root is 0, its direct children are 1; `.claude` and `worktrees`
+  // each count as a layer.
+  const visit = (dir, depth) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
     catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
@@ -209,9 +226,11 @@ function discover(root) {
       if (ent.isSymbolicLink()) continue;
       if (!ent.isDirectory()) continue;
       if (ent.name === '.git' || SKIP_DIRS.has(ent.name) || ent.name.startsWith('.claude-')) continue;
+      const childDepth = depth + 1;
+      if (!within(childDepth)) continue;
       if (ent.name === '.claude') {
         const wt = path.join(p, 'worktrees');
-        if (isDir(wt)) visit(wt);
+        if (isDir(wt) && within(childDepth + 1)) visit(wt, childDepth + 1);
         continue;
       }
       // Classify this dir.
@@ -233,10 +252,10 @@ function discover(root) {
       } else if (isBareRepo(p)) {
         found.push({ path: p, type: 'bare', gitDir: p, commonDir: p, mainRepo: null });
       }
-      visit(p);
+      if (within(childDepth + 1)) visit(p, childDepth);
     }
   };
-  visit(root);
+  visit(root, 0);
   return { found, scanErrors };
 }
 
@@ -932,20 +951,53 @@ function main() {
   } catch { rootOk = false; }
   if (!rootOk) { process.stderr.write(`fast-residue-clean: --root is not a directory: ${opts.root}\n`); releaseLock(); process.exit(1); }
 
-  const { found, scanErrors: discoveryErrors } = discover(opts.root);
+  const { found, scanErrors: discoveryErrors } = discover(opts.root, opts.maxDepth);
   scanErrors.push(...discoveryErrors);
 
+  const incremental = opts.sinceStamp !== null;
+  const realStartedAt = Date.now();
+  let now = realStartedAt;
+  if (incremental && process.env.FRC_NOW_MS !== undefined) {
+    const parsed = Number(process.env.FRC_NOW_MS);
+    if (Number.isFinite(parsed)) now = parsed;
+  }
+  let prev = now - 3600000;
+  if (incremental) {
+    const txt = readTextOrNull(opts.sinceStamp);
+    if (txt !== null) {
+      const n = Number(txt.trim());
+      if (Number.isInteger(n) && n > 0) prev = n;
+    }
+  }
+  const DAY_MS = 24 * 3600000;
+  const inWindow = (p) => {
+    let st;
+    try { st = fs.statSync(p); } catch { return false; }
+    let born = st.birthtimeMs;
+    if (!Number.isFinite(born) || born === 0) born = st.ctimeMs;
+    if (!Number.isFinite(born) || born === 0) return false;
+    return born > prev - DAY_MS && born <= now - DAY_MS;
+  };
+  const candidates = incremental ? found.filter((c) => inWindow(c.path)) : found;
+
   const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null };
-  const borrowScan = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+  let borrowScan;
+  if (incremental) {
+    // Borrower scan is minutes long; incremental mode never runs it.
+    borrowScan = { alternates: [], refs: [], scanErrors: [], durationMs: 0 };
+  } else {
+    borrowScan = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+    scanErrors.push(...borrowScan.scanErrors);
+  }
   ctx.borrowScan = borrowScan;
-  scanErrors.push(...borrowScan.scanErrors);
 
   const results = [];
-  for (const cand of found) {
+  for (const cand of candidates) {
     const err = cand.type !== 'bare' && cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
-    const ev = err
+    let ev = err
       ? { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null }
       : evaluate(cand, ctx);
+    if (incremental && ev.verdict === 'delete') ev = { ...ev, verdict: 'keep', reason: 'borrow-unchecked' };
     results.push({ ...cand, ...ev });
   }
 
@@ -961,6 +1013,19 @@ function main() {
       }));
       fs.writeFileSync(opts.listOut, lines.length ? lines.join('\n') + '\n' : '');
     } catch (e) { process.stderr.write(`fast-residue-clean: cannot write --list-out: ${e.message}\n`); releaseLock(); process.exit(1); }
+  }
+
+  if (incremental) {
+    // Success (list-out written, or none requested): advance the stamp
+    // atomically via a temp file in the same directory.
+    try {
+      const tmp = opts.sinceStamp + '.tmp-' + process.pid;
+      fs.writeFileSync(tmp, String(now));
+      fs.renameSync(tmp, opts.sinceStamp);
+    } catch (e) {
+      try { fs.unlinkSync(opts.sinceStamp + '.tmp-' + process.pid); } catch { /* ignore */ }
+      process.stderr.write(`fast-residue-clean: cannot write --since-stamp: ${e.message}\n`); releaseLock(); process.exit(1);
+    }
   }
 
   const eligible = results.filter((r) => r.verdict === 'delete');
@@ -1033,6 +1098,7 @@ function main() {
     borrowScanMs: borrowScan.durationMs,
     borrowRescans,
     foreignProcsSkipped: foreignProcs.skipped.size,
+    ...(incremental ? { incremental: true, elapsedMs: Date.now() - realStartedAt } : {}),
   };
   if (opts.delete && opts.audit && !auditBlocked) {
     try { appendJsonl(opts.audit, summary); } catch (e) { process.stderr.write(`fast-residue-clean: audit summary write failed: ${e.message}\n`); }

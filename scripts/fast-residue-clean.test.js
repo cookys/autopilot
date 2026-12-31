@@ -849,3 +849,78 @@ test('acquireLock preserves a replacement lock at its original path', (t) => {
   } finally { fs.statSync = realStat; }
   assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
 });
+
+// --- incremental mode (--since-stamp / --max-depth) ---
+
+function runRawClean(base, extra = [], envExtra = {}, t = null) {
+  const env = { ...process.env, ...envExtra };
+  if (env.FRC_PROC_ROOT === undefined) env.FRC_PROC_ROOT = emptyProcRoot(t);
+  if (env.FRC_PROC_UIDS === undefined) env.FRC_PROC_UIDS = '{}';
+  return spawnSync(process.execPath, [
+    SCRIPT, '--root', base.scanRoot, '--remote-dir', base.remoteDir, '--min-idle-min', '0', ...extra,
+  ], { encoding: 'utf8', timeout: 120000, env });
+}
+
+function readList(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+test('--since-stamp: fresh clone not listed until now moves 24h past its birth', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const stamp = path.join(base.base, 'stamp.txt');
+  const listOut = path.join(base.base, 'list.jsonl');
+  const first = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], {}, t);
+  assert.equal(first.summary.incremental, true);
+  assert.equal(typeof first.summary.elapsedMs, 'number');
+  assert.equal(first.summary.scanned, 0);
+  assert.equal(readList(listOut).length, 0);
+  assert.equal(fs.existsSync(c), true);
+
+  const future = Date.now() + 24.5 * 3600000;
+  const second = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(second.summary.scanned, 1);
+  const entry = readList(listOut).find((e) => e.path === c);
+  assert.ok(entry, 'clone must be listed in the window');
+  assert.equal(entry.verdict, 'keep');
+  assert.equal(entry.reason, 'borrow-unchecked');
+  assert.equal(fs.existsSync(c), true, 'incremental mode never deletes');
+  assert.equal(fs.readFileSync(stamp, 'utf8').trim(), String(future));
+
+  // Same stamp again, now +1h: the window has slid past the birth.
+  const third = runClean(base, ['--since-stamp', stamp, '--list-out', listOut], { FRC_NOW_MS: String(future + 3600000) }, t);
+  assert.equal(third.summary.scanned, 0);
+  assert.equal(readList(listOut).length, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('--since-stamp with --delete is a usage error and deletes nothing', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const r = runRawClean(base, ['--since-stamp', path.join(base.base, 'stamp.txt'), '--delete', '--audit', path.join(base.base, 'audit.jsonl')], {}, t);
+  assert.notEqual(r.status, 0);
+  assert.equal(fs.existsSync(c), true);
+});
+
+test('--max-depth 1 hides a depth-2 clone, --max-depth 2 sees it', (t) => {
+  const base = makeBase(t);
+  const sub = path.join(base.scanRoot, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  const c = path.join(sub, 'clone1');
+  git(['clone', base.remote, c], base.base);
+  const future = Date.now() + 24.5 * 3600000;
+  const shallow = runClean(base, ['--since-stamp', path.join(base.base, 'stamp1.txt'), '--max-depth', '1', '--list-out', path.join(base.base, 'list1.jsonl')], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(shallow.summary.scanned, 0);
+  const deep = runClean(base, ['--since-stamp', path.join(base.base, 'stamp2.txt'), '--max-depth', '2', '--list-out', path.join(base.base, 'list2.jsonl')], { FRC_NOW_MS: String(future) }, t);
+  assert.equal(deep.summary.scanned, 1);
+  assert.equal(readList(path.join(base.base, 'list2.jsonl'))[0].path, c);
+});
+
+test('--max-depth without --since-stamp is a usage error', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const r = runRawClean(base, ['--max-depth', '2'], {}, t);
+  assert.notEqual(r.status, 0);
+  assert.equal(fs.existsSync(c), true);
+});

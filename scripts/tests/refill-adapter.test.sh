@@ -28,6 +28,7 @@ cat > "$FAKE_DIR/fleet" <<FLEET
 printf '%s\n' "\$*" >> "\$FAKE_CALLS"
 case "\$1 \$2" in
   'child start') exit "\${FAKE_START_RC:-0}" ;;
+  'whoami --json') printf '%s\n' "\${FAKE_WHOAMI:-}" ;;
   'task show')   printf '%s\n' '{"state":"open","revision":"rev-adapter1"}' ;;
 esac
 exit 0
@@ -264,5 +265,14 @@ rm -rf "$AUTOPILOT_STATE_DIR/refill-adapter" "$AUTOPILOT_STATE_DIR/refill-adapte
 out="$(REFILL_ADAPTER_DISPATCH_REFILL="$TEST_TMP/dispatch-stderr" bash "$SCRIPT" --task "$TASK" --lease lease-stderr1 --expires-at "$FUTURE" --seat alpha 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'the relay exits with the dispatch refusal rc'
 assert_contains "$out" 'slots full' 'the dispatch stderr diagnostic survives the lock-fd close'
+
+# ---- the queue read needs the full address: a bare member name is completed, a full one kept ------
+WHO='{"namespace":"ns","courier":"host"}'
+bash "$SCRIPT" --task "$TASK" --lease lease-full1 --expires-at "$FUTURE" --seat ns/host/alpha >/dev/null 2>&1
+assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/host/alpha ' 'a full address reaches dispatch-refill unchanged'
+FAKE_WHOAMI="$WHO" bash "$SCRIPT" --task "$TASK" --lease lease-full2 --expires-at "$FUTURE" --seat alpha >/dev/null 2>&1
+assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/host/alpha ' 'a bare member is completed from whoami'
+FLEET_ADDRESS=ns/other/alpha bash "$SCRIPT" --task "$TASK" --lease lease-full3 --expires-at "$FUTURE" --seat alpha >/dev/null 2>&1
+assert_contains "$(tail -1 "$DISPATCH_CALLS")" '--seat ns/other/alpha ' 'a bare member is completed from FLEET_ADDRESS'
 
 finalize_test

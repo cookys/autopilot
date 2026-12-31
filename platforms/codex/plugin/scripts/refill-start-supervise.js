@@ -291,7 +291,9 @@ async function run(argv) {
   // A group that survived TERM and KILL still runs: keep the lease until it expires by itself.
   if (result.stopped === false) say(`process group ${result.pid} is still not empty; execution lease not released`);
   else lease.release();
-  process.exitCode = state.signal ? SIGNAL_RC[state.signal] : result.rc;
+  // A run this script stopped is never a success, whatever its own TERM trap answered.
+  const rc = result.stopped !== null && result.rc === 0 ? SIGNAL_RC.SIGTERM : result.rc;
+  process.exitCode = state.signal ? SIGNAL_RC[state.signal] : rc;
   // An escaped grandchild may hold the stderr pipe open; do not wait for it.
   setTimeout(() => process.exit(), 100).unref();
   if (state.child && state.child.stderr) state.child.stderr.unref();

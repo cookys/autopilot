@@ -812,3 +812,20 @@ test('unreadable --borrow-root fails the whole run closed (eligible 0)', (t) => 
     fs.chmodSync(borrowRoot, 0o700);
   }
 });
+
+test('unreadable but not sealed directory (may hide a borrower) fails the whole run closed', (t) => {
+  if (skipIfRoot(t)) return;
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const locked = path.join(base.scanRoot, 'in-use-dir');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o300);
+  try {
+    const { summary } = runCleanDelete(base, [], {}, t);
+    assert.equal(fs.existsSync(c), true, 'clone must survive');
+    assert.equal(summary.deleted, 0);
+    assert.equal(summary.eligible, 0);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+  }
+});

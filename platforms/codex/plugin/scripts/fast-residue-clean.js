@@ -179,6 +179,13 @@ function classifyGitFile(dir) {
   return gitDir;
 }
 
+// Mode 000 (e.g. an overlayfs work dir): no non-root user can open a repo in
+// there, so it cannot hide a live borrower of an object store elsewhere. A
+// directory that is merely unreadable to us could, and is never "sealed".
+function isSealed(dir) {
+  try { return (fs.lstatSync(dir).mode & 0o777) === 0; } catch { return false; }
+}
+
 function discover(root) {
   const found = [];
   const scanErrors = [];
@@ -188,10 +195,10 @@ function discover(root) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
     catch (e) {
       if (e.code !== 'ENOENT') {
-        // An unreadable sub-directory (EACCES/EPERM) blocks only its own
-        // subtree; an unreadable top-level root still fails the run closed.
+        // A sealed sub-directory blocks only its own subtree; any other
+        // unreadable directory still fails the run closed.
         const rec = { path: dir, error: e.code || String(e.message || e) };
-        if (!isTop && (e.code === 'EACCES' || e.code === 'EPERM')) rec.scope = 'subtree';
+        if (!isTop && isSealed(dir)) rec.scope = 'subtree';
         scanErrors.push(rec);
       }
       return;
@@ -787,10 +794,10 @@ function collectBorrowAndRefs(roots, candidates) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
     catch (e) {
       if (e.code !== 'ENOENT') {
-        // An unreadable sub-directory (EACCES/EPERM) blocks only its own
-        // subtree; an unreadable top-level root still fails the run closed.
+        // A sealed sub-directory blocks only its own subtree; any other
+        // unreadable directory still fails the run closed.
         const rec = { path: dir, error: e.code || String(e.message || e) };
-        if (!isTop && (e.code === 'EACCES' || e.code === 'EPERM')) rec.scope = 'subtree';
+        if (!isTop && isSealed(dir)) rec.scope = 'subtree';
         scanErrors.push(rec);
       }
       return;
@@ -920,8 +927,8 @@ function main() {
   ctx.borrowScan = borrowScan;
   scanErrors.push(...borrowScan.scanErrors);
   // Only non-subtree scan errors (unreadable roots, bad alternates, readlink
-  // failures, other errnos) abort the whole run. A subtree error (EACCES/
-  // EPERM on readdir of a sub-directory) blocks only the candidates that
+  // failures, other errnos, a directory someone else may still use) abort the
+  // whole run. A subtree error (a sealed sub-directory) blocks only those that
   // overlap it. scanErrors keeps growing during the delete loop (fresh
   // re-scans), so overlaps are read from the live list on every check.
   const globalAbort = scanErrors.some((e) => e.scope !== 'subtree');

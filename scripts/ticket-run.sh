@@ -234,7 +234,7 @@
 #                       so a single-quoted config value may name $GATE_BASE / $GATE_WORKTREE
 #                       (fleet: `bash deploy/gate-select.sh --base "$GATE_BASE"`). The gate's rc is authoritative: the --known-red
 #                       deduction never runs under it, rc!=0 goes red through the generic
-#                       path with the gate's own rc, and an unresolvable first word
+#                       path with the gate's own rc (5 is reserved for hot_path and becomes 1), and an unresolvable first word
 #                       (command -v or an existing executable path) finishes red with
 #                       reason test_gate_cmd_not_found. When no gate is configured and the
 #                       default gate's selection is empty, the run is red (exit 1
@@ -2285,6 +2285,9 @@ close_merged_ticket() { # — called with the terminal; fires only on a merged, 
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
+  # Exit 5 means hot_path and nothing else (callers defer on it). A red test gate hands
+  # its own rc through, so a gate that exits 5 is reported as 1; detail keeps tests_rc.
+  if [ "$rc" = 5 ] && [ "$terminal" != "hot_path" ]; then rc=1; fi
   # A --live readback runs on EVERY terminal path (merged, failed, skipped): it reads
   # what is actually live, independent of whether this run's merge succeeded.
   if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ]; then

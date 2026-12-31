@@ -130,6 +130,17 @@ TICKET_RUN_TEST_GATE_CMD="bash $GATE_STUB" GATE_STUB_RC=3 \
 assert_eq "$TICKET_RC" "3" "custom gate exit 3: run exits 3 (custom rc authoritative)"
 assert_eq "$(jfield "$(cat "$STATE_B")" terminal)" "red" "custom gate exit 3: terminal red"
 
+# ---- (b1) a gate's rc=5 must not read as hot_path (callers defer on exit 5) ----
+make_repo gate_red5
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+STATE_B5="$TEST_TMP/state-b5.json"
+TICKET_RUN_TEST_GATE_CMD="bash $GATE_STUB" GATE_STUB_RC=5 \
+  run_gate "$WORK" "$STATE_B5"
+assert_eq "$TICKET_RC" "1" "custom gate exit 5: run exits 1, never the hot_path code"
+assert_eq "$(jfield "$(cat "$STATE_B5")" terminal)" "red" "custom gate exit 5: terminal red"
+assert_eq "$(detail_field "$(cat "$STATE_B5")" tests_rc)" "5" "custom gate exit 5: detail keeps the gate rc"
+
 # ---- (b2) --known-red never deducts under a custom gate ----
 make_repo gate_known
 printf 'committed\n' > "$MODE_DIR/hetero"

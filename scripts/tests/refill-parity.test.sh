@@ -90,7 +90,7 @@ cat > "$TEST_TMP/fake/board.js" <<'BOARD'
 const fs = require('fs');
 process.stdout.write(fs.readFileSync(process.env.PARITY_FAKE_DIR + '/board', 'utf8'));
 BOARD
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$TEST_TMP/fake/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$TEST_TMP/fake/board"
 export REFILL_SWEEP_BOARD_JS="$TEST_TMP/fake/board.js"
 
 # The throwaway repo: an empty repo with origin/develop at HEAD, so neither program's

@@ -13,7 +13,7 @@ const { spawnSync } = require('node:child_process');
 
 const LIB_DIR = __dirname;
 const RT_JS = path.join(LIB_DIR, 'routing-table.js');
-const { implementerEngine } = require('./routing-table.js');
+const { implementerEngine, localRouteForModel } = require('./routing-table.js');
 
 const URL_ENV = 'AUTOPILOT_ENDPOINT_LLMGW_URL';
 const SET_URL = 'http://127.0.0.1:8080/v1';
@@ -90,7 +90,33 @@ test('glimmer-1.5 with url_env unset is endpoint_unset only when explicit', () =
   assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', env }), null);
 });
 
-test('inkling2 resolves on llmgw capped at 1, family meta, and is not the default implementer', () => {
+// inkling2 is switched off in the live table (hangar 01MB5HPG3T49RKKM4G5E8TYT9W). Its cap and
+// override rules are still checked, on a copy of the table with the off status removed.
+function withInklingOn(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-inkling-on-'));
+  const tablePath = path.join(dir, 'routing-table.json');
+  const table = JSON.parse(fs.readFileSync(path.join(LIB_DIR, 'routing-table.json'), 'utf8'));
+  delete table.implementer_engines.inkling2.status;
+  fs.writeFileSync(tablePath, JSON.stringify(table));
+  const previous = process.env.AUTOPILOT_ROUTING_TABLE_PATH;
+  process.env.AUTOPILOT_ROUTING_TABLE_PATH = tablePath;
+  try { return fn(); } finally {
+    if (previous === undefined) delete process.env.AUTOPILOT_ROUTING_TABLE_PATH;
+    else process.env.AUTOPILOT_ROUTING_TABLE_PATH = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('inkling2 is off: named asks say so, nothing else picks or routes to it', () => {
+  const named = implementerEngine('inkling2', { role: 'implementer', explicit: true, env: envWithUrl() });
+  assert.equal(named.ready, false);
+  assert.equal(named.reason, 'long_term_off');
+  assert.equal(implementerEngine('inkling2', { role: 'implementer', env: envWithUrl() }), null);
+  assert.throws(() => localRouteForModel('inkling2'), /is off \(long_term_off\)/);
+  assert.equal(localRouteForModel('glimmer-1.5').endpoint, 'llmgw');
+});
+
+test('inkling2 resolves on llmgw capped at 1, family meta, and is not the default implementer', () => withInklingOn(() => {
   const got = implementerEngine('inkling2', { role: 'implementer', explicit: true, env: envWithUrl() });
   assert.ok(got);
   assert.equal(got.engine, 'inkling2');
@@ -102,9 +128,9 @@ test('inkling2 resolves on llmgw capped at 1, family meta, and is not the defaul
   assert.equal(require('./routing-table.js').role('implementer').model, 'glimmer-1.5');
   const glimmer = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
   assert.equal(glimmer.max_running, 39);
-});
+}));
 
-test('explicit inkling2 is not substituted by the shared llmgw model override', () => {
+test('explicit inkling2 is not substituted by the shared llmgw model override', () => withInklingOn(() => {
   // Review MUST-FIX (head f6edf17624f): AUTOPILOT_ENDPOINT_LLMGW_MODEL=glimmer-1.5
   // must not turn an explicitly named inkling2 into glimmer-1.5.
   const shared = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5' });
@@ -127,7 +153,7 @@ test('explicit inkling2 is not substituted by the shared llmgw model override', 
   // inkling2 has its own override, independent of the shared llmgw one.
   const own = poolIsolatedEnv({ [URL_ENV]: SET_URL, AUTOPILOT_ENDPOINT_INKLING2_MODEL: 'inkling2', AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'glimmer-1.5' });
   assert.equal(implementerEngine('inkling2', { role: 'implementer', explicit: true, env: own }).model, 'inkling2');
-});
+}));
 
 test('glimmer-1.5 with URL set resolves ready', () => {
   const got = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });

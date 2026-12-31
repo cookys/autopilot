@@ -818,6 +818,14 @@ _digest_lock_note() {
   node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
   return 0
 }
+# _manifest_verify_phase on|off — the dispatch entry (dispatch.js) stops a run whose worktree has
+# stopped changing; a tip verify changes nothing there, so the manifest says one is running.
+_manifest_verify_phase() {
+  local mf="${MANIFEST_FILE:-}"
+  [ -n "$mf" ] && [ -f "$mf" ] || return 0
+  node -e 'const fs=require("fs"),[f,on]=process.argv.slice(1);try{const j=JSON.parse(fs.readFileSync(f,"utf8"));if(on==="on")j.verify_started_epoch=Math.floor(Date.now()/1000);else delete j.verify_started_epoch;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
+  return 0
+}
 # _digest_fleet_reason <output> — the fleet CLI's own words for a refused or failed call: the
 # last line that is neither a courier warning nor a lock row, bounded to 200 characters.
 _digest_fleet_reason() {
@@ -23013,8 +23021,10 @@ classify_outcome() {
               ;;
           esac
         fi
+        _manifest_verify_phase on
         run_tip_verify
         _tip_verify_rc=$?
+        _manifest_verify_phase off
         if [ "$_tip_verify_rc" -eq 2 ]; then
           # Tip re-run timed out. The commit is already delivered and the tree is
           # clean: a slow verification queue is an environment fact, not a verdict
@@ -24225,7 +24235,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _manifest_verify_phase _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two

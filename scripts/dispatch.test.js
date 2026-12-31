@@ -86,6 +86,30 @@ test('idle stop says so as the reason; cleanup notes are never the failure reaso
   const died = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then echo 'engine exploded' >&2; echo '${note}' >&2; echo 'digest-lock: could not release digest:X; the TTL expires it' >&2; exit 1; fi\n${ok}`);
   assert.match(died.prompt, /## 上次失敗原因（換引擎重派）\nengine exploded\n/);
 });
+// Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the idle stop judges a local worktree. A forwarded run has none here,
+// and a tip verify changes nothing in it, so neither may be stopped for being quiet.
+function quietRail(t, body) {
+  const f = fixture(t, []);
+  const rail = path.join(f.root, 'rail-quiet.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\ndone_ok() { printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; }\nif [ "$(wc -l < "$CALLS")" != 1 ]; then done_ok; exit 0; fi\nmf="$PWD/.git/quiet.manifest.json"\n${body}\n`);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '1200' }, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return f;
+}
+const manifest = extra => `printf '{"worktree":"%s"${extra}}\\n' "$PWD" > "$mf"; echo "dispatch-hetero: run_id=x manifest=$mf log=x" >&2`;
+test('a forwarded run is not stopped for having no local changes', t => {
+  const f = quietRail(t, `echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01TASK' >&2\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('a local run in its tip verify is not idle', t => {
+  const f = quietRail(t, `${manifest(',"verify_started_epoch":1')}\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('a local run that is quiet outside a tip verify is still stopped', t => {
+  const f = quietRail(t, `${manifest(',"verify_started_epoch":1')}\nsleep 1; ${manifest('')}\nsleep 8; done_ok`);
+  assert.equal(f.calls().length, 2);
+  assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/);
+});
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
 test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });

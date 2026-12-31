@@ -183,6 +183,10 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } });
   fs.closeSync(fd);
   let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  // The idle stop judges the local worktree, so it only applies while that is where work happens:
+  // a forwarded run has none on this host (the rail's own wall/idle/hard limits and its bounded
+  // wait cover it), and a tip verify changes nothing in it (bounded by the verify timeout).
+  let forwarded = false, verifying = false;
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   const onInt = () => { signal = 'SIGINT'; send(signal); };
@@ -191,12 +195,17 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const poll = setInterval(() => {
     try {
       const logText = fs.readFileSync(log, 'utf8');
+      if (/^dispatch-hetero: offload: dispatched to \S+ as task \S+/m.test(logText)) forwarded = true;
       const matches = [...logText.matchAll(/\bmanifest=([^\s]+)/g)];
-      if (matches.length) worktree = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8')).worktree || worktree;
+      if (matches.length) {
+        const manifest = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8'));
+        worktree = manifest.worktree || worktree;
+        verifying = Boolean(manifest.verify_started_epoch);
+      }
     } catch {}
     const current = fingerprint(worktree);
-    if (current !== last) { changed = Date.now(); last = current; }
-    if (!idle && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
+    if (current !== last || verifying) { changed = Date.now(); last = current; }
+    if (!idle && !forwarded && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
       idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));

@@ -789,7 +789,12 @@ function collectBorrowAndRefs(roots, candidates) {
   const visit = (dir) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    catch (e) {
+      // A root we cannot list hides everything under it, even if it vanished mid-run.
+      const isRoot = roots.includes(dir);
+      if (isRoot || e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e), ...(isRoot ? { global: true } : {}) });
+      return;
+    }
     // alternates for this dir (bare: objects/, clone: .git/objects/)
     const altLocations = [
       { file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') },
@@ -839,8 +844,6 @@ function collectBorrowAndRefs(roots, candidates) {
   };
   for (const r of roots) {
     if (!isDir(r)) { scanErrors.push({ path: r, error: 'ENOENT', global: true }); continue; }
-    try { fs.accessSync(r, fs.constants.R_OK | fs.constants.X_OK); }
-    catch (e) { scanErrors.push({ path: r, error: e.code, global: true }); continue; }
     visit(r);
   }
   // commondir references from discovered candidates' gitDirs

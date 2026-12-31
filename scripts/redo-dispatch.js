@@ -291,17 +291,18 @@ function normalizeRepo(url) {
   if (s.startsWith('git@')) {
     s = s.slice(4);
     const i = s.indexOf(':');
-    if (i >= 0) s = s.slice(i + 1);
+    s = i >= 0 ? s.slice(i + 1) : '';
   } else if (s.includes('://')) {
     s = s.slice(s.indexOf('://') + 3);
     // Everything up to the first `/` is the authority (user, host, port): drop it
     // whole, so an `@` inside the repository path is kept.
+    // No path means no repository to name: return empty, never the authority.
     const slash = s.indexOf('/');
-    if (slash >= 0) s = s.slice(slash + 1);
+    s = slash >= 0 ? s.slice(slash + 1) : '';
   } else if (s.includes('@')) {
     const rest = s.slice(s.indexOf('@') + 1);
     const colon = rest.indexOf(':');
-    if (colon >= 0) s = rest.slice(colon + 1);
+    s = colon >= 0 ? rest.slice(colon + 1) : '';
   }
   return s.replace(/\/+$/, '');
 }

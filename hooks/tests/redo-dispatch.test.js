@@ -807,6 +807,14 @@ test('hetero_dispatch same repo over ssh vs https dispatches', t => {
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
   assert.ok(fs.existsSync(path.join(dir,'calls')),'same repo (ssh vs https) must dispatch');
 });
+test('an origin with no repository path never shows its host or user', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clone = makeClone(dir, 'https://someuser@somehost');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github:cookys/hangar.git'}, clone);
+  assert.equal(JSON.parse(r.stdout).attempts[0].reason,'repo_mismatch');
+  const all=r.stdout+r.stderr+fs.readFileSync(path.join(dir,'fleet-calls'),'utf8');
+  assert.ok(!/someuser|somehost/.test(all));
+});
 test('an @ inside the repository path is kept over https and ssh', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const clone = makeClone(dir, 'git@github:cookys/repo@x');

@@ -433,3 +433,11 @@ test('committed with passing tip_verify chains review and never starts auto-revi
   await new Promise(r => setTimeout(r, 500));
   assert.equal(fs.existsSync(callsFile), false, 'auto-review must not run when tip_verify passed');
 });
+// 01MB00GJ5G8D285VQTNG9QSSMZ: three unready local seats used up all three attempts, so no cloud seat ran.
+test('local seats whose endpoint cannot be made ready are dropped before the run; a cloud seat gets the work', t => {
+  const f = fixture(t); delete f.env.DISPATCH_ENTRY_PROBE;
+  for (const n of ['QWEN4_35B_LOCAL', 'LLMGW', 'GLM_LOCAL', 'QWEN_LOCAL']) f.env[`AUTOPILOT_ENDPOINT_${n}_URL`] = 'http://127.0.0.1:9';
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /不可用：endpoint not ready/);
+  assert.equal(f.calls().length, 1); assert.doesNotMatch(f.calls()[0], /--runner local|--endpoint \S*(local|llmgw)/);
+});

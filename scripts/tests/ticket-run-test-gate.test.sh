@@ -18,6 +18,12 @@
 #       ..." line on stderr and in the detail
 #   (d) a configured gate whose first word does not resolve: red with the
 #       test_gate_cmd_not_found reason, before any gate runs
+#   (i) a custom gate outlasting the default tests limit (shrunk to 1s in a
+#       copy of the script) passes under the gate's own default limit
+#   (j) a custom gate outlasting TICKET_RUN_TEST_GATE_TIMEOUT is red rc=124,
+#       set in env or in the lane-pipe seat config
+#   (k) with no custom gate the tests limit is unchanged: the gate variable
+#       does not widen it
 #
 # Fixture stubs fleet (prelude) and the suites gate; the custom gate is a local
 # stub script. No real ticket, merge, engine, or fleet.
@@ -55,6 +61,7 @@ cat > "$GATE_STUB" <<'GATE'
 #!/usr/bin/env bash
 printf 'worktree=%s\nbase=%s\nargc=%s\nargs=%s\n' "${GATE_WORKTREE:-}" "${GATE_BASE:-}" "$#" "$*" >> "${GATE_CALLS:?}"
 [[ -n ${GATE_OUT_FILE:-} ]] && cat "$GATE_OUT_FILE"
+[[ -n ${GATE_SLEEP:-} ]] && sleep "$GATE_SLEEP"
 exit "${GATE_STUB_RC:-0}"
 GATE
 chmod +x "$GATE_STUB"
@@ -236,5 +243,67 @@ TICKET_RUN_TEST_GATE_CMD='' run_gate "$WORK" "$STATE_H"
 assert_eq "$TICKET_RC" "1" "empty template: run exits 1"
 assert_eq "$(detail_field "$(cat "$STATE_H")" reason)" "test_gate_cmd_not_found" \
   "empty template: detail reason test_gate_cmd_not_found"
+
+# The time limits, simulated at small scale: a copy of the script whose
+# default tests limit is 1s instead of 300s.
+assert_contains "$(cat "$SCRIPT")" 'TICKET_RUN_TEST_GATE_TIMEOUT:-900}' \
+  "custom gate default limit is above a 600s repo gate budget"
+assert_contains "$(cat "$SCRIPT")" $'\nTIMEOUT_TESTS=300\n' "default tests limit stays 300s"
+sed 's/^TIMEOUT_TESTS=300$/TIMEOUT_TESTS=1/' "$SCRIPT" > "$FARM/ticket-run-short.sh"
+assert_contains "$(cat "$FARM/ticket-run-short.sh")" $'\nTIMEOUT_TESTS=1\n' "short-limit copy was built"
+FULL_SCRIPT="$SCRIPT"
+SCRIPT="$FARM/ticket-run-short.sh"
+
+# ---- (i) a gate slower than the default tests limit passes under its own ----
+make_repo gate_slow_ok
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+STATE_I="$TEST_TMP/state-i.json"
+TICKET_RUN_TEST_GATE_CMD="bash $GATE_STUB" GATE_SLEEP=3 run_gate "$WORK" "$STATE_I"
+assert_eq "$TICKET_RC" "0" "slow gate within its limit: run exits 0"
+assert_eq "$(jfield "$(cat "$STATE_I")" terminal)" "merged" "slow gate within its limit: terminal merged"
+
+# ---- (j) a gate that really overruns its limit is red ----
+make_repo gate_overrun
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+STATE_J="$TEST_TMP/state-j.json"
+TICKET_RUN_TEST_GATE_TIMEOUT=1 TICKET_RUN_TEST_GATE_CMD="bash $GATE_STUB" GATE_SLEEP=5 \
+  run_gate "$WORK" "$STATE_J"
+assert_eq "$TICKET_RC" "124" "overrunning gate: run exits 124"
+assert_eq "$(jfield "$(cat "$STATE_J")" terminal)" "red" "overrunning gate: terminal red"
+
+make_repo gate_overrun_config
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+{
+  printf 'STATE=%s\n' "$TEST_TMP/lp-state"
+  printf "TICKET_RUN_TEST_GATE_CMD='bash %s'\n" "$GATE_STUB"
+  printf 'TICKET_RUN_TEST_GATE_TIMEOUT=1\n'
+} > "$LP_CONFIG"
+STATE_J2="$TEST_TMP/state-j2.json"
+(
+  unset TICKET_RUN_TEST_GATE_CMD TICKET_RUN_TEST_GATE_TIMEOUT
+  export LANE_PIPE_CONFIG="$LP_CONFIG"
+  . "$__HERE/scripts/lane-pipe/common.sh"
+  GATE_SLEEP=5 run_gate "$WORK" "$STATE_J2"
+  printf '%s' "$TICKET_RC" > "$TEST_TMP/rc-j2"
+)
+assert_eq "$(cat "$TEST_TMP/rc-j2")" "124" "seat-config limit reaches ticket-run"
+
+# ---- (k) no custom gate: the tests limit is still the default one ----
+make_repo gate_default_limit
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+SLOW_SUITES="$TEST_TMP/slow-suites.js"
+printf 'setTimeout(() => process.exit(0), 3000);\n' > "$SLOW_SUITES"
+FAST_SUITES="$EMPTY_SUITES"
+EMPTY_SUITES="$SLOW_SUITES"
+STATE_L="$TEST_TMP/state-l.json"
+TICKET_RUN_TEST_GATE_TIMEOUT=60 run_gate "$WORK" "$STATE_L"
+EMPTY_SUITES="$FAST_SUITES"
+SCRIPT="$FULL_SCRIPT"
+assert_eq "$TICKET_RC" "124" "no custom gate: default limit still applies"
+assert_eq "$(jfield "$(cat "$STATE_L")" terminal)" "red" "no custom gate: terminal red"
 
 finalize_test

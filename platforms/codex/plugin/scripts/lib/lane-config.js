@@ -229,7 +229,7 @@ function validateConfig(raw) {
           }
         }
       }
-      effectiveTimeouts[key] = { ...(timeouts || { wall: 1200, idle: 300, hard: 14400, closeout: 600 }) };
+      effectiveTimeouts[key] = { ...(timeouts || { wall: 1200, idle: 300, hard: 14400, closeout: 10800 }) };
       if (eng.timeouts) {
         for (const [k, v] of Object.entries(eng.timeouts)) {
           if (TALLOW.has(k)) effectiveTimeouts[key][k] = parseDuration(v);
@@ -318,7 +318,7 @@ function validateConfig(raw) {
       wall: (timeouts && timeouts.wall) || 1200,
       idle: (timeouts && timeouts.idle) || 300,
       hard: (timeouts && timeouts.hard) || 14400,
-      closeout: (timeouts && timeouts.closeout) || 600,
+      closeout: (timeouts && timeouts.closeout) || 10800,
     },
     engines: {},
   };

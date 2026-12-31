@@ -911,6 +911,55 @@ else
   fail "redispatch-test-stub negative control: rc=$rc attempts=$neg_attempts probe='$neg_probe' terminal='$neg_terminal' out=$out"
 fi
 
+# --- Case 4c (01MAZZKQ): ticket-run rc=5 (hot_path, merge waits for the train) is a
+# deferred closeout — no closeout_failed marker, the next run of the same task and
+# branch is admitted, the implementation worktree stays. rc=1 (red) is the control:
+# closeout_failed, and the next run is refused. Real rail + real adapter.
+for tr_rc in 5 1; do
+  w=$(make_world "trrc$tr_rc")
+  write_config "$w"
+  write_stubs "$w"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    c.engines.alpha = { runner: "grok", model: "grok-4.5-lane-a", prefix: "qa", max_parallel: 1, fallback: [] };
+    c.after_run = "'"$SCRIPTS"'/lane-pipe/after-run.sh";
+    fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+  ' "$w/config.json"
+  printf '#!/usr/bin/env bash\necho shipped > deliverable.txt\nexit 0\n' > "$w/bin/grok"
+  chmod +x "$w/bin/grok"
+  printf '#!/usr/bin/env bash\nexit %s\n' "$tr_rc" > "$w/bin/ticket-run-stub.sh"
+  write_real_dispatch_passthrough "$w" alpha alpha-no-second
+  rc=0
+  out=$(run_lane_real "$w" alpha) || rc=$?
+  run_id=$(ls "$w/runs" | grep '^lane-' | head -1)
+  att=$(find "$w/runs/$run_id" -maxdepth 1 -name 'a[0-9]*' -type d | head -1)
+  receipt_status=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).status||""))}catch{}' "$att/after-run.json")
+  adapter=$(cat "$att/after-run.json.adapter.json" 2>/dev/null || true)
+  impl_wt=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.path||j.worktree||""))}catch{}' "$att/impl.json")
+  rc2=0
+  out2=$(run_lane_real "$w" alpha) || rc2=$?
+  refused=no
+  printf '%s' "$out2" | grep -q 'refusing a new attempt' && refused=yes
+  if [ "$tr_rc" = 5 ]; then
+    if [ "$rc" = 0 ] && [ "$receipt_status" = closeout_ok ] && [ "$refused" = no ] \
+      && printf '%s' "$adapter" | grep -q '"status":"deferred"' \
+      && printf '%s' "$adapter" | grep -q '"reason":"hot_path"' \
+      && [ -n "$impl_wt" ] && [ -d "$impl_wt" ]; then
+      pass "ticket-run rc=5: deferred (hot_path), worktree kept, next dispatch admitted"
+    else
+      fail "ticket-run rc=5: rc=$rc receipt=$receipt_status refused=$refused wt=$impl_wt adapter=$adapter out=$out out2=$out2"
+    fi
+  else
+    if [ "$rc" = 3 ] && [ "$receipt_status" = closeout_failed ] && [ "$refused" = yes ] \
+      && printf '%s' "$adapter" | grep -q '"status":"failed_ticket_run"'; then
+      pass "ticket-run rc=1: still closeout_failed, next dispatch refused"
+    else
+      fail "ticket-run rc=1: rc=$rc receipt=$receipt_status refused=$refused adapter=$adapter out=$out out2=$out2"
+    fi
+  fi
+done
+
 # --- Case 5: config refusal — unknown field refuses before any dispatch.
 w=$(make_world badcfg)
 write_config "$w"

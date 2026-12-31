@@ -228,7 +228,7 @@
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_TEST_GATE_CMD  trusted space-split Bash template (like REGATE_CMD),
 #                       replaces the affected-suites gate when set non-empty: the tests
-#                       step runs `timeout $TIMEOUT_TESTS <cmd>` inside the run worktree
+#                       step runs `timeout $TIMEOUT_TEST_GATE <cmd>` inside the run worktree
 #                       with GATE_WORKTREE=<run worktree> and GATE_BASE=<base> in env and
 #                       no argument appended. The template is expanded after both are set,
 #                       so a single-quoted config value may name $GATE_BASE / $GATE_WORKTREE
@@ -240,6 +240,12 @@
 #                       default gate's selection is empty, the run is red (exit 1
 #                       unchanged) and prints one explicit "no test gate configured: ..."
 #                       line on stderr and in the detail.
+#   TICKET_RUN_TEST_GATE_TIMEOUT  seconds the custom gate above may run (positive integer,
+#                       default 900: a repo gate with a 600s budget of its own must fit;
+#                       anything else falls back to 900). Only the custom gate reads it;
+#                       the default affected-suites gate keeps TIMEOUT_TESTS (300s). A
+#                       caller wrapping the whole closeout (lane-launch timeouts.closeout)
+#                       has to be longer than review + this.
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_LAND_HOSTS / TICKET_RUN_LAND_KIND / TICKET_RUN_LAND_NEXT
 #                       when set, forwarded to land-branch as --hosts/--kind/--next for the
@@ -339,6 +345,9 @@ WRITE_OUTBOX_JS="${AUTOPILOT_FLEET_WRITE_OUTBOX_JS:-$SELF_DIR/lib/fleet-write-ou
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
 TIMEOUT_TESTS=300
+# Custom test gate only (TICKET_RUN_TEST_GATE_CMD); see the header.
+TIMEOUT_TEST_GATE="${TICKET_RUN_TEST_GATE_TIMEOUT:-900}"
+[[ "$TIMEOUT_TEST_GATE" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_TEST_GATE" -ge 1 ] || TIMEOUT_TEST_GATE=900
 TIMEOUT_GIT=120
 TIMEOUT_LIVE=300
 
@@ -4142,7 +4151,7 @@ if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /
   # GATE_BASE in env. The default suites gate never runs.
   ( cd "$RUN_WT" && GATE_WORKTREE="$RUN_WT" GATE_BASE="$BASE" \
-      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
+      timeout "$TIMEOUT_TEST_GATE" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
 else
   ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 fi

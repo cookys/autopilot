@@ -588,3 +588,34 @@ test('negative control: without the budget-stop review_exhausted marks, (h) is r
   assert.equal(lineOf(writebackBody(w), 'reason='), 'reason=repair budget exhausted across classes (round 3 is never reserved)', 'mutant (h): the generic cause wins — (h) is red');
   assert.doesNotMatch(writebackBody(w), /MUST-FIX-ONE/, 'mutant (h): the finding never reaches the ticket — (h) is red');
 });
+
+// Fleet-Task 01MB6JTNKB3STZXRV3ZWJ5VD1Q: a FINAL review conclusion wakes the chair with one
+// fleet message; the intermediate repair rounds send nothing. The stub's origin names no
+// owner, so the recipient is the ticket's assignee.
+function wakeRun(w, extraEnv) {
+  const log = path.join(w.root, 'sends.txt');
+  const fleet = path.join(w.rails, 'fleet');
+  const stub = fs.readFileSync(fleet, 'utf8');
+  fs.writeFileSync(fleet, stub.replace('case "$1 $2" in', `if [ "$1" = "send" ]; then printf '%s\\n%s\\n--end--\\n' "$2" "$3" >>"${log}"; exit 0; fi\ncase "$1 $2" in`));
+  const r = runWriter(w, [], { AUTOPILOT_TICKET_RUN_NO_COMMENT: '0', AUTOPILOT_AUTO_REVIEW_STATE_DIR: path.join(w.root, 'wake-state'), ...extraEnv });
+  const sends = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('--end--\n').filter(Boolean) : [];
+  return { ...r, sends };
+}
+
+test('wake (merged): one message, 可收, naming ticket, branch and commit', { timeout: 180000 }, () => {
+  const w = makeWorld('wake-ok-');
+  const r = wakeRun(w, {});
+  assert.equal(r.rc, 0, r.stderr);
+  assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
+  const head12 = git(w.repo, ['rev-parse', 'feat/x']).slice(0, 12);
+  assert.ok(r.sends[0].startsWith(`alpha--seat\n[auto-review] 可收 單 ${TASK} 分支 feat/x\n提交 ${head12}`), r.sends[0]);
+  assert.equal(lastState(r.stdout).terminal, 'merged', 'stdout stays the state record');
+});
+
+test('wake (repair rounds spent): one message for the whole ladder, 要人處理', { timeout: 180000 }, () => {
+  const w = makeWorld('wake-fix-');
+  const r = wakeRun(w, { STUB_VERDICT: 'FIX-THEN-SHIP', STUB_FINDINGS: FIRST_FINDING });
+  assert.notEqual(r.rc, 0);
+  assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
+  assert.ok(r.sends[0].includes('要人處理'), r.sends[0]);
+});

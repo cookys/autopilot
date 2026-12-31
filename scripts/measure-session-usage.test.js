@@ -137,3 +137,104 @@ test('no boundary with usage exits 0; no usage, boundary-without-call, flags and
   assert.equal(run([]).status, 2);
   assert.equal(run([path.join(dir, 'missing.jsonl')]).status, 2);
 });
+
+test('a multi-byte character straddling the 1 MiB chunk boundary is decoded intact', () => {
+  const CHUNK = 1024 * 1024;
+  for (const firstByteOffset of [CHUNK - 1, CHUNK - 2]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+    const file = path.join(dir, 's.jsonl');
+    const firstLine = boundary('2026-12-29T00:01:00Z');
+    const hit = assistant('m1', '邊界模型', '2026-12-29T00:02:00Z', 10, 20, 30);
+    const charAt = Buffer.from(hit, 'utf8').indexOf(Buffer.from('邊', 'utf8'));
+    assert.ok(charAt > 0);
+    // Absolute offset of the first byte of 邊: firstLine + \n + filler + \n + charAt.
+    const fillerLen = firstByteOffset - Buffer.byteLength(firstLine) - 1 - 1 - charAt;
+    assert.ok(fillerLen > 0, `filler length ${fillerLen} must be positive`);
+    fs.writeFileSync(file, firstLine + '\n' + 'x'.repeat(fillerLen) + '\n' + hit + '\n');
+    const r = run([file]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^segment: after_compact$/m);
+    assert.match(r.stdout, /^model: 邊界模型$/m);
+    assert.match(r.stdout, /^timestamp: 2026-12-29T00:02:00Z$/m);
+    assert.match(r.stdout, /^total_input_tokens: 60$/m);
+  }
+});
+
+test('a last line without a trailing newline is still processed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, boundary('2026-12-29T00:01:00Z') + '\n' + assistant('m1', 'tail-model', '2026-12-29T00:02:00Z', 10, 20, 30));
+  const r = run([file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^segment: after_compact$/m);
+  assert.match(r.stdout, /^model: tail-model$/m);
+  assert.match(r.stdout, /^timestamp: 2026-12-29T00:02:00Z$/m);
+  assert.match(r.stdout, /^total_input_tokens: 60$/m);
+});
+
+test('the file is read in chunks, never with fs.readFileSync', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, [
+    boundary('2026-12-30T00:01:00Z'),
+    assistant('m1', 'chunk-model', '2026-12-30T00:02:00Z', 4, 5, 6),
+    '',
+  ].join('\n'));
+  const preload = path.join(dir, 'no-readfile-sync.js');
+  // Throw only for the target file: Node's own module loader also uses
+  // fs.readFileSync while loading the script, and must keep working.
+  fs.writeFileSync(preload, [
+    'const target = process.env.MEASURE_USAGE_TARGET;',
+    'const orig = require("node:fs").readFileSync;',
+    'require("node:fs").readFileSync = function (p, ...rest) {',
+    '  if (p === target) throw new Error("readFileSync must not be called for this file");',
+    '  return orig.call(this, p, ...rest);',
+    '};',
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--require', preload, SCRIPT, file], {
+    encoding: 'utf8',
+    env: { ...process.env, MEASURE_USAGE_TARGET: file },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^segment: after_compact$/m);
+  assert.match(r.stdout, /^model: chunk-model$/m);
+  assert.match(r.stdout, /^total_input_tokens: 15$/m);
+});
+
+test('a missing file keeps the original error message and exit code', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const missing = path.join(dir, 'missing.jsonl');
+  const r = run([missing]);
+  assert.equal(r.status, 2);
+  assert.ok(r.stderr.startsWith(`measure-session-usage: no such path: ${missing}\n`), r.stderr);
+  assert.equal(r.stdout, '');
+});
+
+test('a read error after a successful open exits 2 with "cannot read", not a crash', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, `${assistant('m1', 'x-model', '2026-12-30T00:02:00Z', 1, 2, 3)}\n`);
+  const preload = path.join(dir, 'eio-readsync.js');
+  // Simulate a mid-stream filesystem failure (EIO) only for the target file's fd.
+  fs.writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const target = process.env.MEASURE_USAGE_TARGET;',
+    'const fds = new Set();',
+    'const origOpen = fs.openSync;',
+    'fs.openSync = function (p, ...rest) { const fd = origOpen.call(this, p, ...rest); if (p === target) fds.add(fd); return fd; };',
+    'const origRead = fs.readSync;',
+    'fs.readSync = function (fd, ...rest) {',
+    '  if (fds.has(fd)) { const e = new Error("EIO: i/o error, read"); e.code = "EIO"; throw e; }',
+    '  return origRead.call(this, fd, ...rest);',
+    '};',
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--require', preload, SCRIPT, file], {
+    encoding: 'utf8',
+    env: { ...process.env, MEASURE_USAGE_TARGET: file },
+  });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `measure-session-usage: cannot read ${file}: EIO\n`);
+  assert.equal(r.stdout, '');
+});

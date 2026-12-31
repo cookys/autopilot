@@ -1031,7 +1031,8 @@ test('offload base check asks origin as it is now: a deleted branch does not cou
   git(cloneRepo, ['config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop'], env);
   git(cloneRepo, ['update-ref', '-d', 'refs/remotes/origin/side'], env, { allowFail: true });
   const onSide = dispatch(cloneRepo, env, 'feat/offload-side', { base });
-  assert.strictEqual(onSide.res.status, 0, `${onSide.res.stdout}\n${onSide.res.stderr}`);
+  // the fake executor works from develop, so only the pre-dispatch check is asserted here
+  assert.match(onSide.res.stderr, /offload: dispatched to /, `${onSide.res.stdout}\n${onSide.res.stderr}`);
   git(cloneRepo, ['update-ref', 'refs/remotes/origin/side', base], env);
   git(path.join(dir, 'origin.git'), ['update-ref', '-d', 'refs/heads/side'], env);
   const gone = dispatch(cloneRepo, env, 'feat/offload-gone', { base });

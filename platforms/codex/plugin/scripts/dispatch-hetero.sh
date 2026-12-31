@@ -10133,12 +10133,22 @@ if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; the
 fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"
+# Applies the effort pace-select chose for this seat (ENGINE_CHOICE_JSON's effort field)
+# unless the caller pinned --effort. Shared by pace_cloud_fallback and the default pace
+# block so both honor the pace ranking's effort the same way.
+pace_apply_choice_effort() {
+  [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && [ -n "${ENGINE_CHOICE_JSON:-}" ] || return 0
+  local _pace_effort
+  _pace_effort="$(node -e 'let o; try { o=JSON.parse(process.argv[1]); } catch { process.exit(0); } if (o && typeof o.effort === "string" && o.effort) process.stdout.write(o.effort);' "$ENGINE_CHOICE_JSON" 2>/dev/null || true)"
+  if [ -n "${_pace_effort:-}" ]; then EFFORT="$_pace_effort"; fi
+}
 # Cloud fallback through pace-select (fleet task 01M806DD / 01M7QARG): the local fallback
 # reasons (local_ctx_over, no free slot / shed-local, cn_gate_barred) must not hardcode codex
 # any more — pace-select picks the cloud seat the pace ranking wants to spend, and only a
-# pace failure or empty result falls back to codex. Sets RUNNER/MODEL/ENDPOINT and
-# PACE_CHOICE_JSON (manifest pace_choice), keeps the caller's LOCAL_FALLBACK_JSON reason, and
-# raises LOCAL_CTX_CODEX_FALLBACK so the default pace block below does not run a second time.
+# pace failure or empty result falls back to codex. Sets RUNNER/MODEL/ENDPOINT, EFFORT (via
+# pace_apply_choice_effort when unpinned), and PACE_CHOICE_JSON (manifest pace_choice), keeps
+# the caller's LOCAL_FALLBACK_JSON reason, and raises LOCAL_CTX_CODEX_FALLBACK so the default
+# pace block below does not run a second time.
 pace_cloud_fallback() {
   if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
     printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
@@ -10160,6 +10170,7 @@ pace_cloud_fallback() {
       printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
       return 1
     fi
+    pace_apply_choice_effort
     printf 'actual_engine: %s/%s (requested %s/%s; reason pace_cloud_fallback)\n' "$RUNNER" "$MODEL" "$_req_runner" "$_req_model"
     return 0
   fi
@@ -10950,11 +10961,7 @@ if [ -n "$_ps_parsed" ]; then
   if [ "$MODEL_SUPPLIED" -eq 0 ] && printf '%s' "$MODEL" | grep -qiE 'carbon|argon|astra|fable|opus'; then
     die_precondition "unpinned dispatch never uses an expensive model ($MODEL); pass --model to choose one"
   fi
-  if [ "$EFFORT_EXPLICIT" -eq 0 ] && [ -n "${ENGINE_CHOICE_JSON:-}" ]; then
-    _ps_effort="$(node -e 'let o; try { o=JSON.parse(process.argv[1]); } catch { process.exit(0); } if (o && typeof o.effort === "string" && o.effort) process.stdout.write(o.effort);' "$ENGINE_CHOICE_JSON" 2>/dev/null || true)"
-    [ -n "${_ps_effort:-}" ] && EFFORT="$_ps_effort"
-    unset _ps_effort
-  fi
+  pace_apply_choice_effort
 fi
 # Capacity admission runs only for implicit selections. Keep pace-select's
 # chosen seat first, then its already-ranked known candidates as fallbacks.

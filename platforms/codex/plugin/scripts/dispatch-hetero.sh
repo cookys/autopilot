@@ -848,15 +848,16 @@ _digest_lock_note() {
 }
 # _digest_node_note <where> <rc> <errfile> — record a node abort (>=128, e.g. a
 # double-free on a still-written pipe) while parsing a lock list. A sub-128 rc is
-# an ordinary parse failure and stays silent. Only the last 3 errfile lines,
-# printable characters only, their final 300 bytes, reach the note: never the lock
-# list itself and never an environment value.
+# an ordinary parse failure and stays silent. Only errfile lines that open with a known
+# libc / node / V8 abort message reach the note (last 3, printable, final 300 bytes); any
+# other stderr text is dropped, so a preload's own output cannot land in the record.
 _digest_node_note() {
   local _nn_rc="${2:-0}" _nn_msg=""
+  local _nn_known='^(node: \.\./|double free or corruption|free\(\): |malloc\(\): |malloc_consolidate\(\): |munmap_chunk\(\): |corrupted (size|double-linked)|terminate called|FATAL ERROR: |# (Fatal|Check failed)|\*\*\* stack smashing)'
   case "$_nn_rc" in ''|*[!0-9-]*) return 0 ;; esac
   [ "$_nn_rc" -ge 128 ] || return 0
   if [ -n "${3:-}" ] && [ -f "$3" ]; then
-    _nn_msg="$(tail -n 3 -- "$3" 2>/dev/null | tr '\n' ' ' | tr -cd '\11\40-\176' | tail -c 300)" || _nn_msg=""
+    _nn_msg="$(grep -aE "$_nn_known" -- "$3" 2>/dev/null | tail -n 3 | tr '\n' ' ' | tr -cd '\11\40-\176' | tail -c 300)" || _nn_msg=""
   fi
   _nn_msg=$(printf '%s' "$_nn_msg" | sed -e 's/[[:space:]]*$//' 2>/dev/null) || true
   _digest_lock_note "node aborted at $1 (rc $_nn_rc): $_nn_msg"

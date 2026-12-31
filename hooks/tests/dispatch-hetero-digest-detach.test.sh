@@ -638,6 +638,7 @@ RUNS="$RUNS_SAVE"; export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS"
 T2="$T/fn"; mkdir -p "$T2"
 awk '
   /^_digest_lock_note\(\) \{/    { p = 1 }
+  /^_digest_node_note\(\) \{/    { p = 1 }
   /^_digest_lock_release\(\) \{/ { p = 1 }
   p { print }
   p && /^}/ { p = 0 }
@@ -813,6 +814,7 @@ SCRIPT_UNDER_TEST="$SUT_SAVE"; rm -f "$mut"
 mutate 'v.push(process.argv[2]);' ''
 awk '
   /^_digest_lock_note\(\) \{/    { p = 1 }
+  /^_digest_node_note\(\) \{/    { p = 1 }
   /^_digest_lock_release\(\) \{/ { p = 1 }
   p { print }
   p && /^}/ { p = 0 }

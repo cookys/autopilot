@@ -2424,17 +2424,37 @@ nv_stderr_tail() {
 }
 
 # dispatch_usage/1 ledger row for this review run (never affects the result or the exit code; lib/dispatch-usage.js).
+# Route-table ledger line for this review (never affects the result or the exit code):
+# the table engine actually used -> describe(); a table that set engines but was not
+# used -> fallback naming the caller-specified runner:model; no usable table -> its
+# own fallback describe(). Helper failure -> 備援（讀不到）.
+review_route_model_source() {
+  local _ms
+  _ms="$(node -e '
+try {
+  const rt = require(process.argv[1]);
+  const r = rt.lookup("review");
+  const used = Array.isArray(r.engines) && r.engines.some((e) => e && e.runner === process.argv[2] && e.model === process.argv[3]);
+  if (used) process.stdout.write(rt.describe(r));
+  else if (r.source !== "fallback" && Array.isArray(r.engines) && r.engines.length) process.stdout.write(`模型來源=備援（呼叫端另指定 ${process.argv[2]}:${process.argv[3]}）`);
+  else process.stdout.write(rt.describe(r || { source: "fallback", note: "讀不到" }));
+} catch { process.stdout.write("模型來源=備援（讀不到）"); }
+' "$_REVIEW_SELF_DIR/lib/route-table.js" "${RUNNER:-}" "${MODEL:-}" 2>/dev/null || true)"
+  printf '%s' "${_ms:-模型來源=備援（讀不到）}"
+}
 record_dispatch_usage_start() {
   REVIEW_USAGE_STARTED=1
   node "$_REVIEW_SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-reviewer}" \
     --run-id "${REVIEW_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
     --started-at "${REVIEW_STARTED_EPOCH:-}" --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" \
+    --model-source "$(review_route_model_source)" \
     --provider-session-id "${CHILD_SESSION_ID:-}" || true
 }
 record_dispatch_usage() {
   printf '%s' "$1" | node "$_REVIEW_SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "${AUTOPILOT_DISPATCH_ROLE:-reviewer}" \
     --run-id "${REVIEW_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
     --started-at "${REVIEW_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
+    --model-source "$(review_route_model_source)" \
     --provider-session-id "${CHILD_SESSION_ID:-}" || true
 }
 

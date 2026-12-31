@@ -7448,7 +7448,7 @@ for (const surface of SURFACES) {
     }
     // Every width from 60 to 130: the 用量 tab is drawn exactly where usageTabFits says; the row ends in the registered `›` Button exactly when a tab is missing (用量, or forge although a request was timed);
     // forge, once drawn, stays drawn. The widths of the speed view and the recent table are those of before the 用量 tab (the next test pins them).
-    test('tab row: the 用量 tab and forge leave the row where there is no room, and a `›` Button ends the row exactly then; at 90 columns and up forge is drawn and there is no `›` (' + loc + ', ' + surface + ')', async ($, on) => {
+    test('tab row: the 用量 tab and forge leave the row where there is no room, and a `›` Button ends the row exactly then; at 91 columns (en) / 83 columns (zh-TW) and up the 用量 tab is drawn and there is no `›` (' + loc + ', ' + surface + ')', async ($, on) => {
       await timed($, on)
       const rows: string[] = []
       let forgeFrom = -1

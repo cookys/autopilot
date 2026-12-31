@@ -67,6 +67,25 @@ test('reason falls back to the status string when the result carries no error', 
 });
 test('dirty main checkout is reported and does not block dispatch', t => { const f = fixture(t, ['committed']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'dirty\n'); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /主 checkout 有未提交變更（\d+ 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工/); assert.equal(f.calls().length, 1); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
+test('idle stop says so as the reason; cleanup notes are never the failure reason', t => {
+  // Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the rail's lock cleanup prints last on stderr, and that line was
+  // reported as why the attempt failed and handed to the next engine.
+  const note = 'digest-lock: could not verify holder of digest:X; leaving lock untouched (list query failed or the row is not ours)';
+  const run = (body) => {
+    const f = fixture(t, ['sleep', 'committed']);
+    const rail = path.join(f.root, 'rail-note.sh');
+    fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\n${body}\n`);
+    const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '1200' }, encoding: 'utf8', timeout: 15000 });
+    return { r, prompt: fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8') };
+  };
+  const ok = `printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'`;
+  const idle = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then trap 'echo "${note}" >&2; exit 143' TERM; sleep 8 & wait; fi\n${ok}`);
+  assert.equal(idle.r.status, 0, idle.r.stdout + idle.r.stderr);
+  assert.match(idle.prompt, /## 上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/);
+  assert.doesNotMatch(idle.prompt, /digest-lock/);
+  const died = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then echo 'engine exploded' >&2; echo '${note}' >&2; echo 'digest-lock: could not release digest:X; the TTL expires it' >&2; exit 1; fi\n${ok}`);
+  assert.match(died.prompt, /## 上次失敗原因（換引擎重派）\nengine exploded\n/);
+});
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
 test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });

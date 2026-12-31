@@ -206,13 +206,17 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   for (const line of lines) { try { const obj = JSON.parse(line); if (obj && typeof obj === 'object' && !Array.isArray(obj)) result = obj; } catch {} }
   const logText = fs.readFileSync(log, 'utf8');
   try { const manifests = [...logText.matchAll(/\bmanifest=([^\s]+)/g)]; if (manifests.length) worktree = JSON.parse(fs.readFileSync(manifests.at(-1)[1], 'utf8')).worktree || worktree; } catch {}
-  const stderr = logText.trim().split('\n').filter(Boolean).at(-1) || '';
+  // The rail's lock-release notes print on the way out, after whatever actually went wrong.
+  const cleanupNote = /^digest-lock: (could not (verify holder|release) |\S+ is no longer held )/;
+  const stderr = logText.trim().split('\n').filter(l => l && !cleanupNote.test(l)).at(-1) || '';
   const status = idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
   worktree = result?.worktree || worktree;
   // The reason is NEVER empty (01MB34Q1 item 5): a result without `error` may still
   // carry `boundary_reason` (emit_result's boundary_rejected field); with neither and
   // an empty log the status string itself is the reason.
-  const reason = result?.error || result?.boundary_reason || stderr || status;
+  // Stopped by this entry for idleness: that is the reason, whatever the dying rail printed.
+  const idleMinutes = Number((Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000) / 60000).toFixed(2));
+  const reason = idle ? `${idleMinutes} 分鐘沒改動` : result?.error || result?.boundary_reason || stderr || status;
   fleet('end', engine, o, childName, status);
   return { engine: engine.name, runner: engine.runner, model: engine.model, status, reason, worktree, result: result || {}, signal };
 }

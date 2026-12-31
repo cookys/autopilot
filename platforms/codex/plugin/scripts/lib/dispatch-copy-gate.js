@@ -202,7 +202,6 @@ function hasGitLock(gitDir) {
         continue;
       }
       if (!entry.isDirectory()) continue;
-      if (path.basename(current) === 'objects' && /^[0-9a-f]{2}$/.test(entry.name)) continue;
       stack.push(path.join(current, entry.name));
     }
   }

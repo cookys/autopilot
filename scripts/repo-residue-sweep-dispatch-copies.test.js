@@ -694,3 +694,12 @@ test('apply keeps a copy with a symlinked directory inside .git', (t) => {
     fs.symlinkSync(target, path.join(dir, '.git', 'refs', 'heads', 'linked'));
   }, ['git_locked']);
 });
+
+test('apply keeps a copy with a symlinked directory inside .git/objects/<2-hex>', (t) => {
+  assertApplyKeeps(t, ({ dir, scanRoot }) => {
+    const target = path.join(scanRoot, '..', 'linked-refs');
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(path.join(dir, '.git', 'objects', 'ab'), { recursive: true });
+    fs.symlinkSync(target, path.join(dir, '.git', 'objects', 'ab', 'linked'));
+  }, ['git_locked']);
+});

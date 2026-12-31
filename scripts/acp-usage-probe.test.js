@@ -139,8 +139,14 @@ function alive(pid) {
   try { return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
 }
 
+// 'term' signals its parent: run it only where this account's systemd is out of sight
+// (scripts/isolated-run.sh: own pid namespace), so a wrong parent can never be the account.
+const SYSTEMD_VISIBLE = fs.readdirSync('/proc').some((d) => {
+  try { return /^\d+$/.test(d) && fs.statSync(`/proc/${d}`).uid === process.getuid() && fs.readFileSync(`/proc/${d}/comm`, 'utf8') === 'systemd\n'; } catch { return false; }
+});
+
 for (const [mode, status] of [['ok', 0], ['fail', 1], ['timeout', 1], ['term', 143]]) {
-  test(`probe runs opencode in a per-run data home and removes it (${mode})`, (t) => {
+  test(`probe runs opencode in a per-run data home and removes it (${mode})`, { skip: mode === 'term' && SYSTEMD_VISIBLE ? 'needs scripts/isolated-run.sh' : false }, (t) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-usage-probe-test-'));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
     const home = path.join(tmp, 'home');

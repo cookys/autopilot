@@ -438,7 +438,9 @@ test('local seats whose endpoint cannot be made ready are dropped before the run
   const f = fixture(t); delete f.env.DISPATCH_ENTRY_PROBE;
   for (const n of ['QWEN4_35B_LOCAL', 'LLMGW', 'GLM_LOCAL', 'QWEN_LOCAL']) f.env[`AUTOPILOT_ENDPOINT_${n}_URL`] = 'http://127.0.0.1:9';
   const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /不可用：endpoint not ready/);
+  // Without a gateway token the resolver answers 'endpoint not ready'; with one it is ready and the probe
+  // itself is refused on port 9 ('unreachable'). Both drop the seat; the assertions below are the behaviour.
+  assert.match(r.stdout, /不可用：(endpoint not ready|unreachable)/);
   assert.equal(f.calls().length, 1); assert.doesNotMatch(f.calls()[0], /--runner local|--endpoint \S*(local|llmgw)/);
 });
 // Scratch-residue tests: the entry allocates its scratch directory under lib/test-tmp's tmpBase(),

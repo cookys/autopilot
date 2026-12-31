@@ -1671,6 +1671,14 @@ fi
 if [[ -n "$PACK_FILE" ]]; then
   [[ -f "$PACK_FILE" && -r "$PACK_FILE" ]] || die_precondition "--pack-file must be a readable regular file"
 fi
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。三個輸入檔路徑都查（沒給的略過）；命中走既有前置失敗（error 含路徑）。
+for _osp_f in "${DIFF_FILE:-}" "${SPEC_FILE:-}" "${PACK_FILE:-}"; do
+  [ -n "$_osp_f" ] || continue
+  _osp_msg="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$_osp_f" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$_osp_f}"
+done
+unset _osp_f _osp_msg
 # Blind-evidence gate (four-layer K1, references/four-layer-design.md): the assembled
 # reviewer payload (spec + pack — the surfaces an orchestrator could launder implementer
 # narrative through) must carry obligations/receipts, never completion claims. Fail closed;

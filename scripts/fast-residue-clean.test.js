@@ -282,6 +282,24 @@ keepTest('nested repo is kept', (base) => {
   return c;
 });
 
+// Ignored build dirs pass the cleanliness check, so only the nested-repo check can keep the clone.
+for (const [what, linked] of [['objects', 'objects'], ['refs', 'refs'], ['dangling objects', 'objects']]) {
+  test(`nested bare repo with symlinked ${what} is kept`, (t) => {
+    const base = makeBase(t);
+    const c = clone(base, 'outer');
+    const inner = path.join(c, 'target', 'salvage.git');
+    fs.mkdirSync(path.dirname(inner));
+    git(['init', '--bare', '-b', 'main', inner], c);
+    const store = path.join(base.base, `store-${linked}`);
+    fs.renameSync(path.join(inner, linked), store);
+    fs.symlinkSync(what.startsWith('dangling') ? `${store}-gone` : store, path.join(inner, linked));
+    fs.appendFileSync(path.join(c, '.git', 'info', 'exclude'), 'target/\n');
+    const { list } = runCleanDelete(base, [], {}, t);
+    assert.equal(fs.existsSync(inner), true, 'inner repo must survive --delete');
+    assert.equal(list.find((e) => e.path === c)?.reason, 'nested-repo');
+  });
+}
+
 keepTest('unreadable remote is kept as unknown', (base) => {
   const c = clone(base, 'clone1');
   git(['remote', 'set-url', 'origin', path.join(base.remoteDir, 'missing.git')], c);

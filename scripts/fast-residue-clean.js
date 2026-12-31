@@ -101,6 +101,14 @@ function lstatOrNull(p) { try { return fs.lstatSync(p); } catch { return null; }
 function isFile(p) { const s = lstatOrNull(p); return Boolean(s && s.isFile()); }
 function isDir(p) { const s = lstatOrNull(p); return Boolean(s && s.isDirectory()); }
 function readTextOrNull(p) { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } }
+// A bare repo is HEAD plus objects and refs. Each of the two may be a symlink
+// (even a dangling one); missing that reads salvaged data as plain files.
+function isBareRepo(dir) {
+  const dirOrLink = (p) => { const s = lstatOrNull(p); return Boolean(s && (s.isDirectory() || s.isSymbolicLink())); };
+  const head = lstatOrNull(path.join(dir, 'HEAD'));
+  return Boolean(head && (head.isFile() || head.isSymbolicLink()))
+    && dirOrLink(path.join(dir, 'objects')) && dirOrLink(path.join(dir, 'refs'));
+}
 function safeRealpath(p) { try { return fs.realpathSync(p); } catch { return null; } }
 function inside(parent, child) {
   const rel = path.relative(parent, child);
@@ -222,7 +230,7 @@ function discover(root) {
         } else found.push({ path: p, type: 'other', reason: 'unrecognized' });
       } else if (dotgit && dotgit.isDirectory()) {
         found.push({ path: p, type: 'clone', gitDir: path.join(p, '.git'), commonDir: path.join(p, '.git'), mainRepo: null });
-      } else if (isFile(path.join(p, 'HEAD')) && isDir(path.join(p, 'objects')) && isDir(path.join(p, 'refs'))) {
+      } else if (isBareRepo(p)) {
         found.push({ path: p, type: 'bare', gitDir: p, commonDir: p, mainRepo: null });
       }
       visit(p);
@@ -267,8 +275,8 @@ function hasNestedRepo(candidate) {
       if (!ent.isDirectory()) continue;
       if (ent.name === '.git') continue;
       const g = lstatOrNull(path.join(p, '.git'));
-      if (g && (g.isFile() || g.isDirectory())) { nested = true; return; }
-      if (isFile(path.join(p, 'HEAD')) && isDir(path.join(p, 'objects')) && isDir(path.join(p, 'refs'))) { nested = true; return; }
+      if (g && (g.isFile() || g.isDirectory() || g.isSymbolicLink())) { nested = true; return; }
+      if (isBareRepo(p)) { nested = true; return; }
       rec(p);
     }
   };

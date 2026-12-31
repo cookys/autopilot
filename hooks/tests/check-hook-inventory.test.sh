@@ -326,4 +326,19 @@ node "$SCRIPT_A" --help 2>&1 | grep -q -- '--against' \
 node "$SCRIPT_A" --bogus >/dev/null 2>&1
 assert_eq "2" "$?" "wiring: an unknown arg is still exit 2"
 
+# 19g. the shipped wiring against itself is green. knowledge-start lives inside
+#      subagent-start-chain.js, so asking for hooks/knowledge-start.js would stop every train.
+OUT="$(node "$REPO_ROOT/scripts/check-hook-inventory.js" --against "$REPO_ROOT" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "wiring: this repo against itself exits 0"
+
+# 19h. only the inline member is exempt: another member of the same chain still needs its file.
+IBODY='{ "hooks": { "SubagentStart": [ { "matcher": "*", "hooks": [
+  { "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js alpha knowledge-start" } ] } ] } }'
+make_tree "$WIRE/ia" "$IBODY" hooks/subagent-start-chain.js hooks/alpha.js
+make_tree "$WIRE/ib" "$IBODY" hooks/subagent-start-chain.js
+OUT="$(node "$WIRE/ia/scripts/check-hook-inventory.js" --against "$WIRE/ib" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "wiring: a missing non-inline chain member exits 1"
+assert_contains "$OUT" "hooks/alpha.js" "wiring: the missing non-inline member is named"
+assert_not_contains "$OUT" "hooks/knowledge-start.js" "wiring: the inline member is not asked for"
+
 finalize_test

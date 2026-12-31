@@ -331,6 +331,11 @@ const PLUGIN_ROOT_PATH_RE = /(?:\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT)\/
 // of which the chain loads as hooks/<stem>.js.
 // A command that cannot be read, or that names the variable but yields no file, is reported
 // rather than skipped: a silently skipped command is wiring nobody checked.
+// A member that lives inside its chain script has no hooks/<stem>.js; the chain file itself is
+// already read out of the command. Older versions carry the same member, so the list is here
+// and not read from either tree.
+const INLINE_CHAIN_MEMBERS = { 'subagent-start-chain': ['knowledge-start'] };
+
 function commandFiles(cmd) {
   const files = new Set();
   const unwrapped = unwrapHookCommand(cmd);
@@ -342,7 +347,8 @@ function commandFiles(cmd) {
   let chain = null;
   try { chain = parseChainCommand(unwrapped); }
   catch (e) { return { files, error: `chain command cannot be parsed: ${e.message}` }; }
-  if (chain) for (const stem of chain.members) files.add(`${HOOKS_DIR_REL}/${stem}.js`);
+  const inline = (chain && INLINE_CHAIN_MEMBERS[chain.chain]) || [];
+  if (chain) for (const stem of chain.members) if (!inline.includes(stem)) files.add(`${HOOKS_DIR_REL}/${stem}.js`);
   return { files, error: null };
 }
 

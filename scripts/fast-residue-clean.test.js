@@ -732,17 +732,36 @@ test('an unreadable alternates file still keeps everything (unknown victim)', { 
   assert.equal(fs.existsSync(c), true);
 });
 
-test('--skip-unreadable-foreign-procs: unreadable foreign process is skipped and counted, its command line is not', (t) => {
+function ageTree(dir, hours) {
+  const at = new Date(Date.now() - hours * 3600000);
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) ageTree(p, hours); else fs.lutimesSync(p, at, at);
+  }
+  fs.utimesSync(dir, at, at);
+}
+
+test('--skip-unreadable-foreign-procs-under: only under that dir, idle 24h, and never when the path is mentioned', { skip: asRoot }, (t) => {
   const uid = process.getuid() + 1;
-  for (const [cmdPath, deleted] of [[false, 1], [true, 0]]) {
+  const cases = [
+    { name: 'old and under', deleted: 1 },
+    { name: 'written recently', hours: 2, deleted: 0 },
+    { name: 'outside the dir', under: 'elsewhere', deleted: 0 },
+    { name: 'command line names it', cmd: true, deleted: 0 },
+    { name: 'cwd inside it', cwd: true, deleted: 0 },
+    { name: 'flag absent', flag: false, deleted: 0 },
+  ];
+  for (const k of cases) {
     const base = makeBase(t);
     const c = clone(base, 'clone1');
+    ageTree(c, k.hours ?? 30);
     const fix = makeProcFixture(t, { uids: { 4300: uid } });
-    fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00' + (cmdPath ? c + '\x00' : ''), cwd: '/', root: '/', exe: '/bin/job', fdMode: asRoot ? null : 0o000 });
-    const { summary } = runCleanDelete(base, ['--skip-unreadable-foreign-procs'], fix.env, t);
-    assert.equal(summary.deleted, deleted);
-    assert.equal(fs.existsSync(c), deleted === 0);
-    if (!cmdPath && !asRoot) assert.equal(summary.foreignProcsSkipped, 1);
+    fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00' + (k.cmd ? c + '\x00' : ''), cwd: k.cwd ? c : '/', root: '/', exe: '/bin/job', fdMode: 0o000 });
+    const flag = k.flag === false ? [] : ['--skip-unreadable-foreign-procs-under', k.under ? path.join(base.base, k.under) : base.scanRoot];
+    const { summary } = runCleanDelete(base, flag, fix.env, t);
+    assert.equal(summary.deleted, k.deleted, k.name);
+    assert.equal(fs.existsSync(c), k.deleted === 0, k.name);
+    if (k.deleted) assert.equal(summary.foreignProcsSkipped, 1);
   }
 });
 

@@ -4,12 +4,14 @@
 // Usage:
 //   node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]...
 //     [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>]
-//     [--remote-dir <dir>]... [--skip-unreadable-foreign-procs]
+//     [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...
 //
-// --skip-unreadable-foreign-procs: on a shared host a non-root run can never
-// read the cwd/fd/maps of other users' processes, so by default nothing is ever
-// eligible. With this flag such a process is judged by its command line only.
-// The summary reports how many were skipped (foreignProcsSkipped).
+// --skip-unreadable-foreign-procs-under <dir> (PM ruling, 01MB2KGM): on a shared
+// host a non-root run can never read the fd/maps of other users' processes, so by
+// default nothing is ever eligible. For candidates under <dir> that nobody wrote
+// for 24 hours, such a process is judged only by what is readable (command line,
+// cwd, root, exe); any mention of the path still keeps the item. Everywhere else
+// the default holds. The summary reports how many were skipped (foreignProcsSkipped).
 //
 // Default is list-only. Only --delete removes anything. Every check that
 // errors, times out, is unreadable, or has an unexpected format keeps the
@@ -38,10 +40,10 @@ const SKIP_DIRS = new Set(['node_modules', '.codex', '.gemini', '.ssh', '.git'])
 const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock', 'shallow', 'info/grafts'];
 const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
 const HEX40 = /^[0-9a-f]{40}$/;
-const foreignProcs = { skipUnreadable: false, skipped: new Set() };
+const foreignProcs = { under: [], minIdleMin: 24 * 60, skipped: new Set() };
 
 function usage() {
-  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs]\n');
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...\n');
   process.exit(2);
 }
 
@@ -54,7 +56,7 @@ function parseArgs(argv) {
     else if (a === '--borrow-root') opts.borrowRoots.push(need());
     else if (a === '--remote-dir') opts.remoteDirs.push(need());
     else if (a === '--delete') opts.delete = true;
-    else if (a === '--skip-unreadable-foreign-procs') foreignProcs.skipUnreadable = true;
+    else if (a === '--skip-unreadable-foreign-procs-under') foreignProcs.under.push(path.resolve(need()));
     else if (a === '--min-idle-min') { const n = Number(need()); if (!Number.isFinite(n) || n < 0) usage(); opts.minIdleMin = n; }
     else if (a === '--audit') opts.audit = need();
     else if (a === '--only') opts.only = need();
@@ -623,6 +625,7 @@ function blocks(pid) {
 }
 
 function checkInUse(cand) {
+  let lenient = null; // decided once per call, only when a foreign process is unreadable
   let pids = [];
   try { pids = fs.readdirSync(procRoot()).filter((n) => /^\d+$/.test(n)).map(Number); }
   catch { return { ok: false, reason: 'unknown:proc' }; }
@@ -656,9 +659,10 @@ function checkInUse(cand) {
       return null;
     };
     if (st && uidOf(pid, st) !== uid) {
-      // null = carry on (--skip-unreadable-foreign-procs), otherwise fail closed.
+      // null = carry on (--skip-unreadable-foreign-procs-under), otherwise fail closed.
       const unknownForeign = () => {
-        if (!foreignProcs.skipUnreadable) return { ok: false, reason: 'unknown:in-use-proc' };
+        if (lenient === null) lenient = foreignProcs.under.some((d) => d !== cand.path && inside(d, cand.path)) && checkIdle(cand, foreignProcs.minIdleMin).ok;
+        if (!lenient) return { ok: false, reason: 'unknown:in-use-proc' };
         foreignProcs.skipped.add(pid);
         return null;
       };

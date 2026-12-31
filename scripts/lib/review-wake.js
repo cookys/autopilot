@@ -195,7 +195,9 @@ function notifyInner(req, env) {
     }), { flag: 'wx' });
   } catch (e) {
     if (e && e.code === 'EEXIST') return { sent: false, reason: 'already_sent' };
-    return { sent: false, reason: `state unwritable: ${oneLine(e && e.message).slice(0, 120) || 'unknown'}` };
+    const reason = `state unwritable: ${oneLine(e && e.message).slice(0, 120) || 'unknown'}`;
+    process.stderr.write(`review-wake: not sent for ${task}: ${reason}\n`);
+    return { sent: false, reason };
   }
 
   // Drop the claim and say so on stderr: nothing was delivered, so a later run may try again.
@@ -229,6 +231,7 @@ function notifyInner(req, env) {
   if (res && res.status != null && !/timed out/i.test(error)) {
     return release(`send refused (${error}) to ${to}: claim dropped, a later run may retry`);
   }
+  process.stderr.write(`review-wake: send outcome unknown (${error}) to ${to} for ${task}: claim kept, not resent\n`);
   return { sent: false, reason: `send outcome unknown: ${error}`, to };
 }
 
@@ -237,7 +240,9 @@ function notify(req, env = process.env) {
   try {
     return notifyInner(req || {}, env || process.env);
   } catch (e) {
-    return { sent: false, reason: `error: ${oneLine(e && e.message) || 'unknown'}` };
+    const reason = `error: ${oneLine(e && e.message) || 'unknown'}`;
+    process.stderr.write(`review-wake: not sent: ${reason}\n`);
+    return { sent: false, reason };
   }
 }
 

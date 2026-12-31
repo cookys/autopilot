@@ -67,6 +67,7 @@ const WHITELIST = {
   'hooks/subagent-start-chain.js': 2, // stateDir() in-process reader; member spawn child env
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
+  'hooks/waiting-on-remind.js': 2, // detached showcase-handin child env (override and default spawn); the child's stdout/stderr are ignored
   'hooks/_shared/seat-cap.js': 8, // seat lookups read single keys through env || process.env fallbacks (test seams); notifyPatrol()/isNeverAskSeat() take it as an in-process argument; one is the env of the re-exec of the same hook
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
@@ -94,7 +95,7 @@ const WHITELIST = {
   'hooks/depth0-delegate-gate.js': 2, // classEventsEnv()/liveRoots() take it as an in-process argument (telemetry + live-checkout roots)
   'hooks/fleet-task-now.js': 1, // local `const env = process.env` alias; the AUTOPILOT_FLEET_TASK_NOW read goes through it
   'hooks/lib/deferred-clear.js': 1, // seat-auto-restart hasRunningBackgroundWork() takes it as an in-process argument
-  'hooks/session-start.js': 3, // runFleetTmuxEnv() child env; two pm-resume resolveSeat() calls (recent-hint block + auto-restart seat tracking) take it as an in-process argument
+  'hooks/session-start.js': 4, // runFleetTmuxEnv() and readFleetPmInterim() (pm-interim.sh) child env; two pm-resume resolveSeat() calls (recent-hint block + auto-restart seat tracking) take it as an in-process argument
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

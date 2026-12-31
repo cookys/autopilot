@@ -3151,14 +3151,10 @@ review_manifest_finalize() {
 # a second review of the same fleet_task+head while one is in flight or one
 # already returned a verdict; a new head after a fix still dispatches.
 # AUTOPILOT_REVIEW_INFLIGHT_GUARD=0 disables (test seam only).
-# The suite sandbox lives under .../autopilot-tests-<uid>/ (hooks/tests/lib.sh) and pins one
-# fixture fleet_task + head; repeated fixture reviews in that sandbox are test scenarios, not
-# duplicate production dispatches, so the guard does not run there.
 if [ "${AUTOPILOT_REVIEW_INFLIGHT_GUARD:-1}" != "0" ] \
    && [ "${AUTOPILOT_DISPATCH_MANIFEST:-1}" != "0" ] \
    && [ -n "${REVIEW_FLEET_TASK_ID:-}" ] \
-   && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure \
-   && [[ "$RUNS_DIR_ENSURED" != *"/autopilot-tests-"* ]]; then
+   && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
   _guard_head="${HEAD_SHA:-${HEADLOCK_CALLER_HEAD:-}}"
   [ -n "$_guard_head" ] || _guard_head="$(git rev-parse HEAD 2>/dev/null || true)"
   if [ -n "$_guard_head" ]; then

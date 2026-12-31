@@ -137,3 +137,16 @@ test('the default list does not override a model the caller named; the record sa
     assert.match(res.stderr, /模型來源=備援（保留呼叫端指定的 sonnet/);
   } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
 });
+
+test('a model-less dispatch without a table records its model source in the usage ledger', () => {
+  for (const extra of [{}, { ANTHROPIC_MODEL: 'qwen4-a3b' }]) {
+    const xdg = fresh();
+    try {
+      const env = { ...makeEnv(xdg), AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off', ...extra };
+      run({ tool_name: 'Agent', tool_use_id: 'toolu_src', cwd: xdg, tool_input: { subagent_type: 'general-purpose', prompt: brief('reviewer') } }, env);
+      const file = fs.readdirSync(env.AUTOPILOT_STATE_DIR).find((f) => /^dispatch-usage-\d+\.jsonl$/.test(f));
+      const row = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_STATE_DIR, file), 'utf8').trim().split('\n').pop());
+      assert.match(String(row.model_source), /模型來源=備援/);
+    } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+  }
+});

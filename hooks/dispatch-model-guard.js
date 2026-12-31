@@ -1296,7 +1296,7 @@ try {
     if (!chairIsClaude()) {
       const pin = inheritForNonClaudeChair(toolInput);
       if (pin) {
-        recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+        recordAgentDispatchUsage(input, toolInput, promptAbsent, null, null, routeDecision.line);
         if (mainSeatIsNonClaude()) advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
         const pinMsg = advisories.join('\n');
         if (pinMsg) process.stderr.write(pinMsg + '\n');
@@ -1312,14 +1312,14 @@ try {
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
     if (mainSeatIsNonClaude()) {
-      recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+      recordAgentDispatchUsage(input, toolInput, promptAbsent, null, null, routeDecision.line);
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
       const pinMsg = advisories.join('\n');
       process.stderr.write(pinMsg + '\n');
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: withoutModel(toolInput), additionalContext: pinMsg } })}\n`);
       process.exit(0);
     }
-    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
+    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route, routeDecision.line);
     // Any model-less dispatch that lands on the sonnet default (role file found
     // without a model, role file missing, built-in type, unsafe name) is a real
     // change from "no model": one unified line, whichever case it was.
@@ -1349,7 +1349,7 @@ try {
     checkReportCapRule(promptLocal, advisories, input);
     applyCpRoute(promptLocal, 'inherit', advisories, config.mode);
     flushDenials();
-    recordAgentDispatchUsage(input, toolInput, promptLocal, null);
+    recordAgentDispatchUsage(input, toolInput, promptLocal, null, null, routeDecision.line);
     advisories.push(`本地模型席：子代理模型 ${modelRaw} 改用 inherit（主模型）`);
     const localMsg = advisories.join('\n');
     process.stderr.write(localMsg + '\n');

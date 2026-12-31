@@ -1869,11 +1869,11 @@ assert_not_contains "$out" "size_requires_plan" 'pin-size(S): a pinned S ticket 
 # Negative control: dropping only the pinned-path application lets the L and 30-minute pins through.
 MUT_PIN_DIR="$TEST_TMP/mutant-pin-scripts"; mkdir -p "$MUT_PIN_DIR"
 for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_PIN_DIR/$(basename "$f")"; done
-rm -f "$MUT_PIN_DIR/dispatch-refill.sh"
-sed 's/PINNED_PICK_SKIP: same size_requires_plan/PINNED_PICK_SKIP_DISABLED: same size_requires_plan/; s/pinned_skip="$(refill_pick_skip_from_show "$pinned_json")"/pinned_skip="ok"/' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_PIN_DIR/dispatch-refill.sh"
-if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_PIN_DIR/dispatch-refill.sh"; then
-  fail 'pin-neg: mutation anchor missed (pinned_skip refill_pick_skip_from_show)'
-fi
+# ownHeld is set by the pinned entry alone, so this drops the pick skips for pins and leaves the queue pick intact.
+rm -f "$MUT_PIN_DIR/lib"; cp -r "$REPO_ROOT/scripts/lib" "$MUT_PIN_DIR/lib"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_PIN_DIR/lib/dispatch-eligibility.js" \
+  's/const skip = refillPickSkip(/const skip = c.ownHeld === true ? null : refillPickSkip(/' \
+  || fail 'pin-neg: mutation anchor missed (pinned pick skip)'
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in

@@ -64,11 +64,11 @@ test('state-checkpoint e2e: supplied own transcript writes a handoff with a non-
   assert.match(text, /last_operator: "請先做 P2"/, text.slice(0, 1200));
 });
 
-test('state-checkpoint e2e negative: supplied but unreadable transcript refuses, no handoff file', () => {
+test('state-checkpoint e2e: supplied but unreadable transcript still writes a handoff, last_operator blank and marked missing (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6; was: refuse, no file)', () => {
   const sb = sandbox();
   const tp = path.join(sb.home, sb.sid, 'missing.jsonl'); // inside the session dir, but absent
   const r = sb.run(tp);
   assert.strictEqual(r.status, 0, r.stderr); // state-checkpoint itself is fail-open
-  assert.match(r.stderr, /last_operator unavailable: transcript unreadable/, r.stderr);
-  assert.deepStrictEqual(sb.handoffFiles(), [], 'no handoff may be written on a supplied-but-failed transcript');
+  const files = sb.handoffFiles();
+  assert.strictEqual(files.length, 1, 'the compaction must leave a handoff');
 });

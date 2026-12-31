@@ -36,20 +36,18 @@
 #       target repo's tree-collapse post-checkout hook, which honors FLEET_WT_FULL, must
 #       leave it alone; plain `git` otherwise. Exit code, stdout and stderr pass through.
 #   sparse_fp_stable_accept <before_parts> <after_parts> [<measure_cmd>]
-#     → the retry-once judge for the post-sparse-setup main-checkout fingerprint
-#       comparison (Fleet-Task 01MB34Q1TBM2AMESSFGDS80A5H item 2). The ONLY relaxation
-#       is comparing with `^P cfg ` and `^D ` lines stripped; every other measured
-#       component stays byte-exact.
-#       - stripped(after) == stripped(before): accept <after_parts> unchanged, rc 0.
+#     → judge the main-checkout reading taken after worktree creation and sparse setup.
+#       No worker has started yet, so a branch, ref, index or file that moved here was moved
+#       by someone sharing the checkout: that reading becomes the new baseline (Fleet-Task
+#       01MAWK09CCK6Q6D5X9TJ4MPBHS). Hooks must be unchanged. Config is not compared here:
+#       the setup's own worktreeConfig upgrade changes it.
+#       - hooks equal to <before_parts>: accept <after_parts>, rc 0.
 #       - otherwise re-measure ONCE with <measure_cmd> (default
-#         `MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint`) and compare the FRESH
-#         reading with the ORIGINAL <before_parts> stripped: only a reading back at the
-#         original baseline (a transient move that reversed) is accepted, printing the
-#         fresh parts, rc 0.
-#       - otherwise — a reading that stabilized on a CHANGED value (an outside writer
-#         moved the checkout and stopped; taking it would re-baseline onto the change),
-#         one still moving, or a failing re-measure: rc 1, nothing printed; the caller
-#         runs its own failure path (_wt_lock_fail / die_precondition).
+#         `MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint`) and accept that reading
+#         when its hooks equal the original ones, rc 0.
+#       - otherwise (hooks changed, an UNVERIFIABLE reading, a failing re-measure): rc 1,
+#         nothing printed; the caller runs its own failure path (_wt_lock_fail /
+#         die_precondition).
 #       On rc 0 the caller re-baselines MAIN_CHECKOUT_BEFORE_PARTS / MAIN_CHECKOUT_BEFORE
 #       from the printed parts. Test: scripts/lib/sparse-worktree-fp-stable.test.js.
 
@@ -159,26 +157,21 @@ sparse_worktree_disable_inherited() { # <wt> <label> [<config_repo>] → full ch
   }
 }
 
-# The fingerprint-parts comparison the two sparse-setup sites share: everything except
-# `^P cfg ` and `^D ` lines must be byte-identical. Extracted verbatim from the inline
-# sed so the helper, the rails and the test compare the same way.
-_sparse_fp_stripped() { printf '%s\n' "$1" | sed '/^P cfg /d; /^D /d'; }
+# The hooks component of one parts reading; empty when the reading is UNVERIFIABLE or absent.
+_sparse_fp_hooks() { printf '%s\n' "$1" | sed -n 's/^P hooks //p'; }
 
-sparse_fp_stable_accept() { # <before_parts> <after_parts> [<measure_cmd>] → accepted parts on stdout; rc 1 when the boundary moved
+sparse_fp_stable_accept() { # <before_parts> <after_parts> [<measure_cmd>] → accepted parts on stdout; rc 1 when hooks moved or the reading is unusable
   local _before="$1" _after="$2" _measure="${3:-MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint}"
-  local _fresh
-  if [ "$(_sparse_fp_stripped "$_before")" = "$(_sparse_fp_stripped "$_after")" ]; then
+  local _want _fresh
+  _want="$(_sparse_fp_hooks "$_before")"
+  [ -n "$_want" ] || return 1
+  if [ "$(_sparse_fp_hooks "$_after")" = "$_want" ]; then
     printf '%s\n' "$_after"
     return 0
   fi
-  # First reading differs: re-measure ONCE. The retry only answers "did the checkout come
-  # back?": the fresh reading must match the ORIGINAL baseline stripped, i.e. any non-cfg/D
-  # component is where this dispatch started. A reading that merely agrees with the first
-  # one while both differ from the baseline is a stable CHANGE, not a stable checkout —
-  # accepting it would re-baseline onto a checkout another process moved during sparse
-  # setup. Stable-but-changed, still moving, or a failing re-measure: rc 1, nothing
-  # printed; the caller fails closed (_wt_lock_fail / die_precondition).
+  # Hooks differ, or the reading was refused mid-write: measure ONCE more. Still not the
+  # original hooks: rc 1, nothing printed; the caller fails closed.
   _fresh="$(eval "$_measure")" || return 1
-  [ "$(_sparse_fp_stripped "$_fresh")" = "$(_sparse_fp_stripped "$_before")" ] || return 1
+  [ "$(_sparse_fp_hooks "$_fresh")" = "$_want" ] || return 1
   printf '%s\n' "$_fresh"
 }

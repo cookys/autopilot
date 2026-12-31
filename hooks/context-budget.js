@@ -95,7 +95,7 @@ const fs = require('fs');
 const { readContextBudget, applyPerModel, normWindowOverride, perModelWindow } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
-  lockStateFile, sessionIdOf, stateDirOf, appendPostCompactHistory, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
+  lockStateFile, sessionIdOf, stateDirOf, appendPostCompactHistory, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers, observedAcw,
 } = require('./context-budget-lib.js');
 const { sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
 const { liveBase } = require('./live-session-lib.js');
@@ -280,12 +280,13 @@ function acwOf(st, payload) {
 // resolve() returned no value or a settings 'default'; env and model-specific
 // resolve() values always win. The per-model entry is consulted regardless of
 // whether it also carries a window. Returns the effective ACW or undefined.
-function effectiveAcw(cfg, model, acwRes) {
+function effectiveAcw(cfg, model, acwRes, st, window) {
   const pm = perModelWindow(cfg, model);
   const pmAcw = pm && Number.isFinite(pm.autoCompactWindow) ? pm.autoCompactWindow : undefined;
   const v = acwRes && Number.isFinite(acwRes.value) ? acwRes.value : 0;
-  if (pmAcw !== undefined && (!(v > 0) || acwRes.scope === 'default')) return pmAcw;
-  return v > 0 ? v : undefined;
+  const configured = pmAcw !== undefined && (!(v > 0) || acwRes.scope === 'default') ? pmAcw : (v > 0 ? v : undefined);
+  // The compaction point Claude Code really used (observed auto compaction) beats a configured one that is higher.
+  return st ? observedAcw(st, configured, window) : configured;
 }
 
 
@@ -692,7 +693,7 @@ function liveTotalOf(cw, window) {
       // is at least as fresh, so it is trusted directly).
       if (liveMain.model && typeof liveMain.model.id === 'string') st.knownModel = liveMain.model.id;
       cfg = applyModelTiers(st, cfg);
-      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, effectiveAcw(cfg, st.knownModel, acwOf(st, payload)));
+      const liveCfg = tiersForKnownWindow(cfg, liveWindow, fleetSeat, effectiveAcw(cfg, st.knownModel, acwOf(st, payload), st, liveWindow));
       warnOnce(st, unreachableT2Warning(cfg, liveWindow));
       // v2.36.22: a session's context window never changes, so remember it. The live
       // file is written by the statusline, which stops ticking while the session waits
@@ -761,7 +762,7 @@ function liveTotalOf(cw, window) {
       const pmWin = rememberedWindow === null ? perModelWindow(cfg, st.knownModel) : null;
       const pmWindow = pmWin && Number.isFinite(pmWin.window) ? pmWin.window : null;
       const knownWindow = rememberedWindow !== null ? rememberedWindow : pmWindow;
-      const knownAcw = () => effectiveAcw(cfg, st.knownModel, acwOf(st, payload));
+      const knownAcw = () => effectiveAcw(cfg, st.knownModel, acwOf(st, payload), st, knownWindow !== null ? knownWindow : inferWindowTokens(st.observedMax));
       // Inferred window + a known compaction point: tiers follow the ACW (as on the
       // known-window path, tiersForKnownWindow clamps acw to the window); only with
       // no ACW anywhere does the 200K-calibrated scaleTiers default apply.

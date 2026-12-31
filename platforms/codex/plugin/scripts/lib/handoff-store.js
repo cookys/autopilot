@@ -205,6 +205,8 @@ function commit(opts) {
       has_model_note: !!built.has_model_note, open_ids: built.open_ids || [], summary: built.summary || '',
     };
     if (opts.event_id) row.event_id = opts.event_id;
+    if (built.compact_trigger) row.compact_trigger = built.compact_trigger;
+    if (Array.isArray(built.missing) && built.missing.length) row.missing = built.missing;
     writeAtomic(path.join(dir, file), buf);
     let next = rows.concat(row);
     writeAtomic(path.join(dir, 'LATEST'), file + '\n');

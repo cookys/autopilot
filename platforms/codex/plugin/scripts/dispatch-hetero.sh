@@ -4874,6 +4874,8 @@ process.stdout.write(JSON.stringify({
 }
 
 die_precondition() {
+  # A refusal before `git worktree add` drops the registry-only outer this run just created.
+  [ "${WT_TMP_REGISTERED:-0}" -eq 1 ] && [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}" # tmp-outer:refusal
   local runner
   runner="$(current_runner_name)"
   local run_id_json="null"
@@ -12928,9 +12930,9 @@ ctl_require_gate_host_before_worker() {
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
-  # This gate child is a separate execution channel from any offload_run in the same
+  # This gate child is a separate execution channel from any offload round in the same
   # process: reset the close/record funnel state so a prior run's flags never suppress
-  # this gate's record or close (same reset as the offload_run entry).
+  # this gate's record or close (same reset as the offload entry).
   OFFLOAD_RECORD_DONE=""
   OFFLOAD_CHILD_CLOSED=""
   OFFLOAD_CORRECTION_DONE=""
@@ -14883,6 +14885,30 @@ offload_validate_publish_destination() { # $1 = remote name (already dash-checke
   return 0
 }
 
+# offload_require_base_on_origin — refuse before any task exists unless BASE_SHA is on a
+# branch origin has NOW. Every origin head is fetched into a private namespace (pruned), so
+# stale or narrow refs/remotes/origin entries are never evidence; if origin cannot be asked,
+# refuse.
+offload_require_base_on_origin() {
+  local sha="${BASE_SHA:-}" err="" rc=0 refs="" ns="refs/autopilot/offload-base-check"
+  [ -n "$sha" ] || return 0
+  base_repo_git remote get-url origin >/dev/null 2>&1 \
+    || offload_refuse "offload_base_remote_unverifiable" "cannot check the remote: this repo has no origin remote, so base ${sha} cannot be confirmed as pushed"
+  # ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL must not decide this fetch (same scrub as the bundle fetch)
+  local -a _env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS) _git=(git)
+  local _name
+  for _name in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do _env+=(-u "$_name"); done
+  [ -n "$REPO_ROOT" ] && _git+=(-C "$REPO_ROOT")
+  err="$("${_env[@]}" "${_git[@]}" fetch --quiet --no-tags --no-recurse-submodules --prune origin "+refs/heads/*:${ns}/*" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    err="$(printf '%s' "$err" | grep -v '^[[:space:]]*$' | head -n 3 | tr '\n' ' ' | sed -E 's#(://)[^/[:space:]]*@#\1#g; s#(://[^?[:space:]]*)\?[^[:space:]]*#\1#g' | cut -c1-300)"
+    offload_refuse "offload_base_fetch_failed" "cannot check that base ${sha} is on origin; git fetch failed (rc=${rc}): ${err}"
+  fi
+  refs="$(GIT_NO_REPLACE_OBJECTS=1 base_repo_git for-each-ref --count=1 --contains "$sha" --format='%(refname)' "${ns}/" 2>/dev/null)" || refs=""
+  [ -z "$refs" ] || return 0
+  offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -15008,6 +15034,10 @@ offload_run() {
   if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
     offload_refuse "offload_strict_contract_unsupported" "--strict-contract enforcement (contract checks, scope limits, strict postchecks) runs on the LOCAL rail only; the offload payload carries no contract the executor can enforce — strict-contract dispatches must run local (unset --strict-contract, or unset the offload target)"
   fi
+
+  # The build host can only fetch a base that is already on the remote (01MB4T41: three
+  # hand-offs were declined because the task was sent seconds before the base was pushed).
+  offload_require_base_on_origin
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
   # Every nullable member starts empty: the builder maps "" to JSON null. (It once started
@@ -17116,6 +17146,8 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
       # The move notice is the operator-facing record of the fallback (the guard's own stderr was
       # captured into _dg_out and would otherwise never reach the terminal).
       printf '%s\n' "$_dg_out" >&2
+      # The disk moved: drop the outer registered at the original place before leaving it.
+      [ "${WT_TMP_REGISTERED:-0}" -eq 1 ] && { _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"; WT_TMP_OUTER=""; WT_TMP_REGISTERED=0; WT_TMP_OWNER_PID=""; WT_TMP_OWNER_TASK=""; } # tmp-outer:move
       _wt_template="$_dg_root/$(basename "$_wt_template")"
       WT="$(mktemp -u -d "$_wt_template")"
       WT="$(realpath -m "$WT" 2>/dev/null)" \
@@ -17584,15 +17616,11 @@ dispatch_sandbox_marker_write "$WT" || true
 if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ]; then
   sparse_worktree_apply "$WT" "$SPARSE_EXCLUDED_JSON" dispatch-hetero || _wt_lock_fail "cannot configure sparse checkout"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  # Only the shared config upgrade is expected here. Preserve the boundary for
-  # every other measured component across worktree creation and sparse setup.
-  # A mismatch retries the measurement ONCE (sparse_fp_stable_accept,
-  # lib/sparse-worktree.sh; 01MB34Q1 item 2): a second reading equal to the first
-  # with `^P cfg `/`^D ` lines stripped is a stabilized change (an outside writer
-  # touched the checkout once and stopped) and becomes the new baseline; only a
-  # still-changing fingerprint fails the dispatch.
+  # The worker has not started: whatever else moved here was moved by someone sharing the
+  # checkout, so it becomes the new baseline. Changed hooks still fail the dispatch
+  # (sparse_fp_stable_accept, lib/sparse-worktree.sh; 01MAWK09).
   if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
-    _wt_lock_fail "main checkout changed during sparse setup"
+    _wt_lock_fail "main checkout hooks changed, or could not be measured, during sparse setup"
   fi
   MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
@@ -17604,15 +17632,12 @@ elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_
   # skipped by `git add` (the proxy commit loses them and the round reads dirty) and the
   # worker's own `git add` of those paths is refused. Restore a full checkout in the new
   # worktree only — the caller's effective sparse setting and pattern list stay untouched;
-  # the worktreeConfig upgrade below is the one shared-config change the fingerprint
-  # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
+  # the worktreeConfig upgrade below is a shared-config change the re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
   sparse_worktree_disable_inherited "$WT" dispatch-hetero || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  # Same retry-once contract as the branch above (sparse_fp_stable_accept,
-  # lib/sparse-worktree.sh; 01MB34Q1 item 2): accept only a stabilized second
-  # reading, fail closed on a still-changing fingerprint.
+  # Same judge as the branch above.
   if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
-    _wt_lock_fail "main checkout changed during sparse setup"
+    _wt_lock_fail "main checkout hooks changed, or could not be measured, during sparse setup"
   fi
   MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
@@ -21503,7 +21528,10 @@ boundary_warning_json_build() {
   done < <(printf '%s\n' "$raw" | awk -F'\t' '$1 != "total" && $1 != "counts"')
   local trunc="false"
   [ "$n" -lt "$total" ] && trunc="true"
-  # components: the content family members that actually differ (walk, dirty, idx, untracked)
+  # components: the fingerprint members that actually differ — the working-tree content family
+  # (walk, dirty, idx, untracked) plus head, sym and refs. Since fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS
+  # a ref delta is warning-eligible too under a read-only proof, so the record has to show WHICH
+  # family moved: a record listing only content members would read as "refs were equal".
   local comps="" c bv av
   for c in walk dirty idx; do
     bv="$(_fp_part "$b" "$c")"; av="$(_fp_part "$a" "$c")"
@@ -21511,15 +21539,27 @@ boundary_warning_json_build() {
   done
   bv="$(printf '%s\n' "$b" | sed -n 's/^U //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^U //p')"
   [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"untracked\""
+  for c in head sym; do
+    bv="$(_fp_part "$b" "$c")"; av="$(_fp_part "$a" "$c")"
+    [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"$c\""
+  done
+  bv="$(printf '%s\n' "$b" | sed -n 's/^R //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^R //p')"
+  [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"refs\""
   printf '{"code": "main_checkout_changed_during_round", "worker_ro_proof": true, "components": [%s], "changed_total": %s, "changed": [%s], "truncated": %s}' \
     "${comps:-}" "$total" "$entries" "$trunc"
 }
 
 # The warning path (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the worker is proven walled in a
-# read-only sandbox, so main-checkout working-tree content it cannot have written (another seat
-# sharing the repo) is a WARNING, and the round is accepted as-is. Refs, config and hooks stay
-# strict. Status and exit code are unchanged (committed stays committed); no warning ⇒ the
-# result file gains no field.
+# read-only sandbox, so main-checkout change it cannot have written (another seat sharing the
+# repo — working-tree content, or a ref/HEAD/symbolic-ref advanced by someone else while this
+# round ran) is a WARNING, and the round is accepted as-is. Config and hooks stay strict.
+# Since fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS the proof's protected set (git common dir + git dir) is
+# what licenses the ref half: the same wall that keeps the worker off the working tree keeps it
+# off every ref, so a ref delta is no reason to discard a delivered commit. Three conditions, all
+# required and unchanged: the proof holds, main_checkout_ro_warning_eligible answers 0 (config and
+# hooks identical), and the fingerprint at worker exit still equals the closing one — so a ref
+# that moves only AFTER the worker exits is still main_checkout_mutated. Status and exit code are
+# unchanged (committed stays committed); no warning ⇒ the result file gains no field.
 check_main_checkout_ro_warning() { # <before-parts> <after-parts> → 0 = warn + accept
   [ "${WORKER_RO_PROOF:-0}" -eq 1 ] || return 1
   main_checkout_ro_warning_eligible "$1" "$2" || return 1
@@ -24083,7 +24123,7 @@ dispatch_detached_run() {
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
+    declare -f codex_notes_copyback engine_signal _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).

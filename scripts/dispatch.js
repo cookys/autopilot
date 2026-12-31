@@ -192,8 +192,13 @@ function engineNames(o, repo) {
   if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
   names.push(...require('./lib/implementer-order').orderedSeats().map(s => `${s.runner}:${s.model}`));
-  // --engine picks who goes first; the table still backs it up when it is down.
-  return o.engine ? [o.engine, ...names] : names;
+  // main orders this chain against the route table (routeChoice) and --engine.
+  return names;
+}
+// The hub engine-reroute table's choice for this size: { engines, source: 'override'|'default'|'fallback', … }.
+function routeChoice(o) {
+  const rt = require('./lib/route-table');
+  return rt.lookup(rt.implRole(o.size), { env: process.env });
 }
 // Two names can resolve to one engine; retrying it again is not a fallback.
 function distinct(list) { return [...new Map(list.map(e => [`${e.runner}:${e.model}`, e])).values()]; }
@@ -411,7 +416,7 @@ function startAutoReview(o, repo, base, usedBranch, last) {
     }
   } catch {}
 }
-async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
+async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
@@ -500,7 +505,12 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
     startAutoReview(o, repo, base, usedBranch, last);
   }
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
+  // The ledger line: what the table said, except when the table pointed elsewhere and the run
+  // landed on an engine the table never listed.
+  const rt = require('./lib/route-table');
+  let modelSource = rt.describe(rtRes || {});
+  if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, model_source: modelSource, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
@@ -519,7 +529,36 @@ async function main() {
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
-  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  const rt = require('./lib/route-table');
+  const rtRes = routeChoice(o);
+  (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
+  let engines = [];
+  try {
+    const tableNames = rtRes.engines.map(e => `${e.runner}:${e.model}`);
+    const isTable = new Set(tableNames);
+    const chain = engineNames(o, repo);
+    let names;
+    if (rtRes.source === 'fallback') names = o.engine ? [o.engine, ...chain] : [...chain];
+    else if (rtRes.source === 'default') names = [...(o.engine ? [o.engine] : []), ...tableNames, ...chain];
+    else if (!o.engine) names = [...tableNames, ...chain];
+    else {
+      // A brief that argues for the chosen engine (Engine-Reason line) keeps --engine first;
+      // otherwise the table wins and --engine backs it up.
+      const line = text.split(/\r?\n/).find(l => /^Engine-Reason:\s*\S/.test(l));
+      if (line) { console.log(`改派被 --engine 蓋過：${line}`); names = [o.engine, ...tableNames, ...chain]; }
+      else names = [...tableNames, o.engine, ...chain];
+    }
+    // A table name that does not resolve (e.g. local:<model> without an endpoint) is skipped
+    // with a warning and the run goes on; every other name keeps the fail-closed throw.
+    const resolved = [], resolvedNames = [];
+    for (const n of names) {
+      try { resolved.push(resolveEngine(n)); resolvedNames.push(n); }
+      catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
+    }
+    rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
+    // Table engines still pass the same data-class filter and availability probe as the chain.
+    engines = distinct(resolved).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
+  } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);
@@ -550,6 +589,6 @@ async function main() {
     console.log(`主 checkout 有未提交變更（${dirtyPaths} 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工`);
     if (process.env.AUTOPILOT_CLONE_POOL_CONFIG && process.env.AUTOPILOT_CLONE_POOL_NAME) console.log('clone-pool 已啟用（AUTOPILOT_CLONE_POOL_CONFIG＋AUTOPILOT_CLONE_POOL_NAME 皆設定）：派工借用固定副本');
   }
-  return dispatch(o, repo, base, text, engines, redFile, path.resolve(o.brief));
+  return dispatch(o, repo, base, text, engines, redFile, path.resolve(o.brief), rtRes);
 }
 main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

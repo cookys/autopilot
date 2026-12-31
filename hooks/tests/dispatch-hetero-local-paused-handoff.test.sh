@@ -100,19 +100,45 @@ assert_eq "precondition_failed" "$(jget status)" "forged: reuse with a moved HEA
 assert_contains "$JSON$(cat "$TEST_TMP/kept.err")" "HEAD does not match --base" "forged: refused at the HEAD check"
 assert_eq "1" "$(wc -l < "$TEST_TMP/claude-calls" | tr -d ' ')" "forged: no engine started"
 
-# (3) a record that fits the tree but was left by another process (a dispatch killed between
-# writing it and re-exec) serves nobody.
+# (3) a record that fits the tree but was written by another process (a dispatch killed between
+# writing it and re-exec) serves nobody — also when the pid was handed out again.
 REC_DIR="$(git -C "$KEPT_WT" rev-parse --path-format=absolute --git-common-dir)/autopilot/residue"
 mkdir -p "$REC_DIR"
-printf 'schema=1\nowner_pid=1\npredecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s\n' \
+REC="$REC_DIR/$PRED.paused-handoff"
+TAIL="$(printf 'predecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s' \
   "$PRED" "$(realpath "$KEPT_WT")" "$INST" feat/handoff-kept "$BASE1" "$(git -C "$KEPT_WT" rev-parse HEAD)" \
-  "$(printf '%s' "$(git -C "$KEPT_WT" status --porcelain --ignore-submodules=dirty)" | sha256sum | awk '{ print $1 }')" \
-  > "$REC_DIR/$PRED.paused-handoff"
+  "$(printf '%s' "$(git -C "$KEPT_WT" status --porcelain --ignore-submodules=dirty)" | sha256sum | awk '{ print $1 }')")"
+# The owner stub writes the record and then execs the dispatcher, so the dispatcher runs with
+# the stub's pid and start time — the only way a test can name them in advance.
+REAL_SCRIPT="$SCRIPT"
+cat > "$TEST_TMP/as-owner" <<'OWNER'
+#!/usr/bin/env bash
+start="$(sed 's/^.*) //' "/proc/$$/stat" | awk '{ print $20 }')"
+[ "$OWNER_PID" != self ] || OWNER_PID=$$
+[ "$OWNER_START" != self ] || OWNER_START="$start"
+printf 'schema=1\nowner_pid=%s\nowner_start=%s\n%s\n' "$OWNER_PID" "$OWNER_START" "$OWNER_TAIL" > "$OWNER_REC"
+exec "$OWNER_EXEC" "$@"
+OWNER
+chmod +x "$TEST_TMP/as-owner"
+SCRIPT="$TEST_TMP/as-owner"
+export OWNER_REC="$REC" OWNER_TAIL="$TAIL" OWNER_EXEC="$REAL_SCRIPT"
 export LOCAL_BUSY_REDISPATCH=1 AUTOPILOT_LOCAL_PAUSED_FROM_RUN="$PRED"
-run kept --base "$BASE1" --reuse-worktree "$KEPT_WT" --expected-worktree-instance "$INST"
+reuse_as() { # <owner pid|self> <owner start|self>
+  export OWNER_PID="$1" OWNER_START="$2"
+  run kept --base "$BASE1" --reuse-worktree "$KEPT_WT" --expected-worktree-instance "$INST"
+}
+for case_owner in "1 self other-pid" "self 1 reused-pid"; do
+  read -r o_pid o_start o_name <<< "$case_owner"
+  reuse_as "$o_pid" "$o_start"
+  assert_eq "precondition_failed" "$(jget status)" "$o_name: the record is refused"
+  assert_contains "$JSON$(cat "$TEST_TMP/kept.err")" "HEAD does not match --base" "$o_name: refused at the HEAD check"
+  assert_eq "1" "$(wc -l < "$TEST_TMP/claude-calls" | tr -d ' ')" "$o_name: no engine started"
+done
+# Control: the same record with both owner fields right is accepted, so only they refused it.
+reuse_as self self
+[ "$(jget status)" = committed ] || diag kept
+assert_eq "committed" "$(jget status)" "control: the owner's own record is accepted"
 unset LOCAL_BUSY_REDISPATCH AUTOPILOT_LOCAL_PAUSED_FROM_RUN
-assert_eq "precondition_failed" "$(jget status)" "stale record: another process's record is refused"
-assert_contains "$JSON$(cat "$TEST_TMP/kept.err")" "HEAD does not match --base" "stale record: refused at the HEAD check"
-assert_eq "1" "$(wc -l < "$TEST_TMP/claude-calls" | tr -d ' ')" "stale record: no engine started"
+SCRIPT="$REAL_SCRIPT"
 
 finalize_test

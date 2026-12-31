@@ -7771,8 +7771,9 @@ _resume_timeout_residue_path() {
 # Paused-engine handoff record, beside the timeout-residue one. local_paused_next_retry
 # publishes it for a tree whose tracked files are all committed (classify_outcome's capture
 # commit ran first); it pins base, HEAD, branch, instance and the exact status output, so the
-# next engine continues only on precisely the tree that was handed over. owner_pid binds it to
-# the re-exec (which keeps the pid): a record left by an interrupted dispatch serves nobody.
+# next engine continues only on precisely the tree that was handed over. owner_pid plus
+# owner_start bind it to the re-exec (which keeps both): a record left by an interrupted
+# dispatch serves nobody, not even a later process that was given the same pid.
 _paused_handoff_path() {
   local path=""
   path="$(_resume_timeout_residue_path "${1:-}" "${2:-}")" || return 1
@@ -7785,8 +7786,18 @@ _paused_handoff_status_digest() {
   printf '%s' "$out" | sha256sum | awk '{ print $1 }'
 }
 
+# Start time of this process: /proc/<pid>/stat field 22 (the comm field may hold spaces, so
+# count from its closing paren). Unreadable = no record, and no record matches.
+_paused_handoff_owner_start() {
+  local start=""
+  start="$(sed 's/^.*) //' "/proc/$$/stat" 2>/dev/null | awk '{ print $20 }')" || return 1
+  [[ "$start" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$start"
+}
+
 _paused_handoff_fields() { # <canon-wt> <run> <instance> — the record the tree as it stands earns
-  local canon="$1" run="$2" inst="$3" head="" tracked="" digest=""
+  local canon="$1" run="$2" inst="$3" head="" tracked="" digest="" start=""
+  start="$(_paused_handoff_owner_start)" || return 1
   [ -n "${BASE_SHA:-}" ] && [ -n "${BRANCH:-}" ] || return 1
   [[ "$inst" =~ ^[0-9a-f]{64}$ ]] || return 1
   [ "$(_wt_git symbolic-ref --quiet --short HEAD 2>/dev/null)" = "$BRANCH" ] || return 1
@@ -7797,8 +7808,8 @@ _paused_handoff_fields() { # <canon-wt> <run> <instance> — the record the tree
   digest="$(_paused_handoff_status_digest)" || return 1
   _wt_read_schema2_marker "$canon/.autopilot-worktree" || return 1
   [ "$_WT_MARKER_RUN_ID" = "$(printf '%s' "$run" | tr -c 'A-Za-z0-9._-' '-')" ] || return 1
-  printf 'schema=1\nowner_pid=%s\npredecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s\n' \
-    "$$" "$run" "$canon" "$inst" "$BRANCH" "$BASE_SHA" "$head" "$digest"
+  printf 'schema=1\nowner_pid=%s\nowner_start=%s\npredecessor_run_id=%s\nworktree=%s\nworktree_instance=%s\nbranch=%s\nbase_sha=%s\nhead_sha=%s\nstatus_sha256=%s\n' \
+    "$$" "$start" "$run" "$canon" "$inst" "$BRANCH" "$BASE_SHA" "$head" "$digest"
 }
 
 _paused_handoff_write() {

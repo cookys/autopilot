@@ -205,6 +205,28 @@ test('list exits 0 with something that is not a list: skipped list_failed', (t) 
   assert.ok(!fs.existsSync(env.PUBLISH_RECORD_DIR));
 });
 
+test('list with a malformed page id: skipped list_failed', (t) => {
+  const { env } = setup(t);
+  env.PORTAL_MODE = 'has';
+  env.PORTAL_SEATKEY = `${seatKey(ADDR)} `;
+  const r = runHandin(env, { task_id: 'T16', text: TEXT, attachments: [] });
+  assert.match(r.stdout, /skipped list_failed/);
+  assert.ok(!fs.existsSync(env.PUBLISH_RECORD_DIR));
+});
+
+test('an image edited in place is not overwritten by its original', (t) => {
+  const { root, env } = setup(t);
+  const shot = path.join(root, 'shot.png');
+  fs.writeFileSync(shot, 'one');
+  runHandin(env, { task_id: 'T17', text: TEXT, attachments: [shot] });
+  env.PORTAL_MODE = 'has';
+  env.PORTAL_VERSION = String(V2);
+  const [rel] = publishedShowcase(env).images;
+  fs.writeFileSync(path.join(savedCopy(ADDR, env).path, rel), 'edited');
+  runHandin(env, { task_id: 'T18', text: TEXT, attachments: [shot] });
+  assert.strictEqual(fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', rel), 'utf8'), 'edited');
+});
+
 test('a copy that cannot be replaced is no longer used', (t) => {
   const { root, env } = setup(t);
   makeSourceCopy(t, env);

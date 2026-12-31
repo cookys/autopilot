@@ -78,7 +78,7 @@ function listExisting(env, key) {
     if (!r || r.error || r.status !== 0) return { ok: false };
     const body = JSON.parse(r.stdout);
     if (!body || body.ok !== true || !Array.isArray(body.items)) return { ok: false };
-    if (!body.items.every((it) => it && typeof it.id === 'string')) return { ok: false };
+    if (!body.items.every((it) => it && /^[0-9a-f]{32}$/.test(it.id))) return { ok: false };
     return { ok: true, item: body.items.find((it) => it.id === key) || null };
   } catch {
     return { ok: false };
@@ -101,7 +101,10 @@ function collectImages(attachments, workDir) {
     const rel = `handin/auto-${sha256(bytes).slice(0, 32)}.${m[1].toLowerCase()}`;
     if (picked.includes(rel)) continue;
     fs.mkdirSync(path.join(workDir, 'handin'), { recursive: true });
-    fs.writeFileSync(path.join(workDir, rel), bytes);
+    const dest = path.join(workDir, rel);
+    // Same name but other bytes: someone edited that image in place. Keep theirs.
+    if (fs.existsSync(dest) && !fs.readFileSync(dest).equals(bytes)) continue;
+    fs.writeFileSync(dest, bytes);
     picked.push(rel);
   }
   return picked;

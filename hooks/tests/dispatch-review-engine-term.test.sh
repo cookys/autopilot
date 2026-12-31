@@ -230,11 +230,12 @@ poll_gone() { # <pid> <seconds> -> rc 0 once the pid is gone (deadline <seconds>
 # signal at all: the old `${tp:-0}` cleanup turned an empty record into `kill -KILL 0`, which
 # takes down the whole process group (this test shell included).
 kill_pids() {
-  local p
+  local p c
   for p in "$@"; do
     case "$p" in '' | *[!0-9]*) continue ;; esac
     [ "$p" -gt 1 ] 2>/dev/null || continue
-    [ "$(cat "/proc/$p/comm" 2>/dev/null)" != systemd ] || continue # a recorded parent can be the user's systemd
+    # A recorded parent can be the user's systemd, and an unreadable name proves nothing: signal neither.
+    c="$(cat "/proc/$p/comm" 2>/dev/null)"; [ -n "$c" ] && [ "$c" != systemd ] || continue
     kill -KILL "$p" 2>/dev/null || true
   done
 }

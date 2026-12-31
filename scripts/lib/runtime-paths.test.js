@@ -542,13 +542,60 @@ test('ensureRailTmpdir: TMPDIR on the fast candidate under a foreign parent fall
   assert.match(r.fallback.why, new RegExp(`uid ${OTHER}`));
 });
 
-test('ensureRailTmpdir: a user-chosen TMPDIR that fails the private walk is refused, never moved', () => {
-  const { root, mem } = foreignParentFixture();
+test('ensureRailTmpdir: a user-chosen TMPDIR that fails the private walk for another reason than parent ownership is refused, never moved', () => {
+  const root = fixture();
   const chosen = path.join(root, 'chosen');
+  const mem = memFs({
+    '/': { uid: 0, gid: 0, mode: 0o1755 },
+    '/tmp': { uid: 0, gid: 0, mode: 0o1777 },
+    [root]: { uid: ME, gid: OTHER, mode: 0o40777 },
+  }, ME);
   const r = rp.ensureRailTmpdir({ TMPDIR: chosen }, memDeps(mem));
   assert.strictEqual(r.ok, false);
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.match(r.reason, /writable by other users/);
+  assert.strictEqual(r.fallback, undefined);
+});
+
+// A TMPDIR the user chose under a parent owned by another user (/data owned by uid 1001): tmp and
+// the records go home-private, and every resolution names that one directory.
+test('chosen TMPDIR under a foreign parent: tmp and runs dir fall back home-private, reader and writer agree', () => {
+  const { root, mem } = foreignParentFixture();
+  const chosen = path.join(root, 'seat-tmp', 'me');
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: 'off', TMPDIR: chosen };
+  const deps = memDeps(mem);
+  const runs = path.join('/nonexistent-home', '.autopilot', 'dispatch-runs');
+  const tmp = path.join('/nonexistent-home', '.autopilot', 'tmp');
+  const t = rp.ensureRailTmpdir(env, deps);
+  assert.strictEqual(t.ok, true, t.reason);
+  assert.strictEqual(t.path, tmp);
+  assert.strictEqual(t.fallback.from, chosen);
+  assert.match(t.fallback.why, new RegExp(`uid ${OTHER}`));
+  const w = rp.ensureRailRunsDir(env, deps);
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(w.path, runs);
+  assert.strictEqual(w.fallback.from, chosen);
+  assert.strictEqual(rp.runsDir(env, deps), runs, 'plain reader');
+  assert.strictEqual(rp.railRunsDir(env, deps), runs, 'rail reader');
+  assert.strictEqual(rp.ensureRunsDir(env, deps).path, runs, 'dispatch-status reader');
+  // After the shell exported the fallback TMPDIR, children still name the same runs dir.
+  assert.strictEqual(rp.runsDir({ ...env, TMPDIR: tmp }, deps), runs);
+  assert.strictEqual(rp.ensureRailRunsDir({ ...env, TMPDIR: tmp }, deps).path, runs);
+  assert.ok(!mem.calls.mkdir.some((p) => p.startsWith(root)), 'nothing is created under the foreign parent');
+  // The ownership rule itself is unchanged.
+  assert.strictEqual(rp.evaluateTmpdir(env, deps).decision, 'refuse');
+  assert.strictEqual(rp.evaluatePrivateDir(path.join(chosen, 'x'), deps).decision, 'refuse');
+});
+
+test('chosen TMPDIR under a foreign parent with an unusable home tmp: caller and child of the exported /tmp name one runs dir', () => {
+  const { root, mem } = foreignParentFixture();
+  mem.tree.set('/nonexistent-home', { isDir: true, uid: ME, gid: MYGID, mode: 0o40700 });
+  mem.tree.set('/nonexistent-home/.autopilot', { isDir: true, uid: ME, gid: MYGID, mode: 0o40700 });
+  mem.tree.set('/nonexistent-home/.autopilot/tmp', { isDir: true, uid: OTHER, gid: OTHER, mode: 0o40700 });
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: 'off', TMPDIR: path.join(root, 'seat-tmp') };
+  const deps = memDeps(mem);
+  const child = { ...env, TMPDIR: rp.ensureRailTmpdir(env, deps).path };
+  assert.strictEqual(child.TMPDIR, '/tmp');
+  assert.strictEqual(rp.runsDir(env, deps), rp.runsDir(child, deps));
 });
 
 test('ensureRailRunsDir: a usable fast root still wins (ensure, not just print)', () => {
@@ -565,22 +612,24 @@ test('ensureRailRunsDir: a usable fast root still wins (ensure, not just print)'
 // assignment: the rail must check it, never silently move it to a fallback. Only a
 // rail-assigned value (AUTOPILOT_FAST_TMPDIR marker, set by fast-tmp.sh / the broken-TMPDIR
 // pick) may be fallen back from.
-test('ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved', () => {
+test('ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp under a foreign parent is reported as TMPDIR, not as the fast-root candidate', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'a user-selected directory must not be silently moved');
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'dispatch-runs'));
+  assert.strictEqual(r.fallback.what, 'TMPDIR');
+  assert.strictEqual(r.fallback.from, env.TMPDIR);
 });
 
-test('ensureRailTmpdir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved', () => {
+test('ensureRailTmpdir: a user-selected TMPDIR equal to <root>/tmp under a foreign parent is reported as TMPDIR, not as the fast-root candidate', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp') };
   const r = rp.ensureRailTmpdir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'a user-selected directory must not be silently moved');
-  assert.match(r.reason, new RegExp(`uid ${OTHER}`));
-  assert.strictEqual(r.fallback, undefined, 'no fallback for a TMPDIR the user chose');
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.path, path.join('/nonexistent-home', '.autopilot', 'tmp'));
+  assert.strictEqual(r.fallback.what, 'TMPDIR');
+  assert.strictEqual(r.fallback.from, env.TMPDIR);
 });
 
 test('ensureRailRunsDir: a rail-assigned fast TMPDIR (marker set) still falls back on refusal', () => {
@@ -601,12 +650,12 @@ test('ensureRailTmpdir: a rail-assigned fast TMPDIR (marker set) still falls bac
   assert.strictEqual(r.fallback.from, path.join(fast, 'tmp'));
 });
 
-test('ensureRailRunsDir: a rail-assigned TMPDIR that was later changed is not fallen back from', () => {
+test('ensureRailRunsDir: a rail-assigned TMPDIR that was later changed counts as the user TMPDIR', () => {
   const { fast, mem } = foreignParentFixture();
   const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: '/some/other/dir' };
   const r = rp.ensureRailRunsDir(env, memDeps(mem));
-  assert.strictEqual(r.ok, false, 'the marker names a different dir: current TMPDIR is not rail-assigned');
-  assert.strictEqual(r.fallback, undefined);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.fallback.what, 'TMPDIR', 'the marker names a different dir: current TMPDIR is not rail-assigned');
 });
 
 test('railRunsDir: a fast root under a parent owned by another user degrades without creating <root>/tmp', () => {
@@ -659,13 +708,16 @@ test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades t
   const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(r, w.path, 'reader and writer land on the same runs directory');
+  assert.strictEqual(w.fallback.what, undefined, 'the marked TMPDIR is the rail candidate, not a user TMPDIR');
   assert.notStrictEqual(r, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'not the refused fast path');
   assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }, { fs: o.fs, uid: ME }), 'the fallback is the plain chain');
   assert.ok(!o.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the refused fast root');
-  // The same path WITHOUT the marker is the user's choice: the reader reports it (the writer
-  // refuses it without moving), exactly like any other explicit TMPDIR.
-  const user = rp.railRunsDir({ ...env, AUTOPILOT_FAST_TMPDIR: '' }, { fs: o.fs, home });
-  assert.strictEqual(user, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'an unmarked equal TMPDIR stays the user-s answer');
+  // Without the marker the same path is the user's own TMPDIR under a foreign parent; this home sits
+  // under that parent too, so it is unusable as well and reader and writer take the plain chain.
+  const userEnv = { ...env, AUTOPILOT_FAST_TMPDIR: '' };
+  const user = rp.railRunsDir(userEnv, { fs: o.fs, home });
+  assert.strictEqual(user, rp.ensureRailRunsDir(userEnv, { fs: o.fs, home }).path);
+  assert.ok(!user.startsWith(root), 'nothing under the foreign parent is named');
 });
 
 // runs-leaf-reader-mismatch: the writer's verdict targets the RESOLVED RUNS DIRECTORY

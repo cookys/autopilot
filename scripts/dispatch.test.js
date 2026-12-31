@@ -322,3 +322,53 @@ test('verify_failed does not chain review', t => {
   assert.equal(f.reviewCalls().length, 0);
 });
 });
+// Fleet-Task: dispatch-entry-auto-review — a committed-but-untested delivery still starts
+// auto-review.js detached; passing tip_verify keeps the chained review path unchanged.
+function autoReviewFixture(t) {
+  const f = fixture(t);
+  const untestedRail = path.join(f.root, 'rail-untested.sh');
+  fs.writeFileSync(untestedRail, '#!/bin/bash\necho "$*" >> "$CALLS"\nprintf \'{"status":"committed","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tip_verify":{"status":"no_matching_test"}}\\n\'\n');
+  const fakeAr = path.join(f.root, 'fake-auto-review.js');
+  const callsFile = path.join(f.root, 'auto-review-calls');
+  fs.writeFileSync(fakeAr, `require('node:fs').writeFileSync(${JSON.stringify(callsFile)}, process.argv.slice(2).join(' '));\n`);
+  f.env.TICKET_RUN_AUTO_REVIEW = fakeAr;
+  f.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR = path.join(f.root, 'ar-state');
+  return { f, untestedRail, callsFile };
+}
+const waitForFile = async (file, ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fs.existsSync(file)) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return fs.existsSync(file);
+};
+test('committed with no_matching_test starts auto-review once with task, head and runner', async t => {
+  const { f, untestedRail, callsFile } = autoReviewFixture(t);
+  f.env.DISPATCH_ENTRY_RAIL = untestedRail;
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(await waitForFile(callsFile, 5000), true, 'auto-review was not called');
+  const args = fs.readFileSync(callsFile, 'utf8');
+  assert.match(args, new RegExp(`--task ${id}`));
+  assert.match(args, /--head a{40}/);
+  assert.match(args, /--impl-runner /);
+  assert.equal(f.reviewCalls().length, 0);
+});
+test('AUTOPILOT_AUTO_REVIEW=0 suppresses auto-review for an untested commit', async t => {
+  const { f, untestedRail, callsFile } = autoReviewFixture(t);
+  f.env.DISPATCH_ENTRY_RAIL = untestedRail;
+  f.env.AUTOPILOT_AUTO_REVIEW = '0';
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(fs.existsSync(callsFile), false, 'auto-review must not run when disabled');
+});
+test('committed with passing tip_verify chains review and never starts auto-review', async t => {
+  const { f, callsFile } = autoReviewFixture(t);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(fs.existsSync(callsFile), false, 'auto-review must not run when tip_verify passed');
+});

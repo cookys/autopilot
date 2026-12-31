@@ -241,6 +241,28 @@ function reviewNextLine(o, repo, base, usedBranch, briefPath, last) {
   console.log(`下一步（審查）：${reviewCommand(o, repo, base, usedBranch, briefPath)}`);
   console.log(`審查對象：分支 ${usedBranch}，tip ${last.result?.commit || '（tip 未知）'}`);
 }
+// Committed but untested still needs a reviewer: hand it to auto-review.js detached. That script
+// decides the switch, the fleet-only default and idempotency; it never merges. Never waits, never
+// changes this run's exit code or stdout.
+function startAutoReview(o, repo, base, usedBranch, last) {
+  try {
+    if (process.env.AUTOPILOT_AUTO_REVIEW === '0' || process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return;
+    const head = last.result?.commit;
+    if (!/^[0-9a-f]{40}$/.test(String(head || ''))) return;
+    const script = process.env.TICKET_RUN_AUTO_REVIEW || path.join(__dirname, 'auto-review.js');
+    if (!fs.existsSync(script)) return;
+    const dir = process.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR || path.join(os.homedir(), '.local/state/autopilot/auto-review');
+    fs.mkdirSync(dir, { recursive: true });
+    const fd = fs.openSync(path.join(dir, 'run.log'), 'a');
+    try {
+      const child = spawn(process.execPath, [script, '--task', o.id, '--repo-root', repo, '--branch', usedBranch, '--head', head, '--base', base, '--impl-model', last.model || '', '--impl-runner', last.runner || ''], { detached: true, stdio: ['ignore', fd, fd] });
+      child.on('error', () => {});
+      child.unref();
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+}
 async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
@@ -301,6 +323,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     // Committed but tip_verify did not pass: no automatic review, but never
     // leave only a committed summary — name the exact review next step.
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+    startAutoReview(o, repo, base, usedBranch, last);
   }
   console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;

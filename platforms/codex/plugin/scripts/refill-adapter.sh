@@ -498,7 +498,7 @@ flock -u "$LOCK_FD" 2>/dev/null
 # name; the marked ticket then looked unmarked (no_refill_optin). Hand it the full address.
 seat_env="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
 if [ -n "$SEAT_SRC" ] && [ "$SEAT_SRC" = "$SEAT_RESOLVED" ]; then
-  if [ "${seat_env##*/}" = "$SEAT_SRC" ]; then
+  if [ "$seat_env" != "$SEAT_SRC" ] && [ "${seat_env##*/}" = "$SEAT_SRC" ]; then
     SEAT_FOR_DISPATCH="$seat_env"
   else
     seat_host="$(timeout 10 "$FLEET" whoami --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j.namespace&&j.courier)process.stdout.write(j.namespace+"/"+j.courier)}catch{}})' 2>/dev/null)" || seat_host=""

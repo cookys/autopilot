@@ -695,6 +695,15 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "base green 
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base green tip red is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_only"]' "base green tip red names tip_only"
 
+# bats prints `not ok N name` with no ` - ` between the number and the name: the id must
+# still be read, or every bats red arrives as an unnamed red.
+run_case tv-base-bats-name --verify-cmd 'if test -f ok.txt; then printf "not ok 1 第一題\n"; exit 1; fi; exit 0'
+assert_eq "$EXIT" "3" "bats-format tip red exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "bats-format tip red is verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "bats-format base is green"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["第一題"]' "bats-format red names 第一題 without a dash"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["第一題"]' "bats-format new_reds names 第一題"
+
 # Duration suffix: the same red with different timings on base and tip is not a new red.
 manifest_get() { # field → JSON of manifest field
   local id runs

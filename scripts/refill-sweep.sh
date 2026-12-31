@@ -3244,16 +3244,53 @@ while IFS= read -r member; do
 done <<< "$seats"
 seats="$remaining_seats"
 
+idle_rows=""
+idle_seat_args=()
 while IFS= read -r member; do
   [ -n "$member" ] || continue
   [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
+  idle_seat_args+=(--seat "$(member_address "$member")")
   sweep_seat "$member" >"$REFILL_SWEEP_ROW_FILE"
   row="$(cat "$REFILL_SWEEP_ROW_FILE")"
   [ -n "$row" ] || continue
+  idle_rows="${idle_rows}${row}"$'\n'
   if [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUT" -eq 1 ]; then
     printf '%s\n' "$row"
   fi
 done <<< "$seats"
+
+# ---- idle push (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N F) ----------------------------------------------------
+# Tickets nobody started and nothing moved for 2 h go to their seat (scripts/idle-push.js: switch,
+# seat gates, caps and ledger live there). Tickets this round saw running are excluded. Never changes
+# the sweep's stdout or exit code; --dry-run lists only.
+# The non-dry round does not wait for the push: idle-push runs detached (setsid -f, nohup when
+# setsid is missing) in a new session with fd 9 — this sweep's single-instance lock — closed. Its
+# one JSON line goes to <state>/idle-push.log only when something was really pushed/escalated,
+# sent>0, or there is an error. Running ids travel as repeated --exclude flags (no spill file), so
+# a round with nothing to push writes no file at all (idle-push's own probe path writes nothing too).
+if [ "${AUTOPILOT_IDLE_PUSH:-}" != "0" ] && [ "${#idle_seat_args[@]}" -gt 0 ]; then
+  idle_excludes=()
+  while IFS= read -r idle_id; do
+    [ -n "$idle_id" ] || continue
+    idle_excludes+=(--exclude "$idle_id")
+  done < <(printf '%s' "$idle_rows" | grep -oE '"skipped_running":\[[^]]*\]' | grep -oE '[0-9A-HJKMNP-TV-Z]{26}' || true)
+  if [ "$DRY_RUN" -eq 1 ]; then
+    idle_out="$(timeout 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      ${idle_excludes[@]+"${idle_excludes[@]}"} --dry-run "${idle_seat_args[@]}")" || echo "refill-sweep: idle-push failed rc=$?" >&2
+    case "$idle_out" in
+      *'"push":[{'*|*'"escalate":[{'*|*'"error"'*) echo "refill-sweep: idle-push $idle_out" >&2 ;;
+    esac
+  elif command -v setsid >/dev/null 2>&1; then
+    # Detached: the sweep returns at once; timeout -k 10 120 bounds the detached round.
+    setsid -f timeout -k 10 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      --log "$state_dir/idle-push.log" ${idle_excludes[@]+"${idle_excludes[@]}"} "${idle_seat_args[@]}" \
+      </dev/null >/dev/null 2>&1 9>&-
+  else
+    nohup timeout -k 10 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" \
+      --log "$state_dir/idle-push.log" ${idle_excludes[@]+"${idle_excludes[@]}"} "${idle_seat_args[@]}" \
+      </dev/null >/dev/null 2>&1 9>&- &
+  fi
+fi
 
 # Resident follow-through stays inside the sweep. An empty slot waits on
 # refill-wake or until REFILL_SWEEP_WAKE_SECS, then this process refills.

@@ -13012,6 +13012,46 @@
       "note": "Seconds between execution-lease heartbeats (default 200)."
     },
     {
+      "name": "AUTOPILOT_IDLE_PUSH",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Switch for scripts/idle-push.js, run by refill-sweep.sh: push tickets idle for 2 h to their seat, call the PM after 1 h more. 1 forces it on, 0 off; unset it runs only for seats whose checkout origin names the fleet repository."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_DRY_RUN",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to 1 to make scripts/idle-push.js list what it would push and send nothing (no ledger write); the sweep --dry-run does the same."
+    },
+    {
+      "name": "AUTOPILOT_IDLE_PUSH_NOW_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/idle-push.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Fixed clock (epoch ms) for scripts/idle-push.js tests."
+    },
+    {
       "name": "AUTOPILOT_AUTO_REVIEW",
       "kind": "env",
       "audience": "user",

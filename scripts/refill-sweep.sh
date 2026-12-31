@@ -2683,7 +2683,7 @@ sweep_seat() { # <member>
   fi
   if [ -z "$mapped_repo" ]; then
     local raw=""
-    raw="$(timeout 20 "$FLEET" peers --json 2>/dev/null)" || raw=""
+    raw="$(timeout 20 "$FLEET" peers --json 2>/dev/null)" || true
     mapped_repo="$(printf '%s' "$raw" | node -e '
       let s = ""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => {
         try { const parsed = JSON.parse(s); const rows = Array.isArray(parsed) ? parsed : parsed.members; if (Array.isArray(rows)) { const row = rows.find(r => r && r.member === process.argv[1]); if (row && typeof row.cwd === "string") process.stdout.write(row.cwd); } } catch {}

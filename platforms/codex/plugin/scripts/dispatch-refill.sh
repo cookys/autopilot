@@ -333,7 +333,7 @@ refill_optin_status_line() { # <status> <file>
 # {task: object}) as one JSON object, or nothing when the read fails.
 fleet_show_row() {
   local raw=""
-  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || raw=""
+  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || true  # a complete answer counts even when fleet exits non-zero
   printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");

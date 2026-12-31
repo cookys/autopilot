@@ -1019,6 +1019,42 @@ test('offload base unverifiable: a failing fetch is refused with the git error, 
   assert.match(out, /gone\.git/);
 });
 
+test('offload base check asks origin as it is now: a deleted branch does not count, an untracked one does, no origin refuses', { timeout: 120000 }, () => {
+  const dir = mk('offload-base-current-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'side.txt'), 'side\n');
+  git(cloneRepo, ['add', 'side.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'side'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/side'], env);
+  // only develop is tracked, as in a single-branch clone
+  git(cloneRepo, ['config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop'], env);
+  git(cloneRepo, ['update-ref', '-d', 'refs/remotes/origin/side'], env, { allowFail: true });
+  const onSide = dispatch(cloneRepo, env, 'feat/offload-side', { base });
+  assert.strictEqual(onSide.res.status, 0, `${onSide.res.stdout}\n${onSide.res.stderr}`);
+  git(cloneRepo, ['update-ref', 'refs/remotes/origin/side', base], env);
+  git(path.join(dir, 'origin.git'), ['update-ref', '-d', 'refs/heads/side'], env);
+  const gone = dispatch(cloneRepo, env, 'feat/offload-gone', { base });
+  assert.match(`${gone.res.stdout}\n${gone.res.stderr}`, /offload_base_not_pushed/);
+  git(cloneRepo, ['remote', 'remove', 'origin'], env);
+  const none = dispatch(cloneRepo, env, 'feat/offload-noorigin', { base });
+  assert.strictEqual(none.res.status, 3, `${none.res.stdout}\n${none.res.stderr}`);
+  assert.match(`${none.res.stdout}\n${none.res.stderr}`, /offload_base_remote_unverifiable/);
+});
+
+test('offload base fetch error: userinfo is removed up to the last @', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-redact-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env }).stdout.trim();
+  const shim = path.join(dir, 'git-shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *offload-base-check*) echo "fatal: unable to access 'https://user:pa@ss@example.com/repo'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const { res } = dispatch(cloneRepo, { ...env, PATH: `${shim}:${env.PATH}` }, 'feat/offload-redact');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.match(out, /offload_base_fetch_failed.*https:\/\/example\.com\/repo/);
+  assert.doesNotMatch(out, /ss@example|user:pa/);
+});
+
 test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
   const dir = mk('offload-order-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });

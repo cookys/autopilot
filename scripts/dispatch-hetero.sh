@@ -14858,19 +14858,22 @@ offload_validate_publish_destination() { # $1 = remote name (already dash-checke
   return 0
 }
 
-# offload_require_base_on_origin — refuse before any task exists when BASE_SHA is not
-# reachable from an origin branch. A repo without an origin remote is left to the executor.
+# offload_require_base_on_origin — refuse before any task exists unless BASE_SHA is on a
+# branch origin has NOW. Every origin head is fetched into a private namespace (pruned), so
+# stale or narrow refs/remotes/origin entries are never evidence; if origin cannot be asked,
+# refuse.
 offload_require_base_on_origin() {
-  local sha="${BASE_SHA:-}" err="" rc=0 refs=""
+  local sha="${BASE_SHA:-}" err="" rc=0 refs="" ns="refs/autopilot/offload-base-check"
   [ -n "$sha" ] || return 0
-  base_repo_git remote get-url origin >/dev/null 2>&1 || return 0
-  err="$(base_repo_git fetch --quiet --no-tags --no-recurse-submodules origin 2>&1)" || rc=$?
-  refs="$(base_repo_git for-each-ref --count=1 --contains "$sha" --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || refs=""
-  [ -z "$refs" ] || return 0
+  base_repo_git remote get-url origin >/dev/null 2>&1 \
+    || offload_refuse "offload_base_remote_unverifiable" "cannot check the remote: this repo has no origin remote, so base ${sha} cannot be confirmed as pushed"
+  err="$(base_repo_git fetch --quiet --no-tags --no-recurse-submodules --prune origin "+refs/heads/*:${ns}/*" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    err="$(printf '%s' "$err" | grep -v '^[[:space:]]*$' | head -n 3 | tr '\n' ' ' | sed -E 's#(://)[^/@[:space:]]*@#\1#g' | cut -c1-300)"
+    err="$(printf '%s' "$err" | grep -v '^[[:space:]]*$' | head -n 3 | tr '\n' ' ' | sed -E 's#(://)[^/[:space:]]*@#\1#g' | cut -c1-300)"
     offload_refuse "offload_base_fetch_failed" "cannot check that base ${sha} is on origin; git fetch failed (rc=${rc}): ${err}"
   fi
+  refs="$(base_repo_git for-each-ref --count=1 --contains "$sha" --format='%(refname)' "${ns}/" 2>/dev/null)" || refs=""
+  [ -z "$refs" ] || return 0
   offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
 }
 

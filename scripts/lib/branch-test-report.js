@@ -325,6 +325,16 @@ function hangar(c, { changed, mergeBase }) {
   return verdict('passed', `測試過（${count} ${unit}）${note ? `；${note}` : ''}`, { ran: count, ...extra });
 }
 
+// The selector's --json document: `unreferenced` names the changed files no suite reaches.
+function unmappedFiles(text) {
+  const from = text.search(/^\{/m);
+  if (from < 0) return [];
+  try {
+    const list = JSON.parse(text.slice(from)).unreferenced;
+    return Array.isArray(list) ? list.filter((f) => !f.endsWith('.md')) : [];
+  } catch { return []; }
+}
+
 function suites(c, { changed, mergeBase }) {
   const { a } = c;
   if (!fs.existsSync(a.suites)) return notRun('沒有選題工具');
@@ -333,9 +343,12 @@ function suites(c, { changed, mergeBase }) {
   // Homes are empty inside isolation, and the selector usually lives under one: bring its own dir back.
   const opts = { bare: a.bare, ro: [path.dirname(path.resolve(a.suites))] };
   const sel = ['node', a.suites, '--root', branch.dir, '--base', mergeBase, '--fast'];
-  if (!a.list) sel.push('--run');
-  const r = c.sh(branch, sel, {}, opts);
-  if (a.list) return notRun('只列選題', { selected: r.out.split('\n').filter(Boolean) });
+  if (a.list) return notRun('只列選題', { selected: c.sh(branch, sel, {}, opts).out.split('\n').filter(Boolean) });
+  // The always-run suites are selected for any change, so a green run alone proves nothing about a
+  // file no suite reaches.
+  const unmapped = unmappedFiles(c.sh(branch, [...sel, '--json'], {}, opts).out);
+  const uncovered = unmapped.length ? `${unmapped.length} 個改動檔挑不到測試` : '';
+  const r = c.sh(branch, [...sel, '--run'], {}, opts);
   const s = parseSuites(r.out);
   if (!s.ran) {
     if (timedOut(r.rc)) return notRun('逾時');
@@ -361,9 +374,15 @@ function suites(c, { changed, mergeBase }) {
       }
       base = late ? { why: '逾時' } : { red };
     }
-    return redVerdict(s.red, s.ran, base, '支測試檔', partial.length ? `；${partial.join('、')}` : '');
+    const notes = [uncovered, ...partial].filter(Boolean);
+    return redVerdict(s.red, s.ran, base, '支測試檔', notes.length ? `；${notes.join('、')}` : '');
   }
   if (partial.length) return notRun(`${partial.join('、')}（跑完的 ${s.ran} 支沒紅）`, { ran: s.ran });
+  if (uncovered) {
+    const code = changed.filter((f) => !f.endsWith('.md'));
+    if (code.every((f) => unmapped.includes(f))) return syntax(c, changed, uncovered);
+    return notRun(`${uncovered}（其餘 ${s.ran} 支沒紅）`, { ran: s.ran });
+  }
   return verdict('passed', `測試過（${s.ran} 題，以測試檔計）`, { ran: s.ran });
 }
 

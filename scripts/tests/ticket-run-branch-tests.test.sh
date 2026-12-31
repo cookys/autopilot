@@ -26,8 +26,13 @@ mkdir -p "$AUTOPILOT_BRANCH_TEST_SCRATCH"
 cat > "$FAKE_SUITES" <<'EOF'
 const mode = require('fs').readFileSync(process.env.TICKET_RUN_FAKE_MODE_DIR + '/suites', 'utf8').trim();
 const out = (s) => process.stdout.write(s);
+if (process.argv.includes('--json')) {
+  const unreferenced = mode === 'uncovered' ? ['orphan.sh'] : [];
+  out('fast-gate: plan\n' + JSON.stringify({ unreferenced }, null, 2) + '\n');
+  process.exit(0);
+}
 if (mode === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
-if (mode === 'green' || mode === 'slow') out('rc=0 a.test.sh\nrc=0 b.test.js\nsummary: 2 run, 0 failed\n');
+if (mode === 'green' || mode === 'slow' || mode === 'uncovered') out('rc=0 a.test.sh\nrc=0 b.test.js\nsummary: 2 run, 0 failed\n');
 if (mode === 'red') { out('rc=0 a.test.sh\nrc=1 b.test.sh\nsummary: 2 run, 1 failed\n'); process.exit(1); }
 if (mode === 'none') { out('empty suites is not a pass: not every changed file is documentation\nsummary: 0 run, 1 failed\n'); process.exit(1); }
 EOF
@@ -60,6 +65,10 @@ printf 'red\n' > "$MODE_DIR/suites"
 TICKET_RUN_BRANCH_TEST_WAIT=1 run_ticket "$WORK" "$TEST_TMP/so-out.json" --branch-only
 assert_contains "$(fleet_log)" '沒有新增紅，底版本來就紅 1 支測試檔' 'old red: not charged to the branch'
 assert_not_contains "$(fleet_log)" '測試：測試過' 'old red: still not reported as passed'
+
+run_mode su uncovered
+assert_contains "$(fleet_log)" '測試：沒驗到：1 個改動檔挑不到測試（其餘 2 支沒紅）' 'uncovered: green always-run suites do not pass the change'
+assert_not_contains "$(fleet_log)" '測試：測試過' 'uncovered: not reported as passed'
 
 run_mode sn none
 assert_eq "$TICKET_RC" '0' 'none: exits 0'

@@ -73,6 +73,19 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
     return { renewed: false, reason: 'wait_too_long' };
   }
 
+  // Wait BEFORE taking the lock: the lock guards only the bounded runFn call
+  // (<= RUN_TIMEOUT_MS), so it never outlives LOCK_STALE_MS / LOCK_MAX_WAIT_MS
+  // while a holder is merely sleeping toward the renewal moment.
+  const msg = `codex 登入 ${new Date(expiresAtMs).toISOString()} 到期，等到 ${new Date(dueAtMs).toISOString()} 續期`;
+  let nextLogAt = nowFn() + LOG_INTERVAL_MS;
+  while (nowFn() < dueAtMs) {
+    await sleep(Math.min(dueAtMs - nowFn(), LOG_INTERVAL_MS));
+    if (nowFn() >= nextLogAt) {
+      logger(msg);
+      while (nextLogAt <= nowFn()) nextLogAt += LOG_INTERVAL_MS;
+    }
+  }
+
   const lockDir = lockPathFor(src);
   const lockStartedMs = nowFn();
   let acquired = false;
@@ -93,7 +106,13 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
         break;
       }
       if (stale) {
-        try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* retry mkdir */ }
+        try {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+        } catch (rmErr) {
+          // Cannot evict (e.g. EPERM on another uid's dir in sticky /tmp):
+          // give up instead of spinning on mkdir/stat/rm without sleeping.
+          if (!rmErr || rmErr.code !== 'ENOENT') return { renewed: false, reason: 'renew_failed' };
+        }
         continue;
       }
       if (nowFn() - lockStartedMs >= LOCK_MAX_WAIT_MS) {
@@ -107,15 +126,6 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
   if (!acquired) return { renewed: false, reason: 'renew_failed' };
 
   try {
-    const msg = `codex 登入 ${new Date(expiresAtMs).toISOString()} 到期，等到 ${new Date(dueAtMs).toISOString()} 續期`;
-    let nextLogAt = nowFn() + LOG_INTERVAL_MS;
-    while (nowFn() < dueAtMs) {
-      await sleep(Math.min(dueAtMs - nowFn(), LOG_INTERVAL_MS));
-      if (nowFn() >= nextLogAt) {
-        logger(msg);
-        while (nextLogAt <= nowFn()) nextLogAt += LOG_INTERVAL_MS;
-      }
-    }
     let res;
     try {
       res = await runFn(src);

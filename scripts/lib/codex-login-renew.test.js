@@ -126,6 +126,63 @@ test('failed run returns renew_failed and releases the lock', async () => {
   assert.equal(fs.existsSync(lockPathFor(src)), false);
 });
 
+test('lock is not held while waiting for the renewal moment', async () => {
+  const clock = fakeClock(NOW);
+  const src = '/fake/nolockwait/.codex/auth.json';
+  let sawLockDuringSleep = false;
+  let lockDuringRun = false;
+  const r = await renewWhenDue({
+    src,
+    expiresAtMs: NOW + 20 * MIN,
+    maxWaitMs: 75 * MIN,
+    nowFn: clock.nowFn,
+    sleepFn: async (ms) => {
+      if (fs.existsSync(lockPathFor(src))) sawLockDuringSleep = true;
+      clock.state.now += ms;
+    },
+    runFn: async () => { lockDuringRun = fs.existsSync(lockPathFor(src)); },
+  });
+  assert.deepEqual(r, { renewed: true, reason: 'ran' });
+  assert.equal(sawLockDuringSleep, false, 'no lock while sleeping toward due time');
+  assert.equal(lockDuringRun, true, 'lock guards the run itself');
+  assert.equal(fs.existsSync(lockPathFor(src)), false);
+});
+
+test('stale lock that cannot be removed returns renew_failed instead of spinning', async () => {
+  const src = '/fake/stale-eperm/.codex/auth.json';
+  const lockDir = lockPathFor(src);
+  fs.mkdirSync(lockDir, { recursive: true });
+  const old = new Date(Date.now() - 10 * MIN);
+  fs.utimesSync(lockDir, old, old);
+  const realRm = fs.rmSync;
+  let rmCalls = 0;
+  fs.rmSync = (p, opts) => {
+    if (p === lockDir) {
+      rmCalls += 1;
+      const e = new Error('EPERM: operation not permitted');
+      e.code = 'EPERM';
+      throw e;
+    }
+    return realRm(p, opts);
+  };
+  let runs = 0;
+  try {
+    const r = await renewWhenDue({
+      src,
+      expiresAtMs: Date.now() - MIN,
+      maxWaitMs: 0,
+      sleepFn: async () => {},
+      runFn: async () => { runs += 1; },
+    });
+    assert.deepEqual(r, { renewed: false, reason: 'renew_failed' });
+    assert.equal(runs, 0);
+    assert.equal(rmCalls, 1, 'gave up after one failed eviction');
+  } finally {
+    fs.rmSync = realRm;
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+});
+
 test('two concurrent renewals of the same src run only once', async () => {
   const src = '/fake/concurrent/.codex/auth.json';
   let runs = 0;

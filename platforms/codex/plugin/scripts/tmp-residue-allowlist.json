@@ -1073,6 +1073,11 @@
    "file": "scripts/repo-residue-sweep.js",
    "match": "const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();",
    "reason": "Picks the directory that the tmp sweep lists; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/dispatch-copy-gate.js",
+   "match": "git(os.tmpdir(), ['ls-remote'",
+   "reason": "os.tmpdir() is only the working directory for the ls-remote probe, run outside the clone so it cannot pick up the clone's config; it allocates nothing."
   }
  ]
 }

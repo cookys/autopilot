@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const sweep = require('./repo-residue-sweep');
+const safeDelete = require('./lib/safe-delete');
 const script = require.resolve('./repo-residue-sweep');
 const id = '01MB36S142ZEXH61RE5Q1BS99C';
 const now = '2026-12-30T00:00:00Z';
@@ -53,7 +54,11 @@ function fakeProc(dir) {
 
 function fixture(t, trailer = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-copies-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const savedHome = process.env.HOME;
+  const savedGlobal = process.env.GIT_CONFIG_GLOBAL;
+  process.env.HOME = root;
+  process.env.GIT_CONFIG_GLOBAL = path.join(root, '.gitconfig');
+  t.after(() => { if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome; if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = savedGlobal; fs.rmSync(root, { recursive: true, force: true }); });
   // Scan root has the seat-tmp shape the scope rule requires.
   const scanRoot = path.join(root, 'seat-tmp', 'test-seat');
   fs.mkdirSync(scanRoot, { recursive: true });
@@ -62,6 +67,10 @@ function fixture(t, trailer = true) {
   const proc = fakeProc(root);
   git(root, ['init', '--bare', '-b', 'develop', 'origin']);
   git(root, ['clone', 'origin', dir]);
+  // Remote proof must see a non-local URL: point origin at the invalid https
+  // URL and translate it back to the local bare repo via HOME/.gitconfig.
+  fs.writeFileSync(path.join(root, '.gitconfig'), `[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[protocol "file"]\n\tallow = always\n[url "${root}/origin"]\n\tinsteadOf = https://remote.invalid/origin\n`);
+  git(dir, ['remote', 'set-url', 'origin', 'https://remote.invalid/origin']);
   const file = path.join(dir, 'a');
   fs.writeFileSync(file, 'base');
   git(dir, ['add', 'a']);
@@ -81,13 +90,27 @@ function fixture(t, trailer = true) {
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
   }
-  function report(hours = 24, ...args) {
+  function backdate(base, hours) {
     const time = new Date(Date.parse(now) - hours * 3600000);
-    fs.utimesSync(dir, time, time);
+    for (const p of [base, path.join(base, '.git'), path.join(base, '.git', 'HEAD'), path.join(base, '.git', 'index'),
+      path.join(base, '.git', 'logs', 'HEAD'), path.join(base, '.git', 'config'), path.join(base, '.git', 'FETCH_HEAD'),
+      path.join(base, '.git', 'packed-refs'), path.join(base, '.git', 'refs'), path.join(base, '.git', 'objects')]) {
+      try { fs.utimesSync(p, time, time); } catch { /* absent paths do not count */ }
+    }
+    return time;
+  }
+  function report(hours = 24, ...args) {
+    backdate(dir, hours);
     return json('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, ...args);
   }
+  function applyReport(hours = 25, ...args) {
+    backdate(dir, hours);
+    const r = run('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, '--apply', '--yes', '--json', ...args);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  }
   function gitAt(cwd, iso, ...args) { return git(cwd, args, iso); }
-  return { root, scanRoot, dir, file, states, proc, env, run, json, report, gitAt };
+  return { root, scanRoot, dir, file, states, proc, env, run, json, report, applyReport, backdate, gitAt };
 }
 
 function modules(dir) {
@@ -96,8 +119,8 @@ function modules(dir) {
 }
 
 for (const [name, reason, prepare] of [
-  ['unpushed branch', 'unpushed_commit', ({ dir }) => git(dir, ['commit', '--allow-empty', '-m', `local\n\nFleet-Task: ${id}`])],
-  ['detached HEAD', 'unpushed_commit', ({ dir }) => {
+  ['unpushed branch', ['unpushed_ref', 'unpushed_commit'], ({ dir }) => git(dir, ['commit', '--allow-empty', '-m', `local\n\nFleet-Task: ${id}`])],
+  ['detached HEAD', ['unpushed_ref', 'unpushed_commit'], ({ dir }) => {
     git(dir, ['checkout', '--detach']);
     git(dir, ['commit', '--allow-empty', '-m', `detached\n\nFleet-Task: ${id}`]);
   }],
@@ -108,7 +131,7 @@ for (const [name, reason, prepare] of [
     fs.unlinkSync(cwd);
     fs.symlinkSync(path.join(dir, '.git'), cwd);
   }],
-  ['unreadable proc', 'needs_root_query', ({ proc }) => fs.renameSync(proc, proc + '-gone')],
+  ['unreadable proc', 'use_unknown', ({ proc }) => fs.renameSync(proc, proc + '-gone')],
   ['recent', 'too_recent', ({ dir, gitAt }) => {
     // Fresh pushed commit one hour before --now: age must follow the commit,
     // not the top-level directory mtime (report() still backdates the dir).
@@ -133,19 +156,19 @@ for (const [name, reason, prepare] of [
       git(f.dir, ['remote', 'add', 'origin', path.join(f.root, 'origin')]);
       const [row] = f.report(25).copies;
       assert.equal(row.decision, 'keep');
-      assert.deepEqual(row.reasons, ['no_remote_mainline']);
+      assert.deepEqual(row.reasons, ['origin_local', 'no_remote_mainline']);
       return;
     }
+    const expected = Array.isArray(reason) ? reason : [reason];
     const [row] = f.report(reason === 'too_recent' ? 23 : 25).copies;
     assert.equal(row.decision, ['task_id_unknown', 'task_status_unknown'].includes(reason) ? 'review' : 'keep');
-    assert.deepEqual(row.reasons, [reason]);
+    assert.deepEqual(row.reasons, expected);
     if (reason === 'needs_root_query') assert.deepEqual(row.needs_root_query, [f.dir]);
   });
 }
 
-test('dry run at threshold skips worktrees, counts only clones and leaves index untouched', (t) => {
-  const { root, dir, report, file } = fixture(t);
-  git(dir, ['worktree', 'add', '--detach', path.join(root, 'linked')]);
+test('dry run at threshold counts only clones and leaves index untouched', (t) => {
+  const { dir, report, file } = fixture(t);
   fs.utimesSync(file, 100, 100);
   const index = path.join(dir, '.git', 'index');
   const before = fs.readFileSync(index);
@@ -156,7 +179,7 @@ test('dry run at threshold skips worktrees, counts only clones and leaves index 
   const bytes = r.copies[0].bytes;
   assert.ok(bytes > 0);
   assert.deepEqual(r.copies, [{ path: dir, decision: 'delete', reasons: [], task_ids: [id], bytes, age_hours: 24, last_modified: new Date(Date.parse(now) - 24 * 3600000).toISOString() }]);
-  assert.deepEqual(r.counts, { copies_total: 1, copies_deletable: 1, copies_review: 0, copies_keep: 0, copies_total_bytes: bytes, copies_deletable_bytes: bytes, copies_review_bytes: 0, copies_keep_bytes: 0 });
+  assert.deepEqual(r.counts, { copies_total: 1, copies_deletable: 1, copies_review: 0, copies_keep: 0, copies_total_bytes: bytes, copies_deletable_bytes: bytes, copies_review_bytes: 0, copies_keep_bytes: 0, copies_root_query_only: 0, copies_root_query_only_bytes: 0, copies_removed: 0, copies_removed_bytes: 0 });
   assert.deepEqual(fs.readFileSync(index), before);
 });
 
@@ -223,7 +246,7 @@ exit 2
 test('a new unpushed ref after the first pass fails the ancestry recheck', (t) => {
   const { dir } = fixture(t);
   const row = sweep.judgeDispatchCopy(dir, {
-    minAgeHours: 0, inUse: () => ({ busy: false }),
+    minAgeHours: 0, nowMs: Date.parse(now) + 48 * 3600000, inUse: () => ({ busy: false }),
     taskState() {
       git(dir, ['commit', '--allow-empty', '-m', 'arrived during check']);
       return 'done';
@@ -239,7 +262,7 @@ test('side branch gaining an open Fleet-Task (pushed) before final recheck block
   git(f.dir, ['push', 'origin', 'HEAD:refs/heads/side']);
   let mutated = false;
   const row = sweep.judgeDispatchCopy(f.dir, {
-    minAgeHours: 0, inUse: () => ({ busy: false }),
+    minAgeHours: 0, nowMs: Date.parse(now) + 48 * 3600000, inUse: () => ({ busy: false }),
     cleanStatus: () => ({ clean: true }),
     taskState(taskId) {
       if (taskId === sideId) return 'running';
@@ -265,7 +288,7 @@ test('unreadable index keeps clone and makes worktree unverifiable', (t) => {
   for (const tree of [dir, wt]) {
     fs.writeFileSync(path.join(git(tree, ['rev-parse', '--absolute-git-dir']), 'index'), 'broken');
   }
-  assert.deepEqual(report().copies[0].reasons, ['git_unreadable']);
+  assert.deepEqual(report().copies[0].reasons, ['has_linked_worktrees', 'git_unreadable']);
   const scan = json('scan', '--repo', dir, '--integration-ref', 'HEAD');
   assert.equal(scan.worktrees.find(row => row.path === wt).class, 'unverifiable');
 });
@@ -300,7 +323,7 @@ test('task ids come only from merge-base..HEAD, not the pushed base history', (t
   // history is not scanned.
   assert.deepEqual(row.task_ids, [other, id]);
   assert.deepEqual(seen, [other, id]);
-  assert.deepEqual(row.reasons, ['unpushed_commit']);
+  assert.deepEqual(row.reasons, ['unpushed_ref', 'unpushed_commit']);
   assert.equal(row.decision, 'keep');
 });
 
@@ -333,7 +356,7 @@ test('unpushed local branch keeps clone even when HEAD is pushed', (t) => {
   git(f.dir, ['checkout', 'develop']);
   const [row] = f.report(25).copies;
   assert.equal(row.decision, 'keep');
-  assert.deepEqual(row.reasons, ['unpushed_branch']);
+  assert.deepEqual(row.reasons, ['unpushed_ref', 'unpushed_branch']);
 });
 
 test('stash not covered by origin keeps clone even when HEAD is pushed', (t) => {
@@ -342,7 +365,7 @@ test('stash not covered by origin keeps clone even when HEAD is pushed', (t) => 
   git(f.dir, ['stash', 'push', '-m', 'wip']);
   const [row] = f.report(25).copies;
   assert.equal(row.decision, 'keep');
-  assert.deepEqual(row.reasons, ['unpushed_stash']);
+  assert.deepEqual(row.reasons, ['unpushed_ref', 'unpushed_stash']);
 });
 
 test('age follows newest commit, not top-level directory mtime', (t) => {
@@ -363,10 +386,19 @@ test('--root and --copy are scanned as a union', (t) => {
   fs.mkdirSync(otherRoot, { recursive: true });
   const other = path.join(otherRoot, 'clone2');
   git(f.root, ['clone', 'origin', other]);
+  git(other, ['remote', 'set-url', 'origin', 'https://remote.invalid/origin']);
   fs.writeFileSync(path.join(other, 'b'), 'b');
   git(other, ['add', 'b']);
   git(other, ['commit', '-m', `other\n\nFleet-Task: ${id}`]);
   git(other, ['push', 'origin', 'HEAD:refs/heads/feat2']);
+  const time = new Date(Date.parse(now) - 25 * 3600000);
+  for (const base of [f.dir, other]) {
+  for (const p of [base, path.join(base, '.git'), path.join(base, '.git', 'HEAD'), path.join(base, '.git', 'index'),
+    path.join(base, '.git', 'logs', 'HEAD'), path.join(base, '.git', 'config'), path.join(base, '.git', 'FETCH_HEAD'),
+    path.join(base, '.git', 'packed-refs'), path.join(base, '.git', 'refs'), path.join(base, '.git', 'objects')]) {
+    try { fs.utimesSync(p, time, time); } catch { /* absent */ }
+  }
+  }
   const r = f.json('dispatch-copies', '--root', f.scanRoot, '--copy', other, '--now', now, '--task-states', f.states);
   assert.deepEqual(r.copies.map(c => c.path).sort(), [f.dir, other].sort());
   assert.deepEqual(r.copies.map(c => c.decision), ['delete', 'delete']);
@@ -439,6 +471,7 @@ test('dispatchCopyAgeMs returns unknown when a required git read fails', () => {
   const ok = (out) => ({ ok: true, out, err: '', status: 0 });
   const fail = { ok: false, out: '', err: 'boom', status: 128 };
   const runFor = (overrides) => (dir, args) => {
+    if (args[0] === 'for-each-ref' && args.some((a) => a.includes('taggerdate'))) return overrides.taggers ?? ok('');
     if (args[0] === 'for-each-ref') return overrides.refs ?? ok('refs/heads/develop 1000\n');
     if (args[0] === 'log' && args.includes('-g')) return overrides.stash ?? ok('2000\n');
     if (args[0] === 'log') return overrides.head ?? ok('1500');
@@ -455,7 +488,7 @@ test('ref moving during final verification (after first snapshot) fails recheck'
   const { dir } = fixture(t);
   let calls = 0;
   const row = sweep.judgeDispatchCopy(dir, {
-    minAgeHours: 0, inUse: () => ({ busy: false }),
+    minAgeHours: 0, nowMs: Date.parse(now) + 48 * 3600000, inUse: () => ({ busy: false }),
     taskState() {
       // First call is the pre-recheck pass; the second call happens inside
       // verifyDispatchCopySnapshot, i.e. after the first snapshot capture.
@@ -486,4 +519,149 @@ test('snapshot equality compares stash reflog entries even when tip is unchanged
     stashEntries: [{ oid: '3'.repeat(40), stamp: 2000 }] };
   assert.equal(sweep.dispatchCopySnapshotRefsEqual(base, same), true);
   assert.equal(sweep.dispatchCopySnapshotRefsEqual(base, grown), false);
+});
+
+function assertApplyKeeps(t, prepare, expected, trailer = true) {
+  const f = fixture(t, trailer);
+  prepare?.(f);
+  const r = f.applyReport(25);
+  assert.equal(r.dry_run, false);
+  assert.equal(fs.existsSync(f.dir), true, JSON.stringify(r.copies));
+  const [row] = r.copies;
+  assert.notEqual(row.decision, 'delete');
+  for (const want of expected) assert.ok(row.reasons.includes(want), `${want} in ${JSON.stringify(row.reasons)}`);
+  assert.equal(row.removed, undefined);
+  return { f, r, row };
+}
+
+test('apply keeps an unpushed commit', (t) => {
+  assertApplyKeeps(t, ({ dir }) => git(dir, ['commit', '--allow-empty', '-m', `local\n\nFleet-Task: ${id}`]), ['unpushed_ref']);
+});
+
+test('apply keeps a stash-only copy', (t) => {
+  assertApplyKeeps(t, ({ file }) => { fs.appendFileSync(file, 'stash me'); git(path.dirname(file), ['stash', 'push', '-m', 'wip']); }, ['unpushed_ref']);
+});
+
+test('apply keeps a local tag pointing at an unpushed commit', (t) => {
+  assertApplyKeeps(t, ({ dir }) => {
+    git(dir, ['commit', '--allow-empty', '-m', `tagged\n\nFleet-Task: ${id}`]);
+    git(dir, ['tag', 'v-unpushed']);
+    git(dir, ['reset', '--hard', 'HEAD~1']);
+  }, ['unpushed_ref']);
+});
+
+test('apply keeps a copy with an uncommitted file', (t) => {
+  assertApplyKeeps(t, ({ file }) => fs.appendFileSync(file, 'edit'), ['dirty']);
+});
+
+test('apply keeps a copy with a process in use', (t) => {
+  assertApplyKeeps(t, ({ proc, dir }) => {
+    const cwd = path.join(proc, '1', 'cwd');
+    fs.unlinkSync(cwd);
+    fs.symlinkSync(path.join(dir, '.git'), cwd);
+  }, ['in_use']);
+});
+
+test('apply keeps a copy younger than 24 hours', (t) => {
+  const f = fixture(t);
+  const r = f.applyReport(23);
+  assert.equal(fs.existsSync(f.dir), true);
+  assert.ok(r.copies[0].reasons.includes('too_recent'), JSON.stringify(r.copies[0].reasons));
+});
+
+test('apply keeps an old commit when a .git file was touched recently', (t) => {
+  const f = fixture(t);
+  f.backdate(f.dir, 25);
+  const fresh = new Date(Date.parse(now) - 3600000);
+  fs.utimesSync(path.join(f.dir, '.git', 'config'), fresh, fresh);
+  const r = f.run('dispatch-copies', '--root', f.scanRoot, '--now', now, '--task-states', f.states, '--apply', '--yes', '--json');
+  assert.equal(r.status, 0, r.stderr);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(fs.existsSync(f.dir), true);
+  assert.ok(parsed.copies[0].reasons.includes('too_recent'), JSON.stringify(parsed.copies[0].reasons));
+});
+
+test('apply keeps a copy whose task id is unknown', (t) => {
+  assertApplyKeeps(t, null, ['task_id_unknown'], false);
+});
+
+test('apply keeps a copy whose origin is a local path', (t) => {
+  assertApplyKeeps(t, ({ dir, root }) => git(dir, ['remote', 'set-url', 'origin', path.join(root, 'origin')]), ['origin_local']);
+});
+
+test('apply keeps a copy with a linked worktree', (t) => {
+  assertApplyKeeps(t, ({ dir, root }) => git(dir, ['worktree', 'add', '--detach', path.join(root, 'linked')]), ['has_linked_worktrees']);
+});
+
+test('apply keeps a clone-pool slot', (t) => {
+  assertApplyKeeps(t, ({ dir }) => fs.writeFileSync(path.join(dir, '.git', 'autopilot-clone-pool-ready'), ''), ['shared_pool_slot']);
+});
+
+test('apply keeps a copy whose processes are unreadable and need a root query', (t) => {
+  const f = fixture(t);
+  // A second fake pid whose legs are unreadable: only a root query can decide it.
+  const pid2 = path.join(f.proc, '2');
+  fs.mkdirSync(pid2, { recursive: true });
+  fs.writeFileSync(path.join(pid2, 'stat'), '2 (fake2) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n');
+  fs.writeFileSync(path.join(pid2, 'status'), `Name:\tfake2\nState:\tS (sleeping)\nUid:\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\n`);
+  const r = f.applyReport(25);
+  assert.equal(fs.existsSync(f.dir), true);
+  assert.ok(r.copies[0].reasons.includes('needs_root_query'), JSON.stringify(r.copies[0].reasons));
+});
+
+test('apply deletes a fully proven copy', (t) => {
+  const f = fixture(t);
+  const r = f.applyReport(25);
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(r.copies[0].removed, true);
+  assert.deepEqual(r.copies[0].remove_reasons, []);
+  assert.equal(r.counts.copies_removed, 1);
+  assert.ok(r.counts.copies_removed_bytes > 0);
+});
+
+test('apply deletes a copy with only ignored top-level and deep node_modules/target', (t) => {
+  const f = fixture(t);
+  fs.appendFileSync(path.join(f.dir, '.git', 'info', 'exclude'), '\nnode_modules/\ntarget/\n');
+  modules(f.dir);
+  fs.mkdirSync(path.join(f.dir, 'sub', 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(f.dir, 'sub', 'node_modules', 'pkg'), 'content');
+  fs.mkdirSync(path.join(f.dir, 'sub', 'target'), { recursive: true });
+  fs.writeFileSync(path.join(f.dir, 'sub', 'target', 'out'), 'content');
+  const r = f.applyReport(25);
+  assert.equal(fs.existsSync(f.dir), false, JSON.stringify(r.copies));
+  assert.equal(r.copies[0].removed, true);
+});
+
+test('without --apply a deletable copy stays on disk', (t) => {
+  const f = fixture(t);
+  const r = f.report(25);
+  assert.equal(r.copies[0].decision, 'delete');
+  assert.equal(fs.existsSync(f.dir), true);
+});
+
+test('removeDispatchClone keeps the directory when the second recheck vetoes', (t) => {
+  const f = fixture(t);
+  const saved = process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS;
+  process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
+  t.after(() => { if (saved === undefined) delete process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS; else process.env.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = saved; });
+  let calls = 0;
+  const result = safeDelete.removeDispatchClone(f.dir, {
+    ctx: safeDelete.createContext({ procRoot: f.proc }),
+    recheck: () => (++calls === 1 ? [] : ['dirty']),
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(result, { removed: false, reasons: ['dirty'] });
+  assert.equal(fs.existsSync(f.dir), true);
+});
+
+test('recent commit reachable only through a local tag makes clone too recent', (t) => {
+  const f = fixture(t);
+  git(f.dir, ['checkout', '--detach']);
+  f.gitAt(f.dir, new Date(Date.parse(now) - 3600000).toISOString(), 'commit', '--allow-empty', '-m', `fresh\n\nFleet-Task: ${id}`);
+  git(f.dir, ['push', 'origin', 'HEAD:refs/heads/feat']);
+  git(f.dir, ['tag', 'recent-tag']);
+  git(f.dir, ['checkout', 'develop']);
+  const [row] = f.report(25).copies;
+  assert.equal(row.age_hours, 1);
+  assert.ok(row.reasons.includes('too_recent'), JSON.stringify(row.reasons));
 });

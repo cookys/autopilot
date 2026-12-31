@@ -212,3 +212,42 @@ test('default output is a human table', () => {
   assert.match(r.stdout, /minimax/);
   assert.doesNotMatch(r.stdout, /^\[/);
 });
+
+test('harness rows: the reading is the row that carries the number, not the first row', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-quota-h-'));
+  const now = Date.now();
+  const row = (harness, extra) => Object.assign({ kind: 'harness', harness, alias: `${harness}-x`, stale: false, windows: [] }, extra);
+  const file = path.join(dir, 'fleet.json');
+  fs.writeFileSync(file, JSON.stringify([
+    row('grok', { last_read_ms: now }),
+    row('grok', { last_read_ms: now - 1000, seven_day_pct: 41 }),
+    row('kimi', { last_read_ms: now }),
+    row('kimi', {
+      last_read_ms: now - 1000,
+      five_hour_pct: 36,
+      windows: [{ kind: 'five_hour', used_pct: 36, resets_at_ms: now + 3600e3 }],
+    }),
+  ]));
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'engine-quota.js'), '--json', '--dir', dir, '--fleet-json', file], {
+    encoding: 'utf8', timeout: 30000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const by = Object.fromEntries(JSON.parse(r.stdout).map((x) => [x.engine, x]));
+  assert.equal(by.grok.used_7d, 41);
+  assert.equal(by.kimi.used_5h, 36);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('without --dir the running counts come from the dispatch-runs directory', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-quota-d-'));
+  const file = path.join(dir, 'fleet.json');
+  fs.writeFileSync(file, '[]');
+  const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: dir });
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'engine-quota.js'), '--json', '--fleet-json', file], {
+    env, encoding: 'utf8', timeout: 30000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const grok = JSON.parse(r.stdout).find((x) => x.engine === 'grok');
+  assert.equal(grok.running, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

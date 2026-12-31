@@ -79,6 +79,17 @@ chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export DISPATCH_QUIET=1
 ARGV_LOG="$TEST_TMP/argv.log"
 
+# The final envelope's bytes are NOT a stable wire format: the success path re-emits the
+# envelope through JSON.stringify (compact, no space after ':'), while the precondition
+# path printf's the spaced layout — the same instability the manifest reads below already
+# document. Extract the envelope line and read its fields as JSON, so the assertions keep
+# their exactness without depending on spacing.
+envelope_of() { printf '%s\n' "$1" | grep '^{' | tail -1; }
+json_field() { # $1=envelope JSON, $2=key → string value; "" when missing or unparseable
+  printf '%s' "${1:-}" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let v="";try{const o=JSON.parse(s);v=o[process.argv[1]];v=(v===null||v===undefined)?"":(typeof v==="object"?JSON.stringify(v):String(v))}catch(_){}process.stdout.write(v)})' "$2"
+}
+envelope_field_of() { json_field "$(envelope_of "$1")" "$2"; }
+
 # Stub kimi: records argv (the -p value included, since kimi takes it as one argv string),
 # honors process cwd (no --dir/--cwd flag on this rail), writes a file (committed path).
 mkdir -p "$TEST_TMP/bin"
@@ -124,11 +135,12 @@ chmod +x "$STUB_FAIL"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-ok --prompt-file "$PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
 RC=$?
 assert_eq "0" "$RC" "kimi committed path exit 0"
-assert_contains "$OUT" '"status": "committed"' "kimi committed status"
-assert_contains "$OUT" '"runner": "kimi"' "kimi runner in final JSON"
-assert_contains "$OUT" '"model": "kimi-code/k3"' "model id passed through verbatim"
-OUT_JSON="$(printf '%s\n' "$OUT" | grep '^{ "status"' | tail -1)"
-assert_contains "$OUT_JSON" '"files_changed": 1' "one file committed by the wrapper"
+OUT_JSON="$(envelope_of "$OUT")"
+assert_eq "committed" "$(json_field "$OUT_JSON" status)" "kimi committed status"
+assert_eq "kimi" "$(json_field "$OUT_JSON" runner)" "kimi runner in final JSON"
+assert_eq "kimi-code/k3" "$(json_field "$OUT_JSON" model)" "model id passed through verbatim"
+assert_eq "1" "$(json_field "$OUT_JSON" files_changed)" "one file committed by the wrapper"
+assert_eq "number" "$(printf '%s' "$OUT_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let t="";try{t=typeof JSON.parse(s).files_changed}catch{}process.stdout.write(t)})')" "files_changed is a JSON number"
 # argv contract: -m <model> -p <combined-prompt-string> --output-format text
 ARGV="$(cat "$ARGV_LOG")"
 assert_contains "$ARGV" '-m kimi-code/k3' "argv carries -m <model>"
@@ -143,7 +155,7 @@ assert_contains "$ARGV" 'update repo file' "argv -p string carries the task text
 # the commit landed on the branch, HEAD of the caller repo untouched
 assert_eq "base" "$(git -C "$SBX" log -1 --format=%s)" "caller HEAD untouched"
 assert_eq "kimi-edited" "$(git -C "$SBX" show feat/kimi-ok:ki_out.txt)" "edited file is on the dispatch branch"
-RUN_ID="$(printf '%s' "$OUT_JSON" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p')"
+RUN_ID="$(json_field "$OUT_JSON" run_id)"
 assert_file_exists "$RUNS_DIR/$RUN_ID.manifest.json" "kimi run manifest written"
 # The manifest bytes are NOT a stable wire format: write_manifest printf's one layout, but any
 # extra-field write (engine_preflight, model_substituted, boundary/verify_tail — cd2915b9f9 made
@@ -155,8 +167,8 @@ assert_eq "plain" "$(printf '%s' "$KIMI_MF" | node -e 'let s="";process.stdin.on
 
 # 2) no_op path
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-noop --prompt-file "$PROMPT" --kimi-bin "$STUB_NOOP" --context-window off 2>&1)"
-assert_contains "$OUT" '"status": "no_op"' "no edit → no_op"
-assert_contains "$OUT" '"runner": "kimi"' "no_op keeps runner provenance"
+assert_eq "no_op" "$(envelope_field_of "$OUT" status)" "no edit → no_op"
+assert_eq "kimi" "$(envelope_field_of "$OUT" runner)" "no_op keeps runner provenance"
 
 # 3) failure path
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-fail --prompt-file "$PROMPT" --kimi-bin "$STUB_FAIL" --context-window off 2>&1)"
@@ -165,8 +177,8 @@ RC=$?
 # stale RC when an earlier assertion's failure branch left $RC holding a previous value.
 if [ "$RC" -ne 0 ]; then assert_eq ok ok "failure path exits nonzero"; else fail "failure path exited 0"; fi
 # same classification every rail gives a nonzero exit with no commit: question_suspected
-assert_contains "$OUT" '"status": "question_suspected"' "nonzero exit + no edit → question_suspected (worktree kept)"
-assert_not_contains "$OUT" '"status": "committed"' "failure path is not committed"
+assert_eq "question_suspected" "$(envelope_field_of "$OUT" status)" "nonzero exit + no edit → question_suspected (worktree kept)"
+assert_neq "committed" "$(envelope_field_of "$OUT" status)" "failure path is not committed"
 
 # 4) Large payload is carried in ordered part files, then removed on either exit.
 BIG_PROMPT="$TEST_TMP/kimi-big-prompt.txt"
@@ -181,7 +193,7 @@ for outcome in success failure; do
   RC=$?
   if [ "$outcome" = success ]; then
     assert_eq "$RC" 0 'large prompt accepted'
-    assert_contains "$OUT" '"status": "committed"' 'large prompt committed'
+    assert_eq "committed" "$(envelope_field_of "$OUT" status)" 'large prompt committed'
   else
     [ "$RC" -ne 0 ] && assert_eq ok ok 'fake failure exits nonzero' || fail 'fake failure exited 0'
   fi

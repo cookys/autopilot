@@ -234,3 +234,24 @@ test('a corrupt ledger or a failed send never double pushes', () => {
   assert.deepStrictEqual(pushedIds(t.run()), [tid(1)]);
   assert.strictEqual(t.sends().length, 1);
 });
+
+test('refill-sweep --dry-run lists through the hook and sends nothing', () => {
+  const s = sandbox(world([ticket(1)]));
+  const fleet = path.join(s.dir, 'fleet');
+  fs.writeFileSync(fleet, FAKE.replace("if (a[0] === 'peers')", `if (a[0] === 'directory') out('w--claude state=live\\\\n');
+else if (a[0] === 'whoami') out('address: ${SEAT}\\\\n  ${SEAT}\\\\n');
+else if (a[0] === 'peers')`), { mode: 0o755 });
+  const r = spawnSync('bash', [path.join(__dirname, '..', 'refill-sweep.sh'), '--dry-run', '--repo-root', s.dir], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH, HOME: s.dir, XDG_CONFIG_HOME: path.join(s.dir, 'cfg'), AUTOPILOT_FLEET_BIN: fleet,
+      AUTOPILOT_STATE_DIR: path.join(s.dir, 'state'), AUTOPILOT_IDLE_PUSH: '1', AUTOPILOT_IDLE_PUSH_NOW_MS: String(NOW),
+      REFILL_SWEEP_REFILL_SH: '/bin/false',
+    },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const line = r.stderr.split('\n').find((l) => l.startsWith('refill-sweep: idle-push {'));
+  assert.ok(line, r.stderr);
+  assert.ok(line.includes(tid(1)));
+  assert.deepStrictEqual(s.sends(), []);
+});

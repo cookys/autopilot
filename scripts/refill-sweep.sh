@@ -3238,16 +3238,38 @@ while IFS= read -r member; do
 done <<< "$seats"
 seats="$remaining_seats"
 
+idle_rows=""
+idle_seat_args=()
 while IFS= read -r member; do
   [ -n "$member" ] || continue
   [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
+  idle_seat_args+=(--seat "$(member_address "$member")")
   sweep_seat "$member" >"$REFILL_SWEEP_ROW_FILE"
   row="$(cat "$REFILL_SWEEP_ROW_FILE")"
   [ -n "$row" ] || continue
+  idle_rows="${idle_rows}${row}"$'\n'
   if [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUT" -eq 1 ]; then
     printf '%s\n' "$row"
   fi
 done <<< "$seats"
+
+# ---- idle push (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N F) ----------------------------------------------------
+# Tickets nobody started and nothing moved for 2 h go to their seat (scripts/idle-push.js: switch,
+# seat gates, caps and ledger live there). Tickets this round saw running are excluded. Never changes
+# the sweep's stdout or exit code; --dry-run lists only.
+if [ "${AUTOPILOT_IDLE_PUSH:-}" != "0" ] && [ "${#idle_seat_args[@]}" -gt 0 ]; then
+  idle_exclude="$(refill_json_spill idle-exclude "$(printf '%s' "$idle_rows" \
+    | grep -oE '"skipped_running":\[[^]]*\]' | grep -oE '[0-9A-HJKMNP-TV-Z]{26}' || true)")" || idle_exclude=""
+  if [ -n "$idle_exclude" ]; then
+    idle_dry=()
+    [ "$DRY_RUN" -ne 1 ] || idle_dry=(--dry-run)
+    idle_out="$(timeout 120 node "$SELF_DIR/idle-push.js" --state-dir "$state_dir" --exclude-file "$idle_exclude" \
+      ${idle_dry[@]+"${idle_dry[@]}"} "${idle_seat_args[@]}")" || echo "refill-sweep: idle-push failed rc=$?" >&2
+    case "$idle_out" in
+      *'"push":[{'*|*'"escalate":[{'*|*'"error"'*) echo "refill-sweep: idle-push $idle_out" >&2 ;;
+    esac
+  fi
+fi
 
 # Resident follow-through stays inside the sweep. An empty slot waits on
 # refill-wake or until REFILL_SWEEP_WAKE_SECS, then this process refills.

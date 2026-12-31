@@ -1,0 +1,10 @@
+#!/bin/sh
+# Bridge to the repo .githooks/pre-push gate: a clone with core.hooksPath=hooks/git
+# only runs hooks from hooks/git, so without this bridge .githooks/pre-push never
+# fires. exec passes stdin, arguments and the exit code through unchanged; the
+# wrapper itself never reads stdin.
+r=$(git rev-parse --show-toplevel 2>/dev/null) || r=""
+if [ -n "$r" ] && [ -x "$r/.githooks/pre-push" ]; then
+  exec "$r/.githooks/pre-push" "$@"
+fi
+exit 0

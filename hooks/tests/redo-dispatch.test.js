@@ -778,8 +778,8 @@ function makeClone(dir, origin) {
 }
 test('hetero_dispatch for another repo records repo_mismatch and never dispatches', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
-  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github.com:cookys/hangar.git'}, clone);
+  const clone = makeClone(dir, 'git@github:cookys/autopilot.git');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github:cookys/hangar.git'}, clone);
   assert.equal(r.status,0,r.stderr);
   const out=JSON.parse(r.stdout);
   assert.equal(out.attempts.length,1);
@@ -795,21 +795,21 @@ test('hetero_dispatch for another repo records repo_mismatch and never dispatche
   assert.ok(!comment[3].includes('git@'),'comment must not print a raw URL');
   // Unreadable origin also mismatches.
   const bare = makeClone(dir, null);
-  const r2=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github.com:cookys/hangar.git'}, bare);
+  const r2=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'git@github:cookys/hangar.git'}, bare);
   assert.equal(JSON.parse(r2.stdout).attempts[0].reason,'repo_mismatch');
   assert.ok(!fs.existsSync(path.join(dir,'calls')));
 });
 test('hetero_dispatch same repo over ssh vs https dispatches', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
-  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user@github.com/Cookys/Autopilot.git'}, clone);
+  const clone = makeClone(dir, 'git@github:cookys/autopilot.git');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user@github/Cookys/Autopilot.git'}, clone);
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
   assert.ok(fs.existsSync(path.join(dir,'calls')),'same repo (ssh vs https) must dispatch');
 });
 test('task body without hetero_dispatch JSON dispatches', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
+  const clone = makeClone(dir, 'git@github:cookys/autopilot.git');
   const r=runRepo({...env,TASK_STATE:'open'}, clone);
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');

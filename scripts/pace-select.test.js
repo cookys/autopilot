@@ -742,6 +742,7 @@ test('(d) all unknown -> exit 3 with engine: null and reason: pace_unknown', () 
     { engine: 'codex', reason: 'unknown' },
     { engine: 'grok', reason: 'unknown' },
     { engine: 'agyclaude', reason: 'unknown' },
+    { engine: 'deepseek', reason: 'cn_gate_scope' },
   ]);
 
   // Default --pace resolution: AUTOPILOT_PACE_FILE, else $HOME/projects/capacity/out/pace.v1.json.
@@ -2369,9 +2370,9 @@ test('(deepseek 1) deepseek is classified Chinese-family, seat pool is cn_gate',
   assert.match(loadRoles()._why, /available_dates_file/);
 });
 
-test('(deepseek 2) without --scope mechanical the seat is not a candidate at all', () => {
+test('(deepseek 2) without --scope mechanical the seat is skipped and says why (01MB3F41ZC13C0WNHN7XPHD1HY)', () => {
   const res = dsSelect({ now: DS_IN_WINDOW });
-  assert.equal(dsCandidate(res), undefined);
+  assert.deepEqual(dsCandidate(res), { engine: 'deepseek', reason: 'cn_gate_scope' });
   assert.notEqual(res.engine, 'deepseek');
 });
 

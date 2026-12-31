@@ -181,8 +181,9 @@ function structureReason(dir) {
 }
 
 // Any *.lock anywhere under .git (refs, packed-refs, objects/info, ...) or a
-// gc.pid counts as locked. Loose-object directories are skipped. Symlinks are
-// not followed. Returns true / false, or 'error' when a directory is unreadable.
+// gc.pid counts as locked. Loose-object directories are skipped. A symlink to a
+// directory is not followed; it counts as locked, since what it holds is not
+// scanned. Returns true / false, or 'error' when an entry is unreadable.
 function hasGitLock(gitDir) {
   const stack = [gitDir];
   while (stack.length) {
@@ -195,6 +196,11 @@ function hasGitLock(gitDir) {
     }
     for (const entry of entries) {
       if (entry.name.endsWith('.lock') || entry.name === 'gc.pid') return true;
+      if (entry.isSymbolicLink()) {
+        try { if (fs.statSync(path.join(current, entry.name)).isDirectory()) return true; }
+        catch (e) { if (!e || e.code !== 'ENOENT') return 'error'; }
+        continue;
+      }
       if (!entry.isDirectory()) continue;
       if (path.basename(current) === 'objects' && /^[0-9a-f]{2}$/.test(entry.name)) continue;
       stack.push(path.join(current, entry.name));

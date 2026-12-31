@@ -686,3 +686,11 @@ test('apply refuses an explicit --now', (t) => {
 test('apply keeps a copy with a lock file under .git/refs', (t) => {
   assertApplyKeeps(t, ({ dir }) => fs.writeFileSync(path.join(dir, '.git', 'refs', 'heads', 'feature.lock'), ''), ['git_locked']);
 });
+
+test('apply keeps a copy with a symlinked directory inside .git', (t) => {
+  assertApplyKeeps(t, ({ dir, scanRoot }) => {
+    const target = path.join(scanRoot, '..', 'linked-refs');
+    fs.mkdirSync(target, { recursive: true });
+    fs.symlinkSync(target, path.join(dir, '.git', 'refs', 'heads', 'linked'));
+  }, ['git_locked']);
+});

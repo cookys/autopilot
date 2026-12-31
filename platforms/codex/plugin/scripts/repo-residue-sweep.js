@@ -3412,7 +3412,8 @@ function runHostLine(deadline, copiesRoots = []) {
   const seenBranches = new Set();
   let worktrees = 0;
   let branches = 0;
-  let deletable = 0;
+  let worktreesDeletable = 0;
+  let branchesDeletable = 0;
   let bytesTotal = 0;
   let bytesDeletable = 0;
   // One context per host run: the process snapshot and the remote-tip caches
@@ -3443,7 +3444,7 @@ function runHostLine(deadline, copiesRoots = []) {
         continue;
       }
       judgedByKey.set(key, judged.deletable);
-      if (judged.deletable) deletable += 1;
+      if (judged.deletable) worktreesDeletable += 1;
     }
     // Measure the linked trees just listed (repo roots alone leave every
     // linked worktree unmeasured, so bytes_deletable stays 0 whenever
@@ -3471,10 +3472,10 @@ function runHostLine(deadline, copiesRoots = []) {
         unreadable.push({ what: `${repo} ${name}`, reason: `judgeBranch failed: ${String(e.message || e).slice(0, 120)}` });
         continue;
       }
-      if (judged.deletable) deletable += 1;
+      if (judged.deletable) branchesDeletable += 1;
     }
   }
-  const line = { host: os.hostname(), repo: seenRepos.size, worktrees, branches, deletable, bytes_total: bytesTotal, bytes_deletable: bytesDeletable, unreadable };
+  const line = { host: os.hostname(), repo: seenRepos.size, worktrees, branches, deletable: worktreesDeletable + branchesDeletable, worktrees_deletable: worktreesDeletable, branches_deletable: branchesDeletable, bytes_total: bytesTotal, bytes_deletable: bytesDeletable, unreadable };
   if (copiesRoots.length) {
     try {
       const { copies } = discoverDispatchCopies(copiesRoots, []);

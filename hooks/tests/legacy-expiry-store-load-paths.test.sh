@@ -78,13 +78,16 @@ cat > "$CONTRACT" <<EOF
 }
 EOF
 
-# run_contract <store_dir> -> stdout: JSON, stderr: stderr, exit code in $RC
+# run_contract <store_dir> -> JSON at $TEST_TMP/dc.out, stderr: stderr, exit code in $RC.
+# Node must run in THIS shell, not inside $( ): an RC assigned inside a command
+# substitution dies with the forked subshell (bash 5.3.9 verified), so the JSON
+# goes to a file the caller reads back (same shape as run_topology below).
 run_contract() {
-  local store="$1" out
+  local store="$1"
   RC=0
-  out="$(env ENGINE_SCORECARD_DIR="$store/sc" ENGINE_CAPABILITY_DIR="$store/cap" \
-    node "$DC" check --contract "$CONTRACT" --repo "$MINI_REPO" --json 2>"$TEST_TMP/dc.err")" || RC=$?
-  printf '%s' "$out"
+  env ENGINE_SCORECARD_DIR="$store/sc" ENGINE_CAPABILITY_DIR="$store/cap" \
+    node "$DC" check --contract "$CONTRACT" --repo "$MINI_REPO" --json \
+    >"$TEST_TMP/dc.out" 2>"$TEST_TMP/dc.err" || RC=$?
 }
 
 reasons_of() { # <json>
@@ -109,7 +112,8 @@ assert_neq "$RC" "0" "reader: an unmigrated store is refused (non-zero exit)"
 assert_contains "$(cat "$TEST_TMP/esc.err")" "$REMEDIATION" "reader: the refusal names the one-line migration"
 
 # ── 1. dispatch-contract.js: the NO-GO reason carries the refusal (was: generic reason only) ──
-OUT="$(run_contract "$LEG")"
+run_contract "$LEG"
+OUT="$(cat "$TEST_TMP/dc.out")"
 assert_exit_code "$RC" "3" "contract: an unmigrated store still NO-GOs (exit 3)"
 assert_contains "$OUT" '"verdict":"NO-GO"' "contract: verdict unchanged (NO-GO)"
 assert_contains "$(reasons_of "$OUT")" "$REMEDIATION" "contract: the NO-GO reason names the strip-expiry migration"
@@ -117,7 +121,8 @@ assert_contains "$(reasons_of "$OUT")" "$REMEDIATION" "contract: the NO-GO reaso
 # ── 2. control: a read failure that is NOT the migration refusal keeps the generic reason ──
 BROKEN="$TEST_TMP/broken"
 mkdir -p "$BROKEN/sc/scorecard.jsonl" "$BROKEN/cap"
-OUT="$(run_contract "$BROKEN")"
+run_contract "$BROKEN"
+OUT="$(cat "$TEST_TMP/dc.out")"
 assert_exit_code "$RC" "3" "contract control: a non-migration read failure still NO-GOs (exit 3)"
 assert_eq "$(reasons_of "$OUT")" "engine: failed to read scorecard state" \
   "contract control: a non-migration read failure keeps the generic reason, unquoted"
@@ -129,7 +134,8 @@ plant_legacy "$MIG"
 env ENGINE_SCORECARD_DIR="$MIG/sc" ENGINE_CAPABILITY_DIR="$MIG/cap" \
   node "$ESC" strip-expiry >"$TEST_TMP/mig.out" 2>&1
 assert_eq "$?" "0" "migrate: strip-expiry succeeds on the fixture copy"
-OUT="$(run_contract "$MIG")"
+run_contract "$MIG"
+OUT="$(cat "$TEST_TMP/dc.out")"
 assert_not_contains "$OUT" "failed to read scorecard state" "contract control: the migrated store is read"
 assert_not_contains "$OUT" "strip-expiry" "contract control: the migrated store names no migration"
 

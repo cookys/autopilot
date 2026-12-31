@@ -145,6 +145,40 @@ took=$((SECONDS - started))
 [ "$took" -lt 12 ] || fail "a hung manifest note held up the release: ${took}s"
 assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "hung note: the release is still reached"
 
+# TERM with a janitor that never exits: the lock is let go before the janitor is waited for, on both
+# exit paths, well inside the 30s the dispatch entry allows before SIGKILL
+for path in cleanup detach; do
+  {
+    printf '_fleet_run_nolock() { "$@"; }\n'
+    cat "$T/release.fn"
+    awk '/^oc_plan_drop\(\) \{|^oc_janitor_release\(\) \{/ { p = 1 } p { print } p && /^}/ { p = 0 }' "$REPO_ROOT/scripts/dispatch-hetero.sh"
+    if [ "$path" = cleanup ]; then
+      awk '/^cleanup\(\) \{/ { p = 1 } p && /^  _ticket_lock_release$/ { print "}"; exit } p { print }' "$REPO_ROOT/scripts/dispatch-hetero.sh"
+      printf '_detach_chain_successor_exit_sidecar() { :; }\ntrap cleanup EXIT\non_term() { AFTER_RUN_SIGNALLED=1; exit 143; }\n'
+    else
+      awk '/^  _detach_signal_exit\(\) \{/ { p = 1 } p { print } p && /^  }/ { exit }' "$REPO_ROOT/scripts/dispatch-hetero.sh"
+      printf '_detach_stop_engine() { :; }\ntrap _digest_lock_release EXIT\non_term() { _detach_signal_exit 143; }\n'
+    fi
+    printf 'DIGEST_LOCK_NAME="%s" DIGEST_LOCK_HOLDER="" OC_PLAN_DIR=""\n' "$NAME"
+    printf 'coproc OC_JANITOR { trap "" TERM; exec sleep 60; }\n'
+    printf 'OC_JANITOR_WFD="${OC_JANITOR[1]}" OC_JANITOR_RFD="${OC_JANITOR[0]}" OC_JANITOR_WAIT="$OC_JANITOR_PID"\n'
+    printf 'sleep 60 </dev/null >/dev/null 2>&1 & napper=$!\n'
+    printf "trap 'kill \"\$napper\" 2>/dev/null; on_term' TERM\n"
+    printf ': > "%s"\nwait "$napper"\n' "$T/$path.ready"
+  } > "$T/$path.sh"
+  rm -f "$FAKE_DIR/released"
+  bash "$T/$path.sh" >/dev/null 2>&1 &
+  harness=$!
+  for _ in $(seq 100); do [ -e "$T/$path.ready" ] && break; sleep 0.1; done
+  started=$SECONDS
+  kill -TERM "$harness"
+  for _ in $(seq 60); do [ -s "$FAKE_DIR/released" ] && break; sleep 0.1; done
+  assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "$path path: lock released while the janitor still hangs"
+  wait "$harness" 2>/dev/null || true
+  took=$((SECONDS - started))
+  [ "$took" -lt 20 ] || fail "$path path: a hung janitor held the exit for ${took}s"
+done
+
 # 3. the self-held check with a list past the 128 KiB argv limit
 RUNS="$T/runs"; mkdir -p "$RUNS"
 node -e '

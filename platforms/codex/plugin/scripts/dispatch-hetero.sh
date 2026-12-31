@@ -2324,9 +2324,9 @@ oc_janitor_start() {
 oc_janitor_release() {
   [ -n "${OC_JANITOR_WFD:-}" ] || return 0
   exec {OC_JANITOR_WFD}>&- || true
-  # cleanup() releases the digest lock after this: a janitor that never exits is killed after 30s.
+  # A janitor that never exits is killed after 10s; the entry allows 30s for the whole exit.
   local _oj_i
-  for (( _oj_i = 0; _oj_i < 300; _oj_i++ )); do
+  for (( _oj_i = 0; _oj_i < 100; _oj_i++ )); do
     kill -0 "$OC_JANITOR_WAIT" 2>/dev/null || break
     sleep 0.1
   done
@@ -2339,6 +2339,10 @@ oc_janitor_release() {
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # The digest lock goes before anything below that can take long: the entry SIGKILLs 30s after its
+  # TERM. The janitor only reaps this run's own engine and data dir and needs no lock. (The call
+  # further down is then a no-op.)
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
   # opencode per-run data home: the rail drops it after the run. Still set here = interrupt or
   # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
   oc_janitor_release
@@ -23799,6 +23803,7 @@ detached_main() {
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
     # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
     # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true # before the janitor wait
     oc_janitor_release
     oc_plan_drop 1
     exit "$1"

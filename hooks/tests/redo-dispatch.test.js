@@ -802,7 +802,7 @@ test('hetero_dispatch for another repo records repo_mismatch and never dispatche
 test('hetero_dispatch same repo over ssh vs https dispatches', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const clone = makeClone(dir, 'git@github.com:cookys/autopilot.git');
-  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user:pass@github.com/Cookys/Autopilot.git'}, clone);
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user@github.com/Cookys/Autopilot.git'}, clone);
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
   assert.ok(fs.existsSync(path.join(dir,'calls')),'same repo (ssh vs https) must dispatch');

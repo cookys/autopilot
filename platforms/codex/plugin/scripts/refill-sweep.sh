@@ -1373,7 +1373,9 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
         wait "$sweep_lock_child" || true
         # Stopped mid-replay: the child is gone and the request was not served, so it is put back.
         if [ "${sweep_lock_stop:-0}" -ne 0 ]; then
-          _back="$refill_sweep_pending_dir/.back.${_file##*/}"
+          # The signal ends `wait` early: the child must really be gone before a new holder may serve this.
+          while kill -0 "$sweep_lock_child" 2>/dev/null; do wait "$sweep_lock_child" 2>/dev/null || true; done
+          _back="$(mktemp "$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX")" || return 0
           { [ "${#_args[@]}" -eq 0 ] || printf '%s\0' "${_args[@]}"; } > "$_back" && mv -f "$_back" "$_file"
           return 0
         fi

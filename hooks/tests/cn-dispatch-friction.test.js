@@ -7,11 +7,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('../../scripts/lib/test-tmp');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const POLICY = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
 const RESOLVE = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cnfric-'));
+const tmp = mkTestTmp('cnfric-');
 const env = { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce', AUTOPILOT_LOCAL_FIRST: '0', AUTOPILOT_POOL_MECH_ROUTE: '0' };
 delete env.AUTOPILOT_DATA_CLASS_LANES_PATH;
 

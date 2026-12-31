@@ -109,6 +109,32 @@ exit $_rc`, {});
   assert.match(r.stdout, /ERR=.*fleet-readonly broker/i);
 });
 
+test('broker that binds its socket and then dies is refused, not taken as ready', () => {
+  const root = mk('frb-stale-'); const fleetBin = fakeFleet(root);
+  const badBroker = path.join(root, 'stale-broker.js');
+  // SIGKILL leaves the socket file behind, exactly what a crash does.
+  fs.writeFileSync(badBroker, "require('net').createServer().listen(process.argv[2], () => process.kill(process.pid, 'SIGKILL'));\n");
+  const r = runBash(`${extract('fleet_readonly_broker_start')}
+current_runner_name() { echo cc-shim; }
+SELF_DIR=${JSON.stringify(SCRIPTS)} AUTOPILOT_FLEET_BIN=${JSON.stringify(fleetBin)} AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 FLEET_READONLY_BROKER_JS=${JSON.stringify(badBroker)}
+fleet_readonly_broker_start ${JSON.stringify(root)}; _rc=$?
+[ -S "$FLEET_BROKER_DIR/s" ] && echo SOCKET_LEFT
+exit $_rc`, {});
+  assert.match(r.stdout, /SOCKET_LEFT/, 'fixture really leaves a stale socket');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /broker did not start/);
+});
+
+test('cleanup kills a broker launched but interrupted before its PID was recorded', () => {
+  const r = runBash(`${extract('reap_sandbox_config_dir')}
+FLEET_BROKER_PID="" FLEET_BROKER_DIR="" SANDBOX_TMP=""
+FLEET_BROKER_LAUNCH_PREV="\${!:-}"
+sleep 30 & _p=$!
+reap_sandbox_config_dir >/dev/null 2>&1
+if kill -0 "$_p" 2>/dev/null; then echo ALIVE; kill "$_p"; else echo GONE; fi`, {});
+  assert.match(r.stdout, /GONE/, r.stderr);
+});
+
 test('sealed ccshim argv binds only broker socket dir + shim env, never fleet binary / HOME / hub', () => {
   const root = mk('frb-seal-'); const home = path.join(root, 'home'); fs.mkdirSync(home);
   const wt = path.join(root, 'wt'); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /x\n');

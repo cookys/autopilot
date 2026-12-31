@@ -1484,6 +1484,9 @@ reap_cnative_config_dir() {
   return 0
 }
 reap_sandbox_config_dir() {
+  # Interrupted between the broker's "&" and its PID assignment: $! already names it.
+  if [ -n "${FLEET_BROKER_LAUNCH_PREV+x}" ] && [ -z "${FLEET_BROKER_PID:-}" ] && [ "${!:-}" != "$FLEET_BROKER_LAUNCH_PREV" ]; then FLEET_BROKER_PID="${!:-}"; fi
+  unset FLEET_BROKER_LAUNCH_PREV
   if [ -n "${FLEET_BROKER_PID:-}" ]; then kill "$FLEET_BROKER_PID" 2>/dev/null || true; wait "$FLEET_BROKER_PID" 2>/dev/null || true; FLEET_BROKER_PID=""; fi
   if [ -n "${FLEET_BROKER_DIR:-}" ]; then rm -rf -- "$FLEET_BROKER_DIR"; FLEET_BROKER_DIR=""; fi
   if [ -n "${SANDBOX_TMP:-}" ]; then
@@ -6805,18 +6808,23 @@ fleet_readonly_broker_start() {
   cp "$SELF_DIR/lib/fleet-readonly-shim.js" "$FLEET_BROKER_DIR/bin/fleet" || return 1
   chmod 755 "$FLEET_BROKER_DIR/bin/fleet" || return 1
   _fr_ticket="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
+  FLEET_BROKER_LAUNCH_PREV="${!:-}"
   node "$_fr_broker_js" "$FLEET_BROKER_DIR/s" "$_fr_fleet_bin" "$_fr_ticket" "$_fr_engine" "${DISPATCH_RUN_ID:-}" &
   FLEET_BROKER_PID=$!
+  unset FLEET_BROKER_LAUNCH_PREV
   local _fr_n
   for _fr_n in {1..100}; do
     [ -S "$FLEET_BROKER_DIR/s" ] && break
     kill -0 "$FLEET_BROKER_PID" 2>/dev/null || break
     sleep 0.02
   done
-  if [ ! -S "$FLEET_BROKER_DIR/s" ]; then
+  # The socket file outlives a crashed broker, so require the process and a real connection.
+  if ! kill -0 "$FLEET_BROKER_PID" 2>/dev/null || ! node -e '
+    const s = require("net").connect(process.argv[1], () => process.exit(0));
+    s.on("error", () => process.exit(1)); setTimeout(() => process.exit(1), 3000);' "$FLEET_BROKER_DIR/s"; then
     kill "$FLEET_BROKER_PID" 2>/dev/null || true
     wait "$FLEET_BROKER_PID" 2>/dev/null || true
-    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker did not start (socket $FLEET_BROKER_DIR/s never appeared)"
+    OPENCODE_SEAL_PROXY_ERR="fleet-readonly broker did not start (socket $FLEET_BROKER_DIR/s missing or not accepting connections)"
     printf 'fleet-readonly broker: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
     FLEET_BROKER_PID=""
     return 1

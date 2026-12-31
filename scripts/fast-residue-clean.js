@@ -785,6 +785,7 @@ function checkIdle(cand, minIdleMin) {
 }
 
 // ---------- borrow / referenced scan (global, one pass over roots) ----------
+const BORROW_RESCAN_MS = 10 * 60 * 1000;
 function collectBorrowAndRefs(roots, candidates) {
   const startedAt = Date.now();
   const scanErrors = [];
@@ -963,22 +964,25 @@ function main() {
     catch { auditBlocked = true; }
   }
 
+  // One borrower scan of the real disk takes about 8 minutes; one per item never finishes.
+  let fresh = null; let freshAt = 0; let borrowRescans = 0;
   if (opts.delete) {
     for (const res of eligible) {
       if (auditBlocked) break;
       if (only && !only.has(res.path)) continue;
-      // Re-scan borrower/reference state unconditionally right before each
-      // deletion: a new borrower (alternates, symlink, .git, commondir) may
-      // appear after the first pass and must be seen before anything is
-      // removed. A scan error keeps the rest of the batch.
-      {
-        const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+      // Re-scan borrower/reference state before the first deletion, and again
+      // whenever the last scan ended over BORROW_RESCAN_MS ago: a new borrower
+      // (alternates, symlink, .git, commondir) may appear after the first pass.
+      // A scan error keeps the rest of the batch.
+      if (!fresh || Date.now() - freshAt > BORROW_RESCAN_MS) {
+        fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+        freshAt = Date.now(); borrowRescans++;
         const known = new Set(scanErrors.map((e) => e.path));
         scanErrors.push(...fresh.scanErrors.filter((e) => !known.has(e.path)));
-        if (fresh.scanErrors.some((e) => e.global)) break;
-        if (scanErrorFor(res, fresh.scanErrors)) { failed++; continue; }
         ctx.borrowScan = fresh;
       }
+      if (fresh.scanErrors.some((e) => e.global)) break;
+      if (scanErrorFor(res, fresh.scanErrors)) { failed++; continue; }
       // Every gate runs again right before this item is removed. The
       // remote check must be live: drop the first-pass ls-remote cache
       // so a remote that moved since the scan is seen fresh.
@@ -1019,6 +1023,7 @@ function main() {
     scanErrorCount: scanErrors.length,
     scanErrors: scanErrors.slice(0, 50),
     borrowScanMs: borrowScan.durationMs,
+    borrowRescans,
     foreignProcsSkipped: foreignProcs.skipped.size,
   };
   if (opts.delete && opts.audit && !auditBlocked) {

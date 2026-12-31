@@ -151,6 +151,15 @@ test('clean pushed clone is deleted with --delete', (t) => {
   assert.ok(summary.freedBytes > 0);
 });
 
+test('one borrower re-scan covers a batch instead of one per item', (t) => {
+  const base = makeBase(t);
+  const cs = ['c1', 'c2', 'c3'].map((n) => clone(base, n));
+  const { summary } = runCleanDelete(base, [], {}, t);
+  assert.equal(summary.deleted, 3);
+  assert.equal(summary.borrowRescans, 1);
+  for (const c of cs) assert.equal(fs.existsSync(c), false);
+});
+
 test('clean pushed worktree is deleted with --delete', (t) => {
   const base = makeBase(t);
   const main = clone(base, 'main1');

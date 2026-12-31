@@ -597,7 +597,8 @@ if [ -n "${TMPDIR:-}" ]; then
     */seat-tmp/*) _iso_add_cover_dir "${TMPDIR%%/seat-tmp/*}/seat-tmp" ;;
   esac
 fi
-for _h in /fast/*/seat-tmp "${AUTOPILOT_ISO_TEST_HOMES_DIR:-/home}"/*; do
+for _h in /fast/*/seat-tmp; do _iso_add_cover_dir "$_h"; done
+for _h in "${AUTOPILOT_ISO_TEST_HOMES_DIR:-/home}"/*; do
   # A link under /home may name a system directory such as an SDK: only real directories are homes.
   [ -L "$_h" ] || _iso_add_cover_dir "$_h"
 done

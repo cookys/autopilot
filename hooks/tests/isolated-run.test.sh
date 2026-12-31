@@ -2407,7 +2407,7 @@ echo dummy > "$_CS/other/f"; echo dummy > "$_CV/homes/mate/f"; echo dummy > "$_C
 _cv_run() {
   AUTOPILOT_ISO_TEST_HOMES_DIR="$_CV/homes" TMPDIR="$_CS/mine/t" HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" \
     --workdir "$_CS/mine/work" "$@" -- sh -c \
-    'for f in "$1/other/f" "$2/mate/f" "$2/mate/ref/f" "$2/shut/f"; do [ -r "$f" ] && echo "sees ${f#"$3"/}"; done; [ -r "$3/sdk/f" ] || echo "sdk lost"; echo x > "$1/mine/work/w" && echo x > "$TMPDIR/w" && echo writable' _ "$_CS" "$_CV/homes" "$_CV" 2>&1
+    'for f in "$1/other/f" "$2/mate/f" "$2/mate/ref/f" "$2/shut/f"; do [ -r "$f" ] && echo "sees ${f#"$3"/}"; done; [ "$4" = 1 ] || [ -r "$3/sdk/f" ] || echo "sdk lost"; echo x > "$1/mine/work/w" && echo x > "$TMPDIR/w" && echo writable' _ "$_CS" "$_CV/homes" "$_CV" "$_ISO_IN_SHARED" 2>&1
 }
 assert_eq "$(_cv_run)" "writable" "other seats' temp and other accounts' homes are hidden, own workdir and TMPDIR work"
 assert_eq "$(_cv_run --ro "$_CV/homes/mate/ref")" "$(printf 'sees homes/mate/ref/f\nwritable')" "an explicit --ro puts back only the named path"

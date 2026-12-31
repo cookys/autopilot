@@ -549,8 +549,9 @@ function main() {
     const handoffAt = handoffAtOverride !== undefined ? handoffAtOverride : (gate ? Date.parse(gate.ts) : mtimeMs(landed));
     let backgroundTimedOut = false;
     // A machine handoff is not the model's: until a newer note replaces it, the clear waits as it always did.
-    const machine = st.machineHandoff && pending.includes(st.machineHandoff.tier)
-      && (st.machineHandoff.exhausted === true || !(handoffAt > Date.parse(st.machineHandoff.at)));
+    // The override is only passed when the machine retries ran out. A note newer than the machine record is the model's.
+    const machine = handoffAtOverride !== undefined
+      || (st.machineHandoff && pending.includes(st.machineHandoff.tier) && !(handoffAt > Date.parse(st.machineHandoff.at)));
     const landCfg = machine ? { ...cfg, machineHandoff: true } : cfg;
     const pastBackground = seatAutoRestart().clearsPastBackground(landCfg);
     if (pastBackground) seatAutoRestart().annotateBackground(payload);

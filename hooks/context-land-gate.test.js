@@ -1512,3 +1512,25 @@ test('switch on: the worker does not send while the main turn is working again',
     assert.strictEqual(t.read(sid).clearDefer.afterStop.calls, 7);
   } finally { rm(t.sb); }
 });
+
+test('switch on: after the machine retries ran out, a newer model handoff still clears past running work', () => {
+  const t = pastSandbox();
+  try {
+    t.state('past-exhausted', { machineHandoff: { tier: 't2', at: new Date(Date.now() - 3600000).toISOString(), ok: false, confirmed: false, attempts: 3, exhausted: true } });
+    t.stopAt('past-exhausted', undefined, { background_tasks: BG_ROWS_RUNNING });
+    assert.strictEqual(t.clears().length, 1, t.argv().join('\n'));
+  } finally { rm(t.sb); }
+});
+
+test('switch on: more running jobs than the list shows are counted and pointed to', () => {
+  const t = pastSandbox();
+  try {
+    const rows = Array.from({ length: 13 }, (_, i) => ({ id: `job${i}`, type: 'subagent', status: 'running', description: 'w' }));
+    t.state('past-many');
+    t.stopAt('past-many', undefined, { background_tasks: rows });
+    assert.strictEqual(t.clears().length, 1);
+    const env = { ...t.sb.env, ...t.env };
+    const text = require('../scripts/lib/handoff-read.js').readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+    assert.match(text, /另有 3 件，見 .*background\.json/);
+  } finally { rm(t.sb); }
+});

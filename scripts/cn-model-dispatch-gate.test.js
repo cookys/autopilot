@@ -412,6 +412,18 @@ test('(oc-ds-f) model id opencode-go/deepseek-v4.1-flash classifies as operator 
   assert.equal(got.allowed, true);
   assert.equal(got.cls, 'repo_allowlist');
 }));
+test('(zai) 01MB3F41 zhipu (z.ai direct) takes a code-only brief from autopilot and fleet, not from hangar', () => fixture((root) => {
+  const env = { ...endpointEnv('glm', 'https://api.z.ai/api/anthropic'), XDG_RUNTIME_DIR: RT, AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: path.join(__dirname, 'lib', 'cn-repo-allowlist-families.json') };
+  for (const [slug, allowed] of [['cookys/autopilot', true], ['cookys/fleet', true], ['cookys/hangar', false]]) {
+    const cwd = withOrigin(root, `https://github.com/${slug}.git`);
+    const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+    const got = check({ runner: 'cc-shim', model: 'glm-5.3', endpoint: 'glm', cwd, files: [prompt], env });
+    assert.equal(got.family, 'zhipu', slug);
+    assert.equal(got.allowed, allowed, `${slug} ${got.cls}`);
+    assert.equal(got.cls === 'repo_allowlist', allowed, slug);
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}));
 test('(oc-ds-g) opencode beam-free is not a barred family', () => fixture((root) => {
   const cwd = withOrigin(root, 'https://github.com/other/x.git');
   const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');

@@ -22,7 +22,7 @@ cp -r "$here/../viewer" "$tmp/mods/viewer"
 cp "$here/../register-pm.ts" "$tmp/mods/register-pm.ts"
 rm -f "$tmp/mods/roundtable/run-tests.sh" "$tmp/mods/live/run-tests.sh" "$tmp/mods/viewer/run-tests.sh" "$tmp/mods/core/run-tests.sh"
 rm -f "$tmp/mods/core/"*.test.ts "$tmp/mods/core/"*.test.js
-rm -f "$tmp/mods/live/"*.test.ts "$tmp/mods/live/"*.test.js
+find "$tmp/mods/live" -name '*.test.*' -delete
 rm -f "$tmp/mods/viewer/"*.test.ts "$tmp/mods/viewer/"*.test.js
 
 . "$here/../lib/real-claude-env.sh"

@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "dned-test-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero-next-evidence-due.test.js",
+   "retention_days": 1,
+   "reason": "fixture roots for the next-evidence-due rail test; removed by test.after (age-sweep fallback only)."
+  },
+  {
    "pattern": "dispatch-hetero-digest-err-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

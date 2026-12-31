@@ -415,6 +415,7 @@ WRITERESOLVE_DONE=0  # 1 once run_wrapper_write_scope_check has resolved the sco
 RETENTION_OWNER=""
 FLEET_TASK_ARG=""      # --fleet-task; empty until the parser or the Fleet-Task gate fills it
 FLEET_TASK_CLI=0       # 1 only when --fleet-task was on the command line (preflight does not follow an inherited id)
+NEXT_EVIDENCE_DUE=""   # --next-evidence-due (RFC3339); empty = no next_evidence_due field or outbox record
 ALLOW_PARALLEL=0
 ALLOW_MERGED=0         # --allow-merged: a task already on origin/develop may still dispatch
 PREFLIGHT_WARNING=""   # fail-open note for the merged check; empty when it ran clean
@@ -4097,6 +4098,8 @@ NODE
     fi
   fi
   hetero_log_fallback "$1"
+  local next_evidence_due_result_fields=""
+  [ -z "${NEXT_EVIDENCE_DUE:-}" ] || next_evidence_due_result_fields=", \"next_evidence_due\": \"$(_flat_json_escape "$NEXT_EVIDENCE_DUE")\""
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
     "$1" "$runner" "$(_flat_json_escape "$MODEL")" "$CONTAINMENT" "$contained_json" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
@@ -4109,7 +4112,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}, \"publish_unpublished\": ${publish_unpublished_json}$(reviewer_booking_fields)")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}, \"publish_unpublished\": ${publish_unpublished_json}$(reviewer_booking_fields)${next_evidence_due_result_fields}")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -5229,6 +5232,13 @@ sandbox_outbox_setup() {
   if ! (umask 077; mkdir -p -- "$leaf"); then echo "sandbox: outbox skipped: could not create $leaf" >&2; return 0; fi
   SANDBOX_OUTBOX="$leaf"
   SANDBOX_OUTBOX_PATH="$leaf"
+  # Outbox record for --next-evidence-due: written outside the sandbox before the worker
+  # runs, and collected by outbox-collect.sh like any other regular leaf file. Absent
+  # when the flag was not passed, so the default leaf contents stay unchanged.
+  if [ -n "${NEXT_EVIDENCE_DUE:-}" ]; then
+    ( umask 077; printf '{"next_evidence_due":"%s"}\n' "$(_flat_json_escape "$NEXT_EVIDENCE_DUE")" > "$leaf/next_evidence_due.json" ) \
+      || echo "sandbox: outbox next_evidence_due record write failed" >&2
+  fi
   return 0
 }
 # sandbox_outbox_end_line: the lane end line's outbox member (plan P1: "lane 收尾把 outbox 路徑寫進
@@ -8085,6 +8095,29 @@ seal_runner_prompt_bytes() {
   write_manifest "${MANIFEST_PID_RECORDED:-$$}"
 }
 
+# next_evidence_due_valid <value>: RFC3339 date-time with calendar and clock bounds
+# checked (Date.parse alone rolls Feb 31 or 24:00 over into the next day). Used by the
+# parser only, so it never needs to cross the detach boundary.
+next_evidence_due_valid() {
+  node -e '
+    const v = process.argv[1] || "";
+    const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(Z|z|[+-][0-9]{2}:[0-9]{2})$/.exec(v);
+    if (!m) process.exit(1);
+    const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+    const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6]), tz = m[7];
+    if (month < 1 || month > 12 || hh > 23 || mm > 59 || ss > 59) process.exit(1);
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const mdays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (day < 1 || day > mdays) process.exit(1);
+    if (tz !== "Z" && tz !== "z") {
+      const oh = Number(tz.slice(1, 3)), om = Number(tz.slice(4, 6));
+      if (oh > 23 || om > 59) process.exit(1);
+    }
+    if (!Number.isFinite(Date.parse(v))) process.exit(1);
+    process.exit(0);
+  ' "$1" 2>/dev/null
+}
+
 # write_manifest [pid] — (re)write the run manifest atomically. Best-effort: ANY failure
 # is swallowed (the manifest is a telemetry sidecar, never a dispatch dependency).
 # Called at three points: pre-dispatch (parent pid), detached-child start (child pid —
@@ -8290,6 +8323,8 @@ write_manifest() {
       prompt_sha_json="\"$_psha\""
     fi
   fi
+  local next_evidence_due_fields=""
+  [ -z "${NEXT_EVIDENCE_DUE:-}" ] || next_evidence_due_fields=", \"next_evidence_due\": \"$(_flat_json_escape "$NEXT_EVIDENCE_DUE")\""
   {
     printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
@@ -8301,7 +8336,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}, \"knowledge_touched\": ${KNOWLEDGE_TOUCHED_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}$(reviewer_booking_fields)" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}$(reviewer_booking_fields)${next_evidence_due_fields}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   # Engine selection (ENGINE_SOURCE / ENGINE_CONFIG_VERSION / ENGINE_CONFIG_ITEM), same
   # values and null rule as emit()'s last line: empty reads as null, so a write before
@@ -8395,6 +8430,14 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] \
         || die_precondition "--fleet-task requires a 26-character ULID"
       FLEET_TASK_ARG="$2"; FLEET_TASK_CLI=1; shift 2 ;;
+    --next-evidence-due)
+      [ $# -ge 2 ] && next_evidence_due_valid "${2:-}" \
+        || die_precondition "--next-evidence-due requires an RFC3339 timestamp (e.g. 2027-01-02T03:04:05Z)"
+      NEXT_EVIDENCE_DUE="$2"; shift 2 ;;
+    --next-evidence-due=*)
+      next_evidence_due_valid "${1#--next-evidence-due=}" \
+        || die_precondition "--next-evidence-due requires an RFC3339 timestamp (e.g. 2027-01-02T03:04:05Z)"
+      NEXT_EVIDENCE_DUE="${1#--next-evidence-due=}"; shift ;;
     --allow-parallel) ALLOW_PARALLEL=1; shift ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
     --allow-umbrella) shift ;;
@@ -24360,7 +24403,7 @@ dispatch_detached_run() {
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
-    declare -p NO_VERIFY_TIP NO_VERIFY_REASON VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
+    declare -p NO_VERIFY_TIP NO_VERIFY_REASON VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE NEXT_EVIDENCE_DUE 2>/dev/null || true
     # ctl-host detection resolved by the pre-worker check: the detached child's
     # run_tip_verify must reuse the parent's verdict, never re-ask whoami.
     declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true

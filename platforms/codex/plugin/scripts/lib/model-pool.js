@@ -1252,6 +1252,44 @@ function dispatchCandidates(role, opts = {}) {
 }
 
 /**
+ * The local implementer seat from the published list (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH).
+ * Returns { readable, seat }. `readable` is false only when the model table cannot be
+ * read (loadModelPool(...).source === 'builtin'); then seat is null and callers keep their
+ * own literals. When readable the table is the only authority — a row present is taken,
+ * an absent one is not, even when the table carries no local row at all:
+ *   - a name is given: the first candidate row (role 'implementer', rank ascending) whose
+ *     model, id or any alias equals the name (case-insensitive), else null;
+ *   - no name: the default seat — the first doc.dispatch_defaults.engine_by_size.S entry
+ *     that matches a candidate row, else the first candidate row, else null.
+ */
+function seatRowMatches(row, needle) {
+  const lower = String(needle || '').trim().toLowerCase();
+  if (!lower) return false;
+  return String(row.model || '').trim().toLowerCase() === lower
+    || String(row.id || '').trim().toLowerCase() === lower
+    || (Array.isArray(row.aliases) && row.aliases.some((a) => String(a || '').trim().toLowerCase() === lower));
+}
+
+function localSeat(name, opts = {}) {
+  const loaded = loadModelPool(opts);
+  const readable = loaded.source !== 'builtin';
+  if (!readable) return { readable: false, seat: null };
+  const list = dispatchCandidates('implementer', opts).list;
+  const findRow = (want) => list.find((row) => seatRowMatches(row, want)) || null;
+  const needle = String(name == null ? '' : name);
+  if (needle.trim() !== '') return { readable: true, seat: findRow(needle) };
+  if (!list.length) return { readable: true, seat: null };
+  const dd = dispatchDefaults(opts);
+  const sizes = dd.engine_by_size;
+  const order = sizes && typeof sizes === 'object' && !Array.isArray(sizes) && Array.isArray(sizes.S) ? sizes.S : [];
+  for (const want of order) {
+    const hit = findRow(want);
+    if (hit) return { readable: true, seat: hit };
+  }
+  return { readable: true, seat: list[0] };
+}
+
+/**
  * The published row serving <name>. By default endpoint, id, model or alias match;
  * with opts.matches === 'endpoint' only the endpoint column matches — an endpoint
  * NAME lookup never rides an id/model/alias (review round 2). Role-agnostic:
@@ -1677,6 +1715,7 @@ module.exports = {
   renameModel,
   localEngines,
   dispatchCandidates,
+  localSeat,
   poolEndpoint,
   poolBaseUrlReason,
   localEngineRowProblem,
@@ -1713,6 +1752,23 @@ if (require.main === module) {
     const role = argv[1] || '';
     const result = localEngines(role);
     process.stdout.write(`${JSON.stringify(result)}\n`);
+  } else if (argv[0] === 'local-seat') {
+    // The default (or named) local implementer seat for the bash rails
+    // (ticket-run.sh, dispatch-refill.sh, dispatch-readback.sh, lane-pipe/common.sh,
+    // verify-tasks.js). Prints `builtin` when the model table is unreadable, `none`
+    // when it is readable but carries no seat, else `table<TAB><model><TAB><endpoint>`.
+    // rc is always 0 — the caller reads the line, never the exit code.
+    const seatName = argv[1] || '';
+    let line = 'builtin';
+    try {
+      const { readable, seat } = localSeat(seatName);
+      if (!readable) line = 'builtin';
+      else if (!seat) line = 'none';
+      else line = `table\t${seat.model}\t${seat.endpoint}`;
+    } catch {
+      line = 'builtin';
+    }
+    process.stdout.write(`${line}\n`);
   } else if (argv[0] === 'pool-endpoint') {
     const name = argv[1] || '';
     let field = '';

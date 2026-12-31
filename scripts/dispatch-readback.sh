@@ -34,7 +34,8 @@
 #
 # USAGE:
 #   scripts/dispatch-readback.sh --task <26-code ULID> --repo-root <dir>
-#       [--engine <local model>]        # default qwen4-a3b; must be listed in the local registry
+#       [--engine <local model>]        # default: the model pool's default local seat (qwen4-a3b
+#                                       #   only when the pool is unreadable); must be listed in the local registry
 #       [--implementer-family <family>] # family of the engine that wrote the work; a same-family
 #                                       #   or unknown-family checker is refused. Omit to skip.
 #       [--max-turns N]                 # 1..12, default 6; the last turn is the convergence turn
@@ -150,7 +151,24 @@ local_endpoint_for_model() {
   ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
 }
 
-[ -n "$ENGINE" ] || ENGINE="qwen4-a3b"
+# Default checker engine: the model pool's default local seat when the table is readable;
+# the literal below ONLY when the table is unreadable (builtin). `none` (readable, no local
+# row) is a precondition failure — this rail runs local checkers only.
+if [ -z "$ENGINE" ]; then
+  seat_out="$(node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || seat_out="builtin"
+  case "$seat_out" in
+    none)
+      emit_result precondition_failed 2 \
+        "no_local_engine: the model pool table lists no local engine; pass --engine <model> explicitly"
+      ;;
+    table*)
+      ENGINE="$(printf '%s' "$seat_out" | awk -F'\t' '{print $2}')"
+      ;;
+    *)
+      ENGINE="qwen4-a3b" # 只在模型表讀不到時用
+      ;;
+  esac
+fi
 
 family_of="$(node -e '
   const g = require(process.argv[1]);

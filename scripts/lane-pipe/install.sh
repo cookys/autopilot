@@ -37,6 +37,9 @@ while (( $# )); do
 done
 [[ -n $SEAT && -d $REPO && -d $HETERO_CLONE && -n $WORKTREE_ROOT && -n $STATE &&
    $ENDPOINT =~ ^[a-zA-Z0-9_]+$ && $LANE_TARGET =~ ^[1-9][0-9]*$ ]] || usage
+# A readable model table with no local seat leaves MODEL empty (common.sh); the config must
+# never carry an empty MODEL — fail loudly instead of writing it.
+[[ -n $MODEL ]] || { echo "install.sh: MODEL is empty (model table lists no local seat); pass --model MODEL" >&2; exit 2; }
 
 # The hetero clone must carry a nonblank git identity (local, global or system)
 # for dispatch commits; check both keys before any config is written. Exit

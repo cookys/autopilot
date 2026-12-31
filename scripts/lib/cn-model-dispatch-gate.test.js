@@ -387,3 +387,113 @@ test('(ra-env-legacy) env-only override with families only falls back to model-p
   assert.equal(result.allowed, true, 'env-only legacy override falls back to model-pool slugs');
   assert.equal(result.cls, 'repo_allowlist');
 }));
+
+// Fleet-Task 01MB5T3JKXD0ECQ6XB0R6RP4X1: the paced cloud fallback behind a gate refusal.
+// pace-select puts every candidate seat through the gate's check(), the routing table's
+// local implementer engines included. A local seat's real verdict follows the host's
+// endpoint configuration, and the pace-select / dispatch suites switch the gate off
+// (AUTOPILOT_TEST_CN_GATE_OFF=1), so the refusal cannot be produced through the gate there:
+// the verdict for the local seats is injected at the gate's exported check() and the gate
+// file itself is untouched. A seat on a roster local endpoint gets the refusal a local name
+// that resolves to an external host really gets (or, for the control, the release a local
+// name gets); every other seat is still judged by the real gate.
+const PACE_NOW = new Date('2026-12-31T00:00:00Z');
+const PACE_CLOUD_ROW = { pool: 'grok-cli', class: 'other', status: 'ok', stale: false, used_pct: 30, expected_pct: 40, hours_to_reset: 24, reset_at: '2027-01-01T00:00:00Z' };
+// No live read may reach the selection: the quota observers, the brokers, the grok probe,
+// the dispatch records and the model pool all get a path or a switch inside the fixture's
+// own runtime dir.
+function paceEnv(runtime) {
+  return {
+    HOME: path.join(runtime, 'pace-home'),
+    AUTOPILOT_HOME: path.join(runtime, 'pace-home', '.autopilot'),
+    AUTOPILOT_LIVE_DIR: path.join(runtime, 'pace-live'),
+    AUTOPILOT_DISPATCH_RUNS_DIR: path.join(runtime, 'pace-runs'),
+    AUTOPILOT_CURSOR_BROKER_SOCK: path.join(runtime, 'absent-cursor.sock'),
+    AUTOPILOT_KIMI_BROKER_SOCK: path.join(runtime, 'absent-kimi.sock'),
+    AUTOPILOT_CURSOR_BROKER_AUDIT: path.join(runtime, 'absent-cursor.tsv'),
+    AUTOPILOT_KIMI_BROKER_AUDIT: path.join(runtime, 'absent-kimi.tsv'),
+    AUTOPILOT_GROK_PROBE: 'off',
+    AUTOPILOT_FLEET_BIN: 'false',
+  };
+}
+// One implementer selection with the local seats' gate verdict pinned. The cloud side is a
+// single pool (grok) so the pace row decides the pick; the local engines come from the real
+// routing table, the way pace-select reads them.
+function selectWithLocalVerdict({ pace, env, cwd, files, allowed }) {
+  const roster = new Set(gate.localEndpoints().map((name) => name.toLowerCase()));
+  const real = gate.check;
+  const judged = [];
+  gate.check = (opts = {}) => {
+    const endpoint = String(opts.endpoint || '').toLowerCase();
+    if (!roster.has(endpoint)) return real(opts);
+    const family = gate.familyOf(opts.runner, opts.model, opts.endpoint);
+    const cls = 'local_name_external_host';
+    judged.push({ endpoint, family });
+    return allowed ? { allowed: true, family } : { allowed: false, family, cls, line: gate.refusalLine(family, cls) };
+  };
+  try {
+    const result = require('../pace-select').selectEngine({
+      pace,
+      pools: { 'grok-cli': { key: 'grok', runner: 'grok', model: 'grok-4.7' } },
+      roles: { implementer: ['grok'], reviewer: ['grok'], author: ['grok'], priority: { implementer: ['grok'] } },
+      role: 'implementer',
+      checkEndpoint: () => true,
+      paidSubs: { caps: new Map(), engines: new Map(), running: {}, refusals: new Map() },
+      files,
+      env,
+      now: PACE_NOW,
+      cwd,
+    });
+    return { result, judged };
+  } finally {
+    gate.check = real;
+  }
+}
+function localEngineKeys() {
+  const routing = require('./routing-table');
+  return Object.values(routing.implementerEngines()).filter((e) => e && e.local === true).map((e) => e.key);
+}
+// With a pace reading the quota route never prefers a local engine, so this case pins the
+// selection (the pace row's cloud seat, no local seat offered, every local seat put to the
+// gate); the refusal's own effect is what the negative control below pins.
+test('(pace-fallback) a local seat the gate bars never surfaces; the pace file hands the dispatch the cloud seat', () => fixture(({ root, runtime, sandbox, brief }) => {
+  const paceFile = path.join(root, 'pace.v1.json');
+  fs.writeFileSync(paceFile, JSON.stringify({ schema: 'capacity.pace/1', generated_at: '2026-12-31T00:00:00Z', rows: [PACE_CLOUD_ROW] }));
+  const env = paceEnv(runtime);
+  const read = require('../pace-select').readPaceFile(paceFile, env);
+  assert.equal(read.ok, true, 'the dispatch carries a pace file');
+  fs.writeFileSync(brief, 'Task: split the module in two\n');
+  const { result, judged } = selectWithLocalVerdict({ pace: read.pace, env, cwd: sandbox, files: [brief], allowed: false });
+  assert.ok(judged.length > 0, 'pace-select puts the local seats through the gate');
+  assert.equal(result.engine, 'grok');
+  assert.equal(result.runner, 'grok');
+  assert.equal(result.model, 'grok-4.7');
+  assert.equal(result.pool, 'grok-cli');
+  assert.equal(result.reason, 'quota_score');
+  const localKeys = localEngineKeys();
+  assert.ok(localKeys.length > 0, 'the routing table has local implementer engines');
+  const offered = [result.engine, ...result.candidates.map((c) => c.engine)];
+  for (const key of localKeys) assert.ok(!offered.includes(key), `a barred local seat surfaced: ${key}`);
+  const roster = new Set(gate.localEndpoints().map((name) => name.toLowerCase()));
+  assert.ok(result.ranked_candidates.every((c) => !roster.has(String(c.endpoint || '').toLowerCase())), 'no local endpoint is ranked');
+}));
+test('(pace-fallback-neg) the same barred verdict without a pace file selects nothing (pace_unknown); only the released verdict falls back to a local seat', () => fixture(({ root, runtime, sandbox, brief }) => {
+  const env = paceEnv(runtime);
+  const missing = require('../pace-select').readPaceFile(path.join(root, 'absent-pace.json'), env);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 'missing');
+  // What pace-select's main() hands selectEngine when the pace file is missing: an empty reading set.
+  const noPace = { schema: 'capacity.pace/1', generated_at: null, rows: [] };
+  fs.writeFileSync(brief, 'Task: split the module in two\n');
+  const localKeys = localEngineKeys();
+  const barred = selectWithLocalVerdict({ pace: noPace, env, cwd: sandbox, files: [brief], allowed: false });
+  assert.ok(barred.judged.length > 0, 'the local seats were put to the gate');
+  assert.equal(barred.result.engine, null, 'a barred local seat is never the fallback');
+  assert.equal(barred.result.reason, 'pace_unknown', 'no pace reading: the rail keeps its existing default');
+  for (const key of localKeys) assert.ok(!barred.result.candidates.some((c) => c.engine === key), `a barred local seat is listed: ${key}`);
+  // Control: the same selection with the gate releasing the local seats still lands on one
+  // (the existing local_fallback assertion), so the refusal above is what withholds it.
+  const released = selectWithLocalVerdict({ pace: noPace, env, cwd: sandbox, files: [brief], allowed: true });
+  assert.equal(released.result.reason, 'local_fallback');
+  assert.ok(localKeys.includes(released.result.engine), `a local seat is expected, got ${released.result.engine}`);
+}));

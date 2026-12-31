@@ -17166,9 +17166,24 @@ _wt_add_existing_branch() { # $1 branch
   REUSE_BRANCH_PRE_TIP="$(git rev-parse --verify --quiet "refs/heads/$1^{commit}" 2>/dev/null || true)"
   [ -n "$REUSE_BRANCH_PRE_TIP" ] || _wt_lock_fail "branch vanished before worktree attach: $1"
   REUSE_BRANCH_TIP_RESOLVED=1
-  if ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$1"; then
+  _wt_eab_rc=0
+  _wt_eab_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$1" 2>&1)" || _wt_eab_rc=$?
+  if [ "$_wt_eab_rc" -ne 0 ]; then
+    [ -n "$_wt_eab_out" ] && printf '%s\n' "$_wt_eab_out" >&2
     _wt_lock_fail "git worktree add failed"
   fi
+}
+
+# Retry `git worktree add -b` once (after an "already exists" re-judge): print
+# git's own output on failure before the caller bails, so the reason (branch
+# exists / dir occupied / repo state) is visible instead of a bare refusal.
+_wt_retry_add_b() {
+  _wt_retry_rc=0
+  _wt_retry_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" 2>&1)" || _wt_retry_rc=$?
+  if [ "$_wt_retry_rc" -ne 0 ]; then
+    [ -n "$_wt_retry_out" ] && printf '%s\n' "$_wt_retry_out" >&2
+  fi
+  return "$_wt_retry_rc"
 }
 
 _wt_lock_fail() {
@@ -17522,7 +17537,10 @@ dispatch_sandbox_marker_write() { # <worktree>
 
 if [ "$WORKTREE_REUSED" -eq 0 ]; then _dispatch_sweep_inflight; fi
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
-  if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
+  _wt_orphan_rc=0
+  _wt_orphan_out="$(git worktree add --quiet --orphan -b "$BRANCH" "$WT" 2>&1)" || _wt_orphan_rc=$?
+  if [ "$_wt_orphan_rc" -ne 0 ]; then
+    [ -n "$_wt_orphan_out" ] && printf '%s\n' "$_wt_orphan_out" >&2
     _wt_lock_fail "git worktree add failed"
   fi
 elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; then
@@ -17795,15 +17813,16 @@ elif [ "$WORKTREE_REUSED" -eq 0 ]; then
           REUSE_BRANCH_PRE_TIP="$(git rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
           REUSE_BRANCH_TIP_RESOLVED=1
           _wt_lock_fail "branch $BRANCH is checked out in worktree $_WT_REJUDGE_HOLDER; refusing to attach a second worktree"
-        elif ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+        elif ! _wt_retry_add_b; then
           # Ref vanished during the wait: retry -b once, as first attempted.
           _wt_lock_fail "git worktree add failed"
         fi
-      elif ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+      elif ! _wt_retry_add_b; then
         # Ref not visible at the first probe: retry -b once, as first attempted.
         _wt_lock_fail "git worktree add failed"
       fi
     else
+      [ -n "$_wt_add_out" ] && printf '%s\n' "$_wt_add_out" >&2
       _wt_lock_fail "git worktree add failed"
     fi
   fi

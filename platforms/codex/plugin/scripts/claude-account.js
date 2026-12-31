@@ -422,6 +422,37 @@ function observationAgeS(rows, nowMs) {
   return newest === null ? null : Math.max(0, Math.floor(nowMs / 1000 - newest));
 }
 
+// Local aliases the fleet quota table marks used up. A pool row lists the aliases that share its quota, so the match is by
+// exact alias. Used up: `used_up`, or a weekly reading at 100% whose reset is still ahead — a stale one too, as in
+// quota-table weeklyFullMap: a full week does not come back before its reset. This only ever ADDS exclusions:
+// no fleet, a bad answer, a mixed pool or no matching alias leaves the pick input exactly as the local snapshots give it.
+const FLEET_POOL_TIMEOUT_MS = 5000;
+
+function fleetUsedUpAliases(ctx, nowMs) {
+  if (ctx.fleetPoolRows === undefined) {
+    ctx.fleetPoolRows = [];
+    try {
+      const bin = ctx.env.FLEET_BIN || ctx.env.AUTOPILOT_FLEET_BIN || 'fleet';
+      const r = spawnSync(bin, ['seats', '--quota', '--by-pool', '--all', '--json'], {
+        env: ctx.env, encoding: 'utf8', timeout: FLEET_POOL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024,
+      });
+      const parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
+      if (Array.isArray(parsed)) ctx.fleetPoolRows = parsed;
+    } catch (_) { /* unreadable: nothing added */ }
+  }
+  const ahead = (ms) => Number.isFinite(ms) && ms > nowMs;
+  const out = new Set();
+  for (const row of ctx.fleetPoolRows) {
+    if (!row || row.kind !== 'pool' || row.vendor !== 'anthropic' || !Array.isArray(row.aliases)) continue;
+    if (Array.isArray(row.mixed_accounts) && row.mixed_accounts.length > 0) continue;
+    const flagged = row.used_up === true
+      && !(Number.isFinite(row.used_up_resets_at_ms) && row.used_up_resets_at_ms <= nowMs);
+    const full = row.seven_day_pct >= 100 && ahead(row.seven_day_resets_at_ms);
+    if (flagged || full) for (const alias of row.aliases) out.add(alias);
+  }
+  return out;
+}
+
 function gather(ctx, checked, excludeList, pinned, cfg) {
   const nowMs = ctx.now();
   const accounts = checked.accounts.filter((r) => r.enabled && (!pinned || r.alias === pinned))
@@ -438,9 +469,12 @@ function gather(ctx, checked, excludeList, pinned, cfg) {
     roots[acct.alias] = quota.hash8(real);
   }
   const cooldowns = cooldown.readAllCooldowns(accounts.map((x) => x.alias), { dir: ctx.cooldownDir, nowMs });
+  const usedUp = accounts.length > 0 ? fleetUsedUpAliases(ctx, nowMs) : new Set();
+  const fleetExcluded = accounts.map((x) => x.alias).filter((alias) => usedUp.has(alias));
   const out = {
     accounts, snapshots, roots, cooldowns, nowMs, notes,
-    exclude: excludeList, refuseAllTight: cfg.refuse_all_tight,
+    exclude: fleetExcluded.length > 0 ? [...excludeList, ...fleetExcluded] : excludeList,
+    refuseAllTight: cfg.refuse_all_tight,
   };
   // The mirror adds keys only when some alias has a row: with no mirror the pick input is exactly G37's.
   let binding = null;

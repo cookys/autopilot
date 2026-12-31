@@ -2260,7 +2260,9 @@ export function collapsedPrompt(prompt: string): string {
 // What the session left running: background Bash commands (asked for, or moved to the background by a timeout) and Monitor watches, scanned from
 // $.session.messages(), plus the subagents $.agent.list() reports running. A task ends on a <task-notification> that carries a <status> (a Monitor
 // event notification has none), or on a TaskStop of its id, or, for a result flagged `backgroundEndsWithFinalResponse`, on the next real prompt.
-// Known gap (BL-0002, unverified): a row left running across a session resume never ends; the transcript carries no resume marker.
+// Session resume (BL-0002, verified on Claude Code 2.1.358): the resumed process scans the transcript and writes a <task-notification> with
+// <status>stopped/failed for each live task with no record of its end; an aggregate summary carries several <task-id> tags in one notification
+// (plus internal __orphan_summary__:* scan markers), so every listed id ends its row. No timer and no heuristic guess about the owner.
 // Known gap: a task that ends mid-turn keeps its row until the turn ends, because its notification waits in the input queue, not in the messages.
 export type BgKind = 'shell' | 'monitor'
 export type BgTask = { id: string; kind: BgKind; label: string; output: string | null; lastEvent: string | null }
@@ -2273,11 +2275,20 @@ const oneLineClip = (s: string, n: number): string => { const cps = [...oneLine(
 // A row label from text Claude or a subagent wrote: one line, secrets masked, clipped.
 export const bgLabel = (s: string): string => oneLineClip(redactSecrets(s), BG_LABEL_CHARS)
 const tagOf = (chunk: string, tag: string): string | null => { const m = new RegExp('<' + tag + '>([\\s\\S]*?)</' + tag + '>').exec(chunk); return m === null ? null : m[1].trim() }
+const tagsOf = (chunk: string, tag: string): string[] => {
+  const re = new RegExp('<' + tag + '>([\\s\\S]*?)</' + tag + '>', 'g')
+  const out: string[] = []
+  for (let m = re.exec(chunk); m !== null; m = re.exec(chunk)) {
+    const v = m[1].trim()
+    if (v !== '') out.push(v)
+  }
+  return out
+}
 
-// one task-notification block: its ids, its status (absent on a Monitor event) and its event text
-type BgNote = { taskId: string | null; toolUseId: string | null; status: string | null; event: string | null }
+// one task-notification block: its ids (an aggregate resume notification lists several task ids), its status (absent on a Monitor event) and its event text
+type BgNote = { taskIds: string[]; toolUseIds: string[]; status: string | null; event: string | null }
 function notesOf(text: string): BgNote[] {
-  return text.split('<task-notification>').slice(1).map(chunk => ({ taskId: tagOf(chunk, 'task-id'), toolUseId: tagOf(chunk, 'tool-use-id'), status: tagOf(chunk, 'status'), event: tagOf(chunk, 'event') }))
+  return text.split('<task-notification>').slice(1).map(chunk => ({ taskIds: tagsOf(chunk, 'task-id'), toolUseIds: tagsOf(chunk, 'tool-use-id'), status: tagOf(chunk, 'status'), event: tagOf(chunk, 'event') }))
 }
 
 export function scanBackground(messages: readonly SessionMsg[]): BgTask[] {
@@ -2291,9 +2302,11 @@ export function scanBackground(messages: readonly SessionMsg[]): BgTask[] {
     if (m.role === 'user' && typeof m.text === 'string' && m.text.includes('<task-notification>')) {
       for (const n of notesOf(m.text)) {
         if (n.status !== null && !/^(running|pending)$/i.test(n.status)) {
-          if (n.taskId !== null) ended.add(n.taskId)
-          if (n.toolUseId !== null) ended.add(n.toolUseId)
-        } else if (n.taskId !== null && n.event !== null) events.set(n.taskId, n.event)
+          for (const id of n.taskIds) ended.add(id)
+          for (const id of n.toolUseIds) ended.add(id)
+        } else if (n.event !== null) {
+          for (const id of n.taskIds) events.set(id, n.event)
+        }
       }
       continue
     }

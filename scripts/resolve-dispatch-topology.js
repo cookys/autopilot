@@ -481,13 +481,35 @@ function resolveBinaryPath(binaryName, runner, role = 'implementer') {
   return null;
 }
 
+// engine-scorecard.js refuses a store written before qualification lost its expiry (2026-10-26)
+// until the one-time `strip-expiry` migration has run, and names that migration in its error.
+// Returning [] silently turned that refusal into "no qualified seat": every ladder came out
+// empty and was written to the topology file with no stated cause (BL-0342). Refuse the way the
+// pins lookup above does — print the reader's own line and exit before anything is derived or
+// written. Every other read failure stays fail-closed ([]) exactly as before. The match is the
+// reader's remediation phrase, not the bare word: an unrelated failure's stack trace can carry a
+// path that contains it. The refusal is store-wide, so the candidate read (always the first
+// scorecard read) already catches it for checkSeatStatus below.
+const STRIP_EXPIRY_REFUSAL_RE = /run once: node scripts\/engine-scorecard\.js strip-expiry/;
+
+function refuseStripExpiryStore(res) {
+  const detail = res && typeof res.stderr === 'string' ? res.stderr : '';
+  const migrationLine = detail.split('\n').find((line) => STRIP_EXPIRY_REFUSAL_RE.test(line));
+  if (!migrationLine) return;
+  process.stderr.write(`${migrationLine.trim()}\n`);
+  process.exit(1);
+}
+
 function getCandidateSeats(repoRoot, role = 'implementer') {
   const scorecardScript = path.join(repoRoot, 'scripts', 'engine-scorecard.js');
   const res = spawnSync(process.execPath, [scorecardScript, 'current', '--role', role], {
     env: process.env,
     encoding: 'utf8',
   });
-  if (res.status !== 0) return [];
+  if (res.status !== 0) {
+    refuseStripExpiryStore(res);
+    return [];
+  }
   try {
     const parsed = JSON.parse(res.stdout);
     return Array.isArray(parsed) ? parsed : [];

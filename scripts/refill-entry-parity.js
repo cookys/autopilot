@@ -11,7 +11,7 @@
 const fs = require('fs')
 const path = require('path')
 const { eligibilityVerdict, pinnedEligibility } = require('./lib/dispatch-eligibility')
-const { readRefillOkList, normalizeShowRow } = require('./lib/refill-optin')
+const { readRefillOkList, refillOkFilePath, normalizeShowRow } = require('./lib/refill-optin')
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i === -1 ? '' : process.argv[i + 1] || '' }
 const tasksFile = arg('--tasks'), showsDir = arg('--shows'), listFile = arg('--list')
@@ -19,7 +19,7 @@ if (!tasksFile || !showsDir) { process.stderr.write('usage: refill-entry-parity.
 
 const parsed = JSON.parse(fs.readFileSync(tasksFile, 'utf8'))
 const rows = Array.isArray(parsed) ? parsed : parsed.tasks || []
-const list = listFile ? readRefillOkList(listFile) : { map: new Map(), status: 'ok' }
+const list = readRefillOkList(listFile || refillOkFilePath())
 const selfOpenedSkipMinutes = Number(JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'refill-defaults.json'), 'utf8')).self_opened_skip_minutes)
 const nowMs = Date.now()
 const stateDir = process.env.AUTOPILOT_STATE_DIR || path.join(process.env.AUTOPILOT_HOME || path.join(require('os').homedir(), '.autopilot'), 'state')

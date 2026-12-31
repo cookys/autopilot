@@ -24493,6 +24493,11 @@ dispatch_detached_run() {
   local _detach_parent_starttime
   _detach_parent_starttime="$(_proc_stat_start_ppid "$$" 2>/dev/null || true)"
   _detach_parent_starttime="${_detach_parent_starttime%% *}"
+  # The build output leaf is already in the state file. Give it up BEFORE the spawn: a signal
+  # between spawn and hand-over would let the parent reap what the child is writing into.
+  # Restored after the wait, when the child is gone (or never started).
+  local _bo_handover="${SANDBOX_BUILD_OUT_DIR:-}"
+  SANDBOX_BUILD_OUT_DIR=""
   if [ -n "${WT_LOCK_FD:-}" ]; then
     DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
@@ -24517,10 +24522,6 @@ dispatch_detached_run() {
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
   SCRATCH_HOME=""
-  # The build output leaf crosses the same way: the child is writing into it, so an
-  # interrupted parent must not reap it. Restored after the wait, when the child is gone.
-  local _bo_handover="${SANDBOX_BUILD_OUT_DIR:-}"
-  SANDBOX_BUILD_OUT_DIR=""
   # The exam prompt snapshot crosses in the state file: the child reaps it (detached_main tail)
   # and this parent must never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
   _exam_prompt_copy=""

@@ -1409,7 +1409,6 @@ function selectEngine({
     // Local engines are rescue-only (localHits): they never appear as candidates
     // while a cloud pick exists, keeping the candidates list quota-route-shaped.
     if (!legacyRoute && Object.values(mergedPools).some((e) => e && e.local === true && e.key === key)) continue;
-    if (blockedKeys.get(key) === 'cn_gate_scope') continue; // not applicable without --scope mechanical: not listed
     const behindFields = behindSignals.get(key)?.fields || {};
     if (blockedKeys.has(key)) {
       candidates.push({ engine: key, reason: blockedKeys.get(key), ...behindFields });

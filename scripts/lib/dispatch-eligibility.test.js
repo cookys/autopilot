@@ -316,3 +316,152 @@ test('show details refuse explicit denials and invalid task shells for every mar
     optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow({ task: { body: 'ok' } }) },
   })).ok, true)
 })
+
+// ---- flow4 A (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N): the pin is judged by the SAME verdict ----
+const { pinnedEligibility, countOptin } = require('./dispatch-eligibility.js')
+const PIN_ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+const pinCtx = (over) => ({ refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: CTX.nowMs, optin: { list: new Map(), listStatus: 'ok' }, ...over })
+const shownRow = (over) => ({ task_id: PIN_ID, state: 'open', title: 'plain', body: 'do the thing', waiting_on: null, ...over })
+
+test('ownHeld is the only pin relaxation: task_accepted and running pass, other states do not', () => {
+  for (const state of ['task_accepted', 'running']) {
+    assert.equal(eligibilityVerdict(row({ state }), CTX).reason, 'state_not_pickable')
+    assert.equal(eligibilityVerdict(row({ state }), { ...CTX, ownHeld: true }).ok, true)
+    assert.equal(eligibilityVerdict(row({ state, to: 'other--seat' }), { ...CTX, ownHeld: true }).reason, 'pinned_to_other_seat')
+    assert.equal(eligibilityVerdict(row({ state, waiting_on: 'task:x' }), { ...CTX, ownHeld: true }).reason, 'waiting_on')
+  }
+  assert.equal(eligibilityVerdict(row({ state: 'result_reported' }), { ...CTX, ownHeld: true }).reason, 'state_not_pickable')
+})
+
+test('pinnedEligibility gives the queue verdict for the same ticket', () => {
+  const cases = [
+    { title: '長期用量收件 不可派' },
+    { title: '刪分支 feat/x' },
+    { title: '重啟線上服務' },
+    { title: 'Escalation: template' },
+    { to: 'other--seat' },
+    { size: 'XL' },
+    { refill_ok: false },
+    {},
+  ]
+  for (const over of cases) {
+    const q = row(over)
+    const shown = shownRow(over)
+    const scan = eligibilityVerdict(q, pinCtx({ optin: { list: new Map(), listStatus: 'ok', show: () => shown } }))
+    const pin = pinnedEligibility(shown, q, pinCtx({}))
+    assert.deepEqual([pin.ok, pin.reason, pin.detail], [scan.ok, scan.reason, scan.detail], JSON.stringify(over))
+  }
+})
+
+test('pinnedEligibility judges the live state and wait from show, the mark from the queue row', () => {
+  assert.equal(pinnedEligibility(shownRow({ state: 'result_reported' }), row({}), pinCtx({})).reason, 'state_not_pickable')
+  assert.equal(pinnedEligibility(shownRow({ waiting_on: 'task:x' }), row({}), pinCtx({})).reason, 'waiting_on')
+  assert.equal(pinnedEligibility(shownRow({ state: 'running' }), row({ state: 'open' }), pinCtx({})).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: true }), row({ refill_ok: false }), pinCtx({})).reason, 'no_refill_optin')
+  // no queue row: the show row is the row and the mark source
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: false }), null, pinCtx({})).reason, 'no_refill_optin')
+  assert.equal(pinnedEligibility(shownRow({}), null, pinCtx({})).ok, true)
+})
+
+test('pinnedEligibility fails closed on unreadable show or queue; manual skips opt-in only', () => {
+  assert.equal(pinnedEligibility(null, row({}), pinCtx({})).reason, 'show_unreadable')
+  assert.equal(pinnedEligibility({ task: {} }, row({}), pinCtx({})).reason, 'show_unreadable')
+  assert.equal(pinnedEligibility(shownRow({ refill_ok: true }), null, pinCtx({ queueUnreadable: true })).reason, 'no_refill_optin')
+  assert.equal(pinnedEligibility(shownRow({}), null, pinCtx({ queueUnreadable: true, manual: true })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ title: '重啟' }), row({ title: '重啟' }), pinCtx({ manual: true })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting' }), row({}), pinCtx({ manual: true })).reason, 'state_waiting')
+})
+
+test('pinnedEligibility applies the repeat-failure history (not for manual)', () => {
+  const history = ['x', 'x']
+  const v = pinnedEligibility(shownRow({}), row({}), pinCtx({ history }))
+  assert.deepEqual([v.reason, v.detail], ['stuck_repeat_failure', 'x'])
+  assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history: ['x', 'y'] })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history, manual: true })).ok, true)
+})
+
+test('countOptin counts in+unmarked as marked, out+weird as skipped', () => {
+  const rows = [row({ refill_ok: true }), row({}), row({ refill_ok: false }), row({ refill_ok: 'true' }), null, { id: 'short' }]
+  assert.deepEqual(countOptin(rows, new Map()), { marked: 2, skipped: 2 })
+})
+
+// A pin never starts a waiting ticket, queued or not (the pre-unification pin refused it too).
+test('pinned: a queued ticket with a typed wait is refused', () => {
+  const shown = { state: 'queued', waiting_on: { raw: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }, title: 't', to: '' }
+  const v = pinnedEligibility(shown, row({ state: 'queued', waiting_on: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }), CTX)
+  assert.equal(v.ok, false)
+  assert.equal(v.reason, 'waiting_on')
+})
+
+// Operator-release waits (go:, card:) are not cleared by being queued: no entry may start them.
+test('a queued ticket waiting on go: or card: is refused by all three entries', () => {
+  for (const raw of ['go:01AAAAAAAAAAAAAAAAAAAAAAAA', 'card:d-12345678']) {
+    for (const waiting_on of [raw, { raw, kind: { kind: raw.split(':')[0] } }]) {
+      const r = row({ state: 'queued', waiting_on })
+      assert.equal(eligibilityVerdict(r, CTX).reason, 'waiting_on', raw) // scan and --target
+      assert.equal(pinnedEligibility({ state: 'queued', waiting_on, title: 't' }, r, CTX).reason, 'waiting_on', raw) // --task
+    }
+  }
+})
+
+test('pinned: a queue wait survives a show row without waiting_on', () => {
+  const v = pinnedEligibility(shownRow({ state: 'queued' }), row({ state: 'queued', waiting_on: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }), pinCtx({}))
+  assert.equal(v.reason, 'waiting_on')
+})
+
+test('pinned: a stale queue title cannot hide a restriction on the show row', () => {
+  assert.equal(pinnedEligibility(shownRow({ title: 'x 不可派' }), row({}), pinCtx({})).reason, 'not_dispatchable')
+  assert.equal(pinnedEligibility(shownRow({ title: 'Escalation: x' }), row({}), pinCtx({})).reason, 'escalation_template')
+})
+
+test('parity report: a held-state gap not explained by ownHeld is a difference', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'running', refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'waiting' })))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stdout, /differences=1/)
+})
+
+test('pinned: the show row assignment holds even when the queue row is stale', () => {
+  const v = pinnedEligibility(shownRow({ state: 'running', assignee: 'ns/box/beta' }), row({ state: 'running', assignee: 'ns/box/alpha' }), pinCtx({}))
+  assert.equal(v.reason, 'pinned_to_other_seat')
+})
+
+test('parity report: two different refusals are a difference', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'running', title: 'Escalation: x', waiting_on: null, refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'running', title: 'Escalation: x', waiting_on: 'task:01BBBBBBBBBBBBBBBBBBBBBBBB' })))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+})
+
+test('parity report: saved repeat failures refuse in all three entries', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'open', refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'open' })))
+  fs.writeFileSync(path.join(dir, 'h.jsonl'), `${JSON.stringify({ task: id, reason: 'x' })}\n`.repeat(2))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir, '--history', path.join(dir, 'h.jsonl')], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  for (const e of ['scan', 'target', 'pinned']) assert.match(r.stdout, new RegExp(`${e}: stuck_repeat_failure=1`))
+})
+
+test('pinned: a stale queue field never relaxes what the show row says', () => {
+  const stale = [[{ size: 'XL' }, { size: 'S' }], [{ priority: 'P2', title: 'x 不可派' }, { title: 'plain' }]]
+  for (const [live, old] of stale) {
+    const v = pinnedEligibility(shownRow(live), row(old), pinCtx({}))
+    assert.equal(v.ok, false, JSON.stringify(live))
+  }
+})

@@ -274,6 +274,11 @@ case "$cmd" in
     printf '{"ok":true,"message_id":"%s","task_id":"%s"}\n' "$FAKE_FLEET_TASK_ID" "$FAKE_FLEET_TASK_ID"
     exit 0
     ;;
+  message)
+    # message verify <id> --json: the hub's copy of the dispatched text
+    node -e 'const fs=require("fs");console.log(JSON.stringify({message_id:process.argv[1],content:fs.readFileSync(process.argv[2],"utf8"),truncated:false}))' "${2:-}" "$STATE/task-text.txt"
+    exit 0
+    ;;
   upload)
     # Store the uploaded file by a sha256 ref (the ctl parses a 64-hex ref from
     # the output); `fetch` serves it back. This is how the tip reaches the

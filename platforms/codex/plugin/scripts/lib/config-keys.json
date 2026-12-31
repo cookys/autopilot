@@ -12965,6 +12965,76 @@
       "summary": "Set to 1 so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code."
     },
     {
+      "name": "AUTOPILOT_AUTO_REVIEW",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/auto-review.js",
+        "scripts/ticket-run.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_AUTO_REVIEW_STATE_DIR",
+        "AUTOPILOT_AUTO_REVIEW_WORK"
+      ],
+      "summary": "Master switch for the automatic cross-family review that ticket-run.sh starts when a --branch-only run delivers its branch. \"1\" forces it on, \"0\" forces it off (ticket-run then never launches the process); unset it runs only when the repo-root's origin URL names the fleet repository. Off means outcome \"off\" and no review, no ticket comment."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_REVIEW_STATE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/auto-review.js",
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory holding the one auto-review idempotency marker per (task, head-12) and the run.log of the detached launch; defaults to $HOME/.local/state/autopilot/auto-review."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_REVIEW_RESOLVE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/auto-review.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the reviewer-pool resolver script (bash <script> --role trio) that auto-review.js calls; defaults to scripts/resolve-dispatch.sh. Used by the test suite to feed a fake pool."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_REVIEW_SCRIPT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/auto-review.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the per-seat review script auto-review.js runs (bash <script> --runner/--model/--diff-file/--spec-file/--head-sha/--fleet-task); defaults to scripts/dispatch-review.sh. Used by the test suite to avoid real dispatches."
+    },
+    {
+      "name": "AUTOPILOT_AUTO_REVIEW_WORK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "scripts/auto-review.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to \"1\" to let auto-review.js also write task work-field rows (review/merge/write steps) via seatWrite purpose auto_review_work; default off, so delivery-time behaviour only comments on the ticket."
+    },
+    {
       "name": "AUTOPILOT_CURSOR_BROKER_GROUP",
       "kind": "env",
       "audience": "internal",

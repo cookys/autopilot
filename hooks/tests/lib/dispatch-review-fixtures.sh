@@ -1,4 +1,12 @@
 # Shared fixtures for dispatch-review-{a,b,c}.test.sh (sourced after lib.sh).
+# The shards pin one fixture fleet_task + head across ~200 cases; the
+# duplicate-review guard would refuse every repeat. The seam opens only when
+# TEST_TMP is the hooks harness sandbox (hooks/tests/lib.sh sets it under
+# /autopilot-tests-<uid>); production shells never set TEST_TMP, so the
+# guard stays on for real dispatch-review.sh runs.
+case "${TEST_TMP:-}" in
+  */autopilot-tests-*) export AUTOPILOT_REVIEW_INFLIGHT_GUARD=0 ;;
+esac
 SCRIPT="$REPO_ROOT/scripts/dispatch-review.sh"
 
 DIFF="$TEST_TMP/d.diff"

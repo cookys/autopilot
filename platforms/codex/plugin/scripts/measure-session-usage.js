@@ -72,26 +72,59 @@ function extract(rec) {
 // error when a boundary exists, and use the no-usage error when the file has none.
 let lastScanSawBoundary = false;
 
+// Streams the file in fixed 1 MiB chunks, calling fn once per line as a
+// Buffer (no trailing '\n'). Lines are split on the 0x0a byte before any
+// decoding, so a multi-byte character split across chunks is never cut.
+// The whole file is never held in memory; the final line is delivered even
+// without a trailing newline. The file is closed when done.
+const CHUNK_BYTES = 1024 * 1024;
+
+function forEachLine(file, fn) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (e) { fail(`cannot read ${file}: ${e.code || e.message}`); }
+  const buf = Buffer.allocUnsafe(CHUNK_BYTES);
+  let pending = Buffer.alloc(0);
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, CHUNK_BYTES, null);
+      if (n === 0) break;
+      const data = pending.length
+        ? Buffer.concat([pending, Buffer.from(buf.subarray(0, n))])
+        : Buffer.from(buf.subarray(0, n));
+      let start = 0;
+      let nl;
+      while ((nl = data.indexOf(0x0a, start)) !== -1) {
+        fn(data.subarray(start, nl));
+        start = nl + 1;
+      }
+      pending = Buffer.from(data.subarray(start));
+    }
+    if (pending.length) fn(pending);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function firstAfterLastBoundary(file) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { fail(`cannot read ${file}: ${e.code || e.message}`); }
   let boundarySeen = false;
   const seen = new Set();
   let first = null;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
+  forEachLine(file, (lineBuf) => {
+    let line;
+    try { line = lineBuf.toString('utf8'); } catch { return; }
+    if (!line.trim()) return;
     let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
+    try { rec = JSON.parse(line); } catch { return; }
     const e = extract(rec);
-    if (!e) continue;
-    if (e.kind === 'boundary') { boundarySeen = true; seen.clear(); first = null; continue; }
-    if (first) continue;
+    if (!e) return;
+    if (e.kind === 'boundary') { boundarySeen = true; seen.clear(); first = null; return; }
+    if (first) return;
     if (e.id !== null) {
-      if (seen.has(e.id)) continue;
+      if (seen.has(e.id)) return;
       seen.add(e.id);
     }
     first = e;
-  }
+  });
   lastScanSawBoundary = boundarySeen;
   if (!first) return null;
   return { ...first, segment: boundarySeen ? 'after_compact' : 'session_start' };

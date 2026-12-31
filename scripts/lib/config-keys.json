@@ -4302,6 +4302,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_CODEX_RENEW_STATE_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/codex-login-renew.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only location of the codex renewal lock files; default is .local/state/autopilot/codex-renew under the passwd home."
+    },
+    {
       "name": "AUTOPILOT_CODEX_RENEW_WAIT_S",
       "kind": "env",
       "audience": "internal",

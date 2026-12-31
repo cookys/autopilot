@@ -240,7 +240,11 @@ if (require.main === module) {
         src,
         expiresAtMs: Date.parse(result.expiresAt),
         maxWaitMs: renewWaitSeconds * 1000,
-        stillDueFn: () => makeLoginCopy({ kind, src, hardSeconds, nowMs: Date.now(), marginMs, dryRun: true }).reason === 'insufficient_lifetime',
+        // A changed expiry means someone renewed meanwhile, even if it is still too short for us.
+        stillDueFn: () => {
+          const now = makeLoginCopy({ kind, src, hardSeconds, nowMs: Date.now(), marginMs, dryRun: true });
+          return now.reason === 'insufficient_lifetime' && now.expiresAt === result.expiresAt;
+        },
         log: (msg) => process.stderr.write(`${msg}\n`),
       });
     } catch {

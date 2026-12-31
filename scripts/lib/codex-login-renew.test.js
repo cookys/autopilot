@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 
 // Lock and attempt files go to a throwaway state dir, never the real one.
 const STATE = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'codex-renew-test-'));
-process.env.XDG_STATE_HOME = STATE;
+process.env.AUTOPILOT_CODEX_RENEW_STATE_DIR = STATE;
 process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
 
 const { renewWhenDue, defaultRunFn, lockPathFor, ATTEMPT_COOLDOWN_MS } = require('./codex-login-renew');
@@ -192,6 +192,40 @@ test('a failed renewal is not repeated for the same expiry until the cooldown pa
   clock.state.now += ATTEMPT_COOLDOWN_MS;
   await renewWhenDue(opts);
   assert.equal(runs, 2, 'a transient failure does not block this expiry forever');
+});
+
+test('lock path ignores HOME and XDG_STATE_HOME', () => {
+  const keep = { ...process.env };
+  try {
+    delete process.env.AUTOPILOT_CODEX_RENEW_STATE_DIR;
+    const before = lockPathFor('/fake/env/auth.json');
+    process.env.HOME = '/elsewhere';
+    process.env.XDG_STATE_HOME = '/elsewhere/state';
+    assert.equal(lockPathFor('/fake/env/auth.json'), before);
+  } finally {
+    process.env = keep;
+  }
+});
+
+test('the renewal child keeps the lock after the holder closes it', () => {
+  const root = scratch();
+  const oldPath = process.env.PATH;
+  const src = path.join(root, 'auth.json');
+  const lock = lockPathFor(src);
+  const fd = fs.openSync(lock, 'a+');
+  try {
+    assert.equal(spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] }).status, 0);
+    // The fake codex leaves a child behind, like a hung run outliving its parent.
+    fs.writeFileSync(path.join(root, 'codex'), `#!/bin/sh\nsleep 20 &\necho $! > ${root}/pid\n`, { mode: 0o755 });
+    process.env.PATH = `${root}:${oldPath}`;
+    assert.equal(defaultRunFn(src, fd).status, 0);
+  } finally {
+    process.env.PATH = oldPath;
+    fs.closeSync(fd);
+  }
+  assert.equal(isLocked(src), true);
+  process.kill(Number(fs.readFileSync(path.join(root, 'pid'), 'utf8')));
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('symlinked login shares the lock and renews in the real CODEX_HOME', () => {

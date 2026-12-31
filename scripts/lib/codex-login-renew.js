@@ -19,9 +19,10 @@
 //
 // The command's output is discarded entirely (stdio 'ignore'); nothing it
 // prints can reach a log. One renewal per login at a time: a kernel flock on
-// a file in the account-wide state dir (not os.tmpdir(), which differs per
-// seat), named from a hash of the login's real path so symlinks share it. The
-// kernel drops it when the holder dies, so there is no stale lock to evict.
+// a file under the passwd home (not os.tmpdir(), $HOME or XDG_STATE_HOME, which
+// can differ per seat), named from a hash of the login's real path so symlinks share it. The
+// codex child inherits it, so it lasts until both the holder and codex are gone
+// and there is no stale lock to evict.
 // The locked file records the last attempt {expiresAtMs, atMs, ok}; the same
 // expiry is not attempted again within ATTEMPT_COOLDOWN_MS.
 const crypto = require('node:crypto');
@@ -42,9 +43,10 @@ function realSrc(src) {
 }
 
 function lockPathFor(src) {
-  const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  const dir = process.env.AUTOPILOT_CODEX_RENEW_STATE_DIR
+    || path.join(os.userInfo().homedir, '.local', 'state', 'autopilot', 'codex-renew');
   const hash = crypto.createHash('sha256').update(realSrc(src)).digest('hex').slice(0, 16);
-  return path.join(state, 'autopilot', 'codex-renew', `${hash}.lock`);
+  return path.join(dir, `${hash}.lock`);
 }
 
 // The lock belongs to the open file description, so it outlives the flock
@@ -68,11 +70,11 @@ function writeAttempt(fd, attempt) {
   fs.writeSync(fd, JSON.stringify(attempt), 0);
 }
 
-function defaultRunFn(src) {
+function defaultRunFn(src, lockFd) {
   return spawnSync('codex', ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK.'], {
     cwd: os.tmpdir(),
     env: { ...process.env, CODEX_HOME: path.dirname(realSrc(src)) },
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'ignore', ...(typeof lockFd === 'number' ? [lockFd] : [])],
     timeout: RUN_TIMEOUT_MS,
     shell: false,
   });
@@ -148,7 +150,7 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
     try {
       // Recorded before the run, so a holder killed mid-run still counts.
       writeAttempt(fd, { expiresAtMs, atMs: nowFn(), ok: false });
-      if (!runResultOk(await runFn(src))) return { renewed: false, reason: 'renew_failed' };
+      if (!runResultOk(await runFn(src, fd))) return { renewed: false, reason: 'renew_failed' };
       writeAttempt(fd, { expiresAtMs, atMs: nowFn(), ok: true });
       return { renewed: true, reason: 'ran' };
     } catch {

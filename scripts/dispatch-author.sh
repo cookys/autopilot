@@ -1690,6 +1690,12 @@ if [[ "$RUNNER" = "cursor" ]]; then
   cursor_is_family_alias "$MODEL" && die_precondition "--model for --runner cursor must be a full cursor-agent model id, not a family alias (got: $MODEL); see cursor-agent --list-models"
 fi
 [[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。路徑檢查在參數解析後、啟動引擎之前；命中走既有前置失敗（error 含路徑）。
+if [ -n "${PROMPT_FILE:-}" ]; then
+  _osp_msg="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$PROMPT_FILE" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$PROMPT_FILE}"
+fi
 # PM Console Fleet-Task admission gate (pm-check): REMOVED on PM ruling 2026-12-19
 # (01MA7Q5280E081C83MCY7SBA7E) — pure cost per block stats. Ticket-id resolution below
 # (resolve-parent) is untouched.

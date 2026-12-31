@@ -858,6 +858,7 @@ function dispatch(cwd, env, branch, opts = {}) {
     args.push('--runner', opts.runner || 'grok', '--pin-reason', 'test fixture', '--model', opts.model || 'grok-4.5');
   }
   if (opts.endpoint) args.push('--endpoint', opts.endpoint);
+  if (opts.base) args.push('--base', opts.base);
   args.push(
     '--prompt-file', prompt,
     '--branch', branch,
@@ -986,6 +987,75 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
 // (b) ordering: the executor's terminal receipt line is published BEFORE the
 // [offload:json] ref comment. The stub records call order; assert the receipt line
 // precedes the comment on the task.
+test('offload base not on origin: refused before any task is created; pushing it lets the same dispatch through', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-unpushed-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  const first = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  const out = `${first.res.stdout || ''}\n${first.res.stderr || ''}`;
+  assert.strictEqual(first.res.status, 3, out);
+  assert.match(out, /offload_base_not_pushed/);
+  const log = path.join(dir, 'fleet-calls.log');
+  assert.ok(!fs.existsSync(log) || !/^dispatch /m.test(fs.readFileSync(log, 'utf8')), 'no task may be created');
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], env);
+  const second = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  assert.strictEqual(second.res.status, 0, `${second.res.stdout}\n${second.res.stderr}`);
+});
+
+test('offload base unverifiable: a failing fetch is refused with the git error, not as an unpushed base', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-fetchfail-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  git(cloneRepo, ['remote', 'set-url', 'origin', path.join(dir, 'gone.git')], env);
+  const { res } = dispatch(cloneRepo, env, 'feat/offload-fetchfail');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 3, out);
+  assert.match(out, /offload_base_fetch_failed/);
+  assert.match(out, /gone\.git/);
+});
+
+test('offload base check asks origin as it is now: a deleted branch does not count, an untracked one does, no origin refuses', { timeout: 120000 }, () => {
+  const dir = mk('offload-base-current-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'side.txt'), 'side\n');
+  git(cloneRepo, ['add', 'side.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'side'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/side'], env);
+  // only develop is tracked, as in a single-branch clone
+  git(cloneRepo, ['config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop'], env);
+  git(cloneRepo, ['update-ref', '-d', 'refs/remotes/origin/side'], env, { allowFail: true });
+  const onSide = dispatch(cloneRepo, env, 'feat/offload-side', { base });
+  // the fake executor works from develop, so only the pre-dispatch check is asserted here
+  assert.match(onSide.res.stderr, /offload: dispatched to /, `${onSide.res.stdout}\n${onSide.res.stderr}`);
+  git(cloneRepo, ['update-ref', 'refs/remotes/origin/side', base], env);
+  git(path.join(dir, 'origin.git'), ['update-ref', '-d', 'refs/heads/side'], env);
+  const gone = dispatch(cloneRepo, env, 'feat/offload-gone', { base });
+  assert.match(`${gone.res.stdout}\n${gone.res.stderr}`, /offload_base_not_pushed/);
+  git(cloneRepo, ['remote', 'remove', 'origin'], env);
+  const none = dispatch(cloneRepo, env, 'feat/offload-noorigin', { base });
+  assert.strictEqual(none.res.status, 3, `${none.res.stdout}\n${none.res.stderr}`);
+  assert.match(`${none.res.stdout}\n${none.res.stderr}`, /offload_base_remote_unverifiable/);
+});
+
+test('offload base fetch error: userinfo is removed up to the last @', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-redact-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env }).stdout.trim();
+  const shim = path.join(dir, 'git-shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *offload-base-check*) echo "fatal: unable to access 'https://user:pa@ss@example.com/repo?sig=qqzz'" >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const { res } = dispatch(cloneRepo, { ...env, PATH: `${shim}:${env.PATH}` }, 'feat/offload-redact');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.match(out, /offload_base_fetch_failed.*https:\/\/example\.com\/repo/);
+  assert.doesNotMatch(out, /ss@example|user:pa|qqzz/);
+});
+
 test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
   const dir = mk('offload-order-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
@@ -3163,6 +3233,10 @@ if (a[0] === 'whoami') {
   process.stdout.write(JSON.stringify({ address: 'testns/build/intake--claude', member: 'intake--claude' }) + '\\n');
   process.exit(0);
 }
+if (a[0] === 'message' && a[1] === 'verify') {
+  process.stdout.write(JSON.stringify({ message_id: a[2], content: fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8'), truncated: false }) + '\\n');
+  process.exit(0);
+}
 if (a[0] === 'task' && a[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\\n');
@@ -4511,6 +4585,10 @@ if (a[0] === 'dispatch') {
   console.log(JSON.stringify({ ok: true, message_id: id }));
   process.exit(0);
 }
+if (a[0] === 'message' && a[1] === 'verify') {
+  console.log(JSON.stringify({ message_id: a[2], content: fs.readFileSync(at(a[2], 'text'), 'utf8'), truncated: false }));
+  process.exit(0);
+}
 if (a[0] === 'task') {
   if (!fs.existsSync(at(a[2] || '-'))) die('error: unknown task');
   if (a[1] === 'show') {
@@ -4612,7 +4690,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     fs.writeFileSync(path.join(fx.cloneRepo, 'only-here.txt'), 'x\n');
     git(fx.cloneRepo, ['add', '.'], fx.env);
     git(fx.cloneRepo, ['commit', '-q', '-m', 'only here'], fx.env);
-    git(fx.cloneRepo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD'], fx.env);
+    // The sender's base is pushed, but to a repo the build host is not a clone of.
+    const elsewhere = path.join(fx.dir, 'other', 'elsewhere.git');
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    git(fx.dir, ['init', '-q', '--bare', '-b', 'develop', elsewhere], fx.env);
+    git(fx.cloneRepo, ['remote', 'set-url', 'origin', elsewhere], fx.env);
+    git(fx.cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], fx.env);
     const r = fx.send('feat/w', [], TO_BUILD);
     assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
     assert.match(r.doc.error, /was declined by the build host: offload-intake declined: .*not a known clone/, r.all);

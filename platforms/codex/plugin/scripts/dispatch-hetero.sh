@@ -9280,6 +9280,12 @@ esac
 [ -n "$BRANCH" ] || die_precondition "--branch is required"
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。路徑檢查在參數解析後、啟動引擎與開工作樹之前；命中走既有前置失敗（error 含路徑）。
+if [ -n "${PROMPT_FILE:-}" ]; then
+  _osp_msg="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$PROMPT_FILE" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$PROMPT_FILE}"
+fi
 # Sparse checkout policy: .claude/dispatch-config.md sparse_exclude_dirs (whole-line keys),
 # --need-dir, and brief need_dir lines. An unconfigured repo with no --need-dir keeps the
 # legacy path byte-for-byte: no brief parse, no node spawn. The reader and the worktree
@@ -14879,6 +14885,30 @@ offload_validate_publish_destination() { # $1 = remote name (already dash-checke
   return 0
 }
 
+# offload_require_base_on_origin — refuse before any task exists unless BASE_SHA is on a
+# branch origin has NOW. Every origin head is fetched into a private namespace (pruned), so
+# stale or narrow refs/remotes/origin entries are never evidence; if origin cannot be asked,
+# refuse.
+offload_require_base_on_origin() {
+  local sha="${BASE_SHA:-}" err="" rc=0 refs="" ns="refs/autopilot/offload-base-check"
+  [ -n "$sha" ] || return 0
+  base_repo_git remote get-url origin >/dev/null 2>&1 \
+    || offload_refuse "offload_base_remote_unverifiable" "cannot check the remote: this repo has no origin remote, so base ${sha} cannot be confirmed as pushed"
+  # ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL must not decide this fetch (same scrub as the bundle fetch)
+  local -a _env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS) _git=(git)
+  local _name
+  for _name in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do _env+=(-u "$_name"); done
+  [ -n "$REPO_ROOT" ] && _git+=(-C "$REPO_ROOT")
+  err="$("${_env[@]}" "${_git[@]}" fetch --quiet --no-tags --no-recurse-submodules --prune origin "+refs/heads/*:${ns}/*" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    err="$(printf '%s' "$err" | grep -v '^[[:space:]]*$' | head -n 3 | tr '\n' ' ' | sed -E 's#(://)[^/[:space:]]*@#\1#g; s#(://[^?[:space:]]*)\?[^[:space:]]*#\1#g' | cut -c1-300)"
+    offload_refuse "offload_base_fetch_failed" "cannot check that base ${sha} is on origin; git fetch failed (rc=${rc}): ${err}"
+  fi
+  refs="$(GIT_NO_REPLACE_OBJECTS=1 base_repo_git for-each-ref --count=1 --contains "$sha" --format='%(refname)' "${ns}/" 2>/dev/null)" || refs=""
+  [ -z "$refs" ] || return 0
+  offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -15004,6 +15034,10 @@ offload_run() {
   if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
     offload_refuse "offload_strict_contract_unsupported" "--strict-contract enforcement (contract checks, scope limits, strict postchecks) runs on the LOCAL rail only; the offload payload carries no contract the executor can enforce — strict-contract dispatches must run local (unset --strict-contract, or unset the offload target)"
   fi
+
+  # The build host can only fetch a base that is already on the remote (01MB4T41: three
+  # hand-offs were declined because the task was sent seconds before the base was pushed).
+  offload_require_base_on_origin
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
   # Every nullable member starts empty: the builder maps "" to JSON null. (It once started

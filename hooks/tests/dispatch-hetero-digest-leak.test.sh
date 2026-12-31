@@ -34,9 +34,11 @@ case "$1 $2" in
     : > "$FAKE_DIR/list-done" ;;
   'lock release')
     echo "$3" >> "$FAKE_DIR/released"
+    if [ "${FAKE_RELEASE_STDERR_ONLY:-0}" = 1 ]; then printf 'released: %s\n' "$3" >&2; exit 0; fi
     if [ "${FAKE_REFUSE:-0}" = 1 ]; then
       echo 'fleet-courierd: warning: unrelated noise' >&2
       echo "not_holder: claim '$3' is held by member ns/box/me: only the holder may release it" >&2
+      echo 'stdout chatter that is not the reason'
       exit 1
     fi
     printf 'released: %s\n' "$3"
@@ -116,6 +118,23 @@ out="$(FAKE_LIST=deaf release)"
 took=$((SECONDS - started))
 [ "$took" -lt 22 ] || fail "a fleet that ignores TERM was not killed: ${took}s"
 assert_contains "$out" "lock list query failed (rc " "deaf fleet: recorded as a failed query"
+
+# the reply is read from stdout alone, the reason from stderr alone
+out="$(FAKE_RELEASE_STDERR_ONLY=1 release)"
+assert_contains "$out" "could not release $NAME" "a released: line on stderr is not the reply"
+
+# a parser that never returns (and ignores TERM) is killed; the release is still tried
+cat > "$T/shim/node" <<'NODE'
+#!/usr/bin/env bash
+trap '' TERM
+exec sleep 20
+NODE
+started=$SECONDS
+out="$(PATH="$T/shim:$PATH" AFTER_RUN_SIGNALLED=1 release)"
+took=$((SECONDS - started))
+[ "$took" -lt 12 ] || fail "a hung list parser was not bounded: ${took}s"
+assert_eq "$(cat "$FAKE_DIR/released" 2>/dev/null)" "$NAME" "hung parser: the release is still tried ($out)"
+assert_contains "$out" "the answer could not be read, parser rc " "hung parser: recorded as an unreadable list"
 
 # 3. the self-held check with a list past the 128 KiB argv limit
 RUNS="$T/runs"; mkdir -p "$RUNS"

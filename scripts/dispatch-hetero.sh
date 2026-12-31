@@ -859,7 +859,9 @@ _digest_lock_release() {
     # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
     # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
     # "gone" is said only of a list that was read completely and lacks the row.
-    verdict="$(printf '%s\n' "$list" | node -e '
+    # The parser is bounded like the hub calls: one that hangs counts as an unreadable list, and
+    # the release below still happens.
+    verdict="$(printf '%s\n' "$list" | "${_digest_rel_argv[@]}" node -e '
       const s = require("fs").readFileSync(0, "utf8");
       const lines = s.split(/\n/).filter((l) => l.trim() && !/^(fleet-courierd:|fleet lock:|warning:|ts=)/.test(l));
       const text = lines.join("\n");
@@ -879,16 +881,17 @@ _digest_lock_release() {
       verdict="unread:lock list query failed (the answer could not be read, parser rc $parse_rc)"
     fi
   fi
-  if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
   case "$verdict" in
     mine:) ;;
     gone)
       _digest_lock_note "$DIGEST_LOCK_NAME is no longer held (already released or expired); nothing to release"
       DIGEST_LOCK_NAME=""
+      if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
       return 0 ;;
     other:*)
       _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME: the row is not ours (held by ${verdict#other:}); leaving lock untouched"
       DIGEST_LOCK_NAME=""
+      if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
       return 0 ;;
     *)
       # Not reading the list is no evidence about the row. The release itself is judged by
@@ -897,13 +900,16 @@ _digest_lock_release() {
   esac
   # The courier judges the releaser by its process ancestry, not by `mine`: a releaser whose
   # parent is gone (or that runs under another seat) is refused `not_holder` on stderr.
-  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>&1)" || rel_rc=$?
+  # stdout alone is the reply that says it was released; stderr alone says why not.
+  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>"${errf:-/dev/null}")" || rel_rc=$?
   case "$rel_rc:"$'\n'"$out" in
     0:*$'\n'"released:"*) : ;;
     *)
-      why="$(_digest_fleet_reason "$out")" || why=""
+      why=""
+      if [ -n "$errf" ]; then why="$(_digest_fleet_reason "$(cat "$errf" 2>/dev/null || true)")" || why=""; fi
       _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${why:-<empty>}; rc $rel_rc)" ;;
   esac
+  if [ -n "$errf" ]; then rm -f -- "$errf" 2>/dev/null || true; fi
   DIGEST_LOCK_NAME=""
   return 0
 }

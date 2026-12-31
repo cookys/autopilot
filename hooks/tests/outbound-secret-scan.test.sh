@@ -243,6 +243,59 @@ assert_contains "$HT_OUT" "行: token_prefix" "hetero: reason carries 第 N 行:
 assert_not_contains "$HT_OUT" "outbound_secret: " "hetero: no key-value shaped outbound_secret prefix"
 assert_not_contains "$HT_OUT" "$GHP" "hetero: token text not in output"
 
+# ── 來源檔在席位記憶目錄或對話紀錄底下（privateSourcePath）：不送外部引擎 ──
+# 題一：--source-paths 路徑模式。暫存目錄造假路徑，不碰真正的設定目錄；不讀檔案內容。
+PS_ROOT="$TEST_TMP/privsrc"
+mkdir -p "$PS_ROOT/x/.claude-pools/t/projects/p/memory" "$PS_ROOT/x/ok" "$PS_ROOT/x/projects"
+PS_MEM="$PS_ROOT/x/.claude-pools/t/projects/p/memory/a.md"
+printf 'just prose, no secret here\n' > "$PS_MEM"
+PS_OUT="$(node "$SCAN" --source-paths "$PS_MEM" 2>&1)"; PS_RC=$?
+assert_eq "1" "$PS_RC" "privsrc: memory-dir source path exits 1"
+assert_contains "$PS_OUT" "outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$PS_MEM" "privsrc: stderr carries the refusal line with the path"
+# 同內容放在一般目錄：乾淨
+printf 'just prose, no secret here\n' > "$PS_ROOT/x/ok/a.md"
+node "$SCAN" --source-paths "$PS_ROOT/x/ok/a.md" >/dev/null 2>&1
+assert_eq "0" "$?" "privsrc: same content outside the memory shape exits 0"
+# 沒有 .claude 那段的 projects 路徑：乾淨
+printf 'just prose, no secret here\n' > "$PS_ROOT/x/projects/a.md"
+node "$SCAN" --source-paths "$PS_ROOT/x/projects/a.md" >/dev/null 2>&1
+assert_eq "0" "$?" "privsrc: a projects path without a .claude segment exits 0"
+# 這個模式不做其他掃描：記憶路徑上的檔案就算帶假 token，輸出也只有路徑拒絕行
+printf 'x=%s\n' "$GHP" > "$PS_MEM"
+PS_OUT="$(node "$SCAN" --source-paths "$PS_MEM" 2>&1)"; PS_RC=$?
+assert_eq "1" "$PS_RC" "privsrc: source-paths mode does not run the content scan"
+assert_not_contains "$PS_OUT" "token_prefix" "privsrc: no content-scan category in source-paths mode"
+assert_not_contains "$PS_OUT" "$GHP" "privsrc: token text never printed"
+
+# 題二：符號連結指進記憶目錄也算（realpath 命中），離開碼 1。
+ln -s "$PS_MEM" "$PS_ROOT/x/ok/link.md"
+node "$SCAN" --source-paths "$PS_ROOT/x/ok/link.md" >/dev/null 2>&1
+assert_eq "1" "$?" "privsrc: a symlink into the memory dir exits 1"
+
+# 題二（真跑）：dispatch-hetero.sh --prompt-file 指到記憶檔，要在啟動引擎前失敗，
+# 錯誤含路徑，且沒有開出工作樹。
+printf 'just prose, no secret here\n' > "$PS_MEM"
+PS_WT_PARENT="$TEST_TMP/privsrc-worktrees"
+mkdir -p "$PS_WT_PARENT"
+rm -f "$SENTINEL"
+PS_HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+  -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID -u AUTOPILOT_PARENT_RUN_ID \
+  -u AUTOPILOT_ROOT_RUN_ID \
+  AUTOPILOT_DISPATCH_ROLE=probe-outbound-secret-scan \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
+  bash "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-test \
+  --grok-bin "$HSTUB_DIR/grok" --prompt-file "$PS_MEM" \
+  --worktree-parent "$PS_WT_PARENT" \
+  --branch hands/outbound-privsrc --context-window off \
+  --scaffold-tier off --skill-mode off 2>&1)"; PS_HT_RC=$?
+assert_eq "2" "$PS_HT_RC" "privsrc hetero: memory-dir prompt file is precondition_failed (exit 2), no spawn"
+assert_file_absent "$SENTINEL" "privsrc hetero: stub runner never invoked"
+assert_contains "$PS_HT_OUT" "$PS_MEM" "privsrc hetero: the error carries the refused path"
+assert_contains "$PS_HT_OUT" "來源檔在席位記憶目錄或對話紀錄底下" "privsrc hetero: the error carries the refusal reason"
+assert_eq "" "$(ls -A "$PS_WT_PARENT" 2>/dev/null)" "privsrc hetero: no worktree was opened"
+
 # --- 7 fake hits: the refusal lists the first 5 lines and collapses the rest into 另有 N 筆 ---
 { printf 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1,7 +1,7 @@\n'
   for _c in a b c d e f g; do printf '+const t = "%s"\n' "ghp_$(rep "$_c" 36)"; done

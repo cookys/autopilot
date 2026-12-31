@@ -761,6 +761,19 @@ async function main() {
     failPrecondition('--model is required');
   }
 
+  // 來源檔在席位記憶目錄或對話紀錄底下：不送外部引擎。lib/outbound-secret-scan.js 的
+  // privateSourcePath（直接 require 的函式，見上方 outboundScan）；三個輸入檔路徑都查
+  // （沒給的略過），命中走既有前置失敗（diePrecondition，error 含路徑）。
+  if (outboundScan && typeof outboundScan.privateSourcePath === 'function') {
+    for (const _osp of [args.diffFile, args.specFile, args.promptFile]) {
+      if (!_osp) continue;
+      const _hit = outboundScan.privateSourcePath(_osp);
+      if (_hit) {
+        failPrecondition(`outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：${_hit}`);
+      }
+    }
+  }
+
   // Check command-line overrides against the authoritative managed file BEFORE loading env
   // into process.env, so a refusal leaves the caller's environment untouched.
   const overrideEndpoint = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';

@@ -49,7 +49,7 @@ function maybeSpawnShowcaseHandin(payload) {
     const inp = payload.tool_input || {};
     if ((inp.result || inp.status) !== 'done') return;
     const body = inp.content !== undefined && inp.content !== null ? String(inp.content) : String(inp.text || '');
-    if (!body.includes('給操作員看：')) return;
+    if (!/給操作員看[：:]/.test(body)) return;
     if (isToolError(payload)) return;
     const input = { task_id: inp.message_id !== undefined && inp.message_id !== null ? inp.message_id : inp.task_id, text: body, attachments: inp.attachments };
     const override = process.env.AUTOPILOT_SHOWCASE_HANDIN_BIN;
@@ -57,9 +57,13 @@ function maybeSpawnShowcaseHandin(payload) {
     if (override) {
       child = spawn(override, [], { stdio: ['pipe', 'ignore', 'ignore'], detached: true, env: process.env });
     } else {
-      child = spawn('node', [path.join(__dirname, '..', 'scripts', 'showcase-handin.js')], { stdio: ['pipe', 'ignore', 'ignore'], detached: true, env: process.env });
+      child = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'showcase-handin.js')], { stdio: ['pipe', 'ignore', 'ignore'], detached: true, env: process.env });
     }
-    if (child.stdin) { try { child.stdin.end(JSON.stringify(input)); } catch { /* fail-open */ } }
+    child.on('error', () => { /* fail-open: ENOENT/EACCES must not crash the hook */ });
+    if (child.stdin) {
+      child.stdin.on('error', () => { /* fail-open: EPIPE */ });
+      try { child.stdin.end(JSON.stringify(input)); } catch { /* fail-open */ }
+    }
     child.unref();
   } catch { /* fail-open */ }
 }

@@ -70,6 +70,35 @@ test('task_result done with operator line spawns showcase-handin (even with remi
   assert.deepEqual(got.attachments, ['/tmp/a.png']);
 });
 
+test('task_result done with half-width colon operator line also spawns showcase-handin', (t) => {
+  const { capture, env } = fakeHandinBin(t);
+  const r = spawnSync('node', [path.join(__dirname, 'waiting-on-remind.js')], {
+    input: JSON.stringify({
+      tool_name: 'mcp__fleet__task_result',
+      tool_input: { result: 'done', message_id: 'T10', content: '給操作員看: 已完成上線。\n讀回通過' },
+      tool_response: {},
+    }),
+    encoding: 'utf8', env,
+  });
+  assert.equal(r.status, 0);
+  assert.ok(waitFor(capture), 'detached child never wrote the capture');
+  assert.equal(JSON.parse(fs.readFileSync(capture, 'utf8')).task_id, 'T10');
+});
+
+test('missing showcase-handin binary fails open (exit 0, no crash)', () => {
+  const env = { ...process.env, AUTOPILOT_SHOWCASE_HANDIN_BIN: path.join(os.tmpdir(), 'no-such-showcase-handin-bin-xyz') };
+  const r = spawnSync('node', [path.join(__dirname, 'waiting-on-remind.js')], {
+    input: JSON.stringify({
+      tool_name: 'mcp__fleet__task_result',
+      tool_input: { result: 'done', message_id: 'T11', content: '給操作員看：已完成上線。' },
+      tool_response: {},
+    }),
+    encoding: 'utf8', env,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '');
+});
+
 test('task_result in_progress with operator line does not spawn showcase-handin', (t) => {
   const { capture, env } = fakeHandinBin(t);
   const r = spawnSync('node', [path.join(__dirname, 'waiting-on-remind.js')], {

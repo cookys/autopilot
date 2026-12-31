@@ -61,11 +61,14 @@ function acquireLock(root, key) {
       return lockDir;
     } catch (error) {
       if (!error || error.code !== 'EEXIST') return null;
+      if (Date.now() >= deadline) return null;
       try {
         const age = Date.now() - fs.statSync(lockDir).mtimeMs;
         if (age > 10 * 60 * 1000) { fs.rmSync(lockDir, { recursive: true, force: true }); continue; }
-      } catch { continue; }
-      if (Date.now() >= deadline) return null;
+      } catch (statError) {
+        // Lock vanished between mkdir and stat: retry at once. Anything else (EACCES/EPERM) waits.
+        if (statError && statError.code === 'ENOENT') continue;
+      }
       sleepSync(1000);
     }
   }
@@ -118,7 +121,8 @@ function fleetComment(env, taskId, text) {
 
 function buildNewPage(workDir, sentence, images) {
   fs.mkdirSync(path.join(workDir, 'pages'), { recursive: true });
-  const imgs = images.map((rel) => `<img src="${escapeHtml(rel)}" alt="">`).join('\n');
+  // images are folder-root relative (handin/0.png); the page lives in pages/, so resolve from there.
+  const imgs = images.map((rel) => `<img src="${escapeHtml(path.posix.relative('pages', rel))}" alt="">`).join('\n');
   fs.writeFileSync(path.join(workDir, 'pages', 'index.html'), [
     '<!DOCTYPE html>',
     '<html lang="zh-Hant"><head><meta charset="utf-8">',

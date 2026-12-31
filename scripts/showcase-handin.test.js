@@ -174,4 +174,7 @@ test('image attachments are copied into handin/ and images[0] is it; non-images 
   assert.ok(fs.existsSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin', '0.png')));
   assert.ok(!fs.existsSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin', '1.png')));
   assert.strictEqual(publishedShowcase(env).images[0], 'handin/0.png');
+  const html = fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'pages', 'index.html'), 'utf8');
+  assert.match(html, /<img src="\.\.\/handin\/0\.png"/);
+  assert.ok(!/<img src="handin\//.test(html));
 });

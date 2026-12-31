@@ -1510,6 +1510,9 @@ function main() {
   // --fleet-task: the flag re-runs the already-merged refusal the sender has decided on already
   // (its --allow-merged does not travel).
   if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(f.task || '')) railEnv.AUTOPILOT_FLEET_TASK = f.task;
+  // Review belongs to the sending side: the rail must not auto-review a result it
+  // only executed for another host (child-process env only, not this process).
+  railEnv.AUTOPILOT_REVIEW_BY_CALLER = '1';
   const rail = run(DISPATCH_BIN, railArgs(f, promptFile), {
     cwd: repo.root,
     env: railEnv,

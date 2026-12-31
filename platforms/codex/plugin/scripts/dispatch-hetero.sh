@@ -13541,7 +13541,9 @@ function parseIds(text) {
       if (id) ids.push(id);
       continue;
     }
-    if ((m = /^not ok \d+ - (.*)$/.exec(line))) {
+    // The dash is optional: TAP writes `not ok N - name`, bats writes `not ok N name`.
+    // Both yield the same id, without the leading dash; cleanTapId still drops `# TODO`/`# SKIP`.
+    if ((m = /^not ok \d+ (?:-(?:\s+|$))?(.*)$/.exec(line))) {
       const id = cleanTapId(m[1]);
       if (id) ids.push(id);
       continue;

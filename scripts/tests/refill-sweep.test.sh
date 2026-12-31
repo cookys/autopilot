@@ -1630,6 +1630,50 @@ kill -TERM "$pend_holder"; : > "$PEND_D_DIR/release"
 wait "$pend_holder" || true
 assert_file_exists "$PENDING_DIR/ffffffffffffffff" 'pending-F: a stopped holder leaves the request file'
 assert_not_contains "$(cat "$PEND_D_DIR/stderr")" 'replaying pending request' 'pending-F: a stopped holder replays nothing'
+# G: a holder stopped in the middle of a replay keeps that request; the next round serves it.
+PEND_G_DIR="$TEST_TMP/pending-g"; mkdir -p "$PEND_G_DIR"
+cat > "$PEND_G_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PEND_G_DIR/calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee')
+    if [ "$3" = ns/box/beta ]; then
+      : > "$PEND_G_DIR/replaying"
+      i=0; while [ "$i" -lt 200 ] && [ ! -f "$PEND_G_DIR/release" ]; do i=$((i + 1)); sleep 0.1; done
+    fi
+    printf '[]\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$PEND_G_DIR/fleet"
+export PEND_G_DIR
+rm -rf "$PENDING_DIR"
+write_pending 'aaaaaaaaaaaaaaaa' --repo-root "$REPO_ROOT" --seat beta --dry-run
+AUTOPILOT_FLEET_BIN="$PEND_G_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_G_DIR/out" 2>"$PEND_G_DIR/stderr" &
+pend_holder=$!
+i=0; while [ "$i" -lt 400 ] && [ ! -f "$PEND_G_DIR/replaying" ]; do i=$((i + 1)); sleep 0.05; done
+assert_file_exists "$PEND_G_DIR/replaying" 'pending-G: the replay started'
+kill -TERM "$pend_holder"; wait "$pend_holder" || true
+: > "$PEND_G_DIR/release"
+assert_file_exists "$PENDING_DIR/aaaaaaaaaaaaaaaa" 'pending-G: a replay cut short by a stop keeps its request'
+# A holder killed outright leaves the request under its in-progress name.
+mv "$PENDING_DIR/aaaaaaaaaaaaaaaa" "$PENDING_DIR/.run.aaaaaaaaaaaaaaaa"
+AUTOPILOT_FLEET_BIN="$PEND_G_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_G_DIR/out" 2>"$PEND_G_DIR/stderr"
+assert_contains "$(cat "$PEND_G_DIR/stderr")" 'replaying pending request aaaaaaaaaaaaaaaa' 'pending-G: the next round serves an interrupted request'
+assert_eq "$(find "$PENDING_DIR" -type f | wc -l | tr -d ' ')" '0' 'pending-G: a served request leaves nothing behind'
+# H: a contended round that cannot save its request says so and fails.
+rm -rf "$PENDING_DIR"; : > "$PENDING_DIR"
+exec 9>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"; flock -n 9
+out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha 2>&1)"; rc=$?
+exec 9>&-
+assert_eq "$rc" '1' 'pending-H: an unsaved request is a failure'
+assert_contains "$out" 'could not be saved' 'pending-H: the output says the request was not saved'
+rm -f "$PENDING_DIR"
 # E: a dry-run round does not consume a pending file.
 rm -rf "$PENDING_DIR"
 write_pending 'eeeeeeeeeeeeeeee' --repo-root "$REPO_ROOT" --seat beta --dry-run

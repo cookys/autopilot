@@ -52,12 +52,17 @@ test('hook advises on retire and never denies / fails open', () => {
     const tp = path.join(dir, 'agent-x.jsonl');
     fs.writeFileSync(tp, [boundary, boundary, usage(10)].join('\n'));
     const run = (payload, env = {}) => spawnSync(process.execPath, [path.join(__dirname, 'subagent-retire.js')], {
-      input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, ...env },
+      input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, AUTOPILOT_STATE_DIR: path.join(dir, 'state'), ...env },
     });
     const hit = run({ transcript_path: tp, agent_id: 'x' });
     assert.equal(hit.status, 0);
     assert.doesNotMatch(hit.stdout, /deny|permissionDecision/);
     assert.match(JSON.parse(hit.stdout).hookSpecificOutput.additionalContext, /retired/);
+    const again = run({ transcript_path: tp, agent_id: 'x' });
+    assert.equal(again.status, 0);
+    assert.equal(again.stdout.trim(), '', 'same subagent stopping again gets no second notice');
+    const other = run({ transcript_path: tp, agent_id: 'x', session_id: 's2' });
+    assert.match(other.stdout, /retired/, 'a different subagent still gets its own notice');
     const calm = run({ transcript_path: tp, agent_id: 'x' }, { AUTOPILOT_SUBAGENT_RETIRE_MODE: 'off' });
     assert.equal(calm.status, 0);
     assert.equal(calm.stdout.trim(), '');

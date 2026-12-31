@@ -1,6 +1,6 @@
 'use strict';
 // Pins the agents/*.md frontmatter `model:` values that dispatch-model-guard
-// consults when a dispatch names no model (role file wins over Role defaults).
+// consults when a dispatch names no model.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

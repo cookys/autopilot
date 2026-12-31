@@ -420,38 +420,6 @@ function resolveAgentFrontmatterModel(subagentType, cwd, env = process.env) {
   return { model: '', found, searchable: true };
 }
 
-// Role-default models for a dispatch that names no model and whose role
-// file declares none: keyed by the brief's `Role:` header (first 6 lines),
-// falling back to the subagent_type basename. Claude-family aliases only —
-// the Agent tool cannot run non-Claude engines. Fleet-Task
-// 01MAWK09CCK6Q6D5X9TJ4MPBHS (ported subagent-retire chain).
-const ROLE_DEFAULT_MODELS = Object.freeze({
-  planner: 'sonnet',
-  reviewer: 'sonnet',
-  debugger: 'opus',
-  'deep-reasoner': 'opus',
-  researcher: 'sonnet',
-  'fast-worker': 'sonnet',
-  hands: 'haiku',
-  'test-runner': 'haiku',
-  'think-tank-role': 'sonnet',
-  implementer: 'sonnet',
-});
-
-function roleDefaultModel(toolInput) {
-  const prompt = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
-  for (const line of headLines(prompt, 6)) {
-    const fields = line.split('|').map((f) => f.trim());
-    for (const field of fields) {
-      const m = /^Role:\s*([A-Za-z][\w-]*)/i.exec(field);
-      if (m && ROLE_DEFAULT_MODELS[m[1].toLowerCase()]) return ROLE_DEFAULT_MODELS[m[1].toLowerCase()];
-    }
-  }
-  const type = String(toolInput.subagent_type || '').trim();
-  const base = type.includes(':') ? type.split(':').pop().trim().toLowerCase() : type.toLowerCase();
-  return ROLE_DEFAULT_MODELS[base] || '';
-}
-
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
 // The worker-role deny (claude-worker-agent-block) is gone (operator ruling 2026-12-19, fleet
 // 01MA7R9VKDB3BBTVEJJW4R13CZ): worker Roles on the Claude Agent tool pass this hook; the other
@@ -1168,18 +1136,7 @@ try {
     ? resolveAgentFrontmatterModel(toolInput.subagent_type, cwd)
     : { model: '', found: false, searchable: false };
   const agentModelRaw = agentLookup.model;
-  const modelRaw0 = explicitModelRaw || agentModelRaw;
-  // An opus/fable role default (debugger / deep-reasoner) must still pass the
-  // Model-Reason gate below, so promote it to modelRaw instead of taking the
-  // no-model short-circuit; sonnet/haiku role defaults take that path.
-  let modelRaw = modelRaw0;
-  if (!modelRaw) {
-    const rd = roleDefaultModel(toolInput);
-    if (rd && isOpusFableModel(rd)) {
-      modelRaw = rd;
-      advisories.push(`沒填 model、角色檔也沒寫 → 依工作種類換成 ${rd}（Role 預設）`);
-    }
-  }
+  const modelRaw = explicitModelRaw || agentModelRaw;
   const model = modelRaw.toLowerCase();
 
   // model empty: the worker-level default decides outright — allow on sonnet via
@@ -1229,22 +1186,18 @@ try {
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: pinMsg } })}\n`);
       process.exit(0);
     }
-    // Role default (Role: header / subagent_type) beats the generic sonnet
-    // worker default when the dispatch and its role file name no model.
-    const roleDefault = roleDefaultModel(toolInput);
-    const defaultModel = roleDefault || 'sonnet';
-    recordAgentDispatchUsage(input, toolInput, promptAbsent, defaultModel, routed && routed.route);
-    const changeLine = roleDefault
-      ? `沒填 model、角色檔也沒寫 → 依工作種類換成 ${roleDefault}（Role 預設）`
-      : WORKER_DEFAULT_CHANGE_LINE;
-    advisories.push(changeLine);
+    recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
+    // Any model-less dispatch that lands on the sonnet default (role file found
+    // without a model, role file missing, built-in type, unsafe name) is a real
+    // change from "no model": one unified line, whichever case it was.
+    advisories.push(WORKER_DEFAULT_CHANGE_LINE);
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');
     process.stdout.write(`${JSON.stringify({
-      systemMessage: changeLine,
+      systemMessage: WORKER_DEFAULT_CHANGE_LINE,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        updatedInput: routed || { ...toolInput, model: defaultModel },
+        updatedInput: routed || { ...toolInput, model: 'sonnet' },
         additionalContext: msg,
       },
     })}\n`);

@@ -22,6 +22,7 @@ try {
   if (stats.unreadable) process.exit(0);
   const advice = retireAdvice(stats);
   if (!advice) process.exit(0);
+  if (!firstNotice(input)) process.exit(0);
   process.stderr.write(advice + '\n');
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'SubagentStop', additionalContext: advice },
@@ -36,4 +37,21 @@ try {
 function fs_read0() {
   const fs = require('fs');
   try { return fs.readFileSync(0, 'utf8'); } catch { return fs.readFileSync('/dev/stdin', 'utf8'); }
+}
+
+// One notice per subagent: a resumed subagent stops again and must not repeat it.
+// A marker that cannot be written (read-only state dir) still lets the notice through.
+function firstNotice(input) {
+  const fs = require('fs');
+  const path = require('path');
+  const id = [input.session_id, input.agent_id].map((v) => String(v || '').replace(/[^\w-]/g, '')).join('_');
+  if (id === '_') return true;
+  const dir = path.join(process.env.AUTOPILOT_STATE_DIR || path.join(require('os').homedir(), '.autopilot', 'state'), 'subagent-retire');
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, id), '', { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (e) {
+    return e.code !== 'EEXIST';
+  }
 }

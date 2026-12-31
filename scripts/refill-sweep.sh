@@ -1353,11 +1353,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
   }
   refill_sweep_replay_pending() {
     [ -d "$refill_sweep_pending_dir" ] || return 0
-    local _pass _file _claimed _args=()
-    # A request being replayed is held under a dot name; one left there by a killed holder goes back.
-    for _claimed in "$refill_sweep_pending_dir"/.run.*; do
-      [ -f "$_claimed" ] && mv -f "$_claimed" "$refill_sweep_pending_dir/${_claimed##*/.run.}"
-    done
+    local _pass _file _back _args=()
     for _pass in 1 2 3 4 5; do
       shopt -s nullglob
       local _pending_files=( "$refill_sweep_pending_dir"/* )
@@ -1367,17 +1363,20 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
         [ "${sweep_lock_stop:-0}" -eq 0 ] || return 0
         [ -f "$_file" ] || continue
         mapfile -d '' _args < "$_file"
-        _claimed="$refill_sweep_pending_dir/.run.${_file##*/}"
-        mv -f "$_file" "$_claimed" || continue
+        # Deleted first: a holder killed outright must not leave a request its child may still be serving.
+        rm -f "$_file" || continue
         echo "refill-sweep: replaying pending request $(basename "$_file")" >&2
         REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${_args[@]+"${_args[@]}"} 9>&- &
         sweep_lock_child=$!
         # A stop that arrived while this child was being started found only the finished one to signal.
         [ "${sweep_lock_stop:-0}" -eq 0 ] || kill "$sweep_lock_child" 2>/dev/null || true
         wait "$sweep_lock_child" || true
-        # Stopped mid-replay: the request was not served, so it stays for the next holder.
-        if [ "${sweep_lock_stop:-0}" -ne 0 ]; then mv -f "$_claimed" "$_file"; return 0; fi
-        rm -f "$_claimed"
+        # Stopped mid-replay: the child is gone and the request was not served, so it is put back.
+        if [ "${sweep_lock_stop:-0}" -ne 0 ]; then
+          _back="$refill_sweep_pending_dir/.back.${_file##*/}"
+          { [ "${#_args[@]}" -eq 0 ] || printf '%s\0' "${_args[@]}"; } > "$_back" && mv -f "$_back" "$_file"
+          return 0
+        fi
       done
     done
   }

@@ -1038,8 +1038,8 @@ run_case tv-iso-write --verify-cmd 'printf "iso\n" > iso-write-check.txt && test
 assert_eq "$EXIT" "0" "iso write exits 0"
 assert_eq "$(jget "$J" tip_verify.status)" "pass" "iso write tip_verify pass"
 
-# Isolation that cannot start (fake bwrap exiting 1) is a failure, never a
-# bare run: the command must not execute and the tail names the cause.
+# Isolation that cannot start (fake bwrap exiting 1) is "not verified", never a
+# bare run or a red test: the command must not execute and the tail names the cause.
 # Clear the nested-isolation markers so isolated-run.sh really tries bwrap
 # instead of exec-ing directly in this suite's outer namespace.
 FAKE_BWRAP_BIN="$TEST_TMP/fake-bwrap-bin"
@@ -1049,8 +1049,9 @@ chmod +x "$FAKE_BWRAP_BIN/bwrap"
 rm -f "$SBX/iso-never-ran.txt"
 PATH="$FAKE_BWRAP_BIN:$PATH" AUTOPILOT_ISOLATED= AUTOPILOT_ISO_MARKER= AUTOPILOT_ISO_TOKEN= AUTOPILOT_ISO_OUTER_PIDNS= \
   run_case tv-iso-unavailable --verify-cmd 'touch ../../iso-never-ran.txt'
-assert_eq "$EXIT" "3" "iso unavailable exits 3"
-assert_eq "$(jget "$J" status)" "verify_failed" "iso unavailable is verify_failed"
+assert_eq "$EXIT" "0" "iso unavailable exits 0"
+assert_eq "$(jget "$J" status)" "verify_env_error" "iso unavailable is verify_env_error"
+assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "iso unavailable verdict is not_run"
 assert_eq "$(jget "$J" tip_verify.status)" "fail" "iso unavailable tip_verify fail"
 assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "iso unavailable rc is 1"
 assert_contains "$(jget "$J" tip_verify.commands.0.tail)" "隔離起不來" "iso unavailable tail names isolation failure"

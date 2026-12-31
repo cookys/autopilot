@@ -594,6 +594,22 @@
       "summary": "Positive whitelist of seat names (the member part of the fleet address). Non-empty: only the listed seats use the NEW early-clear paths (release of the 30 minute fresh-session grace, task-boundary clear); the T2/T3 full-context clear is never gated by it. Names match as a bare member or a full fleet address (`@suffix` ignored). Empty (default): no seat, the early paths stay off. Needs `auto_restart` true; `auto_restart_exclude` beats the list."
     },
     {
+      "name": "context_budget.clear_with_background_include",
+      "kind": "config_key",
+      "audience": "user",
+      "type": "array",
+      "default": [],
+      "readers": [
+        "scripts/lib/config-path.js",
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "context_budget.auto_restart"
+      ],
+      "summary": "Seat names whose conversation clear after a model-written handoff no longer waits for running background shells and subagents; they are listed in the handoff with ticket and awaited result. Empty (default): no seat, the clear waits. A restart, a machine handoff, the task-boundary clear and monitors are unaffected. Needs `auto_restart` true."
+    },
+    {
       "name": "context_budget.boundary_clear_min",
       "kind": "config_key",
       "audience": "user",

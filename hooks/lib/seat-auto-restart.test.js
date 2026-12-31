@@ -1120,3 +1120,26 @@ test('hasRunningBackgroundWork: a running background task defers the clear; a co
   assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'completed' }] }, null, {}), 0);
   assert.equal(hasRunningBackgroundWork({}, null, {}), 0);
 });
+
+test('clear_with_background_include: the boundary clear (no handoff) and restart still hold shells and subagents', () => {
+  const { requestAtBoundary, clearsPastBackground } = require('./seat-auto-restart.js');
+  const on = { autoRestart: true, autoRestartInclude: ['worker--claude'], clearWithBackgroundInclude: ['worker--claude'] };
+  const fleet = fakeFleet();
+  const prev = process.env.FLEET_ADDRESS;
+  try {
+    for (const row of RUNNING) {
+      assert.equal(call(fleet, { ...on, autoAction: 'restart' }, { payload: { background_tasks: [row] } }).out.outcome, 'deferred', row.type);
+      process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
+      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir: path.join(fleet.dir, 'state'), contextTokens: 150000, payload: { background_tasks: [row] }, config: on, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') } });
+      assert.equal(out.outcome, 'deferred', row.type);
+    }
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(clearsPastBackground(on, 'cookys/testhost/worker--claude'), true);
+    for (const cfg of [{ ...on, clearWithBackgroundInclude: [] }, { ...on, autoRestart: false }, { ...on, machineHandoff: true }]) {
+      assert.equal(clearsPastBackground(cfg, 'cookys/testhost/worker--claude'), false);
+    }
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
+});

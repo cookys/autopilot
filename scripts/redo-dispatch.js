@@ -480,7 +480,9 @@ function runRedo(o, start) {
     // list picks the engine. A digest lock held by another dispatch is waited out and re-issued
     // (never counted as an attempt); a no_op is re-issued once on a different engine. Anything
     // else is recorded once — no third engine, no wider retry.
-    const dispatchArgs = promptFile => ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', promptFile, '--repo-root', o['repo-root'], '--timeout', '1800', '--no-campaign'];
+    const dispatchArgs = promptFile => ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', promptFile, '--repo-root', o['repo-root'], '--timeout', '1800', '--no-campaign',
+      // A reopened ticket was sent back after its commit landed, so already_merged is expected there.
+      ...(o.trigger === 'reopen' ? ['--allow-merged'] : [])];
     const bin = process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh');
     const laneBusyDelay = envNonNegativeInt('REDO_LANE_BUSY_DELAY_MS', 5000);
     const laneBusyRetries = envNonNegativeInt('REDO_LANE_BUSY_RETRIES', 2);

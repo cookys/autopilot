@@ -320,8 +320,8 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
     if (review.status !== 'ok') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
   } else if (last.status === 'committed') {
-    // Committed but tip_verify did not pass: no automatic review, but never
-    // leave only a committed summary — name the exact review next step.
+    // Committed but tip_verify did not pass: no chained review. Name the exact next
+    // step, and let auto-review.js pick the branch up where it is switched on.
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
     startAutoReview(o, repo, base, usedBranch, last);
   }

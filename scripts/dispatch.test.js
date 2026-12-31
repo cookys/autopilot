@@ -331,6 +331,8 @@ function autoReviewFixture(t) {
   const fakeAr = path.join(f.root, 'fake-auto-review.js');
   const callsFile = path.join(f.root, 'auto-review-calls');
   fs.writeFileSync(fakeAr, `require('node:fs').writeFileSync(${JSON.stringify(callsFile)}, process.argv.slice(2).join(' '));\n`);
+  // The caller's own switches must not leak in (a lane started with chaining off would turn this red).
+  delete f.env.DISPATCH_ENTRY_CHAIN_REVIEW; delete f.env.AUTOPILOT_AUTO_REVIEW;
   f.env.TICKET_RUN_AUTO_REVIEW = fakeAr;
   f.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR = path.join(f.root, 'ar-state');
   return { f, untestedRail, callsFile };

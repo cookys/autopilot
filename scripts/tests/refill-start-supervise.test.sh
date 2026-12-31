@@ -778,5 +778,53 @@ assert_eq "$(grep -c 'not handing over: execution lease not held' "$SUP_ERR")" "
 assert_file "$OUT_FILE" "handover-denied: --out is left in place"
 assert_nofile "$OUT_FILE.takeover" "handover-denied: no takeover marker"
 
+# ---- 27. A line that straddles byte 65536 is neither lost nor cut in half. --------------------------
+reset_case
+cat > "$SANDBOX/chunk-test.js" <<'EOF'
+'use strict';
+const fs = require('fs');
+const sup = require(process.argv[2]);
+const dir = process.argv[3];
+const pad = (n) => { // exactly n bytes of complete preflight lines
+  const line = `engine-preflight: ${'p'.repeat(45)}\n`;
+  let s = line.repeat(Math.floor(n / line.length) - 1);
+  return `${s}engine-preflight: ${'q'.repeat(n - s.length - 19)}\n`;
+};
+const ask = (name, text) => {
+  fs.writeFileSync(`${dir}/${name}`, text);
+  return sup.logEvidence({ log_path: `${dir}/${name}` });
+};
+const engine = ask('straddle-engine.log', `${pad(65510)}step 1: reading the repo, one line across the edge\nengine-preflight: tail\n`);
+const noise = ask('straddle-noise.log', `${pad(65530)}engine-preflight: only noise\nengine-preflight: tail\n`);
+console.log(`engine=${engine} noise=${noise}`);
+EOF
+assert_eq "$(timeout 60 node "$SANDBOX/chunk-test.js" "$SUP" "$SANDBOX/tmp" 2>&1)" "engine=true noise=false" \
+  "chunk edge: a straddling engine line counts, a straddling preflight line does not"
+
+# ---- 28. SIGTERM to the supervisor while a grandchild ignores TERM: it is KILLed before the lease goes.
+reset_case
+cat > "$SANDBOX/bin/leader" <<'EOF'
+#!/usr/bin/env bash
+node -e 'process.on("SIGTERM",()=>{});require("fs").writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)' "$1" &
+wait
+EOF
+chmod +x "$SANDBOX/bin/leader"
+rm -f "$SANDBOX/stubborn.pid"
+node "$SUP" run --task "$TASK_ID" --seat "$SEAT" --repo-root "$REPO_DIR" \
+  --branch "$BRANCH" --out "$OUT_FILE" --runs-dir "$RUNS_DIR" --fleet "$FLEET_BIN" \
+  --poll-secs 0.2 --grace-secs 1 --evidence-secs 60 --heartbeat-secs 60 -- \
+  "$SANDBOX/bin/leader" "$SANDBOX/stubborn.pid" >"$SUP_OUT" 2>"$SUP_ERR" &
+sup_pid=$!
+settle 100 test -s "$SANDBOX/stubborn.pid" || bad "stubborn grandchild: never started"
+sleep 0.5 # one poll, so the group's members are on record
+kill -TERM "$sup_pid"
+wait "$sup_pid"
+assert_eq "$?" "143" "stubborn grandchild: exit 143"
+stubborn="$(cat "$SANDBOX/stubborn.pid" 2>/dev/null || true)"
+if [ -n "$stubborn" ] && pid_gone "$stubborn"; then ok; else
+  bad "stubborn grandchild: still running after the supervisor left"
+  [ -n "$stubborn" ] && kill -KILL "$stubborn" 2>/dev/null
+fi
+
 echo "$TEST_NAME: passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

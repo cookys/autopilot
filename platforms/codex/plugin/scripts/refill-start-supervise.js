@@ -177,11 +177,11 @@ function readLog(logPath) {
       let nl = -1;
       for (let i = n - 1; i >= 0; i -= 1) if (buf[i] === 0x0a) { nl = i; break; }
       if (nl >= 0) {
-        complete += buf.toString('utf8', 0, nl + 1);
+        complete += pending + buf.toString('utf8', 0, nl + 1);
         st.off = pos + nl + 1;
         pending = buf.toString('utf8', nl + 1, n);
       } else if (n === CHUNK) {
-        complete += buf.toString('utf8', 0, n);
+        complete += pending + buf.toString('utf8', 0, n);
         st.off = pos + n;
         pending = '';
       } else {
@@ -325,7 +325,7 @@ async function stopGroup(owner, graceMs, check) {
   return { gone: groupGone(owner), rescued: false };
 }
 
-const state = { child: null, owner: null, signal: null };
+const state = { child: null, owner: null, signal: null, halting: null };
 
 function attempt(o, branch, cmd) {
   const since = Math.floor(Date.now() / 1000);
@@ -466,7 +466,7 @@ async function run(argv) {
     process.on(sig, () => {
       if (state.signal) return;
       state.signal = sig;
-      if (state.owner) stopGroup(state.owner, Number(o['grace-secs']) * 1000);
+      if (state.owner) state.halting = stopGroup(state.owner, Number(o['grace-secs']) * 1000);
     });
   }
   // No confirmed lease, no start. Nothing is spawned and the run ends 75 (temporarily unavailable).
@@ -499,9 +499,11 @@ async function run(argv) {
     }
   }
 
+  // The leader may exit on TERM while a grandchild ignores it: finish TERM -> KILL before letting go.
+  const halted = state.halting ? await state.halting : null;
   clearInterval(beat);
   // A group that survived TERM and KILL still runs: keep the lease until it expires by itself.
-  if (result.stopped === false) say(`process group ${result.pid} is still not empty; execution lease not released`);
+  if (result.stopped === false || (halted && !halted.gone)) say(`process group ${result.pid} is still not empty; execution lease not released`);
   else lease.release();
   // A run this script stopped is never a success, whatever its own TERM trap answered.
   const rc = result.stopped !== null && result.rc === 0 ? SIGNAL_RC.SIGTERM : result.rc;
@@ -525,6 +527,6 @@ function main(argv) {
 }
 
 // Exported so the ownership rules can be tested on a real process without running a dispatch.
-module.exports = { createOwner, ownsGroup, signalGroup, groupGone };
+module.exports = { createOwner, ownsGroup, signalGroup, groupGone, logEvidence };
 
 if (require.main === module) main(process.argv.slice(2));

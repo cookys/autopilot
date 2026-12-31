@@ -27,7 +27,7 @@ function sandbox(opts = {}) {
       { id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
         dispatch: { endpoint: 'llmgw', base_url: `http://${LOOP}:12345`, rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
       { id: 'DeepSeek-V4.1-Flash', model: 'DeepSeek-V4.1-Flash', state: 'ok', max_concurrency: 10, free: 9,
-        dispatch: { endpoint: 'llmgw', base_url: `http://${LOOP}:12345`, rank: 7, roles: ['implementer'], family: 'deepseek', aliases: [] } },
+        dispatch: { endpoint: 'llmgw', base_url: `http://${LOOP}:12345`, rank: 7, roles: ['implementer'], family: 'deepseek', aliases: ['deepseek-local'] } },
     ],
     role_pools: { implementer: { cloud: [], local: [
       { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
@@ -71,7 +71,7 @@ function switchEngine(root, slotsDoc, args) {
     + '.then((r) => process.stdout.write(JSON.stringify(r)))';
   // opts carry env=cwd sentinel: child uses process.env; pass model/endpoint/size via argv JSON.
   const r = spawnSync(process.execPath, ['-e', code, path.join(SCRIPTS, 'lib', 'local-impl-slot.js'),
-    JSON.stringify({ model: args.model, endpoint: args.endpoint, size: args.size, cfg: {} })],
+    JSON.stringify({ model: args.model, endpoint: args.endpoint, size: args.size, assumeDead: args.assumeDead === true, cfg: {} })],
     { encoding: 'utf8', env: childEnv(root, slotsDoc) });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -131,4 +131,10 @@ test('H: table path, named DeepSeek full, glimmer free -> switches to glimmer', 
   assert.equal(r.to.model, 'glimmer-1.5', JSON.stringify(r));
   assert.equal(r.to.endpoint, 'llmgw');
   assert.equal(r.detail, 'named_full');
+});
+
+test('I: named by alias and dead mid-run -> the next row, never the same engine again', async () => {
+  const r = await switchEngine(sandbox({ dispatchDefaults: TABLE_L }), gatewayDoc(), { model: 'deepseek-local', endpoint: 'llmgw', size: 'L', assumeDead: true });
+  assert.equal(r.switch, true, JSON.stringify(r));
+  assert.equal(r.to.model, 'glimmer-1.5', JSON.stringify(r));
 });

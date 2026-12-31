@@ -1507,7 +1507,8 @@ function freeFromSlotsDoc(doc, needles) {
 // whenever no non-builtin order exists or no order name matches a row.
 function tableRowMatchesName(row, wanted) {
   if (!row || typeof wanted !== 'string' || !wanted.trim()) return false;
-  return [row.model, row.id, ...(Array.isArray(row.aliases) ? row.aliases : [])]
+  return [row.model, row.id, ...(Array.isArray(row.aliases) ? row.aliases : []),
+    ...(Array.isArray(row.needles) ? row.needles : [])]
     .some((v) => typeof v === 'string' && v.toLowerCase() === wanted.trim().toLowerCase());
 }
 
@@ -1553,7 +1554,9 @@ async function switchEngineFor(opts = {}) {
     let table = null;
     try { table = require('./routing-table').load(); } catch { /* in-code defaults */ }
     const keyOf = (c) => `${String(c.endpoint || '').toLowerCase()}\0${String(c.model || '').toLowerCase()}`;
-    const seen = new Set([keyOf(named)]);
+    // Named by alias or id, `named` keeps the caller's string: its row must not come back as
+    // another candidate, or a dead engine is switched to itself.
+    const seen = new Set([keyOf(named), ...(rowNamed ? [keyOf(rowNamed)] : [])]);
     const rest = [];
     for (const row of tableRows) if (!seen.has(keyOf(row)) && seen.add(keyOf(row))) rest.push(row);
     for (const name of switchChainForSize(opts.size, table)) {

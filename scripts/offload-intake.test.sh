@@ -65,6 +65,20 @@
 #                          the engine never run and no record on the task; whoami/env
 #                          no longer consulted; the ctl's own parser never mistakes
 #                          the line for a receipt)
+#   (g1)-(g6) the two "it has not landed yet" failures (01MB4T41B4TRKXWNM1XTPJQZ3R;
+#                          the sender posts the ticket and pushes the base seconds
+#                          later, and neither lag was reported as such):
+#                          g1 body null on read 1, present on read 2 -> re-read and
+#                          the dispatch runs; g2 body never lands -> declined as an
+#                          empty body in THIS host's courier, NOT "not a JSON object",
+#                          with the re-read budget spent exactly (1 read + 2 re-reads);
+#                          g3 base missing on fetch 1 and pushed before fetch 2 -> the
+#                          retry sees it and runs; g4 base never pushed -> "is not on
+#                          origin (fetched 4 times)"; g5 origin is a path that does not
+#                          exist -> "git fetch origin failed … cannot tell whether",
+#                          a failed fetch counting as an attempt; g6 origin is a
+#                          DIFFERENT repo -> exactly one fetch, no waiting for a push
+#                          that cannot help
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -114,7 +128,20 @@ if (verb === 'task' && arg[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\n');
   const title = nl >= 0 ? text.slice(0, nl) : text;
-  const body = nl >= 0 ? text.slice(nl + 1) : '';
+  let body = nl >= 0 ? text.slice(nl + 1) : '';
+  // Empty-body mode (cases g5/g6): $OFFLOAD_STATE/body-null holds how many reads must
+  // answer with "body": null — the courier replying before the posted text landed.
+  // Each such read decrements it (removing it at zero), so a case can say "null on
+  // read 1, the real body on read 2" or "null forever". Absent file: unchanged.
+  const nullFile = path.join(state, 'body-null');
+  if (fs.existsSync(nullFile)) {
+    const left = parseInt(fs.readFileSync(nullFile, 'utf8').trim(), 10) || 0;
+    if (left > 0) {
+      if (left - 1 > 0) fs.writeFileSync(nullFile, String(left - 1));
+      else fs.unlinkSync(nullFile);
+      body = null;
+    }
+  }
   const { state: st, progress, comments } = fakeTask.row(state);
   // The sender's address (namespace/courier/member): the intake reads the courier
   // segment for the digest-lock probe. Overridable per state dir; the default names
@@ -123,6 +150,13 @@ if (verb === 'task' && arg[1] === 'show') {
     ? fs.readFileSync(path.join(state, 'requester.txt'), 'utf8').trim()
     : 'testns/test-ctl/lane';
   process.stdout.write(JSON.stringify({ task_id: arg[2], state: st, title, body, progress, comments, requester }) + '\n');
+  process.exit(0);
+}
+if (verb === 'message' && arg[1] === 'verify') {
+  log('message verify ' + arg[2]);
+  const f = path.join(state, 'hub-message.json');
+  if (!fs.existsSync(f)) { process.stderr.write('not found\n'); process.exit(1); }
+  process.stdout.write(fs.readFileSync(f, 'utf8'));
   process.exit(0);
 }
 if (verb === 'lock' && arg[1] === 'list') {
@@ -2588,6 +2622,205 @@ if [ "$RC" -eq 75 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-
   pass "z2b: another dispatch (different run_id, different holder) is still blocked (lane_busy)"
 else
   fail "z2b: another dispatch (different run_id, different holder) is still blocked (rc=$RC comments=$(head -1 "$STATE_Z2B/comments.jsonl" 2>/dev/null))"
+fi
+
+# ============ g: the two "it has not landed yet" failures (01MB4T41B4TRKXWNM1XTPJQZ3R) =
+# The sender posts the ticket and pushes the base seconds later. An empty body and an
+# absent base both used to be reported as though the payload itself were broken ("the
+# last line … is not a JSON object", "not a known clone on this host"), which sent the
+# reader looking for a truncation that had not happened.
+
+# --- fake git (g3-g6): logs every call, then passes it through to the real git --------
+# With $WORK/push-src and $WORK/push-ref in place, the FIRST fetch performs the push
+# the sender owes us AFTER that fetch returns: the object is missing on fetch 1 and
+# present on fetch 2, which is exactly the race the retry exists for.
+REAL_GIT="$(command -v git)"
+GITBIN="$WORK/gitbin"
+mkdir -p "$GITBIN"
+cat > "$GITBIN/git" <<EOF
+#!/usr/bin/env bash
+set -u
+W="$WORK"
+REAL="$REAL_GIT"
+printf '%s\n' "\$*" >> "\$W/git-calls.log"
+is_fetch=0
+for a in "\$@"; do
+  if [ "\$a" = "fetch" ]; then is_fetch=1; fi
+done
+if [ "\$is_fetch" = 1 ] && [ -f "\$W/push-src" ] && [ -f "\$W/push-ref" ] && [ ! -e "\$W/pushed-once" ]; then
+  "\$REAL" "\$@"
+  rc=\$?
+  : > "\$W/pushed-once"
+  ( cd "\$(cat "\$W/push-src")" && "\$REAL" push -q origin "\$(cat "\$W/push-ref")" ) >/dev/null 2>&1
+  exit "\$rc"
+fi
+exec "\$REAL" "\$@"
+EOF
+chmod 755 "$GITBIN/git"
+
+git_fetches() { grep -c ' fetch ' "$WORK/git-calls.log" 2>/dev/null || echo 0; }
+task_reads() { grep -c '^task show ' "$1/calls.log" 2>/dev/null || echo 0; }
+
+g_payload() { # g_payload <run-id> <base-sha> [repo] -> payload JSON (last line of the task text)
+  node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", run_id: process.argv[1],
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[2],
+  runner: "grok", brief: "DO THE THING", brief_ref: null,
+};
+if (process.argv[3]) p.repo = process.argv[3];
+process.stdout.write(JSON.stringify(p));
+' "$1" "$2" "${3-}"
+}
+
+# g1: body null on read 1, the real body on read 2 -> re-read and run as usual.
+STATE_G1="$(new_state g1)"
+write_task "$STATE_G1" "$(g_payload hetero-test-run-g1 "$SHA_KNOWN")"
+echo 1 > "$STATE_G1/body-null"
+export OFFLOAD_INTAKE_RETRY_MS=0
+run_intake "$REPO_KNOWN" "$STATE_G1" "$STATE_G1/rail-args.txt"
+unset OFFLOAD_INTAKE_RETRY_MS
+if [ "$RC" -eq 0 ] && [ -f "$STATE_G1/rail-args.txt" ] && [ "$(task_reads "$STATE_G1")" -eq 2 ]; then
+  pass "g1: body null on read 1, present on read 2 -> re-read and the dispatch runs"
+else
+  fail "g1: body null on read 1, present on read 2 (rc=$RC rail=$(test -f "$STATE_G1/rail-args.txt" && echo yes || echo no) reads=$(task_reads "$STATE_G1") stderr=$(tail -1 "$STATE_G1/intake-stderr.log" 2>/dev/null))"
+fi
+
+# g2: body never lands -> declined as an empty body in THIS host's courier, never as a
+# truncated payload, and the re-read budget is spent exactly (1 read + 2 re-reads).
+STATE_G2="$(new_state g2)"
+write_task "$STATE_G2" "$(g_payload hetero-test-run-g2 "$SHA_KNOWN")"
+echo 99 > "$STATE_G2/body-null"
+export OFFLOAD_INTAKE_RETRY_MS=0
+run_intake "$REPO_KNOWN" "$STATE_G2" "$STATE_G2/rail-args.txt"
+unset OFFLOAD_INTAKE_RETRY_MS
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G2/rail-args.txt" ] \
+    && grep -q 'task body is empty' "$STATE_G2/comments.jsonl" 2>/dev/null \
+    && ! grep -q 'not a JSON object' "$STATE_G2/comments.jsonl" 2>/dev/null \
+    && [ "$(task_reads "$STATE_G2")" -eq 3 ]; then
+  pass "g2: body never lands -> 'task body is empty', not 'not a JSON object', 2 re-reads"
+else
+  fail "g2: body never lands (rc=$RC reads=$(task_reads "$STATE_G2") comments=$(head -1 "$STATE_G2/comments.jsonl" 2>/dev/null))"
+fi
+
+# g2b: the courier store lost the body but the hub still has the dispatch message ->
+# `fleet message verify` supplies the text. g2c: a truncated hub copy is never used.
+hub_message() { # hub_message <state> <truncated:true|false>
+  node -e 'const fs=require("fs");const [d,id,tr]=process.argv.slice(1);fs.writeFileSync(d+"/hub-message.json",JSON.stringify({message_id:id,content:fs.readFileSync(d+"/task-text.txt","utf8"),truncated:tr==="true"}))' "$1" "$TASK_ID" "$2"
+}
+for case_tr in false true; do
+  STATE_G2B="$(new_state "g2b-$case_tr")"
+  write_task "$STATE_G2B" "$(g_payload "hetero-test-run-g2b-$case_tr" "$SHA_KNOWN")"
+  hub_message "$STATE_G2B" "$case_tr"
+  echo 99 > "$STATE_G2B/body-null"
+  export OFFLOAD_INTAKE_RETRY_MS=0
+  run_intake "$REPO_KNOWN" "$STATE_G2B" "$STATE_G2B/rail-args.txt"
+  unset OFFLOAD_INTAKE_RETRY_MS
+  if [ "$case_tr" = false ]; then
+    if [ "$RC" -eq 0 ] && [ -f "$STATE_G2B/rail-args.txt" ] && [ "$(task_reads "$STATE_G2B")" -eq 1 ]; then
+      pass "g2b: empty body, hub has the message -> the dispatch runs from the hub text"
+    else
+      fail "g2b: hub text used (rc=$RC reads=$(task_reads "$STATE_G2B") stderr=$(tail -1 "$STATE_G2B/intake-stderr.log" 2>/dev/null))"
+    fi
+  elif [ "$RC" -eq 2 ] && [ ! -f "$STATE_G2B/rail-args.txt" ] && grep -q 'content is truncated' "$STATE_G2B/comments.jsonl" 2>/dev/null; then
+    pass "g2c: truncated hub copy -> declined, nothing runs"
+  else
+    fail "g2c: truncated hub copy declined (rc=$RC comments=$(head -1 "$STATE_G2B/comments.jsonl" 2>/dev/null))"
+  fi
+done
+
+# g3: the base is missing on the first fetch and the sender pushes it before the second
+# -> the retry sees it and the dispatch runs. Old code fetched once and declined.
+G1_ORIGIN="$WORK/g1-origin.git"
+G1_SRC="$WORK/g1-src"
+git init -q --bare "$G1_ORIGIN"
+SHA_G1_SRC="$(make_repo "$G1_SRC")"
+git -C "$G1_SRC" remote add origin "$G1_ORIGIN"
+G1_CLONE="$WORK/g1-clone"
+git clone -q "$G1_ORIGIN" "$G1_CLONE" 2>/dev/null
+printf '%s\n' "$G1_SRC" > "$WORK/push-src"
+printf '%s\n' main > "$WORK/push-ref"
+rm -f "$WORK/pushed-once" "$WORK/git-calls.log"
+STATE_G3="$(new_state g3)"
+write_task "$STATE_G3" "$(g_payload hetero-test-run-g3 "$SHA_G1_SRC")"
+export OFFLOAD_INTAKE_FETCH_RETRY_MS=0
+INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G1_CLONE" "$STATE_G3" "$STATE_G3/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+unset OFFLOAD_INTAKE_FETCH_RETRY_MS
+rm -f "$WORK/push-src" "$WORK/push-ref"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_G3/rail-args.txt" ] && [ "$(git_fetches)" -eq 2 ]; then
+  pass "g3: base pushed between fetch 1 and fetch 2 -> the retry sees it and runs"
+else
+  fail "g3: base pushed between fetches (rc=$RC fetches=$(git_fetches) stderr=$(tail -1 "$STATE_G3/intake-stderr.log" 2>/dev/null))"
+fi
+
+# g4: the base never arrives (the origin answers every fetch; the commit is simply not
+# there) -> the reason says it is not on origin, not that this clone is the wrong one.
+G4_ORIGIN="$WORK/g4-origin.git"
+G4_CLONE="$WORK/g4-clone"
+git init -q --bare "$G4_ORIGIN"
+make_repo "$G4_CLONE" >/dev/null
+git -C "$G4_CLONE" remote add origin "$G4_ORIGIN"
+rm -f "$WORK/git-calls.log"
+STATE_G4="$(new_state g4)"
+write_task "$STATE_G4" "$(g_payload hetero-test-run-g4 "$SHA_KNOWN")"
+export OFFLOAD_INTAKE_FETCH_RETRY_MS=0
+INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G4_CLONE" "$STATE_G4" "$STATE_G4/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+unset OFFLOAD_INTAKE_FETCH_RETRY_MS
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G4/rail-args.txt" ] \
+    && grep -q 'is not on origin' "$STATE_G4/comments.jsonl" 2>/dev/null \
+    && grep -q 'fetched 4 times' "$STATE_G4/comments.jsonl" 2>/dev/null \
+    && [ "$(git_fetches)" -eq 4 ]; then
+  pass "g4: base never pushed -> 'is not on origin (fetched 4 times)' after 4 fetches"
+else
+  fail "g4: base never pushed (rc=$RC fetches=$(git_fetches) comments=$(head -1 "$STATE_G4/comments.jsonl" 2>/dev/null))"
+fi
+
+# g5: origin points at a path that does not exist -> every fetch fails, and the reason
+# says the fetch failed and that we cannot tell whether it was pushed. A failed fetch
+# counts as an attempt, so it is retried like any other.
+G5_CLONE="$WORK/g5-clone"
+make_repo "$G5_CLONE" >/dev/null
+git -C "$G5_CLONE" remote add origin "$WORK/no-such-origin.git"
+rm -f "$WORK/git-calls.log"
+STATE_G5="$(new_state g5)"
+write_task "$STATE_G5" "$(g_payload hetero-test-run-g5 "$SHA_KNOWN")"
+export OFFLOAD_INTAKE_FETCH_RETRY_MS=0
+INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G5_CLONE" "$STATE_G5" "$STATE_G5/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+unset OFFLOAD_INTAKE_FETCH_RETRY_MS
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G5/rail-args.txt" ] \
+    && grep -q 'git fetch origin failed' "$STATE_G5/comments.jsonl" 2>/dev/null \
+    && grep -q 'cannot tell whether' "$STATE_G5/comments.jsonl" 2>/dev/null \
+    && ! grep -q 'is not on origin' "$STATE_G5/comments.jsonl" 2>/dev/null \
+    && [ "$(git_fetches)" -eq 4 ]; then
+  pass "g5: unreachable origin -> 'git fetch origin failed … cannot tell whether', 4 attempts"
+else
+  fail "g5: unreachable origin (rc=$RC fetches=$(git_fetches) comments=$(head -1 "$STATE_G5/comments.jsonl" 2>/dev/null))"
+fi
+
+# g6: the clone's origin is a DIFFERENT repo than the payload names -> it can never gain
+# the commit, so it fetches exactly once instead of burning a minute waiting for a push
+# that cannot help. (The payload's repo is set, so the candidate-clone search runs and
+# finds nothing under an empty clone-roots dir.)
+G6_ORIGIN="$WORK/g6-origin.git"
+G6_CLONE="$WORK/g6-clone"
+git init -q --bare "$G6_ORIGIN"
+make_repo "$G6_CLONE" >/dev/null
+git -C "$G6_CLONE" remote add origin "$G6_ORIGIN"
+mkdir -p "$WORK/empty-roots"
+rm -f "$WORK/git-calls.log"
+STATE_G6="$(new_state g6)"
+write_task "$STATE_G6" "$(g_payload hetero-test-run-g6 "$SHA_KNOWN" "git@example.com:other/elsewhere.git")"
+export OFFLOAD_INTAKE_FETCH_RETRY_MS=0 OFFLOAD_INTAKE_CLONE_ROOTS="$WORK/empty-roots"
+INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G6_CLONE" "$STATE_G6" "$STATE_G6/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+unset OFFLOAD_INTAKE_FETCH_RETRY_MS OFFLOAD_INTAKE_CLONE_ROOTS
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G6/rail-args.txt" ] && [ "$(git_fetches)" -eq 1 ]; then
+  pass "g6: origin is a different repo -> one fetch, no waiting for a push that cannot help"
+else
+  fail "g6: origin is a different repo (rc=$RC fetches=$(git_fetches) comments=$(head -1 "$STATE_G6/comments.jsonl" 2>/dev/null))"
 fi
 
 echo

@@ -4612,7 +4612,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     fs.writeFileSync(path.join(fx.cloneRepo, 'only-here.txt'), 'x\n');
     git(fx.cloneRepo, ['add', '.'], fx.env);
     git(fx.cloneRepo, ['commit', '-q', '-m', 'only here'], fx.env);
-    git(fx.cloneRepo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD'], fx.env);
+    // The sender's base is pushed, but to a repo the build host is not a clone of.
+    const elsewhere = path.join(fx.dir, 'other', 'elsewhere.git');
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    git(fx.dir, ['init', '-q', '--bare', '-b', 'develop', elsewhere], fx.env);
+    git(fx.cloneRepo, ['remote', 'set-url', 'origin', elsewhere], fx.env);
+    git(fx.cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], fx.env);
     const r = fx.send('feat/w', [], TO_BUILD);
     assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
     assert.match(r.doc.error, /was declined by the build host: offload-intake declined: .*not a known clone/, r.all);

@@ -378,15 +378,19 @@ assert_contains "$(cat "$TEST_TMP/n1-stderr")" 'unreadable' '(n1) the line says 
 assert_contains "$out" '"running":1' '(n1) the ticket stays in flight'
 assert_contains "$out" '"digest_locks":1' '(n1) the retained lock is counted'
 # (n2) `task show` fails for the locked ticket: the progress signal cannot be read either —
-# the lock is retained and still counts toward the machine census.
+# the lock is retained. The machine cap is judged against the gateway's in-flight count, not the
+# digest-lock census (58b3b2e0bd, 922507a673), so the board reports the retained run there.
 reset_fixture "[{\"task_id\":\"$T_NTS\",\"state\":\"running\",\"title\":\"show unreadable\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"
 write_locks "$(lock_row "$T_NTS" ns/box/alpha "" "" "$((NOW_EPOCH + 120))")"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":1},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 run_sweep "$TEST_TMP/n2-stderr" AUTOPILOT_REFILL_PER_SEAT=1 AUTOPILOT_REFILL_MACHINE_CAP=1 TASKSHOW_FAIL_ID="$T_NTS"
 assert_eq "$rc" '0' '(n2) sweep exits 0'
 assert_file_absent "$FAKE_DIR/release-calls" '(n2) an unreadable task show keeps the stale lock from being released'
 assert_contains "$(cat "$TEST_TMP/n2-stderr")" 'retained' '(n2) the line says the lock was retained'
 assert_contains "$(cat "$TEST_TMP/n2-stderr")" 'unreadable' '(n2) the line says the liveness was unreadable'
-assert_contains "$out" '"started":0' '(n2) the retained lock counts for the machine census, so the cap is full and nothing dispatches'
+assert_contains "$out" '"started":0' '(n2) the gateway in-flight count fills the machine cap, so nothing dispatches'
+assert_contains "$out" '"reason":"machine_cap"' '(n2) the row names the machine cap'
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 
 # ---- (o) BOTH a live child and fresh task progress on one ticket: one count, not two ---------------------
 reset_fixture "[{\"task_id\":\"$T_CMB\",\"state\":\"running\",\"title\":\"combo hold\",\"refill_ok\":true},{\"task_id\":\"$T_OPEN\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open one\",\"refill_ok\":true}]"

@@ -22,8 +22,10 @@
 #                set S is absent and the round is bounded by the water level and F alone
 #                (01MATKAC9X5G9PBB9PMWDXQ44C removed the hardcoded LOCAL_START_CAP). F = the
 #                LOCAL GATEWAY's free-slot count (read once through scripts/lib/local-impl-slot.js's
-#                slotsFromCmd/slotsFromHttp). A round that would start something and cannot read
-#                F refuses as slots_unreadable; F=0 is slots_full. Each start is one detached single-ticket round (a self
+#                acquireLocalSlot, the key-carrying read). An unreadable F no longer refuses the
+#                round: the cap stands on the water level / S and the gateway lease at dispatch
+#                time decides (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)); F=0 is slots_full. Each
+#                start is one detached single-ticket round (a self
 #                re-invocation `--task <id> --foreground`) holding a reservation record until it
 #                starts. One census row {at,seat,target,active,reserved,eligible,cap,started,
 #                reason} per round
@@ -289,8 +291,10 @@ REFILL_ELIGIBILITY_JS="${DISPATCH_REFILL_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-
 #                run in flight). Foreign evidence — another dispatch's locks, manually dispatched
 #                runs, tasks whose status is running — never counts into it (01MATKAC9X5G9PBB9PMWDXQ44C).
 #   free (F)   = the local gateway's free-slot count, read once per starting round through
-#                scripts/lib/local-impl-slot.js (slotsFromCmd/slotsFromHttp). Unreadable refuses
-#                the round (slots_unreadable, fail closed); 0 is a full gateway (slots_full).
+#                scripts/lib/local-impl-slot.js (acquireLocalSlot — the key-carrying read).
+#                Unreadable no longer refuses the round: the forecast is absent and the gateway
+#                lease at dispatch time decides (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A));
+#                0 is a full gateway (slots_full).
 #   reserved   = UNEXPIRED reservation records written by a previous round that have not started
 #                yet (record field "reserved": 1, lease_until > now). The admitting round exits
 #                before the spawned child consumes the reservation, so it is held by TTL, not by the
@@ -394,12 +398,11 @@ refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on s
         if (!r || typeof r !== "object") continue;
         const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
         if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
-        if (isRefillOptedIn(r, list)) marked++; else skipped++;
+        if (isRefillOptedIn(r, list) || require(process.argv[1]).refillMark(r, list) === "unmarked") marked++; else skipped++;
         try { if (require(process.argv[1]).refillMark(r, list) === "unmarked") unmarked++; } catch {}
       }
-      // Unmarked rows may qualify under the default (cmd done_when, no wait,
-      // not live) — that needs task show, so a readable list proceeds.
-      if (marked === 0 && unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
+      // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked rows are marked
+      // above; reaching here means every row is an explicit out / weird mark.
       if (marked === 0) {
         process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
         process.exit(10);
@@ -678,23 +681,19 @@ target_counts() { # [seat] -> "<active>\t<reserved>\t<ids>"
 }
 
 # target_gateway_free — the LOCAL gateway's free-slot count, read through the ONE slots
-# reader (scripts/lib/local-impl-slot.js slotsFromCmd / slotsFromHttp — the same read the
-# local dispatch path owns; no second reader, no second interpretation). The seam is the
-# module's own: AUTOPILOT_LOCAL_SLOTS_CMD first, then AUTOPILOT_LOCAL_SLOTS_URL; with
-# neither, there is nothing to read. Prints the free count and rc 0 when the gateway
-# answered a readable free count; rc 1 (and nothing) otherwise — the caller refuses the
-# round as slots_unreadable (fail closed: never start on an unverifiable cap).
+# reader (scripts/lib/local-impl-slot.js acquireLocalSlot — the same read the local dispatch
+# path owns; no second reader, no second interpretation). The seam is the module's own:
+# AUTOPILOT_LOCAL_SLOTS_CMD (env, else config) first, then the slots URL (env, else config,
+# else derived from the resolved endpoint) — the HTTP read carries the endpoint's key, so an
+# auth-gated gateway answers it. Prints the free count and rc 0 when the gateway answered a
+# readable free count; rc 1 (and nothing) otherwise — the caller then proceeds on its other
+# cap and lets the gateway lease decide at dispatch time (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF
+# (A): an unreadable read no longer blocks the whole round; it is a FORECAST, not the gate).
 target_gateway_free() {
   node -e '
     const mod = require(process.argv[1]);
     const env = process.env;
-    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
-    const cmd = (hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD) : "").trim();
-    const url = (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL") ? String(env.AUTOPILOT_LOCAL_SLOTS_URL) : "").trim();
-    const read = cmd ? Promise.resolve(mod.slotsFromCmd(cmd, env))
-      : url ? mod.slotsFromHttp(url, env)
-      : Promise.resolve(null);
-    read.then((slot) => {
+    mod.acquireLocalSlot({ env }).then((slot) => {
       const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
       if (free === null) process.exit(1);
       process.stdout.write(String(free) + "\n");
@@ -1498,9 +1497,12 @@ live_running_run() { # <id>
         if (!isManifest && !isJob) continue;
         const p = path.join(dir, n);
         let raw, m;
-        try { raw = fs.readFileSync(p, "utf8"); m = JSON.parse(raw); }
-        catch { process.exit(2); }
-        if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(2);
+        try { raw = fs.readFileSync(p, "utf8"); } catch { process.exit(2); }
+        // One old broken record of another ticket must not refuse every start (2026-12-31).
+        // A recent one may still be being written, so it refuses as before.
+        try { m = JSON.parse(raw); } catch { m = null; }
+        if (!m || typeof m !== "object" || Array.isArray(m)) { let old = false; try { old = Date.now() - fs.statSync(p).mtimeMs > 600000; } catch {}
+          if (old && raw && !raw.includes(id) && !n.includes(id)) continue; process.exit(2); }
         if (isManifest) {
           if (String(m.fleet_task || "") !== id) continue;
           if (terminalManifest(m)) continue;
@@ -1536,8 +1538,8 @@ live_running_run() { # <id>
 # asked. An in-flight check that is itself UNDECIDABLE (git failed/timed out —
 # in_flight_branch rc 2 — or the live-run scan unreadable) skips the candidate too:
 # fail closed, the same way a failed merged-check does.
-candidate_is_startable() { # <id>
-  local ib ibrc lr lrrc np
+candidate_is_startable() { # <id> [task-show json]
+  local ib ibrc lr lrrc np show="${2:-}"
   ib="$(in_flight_branch "$1")"; ibrc=$?
   if [ "$ibrc" -eq 0 ]; then
     echo "refill: skip task=$1 reason=already_in_flight_branch=$ib" >&2
@@ -1567,8 +1569,13 @@ candidate_is_startable() { # <id>
   # The merged-check tail names its verdict too (01MATKAC9X5G9PBB9PMWDXQ44C): a merged
   # candidate (rc 3) is skipped as already_merged, any other non-clear rc (git failure,
   # usage, timeout) as merged_check_unreadable — the same fail-closed skip, now visible.
+  # A caller that already holds the ticket's `task show` passes it as $2 (the pinned path
+  # does): the merged-check then also reads the ticket's merge_sha field, so a registered merge
+  # whose commit carries no Fleet-Task trailer is not re-dispatched as "not done"
+  # (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174). No extra fleet call: the show is the caller's.
   local mc_rc=0
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || mc_rc=$?
+  # shellcheck disable=SC2086 — ${show:+…} is two words on purpose
+  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json ${show:+--task-show -} >/dev/null 2>&1 <<<"$show" || mc_rc=$?
   [ "$mc_rc" -eq 0 ] && return 0
   if [ "$mc_rc" -eq 3 ]; then
     echo "refill: skip task=$1 reason=already_merged" >&2
@@ -1702,7 +1709,7 @@ refill_optin_gate() {
         list = lr.map;
       } catch { process.stdout.write("unreadable\tshow_unreadable"); return; }
       let row = null;
-      try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
+      try { if (typeof mod.normalizeShowRow === "function") row = mod.normalizeShowRow(JSON.parse(s)); } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
       let markRow = null;
       if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
@@ -1731,6 +1738,7 @@ refill_optin_gate() {
       }
       let mark = "out";
       try { mark = mod.refillMark(markRow, list); } catch {}
+      if (mod.shownRefillOkDenied(row) || mod.isAutoOpenDenied(markRow, row)) { process.stdout.write(status + "\tno_refill_optin"); return; }
       const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
@@ -1918,7 +1926,7 @@ if [ -n "$TARGET" ]; then
           if (r.status !== 0 || !r.stdout) return null;
           const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
           if (start === -1 || end <= start) return null;
-          try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+          try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
         };
         // The ONE approvals reader, shared with the classic PICK below and the bash
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
@@ -2003,30 +2011,30 @@ if [ -n "$TARGET" ]; then
   target_cap=$target_headroom
   [ -n "$SLOTS" ] && [ "$target_cap" -gt "$SLOTS" ] && target_cap="$SLOTS"
   # The local gateway's free slots bound the round too (01MATKAC9X5G9PBB9PMWDXQ44C): a round
-  # that would otherwise start something reads /v1/local/slots ONCE through the ONE slots
-  # reader and clamps the cap to the answer. An unreadable read refuses the whole round
-  # (slots_unreadable, fail closed) — a start made on an unverifiable cap is how the seat
-  # overshoots the gateway's real concurrency. A round already blocked (queue failure, or
-  # headroom 0 = at_target) never consults the gateway: nothing would start anyway.
-  # An unpinned round with no eligible tickets is the same — no candidate could
-  # start, so a failed read must not mask no_eligible as slots_unreadable.
+  # that would otherwise start something reads the slots ONCE through the ONE slots
+  # reader and clamps the cap to the answer. An unreadable read no longer refuses the whole
+  # round (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the cap stands on headroom / SLOTS and
+  # whether it is really full is decided by the gateway lease at dispatch time — a start made
+  # without a forecast is not a start made on a wrong cap. A round already blocked (queue
+  # failure, or headroom 0 = at_target) never consults the gateway: nothing would start
+  # anyway. An unpinned round with no eligible tickets is the same — no candidate could
+  # start, so a failed read must not mask no_eligible as a slot verdict.
   # A PINNED admission still reads: its candidate is the pin, and the queue
   # eligible count never describes it.
   target_free=""
   if [ -z "$target_reason" ] && [ "$target_cap" -gt 0 ] && { [ "$TARGET_PINNED" -eq 1 ] || [ "$target_eligible" -gt 0 ]; }; then
-    target_free="$(target_gateway_free)"
+    if ! target_free="$(target_gateway_free)"; then
+      echo "refill: gateway free unreadable; proceeding on target cap (lease decides)" >&2
+    fi
     case "$target_free" in
-      ''|*[!0-9]*)
-        target_cap=0
-        target_reason="slots_unreadable"
-        ;;
+      ''|*[!0-9]*) ;; # unreadable: the cap stands as computed; target_free stays ""
       *)
         [ "$target_cap" -gt "$target_free" ] && target_cap="$target_free"
         ;;
     esac
   fi
   if [ -n "$target_reason" ]; then
-    : # the reason stands (queue unreadable/unparseable, slots_unreadable): cap stays 0, started stays 0
+    : # the reason stands (queue unreadable/unparseable): cap stays 0, started stays 0
   elif [ "$target_cap" -eq 0 ] && [ "$target_headroom" -eq 0 ]; then
     target_reason="at_target"
   elif [ "$target_cap" -eq 0 ] && [ "$target_free" = "0" ]; then
@@ -2037,15 +2045,14 @@ if [ -n "$TARGET" ]; then
     target_reason="ok"
   fi
   # Every eligible ticket the round does NOT start names its cause (01MATKAC9X5G9PBB9PMWDXQ44C):
-  # a water-level / slot cap that stops short of the eligible list, a gateway
-  # with no free slot, or an unreadable gateway read. The start loop below
-  # prints the over-cap tail (slots_full / slots_unreadable / cap_exceeded);
+  # a water-level / slot cap that stops short of the eligible list, or a gateway
+  # with no free slot. The start loop below
+  # prints the over-cap tail (slots_full / cap_exceeded);
   # here the cases that never reach the loop print for EVERY eligible ticket.
   if [ -n "$target_eligible_ids" ] && { [ -n "$target_reason" ] || [ "$target_cap" -lt "$target_eligible" ]; }; then
     case "$target_reason" in
       at_target) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=at_target" >&2; done ;;
       slots_full) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=slots_full" >&2; done ;;
-      slots_unreadable) for cid in $target_eligible_ids; do echo "refill: skip task=$cid reason=slots_unreadable" >&2; done ;;
     esac
   fi
   started_ids=""
@@ -2105,7 +2112,7 @@ if [ -n "$TARGET" ]; then
       # 4b re-admit would double-write the record the round declined to reserve).
       # The refused pin itself names its cause on stderr too (01MATKAC9X5G9PBB9PMWDXQ44C):
       # cap-bound refusals (target_reason ok but cap 0, or a capacity reason) are
-      # slots_full / slots_unreadable / at_target; other refusals keep target_reason.
+      # slots_full / at_target; other refusals keep target_reason.
       if [ "$pin_refused" -eq 0 ]; then
         if [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; then
           echo "refill: skip task=$cid reason=$target_reason" >&2
@@ -2350,7 +2357,9 @@ if [ -n "$TASK_PIN" ]; then
   if bd="$(branch_delivered_holds "$pick_id")"; then
     pinned_refusal "last auto-refill run ended branch_delivered ($bd); the branch is unreviewed and unmerged — land it via ticket-run --from-branch, not a fresh impl dispatch"
   fi
-  if ! candidate_is_startable "$pick_id"; then
+  # The pinned path already read this ticket's show above, so the merged-check sees the
+  # ticket's own record too (01MB427QRVKEHJ0GDN8M23Z174) at no extra fleet cost.
+  if ! candidate_is_startable "$pick_id" "$pinned_json"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
 else
@@ -2435,7 +2444,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       if (r.status !== 0 || !r.stdout) return null;
       const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
       if (start === -1 || end <= start) return null;
-      try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+      try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(r.stdout.slice(start, end + 1))) : null; } catch { return null; }
     };
     // The ONE approvals reader, shared with the --target round above and the bash
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
@@ -2819,11 +2828,13 @@ fi
 # gateway's free slots once, before the lease. The --target round already clamps to them, and a
 # child carrying DISPATCH_REFILL_RESERVE_TOKEN is already inside that round's admission, so
 # neither re-reads. --manual is a human dispatch and --dry-run starts nothing: both skip.
-# Unreadable = slots_unreadable, 0 free = slots_full: exit 0, nothing started (fail closed).
+# 0 free = slots_full: exit 0, nothing started. Unreadable no longer blocks the start
+# (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): it proceeds to the admission lease, where the
+# gateway lease is the real gate.
 if [ -z "$TARGET" ] && [ -z "${DISPATCH_REFILL_RESERVE_TOKEN:-}" ] && [ "$MANUAL" -ne 1 ] && [ "$DRY_RUN" -ne 1 ]; then
   _single_free="$(target_gateway_free)" || _single_free=""
   case "$_single_free" in
-    ''|*[!0-9]*) echo "refill: slots_unreadable"; exit 0 ;;
+    ''|*[!0-9]*) echo "refill: gateway free unreadable; proceeding to lease admission" >&2 ;;
     0) echo "refill: slots_full"; exit 0 ;;
   esac
   unset _single_free

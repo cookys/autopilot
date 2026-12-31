@@ -6,7 +6,7 @@ const test = require('node:test')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, refillMark, hasCmdDoneWhen, defaultRefillEligible } = require('./refill-optin.js')
+const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService, humanOnlyKind, nonAutoDispatchKind, refillMark, hasCmdDoneWhen, defaultRefillEligible, isAutoOpenDenied, shownRefillOkDenied } = require('./refill-optin.js')
 
 const ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
 const ID2 = '01BBBBBBBBBBBBBBBBBBBBBBBB'
@@ -105,6 +105,58 @@ test('live_service scans title, body, done_when only', () => {
   assert.equal(isLiveService({ task: { title: '動線上服務', body: '' } }), true)
 })
 
+test('live_service scans structured (array / {items}) done_when, not just strings', () => {
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['重啟線上服務後讀回'] }), true, 'array done_when item refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: [{ text: '重啟線上服務後讀回' }] }), true, 'array of {text} items refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', doneWhen: { items: [{ text: '重啟線上服務後讀回' }] } }), true, '{items} doneWhen refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok', done_when: ['重啟線上服務'] } }), true, 'nested task array done_when refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: ['純讀回檢查'] }), false, 'clean array done_when never refuses')
+})
+
+// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) --------------------------------
+// One kind per class, plus the similar-but-pickable control for each: a mention is not a
+// request, so the control stays eligible.
+test('humanOnlyKind: 改顯示卡 / 處理器時脈 refuses as display_or_clock', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '把顯示卡時脈降到預設值' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調整 processor clock 上限' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', done_when: ['降頻後讀回溫度'] }), 'display_or_clock')
+})
+
+test('humanOnlyKind: 「修時脈顯示的錯字」 is a text fix and stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: '修時脈顯示的錯字', body: 'ok' }), null)
+  assert.equal(humanOnlyKind({ title: 'ok', body: '修時脈顯示的錯字' }), null)
+})
+
+test('humanOnlyKind: 刪分支 / 刪工作樹 refuses as branch_or_worktree_delete', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '合併後刪分支' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'remove the stale worktree' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', done_when: ['prune 已併分支'] }), 'branch_or_worktree_delete')
+})
+
+test('humanOnlyKind: reading a branch back is not a delete, stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '讀回分支是否存在' }), null)
+  assert.equal(humanOnlyKind({ title: 'ok', body: '確認 worktree 列表後寫回' }), null)
+})
+
+test('humanOnlyKind: a hetero offload title refuses, a mention inside a sentence does not', () => {
+  assert.equal(humanOnlyKind({ title: 'hetero offload 派工失敗重試', body: 'ok' }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: 'Hetero Offload 收尾', body: 'ok' }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: 'ok', body: 'ok', task: { title: 'hetero offload 結果' } }), 'hetero_offload_title')
+  assert.equal(humanOnlyKind({ title: '修 hetero offload 標題的錯字', body: 'ok' }), null)
+  assert.equal(humanOnlyKind({ title: 'offload hetero 派工', body: 'ok' }), null)
+})
+
+test('nonAutoDispatchKind: ONE call answers live_service and the three kinds, and null when clean', () => {
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '重啟線上服務' }, null), 'live_service')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '改顯示卡時脈' }, null), 'display_or_clock')
+  assert.equal(nonAutoDispatchKind(null, { title: 'ok', body: '刪分支' }), 'branch_or_worktree_delete')
+  assert.equal(nonAutoDispatchKind({ title: 'hetero offload x', body: 'ok' }, null), 'hetero_offload_title')
+  // An empty field on the queue row must not hide the show body (the rule isLiveService followed).
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: '' }, { title: 'ok', body: '輪換憑證' }), 'live_service')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', body: 'ok' }, { title: 'ok', body: 'ok' }), null)
+  assert.equal(nonAutoDispatchKind(null, null), null)
+})
+
 test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(refillMark({ task_id: ID, refill_ok: false }, new Map([[ID, 'yes']])), 'out')
   assert.equal(refillMark({ task_id: ID }, new Map([[ID, 'no']])), 'out')
@@ -128,4 +180,86 @@ test('default 1-5: refillMark / hasCmdDoneWhen / defaultRefillEligible', () => {
   assert.equal(defaultRefillEligible({ task_id: ID }, {}, 'ok'), false)
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'unreadable'), false)
   assert.equal(defaultRefillEligible({ task_id: ID }, cmd, 'bad_format'), false)
+})
+
+test('isAutoOpenDenied: only explicit 不要自動開 text refuses', () => {
+  const { isAutoOpenDenied } = require('./refill-optin.js')
+  assert.equal(isAutoOpenDenied({ body: '不要自動開' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: 'no auto refill' }), true)
+  assert.equal(isAutoOpenDenied({ body: 'ok' }, { body: '自動開工' }), false)
+  assert.equal(isAutoOpenDenied({}), false)
+  // Structured done_when shapes count too: array items and {items: [...]}.
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: '不要自動開' }] }), true)
+  assert.equal(isAutoOpenDenied({ doneWhen: { items: [{ text: 'do not auto' }] } }), true)
+  assert.equal(isAutoOpenDenied({ done_when: [{ text: 'cmd true =~ ok' }] }), false)
+  // Nested task shape: the camelCase doneWhenItems key must count too
+  // (codex diff-only review of a7c11ef7a5c..58b3b2e0bdf).
+  assert.equal(isAutoOpenDenied({}, { task: { doneWhenItems: [{ text: '不要自動開' }] } }), true)
+})
+
+test('matkac-1: unreadable / empty show refuses the default (fail-closed)', () => {
+  const cmd = { done_when_items: [{ text: 'cmd git log -1 =~ feature' }] }
+  assert.equal(defaultRefillEligible(cmd, null, 'ok'), false, 'show failed (null) must not fall back to the queue row')
+  assert.equal(defaultRefillEligible(cmd, undefined, 'ok'), false, 'show missing must refuse')
+  assert.equal(defaultRefillEligible(cmd, {}, 'ok'), false, 'empty show object must refuse')
+  assert.equal(defaultRefillEligible(cmd, { task: {} }, 'ok'), false, 'empty nested task must refuse')
+})
+
+test('matkac-3: content-layer refill_ok:false in the show row denies', () => {
+  assert.equal(shownRefillOkDenied({ refill_ok: false }), true)
+  assert.equal(shownRefillOkDenied({ task: { refill_ok: false } }), true)
+  assert.equal(shownRefillOkDenied({ refill_ok: true }), false)
+  assert.equal(shownRefillOkDenied({}), false)
+  assert.equal(shownRefillOkDenied(null), false)
+})
+
+test('matkac-4: outer title/body is scanned together with the nested task', () => {
+  assert.equal(isAutoOpenDenied({ title: '不要自動開', task: { title: 'ok', body: 'ok' } }), true, 'outer title deny counts')
+  assert.equal(isAutoOpenDenied({ body: '不要自動開', task: { title: 'ok', body: 'ok' } }), true, 'outer body deny counts')
+  assert.equal(isLiveService({ title: '重啟線上服務', task: { title: 'ok', body: 'ok' } }), true, 'outer title live-service counts')
+  assert.equal(isLiveService({ body: '換金鑰', task: { title: 'ok', body: 'ok' } }), true, 'outer body live-service counts')
+  assert.equal(isAutoOpenDenied({ title: 'ok', body: 'ok', task: { title: 'ok', body: 'ok' } }), false)
+})
+
+test('normalize show preserves outer fields and rejects invalid shells', () => {
+  const { normalizeShowRow } = require('./refill-optin.js')
+  const valid = { title: 'outer', refill_ok: false, task: { title: 'inner' } }
+  assert.deepEqual(normalizeShowRow(valid), valid)
+  assert.deepEqual(normalizeShowRow(normalizeShowRow(valid)), valid)
+  for (const value of [{ task: {}, title: 'outer' }, { task: null }, { task: [] }, {}, null, []]) {
+    assert.equal(normalizeShowRow(value), null)
+  }
+  const queue = { done_when_items: [{ text: 'cmd true =~ ok' }] }
+  for (const shown of [{ task: {}, title: 'outer' }, { task: null, title: 'outer' }]) {
+    assert.equal(defaultRefillEligible(queue, shown, 'ok'), false)
+  }
+})
+
+test('normalize show keeps inner-only fields readable, outer wins on conflict', () => {
+  const { normalizeShowRow } = require('./refill-optin.js')
+  const shown = { id: '01TEST', task: { title: 'inner title', version: 'v3', waiting_on: 'person:pm--claude' } }
+  const out = normalizeShowRow(shown)
+  assert.equal(out.title, 'inner title')
+  assert.equal(out.version, 'v3')
+  assert.equal(out.waiting_on, 'person:pm--claude')
+  assert.equal(out.id, '01TEST')
+  assert.deepEqual(out.task, shown.task)
+  const clash = normalizeShowRow({ title: 'outer title', task: { title: 'inner title' } })
+  assert.equal(clash.title, 'outer title')
+})
+
+test('humanOnlyKind: naming hardware without changing it stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: 'Add GPU status telemetry', body: '讀出顯示卡時脈寫進面板' }), null)
+  assert.equal(humanOnlyKind({ title: '調整輪詢頻率', body: 'change the polling frequency; set the clock skew' }), null)
+})
+
+test('humanOnlyKind: a text clause does not hide a second request on the same line', () => {
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹並更新文件' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調低顯示卡時脈，並更新文件' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '調整顯示卡時脈後更新文件' }), 'display_or_clock')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹後更新文件' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除工作樹和更新文件' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後的分支' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後分支' }), 'branch_or_worktree_delete')
+  assert.equal(humanOnlyKind({ title: 'ok', body: '刪除快取後檢查分支' }), null)
 })

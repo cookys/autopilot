@@ -6,6 +6,7 @@ description: >
   Not for: hands-off (→ ceo-agent), quick fix (→ dev-flow), research only (→ survey), stalemate (→ think-tank-dialectic).
 ---
 
+
 # research-to-ship — a topic → researched, reviewed, shipped
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer human-gated pipelines over full autonomy).

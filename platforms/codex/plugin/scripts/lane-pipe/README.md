@@ -23,11 +23,17 @@ cd scripts/lane-pipe
 ```
 
 `queue-owner-sup.sh` is retired with the resident owner (lane-pipe-cutover u1/u3).
-There is no watch process to restart after a crash: the next `refill-sweep.sh`
-timer round reconciles committed tips, unsettled completion rows and persisted
-child identity, then disposes leases, then `dispatch-refill.sh --target N`
-refills. A ticket that already has a committed tip occupies one slot and is
-continued with `ticket-run.sh --from-branch`, never re-dispatched as implement.
+An implementation engine that dies mid-dispatch is recovered in-pipeline, not by
+the timer: when the dispatch dies on a signal (rc 137 or 128–160) with no committed
+tip, after-run.sh's closeout swaps the SAME pipeline once to the next engine
+(local → codex; codex has no successor) and relaunches it — `engine-swap` in
+lane.log, `LANE_ENGINE_SWAP_TRIED=1` stops a second swap. A run that left a
+committed tip is continued by re-running `pipe4.sh <name> <worktree> <task>` —
+or `resume-pipe.sh <name> <worktree> <task>`, which checks the worktree and its
+tip and execs pipe4.sh — never re-dispatched as implement.
+`refill-sweep.timer` is the backstop only (enable it manually if wanted): its
+round reconciles committed tips, unsettled completion rows and persisted child
+identity, then disposes leases, then `dispatch-refill.sh --target N` refills.
 
 The installer checks dispatch, Fleet, Node, Git and gateway reachability.
 Repeat the same flags to check for drift. `--dry-run` prints the systemd
@@ -64,6 +70,17 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
 * REGATE_CMD selects the regate command (default: `deploy/wt-regate.sh`).
   Set `REGATE_TIMEOUT_S` to override the 900-second timeout.
   For autopilot: `REGATE_CMD='bash "$AP/scripts/lane-pipe/regate-affected.sh"'`.
+* TICKET_RUN_TEST_GATE_CMD (handed to ticket-run.sh by pipe4) replaces the
+  affected-suites tests gate with the repo's own: a trusted space-split Bash
+  template run inside the run worktree under the tests timeout, with
+  GATE_WORKTREE and GATE_BASE in env and the worktree path as $1. Fleet target
+  repos run their own gate, e.g. `TICKET_RUN_TEST_GATE_CMD='bash deploy/gate-select.sh'`;
+  hangar sets its own equivalent. The gate's rc is authoritative (the --known-red
+  deduction never runs under it), and an unresolvable first word is red with
+  reason test_gate_cmd_not_found. When no gate is configured and the
+  affected-suites selection is empty, the run is red (exit 1) and prints one
+  explicit line: "no test gate configured: set TICKET_RUN_TEST_GATE_CMD
+  (e.g. bash deploy/gate-select.sh) for this repo; empty selection is not a pass".
 * LIVE_PIN points to a symlink whose target basename is the deployed SHA.
   LIVE_SHA overrides it. Unknown deployment needs separate evidence.
 * LANE_TARGET is the water-level target for `dispatch-refill.sh --target N`

@@ -128,6 +128,10 @@ function selectEngine(options = {}) {
     delete env.AUTOPILOT_KIMI_BROKER_AUDIT;
   }
   if (options.cwd === undefined) options.cwd = suiteRepoDir;
+  // Hermetic paid-subscription state: the live table now carries a zai seat too
+  // (01MB3F41ZC13C0WNHN7XPHD1HY), so tests that do not pin paidSubs explicitly get
+  // the pre-zai three-subscription state instead of whatever the host table holds.
+  if (!options.paidSubs && !env.AUTOPILOT_ROUTING_TABLE_PATH) options.paidSubs = paidSubsState({});
   // The cn-limit gate is exercised explicitly (cnLimitChecked:false); the rest of
   // the suite tests routing itself, so default to the checked state here.
   if (!Object.prototype.hasOwnProperty.call(options, 'cnLimitChecked')) options.cnLimitChecked = true;
@@ -200,7 +204,13 @@ function cli(args, envExtra = {}) {
   delete env.AUTOPILOT_PACE_FILE;
   delete env.AUTOPILOT_NONCQ_POOLS;
   const rolesFile = path.join(quotaFixture, 'roles.json');
-  fs.writeFileSync(rolesFile, JSON.stringify({ ...loadRoles(), implementer_tiers: undefined }));
+  // Hermetic CLI ranking tests: drop the zai paid seat (01MB3F41ZC13C0WNHN7XPHD1HY)
+  // from the roles copy so a free glm slot cannot outrank the quota rows under test;
+  // zai behaviour is pinned by the wrapper tests that pass paidSubs explicitly.
+  const cliRoles = { ...loadRoles(), implementer_tiers: undefined };
+  if (cliRoles.paid_subscriptions) cliRoles.paid_subscriptions = { ...cliRoles.paid_subscriptions };
+  delete cliRoles.paid_subscriptions?.zai;
+  fs.writeFileSync(rolesFile, JSON.stringify(cliRoles));
   env.AUTOPILOT_PACE_ROLES = rolesFile;
   delete env.ANTHROPIC_COMPATIBLE_BASE_URL;
   delete env.ANTHROPIC_COMPATIBLE_AUTH_TOKEN;
@@ -331,7 +341,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi', 'minimax', 'deepseek-flash', 'glm-go']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'codex', 'grok', 'minimax', 'kimi'],
+    implementer: ['agyclaude', 'agy', 'codex', 'grok', 'minimax', 'kimi', 'glm'], // agyclaude first: fleet.model-pool v21; glm seat: 01MB3F41ZC13C0WNHN7XPHD1HY
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -357,6 +367,9 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.paid_subscriptions.minimax, { cap: 1, engines: ['minimax', 'minimax-m4'], expiry_window: 'weekly' });
   assert.deepEqual(roles.paid_subscriptions.kimi, { cap: 2, engines: ['kimi'] });
   assert.deepEqual(roles.paid_subscriptions['opencode-go'], { cap: 2, engines: ['deepseek-flash', 'glm-go'] });
+  // z.ai Coding Plan (01MB3F41ZC13C0WNHN7XPHD1HY): direct cc-shim --endpoint glm seat,
+  // cap 1, weekly — parallel with the other paid subscriptions, not a fallback.
+  assert.deepEqual(roles.paid_subscriptions.zai, { cap: 1, engines: ['glm'], expiry_window: 'weekly' });
   assert.deepEqual(roles.paid_subscriptions['qoder-cn'], { cap: 1, engines: [] });
 
   assert.deepEqual(roles.pools, {
@@ -381,6 +394,18 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
 
   const missingRole = cli(['--pace', fixturePath('ahead-vs-behind.json')]);
   assert.equal(missingRole.status, 2);
+});
+
+// 01MB09JY42ZZRE2ZEQY4WTJM4V: implementer_order.tiers carries two kimi seats
+// (kimi-code/k3.2-flash and kimi-code/kimi-for-coding) for implementer_order
+// routing; the derived pace runner order must not repeat a runner (first
+// occurrence wins), while role_models.implementer still sees both seats.
+test('routing-table (dedup): derived pace.priority.implementer has no repeated runner; kimi exactly once', () => {
+  const routingTable = require('./lib/routing-table.js');
+  const order = routingTable.pace().priority.implementer;
+  assert.ok(Array.isArray(order) && order.length > 0, 'expected a derived pace.priority.implementer runner order');
+  assert.equal(new Set(order).size, order.length, `duplicated runners in pace.priority.implementer: ${JSON.stringify(order)}`);
+  assert.equal(order.filter((k) => k === 'kimi').length, 1, `expected exactly one kimi rung: ${JSON.stringify(order)}`);
 });
 
 test('(a) reset-weighted quota outranks linear pace; claude rows are never candidates', () => {
@@ -1091,6 +1116,54 @@ test('route6: a paid subscription with a weekly reading still dispatches first w
   assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
 });
 
+test('zai paid subscription (01MB3F41ZC13C0WNHN7XPHD1HY): glm free slot outranks a reading; at cap 1 the reading wins', () => {
+  const withZai = (running) => paidSubsState(running, {
+    caps: new Map([['minimax', 1], ['kimi', 2], ['opencode-go', 2], ['zai', 1]]),
+    engines: new Map([['minimax', 'minimax'], ['kimi', 'kimi'], ['deepseek-flash', 'opencode-go'], ['glm-go', 'opencode-go'], ['glm', 'zai']]),
+  });
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  // Only zai has a free slot (others at cap): glm is picked despite codex's reading.
+  const free = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: withZai({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+  });
+  assert.equal(free.engine, 'glm');
+  assert.equal(free.reason, 'paid_subscription_free_slot');
+  // zai at its cap of 1: no paid seat is free, the reading wins.
+  const atCap = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: withZai({ minimax: 1, kimi: 2, 'opencode-go': 2, zai: 1 }),
+  });
+  assert.equal(atCap.engine, 'codex');
+  assert.equal(atCap.candidates.find((c) => c.engine === 'glm').reason, 'subscription_at_cap');
+});
+
+test('paid subscriptions are small-work only (01MB3F41ZC13C0WNHN7XPHD1HY): L/XL never takes the free-slot tier', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  // S: minimax free slot outranks the reading (baseline paid behaviour).
+  const small = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'S' },
+  });
+  assert.equal(small.engine, 'minimax');
+  assert.equal(small.reason, 'paid_subscription_free_slot');
+  // L: the same free slot is barred; the reading wins (Kimi's timeouts were L tasks).
+  const large = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'L' },
+  });
+  assert.equal(large.engine, 'codex');
+  assert.notEqual(large.reason, 'paid_subscription_free_slot');
+  // Masking regression (codex FIX-THEN-SHIP): a small DISPATCH_SIZE must not hide
+  // an L TASK_SIZE — both variables are checked.
+  const masked = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({}), env: { AUTOPILOT_DISPATCH_SIZE: 'S', AUTOPILOT_TASK_SIZE: 'L' },
+  });
+  assert.equal(masked.engine, 'codex');
+  assert.notEqual(masked.reason, 'paid_subscription_free_slot');
+});
+
 test('five-hour-only reading: no weekly window walks the paid-sub rules; 100% unreset blocks the seat', () => {
   const nowMs = Date.parse('2026-12-20T10:00:00Z');
   // A kimi-style 0.01% five-hour reading with no weekly window: the paid-sub path picks it.
@@ -1184,6 +1257,30 @@ test('rollback route: S/M sizes still dispatch the local engines before the paid
     assert.equal(res.engine, key, `size ${size} keeps its local engine`);
     assert.equal(res.model, model);
   }
+});
+
+test('local fallback: every cloud engine full still lands on an idle local engine', () => {
+  // No pace rows and every paid subscription at its concurrent cap: the quota route
+  // used to return engine null here (178 replay rows); local engines are the fallback.
+  const res = selectEngine({
+    pace: priorityPace([]), role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+    env: { AUTOPILOT_DISPATCH_SIZE: 'S' },
+  });
+  assert.notEqual(res.engine, null, 'local fallback must pick an engine');
+  assert.equal(res.reason, 'local_fallback');
+  assert.equal(res.status, 'local_available');
+  assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine), `local engine, got ${res.engine}`);
+});
+
+test('local fallback: a fresh cloud reading still beats every local engine', () => {
+  const pace = priorityPace([paceRow('codex A', 3, 10)]);
+  const res = selectEngine({
+    pace, role: 'implementer', checkEndpoint: allEndpointsReady,
+    paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }),
+  });
+  assert.equal(res.engine, 'codex');
+  assert.equal(res.reason, 'quota_score');
 });
 
 test('(h) endpoint readiness: glm has best slack (+30) but endpoint_not_ready -> another engine is chosen', () => {
@@ -1613,23 +1710,24 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
   spawnSync('git', ['-C', allowlistedRepo, 'config', 'remote.origin.url', 'https://github.com/cookys/autopilot.git'], { stdio: 'ignore' });
   const chainOpts = { now: '2026-12-31', cwd: allowlistedRepo };
   const chainAll = implementerFallbackChain(chainOpts);
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
-  assert.equal(chainAll[0].model, 'gemini-helium-low');
-  assert.equal(chainAll[1].key, 'grok');
-  assert.equal(chainAll[1].runner, 'grok');
-  assert.equal(chainAll[1].model, 'grok-4.7');
-  assert.equal(chainAll[2].endpoint, 'minimax');
+  assert.deepEqual(chainAll.map((r) => r.key), ['agyclaude', 'agy', 'grok', 'minimax', 'kimi', 'glm']);
+  assert.equal(chainAll[0].model, 'claude-opus-5-5-medium');
+  assert.equal(chainAll[1].model, 'gemini-helium-low');
+  assert.equal(chainAll[2].key, 'grok');
+  assert.equal(chainAll[2].runner, 'grok');
+  assert.equal(chainAll[2].model, 'grok-4.7');
+  assert.equal(chainAll[3].endpoint, 'minimax');
 
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
     failedModel: 'gemini-helium-low',
     cwd: allowlistedRepo,
   });
-  assert.equal(afterAgy.key, 'grok');
-  assert.equal(afterAgy.runner, 'grok');
-  assert.equal(afterAgy.model, 'grok-4.7');
+  assert.equal(afterAgy.key, 'agyclaude');
+  assert.equal(afterAgy.runner, 'agy');
+  assert.equal(afterAgy.model, 'claude-opus-5-5-medium');
   assert.equal(afterAgy.effort, 'high');
-  assert.equal(afterAgy.family, 'xai');
+  assert.equal(afterAgy.family, 'anthropic');
   fs.rmSync(allowlistedRepo, { recursive: true, force: true });
 
   // The engine sub-cases need a usable local sandbox parent (a non-tmpfs directory with
@@ -2100,7 +2198,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implRepo = allowlistedRepoDir();
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31', cwd: implRepo });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['agyclaude', 'grok', 'minimax', 'kimi', 'glm', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -2114,7 +2212,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' }, cwd: implRepo });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'minimax', 'kimi', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['agyclaude', 'grok', 'minimax', 'kimi', 'glm', 'agy']);
     fs.rmSync(implRepo, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2139,7 +2237,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31', cwd: implRepo });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'minimax', 'kimi']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agyclaude', 'agy', 'grok', 'minimax', 'kimi', 'glm']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
@@ -2216,7 +2314,10 @@ const dsRolesDated = (fileOrNull) => {
   const deepseek = { ...roles.pools.deepseek };
   if (fileOrNull === null) delete deepseek.available_dates_file;
   else deepseek.available_dates_file = fileOrNull;
-  return { ...roles, pools: { ...roles.pools, deepseek } };
+  // Deepseek-gate tests pin the gate, not the zai paid seat (01MB3F41ZC13C0WNHN7XPHD1HY).
+  const paid = roles.paid_subscriptions ? { ...roles.paid_subscriptions } : undefined;
+  if (paid) delete paid.zai;
+  return { ...roles, pools: { ...roles.pools, deepseek }, paid_subscriptions: paid };
 };
 const DS_OTHERS = ['glm', 'codex', 'grok', 'agyclaude'];
 const dsCandidate = (res) => res.candidates.find((c) => c.engine === 'deepseek');
@@ -3599,7 +3700,8 @@ test('unknown grok reading + probe fails -> grok stays unknown and is not select
       AUTOPILOT_GROK_PROBE_FILE: path.join(dir, 'grok.json'),
       HOME: dir,
     }));
-    assert.equal(res.engine, null);
+    assert.equal(res.reason, 'local_fallback', 'no cloud candidate: an idle local engine rescues the pick');
+    assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine));
     const grokCand = res.candidates.find((c) => c.engine === 'grok');
     assert.equal(grokCand.reason, 'unknown');
   } finally {
@@ -3625,7 +3727,8 @@ test('fresh failed grok probe cache -> fake bin is not run again', () => {
       HOME: dir,
     }));
     assert.equal(fs.existsSync(stamp), false);
-    assert.equal(res.engine, null);
+    assert.equal(res.reason, 'local_fallback', 'no cloud candidate: an idle local engine rescues the pick');
+    assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(res.engine));
     const grokCand = res.candidates.find((c) => c.engine === 'grok');
     assert.equal(grokCand.reason, 'unknown');
   } finally {
@@ -3637,10 +3740,10 @@ test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', ()
   const res = spawnSync('node', [CLI, '--role', 'implementer', '--pace', MISSING_PACE, '--json'], {
     encoding: 'utf8',
   });
-  assert.equal(res.status, 3);
+  assert.equal(res.status, 0);
   const parsed = JSON.parse(res.stdout);
-  assert.equal(parsed.engine, null);
-  assert.equal(parsed.reason, 'pace_unknown');
+  assert.equal(parsed.reason, 'local_fallback', 'no pace reading at all: an idle local engine rescues the pick');
+  assert.ok(['qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].includes(parsed.engine));
 });
 
 // ---- general behind-pace preference (Fleet-Task 01M8NB95C6YD00CKJR5AZ8T52T) ----
@@ -3990,7 +4093,7 @@ test('(route5b 1) a 100% unreset 5-hour window blocks an engine with a weekly re
 
   const blocked = { ...pace(), five_hour: { codex: { used_pct: 100, resets_at_ms: nowMs + 3600 * 1000 } } };
   const res = selectEngine({ ...base, pace: blocked });
-  assert.equal(res.engine, null, 'the 5-hour window is full and unreset: codex is not dispatched either');
+  assert.equal(res.reason, 'local_fallback', 'the 5-hour window is full and unreset: codex is not dispatched either');
   assert.equal(res.candidates.find((c) => c.engine === 'codex').reason, 'five_hour_full');
 
   // Negative controls: not full, or already reset — the engine stays pickable.
@@ -4029,7 +4132,7 @@ test('(route5b 2) a capped subscription at its cap is blocked even when a fresh 
   assert.equal(free.reason, 'paid_subscription_free_slot');
 
   const atCap = selectEngine({ ...base, pace, paidSubs: paidSubsState({ minimax: 1, kimi: 2, 'opencode-go': 2 }) });
-  assert.equal(atCap.engine, null, 'the subscription is at its cap of 1: minimax is not picked through its reading');
+  assert.equal(atCap.reason, 'local_fallback', 'the subscription is at its cap of 1: minimax is not picked through its reading');
   assert.equal(atCap.candidates.find((c) => c.engine === 'minimax').reason, 'subscription_at_cap');
 });
 
@@ -4232,7 +4335,7 @@ test('claude-native fallback: no known candidate + unconfirmed -> engine null wi
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       env: { HOME: emptyHome },
     });
@@ -4254,7 +4357,7 @@ test('claude-native fallback: no known candidate + confirmed_at in config -> cla
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       env: { HOME: home },
     });
@@ -4280,7 +4383,7 @@ test('claude-native fallback: no feed and no role_models falls back to claude-so
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
       roles,
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       claudeNativeConfirmed: true,
       env: { HOME: home },
@@ -4305,7 +4408,7 @@ test('claude-native fallback: future confirmed_at stays unconfirmed even when --
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: loadRoles().implementer.join(','),
+      exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
       checkEndpoint: allEndpointsReady,
       now: new Date(Date.now() + 2 * 86400000),
       env: { HOME: home },
@@ -4327,7 +4430,7 @@ test('claude-native fallback: excluded claude-native returns engine null with ex
     const r = selectEngine({
       pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
       role: 'implementer',
-      exclude: `${loadRoles().implementer.join(',')},claude-native`,
+      exclude: `${[...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(',')},claude-native`,
       checkEndpoint: allEndpointsReady,
       env: { HOME: home },
     });
@@ -4356,7 +4459,9 @@ test('claude-native fallback: excludeFamily anthropic bars the confirmed fallbac
   const r = selectEngine({
     pace: { schema: 'capacity.pace/1', generated_at: '2026-11-13T02:15:00Z', rows: [] },
     role: 'implementer',
-    exclude: loadRoles().implementer.join(','),
+    // Local engines are a last-resort fallback now; exclude them too so this test
+    // still pins the claude-native family bar, not the local tier.
+    exclude: [...loadRoles().implementer, 'qwen4', 'glimmer-1.5', 'inkling2', 'deepseek-local'].join(','),
     excludeFamily: 'anthropic',
     checkEndpoint: allEndpointsReady,
     claudeNativeConfirmed: true,

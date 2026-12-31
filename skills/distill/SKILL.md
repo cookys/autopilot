@@ -6,6 +6,7 @@ description: >
   Not for: autopilot skills, planning (→ dev-flow), one-off facts (→ learn), git metrics (→ retro).
 ---
 
+
 # distill — your recurring procedures → your personal skills
 
 autopilot ships this **distiller** (the factory). The skills it produces are **yours** (the products)

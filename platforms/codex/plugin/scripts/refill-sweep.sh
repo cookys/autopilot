@@ -74,10 +74,25 @@
 # a hangar-seat ticket unreadable through `task show` must not leave every seat without a
 # dispatchable list). When AUTOPILOT_REFILL_PER_SEAT is unset the per-seat cap is the local
 # gateway's free-slot count, read per seat via scripts/lib/local-impl-slot.js (the same reader
-# the dispatch-refill --target path uses); gateway unreadable = no starts for that seat
-# (slots_unreadable). An explicitly set env still wins.
-# AUTOPILOT_REFILL_MACHINE_CAP (the fleet-wide digest count cap) defaults to 92.
+# the dispatch-refill --target path uses); gateway unreadable no longer stops the seat (PM
+# ruling 01MB32HSAFDVT5KP5W6M9Y79KF (A)): it opens at its cap and the row carries a dedicated
+# slots_unreadable_fallback diagnostic (never the notes start gate); the gateway lease at
+# dispatch time decides. An explicitly set env still wins.
+# AUTOPILOT_REFILL_MACHINE_CAP defaults to 92 and is judged against the
+# gateway's ACTUAL in-flight count (board gateway.total_in_use), not the
+# digest-lock count: leaked ACTIVE locks must not cap the machine when the
+# gateway is idle (01MATKAC9X5G9PBB9PMWDXQ44C). Board unreadable -> the
+# digest census total is the fail-closed fallback.
 # A dry run prints measured running, up to three candidates and rejection reasons.
+# The merged hand-in reminder (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): a ticket the merged-check
+# calls merged while its status has not ended gets ONE `fleet task comment` naming the merge commit
+# and the receipt conditions still missing (the [land] registration, the live pin, the Used:
+# evidence). Memory is `<state>/refill-sweep-handint-reminders.tsv`, one `<ticket-id><TAB><sha>` line
+# per pair ever reminded — a repeat round with the same commit stays quiet, a NEW commit reminds
+# again. --dry-run posts nothing and writes no ledger row; it names who would be reminded on stderr
+# (`handin reminder listed (dry run, not posted)`) and carries them on the seat row's new
+# `handin_reminders` array (`{id, seat, commits}`), additive to the row's existing keys. An
+# unreadable ticket is never reminded.
 #
 # TEST SEAMS (env):
 #   REFILL_SWEEP_REFILL_SH   the dispatch script (default <repo>/scripts/dispatch-refill.sh);
@@ -1196,9 +1211,14 @@ lock_ids=""
 # longer checked for liveness" are separate).
 lock_count_ids=""
 digest_total=0
+# Sweep-wide start counter for the gateway headroom (GATEWAY_IN_FLIGHT +
+# SWEEP_STARTED): per-seat `started` resets each sweep_seat, so without this
+# every seat could budget against the same in-flight count and overshoot.
+SWEEP_STARTED=0
 digest_unreadable=0
 running_counts=""
 board_json=""
+GATEWAY_IN_FLIGHT=""
 sweep_global_prepared=0
 
 # ---- running detection beyond the digest locks ----------------------------------------------------------------------
@@ -1263,12 +1283,26 @@ case "$LIVE_MINUTES" in
   ''|*[!0-9]*) echo "refill-sweep: REFILL_SWEEP_LIVE_MINUTES must be a non-negative integer, got: $LIVE_MINUTES" >&2; exit 2 ;;
 esac
 LIVE_WINDOW_SECS=$((LIVE_MINUTES * 60))
-# The digest lock TTL the dispatch entry takes (dispatch-refill.sh LOCK_TTL_SECS, read from the
-# dispatch script so the two cannot drift): a lock row without an acquire time is dated from
-# expires_at minus it. A stub dispatch script that names no TTL falls back to the shipped value.
-REFILL_LOCK_TTL_SECS="$(grep -m1 -E '^LOCK_TTL_SECS=' "$REFILL_SH" 2>/dev/null | cut -d= -f2 | tr -cd '0-9')"
+# The digest-lock TTLs used to date a lock row without an acquire time from
+# its expires_at. The live dispatch path (dispatch-hetero.sh) takes digest
+# locks with --ttl 86400; dispatch-refill.sh uses a shorter 6000. Dating
+# every row from the SHORT TTL put the derived acquire time in the future
+# for every hetero lock (all rows live forever, stale-own never fired, dead
+# locks never released — 01MATKAC9X5G9PBB9PMWDXQ44C). Dating every row from
+# the LONG TTL instead would age a fresh short-TTL lock ~22 h into the past
+# and let a still-live dispatch-refill lock reach the stale-own release path
+# on unreadable liveness. So the classifier picks by REMAINING lifetime:
+# expires within the short TTL => short-TTL lock, else hetero lock. A hetero
+# lock in its last short-TTL seconds dates as fresh (fail-closed: kept and
+# counted) and expires out of the list on its own. Both TTLs are read from
+# their dispatch scripts so the two cannot drift.
+REFILL_LOCK_TTL_SECS="$(grep -m1 -E 'lock acquire "digest:.*--ttl [0-9]+' "$SELF_DIR/dispatch-hetero.sh" 2>/dev/null | grep -oE -- '--ttl [0-9]+' | head -1 | cut -d' ' -f2 | tr -cd '0-9')"
 case "$REFILL_LOCK_TTL_SECS" in
-  ''|*[!0-9]*) REFILL_LOCK_TTL_SECS=6000 ;;
+  ''|*[!0-9]*) REFILL_LOCK_TTL_SECS=86400 ;;
+esac
+REFILL_LOCK_TTL_SHORT_SECS="$(grep -m1 -E '^LOCK_TTL_SECS=' "$REFILL_SH" 2>/dev/null | cut -d= -f2 | tr -cd '0-9')"
+case "$REFILL_LOCK_TTL_SHORT_SECS" in
+  ''|*[!0-9]*) REFILL_LOCK_TTL_SHORT_SECS=6000 ;;
 esac
 case "$WAKE_SECS" in
   ''|*[!0-9]*) echo "refill-sweep: REFILL_SWEEP_WAKE_SECS must be a non-negative integer, got: $WAKE_SECS" >&2; exit 2 ;;
@@ -1556,8 +1590,9 @@ lock_rows="$(refill_node_retry node -e '
   try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
   catch { rows = []; for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { process.exit(1); } } }
   const windowSecs = Number(process.argv[2]) || 0;
-  const lockTtl = Number(process.argv[3]) || 6000;
-  const ids = new Set(String(process.argv[4] || "").split(/\s+/).filter(Boolean));
+  const lockTtl = Number(process.argv[3]) || 86400;
+  const shortTtl = Number(process.argv[4]) || 6000;
+  const ids = new Set(String(process.argv[5] || "").split(/\s+/).filter(Boolean));
   const now = Date.now() / 1000;
   // The same row-time parser dispatch-hetero uses for digest locks: a positive integer epoch
   // or a UTC Z string that survives the round-trip; anything else is no time at all.
@@ -1586,7 +1621,14 @@ lock_rows="$(refill_node_retry node -e '
     } else {
       const exp = timeEpoch(row.expires_at);
       if (Number.isNaN(exp)) status = "indeterminate";
-      else status = (now - (exp - lockTtl) <= windowSecs) ? "live" : "stale";
+      // Remaining lifetime picks the TTL (see the REFILL_LOCK_TTL_SECS
+      // comment): a lock expiring within the short TTL is a dispatch-refill
+      // lock; anything longer-lived is a dispatch-hetero lock. The live
+      // window is clock-skew tolerance: a fresh short-TTL lock whose
+      // remaining lifetime is shortTtl plus at most a window (a 1 s skew
+      // pushes it just past shortTtl) still dates as short, never as a
+      // 22 h-old long-TTL lock — fail-closed, kept and counted.
+      else { const ttl = (exp - now <= shortTtl + windowSecs) ? shortTtl : lockTtl; status = (now - (exp - ttl) <= windowSecs) ? "live" : "stale"; }
     }
     if (status !== "stale") { console.log(id + "\t" + status); continue; }
     // Stale: releasable only when provably held by this courier — the hub mine flag, or the
@@ -1594,7 +1636,7 @@ lock_rows="$(refill_node_retry node -e '
     const ours = row.mine === true || (typeof row.holder === "string" && ids.has(row.holder));
     console.log(id + "\tstale-" + (ours && memberIsSelf(row.member) ? "own" : "foreign"));
   }
-' "$lock_file" "$LIVE_WINDOW_SECS" "$REFILL_LOCK_TTL_SECS" "$SWEEP_ID_TOKENS")" || lock_rc=$?
+' "$lock_file" "$LIVE_WINDOW_SECS" "$REFILL_LOCK_TTL_SECS" "$REFILL_LOCK_TTL_SHORT_SECS" "$SWEEP_ID_TOKENS")" || lock_rc=$?
 if [ "$lock_rc" -ne 0 ]; then
   refill_record_node_fail shared "node lock list" "$lock_rc"
   echo "refill-sweep: invalid lock list: ${lock_output:0:200}" >&2
@@ -1867,6 +1909,7 @@ read_live_children() { # once per sweep: every task id with an unfinished child 
   if [ "$raw_rc" -ne 0 ]; then
     live_child_unreadable=1
     live_child_ids=""
+    echo "refill-sweep: child live unreadable (rc=$raw_rc); live_child reported as null, not 0" >&2
     return 0
   fi
   parse_rc=0
@@ -1875,6 +1918,7 @@ read_live_children() { # once per sweep: every task id with an unfinished child 
     refill_record_node_fail shared "node child live" "$parse_rc"
     live_child_unreadable=1
     live_child_ids=""
+    echo "refill-sweep: child live unreadable (rc=$parse_rc); live_child reported as null, not 0" >&2
   fi
 }
 live_child_hit() { # <id> -> 0 when a live child record carries this task id
@@ -1925,6 +1969,7 @@ seat_queue_rows() {
       // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
       // approvals` are fetched here, only for rows passing every other judgment.
       const { spawnSync } = require("child_process");
+      const { isAutoOpenDenied, shownRefillOkDenied } = require(process.argv[6]);
       const fs = require("fs");
       const path = require("path");
       const showCacheDir = process.argv[8] || "";
@@ -1967,7 +2012,7 @@ seat_queue_rows() {
         if (status !== 0 || !stdout) return null;
         const start = stdout.indexOf("{"); const end = stdout.lastIndexOf("}");
         if (start === -1 || end <= start) return null;
-        try { const j = JSON.parse(stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+        try { const mod = require(process.argv[6]); return typeof mod.normalizeShowRow === "function" ? mod.normalizeShowRow(JSON.parse(stdout.slice(start, end + 1))) : null; } catch { return null; }
       };
       const approvalsFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -2017,8 +2062,20 @@ seat_queue_rows() {
           ? { optin: { list: optinList, listStatus: optinListStatus }, refillSeat, selfOpenedSkipMinutes }
           : { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
-          if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
+          if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason, ...(verdict.detail ? { detail: verdict.detail } : {}) });
           continue;
+        }
+        // Explicit opt-in is not a bypass: a marked (in) ticket whose body
+        // says 不要自動開, or whose show row carries refill_ok:false, is
+        // refused too (01MATKAC9X5G9PBB9PMWDXQ44C). showFor is cached, so
+        // this re-read costs no extra fleet call.
+        if (!knownRunning.has(id)) {
+          const shownAgain = showFor(id);
+          // The unmarked deny is already judged by eligibility; this second
+          // check covers only what eligibility does not: an explicit
+          // opt-in deny text and a content-layer refill_ok:false.
+          if (shownAgain && verdict.mark === "in" && isAutoOpenDenied(r, shownAgain)) { reasons.push({ id, reason: "no_refill_optin", detail: "auto_open_denied" }); continue; }
+          if (shownAgain && shownRefillOkDenied(shownAgain)) { reasons.push({ id, reason: "no_refill_optin", detail: "refill_ok_false" }); continue; }
         }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
@@ -2046,14 +2103,151 @@ seat_queue_rows() {
 # rc 0 clear, anything else (git failed, wedged index, the timeout's 124) is undecidable. The
 # timeout is load-bearing for the same reason it is there: a wedged git would otherwise hang the
 # sweep holding the single-instance lock until the timer's next run also loses.
-merged_verdict() { # <id> -> merged | undecidable | clear
-  local rc=0
-  timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1 || rc=$?
+# The ticket's OWN record rides along (`--task-show -`, Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174): a
+# merge whose commit was registered only in the progress text reads as merged here too, instead of
+# staying "not done" and getting dispatched again. The read is task_show_cached's — one per ticket
+# per sweep, already warm from the queue eligibility pass — and an unreadable show supplies no
+# evidence, so the answer degrades to the trailer grep alone.
+# Sets nothing global: the caller runs this in a command substitution, so a variable set in here
+# would die with the subshell. stdout is `<verdict><TAB><commits-csv>` (commits empty unless the
+# verdict is merged) and the caller splits it.
+merged_verdict() { # <id> -> merged<TAB>commits | clear<TAB> | undecidable<TAB>
+  local rc=0 out="" show="" show_rc=0 commits=""
+  show="$(task_show_cached "$1")" || show_rc=$?
+  if [ "$show_rc" -eq 0 ] && [ -n "$show" ]; then
+    out="$(printf '%s' "$show" | timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --task-show - --json 2>/dev/null)" || rc=$?
+  else
+    out="$(timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json 2>/dev/null)" || rc=$?
+  fi
+  if [ "$rc" -eq 3 ]; then
+    commits="$(printf '%s' "$out" | node -e '
+      let s = ""; process.stdin.on("data", (d) => s += d); process.stdin.on("end", () => {
+        try { const j = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
+          if (j && Array.isArray(j.commits)) process.stdout.write(j.commits.join(",")); } catch {}
+      });' 2>/dev/null)" || commits=""
+  fi
   case "$rc" in
-    3) printf 'merged' ;;
-    0) printf 'clear' ;;
-    *) printf 'undecidable' ;;
+    3) printf 'merged\t%s' "$commits" ;;
+    0) printf 'clear\t' ;;
+    *) printf 'undecidable\t' ;;
   esac
+}
+
+# ---- the hand-in reminder (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) ------------------------------------------
+# A ticket the merged-check calls merged while its status has NOT ended is work the responsible
+# seat still owes: the merge landed, but nothing ever told anyone to hand it in. 2026-12-31: six
+# seats swept 33 such tickets and this sweep only recorded one `merged` reason each, so no seat
+# heard. One comment on the ticket now names the merge commit and the receipt conditions still
+# missing (the three cells finish-triage.js verifies: the [land] merge registration, the live pin,
+# the Used: evidence).
+#   · one comment per (ticket, merge commit) EVER: the ledger below is the memory, so a repeat
+#     round sees the pair and stays quiet. A NEW merge commit is new work and reminds again.
+#   · --dry-run posts NOTHING and writes no ledger row: it only lists who would be reminded.
+#   · an unreadable ticket is never reminded (no state, no text, no claim) — silence, not a guess.
+HANDIN_LEDGER="$state_dir/refill-sweep-handint-reminders.tsv"
+HANDIN_REMINDERS="[]"
+HANDIN_REMIND_NODE='
+const fs = require("fs");
+const raw = fs.readFileSync(process.argv[1], "utf8");
+const seat = process.argv[3], commits = process.argv[4];
+const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
+if (a === -1 || b <= a) process.exit(0);
+let j; try { j = JSON.parse(raw.slice(a, b + 1)); } catch { process.exit(0); }
+const task = j && j.task && typeof j.task === "object" ? j.task : j;
+if (!task || typeof task !== "object") process.exit(0);
+// A ticket whose status already ended is not owed a hand-in. The show spells the state `state`
+// on a flat row and `status` on a nested one; either ending here silences the reminder.
+const ended = ["done", "cancelled", "canceled", "failed", "result_reported"];
+if (ended.includes(String(task.state || "")) || ended.includes(String(task.status || ""))) process.exit(0);
+const parts = [];
+if (Array.isArray(task.comments)) {
+  for (const c of task.comments) {
+    if (!c || typeof c !== "object") continue;
+    const t = c.text ?? c.content ?? c.message;
+    if (typeof t === "string") parts.push(t);
+  }
+}
+if (typeof task.progress === "string") parts.push(task.progress);
+// An earlier reminder names the missing conditions; it is not evidence for them.
+const text = parts.join("\n").split("\n").filter((l) => !l.includes("[refill] 已合併待交件")).join("\n");
+const missing = [];
+const registered = /^\s*\[land\] merge=[0-9a-f]{7,40}\b/m.test(text) || (typeof task.merge_sha === "string" && task.merge_sha.trim());
+if (!registered) missing.push("[land] 合併提交登記");
+if (!/Pinned:[ \t]*\S|Pin: not-needed/.test(text)) missing.push("Pinned:/Pin: not-needed 上線讀回");
+if (!/^\s*Used:[ \t]*\S/m.test(text)) missing.push("Used: 使用證據");
+const who = seat ? `請負責席 ${seat} 交件` : "請負責席交件";
+process.stdout.write(`[refill] 已合併待交件：合併提交 ${commits}；還缺收件條件：${missing.length ? missing.join("、") : "無"}。${who}。`);'
+handin_ledger_has() { # <id> <sha> -> 0 when this pair was already reminded
+  [ -n "$HANDIN_LEDGER" ] && [ -f "$HANDIN_LEDGER" ] || return 1
+  grep -Fqx -- "$(printf '%s\t%s' "$1" "$2")" "$HANDIN_LEDGER" 2>/dev/null
+}
+handin_ledger_add() { # <id> <sha>
+  [ -n "$HANDIN_LEDGER" ] || return 0
+  mkdir -p "$(dirname "$HANDIN_LEDGER")" 2>/dev/null || return 0
+  printf '%s\t%s\n' "$1" "$2" >> "$HANDIN_LEDGER" 2>/dev/null || true
+}
+# One row per reminder this round gave (posted or only listed), carried on the seat's row.
+handin_note() { # <id> <seat> <commits-csv>
+  local file="" rc=0 next=""
+  file="$(refill_json_spill "handin-note-$1" "$HANDIN_REMINDERS")" || return 0
+  next="$(refill_node_retry node -e '
+    let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
+    if (!Array.isArray(arr)) arr = [];
+    arr.push({ id: process.argv[2], seat: process.argv[3], commits: process.argv[4] });
+    process.stdout.write(JSON.stringify(arr));' "$file" "$1" "$2" "$3")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    refill_record_node_fail seat "node handin note $1" "$rc"
+  else
+    HANDIN_REMINDERS="$next"
+  fi
+  return 0
+}
+# One reminder for one merged ticket: builds the comment text, posts it through `fleet task
+# comment`, and records every commit it named. A dry run builds and lists it but posts nothing.
+handin_remind() { # <id> <seat> <commits-csv>
+  local id="$1" seat="$2" commits="$3" sha="" text="" show="" show_rc=0 show_file="" node_rc=0 fresh=""
+  [ -n "$commits" ] || return 0
+  # Every commit of this ticket that was never reminded before; an empty set is a repeat round.
+  local oldifs="$IFS"
+  IFS=','
+  for sha in $commits; do
+    [ -n "$sha" ] || continue
+    handin_ledger_has "$id" "$sha" || fresh="${fresh:+$fresh,}$sha"
+  done
+  IFS="$oldifs"
+  [ -n "$fresh" ] || return 0
+  commits="$fresh"
+  show="$(task_show_cached "$id")" || show_rc=$?
+  if [ "$show_rc" -ne 0 ] || [ -z "$show" ]; then return 0; fi
+  # The ticket itself is the durable record: a reminder already on it counts even when the ledger was lost.
+  local told="" left=""
+  told="$(printf '%s' "$show" | grep -oE '已合併待交件：合併提交 [^；]*' || true)"
+  IFS=','
+  for sha in $commits; do case "$told" in *"$sha"*) ;; *) left="${left:+$left,}$sha" ;; esac; done
+  IFS="$oldifs"
+  [ -n "$left" ] || return 0
+  commits="$left"
+  show_file="$(refill_json_spill "handin-$id" "$show")" || show_file=""
+  [ -n "$show_file" ] || return 0
+  text="$(refill_node_retry node -e "$HANDIN_REMIND_NODE" "$show_file" "$id" "$seat" "$commits")" || node_rc=$?
+  if [ "$node_rc" -ne 0 ]; then
+    refill_record_node_fail seat "node handin $id" "$node_rc"
+    return 0
+  fi
+  [ -n "$text" ] || return 0
+  handin_note "$id" "$seat" "$commits"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "refill-sweep: handin reminder listed (dry run, not posted) task=$id seat=$seat commits=$commits" >&2
+    return 0
+  fi
+  if ! timeout 20 "$FLEET" task comment "$id" "$text" >/dev/null 2>&1; then
+    echo "refill-sweep: handin reminder failed to post task=$id seat=$seat" >&2
+    return 0
+  fi
+  IFS=','
+  for sha in $commits; do [ -n "$sha" ] && handin_ledger_add "$id" "$sha"; done
+  IFS="$oldifs"
+  return 0
 }
 
 # Read once per sweep; missing gateway data remains distinguishable from zero. A crashing or
@@ -2105,6 +2299,24 @@ else
   fi
 fi
 rm -f "$board_err"
+  # Machine-cap basis: the gateway's actual in-flight count, read once per
+  # sweep from the board just read. Cleared before the read so a stale
+  # value from an earlier read can never survive; only a successful,
+  # numeric read sets it — an unreadable read stays empty and the starts
+  # block fails closed instead of falling back to the smaller digest count.
+  GATEWAY_IN_FLIGHT=""
+  if [ -n "$board_json" ]; then
+    local _gw_file _gw_rc=0 _gw_out=""
+    _gw_file="$(refill_json_spill board-gw "$board_json")" || _gw_file=""
+    if [ -n "$_gw_file" ]; then
+      _gw_out="$(refill_node_retry node -e '
+        try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          if (j && j.gateway && j.gateway.ok === true && Number.isSafeInteger(j.gateway.total_in_use) && j.gateway.total_in_use >= 0) process.stdout.write(String(j.gateway.total_in_use));
+        } catch {}' "$_gw_file")" || _gw_rc=$?
+      case "$_gw_out" in ''|*[!0-9]*) _gw_out="" ;; esac
+      if [ "$_gw_rc" -eq 0 ] && [ -n "$_gw_out" ]; then GATEWAY_IN_FLIGHT="$_gw_out"; fi
+    fi
+  fi
 }
 
 sweep_global_prepare() {
@@ -2142,22 +2354,18 @@ prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row o
       if (!r || typeof r !== "object") continue;
       const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
-      if (isRefillOptedIn(r, list)) marked++; else skipped++;
+      if (isRefillOptedIn(r, list) || refillMark(r, list) === "unmarked") marked++; else skipped++;
       try {
         if (refillMark(r, list) === "unmarked") unmarked++;
       } catch {}
     }
     if (marked > 0) process.exit(0);
-    // A readable-or-absent list (status ok or missing) means an unmarked row
-    // may qualify via the default, whose cmd condition can live only in
-    // `task show` — the queue row alone cannot rule it out, so hand every
-    // unmarked row to the eligibility check (which reads task show) instead
-    // of dropping it here. An unreadable or bad_format list still
-    // early-exits for unmarked rows (the default is suppressed then, and a
-    // large queue must not pay for a full scan).
-    if ((listRes.status === "ok" || listRes.status === "missing") && unmarked > 0) process.exit(0);
+    // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): an unmarked row is eligible
+    // unless its body says 不要自動開, which only `task show` can see — the
+    // branch above already counts unmarked rows as marked, so reaching here
+    // means every row is an explicit out / weird mark and no scan is needed.
     const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-    process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
+    process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, no_refill_optin_unmarked: Number(unmarked) || 0, list_status: listRes.status || "ok" }) + "\n");
     process.exit(10);
   ' "$REFILL_OPTIN_JS" "$queue_file" "$seat"
 }
@@ -2184,43 +2392,22 @@ prescan_no_optin() { # <seat> -> prints no-marked row, rc 0 proceed / 10 early /
 
 # The local gateway's FREE slot count for the sweep's unset-AUTOPILOT_REFILL_PER_SEAT default
 # (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C, config fallback Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS).
-# Same reader as dispatch-refill's target_gateway_free, but with NO env seam set it falls
-# through to the config file via the module's own readConfig/slotsUrl path: local_slots_cmd,
-# then local_slots_url, then the qwen_local origin + /v1/local/slots. An explicitly set env
-# (including an empty AUTOPILOT_LOCAL_SLOTS_URL, per slotsUrl) still wins. Prints the free
-# count and exits 0; unreadable (no seam and no config answer, command/http failure,
-# non-numeric) exits 1 — the caller treats that as slots_unreadable, starts nothing for the
-# seat, and calls the PM (sweep_notify_pm_slots_unreadable) instead of failing silently.
+# The ONE slots reader — the module's acquireLocalSlot (the same read the local dispatch path
+# owns, readConfig for the config fallback): AUTOPILOT_LOCAL_SLOTS_CMD (env, else config
+# local_slots_cmd) first, then the slots URL (env, else config local_slots_url, else the
+# resolved endpoint origin + /v1/local/slots) — the HTTP read carries the endpoint's key, so
+# an auth-gated gateway answers it. Prints the free count and exits 0; unreadable (no read
+# source, command/http failure, non-numeric) exits 1 — the caller then opens the seat at its
+# cap and lets the gateway lease decide at dispatch time (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF
+# (A): an unreadable read no longer starts nothing for the seat; it is a FORECAST, not the gate).
 sweep_gateway_free() {
   node -e '
     const mod = require(process.argv[1]);
     const env = process.env;
-    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(env, k);
+    // The config file this fallback exists for (local_slots_cmd / local_slots_url):
+    // read through the module so the seam and the read share one config read.
     const cfg = mod.readConfig(env);
-    // Precedence mirrors acquireLocalSlot/slotsUrl: env CMD, then env URL, then
-    // config local_slots_cmd, then config local_slots_url / qwen_local origin.
-    // A config command must never shadow an explicitly set env URL.
-    const envCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim() : "";
-    const cfgCmd = hasOwn("AUTOPILOT_LOCAL_SLOTS_CMD") ? "" : String(cfg.local_slots_cmd || "").trim();
-    const cmd = envCmd || cfgCmd;
-    let read;
-    if (envCmd) {
-      read = Promise.resolve(mod.slotsFromCmd(envCmd, env));
-    } else if (hasOwn("AUTOPILOT_LOCAL_SLOTS_URL")) {
-      const url = String(env.AUTOPILOT_LOCAL_SLOTS_URL).trim();
-      read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
-    } else if (cfgCmd) {
-      read = Promise.resolve(mod.slotsFromCmd(cfgCmd, env));
-    } else {
-      const direct = mod.slotsUrl(cfg, env, "");
-      if (direct) read = mod.slotsFromHttp(direct, env);
-      else {
-        const info = mod.endpointInfo(env, "qwen_local");
-        const url = info && info.baseUrl ? mod.slotsUrl(cfg, env, info.baseUrl) : "";
-        read = url ? mod.slotsFromHttp(url, env) : Promise.resolve(null);
-      }
-    }
-    read.then((slot) => {
+    mod.acquireLocalSlot({ env, cfg }).then((slot) => {
       const free = slot && Number.isInteger(slot.free) && slot.free >= 0 ? slot.free : null;
       if (free === null) process.exit(1);
       process.stdout.write(String(free) + "\n");
@@ -2230,13 +2417,16 @@ sweep_gateway_free() {
 
 # slots_unreadable must not pass silently: one fleet send to :pm naming the seat and the
 # verbatim slots_unreadable text (Fleet-Task 01MB2J12PGNQP54WCWZ2KVM6CS). Best effort —
-# a failed notify never changes the fail-closed outcome. De-duplicated per sweep process
-# (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line per seat.
+# a failed notify never changes the sweep's outcome. Since the PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A) the seat no longer stops: the line reports the unreadable
+# read and that the seat opened at its cap with the gateway lease deciding. De-duplicated
+# per sweep process (SWEEP_PM_NOTIFIED_SEATS) so a multi-seat round sends at most one line
+# per seat.
 sweep_notify_pm_slots_unreadable() { # <seat> <rc>
   local seat="$1" rc="$2"
   case ",${SWEEP_PM_NOTIFIED_SEATS:-}," in *",$seat,"*) return 0 ;; esac
   SWEEP_PM_NOTIFIED_SEATS="${SWEEP_PM_NOTIFIED_SEATS:+$SWEEP_PM_NOTIFIED_SEATS,}$seat"
-  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); no starts this round" >/dev/null 2>&1 || true
+  "$FLEET" send :pm "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$rc); seat opens at its cap, the lease decides" >/dev/null 2>&1 || true
 }
 
 sweep_seat() { # <member>
@@ -2247,7 +2437,7 @@ sweep_seat() { # <member>
   # sweep's base repo root, exactly as the command-substitution capture used to guarantee.
   local REPO_ROOT="$REPO_ROOT"
   local seat="$member"
-  local running=0 started=0 startable=0 reason="" notes="" reason_json="" queue_json="" queue_ok=0
+  local running=0 started=0 startable=0 reason="" notes="" slots_fallback_diag="" reason_json="" queue_json="" queue_ok=0
   local m="" cid="" candidates="[]" start_ids=""
   # Seat-local error: every seat starts from the SHARED board error (the sweep-global LIVE_ERROR
   # stays read-only in here), so this seat's own failure never overwrites the shared value: a
@@ -2270,7 +2460,21 @@ sweep_seat() { # <member>
   if [ "$_prescan_rc" -eq 10 ]; then
     local _prescan_skipped="${_prescan_out#*\"no_refill_optin_skipped\":}"
     _prescan_skipped="${_prescan_skipped%%[!0-9]*}"
-    echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
+    # The no-marked row names how many of the skipped rows are UNMARKED (the rest are
+    # refill_ok:false / non-boolean): the diagnosis the reasons list gives per row,
+    # collapsed to the seat (01MATKAC9X5G9PBB9PMWDXQ44C).
+    local _prescan_unmarked=""
+    case "$_prescan_out" in
+      *'"no_refill_optin_unmarked":'*)
+        _prescan_unmarked="${_prescan_out#*\"no_refill_optin_unmarked\":}"
+        _prescan_unmarked="${_prescan_unmarked%%[!0-9]*}"
+        ;;
+    esac
+    # Unmarked tickets are scanned, so this line means only: no ticket, or every ticket says no. Say which one,
+    # so an idle seat does not read as a broken sweep (PM 01MB3ZZ6KYZXDWJXF2A23BGGGK).
+    local _prescan_why="這一席名下沒有單"
+    [ "${_prescan_skipped:-0}" -gt 0 ] && _prescan_why="名下 ${_prescan_skipped} 張都標了不要自動開"
+    echo "refill-sweep: seat=$seat no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed：正常，${_prescan_why}" >&2
     [ -n "$_prescan_out" ] && printf '%s\n' "$_prescan_out"
     return 0
   fi
@@ -2506,10 +2710,14 @@ sweep_seat() { # <member>
   # Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C: an unset AUTOPILOT_REFILL_PER_SEAT resolves this
   # seat's cap to capacity_live + the local gateway's FREE slots (same reader as the --target
   # path) — the free count is headroom ON TOP of what is already running, so the in-flight
-  # runs are not deducted twice. Unreadable = slots_unreadable: the seat starts nothing this
-  # round (fail closed) and the row's reasons say why. A seat with an explicitly set cap never
-  # pays for the read. The free count is read here but only folded into cap once capacity_live
-  # is known, below.
+  # runs are not deducted twice. Unreadable no longer starts nothing (PM ruling
+  # 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the seat opens at its cap — capacity_live + MAX_PER_SEAT,
+  # the seat's own headroom bound — and whether it is really full is decided by the gateway
+  # lease at dispatch time; the unreadable read is a dedicated row diagnostic
+  # (slots_fallback_diag -> slots_unreadable_fallback:true), NEVER a note: a non-empty notes
+  # is the start gate, so naming the fallback there would leave the seat holding a cap that
+  # never starts. A seat with an explicitly set cap never pays for the read. The free count
+  # is read here but only folded into cap once capacity_live is known, below.
   local cap="$PER_SEAT" gateway_free="" gateway_rc=0
   if [ -z "$cap" ]; then
     gateway_free="$(sweep_gateway_free)" || gateway_rc=$?
@@ -2527,9 +2735,14 @@ sweep_seat() { # <member>
     if [ -n "$gateway_free" ]; then
       cap=$((capacity_live + gateway_free))
     else
-      cap=""
-      [ -n "$notes" ] || notes="slots_unreadable"
-      echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); no starts this round" >&2
+      # Gateway unreadable: open at the seat cap. cap is NEVER left empty — the lease at
+      # dispatch time is the gate, the forecast is only a forecast. The diagnostic goes to
+      # slots_fallback_diag (the row's dedicated slots_unreadable_fallback field), NOT to
+      # notes: notes non-empty is the start gate, and writing it here would hand the seat a
+      # cap that never starts (review 01MATKAC9X5G9PBB9PMWDXQ44C).
+      cap=$((capacity_live + MAX_PER_SEAT))
+      slots_fallback_diag=1
+      echo "refill-sweep: slots_unreadable seat=$seat: local gateway free-slot count unreadable (rc=$gateway_rc); seat opens at its cap, the lease decides" >&2
       sweep_notify_pm_slots_unreadable "$seat" "$gateway_rc"
     fi
   fi
@@ -2554,19 +2767,25 @@ sweep_seat() { # <member>
   # The gate clamps the collection budget too, not only the reported round cap: the starts the
   # collection lists are what the starts block spawns.
   if [ -n "$GATE_SLOTS" ] && [ "$start_budget" -gt "$GATE_SLOTS" ]; then start_budget="$GATE_SLOTS"; fi
-  local machine_headroom=$((MACHINE_CAP - digest_total))
+  # Machine headroom is judged against the gateway's ACTUAL in-flight count
+  # (GATEWAY_IN_FLIGHT, read once per sweep from the board), moved by every
+  # start this sweep makes. An unreadable gateway count is NOT replaced by
+  # the digest-lock census (a smaller count that could exceed MACHINE_CAP):
+  # the round stops instead (fail-closed).
+  local machine_used
+  if [ -n "$GATEWAY_IN_FLIGHT" ]; then machine_used=$((GATEWAY_IN_FLIGHT + SWEEP_STARTED)); else machine_used=$((MACHINE_CAP + 1)); notes="gateway_unreadable"; fi
+  local machine_headroom=$((MACHINE_CAP - machine_used))
   [ "$machine_headroom" -ge 0 ] || machine_headroom=0
   if [ "$start_budget" -gt "$machine_headroom" ]; then start_budget="$machine_headroom"; fi
-  # The machine cap is fleet-wide: the digest count of every seat (digest_total — the census
-  # counted up front, moved by every start this sweep makes), not this seat's own running. It
-  # precedes the per-seat cap — the same order the retired fill loop checked — so a dry run at
-  # machine cap reports machine_cap even on an empty seat; started stays 0 here, the pre-rfa2
-  # expression kept intact.
-  [ -n "$notes" ] || [ "$((digest_total + started))" -lt "$MACHINE_CAP" ] || notes="machine_cap"
+  # The machine cap is fleet-wide (gateway in-flight across all seats), so a
+  # dry run at machine cap reports machine_cap even on an empty seat; started
+  # stays 0 here.
+  [ -n "$notes" ] || [ "$machine_used" -lt "$MACHINE_CAP" ] || notes="machine_cap"
   # A capped seat starts nothing this round — the same gate the retired fill loop's
   # `while [ -z "$notes" ]` had; a full seat still reports its cap reason so the row tells
-  # "no headroom" apart from "no startable ticket". An empty cap (gateway unreadable) fails
-  # closed the same way — unreachable in practice, since that path already named a note.
+  # "no headroom" apart from "no startable ticket". A gateway-unreadable seat names no note
+  # (slots_fallback_diag is the row's diagnostic field, never the start gate) and carries a
+  # concrete cap, so both cap checks run for it like for any other seat.
   if [ -z "$notes" ] && { [ -z "$cap" ] || [ "$capacity_live" -ge "$cap" ]; }; then
     notes="per_seat_cap"
   fi
@@ -2690,7 +2909,14 @@ sweep_seat() { # <member>
         fi
         continue
       fi
-      if [ "$notes" = "no_seat_map" ]; then m="clear"; else m="$(merged_verdict "$cid")"; fi
+      # The verdict and the merge commits travel on ONE line: this runs in a command
+      # substitution, so a global set inside merged_verdict would die with the subshell.
+      local mv="" mcommits=""
+      if [ "$notes" = "no_seat_map" ]; then m="clear"; mcommits=""; else
+        mv="$(merged_verdict "$cid")"; m="${mv%%$'\t'*}"; mcommits="${mv#*$'\t'}"
+        # No TAB travelled at all: the tail is the whole string, so drop it.
+        if [ "$mv" = "$m" ]; then mcommits=""; fi
+      fi
       if [ "$m" = "clear" ]; then
         startable=$((startable + 1))
         if [ "$startable" -le 3 ]; then
@@ -2718,8 +2944,14 @@ sweep_seat() { # <member>
         fi
         continue
       fi
-      [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
-      record_reason "$cid" "$reason"
+      if [ "$m" = "merged" ]; then
+        record_reason "$cid" "merged"
+        # Merged and still open is owed a hand-in: name the merge commit and the receipt
+        # conditions still missing on the ticket itself (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174).
+        handin_remind "$cid" "$seat" "$mcommits"
+        continue
+      fi
+      record_reason "$cid" "undecidable"
     done <<< "$queue_rows"
   fi
 
@@ -2773,8 +3005,8 @@ sweep_seat() { # <member>
         target_admitted="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_ADMITTED=' | cut -d= -f2)"
         target_token="$(printf '%s\n' "$target_out" | grep -m1 '^TARGET_RESERVE_TOKEN=' | cut -d= -f2)"
         if [ "$target_rc" -ne 0 ] || [ "$target_admitted" != "1" ] || [ -z "$target_token" ]; then
-          echo "refill-sweep: no start task=$sid (target round rc=$target_rc)" >&2
-          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome failed >/dev/null || true
+          echo "refill-sweep: no start task=$sid (target round rc=$target_rc): $(printf "%s\n" "$target_out" | grep -oE "reason=[^ ]+.*" | tail -2 | tr "\n" " " | cut -c1-200)" >&2
+          bash "$CLAIM_SH" release --ticket "$sid" --version "$claim_ver" --token "$claim_token" --outcome not_started >/dev/null || true
           continue
         fi
         # The admitted start: the detached run carries the reservation token, so its lease_try
@@ -2806,7 +3038,7 @@ sweep_seat() { # <member>
         # machine census with it, so the next seat in this walk budgets against the updated
         # total (the walk runs sweep_seat in the sweep's own shell — see the row-file capture).
         digest_total=$((digest_total + 1))
-        # The starts ledger keeps its shape: one row per start, same keys as before.
+        SWEEP_STARTED=$((SWEEP_STARTED + 1))
         printf '{"at":%d,"seat":"%s","task":"%s","log":"%s","pid":%d}\n' "$(date +%s%3N)" "$seat" "$sid" "$start_log" "$spawn_pid" >> "$starts_jsonl" 2>/dev/null || echo "refill-sweep: warn: cannot append $starts_jsonl" >&2
         echo "refill-sweep: started task=$sid seat=$seat log=$start_log" >&2
         if [ "$RESIDENT" -eq 1 ]; then
@@ -2833,17 +3065,30 @@ sweep_seat() { # <member>
       reason_json="$notes_next"
     fi
   fi
+  # The row's live_child is the READ value, not a floor: when the child live read is
+  # unreadable the row reports null with live_child_unreadable (never 0 — a 0 would claim
+  # "no children" on evidence that could not be read). read_live_children is once per sweep,
+  # so calling it here costs nothing when the queue walk already triggered it, and makes the
+  # flag valid even when that walk never did (empty queue).
+  read_live_children
   node -e '
-    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError] = process.argv.slice(1);
+    const [at, seat, running, started, startable, reasons, candidates, srcDigest, srcManifest, srcWorktree, srcProgress, skipped, srcState, perSeat, maxStart, live, liveSource, srcChild, srcAutoBranch, liveError, childUnreadable, slotsFallback, handin] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       at, seat,
-      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
+      running_source: { digest_locks: Number(srcDigest), manifest: Number(srcManifest), worktree: Number(srcWorktree), progress: Number(srcProgress), live_child: childUnreadable === "1" ? null : Number(srcChild), auto_branch_unmerged: Number(srcAutoBranch), state_running: Number(srcState) },
       running: Number(running), live: Number(live), live_source: liveSource, started: Number(started), per_seat_cap: perSeat === "" ? null : Number(perSeat), max_start_per_round: Number(maxStart),
       startable: Number(startable), candidates: JSON.parse(candidates), reasons: JSON.parse(reasons),
+      // The merged-and-still-open tickets this round reminded (posted, or only listed on a dry
+      // run): the row is the only place a dry run can say WHO would be reminded.
+      handin_reminders: JSON.parse(handin),
       skipped_running: JSON.parse(skipped),
       ...(liveError ? { live_error: liveError } : {}),
+      ...(childUnreadable === "1" ? { live_child_unreadable: true } : {}),
+      // The gateway-unreadable diagnostic is a dedicated field, never a notes/reasons
+      // entry: notes non-empty is the start gate (review 01MATKAC9X5G9PBB9PMWDXQ44C).
+      ...(slotsFallback === "1" ? { slots_unreadable_fallback: true } : {}),
     }) + "\n");' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "$running" "$started" "$startable" "$reason_json" "$candidates" "$digest_seat_running" "$run_manifest" "$run_worktree" "$run_progress" "$skipped_json" "$run_state" "$cap" "$max_start_per_round" "$live" "$live_source" "$run_child" "$run_auto_branch" "$SEAT_LOCAL_ERROR" "$live_child_unreadable" "$slots_fallback_diag" "$HANDIN_REMINDERS" \
     2>/dev/null
 }
 

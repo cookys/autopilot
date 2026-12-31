@@ -6,6 +6,7 @@ description: >
   Not for: crashes (→ debug), slow test design (→ test-strategy).
 ---
 
+
 # Evidence-First Profiling
 
 ## Coexistence with Superpowers

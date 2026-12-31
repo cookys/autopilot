@@ -6,6 +6,7 @@ description: >
   Not for: existing options (→ think-tank), external research (→ survey), chosen approach/quick fix (→ dev-flow).
 ---
 
+
 # brainstorm — discover the design before any code exists
 
 The discriminator vs neighbours: **do the options exist yet?**

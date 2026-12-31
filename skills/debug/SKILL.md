@@ -6,6 +6,7 @@ description: >
   Not for: performance/latency/memory issues (→ profiling).
 ---
 
+
 # Evidence-First Debugging
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer single-bug diagnosis over baseline test design).

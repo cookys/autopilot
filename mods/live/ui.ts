@@ -1137,6 +1137,11 @@ export const isTruecolorValue = (colorterm: string | undefined, term?: string, t
 export const is256 = (): boolean => !truecolor
 export const ink = (key: ThemeKey | undefined): string | undefined =>
   key === undefined || !is256() ? key : key === PALETTE.here ? CLAUDE_256 : key
+// 01MB34RQ: one cell run of a dock painter (dock/types.ts DockSpan). A painter names its own colours, so they pass through as given - the one Text prop
+// builder besides drawSeg, so colour keys stay in this file.
+export function cellProps(c: { fg?: string; bg?: string; bold?: boolean; dim?: boolean; inverse?: boolean }): { color: string | undefined; backgroundColor: string | undefined; bold: boolean | undefined; dimColor: boolean | undefined; inverse: boolean | undefined } {
+  return { color: c.fg, backgroundColor: c.bg, bold: c.bold, dimColor: c.dim, inverse: c.inverse }
+}
 export function drawSeg(s: Seg): { color: string | undefined; bold: boolean | undefined; dimColor: boolean | undefined } {
   // Y6: runtime inputs can escape TypeScript; only the semantic palette reaches Text.
   const key = s.color !== undefined && Object.values(PALETTE).includes(s.color) ? s.color : undefined

@@ -28,7 +28,7 @@ Hard rules:
   instead of the entry `set` (level unchanged; urgent and bug do not carry over).
 - **qc@depth-0 is THE gate**: reviewer families/panel come from
   `scripts/resolve-review-loop.sh` (`qc_panel` / `required_review_families`);
-  engine choice per `references/model-routing.md` — at least one reviewer from
+  engine choice per `scripts/resolve-dispatch.sh` (order only in `scripts/lib/routing-table.json`) — at least one reviewer from
   a non-author engine family, no fixed panel floor. Reviewers read the branch
   diff, synthesized + fix-before-integrate — NEVER a CEO self-read, and
   distinct from the foreman's first-pass qc.

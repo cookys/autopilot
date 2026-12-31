@@ -6,6 +6,7 @@ description: >
   Not for: project tracking (→ project-lifecycle), plans (→ plan-template), quality gates (→ quality-pipeline).
 ---
 
+
 # Onboard — calibrate autopilot to a consuming project
 
 Turns a repo with no autopilot config into one that speaks its own build commands, coverage thresholds,

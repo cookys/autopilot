@@ -55,6 +55,21 @@ test('any non-committed or non-string status is recorded once', t => {
     const attempts=JSON.parse(r.stdout).attempts; assert.equal(attempts.length,1,raw); assert.notEqual(attempts[0].status,'committed',raw);
   }
 });
+// Negative control: fleet_task_preflight's refusal JSON ({status:"refused",
+// reason:"already_merged", hint, merged_commit}) must surface already_merged, not the
+// generic status, and full_reason must carry the hint instead of exit-time stderr noise.
+test('already_merged refusal records already_merged and the hint, not refused/stderr noise', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nconst fs=require('fs'); const d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls','x\\n'); console.error('digest-lock: could not verify holder of digest:${id}; leaving lock untouched'); console.log(JSON.stringify({status:'refused',reason:'already_merged',fleet_task:'${id}',hint:'已合併／已上線，請讀回；同單後續修正請加 --allow-merged',merged_commit:'26662842bdf'})); process.exit(3);\n`, {mode:0o755});
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const attempts=JSON.parse(r.stdout).attempts;
+  assert.equal(attempts.length,1);
+  assert.equal(attempts[0].status,'refused');
+  assert.equal(attempts[0].reason,'already_merged');
+  assert.match(attempts[0].full_reason,/^already_merged — 已合併/);
+  assert.ok(!attempts[0].full_reason.includes('digest-lock'), `full_reason must not fall back to stderr noise: ${attempts[0].full_reason}`);
+});
+
 test('non-JSON subprocess failure is recorded once', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const r=run({...env,CRASH:'1'}); assert.equal(r.status,0,r.stderr);
@@ -435,4 +450,358 @@ test('the detached child does not write a second completion record', t => {
   const logs=fs.readdirSync(path.join(dir,'state','redo-dispatch')).filter(f=>f.endsWith('.log'));
   assert.equal(logs.length,1,'the detached child wrote a record beyond the parent log');
   fs.rmSync(dir,{recursive:true,force:true});
+});
+
+// --- 01MB34Q1TBM2AMESSFGDS80A5H: lane_busy queueing, no_op engine switch, full reasons ---
+
+// A call-indexed dispatch stub: `lines` is the JSON spec (one {out,err,code} per call, last
+// entry repeats), written to dispatch-spec.json so the generated stub carries no escaping.
+// Each call also copies its brief to brief-<n> and records the allow list it saw.
+function stubDispatch(dir, lines) {
+  fs.writeFileSync(path.join(dir, 'dispatch-spec.json'), JSON.stringify(lines));
+  fs.writeFileSync(path.join(dir, 'dispatch'), `#!/usr/bin/env node
+const fs=require('fs'); const d=process.env.TEST_DIR; const a=process.argv.slice(2);
+fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n');
+const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length;
+fs.copyFileSync(a[a.indexOf('--prompt-file')+1], d+'/brief-'+n);
+fs.appendFileSync(d+'/allow', n+'\\t'+String(process.env.AUTOPILOT_LOCAL_MODEL_ALLOW||'')+'\\n');
+const spec=JSON.parse(fs.readFileSync(d+'/dispatch-spec.json','utf8'));
+const s=spec[n-1]||spec[spec.length-1];
+if(s.err) console.error(s.err);
+if(s.out) console.log(s.out);
+process.exit(s.code||0);
+`, {mode:0o755});
+}
+const LANE_BUSY = {out:'{"status":"lane_busy","reason":"digest_lock_held","digest_holder":"other"}',code:75};
+const COMMITTED = {out:'{"status":"committed","model":"picked-model","commit":"abc123"}',code:0};
+
+// Item 1: the digest lock is held, so the redo queues instead of burning one of three attempts.
+test('lane_busy queues and re-dispatches until the lane frees up', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[LANE_BUSY,LANE_BUSY,COMMITTED]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,3,'lane_busy did not retry');
+  assert.equal(out.attempts.at(-1).status,'committed');
+  assert.ok(out.ended_at_ms,'a run that ended on committed carries ended_at_ms');
+  assert.equal(fs.readdirSync(path.join(dir,'state','redo-dispatch')).filter(f=>f.endsWith('.log')).length,1,'the queued run wrote no completion record');
+});
+
+test('lane_busy that never clears exits 75 with no ended_at_ms and no completion record', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[LANE_BUSY,LANE_BUSY,LANE_BUSY]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,75,r.stderr);
+  assert.ok(!/"ended_at_ms"/.test(r.stdout),`a lane_busy run must not carry ended_at_ms: ${r.stdout}`);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.existsSync(path.join(dir,'state','redo-dispatch')),false,'a lane_busy run wrote a completion record');
+  assert.match(out.attempts.at(-1).reason,/digest_lock_held/);
+  assert.ok(out.attempts.at(-1).stderr.length<=300,'the lane_busy stderr keeps the 300-character cut');
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,3);
+});
+
+// Item 2: two no_op rounds in a row switch engine by allow list, and the second brief carries
+// the first round's full reason. A fixture routing table keeps the allow list deterministic.
+function noOpSetup(t) {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'picked-model':{},'other-model':{},'third-model':{}}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","model":"picked-model","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"other-model","commit":"abc123"}',code:0},
+  ]);
+  return {dir,env:{...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'}};
+}
+
+test('no_op dispatches a second time on another engine carrying the first reason', t => {
+  const {dir,env}=noOpSetup(t);
+  const r=run(env); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,2,`a no_op must retry once: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op'); assert.equal(out.attempts[1].status,'committed');
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.match(brief2,/## 上次 no_op 原因/);
+  assert.ok(brief2.includes('no_op: nothing changed'),'the second brief dropped the first no_op reason');
+  const allow=fs.readFileSync(path.join(dir,'allow'),'utf8').trim().split('\n').map(l=>l.split('\t'));
+  assert.equal(allow.length,2);
+  assert.ok(!allow[1][1].split(',').includes('picked-model'),`the second round kept the engine that answered no_op: ${allow[1][1]}`);
+  assert.deepEqual(allow[1][1].split(',').sort(),['other-model','third-model']);
+  const calls=fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length,2);
+  for (const c of calls) for (const flag of ['--runner','--model','--endpoint','--effort']) assert.equal(c.includes(flag),false,`role-only round gained ${flag}`);
+  assert.ok(out.ended_at_ms,'a completed two-round run carries ended_at_ms');
+});
+
+test('review_fix context reaches both no_op rounds', t => {
+  const {dir,env}=noOpSetup(t);
+  const ctx=path.join(dir,'review.txt');
+  fs.writeFileSync(ctx,'REVIEW: the scope check must reject the extra manifest line',{mode:0o600});
+  const r=run(env,['--trigger','review_fix','--context-file',ctx]); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts.length,2);
+  for (const n of [1,2]) {
+    const b=fs.readFileSync(path.join(dir,`brief-${n}`),'utf8');
+    assert.ok(b.includes('REVIEW: the scope check must reject the extra manifest line'),`brief ${n} lacks the review text`);
+  }
+});
+
+// Item 3: a boundary rejection names the offending path in its error text; the record must
+// carry the whole sentence and the path, not just a token.
+test('boundary rejection records the full reason and the offending path', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const sentence="boundary_rejected: staged path violates scope 'evil/path.txt' (pre-commit manifest gate; commit NOT created; unstage/remove the extra paths and rerun)";
+  stubDispatch(dir,[{out:JSON.stringify({status:'boundary_rejected',error:sentence}),code:1}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.equal(a.offending_path,'evil/path.txt');
+  assert.ok(a.full_reason.includes('unstage/remove the extra paths and rerun'),'full_reason kept only a token');
+  assert.equal(a.full_reason,sentence);
+});
+
+test('a reason with no path-shaped text records no offending_path', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[{out:'{"status":"verify_failed","error":"tests failed on fix/xyz"}',code:1}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.equal('offending_path' in a,false,'offending_path must be absent when nothing matches');
+  assert.equal(a.full_reason,'tests failed on fix/xyz');
+});
+
+// Item 4: exit 3 without JSON truncates stderr at 300 but keeps the whole message in full_reason.
+test('exit 3 without JSON keeps the truncated stderr and a full_reason past 300', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const tail='TAIL_MARKER_9f3a';
+  stubDispatch(dir,[{err:'X'.repeat(400)+tail,code:3}]);
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  const a=JSON.parse(r.stdout).attempts[0];
+  assert.ok(a.stderr.length<=300,`stderr grew past the cut: ${a.stderr.length}`);
+  assert.ok(a.full_reason.length>300,`full_reason is still cut: ${a.full_reason.length}`);
+  assert.ok(a.full_reason.endsWith(tail),`full_reason lost the message tail: ${a.full_reason.slice(-40)}`);
+  assert.equal(a.reason,'dispatch_failed');
+});
+
+// --- 01MB34Q1TBM2AMESSFGDS80A5H terra review MUST-FIXes (second version @ d8b1258) ---
+
+// Item 1 (allow-list-widening): the second engine may never widen past the caller's existing
+// allow list. Red before the fix: engineSwitchEnv handed out every routing-table key, so a
+// caller allowing only model-a was dispatched model-b after model-a answered no_op.
+test('an existing allow list caps the second engine: the excluded model is never dispatched', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  const cfg=path.join(dir,'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({dispatch:{redo_models:['model-a']}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","model":"model-a","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,AUTOPILOT_CONFIG_FILE:cfg,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1,`a model the caller excluded was dispatched: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op');
+  assert.equal(out.attempts[0].switch_unavailable,true);
+  const allow=fs.readFileSync(path.join(dir,'allow'),'utf8');
+  assert.ok(!allow.includes('model-b'),`the second round saw model-b: ${allow}`);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1,'a widened second dispatch ran');
+  // The intersection still works in the positive direction: with model-a and model-c allowed,
+  // dropping model-a leaves exactly model-c — never model-b.
+  const s2=setup(); t.after(()=>fs.rmSync(s2.dir,{recursive:true,force:true}));
+  const table2=path.join(s2.dir,'routing-table.json');
+  fs.writeFileSync(table2, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{},'model-c':{}}}));
+  const cfg2=path.join(s2.dir,'config.json');
+  fs.writeFileSync(cfg2, JSON.stringify({dispatch:{redo_models:['model-a','model-c']}}));
+  stubDispatch(s2.dir,[
+    {out:'{"status":"no_op","model":"model-a","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-c","commit":"abc123"}',code:0},
+  ]);
+  const r2=run({...s2.env,AUTOPILOT_ROUTING_TABLE_PATH:table2,AUTOPILOT_CONFIG_FILE:cfg2,TASK_STATE:'open'});
+  assert.equal(r2.status,0,r2.stderr);
+  assert.equal(JSON.parse(r2.stdout).attempts.length,2,'the allowed alternative was not dispatched');
+  const allow2=fs.readFileSync(path.join(s2.dir,'allow'),'utf8').trim().split('\n').map(l=>l.split('\t'));
+  assert.equal(allow2[1][1],'model-c',`the second round's allow list widened: ${allow2[1][1]}`);
+});
+
+// Item 2 (engine-switch-fallback): a no_op result without a model leaves the used engine
+// unknown, and an allow list that empties out leaves no alternative — retrying could select
+// the same engine, so no second dispatch happens and the attempt records switch_unavailable.
+// Red before the fix: the second round re-issued with an unchanged allow list.
+test('a no_op without a model records switch_unavailable and never re-dispatches', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:'{"status":"no_op","error":"no_op: nothing changed"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.attempts.length,1,`an unknown engine was retried: ${r.stdout}`);
+  assert.equal(out.attempts[0].status,'no_op');
+  assert.equal(out.attempts[0].switch_unavailable,true);
+  assert.ok(out.ended_at_ms,'the switch_unavailable run still carries ended_at_ms');
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1);
+});
+
+// Item 3 (reason-secret-exposure): full_reason survives past the 300-character stderr cut into
+// the completion record and the next engine's brief, so a credential inside it is masked before
+// persistence. Red before the fix: the raw token landed in both.
+test('full_reason redacts a Bearer token past the 300-character cut, record and brief included', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const secret='sk-live-9f3a2b1c-secretvalue';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {err:'X'.repeat(350)+` Bearer ${secret}`,out:'{"status":"no_op","model":"model-a"}',code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.stderr.length<=300 && !a.stderr.includes(secret),'the raw token leaked into the stderr field');
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the token unmasked: ${a.full_reason.slice(-60)}`);
+  assert.ok(!a.full_reason.includes(secret),'the raw token is in full_reason');
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(secret),'the raw token reached the second round brief');
+  assert.ok(brief2.includes('[REDACTED]'),'the second round brief lost the redaction marker');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(secret),'the raw token is in the persisted completion record');
+});
+
+// --- 01MB34Q1 terra second review MUST-FIXes (tip ca418e7) ---
+
+// Item 1 (lane-busy-false-positive): a committed dispatch with exit 0 whose stderr still
+// mentions an earlier digest_lock_held diagnostic is a COMPLETED run. Red before the fix:
+// isLaneBusy trusted the stderr text, so the completed dispatch was re-issued and the run
+// ended at exit 75 with no completion record.
+test('committed dispatch with digest_lock_held in stderr dispatches once and completes', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  stubDispatch(dir,[{err:'earlier run: digest_lock_held',out:'{"status":"committed","commit":"abc","model":"m1"}',code:0}]);
+  const r=run({...env,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8').trim().split('\n').length,1,'a committed dispatch was re-issued');
+  assert.equal(out.attempts.at(-1).status,'committed');
+  assert.ok(out.ended_at_ms,'a completed run carries ended_at_ms');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.match(logText,/"ended_at_ms"\s*:/,'the completion record carries ended_at_ms');
+});
+
+// Item 2 (quoted-authorization-leak): a no_op error carrying {"Authorization":"Basic ..."}
+// persists into full_reason, the completion record and the second engine's brief. Red before
+// the fix: the redactor missed the quoted key, so the base64 credential reached all three.
+test('quoted Authorization Basic credential is redacted in full_reason and the second brief', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='dXNlcjpwYXNz';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: {"Authorization":"Basic ${cred}"}`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the credential unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the Basic credential is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the Basic credential reached the second round brief');
+  assert.ok(brief2.includes('[REDACTED]'),'the second round brief lost the redaction marker');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(cred),'the Basic credential is in the persisted completion record');
+});
+
+// Third-round quoted-authorization-value: a quoted Authorization with a non-Bearer/Basic
+// value must be redacted too, not only scheme-prefixed credentials.
+test('quoted Authorization with a plain value is redacted regardless of scheme', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='secret-value';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: {"Authorization":"${cred}"}`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the credential unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the Authorization value is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the Authorization value reached the second round brief');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(cred),'the Authorization value is in the persisted completion record');
+});
+
+// Fourth-round digest-authorization-leak: a bare Digest header carries several quoted
+// parameters; only masking the first token leaks the response credential.
+test('bare Digest Authorization header is redacted whole, parameters included', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='topsecret-response';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: Authorization: Digest username="alice", response="${cred}"`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the Digest header unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the Digest response is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the Digest response reached the second round brief');
+  const logDir=path.join(dir,'state','redo-dispatch');
+  const logText=fs.readFileSync(path.join(logDir,fs.readdirSync(logDir).find(f=>f.endsWith('.log'))),'utf8');
+  assert.ok(!logText.includes(cred),'the Digest response is in the persisted completion record');
+});
+
+// Fifth-round single-quoted-secret: a single-quoted Authorization value must be redacted
+// with the same whole-value rule as double-quoted ones.
+test('single-quoted Authorization value is redacted', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cred='single-secret';
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:`no_op failed: Authorization: '${cred}'`}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the single-quoted value unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes(cred),`the single-quoted value is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes(cred),'the single-quoted value reached the second round brief');
+});
+
+// Sixth-round quoted-secret-spaces: a quoted credential value containing whitespace must be
+// masked through its closing quote, not only up to the first space.
+test('quoted password containing whitespace is redacted whole', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const table=path.join(dir,'routing-table.json');
+  fs.writeFileSync(table, JSON.stringify({implementer_engines:{'model-a':{},'model-b':{}}}));
+  stubDispatch(dir,[
+    {out:JSON.stringify({status:'no_op',model:'model-a',error:'no_op failed: password="alpha beta"'}),code:0},
+    {out:'{"status":"committed","model":"model-b","commit":"abc123"}',code:0},
+  ]);
+  const r=run({...env,AUTOPILOT_ROUTING_TABLE_PATH:table,REDO_LANE_BUSY_DELAY_MS:'0',TASK_STATE:'open'});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  const a=out.attempts[0];
+  assert.ok(a.full_reason.includes('[REDACTED]'),`full_reason kept the password unmasked: ${a.full_reason}`);
+  assert.ok(!a.full_reason.includes('alpha') && !a.full_reason.includes('beta'),`part of the password is in full_reason: ${a.full_reason}`);
+  const brief2=fs.readFileSync(path.join(dir,'brief-2'),'utf8');
+  assert.ok(!brief2.includes('beta'),'part of the password reached the second round brief');
 });

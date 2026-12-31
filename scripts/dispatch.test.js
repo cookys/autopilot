@@ -38,17 +38,34 @@ function fixture(t, statuses = ['committed']) {
   const rail = path.join(root, 'rail.sh');
   fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\nn=$(wc -l < "$CALLS")\nstatus=$(sed -n "\${n}p" "$STATUSES")\nif [ "$status" = sleep ]; then sleep 5; fi\nprintf '{"status":"%s","error":"test reason","tip_verify":{"status":"pass"}}\\n' "$status"\n`);
   fs.writeFileSync(path.join(root, 'statuses'), statuses.join('\n') + '\n');
-  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, 'state'), DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50' };
+  const review = path.join(root, 'review.sh');
+  fs.writeFileSync(review, `#!/bin/bash\necho "$*" >> "$REVIEW_CALLS"\nexit "\${REVIEW_EXIT:-0}"\n`);
+  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, 'state'), DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50', DISPATCH_ENTRY_REVIEW: review, REVIEW_CALLS: path.join(root, 'review-calls') };
   const run = (...args) => spawnSync(process.execPath, [entry, id, brief, 'S', '--repo', root, '--base', 'HEAD', ...args], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
   const calls = () => fs.existsSync(env.CALLS) ? fs.readFileSync(env.CALLS, 'utf8').trim().split('\n') : [];
-  return { root, brief, run, calls, env };
+  const reviewCalls = () => fs.existsSync(env.REVIEW_CALLS) ? fs.readFileSync(env.REVIEW_CALLS, 'utf8').trim().split('\n') : [];
+  return { root, brief, run, calls, reviewCalls, env };
 }
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
 test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
 test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
 test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
 test('question retries', t => { const f = fixture(t, ['question_suspected', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
-test('precondition failure stops', t => { const f = fixture(t, ['precondition_failed']); const r = f.run(); assert.notEqual(r.status, 0); assert.equal(f.calls().length, 1); assert.match(r.stdout + r.stderr, /test reason/); });
+test('precondition failure retries on the next engine with the reason in the new question', t => { const f = fixture(t, ['precondition_failed', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /## 上次失敗原因（換引擎重派）/); assert.match(prompt, /test reason/); });
+test('boundary rejection retries on the next engine with the reason in the new question', t => { const f = fixture(t, ['boundary_rejected', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /## 上次失敗原因（換引擎重派）/); assert.match(prompt, /test reason/); });
+test('three precondition failures stop and print every attempt reason, not just paths', t => { const f = fixture(t, ['precondition_failed', 'precondition_failed', 'precondition_failed']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/precondition_failed、test reason/g) || []).length, 3); });
+test('reason falls back to the status string when the result carries no error', t => {
+  const f = fixture(t, ['precondition_failed']);
+  // Dedicated rail: a result JSON with NO error field and an empty stderr log — the
+  // printed reason must fall back to the status string, never be empty (01MB34Q1 item 5).
+  const rail = path.join(f.root, 'rail-no-error.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nprintf \'{"status":"precondition_failed"}\\n\'\n');
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--engine', 'codex:gpt-5.2-codex'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(f.calls().length, 3);
+  assert.match(r.stdout, /precondition_failed、precondition_failed、/, 'reason must fall back to the status string, never empty');
+});
+test('dirty main checkout is reported and does not block dispatch', t => { const f = fixture(t, ['committed']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'dirty\n'); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /主 checkout 有未提交變更（\d+ 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工/); assert.equal(f.calls().length, 1); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
 test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
@@ -223,4 +240,59 @@ test('acceptance key does not collide when the same lines split across fences', 
   assert.doesNotMatch(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /前兩次驗收失敗輸出/);
   assert.equal(JSON.parse(fs.readFileSync(fileB, 'utf8')).reds.length, 1);
   assert.equal(JSON.parse(fs.readFileSync(fileA, 'utf8')).reds.length, 2);
+});
+// Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0: the entry owns the branch lifecycle, so it hands the
+// rail the AUTOPILOT_ENTRY_AUTO_PUBLISH flag (which lets the rail auto-push a committed branch
+// to origin). It must NOT pass --publish-branch: an explicit flag turns a failed push into a
+// refused receipt, and the public-repo / strict-contract preflight refuses it outright.
+test('dispatch entry sets AUTOPILOT_ENTRY_AUTO_PUBLISH=1 for the rail', t => {
+  const f = fixture(t);
+  // Dedicated rail: records the args AND the auto-publish flag it was spawned with, so the
+  // assertion reads what the rail actually saw rather than what dispatch.js intended.
+  const rail = path.join(f.root, 'rail-autopublish.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\nprintf \'%s\\n\' "AUTOPILOT_ENTRY_AUTO_PUBLISH=${AUTOPILOT_ENTRY_AUTO_PUBLISH:-<unset>}" >> "$CALLS"\necho "$*" >> "$CALLS"\nprintf \'{"status":"committed","commit":"0123456789abcdef0123456789abcdef01234567","tip_verify":{"status":"pass"}}\\n\'\n');
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const calls = f.calls();
+  assert.equal(calls.length, 2, `expected one flag line and one arg line\n${calls.join('\n')}`);
+  assert.ok(calls[0] === 'AUTOPILOT_ENTRY_AUTO_PUBLISH=1', `the rail must be spawned with the flag set to 1, saw: ${calls[0]}`);
+  assert.ok(!calls[1].includes('--publish-branch'), `the entry must not pass --publish-branch\n${calls[1]}`);
+test('committed with passing tip_verify chains review once with branch and fleet-task', t => {
+  const f = fixture(t, ['committed']);
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  assert.match(f.reviewCalls()[0], /--from-branch lane\/case/);
+  assert.match(f.reviewCalls()[0], new RegExp(`--fleet-task ${id}`));
+  assert.match(f.reviewCalls()[0], /--branch lane\/case/);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'ok');
+  assert.equal(summary.review.exit, 0);
+});
+test('review stub exit 1 records failed, prints next line, dispatch still exits 0', t => {
+  const f = fixture(t, ['committed']);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--name', 'case'], { cwd: f.root, env: { ...f.env, REVIEW_EXIT: '1' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'failed');
+  assert.equal(summary.review.exit, 1);
+  assert.match(r.stdout, /下一步（審查）：bash .*--branch '?lane\/case'?/);
+});
+test('DISPATCH_ENTRY_CHAIN_REVIEW=off skips review and prints next line', t => {
+  const f = fixture(t, ['committed']);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--name', 'case'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_CHAIN_REVIEW: 'off' }, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 0);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.status, 'skipped');
+  assert.equal(summary.review.exit, null);
+  assert.match(r.stdout, /下一步（審查）：bash .*--branch '?lane\/case'?/);
+});
+test('verify_failed does not chain review', t => {
+  const f = fixture(t, ['verify_failed']);
+  const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 0);
+});
 });

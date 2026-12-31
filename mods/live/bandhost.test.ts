@@ -86,13 +86,13 @@ for (const cols of [209, 120, 80]) {
   })
 }
 
-test('v74 host: /live-pane opens the full-width page at 209 columns: title in the top border, hint in the bottom border, tab row, then the band row', async ($, on) => {
+test('v74 host: /live-pane opens the full-width page at 199 columns: title in the top border, hint in the bottom border, tab row, then the band row', async ($, on) => {
   const h = host(on)
   await $.session.start({ surface: 'terminal', cwd: REPO })
   await h.clock.advance(5000)
   await $.command.run({ command: 'live-pane', args: '' })
   expect(h.isOpen(), 'no host Pane is opened in v7.4').toBe(false)
-  const band = await mountBand($, 209, 46)
+  const band = await mountBand($, 199, 46)
   const tree = await band.drawn() as Node
   expect(tree.children?.length, 'page tree + band row').toBe(2)
   const page = tree.children![0] as Node
@@ -106,12 +106,12 @@ test('v74 host: /live-pane opens the full-width page at 209 columns: title in th
   expect(rows[rows.length - 1]).toContain('1 現況')
   expect(rows[rows.length - 1]).toContain('9 說明')
   expect(rows.slice(0, -1).some(r => r.includes('1 現況') && r.includes('9 說明'))).toBe(false)
-  for (const r of [rows[0], rows[rows.length - 1]]) expect(displayWidth(r), r).toBe(209) // the borders; a body row's right `│` is pushed to the edge by the engine (flexGrow)
+  for (const r of [rows[0], rows[rows.length - 1]]) expect(displayWidth(r), r).toBe(199) // the borders; a body row's right `│` is pushed to the edge by the engine (flexGrow)
   for (const r of rows.slice(1, -1)) { expect(r.startsWith('│ ')).toBe(true); expect(r.endsWith(' │')).toBe(true) }
   const bandRow = text(tree.children![1])
   expect(bandRow.endsWith('▴收合')).toBe(true) // band-layout v4 §2.5: expanded toggle is ▴收合
   expect(bandRow).not.toContain('圓桌')
-  expect(displayWidth(bandRow)).toBeLessThanOrEqual(209)
+  expect(displayWidth(bandRow)).toBeLessThanOrEqual(199)
   await band.unmount()
   await $.session.end({ reason: 'exit' })
 })
@@ -119,12 +119,12 @@ test('v74 host: /live-pane opens the full-width page at 209 columns: title in th
 // operator 2026-11-29 (PM 01M8KBE3, with 01M8KAR7): 展開就是要充分利用到最大限制 — the old 28-row design cap is gone,
 // the host allocation is the only cap. One test per terminal height: the page always holds maxRows minus the one band row.
 for (const maxRows of [49, 40, 30]) {
-  test(`v74 host: expanded at 209 columns the page takes the whole ${maxRows}-row allocation (maxRows - the band row, no 28-row cap)`, async ($, on) => {
+  test(`v74 host: expanded at 199 columns the page takes the whole ${maxRows}-row allocation (maxRows - the band row, no 28-row cap)`, async ($, on) => {
     const h = host(on)
     await $.session.start({ surface: 'terminal', cwd: REPO })
     await h.clock.advance(5000)
     await $.command.run({ command: 'live-pane', args: '' })
-    const band = await mountBand($, 209, maxRows)
+    const band = await mountBand($, 199, maxRows)
     const tree = await band.drawn() as Node
     expect(tree.children?.length, 'page tree + band row').toBe(2)
     const rows = lines(tree.children![0] as Node)
@@ -135,6 +135,23 @@ for (const maxRows of [49, 40, 30]) {
     await $.session.end({ reason: 'exit' })
   })
 }
+
+// 01MB34RQ: at >= 200 columns the box is only left on a terminal under 40 rows (a taller one docks the panel), so the cap is asked there
+test('v74 host: box at 209x39 with host maxRows 38 caps to viewport rows - 7 (32 rows, top border in view)', async ($, on) => {
+  const h = host(on)
+  await $.session.start({ surface: 'terminal', cwd: REPO })
+  await h.clock.advance(5000)
+  await $.command.run({ command: 'live-pane', args: '' })
+  const band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows: 38, view: { agentId: undefined } }, viewport: { columns: 209, rows: 39, isFullscreen: true } })
+  const tree = await band.drawn() as Node
+  expect(tree.children?.length, 'page tree + band row').toBe(2)
+  const rows = lines(tree.children![0] as Node)
+  expect(rows.length, '209x39 maxRows 38: box = 39 - 7 = 32, not maxRows - 1 = 37').toBe(32)
+  expect(rows[0].startsWith('╭─'), 'top border visible').toBe(true)
+  expect(rows[rows.length - 1].startsWith('╰─')).toBe(true)
+  await band.unmount()
+  await $.session.end({ reason: 'exit' })
+})
 
 for (const cols of [120, 100, 80]) {
   test(`v74 host: the open page is ${cols} columns wide, every row, and the tab row keeps the design form`, async ($, on) => {
@@ -172,19 +189,19 @@ test('v74 host: a tab press switches the page, the band toggle closes it, no hos
   await $.session.start({ surface: 'terminal', cwd: REPO })
   await h.clock.advance(5000)
   await $.command.run({ command: 'live-pane', args: '' })
-  let band = await mountBand($, 209, 46)
+  let band = await mountBand($, 199, 46)
   const tab = (await band.findAll({ type: 'Button' }) as Node[]).find(b => b.props?.key === 'tab:decide')
   expect(tab, 'the 待決 tab is a Button').toBeDefined()
   expect(tab!.props?.hotkey, 'no hotkey: the host would draw `2: 待決`').toBeUndefined()
   await band.press({ key: 'tab:decide' })
   await h.clock.advance(0)
   await band.unmount()
-  band = await mountBand($, 209, 46)
+  band = await mountBand($, 199, 46)
   expect(lines((await band.drawn() as Node).children![0])[0].startsWith('╭─ 待決')).toBe(true)
   await band.press({ key: 'pane-toggle' })
   await h.clock.advance(0)
   await band.unmount()
-  band = await mountBand($, 209, 46)
+  band = await mountBand($, 199, 46)
   expect((await band.drawn() as Node).children?.length, 'closed again: one row').toBe(1)
   expect(h.isOpen()).toBe(false)
   await band.unmount()
@@ -210,13 +227,13 @@ test('v74 host: every page has the design title, no warning in the border, conte
   await $.command.run({ command: 'live-pane', args: '' })
   for (const [id, title] of TITLES) {
     const n = TITLES.findIndex(x => x[0] === id) + 1
-    let band = await mountBand($, 209, 46)
+    let band = await mountBand($, 199, 46)
     const hk = (await band.findAll({ type: 'Button' }) as Node[]).filter(b => /^[1-9]$/.test(b.props?.hotkey ?? ''))
     expect(hk.map(b => b.props?.hotkey), 'hidden hotkeys 1-9').toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
     await band.press({ key: 'tab:' + id })
     await h.clock.advance(0)
     await band.unmount()
-    band = await mountBand($, 209, 46)
+    band = await mountBand($, 199, 46)
     const rows = lines((await band.drawn() as Node).children![0])
     expect(rows[0].startsWith(title), id + ' title: ' + rows[0]).toBe(true)
     expect(rows[0]).not.toContain('額度預測')

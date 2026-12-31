@@ -53,13 +53,27 @@ case "$W" in "$A/.claude/worktrees/hetero-feat-x-"??????) ok "mktemp fills the t
 # The fixture fastroot shares the test disk with $A, so the "another disk" case pins a different
 # dev through the AUTOPILOT_TEST_FAST_DEV seam (a fixture's "second disk" may live on the same
 # real filesystem). The same-disk case must run first: the other one mkdir's the fast worktrees dir.
+# A different device is no longer enough on its own (fleet 01MB3NYYH085V4KM5HTBEFVDEY): `/` is
+# measured first, so these cases also pin the space side through AUTOPILOT_TEST_FAKE_STATFS —
+# otherwise the answer would depend on how much room the host's `/` happens to have.
 mkdir -p "$TMP/fastroot"
+GiB=$((1024 * 1024 * 1024))
+# space_json <sys total> <sys free> <fast root> <fast total> <fast free>
+space_json() { printf '{"mounts":[{"root":"/","total_bytes":%d,"free_bytes":%d},{"root":"%s","total_bytes":%d,"free_bytes":%d}]}\n' "$1" "$2" "$3" "$4" "$5"; }
+# `/` short: 100 GiB total is under the 500 GiB line, so the 25 GiB floor applies and 10 GiB free fails it.
+space_json "$((100 * GiB))" "$((10 * GiB))" "$TMP/fastroot" "$((2000 * GiB))" "$((500 * GiB))" > "$TMP/statfs-short-sys.json"
+# `/` roomy: 50 GiB free clears the 25 GiB floor.
+space_json "$((100 * GiB))" "$((50 * GiB))" "$TMP/fastroot" "$((2000 * GiB))" "$((500 * GiB))" > "$TMP/statfs-roomy-sys.json"
+# both short: the fast root is 2000 GiB (>= 500 GiB => 100 GiB floor) with only 50 GiB free.
+space_json "$((100 * GiB))" "$((10 * GiB))" "$TMP/fastroot" "$((2000 * GiB))" "$((50 * GiB))" > "$TMP/statfs-both-short.json"
 # Same-disk fast root (fleet 01MB30XNN891MBFXA979TJMBB3): a fast root on the main checkout's own
 # filesystem does not move the worktree off the system disk, so it is not chosen, and nothing is
 # created under it (the dev comparison runs before any mkdir).
 eq "fast root same disk as the checkout: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
 [ ! -d "$TMP/fastroot/hetero-wt" ] && ok "same-disk fast root: nothing created under the fast root" || no "same-disk fast root: nothing created under the fast root" "absent" "present"
-eq "fast root on another disk: worktree template under <root>/hetero-wt" "$TMP/fastroot/hetero-wt/hetero-feat-x-XXXXXX" "$(AUTOPILOT_TEST_FAST_DEV=2004318071 AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+eq "fast root on another disk with a short system disk: worktree template under <root>/hetero-wt" "$TMP/fastroot/hetero-wt/hetero-feat-x-XXXXXX" "$(AUTOPILOT_TEST_FAST_DEV=2004318071 AUTOPILOT_TEST_FAKE_STATFS="$TMP/statfs-short-sys.json" AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+eq "fast root on another disk but the system disk has room: template stays under the repo" "$T1" "$(AUTOPILOT_TEST_FAST_DEV=2004318071 AUTOPILOT_TEST_FAKE_STATFS="$TMP/statfs-roomy-sys.json" AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
+eq "system disk and fast root both short: template stays under the repo" "$T1" "$(AUTOPILOT_TEST_FAST_DEV=2004318071 AUTOPILOT_TEST_FAKE_STATFS="$TMP/statfs-both-short.json" AUTOPILOT_FAST_ROOT="$TMP/fastroot" rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "fast root off: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT=off rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "fast root missing dir: template stays under the repo" "$T1" "$(AUTOPILOT_FAST_ROOT="$TMP/nope" rp worktree --prefix hetero --slug feat/x --from "$A")"
 eq "a worktree inside .claude/worktrees still answers the main checkout" "$A" "$(rp main --from "$W" | field main_checkout)"
@@ -127,10 +141,19 @@ eq "lib.sh pins the parent under TEST_TMP despite a preset host AUTOPILOT_FAST_R
 
 # lib.sh pin must be effective: the fast root exists, so the resolved worktree parent lands under TEST_TMP (not the in-repo fallback).
 # The pinned fast root sits on the test disk (same dev as $A); the seam pins a different dev, so the
-# pin keeps meaning "worktree on another disk" (fleet 01MB30XNN891MBFXA979TJMBB3).
+# pin keeps meaning "worktree on another disk" (fleet 01MB30XNN891MBFXA979TJMBB3). The space side is
+# pinned the same way (fleet 01MB3NYYH085V4KM5HTBEFVDEY): `/` reads short, the pinned fast root
+# roomy, so the answer does not depend on the host's real `/`. TEST_TMP is only known after lib.sh
+# runs, so the fixture is written inside the probe.
 cat > "$TMP/lib-parent-probe.sh" <<'EOF'
 . "$1/hooks/tests/isolate-entry.sh"
 . "$1/hooks/tests/lib.sh" >/dev/null 2>&1
+[ -n "$TEST_TMP" ] || { echo 0; exit; }
+GiB=$((1024 * 1024 * 1024))
+printf '{"mounts":[{"root":"/","total_bytes":%d,"free_bytes":%d},{"root":"%s","total_bytes":%d,"free_bytes":%d}]}\n' \
+  "$((100 * GiB))" "$((10 * GiB))" "$TEST_TMP/fast-root" "$((2000 * GiB))" "$((500 * GiB))" \
+  > "$TEST_TMP/probe-statfs.json"
+export AUTOPILOT_TEST_FAKE_STATFS="$TEST_TMP/probe-statfs.json"
 node "$1/scripts/resolve-repo-placement.js" worktree --prefix hetero --slug p --from "$2" 2>/dev/null | head -1
 echo "|$TEST_TMP"
 EOF

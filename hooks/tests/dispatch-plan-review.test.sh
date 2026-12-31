@@ -548,6 +548,23 @@ assert_contains "$(json_field "$OUT" policy_reason)" \
   "seat architect precondition_failed: active session-mode=l5 blocks non-strict dispatch" \
   "artifact policy_reason names the precondition"
 assert_artifact_schema "$OUT" "precondition_failed artifact matches schema"
+# BL-0296: an author-side precondition_failed is fixable before any seat
+# consumed review content, so it must not burn the logical id: the artifact
+# stays non-terminal, state.next_generation stays on this generation, and a
+# same-generation rerun (precondition cleared) proceeds normally.
+assert_eq "$(json_field "$OUT" terminal)" "false" \
+  "precondition_failed artifact is not terminal"
+assert_eq "$(json_field "$OUT" next_generation)" "1" \
+  "precondition_failed artifact keeps the same generation resumable"
+PREC_STATE="$(grep -rl '"logical_plan_id": "precondition-l5-plan"' "$STATE_DIR" --include=state.json)"
+assert_eq "$(json_field "$(cat "$PREC_STATE")" terminal)" "false" \
+  "precondition_failed writes no terminal lock into state"
+assert_eq "$(json_field "$(cat "$PREC_STATE")" next_generation)" "1" \
+  "precondition_failed leaves state on generation 1"
+PREC_RERUN_SEQ="$(sequence "architect=$READY" "operations=$READY" "skeptic=$READY" "product=$READY")"
+OUT="$(run_manifest precondition-l5 1 "$PREC_MANIFEST" "$PREC_RERUN_SEQ")"; EXIT=$?
+assert_exit_code "$EXIT" "0" "same-generation rerun after precondition_failed succeeds"
+assert_eq "$(json_field "$OUT" verdict)" "READY" "rerun after precondition_failed reaches the panel verdict"
 
 # Fallback is allowed only from the frozen manifest and preserves family count.
 FALLBACK_SEQUENCE="$(sequence \

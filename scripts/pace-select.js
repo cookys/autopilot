@@ -868,7 +868,12 @@ function selectEngine({
   // they pass the same CN-gate and endpoint checks every candidate passes.
   const legacyRoute = resolvedEnv.AUTOPILOT_PACE_ROUTE_LEGACY === '1';
   const legacyRank = new Map();
-  if (legacyRoute) {
+  const localRank = new Map();
+  {
+    // Local implementer engines join the pool map in BOTH routes: the legacy route
+    // ranks them first; the quota route admits them only as a last resort
+    // (local_fallback, below), so a row with every cloud engine full still lands
+    // on an idle local engine instead of select_failed (task 01MASSMV6GZ231ZP3GB69SF3RZ).
     let table = null;
     try { table = require('./lib/routing-table').load(); } catch { table = null; }
     const localEntries = [];
@@ -880,6 +885,7 @@ function selectEngine({
       }
     }
     for (const { name, entry: e } of localEntries) {
+      if (role !== 'implementer') continue;
       if (!mergedPools[name]) {
         mergedPools[name] = {
           key: e.key,
@@ -892,6 +898,7 @@ function selectEngine({
         };
       }
       if (!allowedSet.has(e.key)) {
+        if (excluded.has(e.key) || (Array.isArray(e.aliases) && e.aliases.some((a) => excluded.has(a)))) continue;
         allowedKeys.push(e.key);
         allowedSet.add(e.key);
       }
@@ -927,6 +934,7 @@ function selectEngine({
     };
     for (const key of allowedKeys) {
       const localIdx = localEntries.findIndex(({ entry }) => entry.key === key);
+      if (localIdx >= 0) localRank.set(key, localRankOf(key) * 1000 + modelRankOf(key));
       legacyRank.set(key, localIdx >= 0 ? localRankOf(key) : localEntries.length + modelRankOf(key));
     }
   }
@@ -1046,6 +1054,7 @@ function selectEngine({
     ? pace.untrusted
     : {};
   const overCeiling = new Map();
+  const localHits = []; // ready local implementer engines, last-resort only
   const bestByKey = new Map();
   for (const row of pace.rows) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
@@ -1122,6 +1131,9 @@ function selectEngine({
       bestByKey.set(entry.key, { key: entry.key, entry, low: false,
         reading: { pool: 'cursor', slack: null, used_pct: null, expected_pct: null, score: -Infinity, status: 'observed_available' } });
     }
+    // Local engines are collected, not admitted: they rescue a select_failed pick
+    // only (below), so a cloud candidate keeps its exact candidates list.
+    if (entry.local === true && role === 'implementer') localHits.push({ key: entry.key, entry, pool: poolName });
     // A paid subscription dispatches while its concurrent cap has a free slot — with
     // or without a weekly quota reading (route6 point 4: "a capped subscription that
     // is not full dispatches first", readings or no readings). It ranks BEFORE every
@@ -1133,8 +1145,15 @@ function selectEngine({
     // concurrent cap (route6 point 4) — plus, judged against every admission below,
     // the 5-hour guard and the MiniMax weekly pace window (route5b points 1 and 2).
     const paidSub = paidSubs.engines.get(entry.key);
+    // Paid subscriptions are small-work engines (Fleet-Task 01MB3F41ZC13C0WNHN7XPHD1HY):
+    // XS/S/S_compile/M only. Kimi's last-7-day failures were timeouts on L tasks, so
+    // L/XL never takes the free-slot tier (a normal quota reading can still pick it).
+    const paidSizes = [resolvedEnv.AUTOPILOT_DISPATCH_SIZE, resolvedEnv.AUTOPILOT_TASK_SIZE]
+      .map((v) => String(v || '').trim().toUpperCase());
+    const paidSizeBarred = paidSizes.some((v) => v === 'L' || v === 'XL');
     if (
       paidSub
+      && !paidSizeBarred
       && !overCeiling.has(entry.key)
       && !paidSubs.refusals.has(paidSub)
       && paidSubs.caps.has(paidSub)
@@ -1387,6 +1406,9 @@ function selectEngine({
   const known = [];
   const lowKeys = [];
   for (const key of allowedKeys) {
+    // Local engines are rescue-only (localHits): they never appear as candidates
+    // while a cloud pick exists, keeping the candidates list quota-route-shaped.
+    if (!legacyRoute && Object.values(mergedPools).some((e) => e && e.local === true && e.key === key)) continue;
     if (blockedKeys.get(key) === 'cn_gate_scope') continue; // not applicable without --scope mechanical: not listed
     const behindFields = behindSignals.get(key)?.fields || {};
     if (blockedKeys.has(key)) {
@@ -1426,6 +1448,34 @@ function selectEngine({
   }
 
   if (known.length === 0) {
+    // Local engines rescue a select_failed pick (task 01MASSMV6GZ231ZP3GB69SF3RZ):
+    // no quota reading needed, endpoint already probed above. Size order, then the
+    // model-pool list, then declaration order.
+    if (role === 'implementer' && localHits.length > 0 && !legacyRoute) {
+      const hit = [...localHits].sort((a, b) => (localRank.get(a.key) ?? Infinity) - (localRank.get(b.key) ?? Infinity))[0];
+      return {
+        engine: hit.key,
+        runner: hit.entry.runner ?? null,
+        model: hit.entry.model ?? null,
+        pool: hit.pool,
+        slack_pts: null,
+        used_pct: null,
+        expected_pct: null,
+        reset_at: null,
+        score: -Infinity,
+        status: 'local_available',
+        over_pace: false,
+        selected_by: 'local_fallback',
+        reason: 'local_fallback',
+        low_keys: [],
+        filtered: filteredList,
+        stopped: stoppedList,
+        role,
+        qualified_source: resolvedQualifiedSource,
+        pace_generated_at: paceGeneratedAt,
+        candidates: [...candidates, { engine: hit.key, reason: 'local_fallback' }],
+      };
+    }
     // claude-native fallback (implementer only — resolve-dispatch-topology keeps
     // it out of every other role's ladder): only when no known candidate and no
     // qualified candidate exists, and only behind the owner's confirmed_at.

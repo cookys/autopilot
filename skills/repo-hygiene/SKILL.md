@@ -6,6 +6,7 @@ description: >
   Not for: one campaign's worktree lifecycle (→ hetero rails), uncommitted work salvage (→ preserve first).
 ---
 
+
 # repo-hygiene — residue cleanup entry
 
 One repo, one entry: `scripts/repo-residue-sweep.js`. It classifies every linked

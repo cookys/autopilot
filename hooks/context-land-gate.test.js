@@ -1197,3 +1197,180 @@ test('timer path: a courier that sleeps 5s then answers ok is requested, not unk
     assert.doesNotMatch(log, /slow-courier unknown/);
   } finally { rm(t.sb); }
 });
+
+test('three Stops: prompt, prompt again, then machine handoff stored and clear path sends', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: t.sb.work });
+    spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'seed'], { cwd: t.sb.work });
+    fs.writeFileSync(path.join(t.sb.work, 'dirty.txt'), 'uncommitted\n');
+    t.state('machine');
+    const r1 = stop(t.sb, 'machine', t.env);
+    assert.ok(prompts(r1) >= 1, 'first Stop prompts');
+    const r2 = stop(t.sb, 'machine', t.env);
+    assert.ok(prompts(r2) >= 1, 'second Stop prompts again');
+    const r3 = stop(t.sb, 'machine', t.env);
+    assert.strictEqual(prompts(r3), 0, 'third Stop writes machine handoff, no prompt');
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'machine.json'), 'utf8'));
+    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true, 'machine handoff recorded');
+    // Machine note landed in the store with legal landing rows.
+    const gate = require('../scripts/lib/handoff-note-validate.js').gateStatus(t.seat, { ...process.env, ...t.sb.env, ...t.env });
+    assert.strictEqual(gate.valid, true, `machine handoff passes gateStatus: ${gate.reason}`);
+    const text = fs.readFileSync(gate.path, 'utf8');
+    assert.match(text, /機器交接/);
+    assert.match(text, /dirty\.txt|未提交/);
+    assert.strictEqual(t.argv().length, 3, 'third Stop itself sends pause+clear+resume');
+    const r4 = stop(t.sb, 'machine', t.env);
+    assert.strictEqual(prompts(r4), 0, 'fourth Stop: landed, no prompt');
+    assert.strictEqual(t.argv().length, 3, 'no second clear');
+  } finally { rm(t.sb); }
+});
+
+test('confirmed machine handoff does not silence a NEW fire of the same tier', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: t.sb.work });
+    spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'seed'], { cwd: t.sb.work });
+    fs.writeFileSync(path.join(t.sb.work, 'dirty.txt'), 'uncommitted\n');
+    t.state('refire');
+    assert.ok(prompts(stop(t.sb, 'refire', t.env)) >= 1, 'first Stop prompts');
+    assert.ok(prompts(stop(t.sb, 'refire', t.env)) >= 1, 'second Stop prompts again');
+    assert.strictEqual(prompts(stop(t.sb, 'refire', t.env)), 0, 'third Stop writes machine handoff');
+    assert.strictEqual(t.argv().length, 3, 'first handoff clears');
+    // Same tier fires again, newer than the confirmed note (context still over threshold).
+    const statePath = path.join(t.sb.stateDir, 'refire.json');
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    st.landFire.t2 = { at: Date.parse(st.machineHandoff.at) + 50, thr: 150000, blocks: 0 };
+    delete st.landFire.t2.done;
+    fs.writeFileSync(statePath, JSON.stringify(st));
+    const r = stop(t.sb, 'refire', t.env);
+    assert.strictEqual(prompts(r), 0, 're-fire third Stop rewrites machine handoff, no prompt');
+    const st2 = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    assert.strictEqual(st2.machineHandoff.ok, true, 'fresh handoff recorded');
+    assert.strictEqual(st2.machineHandoff.confirmed, true);
+    assert.strictEqual(st2.machineHandoff.attempts, 1, 'attempts restart for the new fire');
+    assert.ok(Date.parse(st2.machineHandoff.at) > Date.parse(st.machineHandoff.at), 'fresh note written for the new fire');
+    assert.strictEqual(t.argv().length, 3, 'clear stays deduplicated within the 10-min window');
+  } finally { rm(t.sb); }
+});
+
+test('three Stops without a fleet seat: machine handoff file written, fourth Stop silent', () => {
+  const sb = sandbox();
+  try {
+    const sid = 'machine-noseat';
+    spawnSync('git', ['init', '-q'], { cwd: sb.work });
+    fs.writeFileSync(path.join(sb.work, 'dirty.txt'), 'uncommitted\n');
+    writeState(sb, sid, { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0 } } });
+    assert.ok(prompts(stop(sb, sid)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(sb, sid)) >= 1, 'second prompt');
+    assert.strictEqual(prompts(stop(sb, sid)), 0, 'third Stop writes machine handoff file');
+    assert.strictEqual(prompts(stop(sb, sid)), 0, 'fourth Stop landed, silent');
+    const st = JSON.parse(fs.readFileSync(path.join(sb.stateDir, `${sid}.json`), 'utf8'));
+    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true);
+    const found = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name.includes(sid)) found.push(f); } };
+    walk(sb.live); walk(sb.runtime);
+    assert.ok(found.length >= 1, 'session handoff file written');
+    const content = found.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    assert.match(content, /fleet|在途/, 'fallback carries in-flight fleet state');
+    assert.match(content, /dirty\.txt/, 'fallback carries git dirty state');
+  } finally { rm(sb); }
+});
+
+test('machine handoff write fails: bounded retries, then exhaustion takes the clear path', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const blocker = path.join(t.sb.work, 'blocker-file');
+    fs.writeFileSync(blocker, 'not a directory');
+    const badEnv = { ...t.env, AUTOPILOT_HANDOFF_ROOT: blocker };
+    t.state('fail-machine');
+    assert.ok(prompts(stop(t.sb, 'fail-machine', t.env)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(t.sb, 'fail-machine', t.env)) >= 1, 'second prompt');
+    const attempts = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'fail-machine.json'), 'utf8')).machineHandoff;
+    for (let i = 1; i <= 3; i++) {
+      const r = stop(t.sb, 'fail-machine', badEnv);
+      assert.strictEqual(prompts(r), 0, `failed attempt ${i}: no prompt`);
+      assert.strictEqual(attempts().attempts, i, `attempt ${i} recorded`);
+      assert.strictEqual(attempts().ok, false);
+      assert.strictEqual(t.argv().length, 0, `attempt ${i}: no clear yet`);
+    }
+    const r = stop(t.sb, 'fail-machine', badEnv);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(attempts().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
+});
+
+test('machine handoff written but unconfirmed: later Stop re-checks, confirms, then clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    // Fire in the future: the machine note's ts is always older, so noteCovers never confirms.
+    const future = Date.now() + 3600_000;
+    writeState(t.sb, 'unconfirmed', { calls: 1, lastContext: 200000, landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    assert.ok(prompts(stop(t.sb, 'unconfirmed', t.env)) >= 1, 'first prompt');
+    assert.ok(prompts(stop(t.sb, 'unconfirmed', t.env)) >= 1, 'second prompt');
+    const r3 = stop(t.sb, 'unconfirmed', t.env);
+    assert.strictEqual(prompts(r3), 0, 'third Stop writes machine handoff');
+    let mh = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'unconfirmed.json'), 'utf8')).machineHandoff;
+    assert.strictEqual(mh.ok, true, 'write succeeded');
+    assert.strictEqual(mh.confirmed, false, 'same-Stop re-check did not confirm');
+    assert.strictEqual(t.argv().length, 0, 'no clear while unconfirmed');
+    // Fire moves into the past (e.g. re-recorded): the next Stop must re-check and clear, not return on ok.
+    const file = path.join(t.sb.stateDir, 'unconfirmed.json');
+    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+    st.landFire.t2.at = 1000;
+    fs.writeFileSync(file, JSON.stringify(st));
+    const r4 = stop(t.sb, 'unconfirmed', t.env);
+    assert.strictEqual(prompts(r4), 0, 're-check Stop: no prompt');
+    const st2 = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.strictEqual(st2.landFire.t2.done, true, 'fire closed by the clear');
+    assert.strictEqual(t.argv().length, 3, 'later Stop takes the clear path instead of returning on ok');
+  } finally { rm(t.sb); }
+});
+
+test('machine handoff written but never confirmed: bounded re-checks, exhaustion clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const future = Date.now() + 3600_000;
+    writeState(t.sb, 'never-confirmed', { calls: 1, lastContext: 200000, landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    stop(t.sb, 'never-confirmed', t.env);
+    stop(t.sb, 'never-confirmed', t.env);
+    const mh = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'never-confirmed.json'), 'utf8')).machineHandoff;
+    stop(t.sb, 'never-confirmed', t.env); // write, attempts 1, unconfirmed
+    assert.strictEqual(mh().attempts, 1);
+    assert.strictEqual(mh().confirmed, false);
+    stop(t.sb, 'never-confirmed', t.env); // re-check, attempts 2
+    assert.strictEqual(mh().attempts, 2);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    stop(t.sb, 'never-confirmed', t.env); // re-check, attempts 3
+    assert.strictEqual(mh().attempts, 3);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    const r = stop(t.sb, 'never-confirmed', t.env);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(mh().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
+});
+
+test('legacy machineHandoff ok:true without confirmed: re-checks bounded, exhaustion clears', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    const future = Date.now() + 3600_000;
+    // State as written by the pre-confirmed version: ok:true, no confirmed / attempts / seat.
+    writeState(t.sb, 'legacy-ok', { calls: 1, lastContext: 200000, tierPrompted: { t2: 2 },
+      machineHandoff: { tier: 't2', at: new Date().toISOString(), ok: true },
+      landFire: { t2: { at: future, thr: 150000, blocks: 0 } } });
+    const mh = () => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'legacy-ok.json'), 'utf8')).machineHandoff;
+    stop(t.sb, 'legacy-ok', t.env); // must re-check, not return on ok
+    assert.strictEqual(mh().attempts, 1, 'legacy ok without confirmed re-checks');
+    stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(mh().attempts, 2);
+    stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(mh().attempts, 3);
+    assert.strictEqual(t.argv().length, 0, 'no clear before exhaustion');
+    const r = stop(t.sb, 'legacy-ok', t.env);
+    assert.strictEqual(prompts(r), 0, 'exhausted Stop: no prompt');
+    assert.strictEqual(mh().exhausted, true, 'exhaustion recorded');
+    assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
+  } finally { rm(t.sb); }
+});

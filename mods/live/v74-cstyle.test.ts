@@ -1,4 +1,5 @@
 import { test, expect, mock } from 'claude-code/testing'
+import { mountSurface, hotkeyOn, cardPos } from './dock-twin.testkit'
 
 const walk = n => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(walk) : [n, ...walk(n.children)]
 const text = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(text).join('') : n?.props?.width === 0 || n?.props?.height === 0 ? '' : text(n?.children ?? [])
@@ -39,8 +40,8 @@ const longCards = [
   },
 ]
 
-async function host($, on, opts: { cols?: number; rows?: number; store?: Map<string, unknown>; cards?: typeof longCards; style?: 'C' | 'D' } = {}) {
-  const cols = opts.cols ?? 209
+async function host($, on, opts: { cols?: number; rows?: number; store?: Map<string, unknown>; cards?: typeof longCards; style?: 'C' | 'D'; dock?: boolean } = {}) {
+  const cols = opts.cols ?? 199
   const rows = opts.rows ?? 50
   const maxRows = Math.min(rows - 16, 34)
   const store = opts.store ?? new Map<string, unknown>()
@@ -99,20 +100,13 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
   let band
   const draw = async () => {
     if (band) await band.unmount()
-    band = await $.ui.mount({
-      plugin: 'autopilot',
-      surface: 'terminal',
-      component: 'AbovePrompt',
-      requestId: 'above-prompt',
-      props: { bodyColumns: cols, maxRows },
-      viewport: { columns: cols, rows, isFullscreen: true },
-    })
+    band = await mountSurface($, { dock: opts.dock === true, cols, maxRows, rows })
     return await band.drawn()
   }
 
   const key = async letter => {
     const tree = await draw()
-    const button = walk(tree).find(n => n.type === 'Button' && n.props?.hotkey === letter)
+    const button = await hotkeyOn(band, letter)
     expect(button !== undefined, 'registered hotkey ' + letter).toBe(true)
     await band.press({ key: button.props.key })
     await clock.advance(50)
@@ -148,14 +142,17 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
   }
 }
 
+// 01MB34RQ: what the person does (scroll, switch, pick, reload) is asked of the box (199 columns) and of the right-side Pane (209)
+const TWINS = [{ tag: ' (box 199)', opts: {}, at: { component: 'AbovePrompt', requestId: 'above-prompt' } }, { tag: ' (dock)', opts: { dock: true, cols: 209 }, at: { component: 'Pane', requestId: 'autopilot-live' } }] as const
+
 // One host() per test: hooks (mock.clock, on(...)) may only register before the first $ call,
 // so the style-D and style-C passes at one size are separate tests (B120 dropped the v toggle).
-test('c-style: 209x50 defaults to style D with the card header', async ($, on) => {
+test('c-style: 199x50 defaults to style D with the card header', async ($, on) => {
   // Panefix2: the default is D — the two-column head carries the count and the
   // long background scrolls in the right column (the scroll ladder names it).
-  const h = await host($, on, { cols: 209, rows: 50 })
+  const h = await host($, on, { cols: 199, rows: 50 })
   const drawn = text(await h.draw())
-  expect(drawn).toContain('卡 #01 / 3')
+  expect(cardPos(drawn)).toBe('卡 #01 / 3')
   expect(drawn, 'the scrollable D body names its unseen rows').toContain('下面還有')
   await h.close()
 })
@@ -170,11 +167,11 @@ test('c-style: 120x30 defaults to style D with the card header', async ($, on) =
   await h.close()
 })
 
-test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+test('c-style: 199x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
   // Panewidth 1223: stored C only keeps the single-card draw at short heights
   // with the background open; at 209x50 the two-column head carries the count
   // and the right column scrolls the long background (options below the fold).
-  const c = await host($, on, { cols: 209, rows: 50, style: 'C' })
+  const c = await host($, on, { cols: 199, rows: 50, style: 'C' })
   const styleC = text(await c.draw())
   expect(styleC).toContain('卡 #01 / 3')
   expect(styleC).toContain('Which approach should we take for the migration?')
@@ -199,17 +196,19 @@ test('c-style: 120x30 shows question, all options, recommendation, count, 1-line
   await c.close()
 })
 
-test('c-style: v is not a hotkey; a stored C still draws after restart', async ($, on) => {
+for (const w of TWINS) {
+test('c-style: v is not a hotkey; a stored C still draws after restart' + w.tag, async ($, on) => {
   const store = new Map<string, unknown>([['decide.style', 'C']])
-  const h = await host($, on, { store })
+  const h = await host($, on, { ...w.opts, store })
   const tree = await h.draw()
-  expect(text(tree)).toContain('卡 #01 / 3')
+  expect(cardPos(text(tree))).toBe('卡 #01 / 3')
   expect(walk(tree).some(n => n.type === 'Button' && n.props?.hotkey === 'v')).toBe(false)
   await h.restart()
-  expect(text(await h.draw())).toContain('卡 #01 / 3')
+  expect(cardPos(text(await h.draw()))).toBe('卡 #01 / 3')
   expect(store.get('decide.style')).toBe('C')
   await h.close()
 })
+}
 
 test('c-style: e expands background with scroll, Esc returns to card', async ($, on) => {
   const h = await host($, on, { style: 'C' })
@@ -231,25 +230,30 @@ test('c-style: e expands background with scroll, Esc returns to card', async ($,
   await h.close()
 })
 
-test('c-style: j/k switches cards and a/b/c picks option', async ($, on) => {
-  const h = await host($, on, { style: 'C' })
+for (const w of TWINS) {
+test('c-style: j/k switches cards and a/b/c picks option' + w.tag, async ($, on) => {
+  const h = await host($, on, { ...w.opts, style: 'C' })
   const card2 = text(await h.key('j'))
-  expect(card2).toContain('卡 #02 / 3')
+  expect(cardPos(card2)).toBe('卡 #02 / 3')
   const picked = text(await h.key('b'))
-  expect(picked).toContain('卡 #02 / 3 · → b')
+  if (w.opts.dock !== true) expect(picked).toContain('卡 #02 / 3 · → b')
+  else { expect(cardPos(picked)).toBe('卡 #02 / 3'); expect(picked).toContain('已選 b') }
   const card1 = text(await h.key('k'))
-  expect(card1).toContain('卡 #01 / 3')
+  expect(cardPos(card1)).toBe('卡 #01 / 3')
   await h.close()
 })
+}
 
-test('dual-pane: j and k switch cards like n and p', async ($, on) => {
-  // Panewidth 1223: 209 cols draws the two-column head (卡 #01 / 3); j/k switch cards.
-  const h = await host($, on)
-  expect(text(await h.draw())).toContain('卡 #01 / 3')
-  expect(text(await h.key('j'))).toContain('卡 #02 / 3')
-  expect(text(await h.key('k'))).toContain('卡 #01 / 3')
+for (const w of TWINS) {
+test('dual-pane: j and k switch cards like n and p' + w.tag, async ($, on) => {
+  // Panewidth 1223: 199 cols draws the two-column head (卡 #01 / 3); j/k switch cards.
+  const h = await host($, on, w.opts)
+  expect(cardPos(text(await h.draw()))).toBe('卡 #01 / 3')
+  expect(cardPos(text(await h.key('j')))).toBe('卡 #02 / 3')
+  expect(cardPos(text(await h.key('k')))).toBe('卡 #01 / 3')
   await h.close()
 })
+}
 
 test('c-style: Esc focus event closes expanded background without changing card', async ($, on) => {
   const h = await host($, on, { style: 'C' })
@@ -281,7 +285,7 @@ test('c-style: options and note sit at bottom of body', async ($, on) => {
       ],
     },
   ]
-  const h = await host($, on, { cols: 209, rows: 50, style: 'C', cards: shortCards })
+  const h = await host($, on, { cols: 199, rows: 50, style: 'C', cards: shortCards })
   const t = text(await h.draw())
   const bg = t.indexOf('背景')
   const firstOpt = t.indexOf('First Choice')

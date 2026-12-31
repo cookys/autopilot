@@ -6,6 +6,7 @@ model: haiku
 omitClaudeMd: true
 ---
 
+
 # Probe — Read-only Fact Finder
 
 ## 硬邊界

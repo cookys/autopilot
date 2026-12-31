@@ -281,11 +281,11 @@ assert_contains "$AUTONOMOUS_BUILD_OUT" '"effective_profile": "autonomous"' "aut
 
 CATALOG_OUT="$(node "$BUILD_CLI" catalog --check --repo "$REPO_ROOT" 2>&1)"; CATALOG_EXIT=$?
 assert_exit_code "$CATALOG_EXIT" 0 "current inventory derives from the immutable P0 baseline"
-assert_contains "$CATALOG_OUT" '"canonical_rules": 348' "profile catalog accounts for every canonical rule"
-assert_eq "$(jq '.mappings | length' "$REPO_ROOT/profiles/rule-migration.json")" "348" \
+assert_contains "$CATALOG_OUT" '"canonical_rules": 347' "profile catalog accounts for every canonical rule"
+assert_eq "$(jq '.mappings | length' "$REPO_ROOT/profiles/rule-migration.json")" "347" \
   "every canonical rule has one content-addressed migration row"
 assert_eq "$(jq '[.mappings[].rule_id] | unique | length' \
-  "$REPO_ROOT/profiles/rule-migration.json")" "348" \
+  "$REPO_ROOT/profiles/rule-migration.json")" "347" \
   "rule migration identifiers are unique"
 
 P2_OUT="$(node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'
@@ -554,13 +554,14 @@ assert.deepEqual(
     'bash-workdir-prefix',
     'bg-quiet-sweep',
     'design-quality',
+    'fleet-task-now',
     'session-poll-warn',
     'waiting-on-remind',
   ],
 );
 assert.deepEqual(
   autonomousBundle.hooks.guidance_hooks,
-  ['bash-workdir-prefix', 'bg-quiet-sweep', 'session-poll-warn', 'waiting-on-remind'],
+  ['bash-workdir-prefix', 'bg-quiet-sweep', 'fleet-task-now', 'session-poll-warn', 'waiting-on-remind'],
 );
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('commit-secret-scan'), true);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('session-start'), false);

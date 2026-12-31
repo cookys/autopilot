@@ -127,7 +127,21 @@
     "score-gdorm.js",
     "arms/gdorm",
     "run-skill-onoff-eval-gdorm.sh",
-    "run-skill-onoff-matrix-gdorm.sh"
+    "run-skill-onoff-matrix-gdorm.sh",
+    "lib/transcript-query.js"
+  ],
+  "closure_roots": [
+    "prereg/gdorm.json",
+    "lib-gdorm",
+    "tasks/gdorm-tree",
+    "tasks/gdorm-qcpanel",
+    "tasks/gdorm-archive",
+    "run-gdorm-campaign.js",
+    "score-gdorm.js",
+    "arms/gdorm",
+    "run-skill-onoff-eval-gdorm.sh",
+    "run-skill-onoff-matrix-gdorm.sh",
+    "lib/transcript-query.js"
   ],
   "freeze_packs": [
     "ceo-agent-gdorm-base778",

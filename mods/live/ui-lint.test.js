@@ -224,9 +224,9 @@ test('scan-level control: one violation planted in a copy of viewer/pane.tsx is 
     ]
     for (const [name, rule, except, from, to] of rows) {
       fs.writeFileSync(target, clean)
-      assert.deepEqual(scanMods(rule, except, tmp), [], name + ': the unplanted copy is clean')
+      assert.deepEqual(scanMods(rule, except, tmp).filter(outsideDockCells), [], name + ': the unplanted copy is clean')
       fs.writeFileSync(target, clean.replace(from, to))
-      const found = scanMods(rule, except, tmp)
+      const found = scanMods(rule, except, tmp).filter(outsideDockCells)
       assert.ok(found.length > 0 && found.every(x => x.startsWith('viewer/pane.tsx ')), name + ': ' + JSON.stringify(found))
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
@@ -248,6 +248,8 @@ test('L8 control: a planted theme-key literal in the real viewer sources is repo
 const BG_RE = /\b(backgroundColor|inverse)\b/
 const BOLD_ANY = /\bbold\s*[:=]|<(Text|Button|Box)[^>]*\sbold(\s|>|\/)/
 const BOLD_FILES = ['live/ui.ts', 'live/model.ts', 'tux/strip.ts']
+// 01MB34RQ: the docked panel's drawing layer names text, fg and bg per cell (dock/types.ts), so a design can be swapped as one file. Exempt: the files under live/dock/ and ui.ts cellProps, nothing else.
+const outsideDockCells = x => !(x.startsWith('live/dock/') || (x.startsWith('live/ui.ts ') && /cellProps|backgroundColor: c\.bg/.test(x)))
 // BL-0210: BOLD_ANY is per line, so a bare `bold` attribute that JSX wraps onto its own line escapes it. This scanner reads each <Text|Button|Box opening tag across lines (brace depth and
 // quotes tracked, so `{...}` expressions, strings and comments never count) and reports a `bold` attribute written at the tag's own level. Same whitelist as BOLD_ANY: callers pass BOLD_FILES as the except list.
 const boldTagHits = src => {
@@ -269,7 +271,7 @@ const boldTagHits = src => {
 const boldHits = src => [...new Set([...hits(src, BOLD_ANY), ...boldTagHits(src)])].sort((a, b) => parseInt(a) - parseInt(b))
 test('L1b/L9: no mod source sets a background or inverse, and no mod source but live ui.ts and live model.ts sets bold', () => {
   assert.ok(modSources().includes('viewer/pane.tsx'), 'the scan reaches the viewer')
-  assert.deepEqual(scanMods(src => hits(src, BG_RE)).filter(x => !(x.startsWith('live/pane.tsx ') && x.includes('inverse') && x.includes("tl"))), [])
+  assert.deepEqual(scanMods(src => hits(src, BG_RE)).filter(outsideDockCells).filter(x => !(x.startsWith('live/pane.tsx ') && x.includes('inverse') && x.includes("tl"))), [])
   assert.deepEqual(scanMods(boldHits, BOLD_FILES), [])
 })
 test('L1b/L9 control: a bold, a background and an inverse planted in the real viewer sources are each reported (negative control)', () => {

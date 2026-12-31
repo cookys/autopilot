@@ -44,6 +44,7 @@ Codex in this package does not provide `TaskCreate`, `TaskUpdate`, `TaskStop`, n
 branch/session, or a replacement graph. If an exact mapping is unavailable, stop with the existing
 precondition or abort receipt; do not invent another lifecycle authority.
 
+
 # finish-flow — the `finish` node checklist
 
 **Purpose**: closing is multi-step. Work the checklist rows that apply to the session's size, in order, then

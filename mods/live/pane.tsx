@@ -163,14 +163,14 @@ export type PageView = { focus: number; expanded: boolean; folded?: boolean }
 // view: focus index + expanded flag per page id (fleet, quota, spend); decide: the 待決 page's nav; onPress gets a Seg `press` that is not a tab switch (fleet:see:, fleet:fold, fill:...); onKey gets a page-local key (the host has no raw key hook: the keys are hidden hotkey Buttons); epoch rotates Button keys after a dock <-> inline move (B56)
 // the screen-order rank of every Button the framed page drew (`card:N`, `p:row:col`): the ring's step direction is read from it (register.ts, ui.focus)
 export const paneRank = new Map<string, number>()
-export type FramePane = { wide?: { model: PaneModel; onPage: (n: number) => void; onKey: (key: string) => void }; pendingScroll?: PageCtx['pendingScroll']; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; pages: readonly Page[]; pageId?: PageId; onPage?: (id: PageId) => void; console: ConsoleSnapshot | null; nowMs: number; rows: number; maxRows?: number; bodyColumns?: number; scroll?: number; onScroll?: (to: number) => void; onWindow?: (page: PageId, w: BodyWindow) => void; view?: Record<string, PageView>; decide?: DecideNav; v74?: V74Ctx; v74Box?: true; dockWide?: true; askRows?: readonly Row[]; onPress?: (id: string) => void; onKey?: (k: KeyAction) => void; onText?: (v: string) => void; epoch?: number; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; others?: OthersView | null }
+export type FramePane = { wide?: { model: PaneModel; onPage: (n: number) => void; onKey: (key: string) => void }; pendingScroll?: PageCtx['pendingScroll']; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; pages: readonly Page[]; pageId?: PageId; onPage?: (id: PageId) => void; console: ConsoleSnapshot | null; nowMs: number; rows: number; maxRows?: number; bodyColumns?: number; scroll?: number; onScroll?: (to: number) => void; onWindow?: (page: PageId, w: BodyWindow) => void; view?: Record<string, PageView>; decide?: DecideNav; v74?: V74Ctx; v74Box?: true; dockWide?: true; askRows?: readonly Row[]; onPress?: (id: string) => void; onKey?: (k: KeyAction) => void; onText?: (v: string) => void; sink?: { line: string; close: () => void }; epoch?: number; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; others?: OthersView | null }
 const COMMON_KEYS: Record<string, KeyAction> = { z: { kind: 'fold' } } // the host takes a digit or a lowercase letter as a hotkey: Space is z here. j / k (next / previous card) are carried by the `[j] [k]` hint Buttons of the 待決 action row
 const CARD_KEYS: Record<string, KeyAction> = { a: { kind: 'pick', index: 0 }, b: { kind: 'pick', index: 1 }, c: { kind: 'pick', index: 2 } }
 const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick', index: 3 }, e: { kind: 'expand' }, j: { kind: 'move', by: 1 }, k: { kind: 'move', by: -1 }, m: { kind: 'note' }, s: { kind: 'submit' }, u: { kind: 'undo' }, f: { kind: 'fill' } }
 // o acts on the focused (▸) row: quota shows / hides that pool's seats. decide has no o (a-e pick there); now has no focused row yet, so o is not bound there
 const OPEN_KEY: Record<string, KeyAction> = { o: { kind: 'open' } }
 const ASK_KEYS: Record<string, KeyAction> = { j: { kind: 'ask_move', by: 1 }, k: { kind: 'ask_move', by: -1 } }
-const pageKeys = (id: string): Record<string, KeyAction> =>
+export const pageKeys = (id: string): Record<string, KeyAction> =>
   (id === 'decide' ? { ...COMMON_KEYS, ...DECIDE_KEYS } : id === 'ask' ? { ...COMMON_KEYS, ...ASK_KEYS } : id === 'todo' ? { ...COMMON_KEYS, ...CARD_KEYS } : id === 'fleet' ? {} : id === 'quota' ? { ...COMMON_KEYS, ...OPEN_KEY } : id === 'review' ? { ...COMMON_KEYS, a: { kind: 'kreview', verdict: 'approved' }, x: { kind: 'kreview', verdict: 'rejected' } } : COMMON_KEYS) // v7.4 S8: the 艦隊 page is a plain list with no action rows, so it binds nothing (no fold, no see, no fill)
 // every hotkey a framed page binds (f on fleet / quota is the page's own fill action): a visible `[x]` key hint must be one of these (frame.test.ts)
 export const pageHotkeys = (id: string): string[] => [...Object.keys(pageKeys(id)), ...(id === 'quota' ? ['f'] : [])]
@@ -241,8 +241,9 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const effActs = avail - Math.min(Math.max(1, firstActs), avail) <= 4 ? countActs(drawn.render({ ...ctx, shortBody: true }).actions) : Math.max(firstActs, unfold === undefined ? 0 : countActs(unfold(ctx).actions))
   const actionCount = Math.max(0, Math.min(effActs, avail))
   const press = (id: string) => { frame.onPress?.(id) }
-  const noteAt = page.id === 'decide' && frame.decide?.textMode === true && el.Input !== undefined ? rows.length - stripCount - 1 : -1
-  const typing = frame.decide?.textMode === true // while a note is typed the Input owns every key: the strip binds no digit and no hint binds a letter
+  const sink = page.id === 'decide' && frame.decide?.textMode !== true ? frame.sink : undefined
+  const noteAt = page.id === 'decide' && (frame.decide?.textMode === true || sink !== undefined) && el.Input !== undefined ? rows.length - stripCount - 1 : -1
+  const typing = frame.decide?.textMode === true || sink !== undefined // while a note is typed the Input owns every key: the strip binds no digit and no hint binds a letter
   // B120: Enter sends the open answers only when the cursor card already has one. The host gives Enter to the autoFocus Button; no hotkey (a space hotkey is rejected at render).
   // Both faces: on the docked face the inert anchor below yields to this Button, or Enter would land on the anchor's no-op there (reviewer MUST-FIX, fleet 01M8MD4T).
   const submitFocus = page.id === 'decide' && !typing && cursorHasAnswer(frame)
@@ -260,6 +261,8 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const drawRow = (r: Row, i: number) => {
     if (i === noteAt && el.Input !== undefined) {
       const Input = el.Input
+      // the sink: what is typed is never stored and never reaches the prompt; Enter or the button leaves
+      if (sink !== undefined) return <Box key={'f' + i}><Text wrap="truncate">{sink.line + ' '}</Text><Input key="v74-note" placeholder="" value="" onInput={() => {}} onSubmit={() => sink.close()} autoFocus />{Button === undefined ? null : <Button key={'note:cancel' + ep} plain onPress={() => sink.close()}><Text>{t('page.decide.act_cancel')}</Text></Button>}</Box>
       return <Box key={'f' + i}><Input key="v74-note" placeholder={t('page.decide.act_text')} value={frame.decide?.textBuf ?? ''} onInput={(v: string) => frame.onText?.(v)} onSubmit={() => frame.onKey?.({ kind: 'text_save' })} autoFocus />{Button === undefined ? null : <Button key={'note:cancel' + ep} plain onPress={() => frame.onKey?.({ kind: 'text_cancel' })}><Text>{t('page.decide.act_cancel')}</Text></Button>}</Box>
     }
     const isStrip = i >= rows.length - stripCount + 1 // tab buttons only (not the border row above)
@@ -336,7 +339,23 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
       // draws no [u] hint Button, so the key was handed to the prompt and the answer went out.
       ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0], ['u', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
-    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...scrollHot] : null}</Box>
+    // 01MB34RQ: the dock's send key. A letter with no Button in the Pane is typed into the prompt box, so s - the key the
+    // person sends with (keys.ts: the same submit as Enter) - needs its own; it takes the send row's path and its guards.
+    const docked = i === rows.length - 1 && !typing && !box && Button !== undefined && frame.pendingScroll !== undefined && frame.v74 !== undefined
+    const sendHot = docked && page.id === 'decide' && !used.has('s')
+      ? [<Box key={'hk:s'} width={0} height={0} overflow="hidden"><Button key={'pn:s' + ep} plain hotkey="s" onPress={() => press('submit')}>s</Button></Box>]
+      : []
+    // 01MB34RQ: the hint names w for folding the panel; without a Button here the letter went into the prompt box
+    const foldHot = docked && !used.has('w')
+      ? [<Box key={'hk:w'} width={0} height={0} overflow="hidden"><Button key={'pn:w' + ep} plain hotkey="w" onPress={() => frame.onKey?.({ kind: 'toggle_expand' })}>w</Button></Box>]
+      : []
+    // 01MB34RQ: a sent or counting-down card draws no option Button (nor does a letter past its last option), and the host types an
+    // unbound letter into the prompt box, taking the keyboard with it. The boxed frame binds these on its bottom border; so does the dock.
+    // Only where the card list is drawn: with no list read (decide null) the page is the "see the band" pointer and binds no card letter (W3).
+    const cardHot = docked && page.id === 'decide' && frame.v74?.decide !== null
+      ? (['a', 'b', 'c', 'd', 'e'] as const).filter(l => !used.has(l)).map(l => <Box key={'ck:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l} onPress={() => frame.onKey?.(keys[l])}>{l}</Button></Box>)
+      : []
+    return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...sendHot, ...foldHot, ...cardHot, ...scrollHot] : null}</Box>
   }
   if (!box) return <Box {...(epoch > 0 ? { key: 'frame:' + epoch } : {})} flexDirection="column" height={frame.rows}>{rows.map(drawRow)}</Box>
   const rule = GLYPHS.structure.rule
@@ -368,7 +387,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const actStart = rows.length - stripCount - actionCount
     const bodyPart = innerEntries.filter(e => e.idx < actStart)
     const actPart = innerEntries.filter(e => e.idx >= actStart)
-    while (bodyPart.length > 0 && bodyPart.length + actPart.length > 2 && bodyPart[bodyPart.length - 1].r.every(s => s.text.trim() === '')) {
+    while (bodyPart.length > 0 && bodyPart.length + actPart.length > 2 && bodyPart[bodyPart.length - 1].idx !== noteAt && bodyPart[bodyPart.length - 1].r.every(s => s.text.trim() === '')) {
       bodyPart.pop()
     }
     innerEntries = [...bodyPart, ...actPart]
@@ -398,7 +417,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const btn = Button === undefined ? label : <Button key={'tab:' + tb.id + ep} plain {...(V74_TAB_HOTKEYS ? { hotkey: tb.key } : {})} {...(land ? { autoFocus: true } : {})} onPress={choose}>{label}</Button>
     return <Box key={'tb' + j}>{j === 0 ? null : <Text>{' '.repeat(TAB_GAP)}</Text>}{btn}</Box>
   })
-  const hidden = Button === undefined || frame.decide?.textMode === true ? [] : [
+  const hidden = Button === undefined || typing ? [] : [
     ...tabItems.map((tb, j) => {
       const choose = () => (frame.onPage !== undefined ? frame.onPage(tb.id as PageId) : onTab(PAGE_TAB[tb.id]))
       return <Box key={'hk' + j} width={0} height={0} overflow="hidden"><Button key={'hotkey:' + tb.key + ep} plain hotkey={tb.key} onPress={choose}>{tb.key}</Button></Box>

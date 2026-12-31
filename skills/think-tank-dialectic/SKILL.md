@@ -6,6 +6,7 @@ description: >
   think-tank shows LOW consensus. Not for: everyday scope or reversible tasks (→ think-tank), tech selection (→ survey).
 ---
 
+
 # Think Tank Dialectic — Hegelian Deliberation
 
 ## Dispatch Chains (auto-injected)

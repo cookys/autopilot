@@ -710,6 +710,11 @@
    "path": "platforms/codex/plugin/scripts/cleanup-orphan-worktrees.test.py",
    "category": "email",
    "reason": "codex mirror of scripts/cleanup-orphan-worktrees.test.py"
+  },
+  {
+   "path": "evals/agent-roles/foreman-slim-seat-table.md",
+   "category": "host",
+   "reason": "seat readiness table: fleet directory seat addresses (namespace prefixes) are the subject under test; no personal data, source blob 8e6a9eb1"
   }
  ]
 }

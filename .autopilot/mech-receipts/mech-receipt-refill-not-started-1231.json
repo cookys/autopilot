@@ -1,0 +1,57 @@
+{
+  "plan": "autopilot:project/plans/2026-12-31-refill-not-started-1231.md@dfe0ecdb606c5dbc49f822ab907db1052ba6b137#refill-not-started-1231",
+  "plan_base_sha": "dfe0ecdb606c5dbc49f822ab907db1052ba6b137",
+  "trio_artifact": "trio-refill-not-started-1231.json",
+  "pm_ruling": "01MB414EECN236CH462WK6124J",
+  "note": "PM ruling 01MB414EECN236CH462WK6124J: one single-seat SHIP-AS-IS review (of c00dda156cd9b7ddafdc847fe2286793e92f0557) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "refill-not-started-1231",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c00dda156cd9b7ddafdc847fe2286793e92f0557",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the supplied claim-release, admission-refusal, malformed-record and test changes; evidence=refusal releases as not_started and prints available reasons, while malformed records are skipped only when old, nonempty and unrelated by filename and content; the added tests cover refusal followed by a start and recent, old-unrelated and old-related records; conclusion=no reachable MUST-FIX is demonstrated by the supplied diff; tests were not run and unchanged outcome readers and mirrors were not supplied",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-0pKtla",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "54e8e6187bd01f073f37f997d0bb6e0a9b830ced802dbc7d7c22bf0620fa11a7",
+      "head_sha": "c00dda156cd9b7ddafdc847fe2286793e92f0557",
+      "read_sha": "c00dda156cd9b7ddafdc847fe2286793e92f0557",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "265f4313da04b5cbc47856a1b3a5a3f2de07af24",
+      "after": "c693d9e0ea17a89c641e48ccf46fbea369505e96"
+    },
+    {
+      "path": "scripts/refill-claim.sh",
+      "mode": "100755",
+      "before": "64f3ce8c260a8fc48d61cbc2a49fa495fd549e50",
+      "after": "7c25deb6248e88cf59c4191e2a830aa3913619f3"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "53216b094378f071a9cb0609261d67ec4ee39541",
+      "after": "d8e33c88eae897bcd3c6303429fbade45575bf99"
+    }
+  ]
+}

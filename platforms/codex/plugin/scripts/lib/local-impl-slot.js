@@ -9,7 +9,10 @@
 // local_output_reserve_tokens via configPath.
 // AUTOPILOT_LOCAL_SLOTS_CMD, including an empty string, replaces the config command.
 // AUTOPILOT_LOCAL_SLOTS_URL, including an empty string, replaces config local_slots_url.
-// No command: HTTP GET <origin>/v1/local/slots (origin from qwen_local), 2s, no token.
+// No command: HTTP GET <origin>/v1/local/slots (origin from qwen_local), 2s, carrying the
+// endpoint's key (Bearer + x-api-key) — the key-carrying read is primary so an auth-gated
+// gateway answers it (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (B); the key value never leaves
+// the process).
 // Tokenless plaintext-private endpoints use GET /v1/models for health, rotating across healthy endpoints via the shared round-robin state file.
 // Token-backed endpoints acquire a gateway lease.
 // --switch-engine --model <id> --endpoint <ep> [--size S|M|...]: free-slot pre-check for an
@@ -220,7 +223,19 @@ function endpointInfo(env, endpoint = 'qwen_local') {
     const o = JSON.parse(line);
     const meta = endpointFileMeta(env, endpoint);
     if (meta.rejected) return { ready: false, baseUrl: '', tokenEnv: '', rejected: true, error: meta.error };
-    return { model: meta.model || endpoint.replace(/_local$/, ''),
+    // Default model precedence: explicit _MODEL (env / endpoints file) > the registry's
+    // first expected_model for this endpoint > family token. The registry order is the
+    // endpoint's own declaration of which served id to prefer, so a gateway that still
+    // lists a drained legacy alias first in /v1/models does not make the probe send it
+    // (probeLocalHealth keeps the configured id when listed). Unreadable registry: fall
+    // back to the family token, exactly as before.
+    let registryModel = '';
+    try {
+      const doc = require('./local-model-names').load();
+      const list = doc && doc.endpoint_meta && doc.endpoint_meta[endpoint] && doc.endpoint_meta[endpoint].expected_models;
+      if (Array.isArray(list) && typeof list[0] === 'string' && list[0]) registryModel = list[0];
+    } catch { /* registry unreadable: family token below */ }
+    return { model: meta.model || registryModel || endpoint.replace(/_local$/, ''),
       health: !o.token_present && (o.transport_security === 'plaintext_private' ||
         (o.transport_security === 'loopback' && meta.transport === 'plaintext-private')),
       ready: !!(o && o.ready === true), baseUrl: o && typeof o.base_url === 'string' ? o.base_url : '', tokenEnv: o && typeof o.token_env === 'string' ? o.token_env : '' };
@@ -629,7 +644,22 @@ async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS, e
   // otherwise the first served id, so a renamed model file does not take the slot down.
   const ids = Array.isArray(models) ? models.map(m => m?.id).filter(id => typeof id === 'string' && id) : [];
   if (ids.length === 0) return { error: 'model_missing' };
-  return { status: result.status, model: ids.includes(info.model) ? info.model : ids[0] };
+  if (ids.includes(info.model)) return { status: result.status, model: info.model };
+  // Configured id not listed: keep the family token when the gateway serves it
+  // (the pre-registry fallback), then any registry expected_model the gateway
+  // serves, and only then the first served id — so a drained legacy alias that
+  // merely happens to be listed first does not win over the endpoint's declared
+  // names, while an endpoint whose registry ids are all absent still answers.
+  const family = endpoint ? endpoint.replace(/_local$/, '') : '';
+  if (family && ids.includes(family)) return { status: result.status, model: family };
+  try {
+    const doc = require('./local-model-names').load();
+    const list = doc && doc.endpoint_meta && doc.endpoint_meta[endpoint] && doc.endpoint_meta[endpoint].expected_models;
+    if (Array.isArray(list)) {
+      for (const id of list) if (typeof id === 'string' && ids.includes(id)) return { status: result.status, model: id };
+    }
+  } catch { /* registry unreadable: first served id below */ }
+  return { status: result.status, model: ids[0] };
 }
 
 function endpointFamily(endpoint, families = LOCAL_FAMILIES) {
@@ -856,7 +886,32 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
 }
 
 async function slotsFromHttp(urlStr, env = process.env, families = LOCAL_FAMILIES) {
-  const res = await httpGet(urlStr, HTTP_TIMEOUT_MS);
+  // The key-carrying read is primary (PM ruling 01MB32HSAFDVT5KP5W6M9Y79KF (B),
+  // Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): an auth-gated gateway answers a
+  // bare GET with 401, so the query carries the endpoint's own key — the
+  // tokenEnv's env value, which stays in this process and is never printed —
+  // plus the seat lane when the endpoint is marked no_token.
+  // Origin gate (review 01MATKAC9X5G9PBB9PMWDXQ44C, MUST-FIX 2): the key
+  // travels ONLY to the endpoint's own origin. The slots URL may come from
+  // AUTOPILOT_LOCAL_SLOTS_URL / local_slots_url — an override can name a
+  // foreign origin, and a Bearer / x-api-key sent there hands the key to it.
+  // A cross-origin URL is queried BARE rather than failed: the read still
+  // answers for an intentionally-different slots service, nothing secret
+  // leaves for the foreign origin, and the baseUrl-derived default URL is
+  // same-origin by construction, so the default path is untouched. Withholding
+  // the key does not withhold trust from the answer either — a bare foreign
+  // body is read exactly like a keyed one; the gate is about the credential,
+  // not the data.
+  const info = endpointInfo(env);
+  const token = info && info.tokenEnv && env[info.tokenEnv] ? String(env[info.tokenEnv]) : '';
+  const lane = info ? probeLaneValue(info.endpoint || '', env) : '';
+  let queryToken = '';
+  if (token && info && info.baseUrl) {
+    try {
+      queryToken = new URL(urlStr).origin === new URL(info.baseUrl).origin ? token : '';
+    } catch { queryToken = ''; }
+  }
+  const res = await httpGet(urlStr, HTTP_TIMEOUT_MS, queryToken, lane);
   if (!res || res.error === 'timeout') return queryFailed('gateway', 'timeout');
   if (res.error) return queryFailed('gateway', 'unreachable');
   if (res.status !== 200) {

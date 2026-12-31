@@ -941,9 +941,16 @@ function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: 
     list.above > 0 ? ctx.t('page.decide.more_up', { n: list.above, arrow: GLYPHS.structure.up }) + ctx.t('shell.scroll_key_up') : '',
     list.below > 0 ? ctx.t('page.decide.more_down', { n: list.below, arrow: GLYPHS.structure.behind }) + ctx.t('shell.scroll_key_down') : '',
   ].filter(Boolean).join('  '))])
-  const win = fixedWindow(full.length, Math.max(1, cardBlock - (full.length > cardBlock ? 1 : 0)), model)
-  const thumb = thumbOf(full.length, win.rows, win.offset)
-  const shown = full.slice(win.offset, win.offset + win.rows).map((row, i) => {
+  // 01MB34RQ: a long background must not push the options out of the window - an option that is not drawn has no hotkey, and
+  // the letter typed for it lands in the prompt box. As in the band box, the options (and what follows them) stay pinned under
+  // the scrolling text; a window too short to hold them all scrolls the whole card as before.
+  const optionsAt = full.length > cardBlock ? full.findIndex(row => row.some(s => s.press === 'key:a')) : -1
+  const pinned = optionsAt > 0 && full.length - optionsAt <= cardBlock - 3 ? full.slice(optionsAt) : []
+  const body = pinned.length > 0 ? full.slice(0, optionsAt) : full
+  const block = cardBlock - pinned.length
+  const win = fixedWindow(body.length, Math.max(1, block - (body.length > block ? 1 : 0)), model)
+  const thumb = thumbOf(body.length, win.rows, win.offset)
+  const shown = body.slice(win.offset, win.offset + win.rows).map((row, i) => {
     if (thumb === null) return row
     const on = i >= thumb.top && i < thumb.top + thumb.len
     return [...row, seg(' '.repeat(Math.max(0, width - row.reduce((n, s) => n + displayWidth(s.text), 0)))), seg(on ? GLYPHS.scrollbar.thumb : GLYPHS.scrollbar.track, { color: on ? PALETTE.here : PALETTE.structure })]
@@ -952,7 +959,7 @@ function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: 
     win.above > 0 ? GLYPHS.structure.up + ' ' + ctx.t('shell.more_up', { n: win.above }) : '',
     win.below > 0 ? GLYPHS.structure.behind + ' ' + ctx.t('shell.more_down', { n: win.below }) : '',
   ].filter(Boolean).join('  '))])
-  return [...queue, ...shown]
+  return [...queue, ...shown, ...pinned]
 }
 // The card at the cursor is the open one, at its own place in the list; every other card keeps its order as one summary row. `collapse` folds the cards before it and the cards after it into
 // one row each (`另有 N 張 · ↑↓ 換張`).

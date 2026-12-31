@@ -35,6 +35,11 @@
  * Node >= 20.10, built-ins only.
  * Fleet binary: PLAN_TO_TASKS_FLEET_BIN (default: `fleet`).
  * PLAN_TO_TASKS_ASSIGNEE (required): address that executes phases; PLAN_TO_TASKS_PARENT (optional): parent task id.
+ * Run-record (PM ruling 01MB00HT0CS4ETQY28QCA86QNG, stopgap B): when a parent is set (--parent or
+ * PLAN_TO_TASKS_PARENT), every phase that would have been dispatched is instead recorded on that
+ * ORIGINAL task with ONE `fleet task progress <parent> running "[run-record] ..."` record — no child
+ * task is opened, and a failed progress write throws (no child fallback). Only when no parent is set
+ * are child tasks dispatched (one reason line on stderr).
  */
 
 const crypto = require('crypto');
@@ -554,6 +559,7 @@ function main() {
       process.stderr.write(`plan-to-tasks: phase ${orphanId} has no acceptance and no dependent deliverable; folded into nothing\n`);
     }
 
+    let announcedNoParent = false; // the no-original-task reason line prints once per run, on the first dispatch
     for (const phase of phases) {
       if (openOnStart && !isStarted(phase)) continue;
       if (!hasAcceptance(phase)) continue; // folded into its host (or into nothing); never gets its own task
@@ -561,6 +567,24 @@ function main() {
 
       const folded = hostFor.get(phase.id) || [];
       const foldedIds = folded.map((id) => byIdMap.get(id).id);
+
+      if (parentId) {
+        // Run-record on the original task (PM ruling 01MB00HT0CS4ETQY28QCA86QNG, stopgap B): ONE
+        // task_progress per phase, never a child task. A failed write throws (record-only path) —
+        // no dispatch fallback.
+        const note = `[run-record] engine=plan-to-tasks run=${phase.id} result=phase_recorded commit=- phase=${phase.id}`;
+        runFleet(fleetBin, ['task', 'progress', parentId, 'running', note]);
+        process.stderr.write(`run-record: wrote task_progress on original task ${parentId}; no child task opened (phase ${phase.id})\n`);
+        phaseToTaskId.set(phase.id, parentId);
+        // Folded phases ride on the original task id (same as the dispatch path's host task ids).
+        for (const foldedId of foldedIds) phaseToTaskId.set(foldedId, parentId);
+        continue;
+      }
+      if (!announcedNoParent) {
+        announcedNoParent = true;
+        process.stderr.write('run-record: no original task found (--parent / PLAN_TO_TASKS_PARENT unset); opening new tasks\n');
+      }
+
       const title = [phase.title, ...folded.map((id) => byIdMap.get(id).title)].join(' + ');
 
       const bodyLines = [
@@ -582,8 +606,9 @@ function main() {
         if (!excluded.has(dep) && !queueDeps.includes(dep)) queueDeps.push(dep);
       }
 
+      // No --parent here: this path runs only when no original task exists (the record branch above
+      // owns the parentId case), so the dispatch opens plain new tasks.
       const args = ['dispatch', assigneeFor(phase.id), '--size', phase.size];
-      if (parentId) args.push('--parent', parentId);
       if (queueDeps.length > 0) {
         args.push('--queue');
         for (const dep of queueDeps) {

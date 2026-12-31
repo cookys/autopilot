@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-31-auto-8m23z174.md@9e9b39a71eec2d4b07a49dc0abf47ccbed2d0220#auto-8m23z174",
+  "plan_base_sha": "9e9b39a71eec2d4b07a49dc0abf47ccbed2d0220",
+  "trio_artifact": "trio-auto-8m23z174.json",
+  "pm_ruling": "01MB4AVW6Q1SEC4FN3ZFX3Z2XR",
+  "note": "PM ruling 01MB4AVW6Q1SEC4FN3ZFX3Z2XR: one single-seat SHIP-AS-IS review (of 4b6e0315be1736efd724abb1e123443d9d637259) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "auto-8m23z174",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4b6e0315be1736efd724abb1e123443d9d637259",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the supplied diff for merge detection, hand-in reminders, branch deletion classification, and changed tests; evidence=merge_sha is checked for target ancestry, ticket prose is excluded from merge detection, reminder lines are excluded from receipt evidence, and tests cover the specified branch wording and off-target merge SHA; conclusion=no in-scope failure is visible in the supplied diff; tests were not run and mirror consistency cannot be verified from the diff alone",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-B5o8B1",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "3b5e22371bf974943d395160249aa5279414b762bf7cc25a5b7a347614888789",
+      "head_sha": "4b6e0315be1736efd724abb1e123443d9d637259",
+      "read_sha": "4b6e0315be1736efd724abb1e123443d9d637259",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/check-fleet-task-merged.js",
+      "mode": "100755",
+      "before": "12f553d97aea56db08452cb0581742334e71bbf1",
+      "after": "33701f088bbf726b6f41f7dfb5ce4471070c5fb6"
+    },
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "c693d9e0ea17a89c641e48ccf46fbea369505e96",
+      "after": "3cd536f6574df6fed062f9da88729729755d78c8"
+    },
+    {
+      "path": "scripts/lib/dispatch-eligibility.js",
+      "mode": "100644",
+      "before": "30d9cd9f837aef3e16a91fdbd1d0fae2cd02d789",
+      "after": "bc618020517b309c6ef094c13d5908ed938b6ecc"
+    },
+    {
+      "path": "scripts/lib/refill-optin.js",
+      "mode": "100644",
+      "before": "fee9bdb47e9e08979d2c8985a1843089f2c52797",
+      "after": "d481a1d13733dc252d4a6af769762d4a65e400a9"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "d8e33c88eae897bcd3c6303429fbade45575bf99",
+      "after": "31cd68474322c25532dcde91eb6511d5ac25acec"
+    }
+  ]
+}

@@ -45,6 +45,9 @@ ENV.GIT_COMMITTER_DATE = '2020-01-01T00:00:00Z';
 // the identity cache is off so every runCli child asks the fake fleet fresh.
 ENV.CLAUDE_CODE_SESSION_ID = 'safe-delete-registered-test';
 ENV.AUTOPILOT_IDENTITY_CACHE = '0';
+// CLI deletes pay the real re-check delay by default; these tests exercise
+// the registered-list logic, not the delay (covered in safe-delete.test.js).
+ENV.AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS = '0';
 for (const k of [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',
@@ -615,10 +618,11 @@ test('registration dying mid-batch: the rest of the batch is not deleted', (t) =
   }));
   const { file, sha16 } = writeList(fx.base, entries);
   const now = Date.now();
-  // approvals ask #1 (batch start) and #2 (before delete 1) are valid; from #3
-  // on the registration reads EXPIRED.
+  // approvals ask #1 (batch start) and #2 (before delete 1) are valid, and
+  // #3 is deleteWorktree's final revalidation right before removal; from
+  // #4 on the registration reads EXPIRED.
   installFleet(fx.base, {
-    validCalls: 2,
+    validCalls: 3,
     rows: [approvalRow({ sha16, atMs: now - 60_000, deadlineMs: now + 24 * 3600 * 1000 })],
     expiredRows: [approvalRow({ sha16, atMs: now - 3 * 24 * 3600 * 1000, deadlineMs: now - 2 * 24 * 3600 * 1000 })],
   });

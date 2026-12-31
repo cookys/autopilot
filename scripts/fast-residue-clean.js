@@ -1,0 +1,1000 @@
+'use strict';
+// scripts/fast-residue-clean.js — fast, fail-closed cleanup of stale git clones/worktrees.
+//
+// Usage:
+//   node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]...
+//     [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>]
+//     [--remote-dir <dir>]...
+//
+// Default is list-only. Only --delete removes anything. Every check that
+// errors, times out, is unreadable, or has an unexpected format keeps the
+// item with reason `unknown:<check-name>`. Node built-ins only, no deps.
+//
+// Deletion is only allowed when ALL of: path safety, denylist, no nested
+// repo, not locked, no in-progress state, no dangerous config, clean tree,
+// no untracked credential-named files, all tips present on a live-checked
+// remote, no process using the path, no external borrower/reference, and
+// idle past --min-idle-min. See the checks in order in evaluate().
+//
+// --remote-dir (tests only): an origin located under a --remote-dir is
+// treated as the true remote directly (ls-remote against it), instead of
+// following the local-path chain to a network URL.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+
+const GIT_TIMEOUT = 20000;
+const LS_REMOTE_TIMEOUT = 30000;
+const DENY_RE = /revival3d|revival\.3d|rev3d|alfred|peace|formosa|redline|nexus-rift|mnemos|phone-lab|seats-olddisk/i;
+const CRED_RE = /^(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519).*|.*(credential|secret|token).*\.(json|txt|ya?ml|env)|auth\.json|\.netrc)$/i;
+const SKIP_DIRS = new Set(['node_modules', '.codex', '.gemini', '.ssh', '.git']);
+const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock', 'shallow', 'info/grafts'];
+const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
+const HEX40 = /^[0-9a-f]{40}$/;
+
+function usage() {
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]...\n');
+  process.exit(2);
+}
+
+function parseArgs(argv) {
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, only: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
+    if (a === '--root') opts.root = need();
+    else if (a === '--borrow-root') opts.borrowRoots.push(need());
+    else if (a === '--remote-dir') opts.remoteDirs.push(need());
+    else if (a === '--delete') opts.delete = true;
+    else if (a === '--min-idle-min') { const n = Number(need()); if (!Number.isFinite(n) || n < 0) usage(); opts.minIdleMin = n; }
+    else if (a === '--audit') opts.audit = need();
+    else if (a === '--only') opts.only = need();
+    else if (a === '--list-out') opts.listOut = need();
+    else usage();
+  }
+  if (!opts.root || (opts.delete && !opts.audit)) usage();
+  opts.root = path.resolve(opts.root);
+  opts.borrowRoots = opts.borrowRoots.map((d) => path.resolve(d));
+  opts.remoteDirs = opts.remoteDirs.map((d) => path.resolve(d));
+  return opts;
+}
+
+function gitEnv() {
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[k];
+  env.GIT_OPTIONAL_LOCKS = '0';
+  env.GIT_NO_LAZY_FETCH = '1';
+  env.GIT_NO_REPLACE_OBJECTS = '1';
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=15';
+  return env;
+}
+const GIT_BASE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+
+function runGit(args, cwd, timeout = GIT_TIMEOUT, input) {
+  try {
+    const r = spawnSync('git', [...GIT_BASE, ...args], { cwd, env: gitEnv(), timeout, encoding: 'buffer', input: input ? Buffer.from(input) : undefined });
+    if (r.error) return { ok: false, timedOut: Boolean(r.error.code === 'ETIMEDOUT'), stdout: '', stderr: String(r.error.message || r.error) };
+    return { ok: r.status === 0, status: r.status, timedOut: false, stdout: r.stdout ? r.stdout.toString('utf8') : '', stderr: r.stderr ? r.stderr.toString('utf8') : '' };
+  } catch (e) { return { ok: false, timedOut: false, stdout: '', stderr: String(e.message || e) }; }
+}
+function runCmd(cmd, args, timeout = 15000, input) {
+  try {
+    const r = spawnSync(cmd, args, { timeout, encoding: 'buffer', input: input ? Buffer.from(input) : undefined });
+    if (r.error) return { ok: false, timedOut: Boolean(r.error.code === 'ETIMEDOUT'), errorCode: r.error.code || null, stdout: '', stderr: String(r.error.message || r.error) };
+    return { ok: r.status === 0, status: r.status, timedOut: false, errorCode: null, stdout: r.stdout ? r.stdout.toString('utf8') : '', stderr: r.stderr ? r.stderr.toString('utf8') : '' };
+  } catch (e) { return { ok: false, timedOut: false, errorCode: null, stdout: '', stderr: String(e.message || e) }; }
+}
+
+function lstatOrNull(p) { try { return fs.lstatSync(p); } catch { return null; } }
+function isFile(p) { const s = lstatOrNull(p); return Boolean(s && s.isFile()); }
+function isDir(p) { const s = lstatOrNull(p); return Boolean(s && s.isDirectory()); }
+function readTextOrNull(p) { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } }
+function safeRealpath(p) { try { return fs.realpathSync(p); } catch { return null; } }
+function inside(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+function pathFollowedBy(s, idx) {
+  if (idx >= s.length) return true;
+  return ['/', ' ', '\t', '"', "'", ':', '\0', '\n', '\r'].includes(s[idx]);
+}
+function containsPathFollowed(text, p) {
+  let at = text.indexOf(p);
+  while (at !== -1) { if (pathFollowedBy(text, at + p.length)) return true; at = text.indexOf(p, at + 1); }
+  return false;
+}
+function duBytes(p) {
+  const r = runCmd('du', ['-s', '-B1', p], 20000);
+  if (!r.ok) return null;
+  const n = Number(r.stdout.trim().split(/\s+/)[0]);
+  return Number.isFinite(n) ? n : null;
+}
+
+// ---------- lock ----------
+function acquireLock(auditPath) {
+  if (!auditPath) return () => {};
+  const lockPath = auditPath + '.lock';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try { fs.writeFileSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
+      // Release only a lock that still carries our pid: if a competitor
+      // took over (we crashed long enough for our pid to be reused, or the
+      // file was rewritten), deleting it would drop their lock.
+      return () => {
+        try { if ((readTextOrNull(lockPath) || '').trim() === String(process.pid)) fs.unlinkSync(lockPath); }
+        catch { /* ignore */ }
+      };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let fd;
+      let opened;
+      let pidText;
+      try {
+        fd = fs.openSync(lockPath, 'r');
+        opened = fs.fstatSync(fd);
+        pidText = fs.readFileSync(fd, 'utf8');
+      } catch {
+        if (fd !== undefined) fs.closeSync(fd);
+        continue;
+      }
+      const pid = Number((pidText || '').trim());
+      // A lock that exists but carries no parseable positive pid is a
+      // competitor mid-write (open('wx') done, pid not yet written). It
+      // must be treated as held: unlinking it would let two deleters run.
+      if (!Number.isInteger(pid) || pid <= 0) {
+        fs.closeSync(fd);
+        process.stderr.write(`fast-residue-clean: lock held, pid not yet written (${lockPath})\n`);
+        process.exit(1);
+      }
+      let dead = false;
+      try { process.kill(pid, 0); } catch (err) { dead = err.code === 'ESRCH'; }
+      if (!dead) { fs.closeSync(fd); process.stderr.write(`fast-residue-clean: lock held by pid ${pid} (${lockPath})\n`); process.exit(1); }
+      try {
+        const current = fs.statSync(lockPath);
+        if (opened.dev === current.dev && opened.ino === current.ino) fs.unlinkSync(lockPath);
+      } catch {
+        // A missing or inaccessible lock is retried.
+      } finally { fs.closeSync(fd); }
+    }
+  }
+  process.stderr.write(`fast-residue-clean: could not acquire lock ${lockPath}\n`);
+  process.exit(1);
+}
+
+// ---------- discovery ----------
+function classifyGitFile(dir) {
+  const txt = readTextOrNull(path.join(dir, '.git'));
+  if (!txt) return null;
+  const m = txt.trim().match(/^gitdir:\s*(\S+)\s*$/);
+  if (!m) return null;
+  const gitDir = path.resolve(dir, m[1]);
+  const parts = gitDir.split(path.sep);
+  if (!parts.includes('worktrees')) return null;
+  const back = readTextOrNull(path.join(gitDir, 'gitdir'));
+  if (!back || !(back.trim() === dir || back.trim() === path.join(dir, '.git'))) return null;
+  return gitDir;
+}
+
+function discover(root) {
+  const found = [];
+  const scanErrors = [];
+  // Stack of dirs to visit. `.claude` is entered only via its worktrees child.
+  const visit = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (!ent.isDirectory()) continue;
+      if (ent.name === '.git' || SKIP_DIRS.has(ent.name) || ent.name.startsWith('.claude-')) continue;
+      if (ent.name === '.claude') {
+        const wt = path.join(p, 'worktrees');
+        if (isDir(wt)) visit(wt);
+        continue;
+      }
+      // Classify this dir.
+      const dotgit = lstatOrNull(path.join(p, '.git'));
+      if (dotgit && dotgit.isFile()) {
+        const gitDir = classifyGitFile(p);
+        if (gitDir) {
+          const commondir = readTextOrNull(path.join(gitDir, 'commondir'));
+          let mainRepo = null; let commonDir = null;
+          if (commondir && commondir.trim()) {
+            commonDir = path.resolve(gitDir, commondir.trim());
+            mainRepo = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
+          }
+          if (mainRepo && isDir(mainRepo)) found.push({ path: p, type: 'worktree', gitDir, commonDir, mainRepo });
+          else found.push({ path: p, type: 'other', reason: 'unrecognized' });
+        } else found.push({ path: p, type: 'other', reason: 'unrecognized' });
+      } else if (dotgit && dotgit.isDirectory()) {
+        found.push({ path: p, type: 'clone', gitDir: path.join(p, '.git'), commonDir: path.join(p, '.git'), mainRepo: null });
+      } else if (isFile(path.join(p, 'HEAD')) && isDir(path.join(p, 'objects')) && isDir(path.join(p, 'refs'))) {
+        found.push({ path: p, type: 'bare', gitDir: p, commonDir: p, mainRepo: null });
+      }
+      visit(p);
+    }
+  };
+  visit(root);
+  return { found, scanErrors };
+}
+
+// ---------- generic subtree walk (nested-repo detection / credential scan / idle) ----------
+function walkTree(start, { skipNodeModules = false, onError = null } = {}) {
+  const files = []; const dirs = []; const links = [];
+  const rec = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { if (onError) onError(dir, e); return; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) { links.push(p); continue; }
+      if (ent.isDirectory()) {
+        if (ent.name === '.git') continue;
+        if (skipNodeModules && ent.name === 'node_modules') continue;
+        dirs.push(p); rec(p);
+      } else if (ent.isFile()) files.push(p);
+    }
+  };
+  rec(start);
+  return { files, dirs, links };
+}
+
+function hasNestedRepo(candidate) {
+  let nested = false;
+  const rec = (dir) => {
+    if (nested) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; return; }
+    for (const ent of entries) {
+      if (nested) return;
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (!ent.isDirectory()) continue;
+      if (ent.name === '.git') continue;
+      const g = lstatOrNull(path.join(p, '.git'));
+      if (g && (g.isFile() || g.isDirectory())) { nested = true; return; }
+      if (isFile(path.join(p, 'HEAD')) && isDir(path.join(p, 'objects')) && isDir(path.join(p, 'refs'))) { nested = true; return; }
+      rec(p);
+    }
+  };
+  rec(candidate.path);
+  return nested;
+}
+
+// ---------- git helpers ----------
+function headSha(cand) {
+  const r = runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], cand.path);
+  if (!r.ok) return null;
+  const sha = r.stdout.trim();
+  return HEX40.test(sha) ? sha : null;
+}
+function getOriginUrl(cand) {
+  const cwd = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
+  const r = runGit(['config', '--get', 'remote.origin.url'], cwd);
+  if (!r.ok) return { ok: false };
+  const url = r.stdout.trim();
+  return url ? { ok: true, url } : { ok: false };
+}
+function isNetworkUrl(u) {
+  if (/^https?:\/\//i.test(u) || /^ssh:\/\//i.test(u)) return true;
+  // host:path (scp-like), excluding local ./ ../ and absolute paths
+  if (u.startsWith('./') || u.startsWith('../') || u.startsWith('/') || u.startsWith('~')) return false;
+  return /^[^\s\/:]+:[^\s]+$/.test(u);
+}
+function isLocalUrl(u) { return !isNetworkUrl(u); }
+function resolveRemote(cand, remoteDirs) {
+  const first = getOriginUrl(cand);
+  if (!first.ok) return { kind: 'no-origin' };
+  let url = first.url;
+  let baseRepo = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
+  for (let depth = 0; depth < 3; depth++) {
+    if (isNetworkUrl(url)) return { kind: 'ok', url };
+    const local = url.startsWith('file://') ? new URL(url).pathname : path.resolve(baseRepo, url);
+    const realLocal = safeRealpath(local) || local;
+    for (const rd of remoteDirs) {
+      const realRd = safeRealpath(rd) || rd;
+      if (inside(realRd, realLocal)) return { kind: 'ok', url: realLocal };
+    }
+    const r = runGit(['config', '--get', 'remote.origin.url'], realLocal);
+    if (!r.ok) {
+      // Distinguish a non-repo / unreadable repo from a repo without origin:
+      // both fail closed; non-repo reads as an unknown resolution failure.
+      const probe = runGit(['rev-parse', '--git-dir'], realLocal);
+      if (!probe.ok) return { kind: 'unknown', check: 'remote-resolution' };
+      return { kind: 'no-network-remote' };
+    }
+    const next = r.stdout.trim();
+    if (!next) return { kind: 'no-network-remote' };
+    url = next;
+    baseRepo = realLocal;
+  }
+  return { kind: 'no-network-remote' };
+}
+
+const lsRemoteCache = new Map();
+function lsRemote(url) {
+  if (lsRemoteCache.has(url)) return lsRemoteCache.get(url);
+  const r = runGit(['ls-remote', url], '/', LS_REMOTE_TIMEOUT);
+  let res;
+  if (!r.ok) res = { ok: false };
+  else {
+    const shas = new Set();
+    for (const line of r.stdout.split('\n')) {
+      const m = line.match(/^([0-9a-f]{40})\s+/);
+      if (m) shas.add(m[1]);
+    }
+    res = { ok: true, shas };
+  }
+  lsRemoteCache.set(url, res);
+  return res;
+}
+function localExistingShas(cand, shas) {
+  if (!shas.size) return { ok: true, set: new Set() };
+  const input = [...shas].join('\n') + '\n';
+  const r = runGit(['cat-file', '--batch-check'], cand.path, GIT_TIMEOUT, input);
+  if (!r.ok) return { ok: false };
+  const set = new Set();
+  for (const line of r.stdout.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2 && parts[1] !== 'missing' && HEX40.test(parts[0])) set.add(parts[0]);
+  }
+  return { ok: true, set };
+}
+function revListCountZero(cand, tips, bases) {
+  const input = [...tips, ...bases.map((s) => '^' + s)].join('\n') + '\n';
+  const r = runGit(['rev-list', '--count', '--stdin'], cand.path, GIT_TIMEOUT, input);
+  if (!r.ok) return { ok: false };
+  const n = Number(r.stdout.trim());
+  return { ok: true, zero: Number.isInteger(n) && n === 0 };
+}
+function forEachRef(cand, patterns) {
+  const args = ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)'];
+  for (const p of patterns) args.push(p);
+  const r = runGit(args, cand.path);
+  if (!r.ok) return null;
+  const out = [];
+  for (const line of r.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const [refname, objectname, type] = line.split('\0');
+    if (refname && HEX40.test(objectname || '')) out.push({ refname, sha: objectname, type });
+  }
+  return out;
+}
+function collectLogShas(gitDir) {
+  const logsRoot = path.join(gitDir, 'logs');
+  const shas = [];
+  let bad = false;
+  const rec = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (e.code !== 'ENOENT') bad = true; return; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) rec(p);
+      else if (ent.isFile()) {
+        const txt = readTextOrNull(p);
+        if (txt === null) { bad = true; continue; }
+        for (const line of txt.split('\n')) {
+          const fields = line.split(/\s+/);
+          for (const f of fields.slice(0, 2)) if (HEX40.test(f) && f !== '0000000000000000000000000000000000000000') shas.push(f);
+        }
+      }
+    }
+  };
+  rec(logsRoot);
+  return bad ? null : shas;
+}
+function checkRemoteContainment(cand, remote) {
+  // Returns { ok:true } | { ok:false, reason }
+  const remoteInfo = lsRemote(remote);
+  if (!remoteInfo.ok) return { ok: false, reason: 'unknown:ls-remote' };
+  const existing = localExistingShas(cand, remoteInfo.shas);
+  if (!existing.ok) return { ok: false, reason: 'unknown:object-existence' };
+  const remoteExisting = existing.set;
+  const head = headSha(cand);
+  if (!head) return { ok: false, reason: 'unknown:head' };
+
+  if (cand.type === 'clone') {
+    const refs = forEachRef(cand, []);
+    if (!refs) return { ok: false, reason: 'unknown:refs' };
+    const tips = new Set([head]);
+    for (const ref of refs) {
+      // Remote-tracking refs are included: a tip the live remote no longer
+      // has (branch deleted/reset) must keep the clone, not be skipped.
+      if (ref.type !== 'commit' && !remoteInfo.shas.has(ref.sha)) return { ok: false, reason: 'unpushed' };
+      tips.add(ref.sha);
+    }
+    const logShas = collectLogShas(cand.gitDir);
+    if (logShas === null) return { ok: false, reason: 'unknown:reflog' };
+    for (const s of logShas) tips.add(s);
+    const check = revListCountZero(cand, [...tips], [...remoteExisting]);
+    if (!check.ok) return { ok: false, reason: 'unknown:reachability' };
+    return check.zero ? { ok: true } : { ok: false, reason: 'unpushed' };
+  }
+  // worktree
+  const wtRefs = forEachRef(cand, ['refs/worktree/', 'refs/bisect/']);
+  if (!wtRefs) return { ok: false, reason: 'unknown:refs' };
+  const tips = new Set([head]);
+  for (const ref of wtRefs) tips.add(ref.sha);
+  const check = revListCountZero(cand, [...tips], [...remoteExisting]);
+  if (!check.ok) return { ok: false, reason: 'unknown:reachability' };
+  if (!check.zero) return { ok: false, reason: 'unpushed' };
+  const ownLogs = collectLogShas(cand.gitDir);
+  if (ownLogs === null) return { ok: false, reason: 'unknown:reflog' };
+  const mainRefs = forEachRef({ path: cand.mainRepo }, ['refs/heads', 'refs/tags']);
+  if (!mainRefs) return { ok: false, reason: 'unknown:main-refs' };
+  const mainBases = new Set(mainRefs.map((r) => r.sha));
+  const needing = [...new Set(ownLogs)].filter((s) => !remoteExisting.has(s));
+  if (needing.length) {
+    const check2 = revListCountZero(cand, needing, [...mainBases]);
+    if (!check2.ok) return { ok: false, reason: 'unknown:reachability' };
+    if (!check2.zero) return { ok: false, reason: 'unpushed' };
+  }
+  return { ok: true };
+}
+
+function parseConfigZ(stdout) {
+  const entries = [];
+  for (const chunk of stdout.split('\0')) {
+    if (!chunk) continue;
+    const nl = chunk.indexOf('\n');
+    if (nl === -1) entries.push({ key: chunk.toLowerCase(), value: '' });
+    else entries.push({ key: chunk.slice(0, nl).toLowerCase(), value: chunk.slice(nl + 1) });
+  }
+  return entries;
+}
+function checkConfig(cand) {
+  const files = [];
+  const r = runGit(['config', '--local', '--list', '-z'], cand.path);
+  if (!r.ok) return { ok: false, reason: 'unknown:config' };
+  files.push(r.stdout);
+  const wtConfig = path.join(cand.gitDir, 'config.worktree');
+  if (isFile(wtConfig)) {
+    const r2 = runGit(['config', '--local', '--file', wtConfig, '--list', '-z'], cand.path);
+    if (!r2.ok) return { ok: false, reason: 'unknown:config' };
+    files.push(r2.stdout);
+  }
+  for (const text of files) {
+    for (const { key, value } of parseConfigZ(text)) {
+      if (key.startsWith('filter.') || key.startsWith('include') || key.startsWith('url.') ||
+          key === 'core.sshcommand' || key === 'core.worktree') return { ok: false, reason: 'dangerous-config' };
+      if (key === 'core.fsmonitor' && value.trim().toLowerCase() !== 'false') return { ok: false, reason: 'dangerous-config' };
+    }
+  }
+  return { ok: true };
+}
+
+function checkClean(cand) {
+  const r = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
+  if (!r.ok) return { ok: false, reason: 'unknown:status' };
+  const parts = r.stdout.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const xy = entry.slice(0, 2);
+    const p = entry.slice(3);
+    if (/[RC]/.test(xy)) i++; // rename/copy: next segment is the source path
+    if (xy === '!!') {
+      const comps = p.split('/');
+      if (!comps.includes('node_modules') && !comps.includes('target') && !comps.includes('__pycache__')) {
+        return { ok: false, reason: 'ignored-files' };
+      }
+    } else {
+      return { ok: false, reason: 'dirty' };
+    }
+  }
+  const lf = runGit(['ls-files', '-v'], cand.path);
+  if (!lf.ok) return { ok: false, reason: 'unknown:ls-files' };
+  for (const line of lf.stdout.split('\n')) {
+    if (!line) continue;
+    const flag = line[0];
+    if (flag === 'S' || /[a-z]/.test(flag)) return { ok: false, reason: 'index-flag' };
+  }
+  return { ok: true };
+}
+
+function trackedSet(cand) {
+  const r = runGit(['ls-files', '-z'], cand.path);
+  if (!r.ok) return null;
+  return new Set(r.stdout.split('\0').filter(Boolean));
+}
+function checkCredentials(cand) {
+  const tracked = trackedSet(cand);
+  if (!tracked) return { ok: false, reason: 'unknown:ls-files' };
+  let badScan = false;
+  const { files, links } = walkTree(cand.path, { onError: () => { badScan = true; } });
+  if (badScan) return { ok: false, reason: 'unknown:credential-scan' };
+  for (const f of [...files, ...links]) {
+    const base = path.basename(f);
+    if (!CRED_RE.test(base)) continue;
+    const rel = path.relative(cand.path, f).split(path.sep).join('/');
+    if (!tracked.has(rel)) return { ok: false, reason: `credential:${rel}` };
+  }
+  return { ok: true };
+}
+
+function checkStateFiles(cand) {
+  const dirs = cand.type === 'worktree' && cand.commonDir && cand.commonDir !== cand.gitDir ? [cand.gitDir, cand.commonDir] : [cand.gitDir];
+  for (const d of dirs) for (const name of STATE_FILES) {
+    if (lstatOrNull(path.join(d, name))) return { ok: false, reason: 'in-progress' };
+  }
+  return { ok: true };
+}
+function checkLocked(cand) {
+  if (cand.type === 'worktree') {
+    if (lstatOrNull(path.join(cand.gitDir, 'locked'))) return { ok: false, reason: 'locked' };
+    return { ok: true };
+  }
+  const wtDir = path.join(cand.gitDir, 'worktrees');
+  if (isDir(wtDir)) {
+    try { if (fs.readdirSync(wtDir).length > 0) return { ok: false, reason: 'has-worktrees' }; }
+    catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:worktrees' }; }
+  }
+  return { ok: true };
+}
+
+function checkPathSafety(cand) {
+  let real;
+  try { real = fs.realpathSync(cand.path); } catch { return { ok: false, reason: 'unknown:path' }; }
+  if (real !== cand.path) return { ok: false, reason: 'symlink-path' };
+  let st;
+  try { st = fs.statSync(cand.path); } catch { return { ok: false, reason: 'unknown:path' }; }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return { ok: false, reason: 'not-owner' };
+  const parent = path.dirname(cand.path);
+  try {
+    const pst = fs.statSync(parent);
+    if (pst.dev !== st.dev) return { ok: false, reason: 'mount-point' };
+  } catch { return { ok: false, reason: 'unknown:path' }; }
+  return { ok: true };
+}
+function checkDenylist(cand) {
+  if (DENY_RE.test(cand.path) || path.basename(cand.path) === 'fleet-co') return { ok: false, reason: 'denylist' };
+  if (cand.mainRepo && DENY_RE.test(cand.mainRepo)) return { ok: false, reason: 'denylist' };
+  const origin = getOriginUrl(cand);
+  if (origin.ok && DENY_RE.test(origin.url)) return { ok: false, reason: 'denylist' };
+  return { ok: true };
+}
+
+// ---------- proc readers (FRC_PROC_ROOT / FRC_PROC_UIDS are test seams) ----------
+// Tests point FRC_PROC_ROOT at a fixture dir of fake <pid> entries and
+// FRC_PROC_UIDS (JSON: pid-string -> uid) to mark fixture pids as another
+// user (the fixture dirs' real statSync uid is the test user). With neither
+// set the behavior is exactly the original: /proc and statSync().uid.
+function procRoot() { return process.env.FRC_PROC_ROOT || '/proc'; }
+// Can the pid list be trusted as complete? On a real /proc, pid 1 always
+// exists; if it is missing, hidepid=2/invisible is hiding other users' pids
+// and "no process matched" would be a guess, not an observation. Fixture
+// roots (FRC_PROC_ROOT) are built by tests without a pid 1 and are exempt.
+function isProcVisibilityOk(pids, isRealProc) {
+  if (!isRealProc) return true;
+  return pids.includes(1);
+}
+function procVisibilityRestricted(mountinfo, pids) {
+  if (!pids.includes(1) || typeof mountinfo !== 'string') return true;
+  const mounts = mountinfo.split('\n').map((line) => line.trim().split(/\s+/))
+    .filter((fields) => fields[4] === '/proc' && fields.includes('-'));
+  if (!mounts.length) return true;
+  return mounts.some((fields) => {
+    const separator = fields.indexOf('-');
+    const options = [fields[5], fields[separator + 3]].filter(Boolean).join(',').split(',');
+    return options.includes('hidepid=2') || options.includes('hidepid=invisible');
+  });
+}
+function procPid(pid) { return path.join(procRoot(), String(pid)); }
+function procFile(pid, name) { return path.join(procPid(pid), name); }
+function uidOf(pid, st) {
+  if (process.env.FRC_PROC_UIDS) {
+    try { const m = JSON.parse(process.env.FRC_PROC_UIDS); const v = m[String(pid)]; if (v !== undefined && v !== null) return Number(v); }
+    catch { /* malformed seam value: fall back to statSync */ }
+  }
+  return st ? st.uid : null;
+}
+
+function commOf(pid) {
+  const txt = readTextOrNull(procFile(pid, 'comm'));
+  const comm = txt ? txt.trim() : null;
+  // The user's service manager is non-dumpable (cwd is /); exempt only that one.
+  if (comm === 'systemd' && /\0--user\0/.test(readTextOrNull(procFile(pid, 'cmdline')) || '')) return '(sd-pam)';
+  return comm;
+}
+// Does an unreadable own process count? Not if it has exited meanwhile.
+function blocks(pid) {
+  const stat = readTextOrNull(procFile(pid, 'stat'));
+  if (stat === null) return fs.existsSync(procPid(pid));
+  const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  // f[0] = state, f[6] = task flags; PF_EXITING (0x4) means it is tearing down.
+  if ('ZX'.includes(f[0]) || (Number(f[6]) & 4)) return false;
+  const comm = commOf(pid);
+  if (comm && EXEMPT_COMMS.has(comm)) return false;
+  if (process.env.FRC_DEBUG) process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${readTextOrNull(procFile(pid, 'cmdline'))}\n`);
+  return true;
+}
+
+function checkInUse(cand) {
+  let pids = [];
+  try { pids = fs.readdirSync(procRoot()).filter((n) => /^\d+$/.test(n)).map(Number); }
+  catch { return { ok: false, reason: 'unknown:proc' }; }
+  // hidepid: a real /proc listing without pid 1 cannot be trusted (see
+  // isProcVisibilityOk). Fail closed rather than delete on a partial list.
+  if (!isProcVisibilityOk(pids, procRoot() === '/proc')) return { ok: false, reason: 'unknown:proc' };
+  if (procRoot() === '/proc' && procVisibilityRestricted(readTextOrNull('/proc/self/mountinfo'), pids)) return { ok: false, reason: 'unknown:proc' };
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (const pid of pids) {
+    if (pid === process.pid) continue;
+    // cmdline check (any user)
+    let cmdBytes;
+    try { cmdBytes = fs.readFileSync(procFile(pid, 'cmdline')); }
+    catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
+      if (e.code === 'EACCES' || e.code === 'EPERM') return { ok: false, reason: 'unknown:in-use-proc' };
+      continue;
+    }
+    // A zombie holds no cwd, fd or mapping (its fd dir reads as EACCES).
+    const stat = readTextOrNull(procFile(pid, 'stat'));
+    if (stat && stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z') continue;
+    const cmdText = cmdBytes.toString('utf8');
+    if (containsPathFollowed(cmdText, cand.path)) return { ok: false, reason: 'in-use' };
+    if (uid === null) continue;
+    let st;
+    try { st = fs.statSync(procPid(pid)); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (e.code === 'EACCES' || e.code === 'EPERM') { /* fall through to comm check */ } else continue; }
+    const unreadable = (err) => err.code === 'EACCES' || err.code === 'EPERM';
+    const probeLink = (name) => {
+      try { const target = fs.readlinkSync(procFile(pid, name)); if (inside(cand.path, target)) return 'inuse'; }
+      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') return null; if (unreadable(e)) return 'unreadable'; }
+      return null;
+    };
+    if (st && uidOf(pid, st) !== uid) {
+      // Other user's process: its cwd, root, exe, open fds and mappings can
+      // all sit inside the candidate, so probe all of them. Exempt only init
+      // itself (pid 1) and kernel threads (ppid 2 with no userspace cmdline,
+      // which cannot hold userspace paths). A ppid-1 (init-supervised)
+      // process is probed like any other. A readable probe inside the
+      // candidate is in-use; any unreadable probe (EACCES/EPERM) fails the
+      // whole run closed — an other-user process we cannot inspect may be
+      // holding the path, and guessing "fine" is what loses data.
+      const statTxt = readTextOrNull(procFile(pid, 'stat'));
+      const ppid = statTxt ? Number(statTxt.slice(statTxt.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (pid === 1 || (ppid === 2 && cmdBytes.length === 0)) continue;
+      for (const name of ['cwd', 'root', 'exe']) {
+        const res = probeLink(name);
+        if (res === 'inuse') return { ok: false, reason: 'in-use' };
+        if (res === 'unreadable') return { ok: false, reason: 'unknown:in-use-proc' };
+      }
+      // fd/*
+      let fdEntries = null;
+      try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
+      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no fd dir */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; else continue; }
+      if (fdEntries) {
+        for (const fd of fdEntries) {
+          try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
+          catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+        }
+      }
+      // maps
+      try {
+        const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
+        if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
+      } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no maps */ } else if (unreadable(e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+      continue;
+    }
+    for (const name of ['cwd', 'root', 'exe']) {
+      const res = probeLink(name);
+      if (res === 'inuse') return { ok: false, reason: 'in-use' };
+      if (res === 'unreadable') {
+        if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' };
+      }
+    }
+    // fd/*
+    let fdEntries = null;
+    try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
+    catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
+    if (fdEntries) {
+      for (const fd of fdEntries) {
+        try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
+        catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
+      }
+    }
+    // maps
+    try {
+      const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
+      if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
+      if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+    }
+  }
+  // crontab
+  const ct = runCmd('crontab', ['-l'], 5000);
+  if (ct.ok) {
+    if (containsPathFollowed(ct.stdout, cand.path)) return { ok: false, reason: 'in-use' };
+  } else if (ct.errorCode === 'ENOENT' || /no crontab|no such file or directory/i.test(ct.stderr || '') || /no crontab|no such file or directory/i.test(ct.stdout || '')) {
+    // No crontab binary, no crontab for this user, or no cron spool at all:
+    // in every case there is no crontab entry that could reference the path.
+  } else if (!/no crontab/i.test(ct.stderr || '') && !/no crontab/i.test(ct.stdout || '')) {
+    return { ok: false, reason: 'unknown:crontab' };
+  }
+  // systemd user units
+  if (process.env.HOME) {
+    const sysDir = path.join(process.env.HOME, '.config', 'systemd', 'user');
+    if (isDir(sysDir)) {
+      let entries;
+      try { entries = fs.readdirSync(sysDir, { withFileTypes: true }); }
+      catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; entries = []; }
+      for (const ent of entries) {
+        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+        let txt;
+        if (ent.isSymbolicLink()) {
+          let target;
+          try { target = fs.readlinkSync(path.join(sysDir, ent.name)); }
+          catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; continue; }
+          // A symlinked unit still references the path via its target file;
+          // an unreadable/missing target fails closed.
+          const targetPath = path.isAbsolute(target) ? target : path.resolve(sysDir, target);
+          txt = readTextOrNull(targetPath);
+          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
+        } else {
+          txt = readTextOrNull(path.join(sysDir, ent.name));
+          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
+        }
+        if (containsPathFollowed(txt, cand.path)) return { ok: false, reason: 'in-use' };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function checkIdle(cand, minIdleMin) {
+  let maxMtime = 0; let bad = false;
+  const touch = (p) => {
+    try { const st = fs.statSync(p); if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs; }
+    catch (e) { if (e.code !== 'ENOENT') bad = true; }
+  };
+  const { files, dirs } = walkTree(cand.path, { skipNodeModules: true, onError: () => { bad = true; } });
+  for (const d of [cand.path, ...dirs]) touch(d);
+  for (const f of files) touch(f);
+  touch(path.join(cand.gitDir, 'HEAD'));
+  touch(path.join(cand.gitDir, 'index'));
+  touch(path.join(cand.gitDir, 'logs', 'HEAD'));
+  touch(path.join(cand.gitDir, 'FETCH_HEAD'));
+  touch(cand.gitDir);
+  if (bad) return { ok: false, reason: 'unknown:idle' };
+  if (Date.now() - maxMtime < minIdleMin * 60000) return { ok: false, reason: 'not-idle' };
+  return { ok: true };
+}
+
+// ---------- borrow / referenced scan (global, one pass over roots) ----------
+function collectBorrowAndRefs(roots, candidates) {
+  const startedAt = Date.now();
+  const scanErrors = [];
+  const alternates = []; // {borrower, targetReal}
+  const refs = []; // {source, target}
+  const visit = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e) }); return; }
+    // alternates for this dir (bare: objects/, clone: .git/objects/)
+    const altLocations = [
+      { file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') },
+      { file: path.join(dir, '.git', 'objects', 'info', 'alternates'), base: path.join(dir, '.git', 'objects') },
+    ];
+    for (const { file: altFile, base: objectsDir } of altLocations) {
+      // An alternates file may be a symlink, which lstat().isFile() reports
+      // false for — never gate on the entry type. Gate only on existence
+      // (lstat null = truly missing, the only skip); otherwise read through
+      // the link. Any read failure (missing target, EACCES, EISDIR, ...)
+      // fails the run closed.
+      if (lstatOrNull(altFile) === null) continue;
+      const txt = readTextOrNull(altFile);
+      if (txt === null) { scanErrors.push({ path: altFile, error: 'unreadable' }); continue; }
+      for (const line of txt.split('\n')) {
+        const t = line.trim(); if (!t) continue;
+        const resolved = path.resolve(objectsDir, t);
+        let real = resolved;
+        try { real = fs.realpathSync(resolved); }
+        catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') { scanErrors.push({ path: altFile, error: 'alternate-unresolvable' }); continue; } }
+        alternates.push({ borrower: dir, targetReal: real });
+      }
+    }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        let target;
+        try { target = fs.readlinkSync(p); }
+        catch (e) { if (e.code !== 'ENOENT') scanErrors.push({ path: p, error: e.code }); continue; }
+        refs.push({ source: p, target: path.isAbsolute(target) ? target : path.resolve(dir, target) });
+        continue;
+      }
+      if (!ent.isDirectory()) {
+        if (ent.name === '.git') {
+          const txt = readTextOrNull(p);
+          const m = txt ? txt.trim().match(/^gitdir:\s*(\S+)\s*$/) : null;
+          if (m) refs.push({ source: p, target: path.resolve(dir, m[1]) });
+        }
+        continue;
+      }
+      // Borrower scan must see every directory, including ones discovery
+      // skips (node_modules, .codex, ...): a repo hiding there can still
+      // borrow objects from a candidate. Symlinks are recorded, never followed.
+      if (ent.name === '.git') continue;
+      visit(p);
+    }
+  };
+  for (const r of roots) {
+    if (!isDir(r)) { scanErrors.push({ path: r, error: 'ENOENT' }); continue; }
+    visit(r);
+  }
+  // commondir references from discovered candidates' gitDirs
+  for (const cand of candidates) {
+    if (!cand.gitDir) continue;
+    const cd = readTextOrNull(path.join(cand.gitDir, 'commondir'));
+    if (cd && cd.trim()) refs.push({ source: path.join(cand.gitDir, 'commondir'), target: path.resolve(cand.gitDir, cd.trim()) });
+  }
+  return { alternates, refs, scanErrors, durationMs: Date.now() - startedAt };
+}
+function checkBorrowed(cand, borrowScan) {
+  for (const a of borrowScan.alternates) {
+    if (inside(cand.path, a.targetReal) && !inside(cand.path, a.borrower)) return { ok: false, reason: 'borrowed' };
+  }
+  for (const ref of borrowScan.refs) {
+    if (!inside(cand.path, ref.source) && inside(cand.path, ref.target)) return { ok: false, reason: 'referenced' };
+  }
+  return { ok: true };
+}
+
+// ---------- evaluate one candidate ----------
+function evaluate(cand, ctx) {
+  const keep = (reason) => ({ verdict: 'keep', reason });
+  if (cand.type === 'bare') return { ...keep('bare'), head: null, remote: null };
+  if (cand.type === 'other') return { ...keep(cand.reason || 'unrecognized'), head: null, remote: null };
+  let r;
+  r = checkPathSafety(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkDenylist(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  try { if (hasNestedRepo(cand)) return { ...keep('nested-repo'), head: null, remote: null }; }
+  catch (e) { return { ...keep('unknown:nested-scan'), head: null, remote: null }; }
+  r = checkLocked(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkStateFiles(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkConfig(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkClean(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkCredentials(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  // remote (9)
+  const resolved = resolveRemote(cand, ctx.remoteDirs);
+  if (resolved.kind === 'no-origin') return { ...keep('no-origin'), head: headSha(cand), remote: null };
+  if (resolved.kind === 'no-network-remote') return { ...keep('no-network-remote'), head: headSha(cand), remote: null };
+  if (resolved.kind === 'unknown') return { ...keep('unknown:' + resolved.check), head: headSha(cand), remote: null };
+  r = checkRemoteContainment(cand, resolved.url);
+  if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
+  r = checkInUse(cand); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
+  r = checkBorrowed(cand, ctx.borrowScan); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
+  r = checkIdle(cand, ctx.minIdleMin); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
+  return { verdict: 'delete', reason: 'eligible', head: headSha(cand), remote: resolved.url };
+}
+
+function appendJsonl(file, obj) {
+  fs.appendFileSync(file, JSON.stringify(obj) + '\n');
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  let releaseLock = () => {};
+  try { releaseLock = acquireLock(opts.audit); }
+  catch (e) { process.stderr.write(`fast-residue-clean: cannot acquire lock: ${e.message}\n`); process.exit(1); }
+
+  // --only <file>: with --delete, remove nothing outside this reviewed list of paths.
+  const only = opts.only ? new Set(fs.readFileSync(opts.only, 'utf8').split('\n').filter(Boolean)) : null;
+  const scanErrors = [];
+  let rootOk = true;
+  try {
+    const st = fs.statSync(opts.root);
+    if (!st.isDirectory()) rootOk = false;
+  } catch { rootOk = false; }
+  if (!rootOk) { process.stderr.write(`fast-residue-clean: --root is not a directory: ${opts.root}\n`); releaseLock(); process.exit(1); }
+
+  const { found, scanErrors: discoveryErrors } = discover(opts.root);
+  scanErrors.push(...discoveryErrors);
+
+  const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null };
+  const borrowScan = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+  ctx.borrowScan = borrowScan;
+  scanErrors.push(...borrowScan.scanErrors);
+  const globalAbort = scanErrors.length > 0;
+
+  const results = [];
+  for (const cand of found) {
+    const ev = globalAbort && cand.type !== 'bare' && cand.type !== 'other'
+      ? { verdict: 'keep', reason: 'scan-error', head: null, remote: null }
+      : evaluate(cand, ctx);
+    results.push({ ...cand, ...ev });
+  }
+
+  // bytes for every item
+  for (const res of results) res.bytes = duBytes(res.path) ?? 0;
+
+  if (opts.listOut) {
+    try {
+      const lines = results.map((r) => JSON.stringify({
+        path: r.path, type: r.type, verdict: r.verdict, reason: r.reason,
+        head: r.head ?? null, remote: r.remote ?? null, bytes: r.bytes,
+      }));
+      fs.writeFileSync(opts.listOut, lines.length ? lines.join('\n') + '\n' : '');
+    } catch (e) { process.stderr.write(`fast-residue-clean: cannot write --list-out: ${e.message}\n`); releaseLock(); process.exit(1); }
+  }
+
+  const eligible = results.filter((r) => r.verdict === 'delete');
+  let deleted = 0; let failed = 0; let freedBytes = 0;
+
+  let auditBlocked = false;
+  if (opts.delete && opts.audit) {
+    try { const fd = fs.openSync(opts.audit, 'a'); fs.closeSync(fd); }
+    catch { auditBlocked = true; }
+  }
+
+  if (opts.delete && !globalAbort) {
+    for (const res of eligible) {
+      if (auditBlocked) break;
+      if (only && !only.has(res.path)) continue;
+      // Re-scan borrower/reference state unconditionally right before each
+      // deletion: a new borrower (alternates, symlink, .git, commondir) may
+      // appear after the first pass and must be seen before anything is
+      // removed. A scan error keeps the rest of the batch.
+      {
+        const fresh = collectBorrowAndRefs([opts.root, ...opts.borrowRoots], found);
+        scanErrors.push(...fresh.scanErrors);
+        if (fresh.scanErrors.length) break;
+        ctx.borrowScan = fresh;
+      }
+      // Every gate runs again right before this item is removed. The
+      // remote check must be live: drop the first-pass ls-remote cache
+      // so a remote that moved since the scan is seen fresh.
+      lsRemoteCache.clear();
+      const again = evaluate(res, ctx);
+      if (again.verdict !== 'delete' || again.head !== res.head) { failed++; continue; }
+      const bytes = duBytes(res.path);
+      if (bytes === null) { failed++; continue; }
+      // Audit first: the per-item record must actually be appended before
+      // anything is removed. A failed append keeps the item untouched.
+      if (opts.audit) {
+        try {
+          appendJsonl(opts.audit, { ts: new Date().toISOString(), path: res.path, type: res.type, head: res.head, remote: res.remote, bytes });
+        } catch { auditBlocked = true; failed++; break; }
+      }
+      try {
+        if (res.type === 'worktree') {
+          const r = runGit(['worktree', 'remove', '--', res.path], res.mainRepo, 300000);
+          if (!r.ok) throw new Error(r.stderr || `worktree remove exited ${r.status}`);
+        } else {
+          fs.rmSync(res.path, { recursive: true, force: false });
+        }
+      } catch { failed++; continue; }
+      deleted++; freedBytes += bytes;
+    }
+  }
+
+  const kept = {};
+  for (const r of results) if (r.verdict !== 'delete') kept[r.reason] = (kept[r.reason] || 0) + 1;
+
+  const summary = {
+    scanned: results.length,
+    eligible: eligible.length,
+    deleted,
+    failed,
+    freedBytes,
+    kept,
+    scanErrors: scanErrors.slice(0, 10),
+  };
+  if (opts.delete && opts.audit && !auditBlocked) {
+    try { appendJsonl(opts.audit, summary); } catch (e) { process.stderr.write(`fast-residue-clean: audit summary write failed: ${e.message}\n`); }
+  }
+  process.stdout.write(JSON.stringify(summary) + '\n');
+  releaseLock();
+  process.exit(0);
+}
+
+// Running the script directly is unchanged: main() runs. Requiring it as a
+// module (node --test) exposes the helpers below without starting a run.
+if (require.main === module) main();
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted };

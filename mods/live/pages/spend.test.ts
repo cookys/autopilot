@@ -393,7 +393,7 @@ function setupMountedSpend(on: On, rateLimits: object[] = [
   const eng = {
     clock: { now: async () => NOW, every: () => ({ cancel: () => {} }) },
     state: { get: async () => ({ value: M.NO_DECIDE }), set: async () => undefined },
-    prompt: { fill: async () => ({ isFilled: true }) },
+    prompt: { read: async () => ({ text: '', cursor: 0 }), fill: async () => ({ isFilled: true }) },
     ui: {
       invalidate: () => { invalidates += 1 },
       toast: () => {},

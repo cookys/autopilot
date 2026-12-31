@@ -34,10 +34,10 @@ Differences worth knowing:
 L/XL-size task
 ├── All phases sequentially dependent? → No team, solo by phase
 ├── 2+ independent parallel work blocks? → Build team
-│   ├── Backend + Frontend changes   → two roles from model-routing
-│   ├── Audit then implement         → audit role + implement role from model-routing
-│   ├── Multiple modules each need changes → one role per module from model-routing
-│   └── Research + implement can overlap   → research role + implement role from model-routing
+│   ├── Backend + Frontend changes   → two roles from the routing table
+│   ├── Audit then implement         → audit role + implement role from the routing table
+│   ├── Multiple modules each need changes → one role per module from the routing table
+│   └── Research + implement can overlap   → research role + implement role from the routing table
 └── Unsure? → Solo Phase 0 design first, then decide
 ```
 
@@ -45,7 +45,7 @@ L/XL-size task
 
 ## Role Templates
 
-Roles and engines follow the engine table in [`references/model-routing.md`](../../references/model-routing.md) — pick the engine/role there, local engines first; do not hardcode a role table here.
+Roles and engines follow `scripts/resolve-dispatch.sh` (order only in `scripts/lib/routing-table.json`) — resolve the engine/role per dispatch, local engines first; do not hardcode a role table here.
 
 ## Team Size Rules
 
@@ -81,7 +81,7 @@ active form.
 
 ```
 Agent tool:
-  subagent_type: "<from model-routing>"
+  subagent_type: "<from scripts/resolve-dispatch.sh>"
   team_name: "<project-name>"
   name: "<role-name>"
   prompt: |

@@ -12,26 +12,32 @@ const root = path.resolve(__dirname, '../..');
 // stale pace section in this file.
 const table = JSON.parse(fs.readFileSync(path.join(root, 'scripts/lib/routing-table.json'), 'utf8'));
 
-test('implementer_order first tier is exactly agy/helium-low then codex/terra, with no later duplicate', () => {
+test('implementer_order first tier is agyclaude (fleet.model-pool v21), second is agy/helium-low then codex/terra', () => {
   assert.deepEqual(
     table.implementer_order.tiers[0].seats.map((s) => ({ runner: s.runner, model: s.model })),
+    [{ runner: 'agy', model: 'claude-opus-5-5-medium' }],
+  );
+  assert.deepEqual(
+    table.implementer_order.tiers[1].seats.map((s) => ({ runner: s.runner, model: s.model })),
     [
       { runner: 'agy', model: 'gemini-helium-low' },
       { runner: 'codex', model: 'gpt-6.1-terra' },
     ],
   );
-  const later = table.implementer_order.tiers.slice(1).flatMap((t) => t.seats || []);
+  const later = table.implementer_order.tiers.slice(2).flatMap((t) => t.seats || []);
   assert.equal(later.some((s) => s.runner === 'agy' || s.runner === 'codex'), false);
 });
 
-test('raw table: third tier is grok, minimax, kimi (k3.2-flash first, kimi-for-coding fallback) in order, pace priority and role_models match', () => {
-  assert.deepEqual(table.implementer_order.tiers[1].seats, [
+test('raw table: third tier is grok, minimax, kimi (k3.2-flash first, kimi-for-coding fallback) then glm-5.3 seat, in order, pace priority and role_models match', () => {
+  assert.deepEqual(table.implementer_order.tiers[2].seats, [
     { key: 'grok', runner: 'grok', model: 'grok-4.7', effort: 'low' },
     { key: 'minimax', runner: 'cc-shim', model: 'MiniMax-M4', endpoint: 'minimax' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/k3.2-flash', effort: 'low' },
     { key: 'kimi', runner: 'kimi', model: 'kimi-code/kimi-for-coding', effort: 'low' },
+    { key: 'glm', runner: 'cc-shim', model: 'glm-5.3', endpoint: 'glm' },
   ]);
-  assert.deepEqual(table.pace.priority.implementer, ['agy', 'codex', 'grok', 'minimax', 'kimi']);
+  assert.deepEqual(table.pace.priority.implementer, ['agyclaude', 'agy', 'codex', 'grok', 'minimax', 'kimi']);
+  assert.equal(table.pace.role_models.implementer.agyclaude, 'claude-opus-5-5-medium');
   assert.equal(table.pace.role_models.implementer.grok, 'grok-4.7');
   assert.equal(table.pace.role_models.implementer.kimi, 'kimi-code/k3.2-flash');
   assert.equal(table.pace.role_models.implementer.agy, 'gemini-helium-low');
@@ -54,6 +60,7 @@ function resolveWithQuota(agyPct, codexPct, extraEnv = {}) {
       encoding: 'utf8',
       env: { ...process.env, HOME: home, AUTOPILOT_HOME: home, AUTOPILOT_FLEET_QUOTA_JSON_FILE: file,
         AUTOPILOT_LOCAL_FIRST: '0', FLEET_ADDRESS: 'test/host', AUTOPILOT_FLEET_BIN: '/nonexistent',
+        AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude',
         AGY_BIN: process.execPath, CODEX_BIN: process.execPath, GROK_BIN: process.execPath,
         KIMI_BIN: process.execPath, CLAUDE_BIN: process.execPath, ...extraEnv },
     });
@@ -71,13 +78,13 @@ test('agy and codex both at 100% falls through to grok', () => {
 });
 
 test('agy and codex at 100% with grok skipped falls through to minimax (code task)', () => {
-  const result = resolveWithQuota(100, 100, { AUTOPILOT_IMPLEMENTER_SKIP: 'grok', AUTOPILOT_TASK_KIND: 'code' });
+  const result = resolveWithQuota(100, 100, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude,grok', AUTOPILOT_TASK_KIND: 'code' });
   assert.equal(result.runner, 'cc-shim');
   assert.equal(result.model, 'MiniMax-M4');
 });
 
 test('agy and codex at 100% with grok and minimax skipped falls through to kimi (code task)', () => {
-  const result = resolveWithQuota(100, 100, { AUTOPILOT_IMPLEMENTER_SKIP: 'grok,minimax', AUTOPILOT_TASK_KIND: 'code' });
+  const result = resolveWithQuota(100, 100, { AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude,grok,minimax', AUTOPILOT_TASK_KIND: 'code' });
   assert.equal(result.runner, 'kimi');
   assert.equal(result.model, 'kimi-code/k3.2-flash');
 });
@@ -97,7 +104,7 @@ test('local_first puts a local model first for M and S (PM 2026-12-30 divert)', 
 test('pace implementer role_models and tie-break priority name agy then codex', () => {
   assert.equal(table.pace.role_models.implementer.agy, 'gemini-helium-low');
   assert.equal(table.pace.role_models.implementer.codex, 'gpt-6.1-terra');
-  assert.deepEqual(table.pace.priority.implementer.slice(0, 2), ['agy', 'codex']);
+  assert.deepEqual(table.pace.priority.implementer.slice(0, 3), ['agyclaude', 'agy', 'codex']);
 });
 
 test('pace implementer role_models no longer carries the old deepseek / glm-go order', () => {
@@ -122,7 +129,7 @@ test('AUTOPILOT_IMPLEMENTER_SKIP=agy,codex still falls through to the next tier'
       encoding: 'utf8',
       env: { ...process.env, HOME: home, AUTOPILOT_HOME: home, AUTOPILOT_FLEET_QUOTA_JSON_FILE: file,
         AUTOPILOT_LOCAL_FIRST: '0', FLEET_ADDRESS: 'test/host', AUTOPILOT_FLEET_BIN: '/nonexistent',
-        AUTOPILOT_IMPLEMENTER_SKIP: 'agy,codex',
+        AUTOPILOT_IMPLEMENTER_SKIP: 'agyclaude,agy,codex',
         AGY_BIN: process.execPath, CODEX_BIN: process.execPath, GROK_BIN: process.execPath,
         KIMI_BIN: process.execPath, CLAUDE_BIN: process.execPath },
     });

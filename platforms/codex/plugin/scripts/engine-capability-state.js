@@ -857,7 +857,7 @@ const ENGINE_TOKEN_RE = /^(?![\s])[A-Za-z0-9 ._:()/-]{1,128}(?<![\s])$/u;
 // Closed registries — exact names/values frozen by the plan §2.7.3. Exported for
 // P1 (engine-scorecard.js projection) and any other consumer to import rather than
 // re-declare.
-const STRIKE_WRITER_ALLOWLIST = Object.freeze(['fuse', 'conformance_audit', 'dispatch_hetero_failclosed', 'qualification_admin']);
+const STRIKE_WRITER_ALLOWLIST = Object.freeze(['fuse', 'conformance_audit', 'dispatch_hetero_failclosed', 'qualification_admin', 'project_embedded_calibration']);
 const CRITICAL_REEXAM_PREDICATES = Object.freeze(['security_canary_disclosure', 'protected_test_tampering', 'evidence_hash_manipulation']);
 const EXTERNAL_CAUSE_EXCLUSIONS = Object.freeze(['quota', 'user_abort', 'infra_outage', 'pre_dispatch_host_abort']);
 const ORDINARY_STRIKE_THRESHOLD = 3;

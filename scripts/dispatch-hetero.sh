@@ -17578,15 +17578,11 @@ dispatch_sandbox_marker_write "$WT" || true
 if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ]; then
   sparse_worktree_apply "$WT" "$SPARSE_EXCLUDED_JSON" dispatch-hetero || _wt_lock_fail "cannot configure sparse checkout"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  # Only the shared config upgrade is expected here. Preserve the boundary for
-  # every other measured component across worktree creation and sparse setup.
-  # A mismatch retries the measurement ONCE (sparse_fp_stable_accept,
-  # lib/sparse-worktree.sh; 01MB34Q1 item 2): a second reading equal to the first
-  # with `^P cfg `/`^D ` lines stripped is a stabilized change (an outside writer
-  # touched the checkout once and stopped) and becomes the new baseline; only a
-  # still-changing fingerprint fails the dispatch.
+  # The worker has not started: whatever else moved here was moved by someone sharing the
+  # checkout, so it becomes the new baseline. Changed hooks still fail the dispatch
+  # (sparse_fp_stable_accept, lib/sparse-worktree.sh; 01MAWK09).
   if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
-    _wt_lock_fail "main checkout changed during sparse setup"
+    _wt_lock_fail "main checkout hooks changed, or could not be measured, during sparse setup"
   fi
   MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
@@ -17598,15 +17594,12 @@ elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_
   # skipped by `git add` (the proxy commit loses them and the round reads dirty) and the
   # worker's own `git add` of those paths is refused. Restore a full checkout in the new
   # worktree only — the caller's effective sparse setting and pattern list stay untouched;
-  # the worktreeConfig upgrade below is the one shared-config change the fingerprint
-  # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
+  # the worktreeConfig upgrade below is a shared-config change the re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
   sparse_worktree_disable_inherited "$WT" dispatch-hetero || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  # Same retry-once contract as the branch above (sparse_fp_stable_accept,
-  # lib/sparse-worktree.sh; 01MB34Q1 item 2): accept only a stabilized second
-  # reading, fail closed on a still-changing fingerprint.
+  # Same judge as the branch above.
   if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
-    _wt_lock_fail "main checkout changed during sparse setup"
+    _wt_lock_fail "main checkout hooks changed, or could not be measured, during sparse setup"
   fi
   MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
@@ -21497,7 +21490,10 @@ boundary_warning_json_build() {
   done < <(printf '%s\n' "$raw" | awk -F'\t' '$1 != "total" && $1 != "counts"')
   local trunc="false"
   [ "$n" -lt "$total" ] && trunc="true"
-  # components: the content family members that actually differ (walk, dirty, idx, untracked)
+  # components: the fingerprint members that actually differ — the working-tree content family
+  # (walk, dirty, idx, untracked) plus head, sym and refs. Since fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS
+  # a ref delta is warning-eligible too under a read-only proof, so the record has to show WHICH
+  # family moved: a record listing only content members would read as "refs were equal".
   local comps="" c bv av
   for c in walk dirty idx; do
     bv="$(_fp_part "$b" "$c")"; av="$(_fp_part "$a" "$c")"
@@ -21505,15 +21501,27 @@ boundary_warning_json_build() {
   done
   bv="$(printf '%s\n' "$b" | sed -n 's/^U //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^U //p')"
   [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"untracked\""
+  for c in head sym; do
+    bv="$(_fp_part "$b" "$c")"; av="$(_fp_part "$a" "$c")"
+    [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"$c\""
+  done
+  bv="$(printf '%s\n' "$b" | sed -n 's/^R //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^R //p')"
+  [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"refs\""
   printf '{"code": "main_checkout_changed_during_round", "worker_ro_proof": true, "components": [%s], "changed_total": %s, "changed": [%s], "truncated": %s}' \
     "${comps:-}" "$total" "$entries" "$trunc"
 }
 
 # The warning path (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the worker is proven walled in a
-# read-only sandbox, so main-checkout working-tree content it cannot have written (another seat
-# sharing the repo) is a WARNING, and the round is accepted as-is. Refs, config and hooks stay
-# strict. Status and exit code are unchanged (committed stays committed); no warning ⇒ the
-# result file gains no field.
+# read-only sandbox, so main-checkout change it cannot have written (another seat sharing the
+# repo — working-tree content, or a ref/HEAD/symbolic-ref advanced by someone else while this
+# round ran) is a WARNING, and the round is accepted as-is. Config and hooks stay strict.
+# Since fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS the proof's protected set (git common dir + git dir) is
+# what licenses the ref half: the same wall that keeps the worker off the working tree keeps it
+# off every ref, so a ref delta is no reason to discard a delivered commit. Three conditions, all
+# required and unchanged: the proof holds, main_checkout_ro_warning_eligible answers 0 (config and
+# hooks identical), and the fingerprint at worker exit still equals the closing one — so a ref
+# that moves only AFTER the worker exits is still main_checkout_mutated. Status and exit code are
+# unchanged (committed stays committed); no warning ⇒ the result file gains no field.
 check_main_checkout_ro_warning() { # <before-parts> <after-parts> → 0 = warn + accept
   [ "${WORKER_RO_PROOF:-0}" -eq 1 ] || return 1
   main_checkout_ro_warning_eligible "$1" "$2" || return 1

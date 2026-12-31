@@ -49,9 +49,22 @@ chmod +x "$BIN/codex"
 REPO="$TEST_TMP/repo"; mkdir -p "$REPO/.claude/worktrees/knowledge-live/scripts"
 git -C "$REPO" init -q -b develop
 git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
-echo '.claude/' > "$REPO/.gitignore"; git -C "$REPO" add -A; git -C "$REPO" commit -q -m base
-printf 'import json,sys\nsys.stdin.read()\nprint(json.dumps({"hits":1,"block":"prior record"}))\n' \
-  > "$REPO/.claude/worktrees/knowledge-live/scripts/knowledge-touched.py"
+echo '.claude/' > "$REPO/.gitignore"
+# The repo's own record: one past pit, filed under the file it was about.
+printf 'feature.txt\tpast pit about the feature file\n' > "$REPO/records.tsv"
+git -C "$REPO" add -A; git -C "$REPO" commit -q -m base
+git -C "$REPO" update-ref refs/remotes/origin/develop HEAD
+# Stand-in for the target repo's lookup: hits only when a file the round really changed
+# (the range the rail hands over) is in the record.
+cat > "$REPO/.claude/worktrees/knowledge-live/scripts/knowledge-touched.py" <<'PY'
+import json, subprocess, sys
+q = json.load(sys.stdin)
+changed = subprocess.run(["git", "-C", q["repo"], "diff", "--name-only", q["range"]],
+                         capture_output=True, text=True, check=True).stdout.split()
+rows = [l.split("\t", 1) for l in open(q["repo"] + "/records.tsv").read().splitlines()]
+hits = [note for name, note in rows if name in changed]
+print(json.dumps({"hits": len(hits), "block": "\n".join(hits)}))
+PY
 
 BRIEF="$TEST_TMP/brief.txt"
 printf 'add a file for `touched_marker`\nSCOPE: You may create or modify ONLY these paths: feature.txt.\n' > "$BRIEF"
@@ -71,5 +84,6 @@ assert_contains "$(cat "$TEST_TMP/prompt" 2>/dev/null)" "note about touched_mark
 assert_eq "$(manifest_get knowledge_lookup.library)" "attached" "manifest records the library hit"
 assert_eq "$(manifest_get knowledge_touched.result)" "hit" "knowledge_touched is still filled"
 assert_eq "$(manifest_get knowledge_touched.hits)" "1" "knowledge_touched counts the repo record"
+assert_eq "$(manifest_get knowledge_touched.block)" "past pit about the feature file" "knowledge_touched carries the record itself"
 
 finalize_test

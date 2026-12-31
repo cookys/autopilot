@@ -1418,6 +1418,93 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
   exit "$sweep_lock_rc"
 fi
 unset REFILL_SWEEP_LOCK_CHILD
+# ---- round timing ---------------------------------------------------------------------------------------------
+# A round of this sweep runs ~3 minutes and the record said neither when it ended nor which part
+# ate the time, so this block prints that itself: exactly one stderr line per round, from the
+# process that ran the scan. Time comes from EPOCHREALTIME, a bash BUILTIN ("<epoch>.<micro-
+# seconds>") — stripping the dot yields integer microseconds and every reading is one subtraction,
+# so no `date` child process is spawned to measure anything.
+# The segments are cut along the blocks the round already runs; nothing is moved and no judgment
+# is rewritten:
+#   lists        讀單與鎖清單 — this courier's seat list (section 1), then the digest lock list and
+#                its classify pass inside sweep_digest_census
+#   stale_locks  清舊鎖 — the census loop that logs stale-foreign and releases stale-own locks
+#   recovery     補救未完成的完成事件 — sweep_recovery_prepare (reconcile + lease dispose)
+#   seats        逐席判斷與開工 — the per-seat walk (the nested global scans above are excluded)
+#   other        其他 — the remainder: config reads, board read, resident wait, cleanup
+# Only one segment is open at a time, so the named ones are disjoint intervals of the round and
+# `other` is what is left: the five always add up to total. A segment the round never reached
+# stays 0.0. The line is printed by whichever process armed the clock — the top-level process
+# that only found the lock held exits back in the parent branch and prints nothing.
+SWEEP_T_ARMED=0
+SWEEP_T_REPORTED=0
+SWEEP_T_START=0
+SWEEP_T_MARK=0
+SWEEP_T_SEG=""
+SWEEP_T_LISTS=0
+SWEEP_T_STALE=0
+SWEEP_T_RECOVERY=0
+SWEEP_T_SEATS=0
+SWEEP_T_STARTED0=0
+sweep_t_close() { # fold the open segment into its accumulator
+  local _now="${EPOCHREALTIME:-0.000000}"
+  _now="${_now/./}"
+  local _d=0
+  if [ -n "$SWEEP_T_SEG" ]; then
+    _d=$(( _now - SWEEP_T_MARK ))
+    [ "$_d" -ge 0 ] || _d=0
+    case "$SWEEP_T_SEG" in
+      lists) SWEEP_T_LISTS=$((SWEEP_T_LISTS + _d)) ;;
+      stale_locks) SWEEP_T_STALE=$((SWEEP_T_STALE + _d)) ;;
+      recovery) SWEEP_T_RECOVERY=$((SWEEP_T_RECOVERY + _d)) ;;
+      seats) SWEEP_T_SEATS=$((SWEEP_T_SEATS + _d)) ;;
+    esac
+  fi
+  SWEEP_T_SEG=""
+  SWEEP_T_MARK="$_now"
+}
+sweep_t_open() { # <segment|""> — close the open segment, then open <segment>
+  sweep_t_close
+  SWEEP_T_SEG="${1:-}"
+  SWEEP_T_MARK="${EPOCHREALTIME:-0.000000}"
+  SWEEP_T_MARK="${SWEEP_T_MARK/./}"
+}
+sweep_round_reset() { # start another round in this process (the resident loop refills again)
+  sweep_t_close
+  SWEEP_T_START="${EPOCHREALTIME:-0.000000}"
+  SWEEP_T_START="${SWEEP_T_START/./}"
+  SWEEP_T_LISTS=0; SWEEP_T_STALE=0; SWEEP_T_RECOVERY=0; SWEEP_T_SEATS=0
+  SWEEP_T_STARTED0="${SWEEP_STARTED:-0}"
+  SWEEP_T_REPORTED=0
+}
+sweep_round_report() { # the round's one line; a no-op until the scan child has armed the clock
+  [ "${SWEEP_T_ARMED:-0}" -eq 1 ] || return 0
+  [ "${SWEEP_T_REPORTED:-0}" -eq 1 ] && return 0
+  SWEEP_T_REPORTED=1
+  sweep_t_close
+  local _now="${EPOCHREALTIME:-0.000000}"
+  _now="${_now/./}"
+  local _total=$(( _now - SWEEP_T_START ))
+  [ "$_total" -ge 0 ] || _total=0
+  # Tenths, rounded: `other` is the remainder in tenths, so the five printed segments add up to
+  # the printed total exactly instead of drifting by each segment's own rounding.
+  local _t=$(( (_total + 50000) / 100000 ))
+  local _l=$(( (SWEEP_T_LISTS + 50000) / 100000 ))
+  local _s=$(( (SWEEP_T_STALE + 50000) / 100000 ))
+  local _r=$(( (SWEEP_T_RECOVERY + 50000) / 100000 ))
+  local _e=$(( (SWEEP_T_SEATS + 50000) / 100000 ))
+  local _o=$(( _t - _l - _s - _r - _e ))
+  [ "$_o" -ge 0 ] || _o=0
+  printf 'refill-sweep: round done total=%d.%d lists=%d.%d stale_locks=%d.%d recovery=%d.%d seats=%d.%d other=%d.%d started=%s\n' \
+    "$((_t / 10))" "$((_t % 10))" "$((_l / 10))" "$((_l % 10))" "$((_s / 10))" "$((_s % 10))" \
+    "$((_r / 10))" "$((_r % 10))" "$((_e / 10))" "$((_e % 10))" "$((_o / 10))" "$((_o % 10))" \
+    "$(( ${SWEEP_STARTED:-0} - SWEEP_T_STARTED0 ))" >&2
+}
+SWEEP_T_ARMED=1
+sweep_round_reset
+sweep_t_open lists
+# Chained, not replaced: the parent's temp-dir cleanup at the top of this file still runs.
+trap 'sweep_round_report; refill_json_cleanup' EXIT
 # Fail closed before any start: an unreadable claim store must not look like an empty one.
 # u3: every round reconciles committed tips / completion rows FIRST, then disposes leases,
 # then the walk below refills. TEST-ONLY REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that.
@@ -1522,6 +1609,9 @@ if [ -z "$seats" ]; then
   echo "refill-sweep: fleet directory lists no live seat; nothing swept" >&2
   exit 3
 fi
+# Section 1 (the seat list read) is the round's first list read; the lock-list read inside
+# sweep_digest_census reopens this segment later, and both land in `lists`.
+sweep_t_open ""
 
 # ---- 2. digest locks: count only the in-flight ones, by their assignee, never by lock holder ----
 # Deferred until a seat's prescan finds a marked ticket. Each ACTIVE digest:<id> lock is
@@ -1728,6 +1818,9 @@ digest_unreadable=0
 running_counts=""
 lock_ids=""
 lock_count_ids=""
+# 清舊鎖: this loop is the stale-lock pass — stale-foreign is logged and left, stale-own is
+# released only when no other in-flight signal holds the ticket.
+sweep_t_open stale_locks
 while IFS=$'\t' read -r id status; do
   [ -n "$id" ] || continue
   case "$status" in
@@ -1805,6 +1898,7 @@ while IFS=$'\t' read -r id status; do
   fi
   running_counts="${running_counts}${assignee}"$'\n'
 done <<< "$lock_rows"
+sweep_t_open ""
 [ "$digest_unreadable" -eq 0 ] || echo "refill-sweep: digest census skipped $digest_unreadable unreadable ticket(s); counts below are a lower bound" >&2
 }
 running_of() { printf '%s' "$running_counts" | awk -v member="${1##*/}" '$0 == member {n++} END {print n+0}'; }
@@ -2403,8 +2497,14 @@ rm -f "$board_err"
 sweep_global_prepare() {
   [ "${sweep_global_prepared:-0}" -eq 1 ] && return 0
   sweep_global_prepared=1
+  # Three blocks, three segments. sweep_digest_census splits its own time between `lists` (the
+  # lock-list read and its classify pass) and `stale_locks` (the release loop); the board read
+  # stays open-ended and lands in `other`.
+  sweep_t_open recovery
   sweep_recovery_prepare
+  sweep_t_open lists
   sweep_digest_census
+  sweep_t_open ""
   sweep_board_read
 }
 
@@ -2568,7 +2668,13 @@ sweep_seat() { # <member>
 
   # A marked ticket exists (or the prescan was unreadable): run the shared
   # sweep-global scans now, once per sweep, and inherit their shared error.
+  # Timing: those scans are nested INSIDE the seat walk, so the walk's segment is closed before
+  # and reopened after — otherwise their time would be counted twice (once as `seats`, once as
+  # whichever segment they ran in) and `other` could go negative.
+  local _t_seg="${SWEEP_T_SEG:-}"
+  sweep_t_close
   sweep_global_prepare
+  sweep_t_open "$_t_seg"
   SEAT_LOCAL_ERROR="$LIVE_ERROR"
 
   local live=0 live_source=unreadable board_live="" board_live_rc=0 board_live_file=""
@@ -3202,7 +3308,7 @@ REFILL_SWEEP_REASONS_FILE="$(mktemp -t refill-sweep-reasons-XXXXXX)" || {
 # every start is then the updated fleet-wide census the next seat's budget reads.
 REFILL_SWEEP_ROW_FILE="$(mktemp -t refill-sweep-row-XXXXXX)" || {
   echo "refill-sweep: mktemp failed" >&2; exit 1; }
-trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" "$REFILL_SWEEP_ROW_FILE" ${LIVE_ERROR_FILE:+"$LIVE_ERROR_FILE"}; refill_json_cleanup' EXIT
+trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEEP_PROGRESS_SEEN_FILE" "$REFILL_SWEEP_ROW_FILE" ${LIVE_ERROR_FILE:+"$LIVE_ERROR_FILE"}; refill_json_cleanup; sweep_round_report' EXIT
 
 # Single-line reporting contract: every recorded diagnostic reaches stderr exactly once, the
 # moment it is recorded (record_live_error / record_seat_error). There is no pre-walk replay of
@@ -3244,6 +3350,8 @@ while IFS= read -r member; do
 done <<< "$seats"
 seats="$remaining_seats"
 
+# 逐席判斷與開工: the walk is the round's seats segment.
+sweep_t_open seats
 idle_rows=""
 idle_seat_args=()
 while IFS= read -r member; do
@@ -3258,6 +3366,7 @@ while IFS= read -r member; do
     printf '%s\n' "$row"
   fi
 done <<< "$seats"
+sweep_t_close
 
 # ---- idle push (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N F) ----------------------------------------------------
 # Tickets nobody started and nothing moved for 2 h go to their seat (scripts/idle-push.js: switch,
@@ -3291,6 +3400,10 @@ if [ "${AUTOPILOT_IDLE_PUSH:-}" != "0" ] && [ "${#idle_seat_args[@]}" -gt 0 ]; t
       </dev/null >/dev/null 2>&1 9>&- &
   fi
 fi
+# The idle push is the last work of a non-resident round, so the line goes out here (its time
+# falls in "other"); the resident loop below resets and prints one per pass, and the EXIT trap
+# stays silent for an already reported round.
+sweep_round_report
 
 # Resident follow-through stays inside the sweep. An empty slot waits on
 # refill-wake or until REFILL_SWEEP_WAKE_SECS, then this process refills.
@@ -3311,6 +3424,11 @@ if [ -n "$seats" ] && [ "$DRY_RUN" -ne 1 ] && [ "$RESIDENT" -eq 1 ] && [ "$WAKE_
       sleep 0.2
     fi
     [ "$SECONDS" -lt "$resident_deadline" ] || break
+    # One line per resident pass: this pass's walk is its own round. The reset brackets the walk
+    # only — the wait above is idle time belonging to no round, and counting it would put every
+    # resident line's `total` at the wake interval instead of at the work.
+    sweep_round_reset
+    sweep_t_open seats
     while IFS= read -r member; do
       [ -n "$member" ] || continue
       [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
@@ -3320,6 +3438,8 @@ if [ -n "$seats" ] && [ "$DRY_RUN" -ne 1 ] && [ "$RESIDENT" -eq 1 ] && [ "$WAKE_
         printf '%s\n' "$row"
       fi
     done <<< "$seats"
+    sweep_t_close
+    sweep_round_report
   done
 fi
 

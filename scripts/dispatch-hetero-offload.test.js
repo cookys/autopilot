@@ -3163,6 +3163,10 @@ if (a[0] === 'whoami') {
   process.stdout.write(JSON.stringify({ address: 'testns/build/intake--claude', member: 'intake--claude' }) + '\\n');
   process.exit(0);
 }
+if (a[0] === 'message' && a[1] === 'verify') {
+  process.stdout.write(JSON.stringify({ message_id: a[2], content: fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8'), truncated: false }) + '\\n');
+  process.exit(0);
+}
 if (a[0] === 'task' && a[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\\n');
@@ -4511,6 +4515,10 @@ if (a[0] === 'dispatch') {
   console.log(JSON.stringify({ ok: true, message_id: id }));
   process.exit(0);
 }
+if (a[0] === 'message' && a[1] === 'verify') {
+  console.log(JSON.stringify({ message_id: a[2], content: fs.readFileSync(at(a[2], 'text'), 'utf8'), truncated: false }));
+  process.exit(0);
+}
 if (a[0] === 'task') {
   if (!fs.existsSync(at(a[2] || '-'))) die('error: unknown task');
   if (a[1] === 'show') {
@@ -4612,7 +4620,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     fs.writeFileSync(path.join(fx.cloneRepo, 'only-here.txt'), 'x\n');
     git(fx.cloneRepo, ['add', '.'], fx.env);
     git(fx.cloneRepo, ['commit', '-q', '-m', 'only here'], fx.env);
-    git(fx.cloneRepo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD'], fx.env);
+    // The sender's base is pushed, but to a repo the build host is not a clone of.
+    const elsewhere = path.join(fx.dir, 'other', 'elsewhere.git');
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    git(fx.dir, ['init', '-q', '--bare', '-b', 'develop', elsewhere], fx.env);
+    git(fx.cloneRepo, ['remote', 'set-url', 'origin', elsewhere], fx.env);
+    git(fx.cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], fx.env);
     const r = fx.send('feat/w', [], TO_BUILD);
     assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
     assert.match(r.doc.error, /was declined by the build host: offload-intake declined: .*not a known clone/, r.all);

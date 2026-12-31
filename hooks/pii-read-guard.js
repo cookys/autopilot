@@ -26,6 +26,20 @@ require('./_shared/hook-log.js').armStats('pii-read-guard', module);
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_FILES = 2000;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
+// Read shows an image as a picture, never as bytes; compressed bytes match the email and card patterns by chance.
+const IMAGE_MAGIC = { '.png': /^\x89PNG\r\n\x1a\n/, '.jpg': /^\xff\xd8\xff/, '.jpeg': /^\xff\xd8\xff/,
+  '.gif': /^GIF8[79]a/, '.webp': /^RIFF[\s\S]{4}WEBP/ };
+
+function isImage(file) {
+  const magic = IMAGE_MAGIC[path.extname(file).toLowerCase()];
+  if (!magic) return false;
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(12);
+    return magic.test(head.toString('latin1', 0, fs.readSync(fd, head, 0, 12, 0)));
+  } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
 
 function blocking(counts) {
   const { email = 0, ...strong } = counts;
@@ -68,7 +82,9 @@ function handle(payload) {
   if (payload.tool_name === 'Read') target = input.file_path;
   else if (payload.tool_name === 'Grep' && input.output_mode === 'content') target = input.path || payload.cwd || process.cwd();
   if (typeof target !== 'string' || !target) return null;
-  const counts = scanTarget(path.resolve(payload.cwd || process.cwd(), target));
+  const file = path.resolve(payload.cwd || process.cwd(), target);
+  if (payload.tool_name === 'Read' && isImage(file)) return null;
+  const counts = scanTarget(file);
   if (!blocking(counts)) return null;
   return {
     hookSpecificOutput: {

@@ -18,8 +18,12 @@
 //   reasons: 'ran' | 'renewed_by_other' | 'wait_too_long' | 'renew_failed'
 //
 // The command's output is discarded entirely (stdio 'ignore'); nothing it
-// prints can reach a log. One renewal per src at a time: a lock directory
-// under os.tmpdir() named from the uid and a hash of the src path.
+// prints can reach a log. One renewal per login at a time: a kernel flock on
+// a file in the account-wide state dir (not os.tmpdir(), which differs per
+// seat), named from a hash of the login's real path so symlinks share it. The
+// kernel drops it when the holder dies, so there is no stale lock to evict.
+// The locked file records the last attempt {expiresAtMs, atMs, ok}; the same
+// expiry is not attempted again within ATTEMPT_COOLDOWN_MS.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -30,19 +34,44 @@ const RENEW_LEAD_MS = 4 * 60 * 1000; // renewable 4 minutes before expiry
 const LOG_INTERVAL_MS = 5 * 60 * 1000;
 const LOCK_POLL_MS = 2 * 1000;
 const LOCK_MAX_WAIT_MS = 200 * 1000;
-const LOCK_STALE_MS = 5 * 60 * 1000;
+const ATTEMPT_COOLDOWN_MS = 10 * 60 * 1000;
 const RUN_TIMEOUT_MS = 180 * 1000;
 
+function realSrc(src) {
+  try { return fs.realpathSync(String(src)); } catch { return path.resolve(String(src)); }
+}
+
 function lockPathFor(src) {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
-  const hash = crypto.createHash('sha256').update(String(src)).digest('hex').slice(0, 16);
-  return path.join(os.tmpdir(), `autopilot-codex-renew-${uid}-${hash}.lock`);
+  const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  const hash = crypto.createHash('sha256').update(realSrc(src)).digest('hex').slice(0, 16);
+  return path.join(state, 'autopilot', 'codex-renew', `${hash}.lock`);
+}
+
+// The lock belongs to the open file description, so it outlives the flock
+// child and is held until this process closes fd (or dies).
+// true = locked, false = held by someone else, null = cannot lock at all.
+function tryLock(fd) {
+  const r = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 10000 });
+  if (r.status === 0) return true;
+  return r.status === 75 ? false : null;
+}
+
+function readAttempt(fd) {
+  try {
+    const buf = Buffer.alloc(512);
+    return JSON.parse(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)));
+  } catch { return null; }
+}
+
+function writeAttempt(fd, attempt) {
+  fs.ftruncateSync(fd, 0);
+  fs.writeSync(fd, JSON.stringify(attempt), 0);
 }
 
 function defaultRunFn(src) {
   return spawnSync('codex', ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK.'], {
     cwd: os.tmpdir(),
-    env: { ...process.env, CODEX_HOME: path.dirname(String(src)) },
+    env: { ...process.env, CODEX_HOME: path.dirname(realSrc(src)) },
     stdio: 'ignore',
     timeout: RUN_TIMEOUT_MS,
     shell: false,
@@ -76,8 +105,8 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
   }
 
   // Wait BEFORE taking the lock: the lock guards only the bounded runFn call
-  // (<= RUN_TIMEOUT_MS), so it never outlives LOCK_STALE_MS / LOCK_MAX_WAIT_MS
-  // while a holder is merely sleeping toward the renewal moment.
+  // (<= RUN_TIMEOUT_MS), so waiters never give up (LOCK_MAX_WAIT_MS) on a
+  // holder that is merely sleeping toward the renewal moment.
   const msg = `codex 登入 ${new Date(expiresAtMs).toISOString()} 到期，等到 ${new Date(dueAtMs).toISOString()} 續期`;
   let nextLogAt = nowFn() + LOG_INTERVAL_MS;
   while (nowFn() < dueAtMs) {
@@ -88,62 +117,45 @@ async function renewWhenDue({ src, expiresAtMs, maxWaitMs = 0, nowFn = Date.now,
     }
   }
 
-  const lockDir = lockPathFor(src);
-  const lockStartedMs = nowFn();
-  let acquired = false;
-  let heldByOther = false;
-  for (;;) {
-    try {
-      fs.mkdirSync(lockDir); // atomic: only one creator wins
-      acquired = true;
-      break;
-    } catch (e) {
-      if (e && e.code !== 'EEXIST') return { renewed: false, reason: 'renew_failed' };
-      let stale = false;
-      try {
-        stale = nowFn() - fs.statSync(lockDir).mtimeMs > LOCK_STALE_MS;
-      } catch {
-        // Lock vanished between mkdir and stat: someone released it.
-        heldByOther = true;
-        break;
-      }
-      if (stale) {
-        try {
-          fs.rmSync(lockDir, { recursive: true, force: true });
-        } catch (rmErr) {
-          // Cannot evict (e.g. EPERM on another uid's dir in sticky /tmp):
-          // give up instead of spinning on mkdir/stat/rm without sleeping.
-          if (!rmErr || rmErr.code !== 'ENOENT') return { renewed: false, reason: 'renew_failed' };
-        }
-        continue;
-      }
-      if (nowFn() - lockStartedMs >= LOCK_MAX_WAIT_MS) {
+  let fd;
+  try {
+    const lockFile = lockPathFor(src);
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+    fd = fs.openSync(lockFile, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
+  } catch {
+    return { renewed: false, reason: 'renew_failed' };
+  }
+  try {
+    const lockStartedMs = nowFn();
+    for (;;) {
+      const got = tryLock(fd);
+      if (got) break;
+      if (got === null || nowFn() - lockStartedMs >= LOCK_MAX_WAIT_MS) {
         return { renewed: false, reason: 'renew_failed' };
       }
       await sleep(LOCK_POLL_MS);
-      if (!fs.existsSync(lockDir)) { heldByOther = true; break; }
     }
-  }
-  if (heldByOther) return { renewed: true, reason: 'renewed_by_other' };
-  if (!acquired) return { renewed: false, reason: 'renew_failed' };
 
-  try {
     if (typeof stillDueFn === 'function') {
       let due = true;
       try { due = stillDueFn() !== false; } catch { due = true; }
       if (!due) return { renewed: true, reason: 'renewed_by_other' };
     }
-    let res;
+    const last = readAttempt(fd);
+    if (last && last.expiresAtMs === expiresAtMs && Math.abs(nowFn() - last.atMs) < ATTEMPT_COOLDOWN_MS) {
+      return last.ok ? { renewed: true, reason: 'renewed_by_other' } : { renewed: false, reason: 'renew_failed' };
+    }
     try {
-      res = await runFn(src);
+      // Recorded before the run, so a holder killed mid-run still counts.
+      writeAttempt(fd, { expiresAtMs, atMs: nowFn(), ok: false });
+      if (!runResultOk(await runFn(src))) return { renewed: false, reason: 'renew_failed' };
+      writeAttempt(fd, { expiresAtMs, atMs: nowFn(), ok: true });
+      return { renewed: true, reason: 'ran' };
     } catch {
       return { renewed: false, reason: 'renew_failed' };
     }
-    return runResultOk(res)
-      ? { renewed: true, reason: 'ran' }
-      : { renewed: false, reason: 'renew_failed' };
   } finally {
-    try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    try { fs.closeSync(fd); } catch { /* best effort */ }
   }
 }
 
@@ -155,6 +167,6 @@ module.exports = {
   LOG_INTERVAL_MS,
   LOCK_POLL_MS,
   LOCK_MAX_WAIT_MS,
-  LOCK_STALE_MS,
+  ATTEMPT_COOLDOWN_MS,
   RUN_TIMEOUT_MS,
 };

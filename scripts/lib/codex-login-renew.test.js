@@ -9,7 +9,17 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { renewWhenDue, lockPathFor } = require('./codex-login-renew');
+// Lock and attempt files go to a throwaway state dir, never the real one.
+const STATE = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'codex-renew-test-'));
+process.env.XDG_STATE_HOME = STATE;
+process.on('exit', () => fs.rmSync(STATE, { recursive: true, force: true }));
+
+const { renewWhenDue, defaultRunFn, lockPathFor, ATTEMPT_COOLDOWN_MS } = require('./codex-login-renew');
+
+function isLocked(src) {
+  if (!fs.existsSync(lockPathFor(src))) return false;
+  return spawnSync('flock', ['-n', '-E', '75', lockPathFor(src), 'true']).status === 75;
+}
 
 const NOW = 1766400000000; // fixed clock
 const MIN = 60 * 1000;
@@ -64,7 +74,7 @@ test('waits until 4 minutes before expiry, then runs exactly once', async () => 
   assert.equal(clock.state.now, NOW + 26 * MIN, 'slept only to expiry minus 4 minutes');
   assert.equal(logs.length, 5, 'logged every 5 minutes while waiting');
   assert.equal(logs[0], `codex 登入 ${new Date(NOW + 30 * MIN).toISOString()} 到期，等到 ${new Date(NOW + 26 * MIN).toISOString()} 續期`);
-  assert.equal(fs.existsSync(lockPathFor(src)), false, 'lock released');
+  assert.equal(isLocked(src), false, 'lock released');
 });
 
 test('wait longer than the cap returns wait_too_long without sleeping or running', async () => {
@@ -113,7 +123,7 @@ test('failed run returns renew_failed and releases the lock', async () => {
     runFn: async () => ({ status: 1 }),
   });
   assert.deepEqual(r, { renewed: false, reason: 'renew_failed' });
-  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  assert.equal(isLocked(src), false);
   const r2 = await renewWhenDue({
     src,
     expiresAtMs: NOW - MIN,
@@ -123,7 +133,7 @@ test('failed run returns renew_failed and releases the lock', async () => {
     runFn: async () => { throw new Error('spawn failed'); },
   });
   assert.deepEqual(r2, { renewed: false, reason: 'renew_failed' });
-  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  assert.equal(isLocked(src), false);
 });
 
 test('lock is not held while waiting for the renewal moment', async () => {
@@ -137,63 +147,88 @@ test('lock is not held while waiting for the renewal moment', async () => {
     maxWaitMs: 75 * MIN,
     nowFn: clock.nowFn,
     sleepFn: async (ms) => {
-      if (fs.existsSync(lockPathFor(src))) sawLockDuringSleep = true;
+      if (isLocked(src)) sawLockDuringSleep = true;
       clock.state.now += ms;
     },
-    runFn: async () => { lockDuringRun = fs.existsSync(lockPathFor(src)); },
+    runFn: async () => { lockDuringRun = isLocked(src); },
   });
   assert.deepEqual(r, { renewed: true, reason: 'ran' });
   assert.equal(sawLockDuringSleep, false, 'no lock while sleeping toward due time');
   assert.equal(lockDuringRun, true, 'lock guards the run itself');
-  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  assert.equal(isLocked(src), false);
 });
 
-test('stale lock that cannot be removed returns renew_failed instead of spinning', async () => {
-  const src = '/fake/stale-eperm/.codex/auth.json';
-  const lockDir = lockPathFor(src);
-  fs.mkdirSync(lockDir, { recursive: true });
-  const old = new Date(Date.now() - 10 * MIN);
-  fs.utimesSync(lockDir, old, old);
-  const realRm = fs.rmSync;
-  let rmCalls = 0;
-  fs.rmSync = (p, opts) => {
-    if (p === lockDir) {
-      rmCalls += 1;
-      const e = new Error('EPERM: operation not permitted');
-      e.code = 'EPERM';
-      throw e;
-    }
-    return realRm(p, opts);
-  };
+test('lock held elsewhere for the whole wait returns renew_failed without running', async () => {
+  const clock = fakeClock(NOW);
+  const src = '/fake/held/.codex/auth.json';
+  fs.mkdirSync(path.dirname(lockPathFor(src)), { recursive: true });
+  const fd = fs.openSync(lockPathFor(src), 'a+');
   let runs = 0;
   try {
+    assert.equal(spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] }).status, 0);
     const r = await renewWhenDue({
-      src,
-      expiresAtMs: Date.now() - MIN,
-      maxWaitMs: 0,
-      sleepFn: async () => {},
+      src, expiresAtMs: NOW - MIN, nowFn: clock.nowFn,
+      sleepFn: async (ms) => { clock.state.now += ms * 20; },
       runFn: async () => { runs += 1; },
     });
     assert.deepEqual(r, { renewed: false, reason: 'renew_failed' });
     assert.equal(runs, 0);
-    assert.equal(rmCalls, 1, 'gave up after one failed eviction');
   } finally {
-    fs.rmSync = realRm;
-    fs.rmSync(lockDir, { recursive: true, force: true });
+    fs.closeSync(fd);
+  }
+});
+
+test('a failed renewal is not repeated for the same expiry until the cooldown passes', async () => {
+  const clock = fakeClock(NOW);
+  let runs = 0;
+  const opts = {
+    src: '/fake/cooldown/.codex/auth.json', expiresAtMs: NOW - MIN,
+    nowFn: clock.nowFn, sleepFn: clock.sleepFn,
+    runFn: async () => { runs += 1; return { status: 1 }; },
+  };
+  await renewWhenDue(opts);
+  assert.deepEqual(await renewWhenDue(opts), { renewed: false, reason: 'renew_failed' });
+  assert.equal(runs, 1);
+  clock.state.now += ATTEMPT_COOLDOWN_MS;
+  await renewWhenDue(opts);
+  assert.equal(runs, 2, 'a transient failure does not block this expiry forever');
+});
+
+test('symlinked login shares the lock and renews in the real CODEX_HOME', () => {
+  const root = scratch();
+  const oldPath = process.env.PATH;
+  try {
+    const home = path.join(root, 'real');
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(home);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(home, 'auth.json'), '{}');
+    const link = path.join(root, 'auth.json');
+    fs.symlinkSync(path.join(home, 'auth.json'), link);
+    assert.equal(lockPathFor(link), lockPathFor(path.join(home, 'auth.json')));
+    const seen = path.join(root, 'seen');
+    fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nprintf %s "$CODEX_HOME" > ${seen}\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(defaultRunFn(link).status, 0);
+    assert.equal(fs.readFileSync(seen, 'utf8'), fs.realpathSync(home));
+  } finally {
+    process.env.PATH = oldPath;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
 test('two concurrent renewals of the same src run only once', async () => {
   const src = '/fake/concurrent/.codex/auth.json';
+  const expiresAtMs = Date.now() - MIN; // one login, one expiry
   let runs = 0;
   const runFn = () => new Promise((resolve) => setTimeout(() => { runs += 1; resolve({ status: 0 }); }, 300));
   const [a, b] = await Promise.all([
-    renewWhenDue({ src, expiresAtMs: Date.now() - MIN, maxWaitMs: 0, runFn }),
-    renewWhenDue({ src, expiresAtMs: Date.now() - MIN, maxWaitMs: 0, runFn }),
+    renewWhenDue({ src, expiresAtMs, maxWaitMs: 0, runFn }),
+    renewWhenDue({ src, expiresAtMs, maxWaitMs: 0, runFn }),
   ]);
   assert.equal(runs, 1);
   assert.deepEqual([a.reason, b.reason].sort(), ['ran', 'renewed_by_other']);
-  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  assert.equal(isLocked(src), false);
 });
 
 test('late waker does not renew again when a peer already renewed this expiry', async () => {
@@ -213,7 +248,7 @@ test('late waker does not renew again when a peer already renewed this expiry', 
   assert.deepEqual(await renewWhenDue(opts), { renewed: true, reason: 'ran' });
   assert.deepEqual(await renewWhenDue(opts), { renewed: true, reason: 'renewed_by_other' });
   assert.equal(runs, 1);
-  assert.equal(fs.existsSync(lockPathFor(src)), false);
+  assert.equal(isLocked(src), false);
 });
 
 test('CLI without --renew-wait-seconds refuses an expired login and never calls codex', () => {

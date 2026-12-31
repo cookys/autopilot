@@ -12971,7 +12971,8 @@
       "group": "dispatch",
       "default": "unset",
       "readers": [
-        "scripts/dispatch-refill.sh"
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-start-supervise.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [

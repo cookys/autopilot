@@ -29,9 +29,11 @@ if [ -n "$lock" ] && command -v flock >/dev/null 2>&1 && ( : >>"$lock" ) 2>/dev/
   exec 9>>"$lock"
   flock -w 240 9 || true
 fi
-out=$(python3 "$dir/portal-standalone/bin/portal" showcase "$@" 9>&-)
+# The trailing x keeps $( ) from eating the output's own newlines.
+out=$(python3 "$dir/portal-standalone/bin/portal" showcase "$@" 9>&-; r=$?; printf x; exit "$r")
 rc=$?
-[ -z "$out" ] || printf '%s\n' "$out"
+out=${out%x}
+printf '%s' "$out"
 if [ "$rc" -eq 0 ] && [ -n "$target" ]; then
   printf '%s' "$out" | node "$copy_js" save "$target" >/dev/null 2>&1 9>&- || true
 fi

@@ -177,11 +177,12 @@ test('image attachments are copied into handin/ and images[0] is it; non-images 
     attachments: [txt, 'shot.png', shot],
   });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.ok(fs.existsSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin', '0.png')));
-  assert.ok(!fs.existsSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin', '1.png')));
-  assert.strictEqual(publishedShowcase(env).images[0], 'handin/0.png');
+  const names = fs.readdirSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin'));
+  assert.strictEqual(names.length, 1);
+  assert.match(names[0], /^auto-[0-9a-f]{32}\.png$/);
+  assert.strictEqual(publishedShowcase(env).images[0], `handin/${names[0]}`);
   const html = fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'pages', 'index.html'), 'utf8');
-  assert.match(html, /<img src="\.\.\/handin\/0\.png"/);
+  assert.ok(html.includes(`<img src="../handin/${names[0]}"`), html);
   assert.ok(!/<img src="handin\//.test(html));
 });
 
@@ -225,6 +226,34 @@ test('generated page is rebuilt by the next hand-in, but kept once edited', (t) 
   fs.writeFileSync(saved, fs.readFileSync(saved, 'utf8').replace('第二次', '手改過'));
   runHandin(env, { task_id: 'T12', text: '給操作員看：第三次。\n一\n二', attachments: [] });
   assert.match(fs.readFileSync(page, 'utf8'), /<h1>手改過。<\/h1>/);
+});
+
+test('an attachment never replaces a hand-written page asset', (t) => {
+  const { root, env } = setup(t);
+  const src = makeSourceCopy(t, env);
+  fs.mkdirSync(path.join(src, 'handin'));
+  fs.writeFileSync(path.join(src, 'handin', '0.png'), 'page asset');
+  assert.strictEqual(saveCopy(src, ADDR, env, V1).saved, true);
+  const shot = path.join(root, 'shot.png');
+  fs.writeFileSync(shot, 'attachment');
+  runHandin(env, { task_id: 'T13', text: TEXT, attachments: [shot] });
+  assert.strictEqual(fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin', '0.png'), 'utf8'), 'page asset');
+});
+
+test('a folder that cannot be read completely leaves no usable copy', (t) => {
+  const { env } = setup(t);
+  const src = makeSourceCopy(t, env);
+  const real = fs.readdirSync;
+  fs.readdirSync = (dir, ...rest) => {
+    if (dir === path.join(src, 'pages')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return real(dir, ...rest);
+  };
+  try {
+    assert.strictEqual(saveCopy(src, ADDR, env, V2).saved, false);
+  } finally {
+    fs.readdirSync = real;
+  }
+  assert.strictEqual(savedCopy(ADDR, env), null);
 });
 
 function wrapperEnv(root, env, python) {

@@ -43,17 +43,15 @@ function copyRoot(env = process.env) {
 
 function collect(srcDir) {
   // Walk with lstat; symlinks are skipped, not followed. Returns total bytes
-  // and the list of entries relative to srcDir.
+  // and the list of entries relative to srcDir. An unreadable entry throws: a
+  // partial copy must never count as the published page.
   const files = [];
   let total = 0;
   const walk = (dir, rel) => {
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       const r = rel ? path.join(rel, entry.name) : entry.name;
-      let st;
-      try { st = fs.lstatSync(full); } catch { continue; }
+      const st = fs.lstatSync(full);
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) { files.push({ rel: r, dir: true }); walk(full, r); }
       else if (st.isFile()) { total += st.size; files.push({ rel: r, file: true, size: st.size }); }

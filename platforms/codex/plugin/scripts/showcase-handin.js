@@ -39,8 +39,7 @@ function copyTree(src, dest) {
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
-    let st;
-    try { st = fs.lstatSync(s); } catch { continue; }
+    const st = fs.lstatSync(s);
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) copyTree(s, d);
     else if (st.isFile()) { fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(s, d); }
@@ -95,9 +94,13 @@ function collectImages(attachments, workDir) {
     let st;
     try { st = fs.lstatSync(item); } catch { continue; }
     if (!st.isFile() || st.size > MAX_IMAGE_BYTES) continue;
-    const rel = `handin/${picked.length}.${m[1].toLowerCase()}`;
+    // Named by content, so it can only ever replace an identical file, never a page's own asset.
+    let bytes;
+    try { bytes = fs.readFileSync(item); } catch { continue; }
+    const rel = `handin/auto-${sha256(bytes).slice(0, 32)}.${m[1].toLowerCase()}`;
+    if (picked.includes(rel)) continue;
     fs.mkdirSync(path.join(workDir, 'handin'), { recursive: true });
-    fs.copyFileSync(item, path.join(workDir, rel));
+    fs.writeFileSync(path.join(workDir, rel), bytes);
     picked.push(rel);
   }
   return picked;
@@ -114,8 +117,8 @@ function fleetComment(env, taskId, text) {
 
 const AUTO_MARK_RE = /<!-- autopilot-handin ([0-9a-f]{64}) -->\n$/;
 
-function sha256(text) {
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+function sha256(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
 }
 
 // True only for a page buildNewPage wrote that nobody has edited since.
@@ -185,6 +188,12 @@ function main() {
     if (generated) {
       const kept = (preservedImages || []).filter((rel) => typeof rel === 'string');
       buildNewPage(workDir, sentence, images.length ? images : kept);
+      if (images.length) {
+        // The rebuilt page no longer shows the previous hand-in's images.
+        for (const name of fs.readdirSync(path.join(workDir, 'handin'))) {
+          if (name.startsWith('auto-') && !images.includes(`handin/${name}`)) fs.rmSync(path.join(workDir, 'handin', name));
+        }
+      }
     }
 
     const restCount = text.split(/\r\n|\r|\n/).filter((l) => l.trim() && !LINE_RE.test(l)).length;

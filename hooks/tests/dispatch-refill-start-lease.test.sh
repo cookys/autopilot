@@ -12,8 +12,9 @@
 #      runner/model and a branch ending -t1.
 #   5. =1 and the chain only resolves to the SAME runner/model as the first: no second call.
 # Sandbox HOME, fake fleet (with an exec-lease wrapper in front), fake ticket-run, fake resolver.
-# No real fleet, no real engine, no network. Failures go to stderr; the last line is
-# "<name>: passed=N failed=M"; the exit code is non-zero on any failure.
+# No real fleet, no real engine, no network. Failures go to stderr; the file ends with
+# lib.sh's finalize_test, which prints the PASS/FAIL summary; the exit code is non-zero on
+# any failure.
 #
 # The iso97 seam below is the one fleet-hook-run-compile-cache.test.sh and
 # dispatch-qoderclicn.test.sh use: scripts/isolated-run.sh refuses a .git gitfile that is not a
@@ -207,19 +208,4 @@ assert_eq "$(ticket_call_lines)" "1" "case5: no second ticket-run call"
 assert_file_absent "$OUT_FILE_ID_B.takeover" "case5: no takeover marker"
 assert_eq "$(lease_log_lines)" "2" "case5: the lease lifecycle still ran (acquire + release)"
 
-# ---- finish: the task-required summary line (lib.sh's fail() already printed each failure to
-# stderr); the outbound-sentinel check keeps the "no real fleet" promise honest. ----------------------
-finish() {
-  if [ -s "${FLEET_SENTINEL_DIR:-/nonexistent}/outbound" ]; then
-    fail "the real fleet courier would have received: $(head -c 300 "${FLEET_SENTINEL_DIR}/outbound" | tr '\n' ' ')"
-  fi
-  local pass="$__TEST_PASS_COUNT"
-  local nfail="${#__TEST_FAIL_MSGS[@]}"
-  if [ "$nfail" -gt 0 ]; then
-    printf '%s.test.sh: passed=%s failed=%s\n' "$TEST_NAME" "$pass" "$nfail"
-    exit 1
-  fi
-  printf '%s.test.sh: passed=%s failed=0\n' "$TEST_NAME" "$pass"
-  exit 0
-}
-finish
+finalize_test

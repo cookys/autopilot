@@ -176,8 +176,8 @@ function specText(task) {
 
 // ---- fleet writes (always through seatWrite, never `fleet` directly) ------------------
 
-// A refused (not parked) write is logged with its text. A lost comment also frees the marker
-// (main), so a second run for this head reviews and comments again.
+// A refused (not parked) write is logged with its text. A lost comment is also kept in the
+// marker (main), so a second run for this head re-sends it without reviewing again.
 function writeRow(argv, purpose) {
   let res;
   try {
@@ -188,7 +188,7 @@ function writeRow(argv, purpose) {
   if (!res || !res.ok) {
     const error = String((res && res.error) || 'write failed');
     process.stderr.write(`auto-review: write failed (${error}): ${argv.join(' ')}\n`);
-    if (argv[1] === 'comment') ctx.commentFailed = error;
+    if (argv[1] === 'comment') ctx.commentFailed = { error, text: argv[3] };
   }
   return res;
 }
@@ -222,7 +222,7 @@ function parseReviewJson(stdout) {
 // ---- the run --------------------------------------------------------------------------
 
 // Marker state, shared between run() and main() (main writes the final outcome last).
-const ctx = { markerPath: null, markerCreated: false, commentFailed: '' };
+const ctx = { markerPath: null, markerCreated: false, commentFailed: null };
 
 function stateDir() {
   return process.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR
@@ -251,6 +251,19 @@ function resolvePool(implFamily) {
   return pool;
 }
 
+// The one write a marker still owes. Never reviews; {} when nothing is owed.
+function resendComment(task, markerPath) {
+  let marker;
+  try { marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')); } catch { return {}; }
+  if (!marker || !marker.pending_comment) return {};
+  const res = taskComment(task, marker.pending_comment);
+  if (!res || !res.ok) return { write_failed: ctx.commentFailed.error };
+  delete marker.pending_comment;
+  delete marker.write_failed;
+  try { fs.writeFileSync(markerPath, JSON.stringify(marker)); } catch { /* best effort */ }
+  return { resent: true };
+}
+
 function run(args) {
   const sha12 = args.head.slice(0, 12);
   const finish = (outcome, text, extra = {}) => {
@@ -275,7 +288,7 @@ function run(args) {
     }), { flag: 'wx' });
     ctx.markerCreated = true;
   } catch (e) {
-    if (e && e.code === 'EEXIST') return { outcome: 'already', task: args.task, head12: sha12 };
+    if (e && e.code === 'EEXIST') return { outcome: 'already', task: args.task, head12: sha12, ...resendComment(args.task, ctx.markerPath) };
     // The state dir is unwritable: fail closed — no review, one 未審 comment.
     return finish('no_verdict', `[auto-review] 未審 ${args.branch} ${sha12}：狀態檔無法建立（${collapse(e && e.message, 120)}）。`, { reason: 'state marker unwritable' });
   }
@@ -390,11 +403,10 @@ function main() {
     result = { outcome: 'no_verdict', task: args.task, branch: args.branch, head12: args.head.slice(0, 12), reason };
     taskComment(args.task, `[auto-review] 未審 ${args.branch} ${args.head.slice(0, 12)}：${collapse(reason, 200)}。`);
   }
-  if (ctx.commentFailed) result.write_failed = ctx.commentFailed;
-  if (ctx.markerCreated && ctx.markerPath && ctx.commentFailed) {
-    try { fs.rmSync(ctx.markerPath, { force: true }); } catch { /* best effort */ }
-  } else if (ctx.markerCreated && ctx.markerPath) {
-    try { fs.writeFileSync(ctx.markerPath, JSON.stringify({ ...result, finished_ms: Date.now() })); } catch { /* best effort */ }
+  if (ctx.commentFailed) result.write_failed = ctx.commentFailed.error;
+  if (ctx.markerCreated && ctx.markerPath) {
+    const owed = ctx.commentFailed ? { pending_comment: ctx.commentFailed.text } : {};
+    try { fs.writeFileSync(ctx.markerPath, JSON.stringify({ ...result, ...owed, finished_ms: Date.now() })); } catch { /* best effort */ }
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

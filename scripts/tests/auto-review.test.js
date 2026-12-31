@@ -385,14 +385,18 @@ test('work writes: absent by default, present with AUTOPILOT_AUTO_REVIEW_WORK=1'
   assert.ok(verbs.findIndex((v) => v.includes('task comment')) < verbs.findIndex((v) => v.includes('--step merge')), verbs.join('\n'));
 });
 
-test('a refused comment is reported and frees the marker, so the same head can be retried', (t) => {
+test('a refused comment is kept in the marker and re-sent on the next run without a second review', (t) => {
   const fx = makeFixture(t);
   const refusing = writeExecutable(path.join(fx.root, 'bin', 'fleet-refuse'), '#!/bin/sh\n[ "$2" = comment ] && { echo "refused: task_terminal" >&2; exit 1; }\nexit 1\n');
   const lost = runAutoReview(fx, { FAKE_POOL_LINES: POOL_CROSS, FLEET_BIN: refusing });
   assert.equal(lost.json.outcome, 'ship');
   assert.match(lost.json.write_failed, /task_terminal/);
   const again = runAutoReview(fx, { FAKE_POOL_LINES: POOL_CROSS });
-  assert.equal(again.json.outcome, 'ship');
+  assert.equal(again.json.outcome, 'already');
+  assert.equal(again.json.resent, true);
+  assert.equal(commentTexts(fx).length, 1);
+  assert.equal(readJsonl(fx.reviewLog).length, 1);
+  assert.equal(runAutoReview(fx, { FAKE_POOL_LINES: POOL_CROSS }).json.resent, undefined);
   assert.equal(commentTexts(fx).length, 1);
 });
 

@@ -26,6 +26,7 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
+const AUTO_IMAGE_RE = /^handin\/auto-[0-9a-f]{32}\.(png|jpe?g|webp)$/;
 const PAD_LINES = ['這是交件時自動更新的說明', '完整交件在工作單上'];
 
 function escapeHtml(value) {
@@ -189,9 +190,9 @@ function main() {
       const kept = (preservedImages || []).filter((rel) => typeof rel === 'string');
       buildNewPage(workDir, sentence, images.length ? images : kept);
       if (images.length) {
-        // The rebuilt page no longer shows the previous hand-in's images.
-        for (const name of fs.readdirSync(path.join(workDir, 'handin'))) {
-          if (name.startsWith('auto-') && !images.includes(`handin/${name}`)) fs.rmSync(path.join(workDir, 'handin', name));
+        // Drop only the images an earlier hand-in put there and the rebuilt page no longer shows.
+        for (const rel of kept) {
+          if (AUTO_IMAGE_RE.test(rel) && !images.includes(rel)) fs.rmSync(path.join(workDir, rel), { force: true });
         }
       }
     }

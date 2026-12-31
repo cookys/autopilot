@@ -256,6 +256,23 @@ test('a folder that cannot be read completely leaves no usable copy', (t) => {
   assert.strictEqual(savedCopy(ADDR, env), null);
 });
 
+test('a new image replaces only the image an earlier hand-in added', (t) => {
+  const { root, env } = setup(t);
+  const shot = path.join(root, 'shot.png');
+  fs.writeFileSync(shot, 'one');
+  runHandin(env, { task_id: 'T14', text: TEXT, attachments: [shot] });
+  env.PORTAL_MODE = 'has';
+  env.PORTAL_VERSION = String(V2);
+  const [first] = publishedShowcase(env).images;
+  fs.writeFileSync(path.join(savedCopy(ADDR, env).path, 'handin', 'auto-logo.png'), 'mine');
+  fs.writeFileSync(shot, 'two');
+  runHandin(env, { task_id: 'T15', text: TEXT, attachments: [shot] });
+  const names = fs.readdirSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'handin'));
+  assert.ok(names.includes('auto-logo.png'));
+  assert.ok(!names.includes(path.basename(first)));
+  assert.strictEqual(names.length, 2);
+});
+
 function wrapperEnv(root, env, python) {
   writeExe(path.join(root, 'bin', 'python3'), python);
   return { ...env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}` };

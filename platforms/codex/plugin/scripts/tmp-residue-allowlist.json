@@ -1051,11 +1051,6 @@
   },
   {
    "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "os.path.join(tmpdir, \"01MB2027\")",
-   "reason": "Protection prefix only: worktrees under $TMPDIR/01MB2027 belong to a live foreman run and must be kept; allocates nothing."
-  },
-  {
-   "file": "scripts/cleanup-orphan-worktrees.py",
    "match": "protected: $TMPDIR/01MB2027",
    "reason": "Keep-report reason string for the protected live-foreman prefix; allocates nothing."
   },

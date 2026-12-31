@@ -881,6 +881,7 @@ function selectEngine({
       for (const [name, e] of Object.entries(table.implementer_engines)) {
         if (!e || typeof e !== 'object' || e.local !== true) continue;
         if (typeof e.key !== 'string' || !e.key) continue;
+        if (!require('./lib/routing-table').engineSelectable(e)) continue;
         localEntries.push({ name, entry: e });
       }
     }

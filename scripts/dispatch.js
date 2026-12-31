@@ -101,6 +101,9 @@ function hasFile(text, repo, base) {
 function engineList() { return `${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`; }
 function resolveEngine(name) {
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
+  const listed = routing.findImplementerEngine(name);
+  // A row switched off in the table must not fall through to the endpoint roster below.
+  if (listed && !routing.engineSelectable(listed)) throw Error(`引擎 ${name} 已停用（${listed.status}）`);
   const row = routing.implementerEngine(name);
   if (row) return { name, runner: row.local ? 'local' : row.runner, model: row.model, endpoint: row.endpoint, local: row.local };
   for (const [endpoint, row] of Object.entries(endpoints)) {

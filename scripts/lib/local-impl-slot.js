@@ -1317,7 +1317,9 @@ function switchCandidate(name, env) {
   const needle = String(name || '').trim();
   if (!needle) return null;
   try {
-    const entry = require('./routing-table').findImplementerEngine(needle);
+    const rt = require('./routing-table');
+    const entry = rt.findImplementerEngine(needle);
+    if (entry && !rt.engineSelectable(entry)) return null;
     if (entry && entry.local === true && typeof entry.endpoint === 'string' && entry.endpoint.trim()) {
       const fromRoster = require('./local-sandbox-roster').aliasesOf(require('./local-sandbox-roster').load(), entry.endpoint);
       return {

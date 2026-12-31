@@ -46,6 +46,11 @@ function fixture(t, statuses = ['committed']) {
   const reviewCalls = () => fs.existsSync(env.REVIEW_CALLS) ? fs.readFileSync(env.REVIEW_CALLS, 'utf8').trim().split('\n') : [];
   return { root, brief, run, calls, reviewCalls, env };
 }
+test('an engine switched off in the table is refused by name, not sent through its endpoint', t => {
+  const f = fixture(t); const r = f.run('--engine', 'inkling2');
+  assert.match(r.stdout + r.stderr, /inkling2 已停用（long_term_off）/);
+  assert.ok(!f.calls().some(c => c.includes('inkling2')));
+});
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
 const REMOTE = "echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01REMOTE' >&2\n";
 function remoteRail(t, body) { // first call runs `body` after the relay line, later calls commit

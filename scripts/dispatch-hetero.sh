@@ -2956,6 +2956,8 @@ remove_own_worktree_after_release() {
   WORKTREE_COLLAPSE_REASON=removed
   WORKTREE_COLLAPSE_MANIFEST_JSON='"removed"'
   _wt_log_removal "dispatch-hetero.sh" "$wt" "$branch" "worktree_remove" "held_by_us" "removed"
+  # The temp-registry outer this dispatch registered holds only its marker now; drop it too.
+  declare -F _wt_tmp_registry_cleanup_outer >/dev/null 2>&1 && _wt_tmp_registry_cleanup_outer "$wt"
   local mf="${MANIFEST_FILE:-}" mf_dir safe_id
   if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
     mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"

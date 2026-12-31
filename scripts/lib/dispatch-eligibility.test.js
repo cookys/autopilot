@@ -444,6 +444,20 @@ test('parity report: two different refusals are a difference', () => {
   assert.equal(r.status, 1, r.stdout + r.stderr)
 })
 
+test('parity report: saved repeat failures refuse in all three entries', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'open', refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'open' })))
+  fs.writeFileSync(path.join(dir, 'h.jsonl'), `${JSON.stringify({ task: id, reason: 'x' })}\n`.repeat(2))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir, '--history', path.join(dir, 'h.jsonl')], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  for (const e of ['scan', 'target', 'pinned']) assert.match(r.stdout, new RegExp(`${e}: stuck_repeat_failure=1`))
+})
+
 test('pinned: a stale queue field never relaxes what the show row says', () => {
   const stale = [[{ size: 'XL' }, { size: 'S' }], [{ priority: 'P2', title: 'x 不可派' }, { title: 'plain' }]]
   for (const [live, old] of stale) {

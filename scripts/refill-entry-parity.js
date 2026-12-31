@@ -5,7 +5,8 @@
 //   scan   = scripts/refill-sweep.sh seat_queue_rows
 //   target = scripts/dispatch-refill.sh queue pick (--target round and classic pick)
 //   pinned = scripts/dispatch-refill.sh pinned_verdict_run (--task)
-// Usage: refill-entry-parity.js --tasks <`fleet tasks --json` file> --shows <dir of <id>.json> [--list <refill-ok.tsv>]
+// Usage: refill-entry-parity.js --tasks <`fleet tasks --json` file> --shows <dir of <id>.json> [--list <refill-ok.tsv>] [--history <jsonl>]
+// --history: the repeat-failure record (default: the state dir's refill-sweep-failures.jsonl; absent = none).
 // Exit 0 = no difference, 1 = differences, 2 = usage.
 const fs = require('fs')
 const path = require('path')
@@ -14,13 +15,23 @@ const { readRefillOkList, normalizeShowRow } = require('./lib/refill-optin')
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i === -1 ? '' : process.argv[i + 1] || '' }
 const tasksFile = arg('--tasks'), showsDir = arg('--shows'), listFile = arg('--list')
-if (!tasksFile || !showsDir) { process.stderr.write('usage: refill-entry-parity.js --tasks <json> --shows <dir> [--list <tsv>]\n'); process.exit(2) }
+if (!tasksFile || !showsDir) { process.stderr.write('usage: refill-entry-parity.js --tasks <json> --shows <dir> [--list <tsv>] [--history <jsonl>]\n'); process.exit(2) }
 
 const parsed = JSON.parse(fs.readFileSync(tasksFile, 'utf8'))
 const rows = Array.isArray(parsed) ? parsed : parsed.tasks || []
 const list = listFile ? readRefillOkList(listFile) : { map: new Map(), status: 'ok' }
 const selfOpenedSkipMinutes = Number(JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'refill-defaults.json'), 'utf8')).self_opened_skip_minutes)
 const nowMs = Date.now()
+const stateDir = process.env.AUTOPILOT_STATE_DIR || path.join(process.env.AUTOPILOT_HOME || path.join(require('os').homedir(), '.autopilot'), 'state')
+const historyFile = arg('--history') || path.join(stateDir, 'refill-sweep-failures.jsonl')
+const failures = new Map()
+try {
+  for (const line of fs.readFileSync(historyFile, 'utf8').split('\n')) {
+    try { const r = JSON.parse(line); if (r && r.task && r.reason) failures.set(r.task, [...(failures.get(r.task) || []), r.reason].slice(-2)) } catch {}
+  }
+} catch (e) {
+  if (e.code !== 'ENOENT' || arg('--history')) { process.stderr.write(`refill-entry-parity: history unreadable: ${historyFile}\n`); process.exit(2) }
+}
 const TERMINAL = new Set(['accepted', 'rejected', 'cancelled', 'done', 'closed', 'expired', 'failed', 'lost', 'superseded'])
 
 const readShow = (id) => {
@@ -40,10 +51,14 @@ for (const row of rows) {
   judged++
   const base = { refillSeat: seatOf(row.assignee), selfOpenedSkipMinutes, nowMs, approvals: () => ({ status: 'unreadable' }) }
   const optin = { list: list.map, listStatus: list.status, show: () => normalizeShowRow(shownRaw) }
+  const history = failures.get(id) || []
+  // scan and target refuse a repeat failure before the verdict; the pin gets the same history.
+  const stuck = history.length === 2 && history[0] === history[1]
+  const queueLabel = () => (stuck ? 'stuck_repeat_failure' : label(eligibilityVerdict(row, { ...base, optin })))
   const v = {
-    scan: label(eligibilityVerdict(row, { ...base, optin })),
-    target: label(eligibilityVerdict(row, { ...base, optin })),
-    pinned: label(pinnedEligibility(shownRaw, row, { ...base, optin: { list: list.map, listStatus: list.status }, history: [] })),
+    scan: queueLabel(),
+    target: queueLabel(),
+    pinned: label(pinnedEligibility(shownRaw, row, { ...base, optin: { list: list.map, listStatus: list.status }, history })),
   }
   for (const e of Object.keys(counts)) counts[e][v[e]] = (counts[e][v[e]] || 0) + 1
   // The one legal pin difference: the seat's own task_accepted / running ticket.

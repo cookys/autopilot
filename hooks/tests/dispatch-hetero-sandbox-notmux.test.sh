@@ -713,8 +713,8 @@ assert_contains "$PROBE" "TMUX:[]" "(a) sandboxed child sees no TMUX even though
 assert_contains "$PROBE" "TMUX_PANE:[]" "(a) sandboxed child sees no TMUX_PANE even though the host exported it"
 assert_contains "$PROBE" "TMUX_TMPDIR:[]" "sandboxed child sees no TMUX_TMPDIR"
 # (b) the socket dir is an empty tmpfs inside: ls succeeds but lists nothing.
-if printf '%s' "$PROBE" | grep -q '^LS_OK:'; then
-  if printf '%s' "$PROBE" | grep -q "LS_OK:$TMUX_DIR"; then
+if grep -q '^LS_OK:' <<<"$PROBE"; then
+  if grep -q "LS_OK:$TMUX_DIR" <<<"$PROBE"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
     fail "(b) sandbox ls reported an unexpected dir: $(printf '%s' "$PROBE" | grep '^LS_' | head -1)"
@@ -741,7 +741,7 @@ sed_mutant "$SCRIPT" "$MUT_A/scripts/dispatch-hetero.sh" \
 chmod +x "$MUT_A/scripts/dispatch-hetero.sh"
 run_probe mut-unsetenv "$MUT_A/scripts/dispatch-hetero.sh"
 PROBE_A="$(probe_text "feat/notmux-mut-unsetenv")"
-if printf '%s' "$PROBE_A" | grep -q '^TMUX:\[' && ! printf '%s' "$PROBE_A" | grep -q '^TMUX:\[\]'; then
+if grep -q '^TMUX:\[' <<<"$PROBE_A" && ! grep -q '^TMUX:\[\]' <<<"$PROBE_A"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "mutant (no --unsetenv) should leak TMUX into the child; got: $(printf '%s' "$PROBE_A" | tr '\n' ' ' | head -c 200)"

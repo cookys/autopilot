@@ -103,7 +103,7 @@ fi
 # T3 (obsfold-1224): a NON-seat refusal on the writeback comment. It must precede the seat
 # check: seatWrite sees a refusal that is NOT seat_mismatch/unattributed and returns
 # ok:false — nothing is queued, the caller reports the fleet reason.
-if [ -n "${FAKE_REFUSE_WRITEBACK_SECRET:-}" ] && [ "$2" = "comment" ] && printf '%s' "$4" | grep -q '^\[writeback\]'; then
+if [ -n "${FAKE_REFUSE_WRITEBACK_SECRET:-}" ] && [ "$2" = "comment" ] && grep -q '^\[writeback\]' <<<"$4"; then
   printf 'refused: secret_detected: comment matched credential pattern long_hex_run\n' >&2
   exit 1
 fi
@@ -123,7 +123,7 @@ esac
 if [ -n "${FAKE_FLEET_HEX_GUARD:-}" ] && [ "$1" = "task" ]; then
   case "$2" in
     update|progress|result|comment)
-      if printf '%s\n' "$*" | grep -qE '[0-9a-fA-F]{32,}'; then
+      if grep -qE '[0-9a-fA-F]{32,}' <<<"$*"; then
         printf 'refused: secret_detected: comment matched credential pattern long_hex_run\n' >&2
         exit 1
       fi
@@ -140,7 +140,7 @@ if [ -n "${FAKE_FLEET_FAIL_ONCE_ATTACH:-}" ] && [ "$1 $2" = "task done-when" ] &
 fi
 # the writeback comment refused TERMINALLY during a flush: dead-letters at once; the close
 # row behind it must be blocked, never sent.
-if [ -n "${FAKE_REFUSE_WRITEBACK_TERMINAL:-}" ] && [ "$2" = "comment" ] && printf '%s' "$4" | grep -q '^\[writeback\]'; then
+if [ -n "${FAKE_REFUSE_WRITEBACK_TERMINAL:-}" ] && [ "$2" = "comment" ] && grep -q '^\[writeback\]' <<<"$4"; then
   printf 'refused: task_terminal\n' >&2
   exit 1
 fi

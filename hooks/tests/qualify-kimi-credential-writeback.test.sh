@@ -30,8 +30,8 @@ cases() {
       out="$( ( source "$lib"; qualify_stage_credential "$w/stage/.kimi-code/$sub/$f" "$w/real/.kimi-code/$sub/$f" "$mode" ) 2>&1 )"; rc=$?
       after="$(sha256sum -- "$w/real/.kimi-code/$sub/$f" | awk '{print $1}')"
       [ "$rc" -ne 0 ] && [ ! -e "$w/stage/.kimi-code/$sub/$f" ] && [ ! -e "$w/stage/.kimi-code/$sub/$f.source.sha256" ] \
-        && [ "$before" = "$after" ] && printf '%s' "$out" | grep -q 'login-copies.md' \
-        && printf '%s' "$out" | grep -q 'kimi 帳號登入的副本可能弄失效正本'
+        && [ "$before" = "$after" ] && grep -q 'login-copies.md' <<<"$out" \
+        && grep -q 'kimi 帳號登入的副本可能弄失效正本' <<<"$out"
       res="$res $kind-$mode=$?"
     done
   done
@@ -63,8 +63,8 @@ rel_cases() {
       out="$( ( cd "$w" && source "$lib"; qualify_stage_credential "stage/.kimi-code/$sub/$f" ".kimi-code/$sub/$f" "$mode" ) 2>&1 )"; rc=$?
       after="$(sha256sum -- "$w/.kimi-code/$sub/$f" | awk '{print $1}')"
       [ "$rc" -ne 0 ] && [ ! -e "$w/stage/.kimi-code/$sub/$f" ] && [ ! -e "$w/stage/.kimi-code/$sub/$f.source.sha256" ] \
-        && [ "$before" = "$after" ] && printf '%s' "$out" | grep -q 'login-copies.md' \
-        && printf '%s' "$out" | grep -q 'kimi 帳號登入的副本可能弄失效正本'
+        && [ "$before" = "$after" ] && grep -q 'login-copies.md' <<<"$out" \
+        && grep -q 'kimi 帳號登入的副本可能弄失效正本' <<<"$out"
       res="$res $kind-$mode=$?"
     done
   done

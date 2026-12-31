@@ -533,7 +533,7 @@ if [ "$t_diff" -le 2 ]; then
 else
   fail "timing: the five segments add up to total (off by ${t_diff} tenths): $line_t"
 fi
-if printf '%s\n' "$line_t" | grep -qE 'started=[0-9]+$'; then
+if grep -qE 'started=[0-9]+$' <<<"$line_t"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "timing: the line ends with an integer started= count: $line_t"

@@ -427,7 +427,7 @@ assert_neq "" "$DETACH_FBLOCK" "declare-f: the detached declare -f block is foun
 # every identifier the block names (declare -f itself is not a function name)
 DETACH_FNAMES="$(printf '%s\n' "$DETACH_FBLOCK" | grep -oE '\b[A-Za-z_][A-Za-z0-9_]*\b' | grep -vx declare | sort -u)"
 for fn in $(grep -oE '^_fp_detail_[A-Za-z0-9_]*\(\)' "$LIBSRC" | sed 's/()$//'); do
-  if printf '%s\n' "$DETACH_FNAMES" | grep -qx "$fn"; then
+  if grep -qx "$fn" <<<"$DETACH_FNAMES"; then
     eq 0 0 "declare-f: $fn is serialized into the detached child"
   else
     fail "declare-f: $fn is defined in the boundary lib but missing from dispatch-hetero.sh's declare -f list"
@@ -440,7 +440,7 @@ MUT_FBLOCK="$(awk '
   /^[ \t]*declare -f / && /agy_print_timeout/ { in_block=1 }
   in_block { print; if ($0 ~ /2>\/dev\/null \|\| true$/) exit }
 ' "$D/dispatch-no-clean-path.sh")"
-if printf '%s\n' "$MUT_FBLOCK" | grep -q '_fp_detail_clean_path'; then
+if grep -q '_fp_detail_clean_path' <<<"$MUT_FBLOCK"; then
   fail "neg control (declare-f): the mutant still carries _fp_detail_clean_path"
 else
   eq 0 0 "neg control (declare-f): the mutant drops _fp_detail_clean_path from the declare -f list"

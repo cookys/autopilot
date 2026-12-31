@@ -332,14 +332,15 @@ refill_optin_status_line() { # <status> <file>
 # fleet_show_row <id> — prints the parsed `fleet task show` row (object or
 # {task: object}) as one JSON object, or nothing when the read fails.
 fleet_show_row() {
-  local raw=""
-  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || true  # a complete answer counts even when fleet exits non-zero
+  local raw="" fleet_rc=0
+  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || fleet_rc=$?
   printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
       try { process.stdout.write(JSON.stringify(JSON.parse(s.slice(start, end + 1)))); } catch {}
-    });'
+    });' || return
+  return "$fleet_rc"  # a complete answer is still printed; the caller sees fleet's own exit code
 }
 
 # fleet_approvals_row <id> — prints {"status":"ok","approvals":[...]} or

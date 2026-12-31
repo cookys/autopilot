@@ -501,7 +501,8 @@ if [ -n "$SEAT_SRC" ] && [ "$SEAT_SRC" = "$SEAT_RESOLVED" ]; then
   if [[ "$seat_env" =~ ^[^/]+/[^/]+/([^/]+)$ ]] && [ "${BASH_REMATCH[1]}" = "$SEAT_SRC" ]; then
     SEAT_FOR_DISPATCH="$seat_env"
   else
-    seat_host="$(timeout 10 "$FLEET" whoami --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j.namespace&&j.courier)process.stdout.write(j.namespace+"/"+j.courier)}catch{}})' 2>/dev/null)" || seat_host=""
+    whoami_json="$(timeout 10 "$FLEET" whoami --json 2>/dev/null)" || whoami_json=""
+    seat_host="$(printf '%s' "$whoami_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j.namespace&&j.courier)process.stdout.write(j.namespace+"/"+j.courier)}catch{}})' 2>/dev/null)" || seat_host=""
     [ -z "$seat_host" ] || SEAT_FOR_DISPATCH="$seat_host/$SEAT_SRC"
   fi
 fi

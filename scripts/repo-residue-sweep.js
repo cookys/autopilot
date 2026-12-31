@@ -15,7 +15,8 @@
 // Scope is dispatch-produced clones only (autopilot-sbx hetero-lane-*/w-*
 // and seat-tmp clones with .git dir + origin); ~/projects depth-1 main
 // repos are never listed or judged. Dry run by default (no deletions);
-// --apply and --yes must be given together and re-verify each deletable
+// --apply and --yes must be given together (never with --now or with
+// --min-age-hours below 24) and re-verify each deletable
 // clone (remote proof, cleanliness, use, task states) immediately before
 // removal. Never run --apply against real directories without PM approval.
 // Task ids come only from merge-base..HEAD against origin/develop (then
@@ -3484,7 +3485,7 @@ function runHostLine(deadline, copiesRoots = []) {
       const copyCtx = safeDelete.createContext({ procRoot: procRootDir() });
       const rows = copies.map((dir) => judgeDispatchCopy(dir, {
         nowMs: Date.now(), minAgeHours: 24,
-        taskState: (taskId) => batch.get(taskId) ?? null,
+        taskState: (taskId) => batch?.get(taskId) ?? null,
         inUse: (dir2) => worktreeInUse(procs, dir2),
         ctx: copyCtx, borrowed, remoteCache,
       }));
@@ -4296,6 +4297,9 @@ function runDispatchCopies(argv) {
     if (key === '--task-states') statesFile = value;
   }
   if (apply !== yes) usage('dispatch-copies: --apply and --yes must be given together');
+  // Deleting always uses the real clock and at least 24 hours of idle time.
+  if (apply && argv.includes('--now')) usage('dispatch-copies: --now is not allowed with --apply');
+  if (apply && !(minAgeHours >= 24)) usage('dispatch-copies: --min-age-hours must be at least 24 with --apply');
   if (!roots.length && !paths.length) usage('dispatch-copies needs --root or --copy');
   if (!Number.isFinite(minAgeHours) || minAgeHours < 0) usage('invalid --min-age-hours');
   if (!Number.isFinite(nowMs)) usage('invalid --now');

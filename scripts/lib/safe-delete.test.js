@@ -841,6 +841,13 @@ test('must-keep: a worktree-declared build artifact dir is dirty; directory rule
   assert.equal(j.deletable, true, JSON.stringify(j));
   assert.ok(!j.reasons.includes('dirty_ignored'), JSON.stringify(j));
   assert.equal(fs.existsSync(path.join(wt, 'courier', 'target', 'debug', 'out.bin')), true);
+  // Any other deep ignored name stays dirt.
+  fs.appendFileSync(path.join(fx.repo, '.git', 'info', 'exclude'), '\nbuild/\n');
+  fs.mkdirSync(path.join(wt, 'courier', 'build'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'courier', 'build', 'out.bin'), 'x\n');
+  const deep = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(deep.deletable, false, JSON.stringify(deep));
+  assert.ok(deep.reasons.includes('dirty_ignored'), JSON.stringify(deep));
 
   const fxFile = fixture(t, 'junk-file', { ignore: ['target'] });
   const wtFile = addWorktree(fxFile, 'junk-file', 'feat/junk-file');

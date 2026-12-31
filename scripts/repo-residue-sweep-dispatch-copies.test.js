@@ -90,8 +90,8 @@ function fixture(t, trailer = true) {
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
   }
-  function backdate(base, hours) {
-    const time = new Date(Date.parse(now) - hours * 3600000);
+  function backdate(base, hours, from = Date.parse(now)) {
+    const time = new Date(from - hours * 3600000);
     for (const p of [base, path.join(base, '.git'), path.join(base, '.git', 'HEAD'), path.join(base, '.git', 'index'),
       path.join(base, '.git', 'logs', 'HEAD'), path.join(base, '.git', 'config'), path.join(base, '.git', 'FETCH_HEAD'),
       path.join(base, '.git', 'packed-refs'), path.join(base, '.git', 'refs'), path.join(base, '.git', 'objects')]) {
@@ -104,8 +104,9 @@ function fixture(t, trailer = true) {
     return json('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, ...args);
   }
   function applyReport(hours = 25, ...args) {
-    backdate(dir, hours);
-    const r = run('dispatch-copies', '--root', scanRoot, '--now', now, '--task-states', states, '--apply', '--yes', '--json', ...args);
+    // --apply refuses --now, so ages here are relative to the real clock.
+    backdate(dir, hours, Date.now());
+    const r = run('dispatch-copies', '--root', scanRoot, '--task-states', states, '--apply', '--yes', '--json', ...args);
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
   }
@@ -571,10 +572,10 @@ test('apply keeps a copy younger than 24 hours', (t) => {
 
 test('apply keeps an old commit when a .git file was touched recently', (t) => {
   const f = fixture(t);
-  f.backdate(f.dir, 25);
-  const fresh = new Date(Date.parse(now) - 3600000);
+  f.backdate(f.dir, 25, Date.now());
+  const fresh = new Date(Date.now() - 3600000);
   fs.utimesSync(path.join(f.dir, '.git', 'config'), fresh, fresh);
-  const r = f.run('dispatch-copies', '--root', f.scanRoot, '--now', now, '--task-states', f.states, '--apply', '--yes', '--json');
+  const r = f.run('dispatch-copies', '--root', f.scanRoot, '--task-states', f.states, '--apply', '--yes', '--json');
   assert.equal(r.status, 0, r.stderr);
   const parsed = JSON.parse(r.stdout);
   assert.equal(fs.existsSync(f.dir), true);
@@ -664,4 +665,24 @@ test('recent commit reachable only through a local tag makes clone too recent', 
   const [row] = f.report(25).copies;
   assert.equal(row.age_hours, 1);
   assert.ok(row.reasons.includes('too_recent'), JSON.stringify(row.reasons));
+});
+
+function assertApplyRefused(t, args) {
+  const f = fixture(t);
+  f.backdate(f.dir, 1, Date.now());
+  const r = f.run('dispatch-copies', '--root', f.scanRoot, '--task-states', f.states, '--apply', '--yes', '--json', ...args);
+  assert.equal(fs.existsSync(f.dir), true, r.stdout);
+  assert.equal(r.status, 2, r.stderr);
+}
+
+test('apply refuses --min-age-hours below 24', (t) => {
+  assertApplyRefused(t, ['--min-age-hours', '0']);
+});
+
+test('apply refuses an explicit --now', (t) => {
+  assertApplyRefused(t, ['--now', new Date(Date.now() + 48 * 3600000).toISOString()]);
+});
+
+test('apply keeps a copy with a lock file under .git/refs', (t) => {
+  assertApplyKeeps(t, ({ dir }) => fs.writeFileSync(path.join(dir, '.git', 'refs', 'heads', 'feature.lock'), ''), ['git_locked']);
 });

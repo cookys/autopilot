@@ -174,12 +174,33 @@ function structureReason(dir) {
     if (v === 'error') return 'git_unreadable';
     if (v) return reason;
   }
-  for (const name of ['index.lock', 'HEAD.lock', 'config.lock', 'shallow.lock']) {
-    const v = existsNonEnoent(path.join(gitDir, name));
-    if (v === 'error') return 'git_unreadable';
-    if (v) return 'git_locked';
-  }
+  const locked = hasGitLock(gitDir);
+  if (locked === 'error') return 'git_unreadable';
+  if (locked) return 'git_locked';
   return null;
+}
+
+// Any *.lock anywhere under .git (refs, packed-refs, objects/info, ...) or a
+// gc.pid counts as locked. Loose-object directories are skipped. Symlinks are
+// not followed. Returns true / false, or 'error' when a directory is unreadable.
+function hasGitLock(gitDir) {
+  const stack = [gitDir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+    catch (e) {
+      if (e && e.code === 'ENOENT' && current !== gitDir) continue;
+      return 'error';
+    }
+    for (const entry of entries) {
+      if (entry.name.endsWith('.lock') || entry.name === 'gc.pid') return true;
+      if (!entry.isDirectory()) continue;
+      if (path.basename(current) === 'objects' && /^[0-9a-f]{2}$/.test(entry.name)) continue;
+      stack.push(path.join(current, entry.name));
+    }
+  }
+  return false;
 }
 
 function activityMs(dir) {

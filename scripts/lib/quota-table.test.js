@@ -646,6 +646,25 @@ test('three consecutive discarded dispatches stop the engine; the second success
   }
 });
 
+// 01MASSMWFWAHW21FTJZ7X6772T: three good reviews used to stop the reviewer for good.
+test('reviewed/authored runs carry no commit and are not discards; an old streak expires', () => {
+  const at = (h) => new Date(Date.parse('2026-12-27T10:00:00Z') + h * 3600000).toISOString();
+  const run = (statuses, now) => {
+    const dir = tempDir();
+    try {
+      statuses.forEach((s, i) => fs.writeFileSync(path.join(dir, `r${i}.manifest.json`),
+        JSON.stringify(manifest({ run_id: `r${i}`, final_status: s, commit: '', ended_at: at(i) }))));
+      return quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: { ...loadRoles().pools, ...pools }, now }).has('codex');
+    } finally { rm(dir); }
+  };
+  assert.equal(run(['reviewed', 'reviewed', 'reviewed'], new Date(at(3))), false);
+  assert.equal(run(['authored', 'authored', 'authored'], new Date(at(3))), false);
+  assert.equal(run(['failed', 'reviewed', 'failed'], new Date(at(3))), false, 'a review breaks the streak');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(3))), true, 'three real failures still stop');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(7.9))), true, 'still inside six hours');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(8.1))), false, 'expired after six hours');
+});
+
 // route6 point 5: the streak is chronological by COMPLETION — ended_at, falling back
 // to started_at. Sorting by started_at misjudges overlapping runs: a success that
 // started before three discards but completed after them breaks the streak only when

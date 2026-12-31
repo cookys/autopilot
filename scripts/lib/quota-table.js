@@ -632,6 +632,11 @@ function paidSubState({ env = process.env, now = new Date(), roles = null, windo
 // with SUCCESS_FINAL_STATUSES/FAILURE_FINAL_STATUSES there (not exported).
 const FAILURE_FINAL_STATUSES = new Set(['failed', 'timeout', 'precondition_failed', 'verify_failed', 'failure', 'verify_timeout']);
 
+// Finished work that never carries a commit: a review verdict, an authored text.
+const NO_COMMIT_SUCCESS_STATUSES = new Set(['reviewed', 'authored']);
+// A stopped engine gets no new records, so an old streak could never clear itself.
+const DISCARD_STREAK_TTL_MS = 6 * 3600 * 1000;
+
 // A manifest row's engine key, matched through the selector's own pool map
 // (runner + model, plus the endpoint when the pool entry carries one — cc-shim serves
 // both the local glm seat and the minimax account). null when no pool entry matches.
@@ -691,7 +696,9 @@ function manifestTimeMs(v) {
 // started_at when the record names no end — overlapping runs sorted by started_at read
 // in the wrong order (a success that started early but completed late would vanish
 // between the discards it actually surrounds).
-function threeDiscardStops({ env = process.env, pools } = {}) {
+// A review or an authored text ends without a commit and is a success (01MASSMWFWAHW21FTJZ7X6772T).
+// With `now`, a streak whose latest discard is older than DISCARD_STREAK_TTL_MS no longer stops.
+function threeDiscardStops({ env = process.env, pools, now = null } = {}) {
   const stopped = new Map(); // key -> streak length (3)
   const dir = manifestDirOf(env);
   if (!dir || !pools || typeof pools !== 'object') return stopped;
@@ -718,13 +725,15 @@ function threeDiscardStops({ env = process.env, pools } = {}) {
     const commit = typeof m.commit === 'string' && m.commit.trim() !== '';
     byKey.set(key, (byKey.get(key) || []).concat([{
       ended: manifestTimeMs(m.ended_at) ?? manifestTimeMs(m.started_at) ?? 0,
-      discard: FAILURE_FINAL_STATUSES.has(String(m.final_status || '')) || !commit,
+      discard: FAILURE_FINAL_STATUSES.has(String(m.final_status || ''))
+        || (!commit && !NO_COMMIT_SUCCESS_STATUSES.has(String(m.final_status || ''))),
     }]));
   }
   for (const [key, rows] of byKey.entries()) {
     rows.sort((a, b) => a.ended - b.ended);
     const last3 = rows.slice(-3);
-    if (last3.length === 3 && last3.every((r) => r.discard)) stopped.set(key, 3);
+    const stale = now !== null && Number(now) - rows[rows.length - 1].ended > DISCARD_STREAK_TTL_MS;
+    if (last3.length === 3 && !stale && last3.every((r) => r.discard)) stopped.set(key, 3);
   }
   return stopped;
 }

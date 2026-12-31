@@ -358,8 +358,8 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$js
 #   gw-a: 20 free, 20 queued -> 20 start (beyond the retired default 8; RED on the base, where
 #         the cap is 8 and only 8 of the 20 start).
 #   gw-b: 0 free -> nothing starts; the row reports per_seat_cap 0.
-#   gw-c: unreadable gateway -> nothing starts (fail closed); the row and stderr name
-#         slots_unreadable and the row's per_seat_cap is null.
+#   gw-c: unreadable slot count -> the seat opens at its cap; the row flags the fallback and
+#         stderr names slots_unreadable.
 #   gw-d: env override â€” AUTOPILOT_REFILL_PER_SEAT=3 with 20 free -> exactly 3 start.
 unset AUTOPILOT_REFILL_PER_SEAT
 GW_TEST_JSON="$TEST_TMP/gw-test-slots.json"
@@ -393,16 +393,21 @@ assert_contains "$out" '"startable":3' 'gw-b: the three tickets are startable â€
 assert_contains "$out" '"per_seat_cap":0' 'gw-b: the row reports the gateway-derived cap 0'
 assert_contains "$out" '"reason":"per_seat_cap"' 'gw-b: the row names per_seat_cap'
 assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-b: no dispatch'
-# gw-c: an unreadable gateway starts nothing and names itself (fail closed).
+# gw-c: an unreadable slot count no longer starts nothing (c6dc6f99a8, PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the seat opens at its cap, the lease decides at dispatch
+# time, and the row and stderr name the unreadable read.
 : > "$FAKE_CALLS"
 export AUTOPILOT_LOCAL_SLOTS_CMD="false"
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwc")"; rc=$?
 assert_eq "$rc" '0' 'gw-c: sweep exits 0 (an unreadable seat is a report, not a crash)'
-assert_contains "$out" '"started":0' 'gw-c: unreadable gateway starts nothing'
-assert_contains "$out" '"per_seat_cap":null' 'gw-c: the row carries no numeric cap (null)'
-assert_contains "$out" '"reason":"slots_unreadable"' 'gw-c: the row names slots_unreadable'
+assert_contains "$out" '"started":3' 'gw-c: unreadable slot count still starts the three queued tickets'
+assert_contains "$out" '"per_seat_cap":20' 'gw-c: the cap is capacity_live + the per-round seat bound'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'gw-c: the row flags the fallback'
+assert_not_contains "$out" '"reason":"slots_unreadable"' 'gw-c: the fallback is a diagnostic, never a start gate'
 assert_contains "$(cat "$TEST_TMP/stderr-gwc" 2>/dev/null)" 'slots_unreadable' 'gw-c: stderr names the unreadable seat'
-assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-c: no dispatch'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-c: exactly three dispatches'
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_TEST_JSON\""
 # gw-d: an explicitly set AUTOPILOT_REFILL_PER_SEAT still wins over the gateway answer.
 queue_tickets 3 D

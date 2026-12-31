@@ -203,6 +203,7 @@ function normalizeRow(i) {
     // Same task id as upstream.task_id: rail rows arrive with only upstream_task_id set, hook rows with only
     // fleet_task set. The explicit value wins; neither source known means null, never a guess.
     fleet_task: str(x.fleet_task) || str(x.upstream_task_id),
+    model_source: str(x.model_source),
     engine_source: ['explicit', 'override', 'default', 'builtin'].includes(x.engine_source) ? x.engine_source : null,
     engine_config_version: typeof x.engine_config_version === 'number' ? x.engine_config_version : null,
     engine_config_item: str(x.engine_config_item),

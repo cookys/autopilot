@@ -26,7 +26,7 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
-const AUTO_IMAGE_RE = /^handin\/auto-[0-9a-f]{32}\.(png|jpe?g|webp)$/;
+const AUTO_IMAGE_RE = /^handin\/auto-([0-9a-f]{32})\.(png|jpe?g|webp)$/;
 const PAD_LINES = ['這是交件時自動更新的說明', '完整交件在工作單上'];
 
 function escapeHtml(value) {
@@ -78,7 +78,7 @@ function listExisting(env, key) {
     if (!r || r.error || r.status !== 0) return { ok: false };
     const body = JSON.parse(r.stdout);
     if (!body || body.ok !== true || !Array.isArray(body.items)) return { ok: false };
-    if (!body.items.every((it) => it && /^[0-9a-f]{32}$/.test(it.id))) return { ok: false };
+    if (!body.items.every((it) => it && typeof it.id === 'string' && /^[0-9a-f]{32}$/.test(it.id))) return { ok: false };
     return { ok: true, item: body.items.find((it) => it.id === key) || null };
   } catch {
     return { ok: false };
@@ -123,6 +123,13 @@ const AUTO_MARK_RE = /<!-- autopilot-handin ([0-9a-f]{64}) -->\n$/;
 
 function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+// An image a hand-in added whose bytes no longer match its name: someone edited it in place.
+function isEditedAutoImage(workDir, rel) {
+  const m = typeof rel === 'string' ? AUTO_IMAGE_RE.exec(rel) : null;
+  const file = m && path.join(workDir, rel);
+  return Boolean(m) && fs.existsSync(file) && sha256(fs.readFileSync(file)).slice(0, 32) !== m[1];
 }
 
 // True only for a page buildNewPage wrote that nobody has edited since.
@@ -185,7 +192,8 @@ function main() {
       const spec = readJson(path.join(workDir, 'SHOWCASE.json'));
       if (spec && typeof spec.title === 'string' && spec.title) title = spec.title;
       if (spec && Array.isArray(spec.images)) preservedImages = spec.images;
-      generated = isGeneratedPage(path.join(workDir, 'pages', 'index.html'));
+      generated = isGeneratedPage(path.join(workDir, 'pages', 'index.html'))
+        && !(preservedImages || []).some((rel) => isEditedAutoImage(workDir, rel));
     }
 
     const images = collectImages(input.attachments, workDir);

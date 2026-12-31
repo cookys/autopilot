@@ -227,6 +227,22 @@ test('an image edited in place is not overwritten by its original', (t) => {
   assert.strictEqual(fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', rel), 'utf8'), 'edited');
 });
 
+test('an image edited in place, and the page showing it, survive a hand-in with another image', (t) => {
+  const { root, env } = setup(t);
+  const shot = path.join(root, 'shot.png');
+  fs.writeFileSync(shot, 'one');
+  runHandin(env, { task_id: 'T17', text: TEXT, attachments: [shot] });
+  env.PORTAL_MODE = 'has';
+  env.PORTAL_VERSION = String(V2);
+  const [rel] = publishedShowcase(env).images;
+  fs.writeFileSync(path.join(savedCopy(ADDR, env).path, rel), 'edited');
+  fs.writeFileSync(shot, 'two');
+  runHandin(env, { task_id: 'T18', text: TEXT, attachments: [shot] });
+  const out = path.join(env.PUBLISH_RECORD_DIR, 'published');
+  assert.strictEqual(fs.readFileSync(path.join(out, rel), 'utf8'), 'edited');
+  assert.ok(fs.readFileSync(path.join(out, 'pages', 'index.html'), 'utf8').includes(path.basename(rel)));
+});
+
 test('a copy that cannot be replaced is no longer used', (t) => {
   const { root, env } = setup(t);
   makeSourceCopy(t, env);

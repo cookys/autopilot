@@ -325,7 +325,7 @@ test('unmarked scope: the ticket repo markers win over the seat repo, and all mu
   assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: '做 [repo:hangar] 的檢查' }, null, u('autopilot')), 'repo_not_open')
   // an open own marker passes even on a closed seat
   assert.equal(nonAutoDispatchKind({ title: '[repo:fleet] 收尾', size: 'S' }, null, u('hangar')), null)
-  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'fleet' }, null, u('')), null)
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'fleet' }, null, u('hangar')), null)
   // no marker at all: the seat repo decides; an empty seat repo refuses
   assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, null, u('hangar')), 'repo_not_open')
   assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, null, u('fleet')), null)
@@ -365,4 +365,18 @@ test('humanOnlyKind: a text clause does not hide a second request on the same li
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後的分支' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除合併後分支' }), 'branch_or_worktree_delete')
   assert.equal(humanOnlyKind({ title: 'ok', body: '刪除快取後檢查分支' }), null)
+})
+
+test('unmarked scope: an unresolved seat, nested markers, prose progress and a plain ruling request all refuse', () => {
+  const u = (seatRepo) => ({ seatRepo })
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', project: 'fleet' }, null, u('')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', task: { body: '讀回\nrepo: hangar' } }, null, u('autopilot')), 'repo_not_open')
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S' }, { task: { title: '[repo:hangar] 收尾' } }, u('autopilot')), 'repo_not_open')
+  for (const progress of ['派單器的重試邏輯已修完，還差測試', '巡檢腳本改好一半']) {
+    assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', progress }, null, u('autopilot')), 'seat_progress')
+  }
+  assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body: '此案需裁示，請 PM 二選一' }, null, u('fleet')), 'operator_or_pm_ruling')
+  for (const body of ['依 PM 裁示，照甲案做', '已裁定用甲案', '這件不需裁示']) {
+    assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body }, null, u('fleet')), null, body)
+  }
 })

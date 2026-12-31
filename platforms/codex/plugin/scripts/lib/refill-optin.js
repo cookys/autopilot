@@ -275,7 +275,7 @@ const AUTO_OPEN_SIZES = ['XS', 'S']
 // token clause names a switch / login, and data_delete needs ONE clause that both deletes
 // and names a data object — so 清掉多席未結單, 帳號不對, and switch-pool do not match.
 const UNMARKED_GUARD_RE = /守門|擋放|放行(規則|名單)|read-guard|[a-z]+-guard\b|\bguard(s|rail)?\b|hooks?[^，。]{0,12}(擋|放行|\bblock\b|\bdeny\b)/i
-const UNMARKED_PM_RULING_RE = /(要|需要?|待|等|由|請|問|經)\s*(操作員|\boperator\b|\bPM\b)[^，。；]{0,10}?(裁|判斷|決定|同意|核准|拍板|確認|看過)/i
+const UNMARKED_PM_RULING_RE = /(要|需要?|待|等|由|請|問|經)\s*(操作員|\boperator\b|\bPM\b)[^，。；]{0,10}?(裁|判斷|決定|同意|核准|拍板|確認|看過)|(?<![不無免])(需要?|待|等|請)\s*裁(示|定|決|奪)/i
 const UNMARKED_CONSENT_RE = /權限|授權|(?<!已)同意|\bpermissions?\b|\bconsent\b|\bauthori[sz](e|ed|ation)\b/i
 const UNMARKED_TOKEN_RE = /權杖|換(帳)?號|換帳號|帳號(切換|池)|登入|\blogin\b|\boauth\b|\b(auth|access|refresh)[ _-]?token/i
 const UNMARKED_DATA_OBJECT_RE = /待辦|backlog|資料|檔案|紀錄|記錄|目錄|條目|\bdata\b|\bfiles?\b|\brecords?\b|\bentries\b/i
@@ -305,7 +305,7 @@ function unmarkedOnlyKind(row) {
 // whose progress carries a line the SEAT wrote does not auto-open. System lines do not count:
 // the hub / hook tags below (an [auto] block drags repo/ref/committed lines with it) and the
 // bare accept acknowledgement. A [stage:…] / [live_by:…] tag is dropped, the text beside it counts.
-const PROGRESS_SYSTEM_LINE_RE = /^(\[(auto|running-truth|requeue|waiting|waiting_on cleared|dispatch|patrol)\b|(repo|ref|committed|observed_at|source)[ \t]*:|(acknowledged|accepted)$|巡檢|派單)/i
+const PROGRESS_SYSTEM_LINE_RE = /^(\[(auto|running-truth|requeue|waiting|waiting_on cleared|dispatch|patrol)\b|(repo|ref|committed|observed_at|source)[ \t]*:|(acknowledged|accepted)$)/i
 const PROGRESS_TAG_RE = /\[(stage|live_by)\b[^\]]*\]/gi
 
 function hasSeatProgress(row, shown) {
@@ -328,15 +328,14 @@ function unmarkedSizeKind(row, shown) {
   return sizes.every((s) => AUTO_OPEN_SIZES.includes(s)) ? null : 'size_not_small'
 }
 
-// The ticket's own repo markers, from row and shown (fields + text markers, both layers).
+// The ticket's own repo markers, from row and shown (fields + text markers, outer and nested task).
 function ticketRepoMarkers(row, shown) {
   const markers = []
   const push = (v) => { const t = String(v == null ? '' : v).trim(); if (t) markers.push(t) }
-  for (const r of [row, shown]) {
+  for (const r of [row, row && row.task, shown, shown && shown.task]) {
     if (!r || typeof r !== 'object') continue
     push(r.project)
     push(r.repo)
-    if (r.task && typeof r.task === 'object') { push(r.task.project); push(r.task.repo) }
     const title = typeof r.title === 'string' ? r.title : ''
     const body = typeof r.body === 'string' ? r.body : ''
     for (const m of body.matchAll(REPO_LINE_RE)) markers.push(m[1])
@@ -347,9 +346,10 @@ function ticketRepoMarkers(row, shown) {
 }
 
 // 'repo_not_open' when the markers (or, markerless, the seat repo) leave any repo outside
-// AUTO_OPEN_REPOS. An empty seat repo refuses: a seat with no resolvable repo never opens
-// an unmarked ticket.
+// AUTO_OPEN_REPOS. An empty seat repo refuses first, whatever the markers say: a seat with no
+// resolvable repo never opens an unmarked ticket.
 function unmarkedRepoKind(row, shown, seatRepo) {
+  if (!String(seatRepo || '').trim()) return 'repo_not_open'
   const markers = ticketRepoMarkers(row, shown)
   if (markers.length > 0) return markers.every((m) => AUTO_OPEN_REPOS.includes(m)) ? null : 'repo_not_open'
   return AUTO_OPEN_REPOS.includes(String(seatRepo || '').trim()) ? null : 'repo_not_open'

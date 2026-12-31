@@ -206,12 +206,18 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
   let row = shown
   if (queueRow) {
     const live = shown.state ? shown : queueRow
-    row = { ...shown, ...queueRow, state: live.state, waiting_on: live.waiting_on, refill_ok: queueRow.refill_ok }
+    const waitingOn = hasWait(shown.waiting_on) ? shown.waiting_on : queueRow.waiting_on // a wait on either side holds
+    row = { ...shown, ...queueRow, state: live.state, waiting_on: waitingOn, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
   const v = eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })
+  if (!v.ok) return v
+  // The queue row may be stale: a restriction the show row still carries holds.
+  if (notDispatchable(shown)) return { ok: false, reason: 'not_dispatchable' }
+  const shownTitleReason = queueRow ? rowTitleReason(shown) : null
+  if (shownTitleReason) return { ok: false, reason: shownTitleReason }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
-  return v.ok && hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
+  return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
 function countOptin(rows, list) {

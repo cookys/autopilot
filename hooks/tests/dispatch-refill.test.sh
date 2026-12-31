@@ -450,7 +450,7 @@ sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT13_DIR/lib/disp
   || fail "case13: negative control: mutation anchor missed (state gate)"
 sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|if (hasWait(row.waiting_on) \&\& .*$|if (false) return|" \
   || fail "case13: negative control: mutation anchor missed (typed-wait gate)"
-sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|return v.ok \&\& hasWait(row.waiting_on) ? .*|return v|" \
+sed_mutate "$MUT13_DIR/lib/dispatch-eligibility.js" "s|return hasWait(row.waiting_on) ? .*|return v|" \
   || fail "case13: negative control: mutation anchor missed (pinned typed-wait gate)"
 ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT13_DIR/check-fleet-task-merged.js"
 setup_fleet

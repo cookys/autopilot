@@ -403,3 +403,26 @@ test('a queued ticket waiting on go: or card: is refused by all three entries', 
     }
   }
 })
+
+test('pinned: a queue wait survives a show row without waiting_on', () => {
+  const v = pinnedEligibility(shownRow({ state: 'queued' }), row({ state: 'queued', waiting_on: 'go:01AAAAAAAAAAAAAAAAAAAAAAAA' }), pinCtx({}))
+  assert.equal(v.reason, 'waiting_on')
+})
+
+test('pinned: a stale queue title cannot hide a restriction on the show row', () => {
+  assert.equal(pinnedEligibility(shownRow({ title: 'x 不可派' }), row({}), pinCtx({})).reason, 'not_dispatchable')
+  assert.equal(pinnedEligibility(shownRow({ title: 'Escalation: x' }), row({}), pinCtx({})).reason, 'escalation_template')
+})
+
+test('parity report: a held-state gap not explained by ownHeld is a difference', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'))
+  const id = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([row({ state: 'running', refill_ok: true })]))
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(shownRow({ state: 'waiting' })))
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'refill-entry-parity.js'), '--tasks', path.join(dir, 'tasks.json'), '--shows', dir], { encoding: 'utf8' })
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stdout, /differences=1/)
+})

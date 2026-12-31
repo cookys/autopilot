@@ -47,6 +47,32 @@ function fixture(t, statuses = ['committed']) {
   return { root, brief, run, calls, reviewCalls, env };
 }
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
+const REMOTE = "echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01REMOTE' >&2\n";
+function remoteRail(t, body) { // first call runs `body` after the relay line, later calls commit
+  const f = fixture(t); const rail = path.join(f.root, 'remote-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nif [ "$(wc -l < "$CALLS")" -gt 1 ]; then printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; exit 0; fi\n${REMOTE}${body}\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail; return f;
+}
+test('a relayed run past the idle limit is waited for, not redispatched', t => {
+  const f = remoteRail(t, `sleep 2\nprintf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'`);
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 1);
+});
+test('a relayed run that really failed still moves to the next engine', t => {
+  const f = remoteRail(t, `sleep 1\nprintf '{"status":"failure","error":"remote failed"}\\n'`);
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2);
+});
+test('a relay that lands just as the idle stop fires is not redispatched', t => {
+  const f = fixture(t); const rail = path.join(f.root, 'race-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\ntrap '${REMOTE.trim().replace(/'/g, '"')}; echo "{\\"status\\":\\"failure\\"}"; exit 1' TERM\nsleep 5 &\nwait\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail; const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
+});
+for (const [what, body] of [['times out', `printf '{"status":"refused","reason":"offload_wait_timeout","error":"remote task 01REMOTE continues"}\\n'; exit 3`], ['leaves no result', 'exit 1']]) {
+  test(`a relayed run whose wait ${what} is not redispatched`, t => {
+    const f = remoteRail(t, body); const r = f.run();
+    assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
+  });
+}
 test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
 test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
 test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });

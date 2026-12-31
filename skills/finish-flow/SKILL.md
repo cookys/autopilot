@@ -6,6 +6,7 @@ description: >
   Not for: mid-phase work, new work (→ dev-flow), authoring plans (→ references/plan-template.md).
 ---
 
+
 # finish-flow — the `finish` node checklist
 
 **Purpose**: closing is multi-step. Work the checklist rows that apply to the session's size, in order, then

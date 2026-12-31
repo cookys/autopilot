@@ -1630,6 +1630,13 @@
    "reason": "Full command output kept only so judge fields can be printed capped; caller reads the printed path and the file is age-reaped."
   },
   {
+   "pattern": "guard-deny-replay-*",
+   "kind": "scratch",
+   "owner": "scripts/guard-deny-replay.js",
+   "retention_days": 1,
+   "reason": "Per-run isolated env dir (AUTOPILOT_GATE_DENY_LOG/AUTOPILOT_GATE_MODE_LOG/XDG_STATE_HOME) for replaying denied guard calls against old/new guards; removed by the finally rmSync, age-reaped if the process is killed."
+  },
+  {
    "pattern": "lab-audit-*",
    "kind": "scratch",
    "owner": "bin/portal-standalone/labtool/audit.py",
@@ -1637,11 +1644,25 @@
    "reason": "Vendored portal publisher archive-extraction scratch dir; removed in scan_tree caller's finally (shutil.rmtree for every archive_roots entry)."
   },
   {
-   "pattern": "guard-deny-replay-*",
+   "pattern": "fast-residue-clean-*",
    "kind": "scratch",
-   "owner": "scripts/guard-deny-replay.js",
+   "owner": "scripts/fast-residue-clean.test.js",
    "retention_days": 1,
-   "reason": "Per-run isolated env dir (AUTOPILOT_GATE_DENY_LOG/AUTOPILOT_GATE_MODE_LOG/XDG_STATE_HOME) for replaying denied guard calls against old/new guards; removed by the finally rmSync, age-reaped if the process is killed."
+   "reason": "Per-run real-git fixture dir of the fast-residue-clean suite; removed by t.after in the test."
+  },
+  {
+   "pattern": "frc-proc-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run fake /proc fixture dir (FRC_PROC_ROOT seam) of the fast-residue-clean suite; removed by t.after in the test (chmod-000 fd dirs restored first)."
+  },
+  {
+   "pattern": "frc-empty-proc-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run empty fake /proc dir (hermetic FRC_PROC_ROOT default of runClean/runCleanDelete); removed by t.after in the test."
   }
  ]
 }

@@ -294,6 +294,19 @@
       "summary": "Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20."
     },
     {
+      "name": "AUTOPILOT_LIVE_PAINTER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": null,
+      "readers": [
+        "mods/live/register.ts"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "01MB34RQ docked panel: names a drawing under mods/live/dock/ (painter.ts); unset = the built-in one. probe is the test drawing."
+    },
+    {
       "name": "AUTOPILOT_LIVE_V5",
       "kind": "env",
       "audience": "internal",
@@ -2523,6 +2536,19 @@
       "note": "Path of the fleet binary used by fleet-decision.js, profile-health.js, quota-provider-sync.js and noncq.js send/upload (default: fleet on PATH). Tests point it at a stub."
     },
     {
+      "name": "AUTOPILOT_FLEET_TMUX_ENV_SH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/session-start.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Override path of the fleet online edition's plugins/claude/hooks/tmux-env.sh called by SessionStart (default: resolved by walking the fleet binary realpath ancestors). Tests point it at a stub; a missing file skips silently."
+    },
+    {
       "name": "AUTOPILOT_SEAT_PREFIX",
       "kind": "env",
       "audience": "internal",
@@ -2729,6 +2755,20 @@
       "doc": null,
       "relates": [],
       "note": "Test-only: pins the fast root's statfs device number so a fixture's \"second disk\" fast root can differ from the main checkout's device even when both live on the same host filesystem. Tests only."
+    },
+    {
+      "name": "AUTOPILOT_TEST_FAKE_STATFS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-repo-placement.js",
+        "platforms/codex/plugin/scripts/resolve-repo-placement.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: JSON file of per-mount {total_bytes, free_bytes} readings matched by longest path prefix, so repo placement can judge the system disk and the fast root without filling a real one. Same shape as AUTOPILOT_DISK_GUARD_FAKE_STATFS. Tests only."
     },
     {
       "name": "AUTOPILOT_TEST_PROC_ROOT",
@@ -4711,7 +4751,6 @@
       "default": null,
       "readers": [
         "scripts/dispatch-foreman.sh",
-        "scripts/dispatch-hetero.sh",
         "scripts/lib/main-checkout-boundary.sh"
       ],
       "doc": null,
@@ -6329,6 +6368,19 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SAFE_DELETE_RECHECK_DELAY_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": 2000,
+      "readers": [
+        "scripts/lib/safe-delete.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Milliseconds between safe-delete's first judgment and the pre-delete re-judge on delete paths; integer >= 0, 0 disables the wait. Tests set 0; production default 2000."
     },
     {
       "name": "AUTOPILOT_SETTLE_MS",
@@ -9266,9 +9318,9 @@
       "template": "project-config-template/model-routing-config.md",
       "default": null,
       "readers": [
-        "skills/dev-flow/SKILL.md",
         "skills/dev-flow/references/model-routing.md",
-        "skills/quality-pipeline/SKILL.md"
+        "skills/quality-pipeline/references/code-review.md",
+        "skills/quality-pipeline/references/model-routing.md"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
@@ -12939,6 +12991,32 @@
       "doc": null,
       "relates": [],
       "note": "Set to off to disable the throttled dispatch-board publish trigger entirely; used by tests and probes."
+    },
+    {
+      "name": "AUTOPILOT_ENTRY_AUTO_PUBLISH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 by scripts/dispatch.js when spawning dispatch-hetero.sh: a committed run may auto-push its branch to origin (no --publish-branch). A failed auto-push keeps status=committed, sets publish_unpublished, and comments on the fleet task. Unset (direct rail calls) disables auto-push."
+    },
+    {
+      "name": "AUTOPILOT_DISABLE_PUBLISH_BRANCH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Kill switch (01MATMAXSK): 1/true/on/yes refuses every --publish-branch publication at preflight and at the publish_candidate_branch choke point; results return as bundles instead of being pushed."
     },
     {
       "name": "AUTOPILOT_DISPATCH_LOG_DIR",

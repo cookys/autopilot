@@ -41,21 +41,18 @@ test('decideDockNext: zero / negative width never enters', () => {
   expect(decideDockNext(true, 0)).toBe(false)
 })
 
-test('decideDockFor: rows 10..16 dock at width >= 200 on a tall terminal, not below 200, never at >= 17', () => {
-  for (const rows of [10, 12, 16]) {
+test('decideDockFor: width >= 200 docks at any band height on a tall terminal; a short terminal keeps the box from 10 rows up', () => {
+  for (const rows of [10, 16, 17, 20, 30]) {
     expect(decideDockFor(false, 200, rows, 40)).toBe(true)
-    expect(decideDockFor(false, 209, rows, 49)).toBe(true)
-    expect(decideDockFor(false, 199, rows, 49)).toBe(false)
+    expect(decideDockFor(false, 209, rows, 51)).toBe(true)
+    expect(decideDockFor(false, 199, rows, 51)).toBe(false)
+    expect(decideDockFor(false, 209, rows, 39)).toBe(false)
   }
-  expect(decideDockFor(false, 209, 17, 49)).toBe(false)
-  expect(decideDockFor(false, 209, 20, 49)).toBe(false)
-  // 10..16 need viewportRows >= 40; below 10 any terminal docks
-  expect(decideDockFor(false, 209, 12, 39)).toBe(false)
   expect(decideDockFor(false, 209, 9, 20)).toBe(true)
   expect(decideDockFor(false, 209, 0, 20)).toBe(true)
   // hysteresis carried through decideDockNext
-  expect(decideDockFor(true, 197, 12, 49)).toBe(true)
-  expect(decideDockFor(true, 196, 12, 49)).toBe(false)
+  expect(decideDockFor(true, 197, 20, 51)).toBe(true)
+  expect(decideDockFor(true, 196, 20, 51)).toBe(false)
 })
 
 test('decideDockRows: available host allocation wins, held never locks the height', () => {

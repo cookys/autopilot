@@ -8,7 +8,9 @@
 //       produced; with a fake fleet bin the ticket is really created, the id recorded in gate-prune-opened.tsv
 //   (b) friction_rate 0.6 (> 0.5): disabled
 //   (c) hard_exempt=1 with tp=0: measured, never disabled, never ticketed
-//   (d) a gate already in gate-prune-opened.tsv is not re-ticketed
+//   (d) a gate already in gate-prune-opened.tsv is not re-ticketed: its run is recorded on the ledger's
+//       original task (ONE task_progress, zero task create for it) per PM ruling 01MB00HT0CS4ETQY28QCA86QNG;
+//       a gate with no prior ticket still gets one, with the reason line on stderr
 //   (e) PM readout line format in <state>/gate-prune-daily.log
 //   plus: dry-run changes no file and no ticket, friction window boundary (6th row does not count), tp counts only
 //       in-window rows, a malformed event line is skipped not fatal, registry header/column validation.
@@ -388,8 +390,9 @@ test('c: hard_exempt gate with tp=0 is measured but not disabled', () => {
   assert.equal(fs.readFileSync(registry, 'utf8'), [HEADER, G3.join('\t')].join('\n') + '\n');
 });
 
-// (d) already-ticketed gate is not re-ticketed; other gates still are
-test('d: a gate already in gate-prune-opened.tsv is not re-ticketed', () => {
+// (d) already-ticketed gate records on its original task (PM ruling 01MB00HT0CS4ETQY28QCA86QNG,
+// stopgap B) instead of being re-ticketed; a gate with no prior ticket still gets one, with a reason line.
+test('d: a gate already in gate-prune-opened.tsv records on its original task instead of re-ticketing', () => {
   const sb = sandbox();
   const registry = writeRegistry(sb, [G1, G2]);
   const events = writeEvents(sb, [
@@ -402,12 +405,64 @@ test('d: a gate already in gate-prune-opened.tsv is not re-ticketed', () => {
   assert.equal(res.status, 0, res.stderr);
   const out = JSON.parse(res.stdout);
   assert.deepEqual(out.disabled.sort(), ['gate-a', 'gate-b']); // both hit and both disabled
-  assert.equal(out.opened.length, 1);
-  assert.equal(out.opened[0].gate, 'gate-b');
-  assert.equal(out.errors.find((e) => e.gate === 'gate-a').kind, 'already_opened');
+  // gate-a: recorded on the seeded original task; gate-b: no prior ticket -> a fresh one is opened.
+  assert.equal(out.opened.length, 2);
+  const rec = out.opened.find((o) => o.gate === 'gate-a');
+  assert.equal(rec.ticket_id, '01PREV00000000000000000A'); // the opened output carries the seeded id
+  assert.equal(rec.recorded, true);
+  const created = out.opened.find((o) => o.gate === 'gate-b');
+  assert.ok(created.ticket_id && created.ticket_id !== '01PREV00000000000000000A', 'gate-b got a fresh ticket id');
+  assert.deepEqual(out.errors, []); // the old already_opened skip is gone: the prior gate is recorded, not skipped
+  // Fleet calls: exactly one task progress on the seeded id, zero task create for gate-a.
+  const logLines = fs.readFileSync(fleet.log, 'utf8').split('\n').filter((l) => l !== '');
+  const progressLines = logLines.filter((l) => l.startsWith('task progress'));
+  const createLines = logLines.filter((l) => l.startsWith('task create'));
+  assert.equal(progressLines.length, 1, `one task progress invocation, log was:\n${logLines.join('\n')}`);
+  assert.ok(
+    progressLines[0].startsWith('task progress 01PREV00000000000000000A running [run-record] engine=gate-prune run=2026-12-20 result=general_recorded commit=- gate=gate-a'),
+    `the progress call carries the single-argv run-record note, got: ${progressLines[0]}`
+  );
+  assert.equal(createLines.length, 1);
+  assert.ok(createLines[0].includes('gate-b'), 'the only ticket created belongs to the no-prior gate');
+  assert.ok(!createLines.some((l) => l.includes('gate-a')), 'no task create for the already-ticketed gate');
+  assert.match(res.stderr, /run-record: wrote task_progress on original task 01PREV00000000000000000A; no child task opened/);
+  assert.match(res.stderr, /run-record: no original task found \(no prior ticket in gate-prune-opened\.tsv for gate gate-b\); opening a new task/);
+  // The ledger keeps the seeded row untouched and appends only the new ticket's row.
   const ledger = fs.readFileSync(path.join(sb.state, 'gate-prune-opened.tsv'), 'utf8').trim().split('\n');
   assert.equal(ledger.length, 2);
+  assert.equal(ledger[0], 'gate-a\t01PREV00000000000000000A\t2026-12-19T00:00:00.000Z');
   assert.equal(ledger[1].split('\t')[0], 'gate-b');
+});
+
+// Run-record dry-run (PM ruling 01MB00HT0CS4ETQY28QCA86QNG): with a prior ticket the dry-run reports
+// the progress command in place of a create command; with no prior it reports the create command plus
+// the reason line. Nothing is written in either case.
+test('run-record dry-run: the progress command replaces the create command when a prior ticket exists', () => {
+  const sb = sandbox();
+  const registry = writeRegistry(sb, [G1, G2]);
+  const events = writeEvents(sb, [
+    ['gate-a', 'seat-1', 'Edit', 'deny', 60000, 100],
+    ['gate-b', 'seat-1', 'Bash', 'deny', 60000, 90],
+  ]);
+  fs.writeFileSync(path.join(sb.state, 'gate-prune-opened.tsv'), 'gate-a\t01PREV00000000000000000A\t2026-12-19T00:00:00.000Z\n');
+  const res = run(['--registry', registry, '--events', events, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb);
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  const rec = out.opened.find((o) => o.gate === 'gate-a');
+  const cre = out.opened.find((o) => o.gate === 'gate-b');
+  assert.equal(rec.ticket_id, '01PREV00000000000000000A');
+  assert.equal(rec.recorded, true);
+  assert.ok(
+    rec.command.includes('task progress "01PREV00000000000000000A" running "[run-record] engine=gate-prune run=2026-12-20 result=general_recorded commit=- gate=gate-a"'),
+    `the dry-run prints the progress command, got: ${rec.command}`
+  );
+  assert.ok(!rec.command.includes('task create'), 'the progress command replaces the create command');
+  assert.equal(cre.ticket_id, null);
+  assert.ok(cre.command.includes('task create'), 'the no-prior gate still reports its create command');
+  assert.match(res.stderr, /run-record: no original task found \(no prior ticket in gate-prune-opened\.tsv for gate gate-b\); opening a new task/);
+  // dry-run wrote nothing: the ledger and the daily log are untouched
+  assert.equal(fs.readFileSync(path.join(sb.state, 'gate-prune-opened.tsv'), 'utf8').trim(), 'gate-a\t01PREV00000000000000000A\t2026-12-19T00:00:00.000Z');
+  assert.ok(!fs.existsSync(path.join(sb.state, 'gate-prune-daily.log')));
 });
 
 // (e) PM readout line format, plus tp counting and window behaviour

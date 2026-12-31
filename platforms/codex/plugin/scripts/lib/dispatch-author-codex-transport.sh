@@ -502,6 +502,7 @@ codex_transport_run() {
   fi
 
   CODEX_DEADLINE_HIT=0
+  CODEX_OOM_KILLS=""
   CODEX_INCOMPLETE_TREE=0
   CODEX_WORKER_PGID=""
   CODEX_CONTAINMENT="setsid"
@@ -940,13 +941,18 @@ codex_transport_run() {
     CODEX_CONTAINED=0
   fi
   # The counting shell (scope_memory_wrap_prepare) is done with its file by now.
+  if [ -n "$_oom_countfile" ]; then
+    scope_memory_read_oom_kills "${CODEX_CGROUP_UNIT:-none}" "$_oom_countfile"
+    CODEX_OOM_KILLS="$WORKER_OOM_KILLS"
+  fi
   [ -n "$_oom_countfile" ] && rm -f "$_oom_countfile" || true
   return 0
 }
 
 # True when stderr has a complete INITIAL chrome frame anchored at start.
 # Codex 0.145.0 may emit exactly one benign "Reading prompt from stdin..."
-# line before its version banner. Codex 0.166 may also emit Rust tracing lines
+# line before its version banner; codex 0.177 renames it to "Reading
+# additional input from stdin...". Both are the same prompt-source line.
 # (ISO-8601 UTC timestamp, level, text) before the banner and between the
 # prompt-source line and the banner. No other pre-banner content is accepted.
 # The prompt-source path requires an OpenAI Codex semver banner, optionally
@@ -981,7 +987,8 @@ const skipPre = () => {
 skipPre();
 if (i >= lines.length) process.exit(1);
 let hasPromptSourceLine = false;
-if (strip(lines[i]) === "Reading prompt from stdin...") {
+if (strip(lines[i]) === "Reading prompt from stdin..." ||
+    strip(lines[i]) === "Reading additional input from stdin...") {
   hasPromptSourceLine = true;
   i += 1;
   skipPre();
@@ -1056,13 +1063,28 @@ const isTrace = (s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]+(?:
 let i = 0;
 while (i < lines.length && strip(lines[i]) === "") i++;
 if (i >= lines.length) process.exit(1);
-while (i < lines.length && isTrace(strip(lines[i]))) i++;
+// Same pre-banner allowances as codex_transport_has_chrome_frame: Rust
+// tracing lines and a codex 0.174+ approval WARNING block, before or after
+// the prompt-source line.
+const skipPre = () => {
+  for (;;) {
+    while (i < lines.length && isTrace(strip(lines[i]))) i++;
+    if (i < lines.length && /^WARNING:/.test(strip(lines[i]))) {
+      i++;
+      while (i < lines.length && /^(?:- |[ \t]+\S)/.test(strip(lines[i]))) i++;
+      continue;
+    }
+    return;
+  }
+};
+skipPre();
 if (i >= lines.length) process.exit(1);
 let hasPromptSourceLine = false;
-if (strip(lines[i]) === "Reading prompt from stdin...") {
+if (strip(lines[i]) === "Reading prompt from stdin..." ||
+    strip(lines[i]) === "Reading additional input from stdin...") {
   hasPromptSourceLine = true;
   i += 1;
-  while (i < lines.length && isTrace(strip(lines[i]))) i++;
+  skipPre();
   if (i >= lines.length) process.exit(1);
 }
 const banner = strip(lines[i]);

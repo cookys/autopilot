@@ -1,0 +1,69 @@
+{
+  "plan": "autopilot:project/plans/2026-12-31-qca86qng.md@c5478f349dce0006388a6f2bcc2650666884bbbe#qca86qng",
+  "plan_base_sha": "c5478f349dce0006388a6f2bcc2650666884bbbe",
+  "trio_artifact": "trio-qca86qng.json",
+  "pm_ruling": "01MB46KH6R0AC2YTM0PA89FK4F",
+  "note": "PM ruling 01MB46KH6R0AC2YTM0PA89FK4F: one single-seat SHIP-AS-IS review (of 77c4d95a82180e15b3aa4de9254ed47e402b8eea) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "qca86qng",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "77c4d95a82180e15b3aa4de9254ed47e402b8eea",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the g7 ctl-gate no-verdict record and both script mirrors; evidence=both copies append OFFLOAD_WAIT_ERROR when present while preserving OFFLOAD_WAIT_REASON, and the supplied evidence reports matching mirrors and passing bash syntax checks; conclusion=the incremental fix carries the read failure into the original-task record without changing the adjacent result handling, so no in-scope MUST-FIX remains",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-b--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-kpiomw",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "230c77f23f99bb9eed3aa1430c1f0600fa4189bbb09c4e9d16bd304bcdfcefc3",
+      "head_sha": "77c4d95a82180e15b3aa4de9254ed47e402b8eea",
+      "read_sha": "77c4d95a82180e15b3aa4de9254ed47e402b8eea",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "29eaaa7a02b6f1873862e105d7c48030868082e5",
+      "after": "3631843063b93d36ce6b059b7db2086685d251ea"
+    },
+    {
+      "path": "scripts/gate-prune.js",
+      "mode": "100644",
+      "before": "c8ccd85784f48803719474c206a643c7c7baecf1",
+      "after": "750b28fe08c8240df8e245316918db49e426bc6d"
+    },
+    {
+      "path": "scripts/hetero-review-loop.js",
+      "mode": "100755",
+      "before": "cae536f2ef9760db648502fbd075a21706bcf7d2",
+      "after": "7a8dc92cd0b2965937b353db1a5b93c2834cb22b"
+    },
+    {
+      "path": "scripts/lib/execution-channel.js",
+      "mode": "100644",
+      "before": null,
+      "after": "758c02e7e6edf22a16126622e0f3fd7ab15b0f60"
+    },
+    {
+      "path": "scripts/plan-to-tasks.js",
+      "mode": "100644",
+      "before": "457fc1f791d5fe87b20f3d8ef7444036f353bb4d",
+      "after": "aa5a76f82931a8cf38d26f88aad0a4e9aa1471d0"
+    }
+  ]
+}

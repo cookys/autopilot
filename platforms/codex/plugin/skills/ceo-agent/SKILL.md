@@ -398,7 +398,7 @@ The task tree is dormant: do not run `scripts/tree.js`. See docs/dev/adr/0002-ta
 | Bump version in one file from memory without grepping | Always `grep <old-version>` across the repo first; if the grep returns N hits, the edit list must touch all N. Memory drops files (marketplace.json, README badges) silently |
 | Absorb external OSS / prior art design without crediting source | Credit the source — attribution is part of scope, not an afterthought caught by the user pointing it out post-merge |
 | Dispatch subagent with prompt that paraphrases a skill's methodology | The subagent must invoke the skill via the Skill tool — same as dev-flow's intent-node skill routing enforces on the main session. Paraphrasing loses fidelity (full checklist / red-line rules / rationalization table). Every M/L/XL dispatch prompt must include the `### SKILLS` section per `references/task-prompt-templates.md` |
-| Dispatch Fable-class model as a delegate | Fable is dispatched only for genuinely hard judgment calls and three-way consults — engines come from the engine table ([references/model-routing.md](../../references/model-routing.md)) |
+| Dispatch Fable-class model as a delegate | Fable is dispatched only for genuinely hard judgment calls and three-way consults — engines come from `scripts/resolve-dispatch.sh` (order only in `scripts/lib/routing-table.json`) |
 | Delegate to depth 3 without a Board decision | v1 depth limit is 2 (manager → sub-orchestrator → worker); depth-3 requires a named bound + escalation rule approved by the Board |
 
 ## Capability-adaptive projection (shadow)

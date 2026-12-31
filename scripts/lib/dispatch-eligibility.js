@@ -31,7 +31,11 @@
 // Return shape: { ok: true } when pickable, otherwise { ok: false, reason, ...extra }.
 // `extra` carries exactly what the callers' output formats need: `state` for
 // state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
-// and `skip` (the raw refillPickSkip object) for formatters that render from it.
+// `detail` for no_refill_optin (the WHY: refill_ok_unmarked / refill_ok_false /
+// refill_ok_non_boolean / refill_optin_unavailable), `detail` for human_only (WHICH of the
+// three human-only classes matched: display_or_clock / branch_or_worktree_delete /
+// hetero_offload_title — Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174), and
+// `skip` (the raw refillPickSkip object) for formatters that render from it.
 // The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
 // through for the self-opened window. The module also hosts readFleetApprovals() at the
 // bottom — the ONE `fleet task approvals` reader the three dispatch-refill entries share —
@@ -61,16 +65,31 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isLiveService, refillMark, defaultRefillEligible } = require(path.join(libDir, 'refill-optin.js'))
+const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
   const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null
   if (!title || title.startsWith('--')) return 'no_title'
   if (title.startsWith('Escalation:')) return 'escalation_template'
-  if (r.wait_opened_at_ms != null) return 'wait_expired'
+  // wait_opened_at_ms is a historical stamp: the hub writes it when a row first
+  // entered `waiting` and leaves it after the wait resolves (waiting_on cleared).
+  // A stamp alone is history, not an active wait — only a row still carrying a
+  // wait (waiting_on) is wait_expired. (01MATKAC9X5G9PBB9PMWDXQ44C: stamp-only
+  // rows were excluded forever, 18 live tickets including refill_ok=true ones.)
+  if (r.wait_opened_at_ms != null && hasWait(r.waiting_on)) return 'wait_expired'
   if (String(last?.text || '').startsWith('[fail:')) return 'last_fail'
   return null
+}
+
+// The no_refill_optin reason alone is a verdict, not a diagnosis: the sweep's
+// stderr reasons list and the seat's operator both need to say WHY the row was
+// charged (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C). The reason name is a
+// contract the existing tests rely on, so the WHY rides on `detail`.
+function noRefillOptinDetail(mark) {
+  if (mark === 'out') return 'refill_ok_false'
+  if (mark === 'weird') return 'refill_ok_non_boolean'
+  return 'refill_ok_unmarked' // 'unmarked', or a mark we do not special-case
 }
 
 function eligibilityVerdict(row, ctx) {
@@ -114,13 +133,19 @@ function eligibilityVerdict(row, ctx) {
   // show row when that fetch fails or omits the task.
   let decidedMark = null
   if (!c.manual) {
-    if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
+    if (!c.optin) return { ok: false, reason: 'no_refill_optin', detail: 'refill_optin_unavailable' } // fail closed: no opt-in evidence
     const mark = refillMark(row, c.optin.list)
     decidedMark = mark
-    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin' }
+    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin', detail: noRefillOptinDetail(mark) }
+    // An unreadable / malformed opt-in list may hide an explicit `no` entry:
+    // unmarked rows stay refused then (fail closed). A readable or missing
+    // list cannot hide a `no`, so default-on applies below.
     if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
-      return { ok: false, reason: 'no_refill_optin' } // broken list must not swallow a `no`
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
+    // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked is eligible unless
+    // the ticket itself says 不要自動開 (checked below against queue row +
+    // task show). The old cmd-done_when / wait default gate is removed.
     let effRow = row
     let shown = null
     // The queue row carries only the title; body / done_when live in `task
@@ -132,15 +157,17 @@ function eligibilityVerdict(row, ctx) {
     // cannot be verified and the row stays unmarked.
     if (c.optin.show) {
       try { shown = c.optin.show(row) } catch { shown = null }
-      if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
+      shown = normalizeShowRow(shown)
+      if (!shown) {
         return { ok: false, reason: 'show_unreadable' }
       }
       effRow = { ...shown, ...effRow }
     } else if (mark === 'unmarked') {
-      return { ok: false, reason: 'no_refill_optin' }
+      return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_unmarked' }
     }
-    if (mark === 'unmarked' && !defaultRefillEligible(row, shown, c.optin.listStatus)) {
-      return { ok: false, reason: 'no_refill_optin' }
+    if (shownRefillOkDenied(shown)) return { ok: false, reason: 'no_refill_optin', detail: 'refill_ok_false' }
+    if (isAutoOpenDenied(row, shown)) {
+      return { ok: false, reason: 'no_refill_optin', detail: 'auto_open_denied' }
     }
     if (typeof c.approvals === 'function') {
       // Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded
@@ -150,9 +177,13 @@ function eligibilityVerdict(row, ctx) {
       // but its verdict never gates eligibility.
       try { c.approvals(effRow) } catch {}
     }
-    // Check the queue row and `task show` separately: an empty-string or null
-    // field on the queue row must not hide a live_service body from `show`.
-    if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
+    // THE one non-auto-dispatch judgment (refill-optin.js nonAutoDispatchKind): the
+    // live_service keywords and the three human-only classes (display card / processor
+    // clock, branch / worktree delete, `hetero offload` title) come out of the SAME call —
+    // no second check. The kind rides on `detail` so the operator sees which one refused.
+    const refusalKind = nonAutoDispatchKind(row, shown)
+    if (refusalKind === 'live_service') return { ok: false, reason: 'live_service' }
+    if (refusalKind) return { ok: false, reason: 'human_only', detail: refusalKind }
   }
   return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
@@ -168,6 +199,10 @@ function formatSkipLine(id, verdict) {
       return `refill: skip task=${id} reason=size_requires_plan size=${verdict.size}`
     case 'self_opened_recent':
       return `refill: skip task=${id} reason=self_opened_recent age_min=${verdict.ageMin}`
+    case 'human_only':
+      // The three human-only classes name themselves (01MB427QRVKEHJ0GDN8M23Z174): a bare
+      // reason=human_only would say a class matched without saying which one.
+      return `refill: skip task=${id} reason=human_only kind=${verdict.detail || 'unknown'}`
     default:
       return `refill: skip task=${id} reason=${verdict.reason}`
   }

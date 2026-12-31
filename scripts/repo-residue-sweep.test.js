@@ -1518,14 +1518,15 @@ test('auto reap removes a worktree whose marker is absent at the last re-read (l
     const markerFile = path.join(wt, '.autopilot-worktree');
     // 舊: sticky ENOENT from the final re-read on — the removal proceeded because nothing after
     // the confirming lstat touched the marker again. 新: the injection is a WINDOW (lstatCount=2),
-    // failing exactly #4 the final re-read and #5 the confirming lstat. 理由: residued6 #5 made
+    // failing exactly #5 the final re-read and #6 the confirming lstat. 理由: residued6 #5 made
     // statusPathExempt lstat the whitelisted marker file, and the removal-time clean re-check
     // (autoCleanStatus) consults that leg — with a sticky injection the absent marker turned into
     // an offender there (fail-closed keep), which no real run sees: if the marker is truly gone,
     // git's fresh porcelain does not list it either. The window models that reality.
-    // nth=4: #1 the removal phase's parseSchema2Marker, #2+#3 the dirty judgment's whitelist leg
-    // (autoCleanStatus judges it twice), #4 the FINAL re-read, #5 the confirming lstat.
-    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent', 4, {}, 2);
+    // nth=5: #1 the scan's parseSchema2Marker, #2 the scan's statusAndClass whitelist leg
+    // (autoCleanStatus), #3+#4 the dirty judgment's whitelist leg (autoCleanStatus judges it
+    // twice), #5 the FINAL re-read, #6 the confirming lstat.
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent', 5, {}, 2);
     const removed = report.removed.find((r) => r.kind === 'worktree' && r.path === wt);
     assert.ok(removed, `the worktree must be removed, report: ${JSON.stringify(report.removed)}/${JSON.stringify(report.kept)}`);
     assert.equal(fs.existsSync(wt), false, 'the directory is gone');
@@ -1556,11 +1557,11 @@ test('auto reap keeps a worktree whose marker confirming lstat fails with a non-
     // default): parseSchema2Marker's internal lstat catches the error and returns null — read as
     // "absent" the reaper would delete a worktree whose lease it could not judge. The confirming
     // lstat hits the same sticky injection and must NOT read EACCES as absence: the tree is kept
-    // with why=marker_reread_failed. nth=2: #1 scan lstat (clean), #2 the final re-read lstat and
-    // every lstat after it throw. (Pre-fix code deleted the tree on any lstat error.)
-    // nth=4: #1 the removal phase's parse, #2+#3 the whitelist leg (twice), #4 the final re-read,
-    // #5 the confirming lstat — a non-absence error from #4 on keeps with marker_reread_failed.
-    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'error', 4);
+    // with why=marker_reread_failed. nth=5: #1 the scan's parse, #2 the scan's statusAndClass
+    // whitelist leg, #3+#4 the in-lock whitelist leg (twice), #5 the final re-read, #6 the
+    // confirming lstat — a non-absence error from #5 on keeps with marker_reread_failed.
+    // (Pre-fix code deleted the tree on any lstat error.)
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'error', 5);
     const kept = report.kept.find((k) => k.kind === 'worktree' && k.path === wt);
     assert.ok(kept, `the worktree must be kept, report: ${JSON.stringify(report.kept)}`);
     assert.equal(kept.why, 'marker_reread_failed', `kept with marker_reread_failed, got ${kept.why}`);
@@ -3212,4 +3213,282 @@ test('residued7 #6 negative control: without the tip re-reads and the CAS the mo
     fs.rmSync(mutantDir, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ── sweepsync 1230: scan/reap consistency, --ignored parity, --delete-branch/--keep-branch ──
+// Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2: scan and reap must speak the same language about
+// an unreadable /proc (unknown = keep, never clean), the ignored-file rule is ONE rule
+// (autoCleanStatus) on every path, and branch deletion can be narrowed (--delete-branch)
+// and excluded (--keep-branch) without those flags opening deletion themselves.
+
+function branchFilterFixture(root) {
+  // Main branch `side` at the base commit; a bare origin holding the base as develop;
+  // two integrated, not-checked-out branches feat/a and feat/b at the same commit.
+  const repo = makeRepo(root);
+  const remote = path.join(root, 'remote.git');
+  fs.mkdirSync(remote);
+  git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+  git(repo, ['branch', 'feat/a', 'HEAD']);
+  git(repo, ['branch', 'feat/b', 'HEAD']);
+  return { repo };
+}
+
+test('sweepsync: scan with an unreadable /proc reports a clean-integrated worktree as busy (class_before_busy), the same unknown reap keeps on', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-proc-unknown-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const wt = addWorktree(repo, root, 'lane/busyunknown');
+    const deadProc = path.join(root, 'deadproc');
+    fs.mkdirSync(deadProc); // empty root: no pid rows -> the process table is unreadable (unknown)
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: path.join(root, 'home'),
+        AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: writeConfig(root, {}),
+        AUTOPILOT_RESIDUE_PROC_ROOT: deadProc,
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const row = JSON.parse(run.stdout).worktrees.find((item) => item.path === wt);
+    assert.ok(row, run.stdout);
+    assert.equal(row.class, 'busy', `an unreadable /proc must not read clean-integrated: ${JSON.stringify(row)}`);
+    assert.equal(row.class_before_busy, 'clean-integrated', JSON.stringify(row));
+    assert.equal(row.cwd_busy, null, 'unknown use stays unknowable (null), not free: ' + JSON.stringify(row));
+    assert.match(row.reason, /process table unreadable/);
+    // The reap side keeps the same tree on the same unknown (the two legs agree).
+    const reap = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--json'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: path.join(root, 'home'),
+        AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: writeConfig(root, {}),
+        AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+        AUTOPILOT_RESIDUE_PROC_ROOT: deadProc,
+      },
+    });
+    assert.equal(reap.status, 0, reap.stderr);
+    const keptRow = JSON.parse(reap.stdout).actions.worktrees_kept.find((k) => k.path === wt);
+    assert.ok(keptRow, JSON.parse(reap.stdout).actions);
+    assert.equal(keptRow.why, 'proc_unavailable', JSON.stringify(keptRow));
+    assert.equal(fs.existsSync(wt), true, 'the unknown tree is never deleted');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: scan judges an ignored non-build file dirty while a whole ignored top-level build/ stays clean-integrated', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-scan-ignored-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    addExcludeRule(repo, '*.env');
+    addExcludeRule(repo, 'build/');
+    const envWt = addWorktree(repo, root, 'lane/ignored-env');
+    fs.writeFileSync(path.join(envWt, 'secret.env'), 'S=1\n');
+    const buildWt = addWorktree(repo, root, 'lane/ignored-build');
+    fs.mkdirSync(path.join(buildWt, 'build'));
+    fs.writeFileSync(path.join(buildWt, 'build', 'out'), 'x\n');
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: path.join(root, 'home'),
+        AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: writeConfig(root, {}),
+        AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const rows = JSON.parse(run.stdout).worktrees;
+    const envRow = rows.find((r) => r.path === envWt);
+    assert.equal(envRow.class, 'dirty', `an ignored non-build file is dirt, not clean-integrated: ${JSON.stringify(envRow)}`);
+    const buildRow = rows.find((r) => r.path === buildWt);
+    assert.equal(buildRow.class, 'clean-integrated', `a whole ignored top-level build/ stays exempt: ${JSON.stringify(buildRow)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: auto reap (unmarked) keeps an ignored non-build file (dirty) and still removes a clean whole-ignored build/ tree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-auto-ignored-'));
+  try {
+    const keepFix = makeBareAutoFixture(path.join(root, 'keep'));
+    addExcludeRule(keepFix.repo, '*.env');
+    const keepCand = unmarkedAutoCandidate(keepFix, 'nm-ignored-env');
+    fs.writeFileSync(path.join(keepCand.wt, 'secret.env'), 'S=1\n');
+    const keepRun = runAutoReap(keepFix.repo, keepFix.root, null, { AUTOPILOT_RESIDUE_RECENT_HOURS: '24' });
+    const kept = keepRun.report.kept.find((k) => k.kind === 'worktree' && k.path === keepCand.wt);
+    assert.ok(kept, `the ignored non-build file must keep the unmarked tree: ${JSON.stringify(keepRun.report.kept)}`);
+    assert.ok(/dirty|unmerged_content/.test(kept.why), `kept for dirt, got: ${JSON.stringify(kept)}`);
+    assert.equal(fs.existsSync(keepCand.wt), true, 'the tree with the ignored secret.env survives');
+
+    const delFix = makeBareAutoFixture(path.join(root, 'del'));
+    addExcludeRule(delFix.repo, 'build/');
+    const delCand = unmarkedAutoCandidate(delFix, 'nm-ignored-build');
+    fs.mkdirSync(path.join(delCand.wt, 'build'));
+    fs.writeFileSync(path.join(delCand.wt, 'build', 'out'), 'x\n');
+    const delRun = runAutoReap(delFix.repo, delFix.root, null, { AUTOPILOT_RESIDUE_RECENT_HOURS: '24' });
+    assert.ok(delRun.report.removed.some((r) => r.kind === 'worktree' && r.path === delCand.wt),
+      `a clean tree with a whole ignored build/ may still be removed: ${JSON.stringify(delRun.report.kept)}`);
+    assert.equal(fs.existsSync(delCand.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: reap --delete-branches --delete-branch deletes only the named integrated branch', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-dbranch-allow-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = branchFilterFixture(root);
+    const run = runReap(repo, ['--delete-branches', '--delete-branch', 'feat/a'], configFile);
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.branches_deleted.some((row) => row.branch === 'feat/a'), JSON.stringify(report.actions.branches_deleted));
+    assert.equal(branchExists(repo, 'feat/a'), false);
+    assert.equal(branchExists(repo, 'feat/b'), true, 'the unnamed integrated branch survives');
+    const keptB = report.actions.branches_kept.find((row) => row.branch === 'feat/b');
+    assert.ok(keptB && keptB.why === 'not_in_delete_branch_allowlist', JSON.stringify(report.actions.branches_kept));
+    assert.deepEqual(report.actions.branch_filter, { only: ['feat/a'], keep: [] });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: a branch named by both --delete-branch and --keep-branch is excluded (keep wins)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-dbranch-both-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = branchFilterFixture(root);
+    const run = runReap(repo, ['--delete-branches', '--delete-branch', 'feat/a', '--delete-branch', 'feat/b', '--keep-branch', 'feat/b'], configFile);
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.branches_deleted.some((row) => row.branch === 'feat/a'), JSON.stringify(report.actions.branches_deleted));
+    const keptB = report.actions.branches_kept.find((row) => row.branch === 'feat/b');
+    assert.ok(keptB && keptB.why === 'keep_branch_excluded', `exclusion beats the allowlist: ${JSON.stringify(report.actions.branches_kept)}`);
+    assert.equal(branchExists(repo, 'feat/b'), true);
+    assert.deepEqual(report.actions.branch_filter, { only: ['feat/a', 'feat/b'], keep: ['feat/b'] });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: reap --delete-branches --keep-branch deletes the rest and excludes the named one', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-dbranch-keep-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = branchFilterFixture(root);
+    const run = runReap(repo, ['--delete-branches', '--keep-branch', 'feat/b'], configFile);
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.branches_deleted.some((row) => row.branch === 'feat/a'), JSON.stringify(report.actions.branches_deleted));
+    const keptB = report.actions.branches_kept.find((row) => row.branch === 'feat/b');
+    assert.ok(keptB && keptB.why === 'keep_branch_excluded', JSON.stringify(report.actions.branches_kept));
+    assert.equal(branchExists(repo, 'feat/b'), true);
+    assert.deepEqual(report.actions.branch_filter, { only: [], keep: ['feat/b'] });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: --delete-branch without --delete-branches keeps every branch (the flags do not open deletion)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-dbranch-off-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = branchFilterFixture(root);
+    const run = runReap(repo, ['--delete-branch', 'feat/a'], configFile);
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.deepEqual(report.actions.branches_deleted, []);
+    assert.equal(branchExists(repo, 'feat/a'), true);
+    assert.equal(branchExists(repo, 'feat/b'), true);
+    for (const branch of ['feat/a', 'feat/b']) {
+      const kept = report.actions.branches_kept.find((row) => row.branch === branch);
+      assert.ok(kept && kept.why === 'delete_branches_off', `${branch} stays under the off switch: ${JSON.stringify(report.actions.branches_kept)}`);
+    }
+    assert.deepEqual(report.actions.branch_filter, { only: ['feat/a'], keep: [] });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sweepsync: --delete-branch/--keep-branch belong to reap only (scan and close-session refuse them)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-dbranch-usage-'));
+  const configFile = writeConfig(root, {});
+  try {
+    const { repo } = branchFilterFixture(root);
+    const baseEnv = {
+      ...process.env,
+      HOME: path.join(root, 'home'),
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+      AUTOPILOT_CONFIG_FILE: configFile,
+      AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+      AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+    };
+    const scanBad = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--delete-branch', 'feat/a'], { encoding: 'utf8', env: baseEnv });
+    assert.equal(scanBad.status, 2, scanBad.stderr);
+    assert.match(scanBad.stderr, /--delete-branch/);
+    const closeBad = spawnSync(process.execPath, [SWEEP, 'close-session', '--repo', repo, '--session', 'sess', '--keep-branch', 'feat/b'], { encoding: 'utf8', env: baseEnv });
+    assert.equal(closeBad.status, 2, closeBad.stderr);
+    assert.match(closeBad.stderr, /--keep-branch/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// The auto path: two dated (2020) dispatch branches at a commit the remote mainline already
+// carries; --delete-branch narrows the doomed set, --keep-branch excludes one, and the report
+// carries branch_filter.
+function autoBranchFilterFixture(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const remote = path.join(dir, 'remote.git');
+  fs.mkdirSync(remote);
+  git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, ['init', '-q', '-b', 'develop']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  git(repo, ['config', 'autopilot.identityRemote', 'origin']);
+  git(repo, ['config', 'autopilot.identityRemoteUrl', remote]);
+  const oldEnv = { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' };
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  git(repo, ['add', 'a.txt']);
+  const c1 = spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'old'], { encoding: 'utf8', env: oldEnv });
+  assert.equal(c1.status, 0, c1.stderr);
+  const oldSha = git(repo, ['rev-parse', 'HEAD']);
+  git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'b\n');
+  git(repo, ['add', 'b.txt']);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'new']); // develop advances
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.autopilot-worktree\n.autopilot-worktree.lock\n');
+  for (const name of ['hands/a', 'hands/b']) {
+    // GIT_COMMITTER_DATE backdates the reflog entry too, so the 1 h idle floor is met.
+    const br = spawnSync('git', ['-C', repo, 'branch', name, oldSha], { encoding: 'utf8', env: oldEnv });
+    assert.equal(br.status, 0, br.stderr);
+  }
+  return { repo, root: dir };
+}
+
+test('sweepsync: reap --auto applies --delete-branch and --keep-branch to the doomed integrated branches', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sweepsync-auto-dbranch-'));
+  try {
+    const allow = autoBranchFilterFixture(path.join(root, 'allow'));
+    const runA = runAutoSpawn(allow.repo, allow.root, ['--delete-branches', '--delete-branch', 'hands/a'], {});
+    assert.equal(runA.status, 0, runA.stderr);
+    const reportA = JSON.parse(runA.stdout);
+    assert.ok(reportA.removed.some((r) => r.kind === 'branch' && r.branch === 'hands/a'), JSON.stringify(reportA.removed));
+    assert.equal(branchExists(allow.repo, 'hands/a'), false);
+    const keptB = reportA.kept.find((k) => k.kind === 'branch' && k.branch === 'hands/b');
+    assert.ok(keptB && keptB.why === 'not_in_delete_branch_allowlist', JSON.stringify(reportA.kept));
+    assert.equal(branchExists(allow.repo, 'hands/b'), true);
+    assert.deepEqual(reportA.branch_filter, { only: ['hands/a'], keep: [] });
+
+    const keep = autoBranchFilterFixture(path.join(root, 'keep'));
+    const runK = runAutoSpawn(keep.repo, keep.root, ['--delete-branches', '--keep-branch', 'hands/b'], {});
+    assert.equal(runK.status, 0, runK.stderr);
+    const reportK = JSON.parse(runK.stdout);
+    assert.ok(reportK.removed.some((r) => r.kind === 'branch' && r.branch === 'hands/a'), JSON.stringify(reportK.removed));
+    const keptB2 = reportK.kept.find((k) => k.kind === 'branch' && k.branch === 'hands/b');
+    assert.ok(keptB2 && keptB2.why === 'keep_branch_excluded', JSON.stringify(reportK.kept));
+    assert.equal(branchExists(keep.repo, 'hands/b'), true);
+    assert.deepEqual(reportK.branch_filter, { only: [], keep: ['hands/b'] });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

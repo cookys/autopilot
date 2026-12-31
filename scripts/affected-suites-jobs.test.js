@@ -287,6 +287,25 @@ test('flaky under parallel: --record marks flaky_under_parallel and keeps second
   } finally { r.cleanup(); }
 });
 
+test('BL-0392: a red serial-listed suite is rerun once alone -> labelled, rc=0; an always-red serial suite stays red', () => {
+  const r = makeRepo({
+    [SERIAL_LIST]: 'hooks/tests/serial-flaky.test.sh\nhooks/tests/serial-red.test.sh\n',
+    'hooks/tests/serial-flaky.test.sh': suite('if [ -e "$PWD/.serial-flaky-flag" ]; then echo second-run-green; else : > "$PWD/.serial-flaky-flag"; echo first-run-red; exit 1; fi'),
+    'hooks/tests/serial-red.test.sh': suite('echo serial-really-broken; exit 4'),
+  });
+  try {
+    const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv() };
+    const p = run(r.dir, ['--jobs', '3'], env);
+    assert.match(p.stdout, /^flaky-under-parallel: hooks\/tests\/serial-flaky\.test\.sh \(rc=1 in pool\)\nrc=0 hooks\/tests\/serial-flaky\.test\.sh$/m, 'serial flaky suite must be rerun alone and labelled');
+    assert.doesNotMatch(p.stdout, /rc=1 hooks\/tests\/serial-flaky/);
+    assert.match(p.stdout, /^serial-really-broken\nrc=4 hooks\/tests\/serial-red\.test\.sh$/m);
+    assert.doesNotMatch(p.stdout, /flaky-under-parallel: hooks\/tests\/serial-red/);
+    assert.strictEqual((p.stdout.match(/^rc=\d+ hooks\/tests\/serial-red\.test\.sh$/gm) || []).length, 1, 'serial red suite prints one rc line (the rerun)');
+    assert.match(p.stdout, /summary: 2 run, 1 failed\n/);
+    assert.strictEqual(p.status, 1);
+  } finally { r.cleanup(); }
+});
+
 test('negative control b: a runner copy without the serial rerun turns the flaky case red', () => {
   const r = makeRepo(FLAKY_FILES);
   try {

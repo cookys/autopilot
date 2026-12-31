@@ -24,9 +24,14 @@ test('vectors: org+email hash', () => {
 
 test('vectors: config dir path hash and codex hash', () => {
   const home = mk();
-  assert.strictEqual(A.claudeAccount({ HOME: home, CLAUDE_CONFIG_DIR: '$HOME/.claude' }), 'acct-6952bbe3');
+  // Vectors pin sha8 of the literal path string: a config dir that does not exist on disk is
+  // hashed as the raw string (account-alias.js header, tier 3). $HOME is never expanded here —
+  // callers get shell-expanded paths — so the literal '$HOME/...' hashes as-is.
+  // acct-f05179ff = sha8('$HOME/.claude'); acct-25925d5a = sha8('/srv/cc/acct2');
+  // codex-c1fd1349 = sha8('$HOME/.codex') via the pure codexAliasOfPath.
+  assert.strictEqual(A.claudeAccount({ HOME: home, CLAUDE_CONFIG_DIR: '$HOME/.claude' }), 'acct-f05179ff');
   assert.strictEqual(A.claudeAccount({ HOME: home, CLAUDE_CONFIG_DIR: '/srv/cc/acct2' }), 'acct-25925d5a');
-  assert.strictEqual(A.codexAliasOfPath('$HOME/.codex'), 'codex-186293cb');
+  assert.strictEqual(A.codexAliasOfPath('$HOME/.codex'), 'codex-c1fd1349');
 });
 
 test('tier 1: AUTOPILOT_ACCOUNT wins; invalid value falls through', () => {
@@ -71,7 +76,7 @@ test('identityKey: same key as identityTier for the same org + e-mail; null when
   const viaTier = A.claudeAccount({ HOME: h });
   assert.strictEqual(A.identityKey(ORG1, '<email>'), viaTier);
   assert.match(viaTier, /^acct-[0-9a-f]{8}$/);
-  assert.notStrictEqual(A.identityKey(ORG1, '<email>'), viaTier);
+  assert.notStrictEqual(A.identityKey(ORG1, 'other@example.invalid'), viaTier);
   assert.strictEqual(A.identityKey(ORG1, ''), null);
   assert.strictEqual(A.identityKey('', '<email>'), null);
   assert.strictEqual(A.identityKey(undefined, undefined), null);

@@ -125,7 +125,7 @@
     "dropped_findings": { "type": "array", "items": { "type": "object" } },
     "accepted_blocker_count": { "type": "integer", "minimum": 0 },
     "repair_authorized": { "type": "boolean" },
-    "next_generation": { "type": ["integer", "null"], "enum": [2, 3, 4, 5, null] },
+    "next_generation": { "type": ["integer", "null"], "enum": [1, 2, 3, 4, 5, null] },
     "reviewed_at": { "type": "string", "minLength": 1, "maxLength": 64 },
     "usage": {
       "type": ["object", "null"],

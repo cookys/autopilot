@@ -32,6 +32,14 @@
 
 set -uo pipefail
 
+# Unset or plain-/tmp TMPDIR defaults to the host's configured fast scratch disk
+# (lib/fast-tmp.sh: $AUTOPILOT_FAST_ROOT, ~/.config/autopilot/fast-root, else
+# /fast/<user>/tmp) before the first mktemp below, so suite scratch never piles
+# up on /tmp. A caller's non-/tmp TMPDIR is kept; no fast root means unchanged.
+__RUN_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -r "$__RUN_SELF_DIR/../../scripts/lib/fast-tmp.sh" ] && . "$__RUN_SELF_DIR/../../scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+unset __RUN_SELF_DIR
+
 # Environment hygiene: git exports GIT_DIR (etc.) to hooks; in a linked worktree
 # that is <main>/.git/worktrees/<wt>, and every child inherits it. A test's
 # `git init` in a scratch dir then creates nothing and its bare `git config

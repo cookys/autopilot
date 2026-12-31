@@ -55,7 +55,11 @@ test('title and history classes come in order: no_title, escalation, wait_expire
   assert.equal(eligibilityVerdict(row({ title: '' }), CTX).reason, 'no_title')
   assert.equal(eligibilityVerdict(row({ title: '-- bad' }), CTX).reason, 'no_title')
   assert.equal(eligibilityVerdict(row({ title: 'Escalation: template', wait_opened_at_ms: 1 }), CTX).reason, 'escalation_template')
-  assert.equal(eligibilityVerdict(row({ wait_opened_at_ms: 1, comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'wait_expired')
+  assert.equal(eligibilityVerdict(row({ state: 'queued', wait_opened_at_ms: 1, waiting_on: 'task:01AAAAAAAAAAAAAAAAAAAAAAAA', comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'wait_expired')
+  // A historical wait stamp with the wait resolved (waiting_on empty) is not an
+  // active wait: the row stays pickable instead of being excluded forever.
+  assert.equal(eligibilityVerdict(row({ wait_opened_at_ms: 1, waiting_on: null }), CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ state: 'queued', wait_opened_at_ms: 1, waiting_on: null }), CTX).ok, true)
   assert.equal(eligibilityVerdict(row({ comments: [{ text: '[fail: engine]' }] }), CTX).reason, 'last_fail')
 })
 
@@ -114,10 +118,10 @@ test('opt-in: a row missing the field is unmarked even when task show carries tr
     optin: { list: new Map(), show: () => { shows++; return { ...row({}), refill_ok: true } } },
     approvals: () => { approvals++; return { status: 'ok', approvals: [] } },
   }
-  // Show carries true but no cmd done_when: not a mark, default fails.
-  assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin')
-  assert.equal(shows, 1, 'unmarked row reads show once for the default check')
-  assert.equal(approvals, 0, 'unmarked rows that fail the default never call approvals')
+  // Default-on: show carrying true is not a mark, but unmarked passes.
+  assert.equal(eligibilityVerdict(row({}), ctx).ok, true)
+  assert.equal(shows, 1, 'unmarked row reads show once')
+  assert.equal(approvals, 1)
   // A marked row still reads its body through show for the live_service check.
   let bodyShows = 0
   const marked = {
@@ -174,12 +178,49 @@ test('live_service: title/body/done_when keyword refuses even when opted in; nev
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '輪換憑證' }), ctx).reason, 'live_service', '憑證 is a live_service keyword')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: 'root 設定' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, done_when: '線上寫入完成' }), ctx).reason, 'live_service')
+  assert.deepEqual(eligibilityVerdict(row({ refill_ok: true, done_when: ['重啟線上服務後讀回'] }), ctx), { ok: false, reason: 'live_service' }, 'array done_when keyword refuses (ok:false)')
+  assert.deepEqual(eligibilityVerdict(row({ refill_ok: true, done_when: [{ text: '重啟線上服務後讀回' }] }), ctx), { ok: false, reason: 'live_service' }, 'array of {text} done_when refuses (ok:false)')
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }), ctx).reason, 'no_refill_optin', 'opt-in is checked before live_service')
 })
 
 test('live_service checks the queue row and task show separately (empty row field cannot hide show body)', () => {
   const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: '需要重啟線上服務' }) } }
   assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '' }), ctx).reason, 'live_service')
+})
+
+// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) --------------------------------
+// Recognised by the SAME non-auto-dispatch judgment as live_service (one call, no second
+// check), and the reason names WHICH class matched. Each class has one hit and one
+// similar-but-pickable control.
+const HUMAN_CTX = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }
+
+test('human_only: the three classes refuse and each names itself on detail', () => {
+  const clock = eligibilityVerdict(row({ refill_ok: true, body: '把顯示卡時脈降回預設' }), HUMAN_CTX)
+  assert.equal(clock.reason, 'human_only')
+  assert.equal(clock.detail, 'display_or_clock')
+  const del = eligibilityVerdict(row({ refill_ok: true, body: '合併後刪分支並收工作樹' }), HUMAN_CTX)
+  assert.equal(del.reason, 'human_only')
+  assert.equal(del.detail, 'branch_or_worktree_delete')
+  const off = eligibilityVerdict(row({ refill_ok: true, title: 'hetero offload 派工失敗重試' }), HUMAN_CTX)
+  assert.equal(off.reason, 'human_only')
+  assert.equal(off.detail, 'hetero_offload_title')
+})
+
+test('human_only: the similar-but-pickable controls stay eligible', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '修時脈顯示的錯字' }), HUMAN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '讀回分支是否存在後寫回' }), HUMAN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: '修 hetero offload 標題的錯字' }), HUMAN_CTX).ok, true)
+})
+
+test('human_only: live_service still wins, and an empty row field cannot hide the show body', () => {
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: '改顯示卡時脈' }) } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '' }), ctx).reason, 'human_only')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '重啟後改顯示卡時脈' }), ctx).reason, 'live_service')
+})
+
+test('formatSkipLine names the human-only kind', () => {
+  assert.equal(formatSkipLine('01A', { ok: false, reason: 'human_only', detail: 'display_or_clock' }),
+    'refill: skip task=01A reason=human_only kind=display_or_clock')
 })
 
 test('manual bypasses opt-in, approvals and live_service', () => {
@@ -208,15 +249,12 @@ test('default 2: explicit true / list yes still pass without a cmd done_when', (
   assert.equal(eligibilityVerdict(row({}), yes).ok, true)
 })
 
-test('default 3: unmarked passes only with cmd done_when, no wait, not live', () => {
+test('default 3 (default-on): unmarked passes without cmd done_when; only explicit 不要自動開 refuses', () => {
   assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).reason, 'no_refill_optin')
-  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, waiting_on: { kind: 'task' } })).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).ok, true)
+  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '不要自動開' })).reason, 'no_refill_optin')
   assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '重啟線上服務' })).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ state: 'blocked' }), defCtx(CMD_SHOW)).reason, 'state_not_pickable')
-  // done_when as array / object / string forms also count
-  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: ['cmd make test =~ ok'] })).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: { items: [{ text: 'cmd git status =~ clean' }] } })).ok, true)
 })
 
 test('successful verdict carries the queue-row mark for the final gate', () => {
@@ -230,12 +268,51 @@ test('default 4: non-boolean weird values never default in', () => {
   }
 })
 
-test('default 5: unreadable / bad_format list suppresses the default', () => {
+test('default 5: unreadable / bad_format list still suppresses an unmarked row (fail closed)', () => {
+  // The list may hide an explicit `no` entry; a readable/missing list cannot.
   for (const st of ['unreadable', 'bad_format']) {
-    let shows = 0
-    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => { shows++; return CMD_SHOW } },
+    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => CMD_SHOW },
       approvals: () => ({ status: 'ok', approvals: [] }) }
-    assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin', st)
-    assert.equal(shows, 0, `${st}: no default show read`)
+    const v = eligibilityVerdict(row({}), ctx)
+    assert.equal(v.ok, false, st)
+    assert.equal(v.detail, 'refill_ok_unmarked', st)
   }
+})
+
+test('no_refill_optin carries the diagnosis on detail (01MATKAC9X5G9PBB9PMWDXQ44C)', () => {
+  // out: an explicit false is a no
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).detail, 'refill_ok_false')
+  // weird: a non-boolean is not a no, but it is not a yes either
+  assert.equal(eligibilityVerdict(row({ refill_ok: 'true' }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
+  assert.equal(eligibilityVerdict(row({ refill_ok: 1 }), OPTIN_CTX).detail, 'refill_ok_non_boolean')
+  // unmarked + explicit deny text
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: '不要自動開' })).detail, 'auto_open_denied')
+  // unmarked: no show provider, so the default cannot be verified
+  assert.equal(eligibilityVerdict(row({}), { ...OPTIN_CTX, optin: { list: new Map() } }).detail, 'refill_ok_unmarked')
+  // no opt-in context at all: fail closed, named as unavailable
+  assert.equal(eligibilityVerdict(row({}), { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z') }).detail, 'refill_optin_unavailable')
+  // the reason name is unchanged — the sweep reasons list relies on it
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).reason, 'no_refill_optin')
+})
+
+test('show details refuse explicit denials and invalid task shells for every mark', () => {
+  const { normalizeShowRow } = require('./refill-optin.js')
+  const cases = [
+    [true, { task: { body: '不要自動開' } }, 'no_refill_optin', 'auto_open_denied'],
+    [true, { refill_ok: false, task: { body: 'ok' } }, 'no_refill_optin', 'refill_ok_false'],
+    [undefined, { refill_ok: false, task: { body: 'ok' } }, 'no_refill_optin', 'refill_ok_false'],
+    [true, { title: '不要自動開', task: { body: 'ok' } }, 'no_refill_optin', 'auto_open_denied'],
+    [true, { task: {}, title: 'outer' }, 'show_unreadable'],
+    [true, { task: null, title: 'outer' }, 'show_unreadable'],
+  ]
+  for (const [mark, shown, reason, detail] of cases) {
+    const v = eligibilityVerdict(row(mark === undefined ? {} : { refill_ok: mark }), defCtx(null, {
+      optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow(shown) },
+    }))
+    assert.equal(v.reason, reason)
+    if (detail) assert.equal(v.detail, detail)
+  }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx(null, {
+    optin: { list: new Map(), listStatus: 'ok', show: () => normalizeShowRow({ task: { body: 'ok' } }) },
+  })).ok, true)
 })

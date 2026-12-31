@@ -34,3 +34,14 @@ CANDIDATE_SANDBOX=${CANDIDATE_SANDBOX:-1}
 export CANDIDATE_SANDBOX
 export BIN LANE_PIPE_CONFIG AP STATE REPO HETERO_CLONE WORKTREE_ROOT SEAT SESSION BASE
 export LANE_TARGET ENDPOINT MODEL TERRA_MODEL REVIEWERS LIVE_PIN LOCAL_FAMILY LIVE_SHA SWEEP_INTERVAL_S
+
+# next_engine <engine> — the in-pipeline successor for a dead implementation
+# engine (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): local -> codex, codex -> none.
+# launch.sh only runs local/codex runners, so there is no successor past codex
+# (a grok launch path deliberately does not exist).
+next_engine() {
+  case "${1:-local}" in
+    local) echo codex ;;
+    *) echo none ;;
+  esac
+}

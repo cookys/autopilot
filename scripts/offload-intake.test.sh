@@ -501,6 +501,167 @@ else
   fail "a: [offload:json] ref (ref=$REF)"
 fi
 
+# ================= (pub) publish_branch + public-allowlisted repo: declined,
+# rail NOT executed (01MATMAXSK; negative control for the intake-side public guard).
+# The guard judges the repo owner/name against the public-repo allowlist
+# (derived, not hand-written: `gh api 'users/cookys/repos?per_page=100' --jq
+# '[.[]|select(.private==false)|.full_name]'` — 20 repos incl. cookys/autopilot,
+# cookys/codeforge, cookys/fluffos; NOT the host: a private github.com
+# repo (pub4, cookys/hangar) is allowed through. ====
+STATE_PUB="$(new_state pub)"
+PAYLOAD_PUB="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub",
+  branch: "feat/offload-pub",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com:cookys/autopilot.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB" "$PAYLOAD_PUB"
+run_intake "$REPO_KNOWN" "$STATE_PUB" "$STATE_PUB/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "pub: publish_branch on public cookys/autopilot declines with exit 2"; else fail "pub: publish_branch on public cookys/autopilot declines with exit 2 (rc=$RC)"; fi
+check_not "pub: rail stub NOT executed (negative control)" test -f "$STATE_PUB/rail-args.txt"
+if grep -q 'declined sha=- log=-' "$STATE_PUB/comments.jsonl" \
+   && grep -q 'publish_branch is refused' "$STATE_PUB/comments.jsonl" \
+   && grep -q 'cookys/autopilot' "$STATE_PUB/comments.jsonl"; then
+  pass "pub: declined terminal line + reason naming the public repo on the task"
+else
+  fail "pub: declined terminal line + reason naming the public repo on the task"
+fi
+
+# (pub2) same, but the repo host carries a trailing DNS root dot (github.com.)
+# — owner/name still names the public repo, so it must still refuse.
+STATE_PUB2="$(new_state pub2)"
+PAYLOAD_PUB2="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub2",
+  branch: "feat/offload-pub2",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com.:cookys/autopilot.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB2" "$PAYLOAD_PUB2"
+run_intake "$REPO_KNOWN" "$STATE_PUB2" "$STATE_PUB2/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'publish_branch is refused' "$STATE_PUB2/comments.jsonl"; then
+  pass "pub2: trailing-dot github.com. host also declines"
+else
+  fail "pub2: trailing-dot github.com. host also declines (rc=$RC)"
+fi
+check_not "pub2: rail stub NOT executed (negative control)" test -f "$STATE_PUB2/rail-args.txt"
+
+# (pub3) the second public repo on the allowlist: cookys/codeforge + publish_branch
+# declines, rail NOT executed.
+STATE_PUB3="$(new_state pub3)"
+PAYLOAD_PUB3="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub3",
+  branch: "feat/offload-pub3",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com:cookys/codeforge.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB3" "$PAYLOAD_PUB3"
+run_intake "$REPO_KNOWN" "$STATE_PUB3" "$STATE_PUB3/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'publish_branch is refused' "$STATE_PUB3/comments.jsonl" \
+   && grep -q 'cookys/codeforge' "$STATE_PUB3/comments.jsonl"; then
+  pass "pub3: publish_branch on public cookys/codeforge declines"
+else
+  fail "pub3: publish_branch on public cookys/codeforge declines (rc=$RC)"
+fi
+check_not "pub3: rail stub NOT executed (negative control)" test -f "$STATE_PUB3/rail-args.txt"
+
+# (pub4) a PRIVATE github.com repo (cookys/hangar) + publish_branch: the host
+# alone no longer refuses — the run goes through to the rail (exit 0).
+STATE_PUB4="$(new_state pub4)"
+PAYLOAD_PUB4="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub4",
+  branch: "feat/offload-pub4",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "PRIVATE REPO PUBLISH IS FINE",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "git@" + "github.com:cookys/hangar.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB4" "$PAYLOAD_PUB4"
+run_intake "$REPO_KNOWN" "$STATE_PUB4" "$STATE_PUB4/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "pub4: publish_branch on private cookys/hangar is allowed (exit 0)"; else fail "pub4: publish_branch on private cookys/hangar is allowed (rc=$RC)"; fi
+[ -f "$STATE_PUB4/rail-args.txt" ] && pass "pub4: rail was executed for the private repo" || fail "pub4: rail was executed for the private repo"
+
+# (pub5) a third public repo from the same API-derived list (not just the two
+# originally named): cookys/fluffos + publish_branch declines.
+STATE_PUB5="$(new_state pub5)"
+PAYLOAD_PUB5="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-pub5",
+  branch: "feat/offload-pub5",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  runner: "grok",
+  model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: "1h" },
+  wall_seconds: 540,
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+  publish_branch: "origin",
+  repo: "https://github.com/cookys/fluffos.git",
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_PUB5" "$PAYLOAD_PUB5"
+run_intake "$REPO_KNOWN" "$STATE_PUB5" "$STATE_PUB5/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'publish_branch is refused' "$STATE_PUB5/comments.jsonl" \
+   && grep -q 'cookys/fluffos' "$STATE_PUB5/comments.jsonl"; then
+  pass "pub5: publish_branch on public cookys/fluffos declines"
+else
+  fail "pub5: publish_branch on public cookys/fluffos declines (rc=$RC)"
+fi
+check_not "pub5: rail stub NOT executed (negative control)" test -f "$STATE_PUB5/rail-args.txt"
+
 # ================= (b) wrong kind: declined, rail NOT executed (negative control) =
 STATE_B="$(new_state b)"
 PAYLOAD_B="$(node -e '

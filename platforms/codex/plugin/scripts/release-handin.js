@@ -81,6 +81,7 @@ const { gitEnvSanitize } = require('./lib/git-env-sanitize');
 if (require.main === module) gitEnvSanitize();
 const fleetRead = require('./lib/fleet-read.js');
 const mergedStatus = require('./lib/merged-status.js');
+const { applyOperatorLine } = require('./lib/operator-line');
 
 const GIT_TIMEOUT_MS = 15000;
 const WRITE_TIMEOUT_MS = 15000;
@@ -103,6 +104,9 @@ function parseArgs(argv) {
     tasks: [],
     host: null,
     liveRef: 'HEAD',
+    showcaseDir: null,
+    showcaseAttachments: [],
+    showcaseTitle: null,
     readback: null, // null = the default rail; 'off' = --no-readback
     apply: false,
     json: false,
@@ -127,6 +131,12 @@ function parseArgs(argv) {
     } else if (arg === '--readback') {
       opts.readback = argv[++i];
       if (!opts.readback || opts.readback.startsWith('--')) fail('--readback requires a non-empty command', 2);
+    } else if (arg === '--showcase-dir') {
+      opts.showcaseDir = argv[++i] || null;
+    } else if (arg === '--showcase-attachments') {
+      opts.showcaseAttachments = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg === '--showcase-title') {
+      opts.showcaseTitle = argv[++i] || null;
     } else if (arg === '--no-readback') {
       opts.readback = 'off';
     } else if (arg === '--apply') {
@@ -419,9 +429,14 @@ function missingItems(result) {
 }
 
 function handinText(result) {
-  const text = result && typeof result.handin_text === 'string' && result.handin_text.trim()
+  const raw = result && typeof result.handin_text === 'string' && result.handin_text.trim()
     ? result.handin_text.trim()
     : 'Used: n/a (readback 未給交件文字)';
+  // The 「給操作員看：」 line is normalized BEFORE the byte cap: the operator-facing sentence is the
+  // first thing a reader sees, so it must survive the cut, not be the part truncated off the end.
+  // lib/operator-line.js is the one rule both hand-in paths share; it never throws and never drops
+  // the hand-in (an unreadable line is deleted, every other line travels as written).
+  const text = applyOperatorLine(raw);
   const bytes = Buffer.byteLength(text);
   if (bytes <= MERGE_NOTE_MAX_BYTES) return text;
   return Buffer.from(text).subarray(0, MERGE_NOTE_MAX_BYTES).toString('utf8').replace(/�+$/, '');
@@ -480,6 +495,26 @@ function applyRow(fleetBin, row, opts) {
     }
     row.handin = 'submitted';
     row.applied = true;
+    // The hand-in is done; the showcase page follows from the same result.
+    // A showcase write/publish problem never undoes the hand-in.
+    if (opts.showcaseDir) {
+      try {
+        const sfh = require('./lib/showcase-from-handin');
+        row.showcase = sfh.refreshShowcaseFromHandin({
+          dir: opts.showcaseDir,
+          result,
+          attachments: opts.showcaseAttachments,
+          meta: { title: opts.showcaseTitle || '交件成果', seat: opts.seat, updatedAt: new Date().toISOString() },
+        });
+        // A failed clear leaves the stale description in the file: do not
+        // publish it. The hand-in itself already succeeded.
+        row.showcase_publish = row.showcase.clear_failed
+          ? { status: 'skipped', detail: 'clear_failed' }
+          : sfh.publishShowcaseDir(opts.showcaseDir);
+      } catch (error) {
+        row.showcase_error = String(error.message || error);
+      }
+    }
     return row;
   }
   // Not met, or the rail gave no verdict: record the gap on the SAME ticket. Never a child ticket.
@@ -534,6 +569,20 @@ function main() {
 
 if (require.main === module) main();
 
+// The SHOWCASE.json spec for this hand-in, or null when the rail's text
+// carries no valid 「給操作員看：」 line (no description is shown then).
+// Production wiring: applyRow refreshes and publishes the showcase dir on
+// every successful hand-in when --showcase-dir is given (lib/showcase-from-handin
+// refreshShowcaseFromHandin + publishShowcaseDir); this export is the spec
+// half of that path for callers that only build the file.
+function showcaseSpecForResult(result, attachments, meta) {
+  return require('./lib/showcase-from-handin').buildShowcaseSpec({
+    ...meta,
+    handinText: result && typeof result.handin_text === 'string' ? result.handin_text : '',
+    attachments,
+  });
+}
+
 module.exports = {
   waitingRaw,
   declaredWaitText,
@@ -547,5 +596,6 @@ module.exports = {
   summarize,
   missingItems,
   handinText,
+  showcaseSpecForResult,
   readRailResult,
 };

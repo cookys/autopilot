@@ -6,6 +6,7 @@ description: >
   Not for: writing docs from scratch, single typos, build/test checks (→ quality-pipeline).
 ---
 
+
 # Doc-Sync (Doc↔Code Drift Audit)
 
 > Routing overlap? If this intent better matches a sibling skill, redirect per [references/routing-tiebreaks.md](../../references/routing-tiebreaks.md) (prefer prose doc alignment over implementation parity).

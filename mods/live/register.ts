@@ -80,9 +80,13 @@ import type { Card } from './shell'
 import type { LeftItem } from './shell'
 import type { FleetLaneSum, RoomRow } from './shell'
 import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navstate'
-import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
+import { drawDock } from './dock/draw'
+import { painterNamed } from './dock/painter'
+import type { DockFrame, DockPainter, DockView } from './dock/types'
+import { buildDockView } from './dock/view'
+import { paneRank, focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
-import { PANE_COLS, decideDockFor, wideNext } from './wide/geometry'
+import { PANE_COLS, WIDE_MIN_COLS, WIDE_MIN_ROWS, decideDockFor, wideNext } from './wide/geometry'
 import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
 import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
@@ -110,10 +114,10 @@ import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { ASKS_LIST_TAIL, awaitingArgv, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
 import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
-import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
+import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_KEY, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
+import { boxFrameRows, dockFrameRows, paneFrameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -124,6 +128,7 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import { recordShowLook as recordShowLookCore } from '../core/show-look'
 import {
+  DECIDE_REPLY_HEAD,
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
   isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
@@ -464,18 +469,20 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
         // wide band guards the same way.
         const wasTwoCol = decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: ids.length + 1, wide: bandWide || decideDock })
         const loneLeft = !bandWide && ids.length === 1
+        // 01MB34RQ: the dock is one column but draws the cursor card under the list, so it hands over to the neighbour just
+        // as silently - it guards too (decideDock below).
         // undokey1224: a withdrawal that lands while the user is on another page (the block above
         // runs on every box render, not only 待決) guards a card the user never saw — the first
         // look at 待決 would open dead. Only the decide page on screen sets the guard.
         if (framePageId() !== 'decide') {
           anchorGoneId = null
           anchorSentId = null
-        } else if ((wasTwoCol || loneLeft) && decideState.sent[cursorCardId] === undefined) {
+        } else if ((wasTwoCol || loneLeft || decideDock) && decideState.sent[cursorCardId] === undefined) {
           anchorGoneId = cursorCardId
           anchorSentId = null
         } else {
           anchorGoneId = null
-          anchorSentId = wasTwoCol ? cursorCardId : null
+          anchorSentId = wasTwoCol || decideDock ? cursorCardId : null
         }
         clearCardLayer()
         void saveNav($) // the cleared textBuf must reach the store, or a reload restores the draft onto the neighbour card
@@ -728,6 +735,7 @@ const PANEL_OPEN = atom({ plugin: 'autopilot', key: 'panel_open_at_ms' } as cons
 // read by startLive. The pane is still never opened on its own — this only restores what a person last
 // left open across a session restart or a plugin reload; the band's i and /live-pane stay the ways to open it.
 export const PANE_OPEN = atom({ plugin: 'autopilot', key: 'live_pane_open' } as const, 0)
+export const PROMPT_DRAFT_STASH = atom({ plugin: 'autopilot', key: 'live_prompt_draft_stash' } as const, null)
 let paneOpenWritten = -1
 const ROOM_RE = /^[a-z0-9-]+$/
 const MAX_ROOM_BYTES = 2_000_000 // a longer log keeps the last read (the roundtable pane reads it whole; the band does not)
@@ -849,7 +857,7 @@ const consolePaneOf = async ($: EngineInterface, e: Parameters<EngineInterface['
     decide: {
       state: decideState, batch: decideBatch, now, inputs: decideInputs,
       onPress: (id: string) => {
-        if (id.startsWith(FILL_PRESS)) void $.prompt.fill({ text: tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }), mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused')) })
+        if (id.startsWith(FILL_PRESS)) void fillPrompt($, tr('console.command.fill', { id: id.slice(FILL_PRESS.length) }))
         else void decidePress($, id)
       },
       onNote: (key: string, value: string) => { void decideNote($, key, value) },
@@ -1754,12 +1762,12 @@ export const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const
 export const FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js'] as const
 type CleanRun = (argv: string[]) => Promise<{ exitCode: number; stdout: string }>
 // the one exec path for the whitelisted script lists: argv is node + a whitelisted script (ui-lint.test.js pins this); the only place `$.process` is used
-async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number) => void): Promise<string> {
+async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number, stderr: string) => void): Promise<string> {
   const allowed: readonly string[] = [...CLEAN_SCRIPTS, ...CLAIM_SCRIPTS, ...DECISION_SCRIPTS, ...FLEET_PUBLISH_SCRIPTS]
   if (!allowed.includes(script)) throw new Error('script not allowed')
   const argv = ['node', $.plugin.root + '/' + script, ...args]
   const r = run === undefined ? await $.process.run(argv, { timeoutMs }) : await run(argv)
-  exit?.(r.exitCode)
+  exit?.(r.exitCode, 'stderr' in r ? String(r.stderr) : '')
   return r.stdout
 }
 
@@ -2003,16 +2011,18 @@ async function commitV74Send($: EngineInterface, _st: DecideState, feed: readonl
 const closeRunner = ($: EngineInterface) => async (args: string[]): Promise<CloseRun> => {
   if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return { ok: false, output: '' }
   const cwd = await $.session.cwd().catch(() => '')
-  let code = -1
-  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, c => { code = c })
-  return { ok: code === 0, output }
+  let code = -1, stderr = ''
+  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, (c, err) => { code = c; stderr = err })
+  return { ok: code === 0, output, reason: stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean) }
 }
 const registerJob = ($: EngineInterface) => async (job: DecideJob): Promise<ClaimResult> => {
   if (job.entry === 'v74') {
-    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: closeRunner($) })
+    let reason = ''
+    const run = closeRunner($)
+    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: async args => { const res = await run(args); reason = res.reason ?? ''; return res } })
     const taken = r.taken.find(x => x.id === job.id)
     if (taken !== undefined) return { ok: false, answer_id: null, reason: null, already: true, winner: taken.winner }
-    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : 'close failed' }
+    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : reason || 'close failed' }
   }
   const r = await (claimCard ?? claimWith($))({ id: job.id, question: job.card.question }, job.answer)
   if (!r.ok && r.already !== true) {
@@ -2186,7 +2196,7 @@ async function pruneDecide($: EngineInterface, listed: ReadonlySet<string>, ok: 
   const drop = [...ids].filter(gone)
   if (drop.length === 0) return
   const keep = <V,>(o: Record<string, V>): Record<string, V> => Object.fromEntries(Object.entries(o).filter(([id]) => !drop.includes(id)))
-  await update($, DECIDE, s => ({ ...s, picks: keep(s.picks), notes: keep(s.notes), sent: keep(s.sent), hold: keep(s.hold ?? {}), fixing: keep(s.fixing ?? {}), dismissed: keep(s.dismissed ?? {}) }))
+  await update($, DECIDE, s => ({ ...s, picks: keep(s.picks), notes: keep(s.notes), sent: keep(s.sent), hold: keep(s.hold ?? {}), fixing: keep(s.fixing ?? {}), dismissed: keep(s.dismissed ?? {}), ...(s.done === undefined ? {} : { done: keep(s.done) }) }))
   if (draftNotes !== null) {
     let changed = false
     for (const id of drop) {
@@ -2262,6 +2272,7 @@ async function panePagePress($: EngineInterface, id: PageId): Promise<void> {
   keyed(decideScroll, 'page:' + id) // K1: a different page starts at its first row.
   void $.ui.scroll({ in: PANE_ID, to: 'start' }).catch(() => undefined)
   decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false } // a tab press ends a note being typed: the mode must not outlive the page
+  noteSink = null
   $.ui.invalidate('ui.render')
   // r8-2 keylog: in the band box the tab Buttons keep their keys across pages, so autoFocus does not fire again and the host's ring stays on the
   // tab of the page left (4 → tab:review). Back on 待決, Down then lands on tab:spend, three tabs away, which v74TabStep reads as the wrap (Up).
@@ -2284,7 +2295,7 @@ async function ringToTab($: EngineInterface, id: PageId): Promise<void> {
 async function paneTabPress($: EngineInterface, t: PaneTab, legacy = false): Promise<void> {
   if (legacy) {
     if (t === paneTab) {
-      markPaneClosed()
+      await markPaneClosed($)
       try { await $.ui.close({ id: PANE_ID }) } catch (_e) { /* already closed */ }
       void saveNav($)
       return
@@ -2337,6 +2348,7 @@ let v74Open = false
 let bandWide = false
 // decide dock: at >= 200 columns the decide page goes to the right dock Pane (width only, never rows); the band keeps one row
 let decideDock = false
+let lastBandNarrowOpen = false
 // the host Pane was opened for the wide layout: closed again when the band leaves wide (the narrow frame has no host Pane)
 let wideHostOpen = false
 export let wideDecideOverflow: WideDecideOverflow = { steps: [], list: [] } // rows the wide 待決 page could not fit: P2's pane draws them (steps after the question, the list's tail)
@@ -2381,10 +2393,243 @@ async function openPane($: EngineInterface): Promise<void> {
   else $.ui.invalidate('ui.render')
 }
 async function closePane($: EngineInterface): Promise<void> {
-  if (bandLegacy === true || bandWide || wideHostOpen) { try { await $.ui.close({ id: PANE_ID }) } catch (_e) { /* already closed */ } }
+  if (bandLegacy === true || paneDocked() || wideHostOpen) { try { await $.ui.close({ id: PANE_ID }) } catch (_e) { /* already closed */ } }
   wideHostOpen = false
   if (bandLegacy !== true) $.ui.invalidate('ui.render')
 }
+// The docked right-side Pane is the panel's surface: the decide dock, or the v5 wide layout.
+const paneDocked = (): boolean => bandWide || decideDock
+
+// sidepanee-1225 follow-up (01MAMYW4NADBTXNDF99J83XJ4D): a page opened from the band (the `2` hotkey, the
+// reminder row's 按 2 打開, a slot, the framed digits) owes the docked pane the keyboard — but when the open
+// returns the pane is not drawn yet, and the host refuses a focus whose element does not exist. So the open
+// only records the debt (widePaneFocusOwed); the wide draw itself (paneTree's wide branch, content on screen)
+// pays it one tick later. sidepaneg-1226: the host does not throw on a refused focus — it resolves
+// `{ deny: 'that site does not hold the keyboard' }` (success resolves `{}`) — so a refusal is not a payment.
+// While the band's own buttons hold the keyboard, the attempt yields: for the retry window the band's render
+// draws none of its own buttons (bandYield), the host hands the keyboard back to the prompt input, and every
+// WIDE_PANE_FOCUS_RETRY_MS the attempt re-opens the host pane (focus:true takes the keyboard only from an
+// empty input) and asks again, at most WIDE_PANE_FOCUS_MAX_TRIES times, then gives up with one keylog line
+// (the input holding text is that normal case). The band always comes back in the attempt's finally.
+let promptDraftStash: { text: string; cursor: number } | null = null // panelfix1-1227: input text parked while the pane holds the keyboard
+let widePaneFocusOwed = false
+let widePaneFocusTries = 0
+let widePaneFocusSeq = 0
+let paneCloseEpoch = 0 // bumped by markPaneClosed: an in-flight open tail (widePaneEnter) must not undo the person's close
+let bandYield = false // true while a refused attempt retries: the band's render draws none of its own buttons (the host then returns the keyboard to the prompt input)
+let bandFocusBusy = false // one attempt at a time: a second keypress never overlaps a running one
+const WIDE_PANE_FOCUS_MAX_TRIES = 10
+const WIDE_PANE_FOCUS_RETRY_MS = 30
+// panelfix1-1227: park a non-empty prompt draft (text + cursor, in memory and in the store atom) and
+// empty the input so the host's focus:true open can take the keyboard. A host without prompt.read/fill,
+// or an empty input, needs nothing. Any read/fill failure leaves the input untouched and blocks the open.
+function promptDraftSerial<T>(job: () => Promise<T>): Promise<T> {
+  const result = fillTurn.catch(() => {}).then(job)
+  fillTurn = result.then(() => undefined, () => undefined)
+  return result
+}
+export function stashPromptDraft($: EngineInterface): Promise<boolean> {
+  return promptDraftSerial(() => stashPromptDraftNow($))
+}
+// What the person typed while a stash was emptying the box (prompt.edit): null = not watching. Emptying is a `replace`, and a key it wipes leaves no trace in
+// the box, so this is the only way to know one was lost.
+let composerTyped: string[] | null = null
+export const noteComposerEdit = (text: string): void => { if (composerTyped !== null && text !== '') composerTyped.push(text) }
+const STASH_MAX_TRIES = 5
+async function stashPromptDraftNow($: EngineInterface): Promise<boolean> {
+  const readBox = async (): Promise<{ text: string; cursor?: unknown } | null> => {
+    try { const box = await $.prompt.read() as never as { text?: unknown; cursor?: unknown } | undefined; return box && typeof box.text === 'string' ? box as { text: string; cursor?: unknown } : null } catch { return null }
+  }
+  let cur = await readBox()
+  if (cur === null || cur.text === '') return true
+  const parked = promptDraftStash
+  const park = async (v: typeof promptDraftStash): Promise<void> => {
+    promptDraftStash = v
+    try { await update($, PROMPT_DRAFT_STASH, () => v) } catch { /* memory copy already holds it */ }
+  }
+  try {
+    for (let attempt = 0; attempt < STASH_MAX_TRIES; attempt += 1) {
+      await park(parked !== null
+        ? { text: parked.text + '\n' + cur.text, cursor: parked.cursor }
+        : { text: cur.text, cursor: typeof cur.cursor === 'number' && Number.isFinite(cur.cursor) ? cur.cursor : cur.text.length })
+      // the store write took a moment: read again right before emptying, and park what is there now
+      composerTyped = []
+      const again = await readBox()
+      if (again === null) break
+      if (again.text !== cur.text) {
+        if (again.text === '') { await park(parked); return true } // the person emptied it
+        cur = again
+        continue
+      }
+      let out: { isFilled?: unknown } | undefined
+      try { out = await $.prompt.fill({ text: '', mode: 'replace', cursor: 0 }) as never as { isFilled?: unknown } } catch { out = undefined }
+      if (out?.isFilled !== true) break
+      // a key between that read and the fill is gone from the box: it joins the end of the parked draft, so closing the pane gives it back
+      if (composerTyped.length > 0) {
+        const after = (await readBox())?.text ?? ''
+        // keys are in order, so what survived the emptying is the last few of them; by order, not by letter: the same letter may be typed on both sides
+        const typed = composerTyped
+        let kept = 0
+        while (kept < typed.length && !after.includes(typed.slice(kept).join(''))) kept += 1
+        const lost = typed.slice(0, kept).join('')
+        if (lost !== '' && promptDraftStash !== null) {
+          await park({ text: promptDraftStash.text + lost, cursor: promptDraftStash.cursor === cur.text.length && parked === null ? promptDraftStash.cursor + lost.length : promptDraftStash.cursor })
+          $.ui.toast(tr('band.onerow.draft_lost', { text: lost }))
+        }
+      }
+      return true
+    }
+    await park(parked)
+    return false
+  } finally { composerTyped = null }
+}
+function restorePromptDraft($: EngineInterface): Promise<void> {
+  return promptDraftSerial(() => restorePromptDraftNow($))
+}
+async function restorePromptDraftNow($: EngineInterface): Promise<void> {
+  const stash = promptDraftStash
+  if (stash === null) return
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await new Promise<void>(resolve => { setTimeout(resolve, 50) })
+    let curText: string | null = null
+    try { const cur = await $.prompt.read() as never as { text?: unknown }; curText = typeof cur?.text === 'string' ? cur.text : null } catch { curText = null }
+    if (curText === stash.text) {
+      promptDraftStash = null
+      try { await update($, PROMPT_DRAFT_STASH, () => null) } catch { /* memory copy already cleared */ }
+      return
+    }
+    // an empty box is appended to as well, never replaced: a key typed since the read stays (the same rule as fillOnce)
+    const append = curText === null || curText !== ''
+    let out: { isFilled?: unknown } | undefined
+    try {
+      out = await (append
+        ? $.prompt.fill({ text: curText ? '\n' + stash.text : stash.text, mode: 'append' })
+        : $.prompt.fill({ text: stash.text, mode: 'append', cursor: stash.cursor })) as never as { isFilled?: unknown }
+    } catch { out = undefined }
+    if (out?.isFilled === true) {
+      if (append) $.ui.toast(tr('band.onerow.draft_appended'))
+      else {
+        const box = await $.prompt.read().then(d => d.text, () => null)
+        if (box !== null && box !== stash.text) $.ui.toast(tr('shell.fill_changed')) // a key landed between the read and the fill
+      }
+      promptDraftStash = null
+      try { await update($, PROMPT_DRAFT_STASH, () => null) } catch { /* memory copy cleared; the store copy dies with the next restore */ }
+      return
+    }
+  }
+}
+async function focusWidePane($: EngineInterface): Promise<void> {
+  if (!paneDocked() || !v74Open) return
+  widePaneFocusOwed = true
+  widePaneFocusTries = 0
+  void v74Keylog($, { handler: 'focus_wide_pane', component: 'Pane', page: panePage, focusOwner: 'pane', event: 'armed' })
+  void $.ui.invalidate('ui.render')
+}
+function widePaneFocusCancel(): void {
+  widePaneFocusOwed = false
+  widePaneFocusTries = 0
+}
+export const widePaneFocusLeft = (named: string | undefined, requestId: unknown): boolean => named !== undefined && requestId !== PANE_ID && !/^(focus(:\d+)?|v74-note)$/.test(named)
+function serviceWidePaneFocus($: EngineInterface): void {
+  if (!widePaneFocusOwed) return
+  const seq = ++widePaneFocusSeq
+  setTimeout(() => {
+    if (seq !== widePaneFocusSeq || !widePaneFocusOwed) return
+    void widePaneFocusAttempt($)
+  }, 0)
+}
+const widePaneFocusDeny = (res: unknown): string | null => res !== null && typeof res === 'object' && 'deny' in res ? String((res as { deny?: unknown }).deny ?? '') : null
+const widePaneFocusStale = (epoch: number): boolean => epoch !== paneCloseEpoch || !paneDocked() || !v74Open || !widePaneFocusOwed
+const widePaneFocusAsk = async ($: EngineInterface, key: string): Promise<unknown> => {
+  try { return await $.ui.focus({ requestId: PANE_ID, key }) } catch (err: unknown) { return { unsupported: String((err as { message?: string })?.message ?? err) } }
+}
+const widePaneFocusUnsupported = (res: unknown): boolean => res !== null && typeof res === 'object' && 'unsupported' in res
+async function widePaneFocusAttempt($: EngineInterface): Promise<void> {
+  if (bandFocusBusy) return
+  if (!widePaneFocusOwed) return
+  if (!paneDocked() || !v74Open) { widePaneFocusCancel(); return }
+  const typing = panePage === 'decide' && (decideLocal.textMode || noteSink !== null)
+  const key = typing ? 'v74-note' : focusAnchorKey(panePlacementEpoch)
+  bandFocusBusy = true
+  const epochAtStart = paneCloseEpoch
+  try {
+    widePaneFocusTries += 1
+    void v74Keylog($, { handler: 'focus_wide_pane', component: 'Pane', element: key, page: panePage, focusOwner: 'pane', event: 'try', tries: widePaneFocusTries })
+    const first = await widePaneFocusAsk($, key)
+    if (widePaneFocusUnsupported(first)) {
+      widePaneFocusCancel()
+      if (promptDraftStash !== null) {
+        await markPaneClosed($)
+        await closePane($)
+      }
+      return
+    }
+    const deny = widePaneFocusDeny(first)
+    if (deny === null) { widePaneFocusCancel(); return }
+    for (let retry = 1; retry <= WIDE_PANE_FOCUS_MAX_TRIES; retry += 1) {
+      await new Promise<void>(resolve => { setTimeout(resolve, WIDE_PANE_FOCUS_RETRY_MS) })
+      if (widePaneFocusStale(epochAtStart)) return
+      void v74Keylog($, { handler: 'focus_wide_pane', component: 'Pane', page: panePage, focusOwner: 'pane', event: 'retry', tries: retry })
+      await openHostPane($).catch(() => undefined)
+      const ask = widePaneFocusDeny(await widePaneFocusAsk($, key))
+      if (ask === null) { widePaneFocusCancel(); return }
+      if (retry === 1) {
+        bandYield = true
+        void $.ui.invalidate('ui.render')
+      }
+      if (retry === WIDE_PANE_FOCUS_MAX_TRIES) {
+        void v74Keylog($, { handler: 'focus_wide_pane', component: 'Pane', element: key, page: panePage, focusOwner: 'pane', event: 'exhausted', tries: WIDE_PANE_FOCUS_MAX_TRIES, deny: ask })
+        widePaneFocusCancel()
+        await markPaneClosed($)
+        await closePane($)
+        $.ui.toast(tr('band.onerow.focus_failed'))
+      }
+    }
+  } finally {
+    bandFocusBusy = false
+    bandYield = false
+    void $.ui.invalidate('ui.render')
+  }
+}
+// Before the docked pane takes the keyboard the prompt box must be empty. false = it could not be emptied: said so, and nothing may be opened.
+async function parkForDock($: EngineInterface): Promise<boolean> {
+  if (await stashPromptDraft($)) return true
+  $.ui.toast(tr('band.onerow.draft_blocked'))
+  return false
+}
+// A panel already open on a narrow terminal is widened to dock width: it moves into the host pane along the same road as widePaneEnter.
+async function carryPaneToDock($: EngineInterface): Promise<void> {
+  const epoch = paneCloseEpoch
+  if (!(await parkForDock($))) {
+    wideHostOpen = false
+    await markPaneClosed($)
+    $.ui.invalidate('ui.render')
+    return
+  }
+  if (epoch !== paneCloseEpoch || !paneDocked() || !v74Open) return // closed or narrowed meanwhile: that path restores the draft
+  await openHostPane($).catch(() => undefined)
+  await focusWidePane($)
+}
+async function widePaneEnter($: EngineInterface, pageId: PageId): Promise<void> {
+  if (!paneDocked()) return
+  if (!(await parkForDock($))) return
+  const epoch = paneCloseEpoch
+  await panePagePress($, pageId)
+  if (epoch !== paneCloseEpoch) return
+  if (!v74Open) {
+    markPaneOpen()
+    $.ui.invalidate('ui.render')
+    await openPane($)
+  } else if (!(await hostPaneListed($))) {
+    await openPane($)
+  }
+  if (epoch !== paneCloseEpoch) return
+  await focusWidePane($)
+}
+async function hostPaneListed($: EngineInterface): Promise<boolean> {
+  try { return (await $.ui.panes()).some(p => p.id === PANE_ID) } catch { return true }
+}
+
 // K1: module level (a re-render must not reset the in-flight flag): one open / close at a time
 type FlightState = { since: number | null }
 const toggleFlightState: FlightState = { since: null } // the flag is the only thing shared between draws; every draw builds its own closure over ITS $ (a press never runs a closure of an older engine)
@@ -2444,7 +2689,7 @@ function markPaneOpen(): void {
   panePlacement = null
   resetPaneDecideState()
 }
-function markPaneClosed(): void {
+async function markPaneClosed($: EngineInterface): Promise<void> {
   wideHostOpen = false // the width switch stops adding the Pane's columns once it is gone
   v74KeysHeld = false
   v74Open = false
@@ -2454,12 +2699,16 @@ function markPaneClosed(): void {
   paneFocused = false
   panePlacement = null
   resetPaneDecideState()
+  widePaneFocusCancel()
+  paneCloseEpoch += 1
+  noteSink = null
+  await restorePromptDraft($)
 }
 async function restorePaneFocus($: EngineInterface, reopen: boolean, key: string | null, epochAtMove: number): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
   if (panePlacementEpoch !== epochAtMove) return
-  if (reopen && paneOpened) await $.ui.open({ id: PANE_ID, title: 'Autopilot', focus: true, closeOnEscape: true, ...(bandWide ? { columns: PANE_COLS } : {}) } as never).catch(() => undefined)
+  if (reopen && paneOpened) await $.ui.open({ id: PANE_ID, title: 'Autopilot', focus: true, closeOnEscape: true, ...(paneDocked() ? { columns: PANE_COLS } : {}) } as never).catch(() => undefined)
   if (key === null || panePlacementEpoch !== epochAtMove) return
   await $.ui.focus({ requestId: PANE_ID, key }).catch(() => undefined)
 }
@@ -2491,17 +2740,41 @@ function syncPanePlacement($: EngineInterface, placement: 'dock' | 'inline' | un
 // A key of the framed page (a visible hotkey Button or routeKey, pane.tsx). 待決 goes through decideReduce; fleet, quota and spend keep a focus row and a fold.
 const ABOVE_PROMPT = 'above-prompt' // the band site's instance id; $.ui.focus only lands on an element drawn under that request
 let noteArmed = false
+// m on a card that takes no note (countdown, registering, sent, answered elsewhere) must not leave the next letters to the prompt, where the next
+// Enter would send them: the page draws an Input that drops what is typed (Enter leaves). Holds its line, null = not drawn.
+let noteSink: string | null = null
+const sinkLine = (phase: string): string => phase === 'holding' || phase === 'claiming' ? tr('page.decide.sink_sending') : phase === 'sent' ? tr('page.decide.sink_sent') : phase === 'lost' ? tr('page.decide.sink_lost') : tr('page.decide.sink_locked')
+function closeNoteSink($: EngineInterface): void {
+  noteSink = null
+  noteArmed = false
+  void $.ui.invalidate('ui.render')
+}
 function clearCardLayer(): void {
   decideLocal = { ...decideLocal, ...LIST_LAYER_CLEAR }
   noteArmed = false
+  noteSink = null
 }
+// 3285cb58a37: one ask right after the key is too early for the real host, so the next letters land in the prompt box. Ask again once
+// the frame has settled, while the note (or the sink) is still the same untouched one.
+const NOTE_REFOCUS_MS = [150, 600]
+let noteRefocusSeq = 0
 async function armNote($: EngineInterface): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
-  if (!decideLocal.textMode) return
+  if (!decideLocal.textMode && noteSink === null) return
   noteArmed = true
   void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
-  await $.ui.focus({ requestId: ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined)
+  const seq = ++noteRefocusSeq
+  const opened = decideLocal.textBuf
+  const ask = () => $.ui.focus({ requestId: wideHostOpen ? PANE_ID : ABOVE_PROMPT, key: 'v74-note' }).catch(() => undefined) // the docked Pane draws the Input under its own request
+  await ask()
+  for (const ms of NOTE_REFOCUS_MS) {
+    setTimeout(() => {
+      if (seq !== noteRefocusSeq || !v74Open || panePage !== 'decide' || (!decideLocal.textMode && noteSink === null) || decideLocal.textBuf !== opened) return
+      void v74Keylog($, { handler: 'ui.focus', component: 'AbovePrompt', element: 'v74-note', event: 'refocus', page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true })
+      void ask()
+    }, ms)
+  }
 }
 let frameKeyChain: Promise<void> = Promise.resolve()
 export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> {
@@ -2530,13 +2803,12 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const synced = bandExpand.expanded === v74Open ? bandExpand : { ...bandExpand, expanded: v74Open }
       bandExpand = toggleBandExpand(synced)
       if (bandExpand.expanded) {
-        await panePagePress($, 'now')
-        markPaneOpen()
-        await openPane($)
+        if (paneDocked()) await widePaneEnter($, 'now')
+        else { await panePagePress($, 'now'); markPaneOpen(); await openPane($) }
       } else {
         panePage = bandExpand.activePage
         paneTab = PAGE_TAB_OF[panePage] ?? paneTab
-        markPaneClosed()
+        await markPaneClosed($)
         await closePane($)
       }
       return
@@ -2561,7 +2833,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       if (k.kind === 'close' && askPaneExpanded) { askPaneExpanded = false; void $.ui.invalidate('ui.render'); return }
     }
     if (k.kind === 'close') {
-      markPaneClosed()
+      await markPaneClosed($)
       await closePane($)
       return
     }
@@ -2639,6 +2911,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
         return
       }
       const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, wide: bandWide || decideDock, t: tr, nowMs, v74 }
+      if (k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') noteSink = null
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
       // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
@@ -2672,6 +2945,13 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       else if (r.effect?.kind === 'fill') await fillPrompt($, r.effect.text)
       else if (r.effect?.kind === 'copy_url') $.ui.toast(r.effect.url) // no clipboard call exists in the mod host: the URL is shown for the operator to take
       if (!r.nav.textMode) noteArmed = false
+      // the armed preview under the wide draw ignores m altogether (9b167efc7a4): no sink there either
+      if (k.kind === 'note' && !r.nav.textMode && !(r.nav.armed === true && ctx.wide)) {
+        const id = v74.decide?.[r.nav.cursor]?.id ?? null
+        noteSink = sinkLine(id === null ? 'idle' : phaseOf(id, st))
+        void $.ui.invalidate('ui.render')
+        void armNote($)
+      }
     } else if (id === 'todo') {
       const nav = await read($, V74_NAV)
       const cards = (await v74CtxOf($)).todo ?? []
@@ -2740,9 +3020,36 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
 }
-async function fillPrompt($: EngineInterface, text: string): Promise<void> {
-  const out = await $.prompt.fill({ text, mode: 'replace' })
-  if (!out.isFilled) $.ui.toast(tr('console.command.fill_refused'))
+// Put `text` in the prompt box and never lose what the owner typed there (Fleet 01MAMYW4): a draft stays and the text goes under it. The relay closes a card only when the
+// reply head is the FIRST line (hooks/advisory-relay.js), so a reply added to a box that already is a reply adds its card line only, and one put under other words says so.
+// A box that still holds exactly the last fill has nothing of the owner's in it: the new text takes its place.
+let lastFill: string | null = null
+// One fill at a time: a second press reads the box only after the first one has written it.
+let fillTurn: Promise<void> = Promise.resolve()
+function fillPrompt($: EngineInterface, text: string): Promise<void> {
+  return (fillTurn = fillTurn.catch(() => {}).then(() => fillOnce($, text)))
+}
+async function fillOnce($: EngineInterface, text: string): Promise<void> {
+  const draft = await $.prompt.read().then(d => d.text, () => null)
+  const reply = text.startsWith(DECIDE_REPLY_HEAD + '\n')
+  const refused = (why: string) => $.ui.toast(reply ? tr('shell.fill_refused', { why }) : tr('console.command.fill_refused'))
+  if (draft === null) { refused('-'); return } // unknown content is never overwritten
+  const headBelow = (box: string) => reply && box.includes(DECIDE_REPLY_HEAD) && box.split(/\r?\n/, 1)[0] !== DECIDE_REPLY_HEAD
+  const fresh = draft.trim() === '' || draft === lastFill
+  const inReply = !fresh && reply && draft.split(/\r?\n/, 1)[0] === DECIDE_REPLY_HEAD
+  const body = inReply ? text.slice(DECIDE_REPLY_HEAD.length + 1) : text
+  if (!fresh && (draft.includes(body) || (inReply && draft.split(/\r?\n/).some(l => l.startsWith(body.slice(0, body.indexOf('｜') + 1)))))) { $.ui.toast(tr(headBelow(draft) ? 'shell.fill_after_draft' : 'shell.fill_already')); return }
+  // an empty box is appended to, not replaced: a letter typed since the read stays
+  // under a draft the line break is always added: a draft ending in one still gets letters typed since the read, and the card line must start its own line (01MB34RQ)
+  const out = await $.prompt.fill(draft === '' ? { text, mode: 'append' } : fresh ? { text, mode: 'replace' } : { text: '\n' + body, mode: 'append' })
+  if (!out.isFilled) { refused(out.refusal ?? '-'); return }
+  lastFill = fresh ? text : null
+  // judged on the box as it is now: a letter typed during the fill also pushes the head off the first line
+  const box = await $.prompt.read().then(d => d.text, () => null)
+  if (headBelow(box ?? draft + '\n' + text)) $.ui.toast(tr('shell.fill_after_draft'))
+  // reading and writing the box are two calls: say so when a key landed between them and something is gone or runs into the card line.
+  // Known limit: a key that a 'replace' wiped leaves no trace in the box, so that one cannot be seen here.
+  else if (box !== null && ((!fresh && !box.startsWith(draft)) || !('\n' + box).includes('\n' + body))) $.ui.toast(tr('shell.fill_changed'))
 }
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {
@@ -2922,6 +3229,7 @@ export async function startLive($: EngineInterface): Promise<void> {
   Object.assign(decideScroll, newScroll())
   bandLegacy = null
   bandWide = false // a new session measures its own size; a carried-over true would skip the wide host-Pane open
+  lastBandNarrowOpen = false
   wideHostOpen = false
   bandExpand = initialBandExpand('now')
   decideLayout = null
@@ -2929,10 +3237,14 @@ export async function startLive($: EngineInterface): Promise<void> {
   askPaneCursor = 0
   askPaneExpanded = false
   askPaneFocus = false
-  markPaneClosed()
+  await markPaneClosed($)
+  // panelfix1-1227: a draft parked before a reload comes back from the store atom; the next pane
+  // close (or re-open) restores it from memory. Only a well-shaped stash is taken.
+  try { const saved = await read($, PROMPT_DRAFT_STASH) as never as { text?: unknown; cursor?: unknown } | null; if (saved !== null && typeof saved === 'object' && typeof saved.text === 'string' && saved.text !== '') promptDraftStash = { text: saved.text, cursor: typeof saved.cursor === 'number' && Number.isFinite(saved.cursor) ? saved.cursor : saved.text.length } } catch { /* no stash persisted */ }
   // Fleet 01M8W0SR37: the person had the pane open when this session (or the plugin) last went away —
   // restore that choice. markPaneClosed above reset the in-memory state; a stored 1 re-opens it.
   if ((await read($, PANE_OPEN)) === 1) markPaneOpen()
+  else await restorePromptDraft($) // panelfix3-1227: the pane did not come back — the draft parked before the reload goes home now (a stash already in the input dies unpasted)
   panePlacementEpoch = 0
   pageView = {}
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
@@ -3027,7 +3339,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
   on('command.run', { command: 'live-pane' }, async ($) => {
     await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
     bandExpand = { ...bandExpand, expanded: true, manualExpanded: true }
-    markPaneOpen()
+    if (paneDocked()) { await widePaneEnter($, 'decide'); return {} }
+    if (!(v74Open && (decideLocal.textMode || noteSink !== null))) markPaneOpen() // already open with a note being typed: opening again must not wipe it
     await openPane($)
     return {}
   })
@@ -3052,6 +3365,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     await ensureLiveStart($) // a plugin reload lands here without a session.start: re-init first
+    if (bandYield) return next(e)
     shellOn = false
     if (e.props.hasSurvey) return next(e)
     const legacyTabs = (e.props as { legacyTabs?: boolean }).legacyTabs === true
@@ -3100,9 +3414,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
       await panePagePress($, pageId) // K1: band and slot navigation also enter at the top.
       if (unfold !== null) folded.delete(unfold)
       try {
-        markPaneOpen()
-        $.ui.invalidate('ui.render')
-        await openPane($)
+        if (paneDocked()) await widePaneEnter($, pageId)
+        else { markPaneOpen(); $.ui.invalidate('ui.render'); await openPane($) }
       } finally {
         if (seq === pressSeq) decided = null
       }
@@ -3111,6 +3424,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const pageOpen = async (id: BandPageId, unfold: string | null = null, legacyCon?: ConsoleTab) => {
       const tab = PAGE_TAB_OF[id] ?? 'now'
       consoleTab = legacyCon ?? PAGE_CONSOLE_OF[id] ?? 'command'
+      if (id === 'decide' && panePage === 'decide' && v74Open && (decideLocal.textMode || noteSink !== null)) { if (paneDocked()) await widePaneEnter($, 'decide'); else await openPane($); return }
       decideLocal = { ...decideLocal, textMode: false, textBuf: '', armed: false }
       await openOn(tab, unfold, id)
     }
@@ -3132,14 +3446,14 @@ export function registerLive(on: Parameters<Register>[0]): void {
         if (bandExpand.expanded) { await pageOpen('now'); return }
         panePage = bandExpand.activePage
         paneTab = PAGE_TAB_OF[panePage] ?? paneTab
-        markPaneClosed()
+        await markPaneClosed($)
         await closePane($)
         return
       }
       const action = listed.some(p => p.id === PANE_ID) ? 'close' : 'open'
       void appendLog($, 'band-reload.log', { step: 'toggle-press', panes: listed, v74Open, action })
       if (action === 'open') { await pageOpen('now'); return }
-      markPaneClosed()
+      await markPaneClosed($)
       await closePane($)
     }
     const togglePane = toggleFlight(togglePaneRun, (age) => { void appendLog($, 'band-reload.log', { step: 'toggle-busy', ageMs: age }) })
@@ -3271,18 +3585,17 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const v5On = v74 && (await $.env.get('AUTOPILOT_LIVE_V5').catch(() => undefined)) === '1'
     const wasWide = bandWide
     const wasDock = decideDock
+    const narrowOpenBefore = lastBandNarrowOpen
     // the switch reads the terminal's width, not the band's: once the host Pane docks (94 columns) both the band's bodyColumns and its viewport
     // drop to the main column (209x49: 115), and switching on those would close the Pane, widen the band again and reopen it on every draw
     // (seen in a 209x49 tmux run: 236 opens). While the wide layout holds the Pane open, the terminal is that column plus the Pane.
     const termCols = ((e as { viewport?: { columns?: number } }).viewport?.columns ?? columns) + (wideHostOpen ? PANE_COLS : 0)
-    decideDock = v74 && decideDockFor(decideDock, termCols, rows, (e as { viewport?: { rows?: number } }).viewport?.rows)
+    decideDock = v74 && !(v5On && rows >= WIDE_MIN_ROWS) && decideDockFor(decideDock, termCols, rows, (e as { viewport?: { rows?: number } }).viewport?.rows)
     bandWide = v5On && !decideDock && wideNext(bandWide, termCols, rows)
-    // an open the operator asked for (v74Open) follows the layout: entering wide opens the host Pane, leaving it closes it again
-    if (bandWide && !wasWide && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) } // the host takes only focused opens; the operator asked for this one (v74Open)
-    if (!bandWide && wasWide && wideHostOpen) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
-    // decideDock suppresses the band box (showBox) and draws in the host Pane, so entering it must open the Pane the same way bandWide does
-    if (decideDock && !wasDock && v74Open) { wideHostOpen = true; void openHostPane($).catch(() => undefined) }
-    if (!decideDock && wasDock && wideHostOpen && !bandWide) { wideHostOpen = false; void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined) }
+    lastBandNarrowOpen = !paneDocked() && v74Open
+    const wasDocked = wasWide || wasDock
+    if (paneDocked() && !wasDocked && v74Open) { wideHostOpen = true; if (narrowOpenBefore) void carryPaneToDock($); else void openHostPane($).catch(() => undefined) }
+    if (!paneDocked() && wasDocked && wideHostOpen) { wideHostOpen = false; widePaneFocusCancel(); void Promise.resolve($.ui.close({ id: PANE_ID })).catch(() => undefined); void restorePromptDraft($) }
     if (v74) {
       decideMaxRows = rows
       decideCols = paneWidth(columns)
@@ -3294,8 +3607,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
-      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
-      const showBox = v74Open && height >= V74_FRAME_MIN && !(decideDock && panePage === 'decide')
+      const height = boxFrameRows(rows, (e as { viewport?: { rows?: number; columns?: number } }).viewport) // box = host allocation minus the band row, capped at viewport.rows - 7 on wide terminals (209x51: 50 -> 44, not 49); total height + 1 is the whole host allocation below the cap
+      const paneUp = decideDock && v74Open && (await hostPaneListed($))
+      const showBox = v74Open && height >= V74_FRAME_MIN && !(decideDock && (panePage === 'decide' || paneUp))
       const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
       const firstOpenCard = decideCards !== null && decideCards.length > 0
@@ -3341,7 +3655,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
         spark: { bars: sparkBars, state: tpsDataState },
         pet: { text: petText, state: petText === null ? 'missing' : 'normal' },
         // Codex R3 Major3 / Carbon R3 M1: band toggle MUST match actual visible pane state (never ▴收合 when no pane is shown).
-        expanded: showBox,
+        expanded: showBox || (decideDock && v74Open),
       }
       if (bandWide) {
         // console v5 wide band: page 2 is wide/decide.ts (P3), the others wide/<page>.ts (P4)
@@ -3500,7 +3814,16 @@ export function registerLive(on: Parameters<Register>[0]): void {
         bandExpand = { ...bandExpand, expanded: true, manualExpanded: true, activePage: id }
         void pageOpen(id as BandPageId)
       }
+      dockBand = { input: oneRowInput, speeds: steps.slice(-5).map(s => s.tps) }
       const oneRow = OneRowBand(el, layoutOneRowBand(oneRowInput, columns, t), onOneRowSegment, () => { void togglePane() }, showBox ? undefined : { onPage: onOneRowPage })
+      // 01MB34RQ: a painter may draw the folded panel's row itself (wide terminals, where the panel docks). The built-in row stays under it at zero
+      // height, so every key it binds (the page digits that open the panel) stays bound: an unbound key is typed into the prompt box.
+      const painter = showBox || v74Open || columns < WIDE_MIN_COLS ? null : await dockPainter($) // folded only: an open panel keeps the built-in row
+      if (painter?.paintFolded !== undefined) {
+        const view = await dockViewNow($, await v74CtxOf($, true), await $.clock.now(), false)
+        const frame = painter.paintFolded(view, { cols: columns, rows: 1 })
+        if (frame !== null) return stackRows(el, [paintedTree($, e as never, frame, view, { cols: columns, rows: 1 }, 0, () => { void togglePane() }), el.Box({ height: 0, overflow: 'hidden', children: oneRow })])
+      }
       // Folded (no box) is exactly one row: the ask and history rows draw only in the expanded page (paneTree askRows).
       if (!showBox) return stackRows(el, [oneRow])
       const page = await paneTree($, e as never, false, height, rows)
@@ -3617,11 +3940,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
             })
           }
           // 附註／其他回答 (an option card) and 打字回答 (a typed one): the button puts the reply line in the prompt box with `$.prompt.fill` (never a submit); the owner types the rest and presses Enter.
-          // The fill is the first thing the press does (nothing awaited before it). A dialog's card (ask_user_question) is answered in its dialog: no button.
+          // A draft in the box is kept (fillPrompt). A dialog's card (ask_user_question) is answered in its dialog: no button.
           const fillText = cur === undefined || curLocked ? null : decideFillText(cur, st)
           const fill = fillText === null ? null : {
             label: t(optN === 0 ? 'shell.fill_type' : 'shell.fill_note'),
-            onPress: () => { void $.prompt.fill({ text: fillText, mode: 'replace' }).then(out => { if (!out.isFilled) $.ui.toast(t('shell.fill_refused', { why: out.refusal ?? '-' })) }) },
+            onPress: () => { void fillPrompt($, fillText) },
           }
           const { note: noteKey, doneId: stepId } = bandCardNote(cur, curLocked, fill)
           const note = noteKey === null ? null : t(noteKey)
@@ -3781,9 +4104,10 @@ export function registerLive(on: Parameters<Register>[0]): void {
   on('ui.focus', ($, e, next) => {
     const raw = e as { element?: unknown; key?: unknown; component?: string }
     const named = typeof raw.element === 'string' ? raw.element : typeof raw.key === 'string' ? raw.key : undefined
+    if (widePaneFocusOwed && (raw as { origin?: { kind?: unknown } }).origin?.kind === 'person' && widePaneFocusLeft(named, (raw as { requestId?: unknown }).requestId)) widePaneFocusCancel()
     void v74Keylog($, { handler: 'ui.focus', component: raw.component, element: named, origin: ((raw as { origin?: { kind?: unknown } }).origin?.kind as string | undefined), page: panePage, cursor: decideLocal.cursor, focusOwner: decideLocal.textMode ? 'v74-note' : 'band', noteOpen: decideLocal.textMode })
     void logFocusStop($, { requestId: (raw as { requestId?: unknown }).requestId, component: raw.component, element: named, origin: (raw as { origin?: { kind?: unknown } }).origin?.kind })
-    const noteFocusAction = v74NoteFocusAction(decideLocal.textMode, noteArmed, named, decideLocal.textBuf.length)
+    const noteFocusAction = v74NoteFocusAction(decideLocal.textMode || noteSink !== null, noteArmed, named, noteSink !== null ? 1 : decideLocal.textBuf.length) // the sink re-arms like a non-empty note
     if (noteFocusAction !== null) {
       // An empty note releases focus ownership as before; a NON-empty note must survive the repaint
       // (operator P0 01M8KK4X: the 5s tick wiped the unsent draft), so re-arm instead of cancelling.
@@ -3868,14 +4192,44 @@ export function registerLive(on: Parameters<Register>[0]): void {
 
   // All live and console tabs share the bottom window; scroll keys move its
   // offset. A host without a frame still receives the event through next(e).
+  on('prompt.edit', (_$, e, next) => { noteComposerEdit(e.inputText); return next(e) })
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, ($, e, next) => {
+    if (paintedDock !== null && paintedDock.page === panePage && typeof e.by === 'number' && !decideLocal.textMode) {
+      pageScroll[panePage] = Math.max(0, Math.min(paintedDock.scrollMax, (pageScroll[panePage] ?? 0) + e.by))
+      void saveNav($)
+      void $.ui.invalidate('ui.render')
+      return {}
+    }
     if (panePage === 'decide' && typeof e.by === 'number' && wheelPendingList(pendingScroll, e.by)) {
       void saveNav($)
       void $.ui.invalidate('ui.render')
       return {}
     }
+    // 01MB34RQ: the dock draws the cursor card under the list in its own window; a list that did not move hands the
+    // step to that window, so a long background can be read with PgUp / PgDn as in the box.
+    if (panePage === 'decide' && decideDock && !decideLocal.textMode && typeof e.by === 'number' && e.by !== 0) { scrollPendingPane($, e.by); return {} }
     if (typeof e.by === 'number' && scrollBody($, e.by)) return {}
     return scrollHook(decideScroll, e, next, () => { void $.ui.invalidate('ui.render') })
+  })
+  // mod's close path — the parked draft stayed stranded and the mod kept drawing a dead pane. The host
+  // fires `ui.close` with the closer's origin: `person` (the Esc), `unload`, or `plugin` (the mod's own
+  // $.ui.close, whose path already ran markPaneClosed). `next(e)` is the host's real close — it runs
+  // first; the mirrors and the draft restore come after it.
+  on('ui.close', async ($, e, next) => {
+    const ev = e as { id?: unknown; origin?: { kind?: unknown } }
+    if (ev === null || typeof ev !== 'object' || ev.id !== PANE_ID) return next(e) // another surface's close is none of the mod's business
+    const r = await next(e)
+    const kind = (ev.origin as { kind?: unknown } | undefined)?.kind
+    if (kind !== 'person' && kind !== 'unload') return r // the plugin's own close path already restored the draft
+    if (!v74Open && promptDraftStash === null) return r // nothing of ours to close and no draft parked
+    if (kind === 'unload') {
+      // the session is going away: no host call is guaranteed to land
+      try { await markPaneClosed($); $.ui.invalidate('ui.render') } catch { /* the mirrors are module state: they keep what they got */ }
+    } else {
+      await markPaneClosed($)
+      $.ui.invalidate('ui.render')
+    }
+    return r
   })
 }
 export function pageNeedsSteps(page: PageId): boolean {
@@ -3900,7 +4254,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   const petPanel = !legacy && panePage === 'pet'
     ? await ($.state.get as (ref: { plugin: string; key: string }) => Promise<{ value: unknown }>)({ plugin: 'forge-stats', key: 'panel' }).then(g => g.value, () => null)
     : undefined
-  const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
+  const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null || (paneDocked() && v74Open))
   const askRowsRaw = asksFeed.rows()
   if (panePage === 'decide' || paneTab === 'decide') noteTakenSeen(decideState) // rule 6: this draw shows the notices
   // panrows1-1227: the dock's rows are `e.props.scroll?.bodyRows` itself, re-read on every ui.render —
@@ -3912,7 +4266,17 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   // The dock's host allocation is capped by the same wide-terminal reservation as the
   // general path: at 209x51 the host hands bodyRows 50, which would push the panel
   // (50 rows) + band + prompt past the viewport and scroll its header off-screen.
+  const painter = legacy || boxRows !== null || !decideDock ? null : await dockPainter($)
+  if (boxRows === null && !legacy) paintedDock = null
   const dockRows = decideDock && boxRows === null ? dockFrameRows(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport) : null
+  if (painter !== null) {
+    const painted = await paintedPane($, e, painter, v74, { nowMs: decideNow, rows: dockRows ?? 24, epoch })
+    if (painted !== null) {
+      if (paneDocked() && v74Open) serviceWidePaneFocus($)
+      await probePane($, e as never, painted)
+      return painted
+    }
+  }
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },
@@ -3920,13 +4284,47 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? paneFrameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? dockRows ?? paneFrameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement, (e as { viewport?: { rows?: number; columns?: number } }).viewport), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(decideDock && boxRows === null ? { dockWide: true as const } : {}),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, ...(noteSink !== null ? { sink: { line: noteSink, close: () => closeNoteSink($) } } : {}), epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
+  if (boxRows === null && paneDocked() && v74Open) serviceWidePaneFocus($)
   if (boxRows === null) await probePane($, e as never, tree)
   return tree
 }
 
 const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
+// 01MB34RQ: the painted dock (mods/live/dock/). The painter only draws; keys, focus, data, sends, drafts and scrolling stay here.
+let paintedDock: { page: PageId; scrollMax: number } | null = null // set while the last dock draw came from a painter
+let dockBand: { input: OneRowInput; speeds: readonly number[] } | null = null // what the one-row band last worked out
+async function dockPainter($: EngineInterface): Promise<DockPainter | null> {
+  return painterNamed(await $.env.get('AUTOPILOT_LIVE_PAINTER').catch(() => undefined))
+}
+async function dockViewNow($: EngineInterface, v74: V74Ctx | undefined, nowMs: number, focused: boolean): Promise<DockView> {
+  return buildDockView({
+    nowMs, page: panePage, tabs: Object.entries(V74_KEY).map(([id, key]) => ({ key, id })), keyboardHeld: v74?.keysHeld ?? focused, scroll: pageScroll[panePage] ?? 0,
+    band: dockBand?.input ?? null, speeds: dockBand?.speeds ?? [], snapshot,
+    pm: v74?.pm ?? pmFeed.status(), pmFetchedMs: pmFeed.fetchedMs(), pmError: pmFeed.error(),
+    cards: v74 === undefined || v74.decide === null ? null : sortDecideCards(v74.decide, nowMs), cardsFetchedMs: decideFeed.fetchedMs(), cardsError: decideFeed.error(),
+    state: decideState, pool: undoDeps($, nowMs).pool(decideState), cursor: decideLocal.cursor, noteOpen: decideLocal.textMode === true, noteDraft: decideLocal.textBuf ?? '', noteSink: panePage === 'decide' && !decideLocal.textMode ? noteSink : null, backgroundOpen: decideLocal.bgOpen === true, t: tr,
+  })
+}
+function paintedTree($: EngineInterface, e: { props: any; surface: string }, frame: DockFrame, view: DockView, size: { cols: number; rows: number }, epoch: number, unfold?: () => void): unknown { // unfold: set for the folded panel's row, which binds no key and whose collapse action opens the panel
+  return drawDock($.ui.resolve(e as never) as never, frame, view, size, {
+    key: k => { if (unfold !== undefined && k.kind === 'toggle_expand') unfold(); else void frameKey($, k) },
+    close: () => closeNoteSink($),
+    page: id => { void panePagePress($, id as PageId) },
+    press: id => { void framePress($, id) },
+    text: v => { decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') },
+  }, { keys: unfold === undefined, epoch, notePlaceholder: tr('page.decide.act_text'), cancelLabel: tr('page.decide.act_cancel'), rank: paneRank })
+}
+// null = the painter left this page to the built-in drawing
+async function paintedPane($: EngineInterface, e: { props: any; surface: string }, painter: DockPainter, v74: V74Ctx | undefined, o: { nowMs: number; rows: number; epoch: number }): Promise<unknown | null> {
+  const size = { cols: paneWidth(e.props.bodyColumns), rows: o.rows }
+  const view = await dockViewNow($, v74, o.nowMs, e.props.isFocused === true)
+  const frame = painter.paint(view, size)
+  if (frame === null) return null
+  paintedDock = { page: panePage, scrollMax: Math.max(0, frame.scrollMax ?? 0) }
+  return paintedTree($, e, frame, view, size, o.epoch)
+}
 function scrollPendingPane($: EngineInterface, by: number, queue = false): void {
   const model = queue ? pendingScroll.list : pendingScroll.detail
   // contentRows 0: every step is relative and clamps to one drawn window, so a PgDn walk

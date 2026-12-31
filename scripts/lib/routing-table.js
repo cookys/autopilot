@@ -48,7 +48,11 @@ function load() {
   if (parsed.pace && parsed.implementer_order?.tiers) parsed.pace.implementer_tiers = parsed.implementer_order.tiers;
   if (parsed.pace && seats.length) {
     parsed.pace.priority ||= {};
-    parsed.pace.priority.implementer = seats.map(s => s.key);
+    // Dedupe (first occurrence wins): implementer_order tiers may list the same
+    // runner twice for different models (e.g. two kimi seats); the pace priority
+    // is a runner order, so each runner gets one rung. role_models below still
+    // sees every seat (last one wins, unchanged).
+    parsed.pace.priority.implementer = [...new Set(seats.map(s => s.key))];
     parsed.pace.role_models ||= {};
     parsed.pace.role_models.implementer ||= {};
     for (const seat of seats) parsed.pace.role_models.implementer[seat.key] = seat.model;
@@ -195,14 +199,21 @@ function findImplementerEngine(name, opts = {}) {
   const needle = String(name || '').trim().toLowerCase();
   if (!needle) return null;
   const engines = implementerEngines();
-  for (const [entryName, entry] of Object.entries(engines)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const roster = require('./local-sandbox-roster');
-    const fromRoster = entry.endpoint ? roster.aliasesOf(roster.load(resolveEndpointsPath(opts.endpointsPath)), entry.endpoint) : [];
-    const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : []), ...fromRoster]
-      .filter((x) => typeof x === 'string' && x.trim())
-      .map((x) => x.trim().toLowerCase());
-    if (candidates.includes(needle)) return entry;
+  // Exact names first: an endpoint roster lists every model on that endpoint,
+  // so a second model (inkling2 on llmgw) must not be claimed by the first row.
+  for (const pass of ['exact', 'roster']) {
+    for (const [entryName, entry] of Object.entries(engines)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const own = [entryName, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
+      const candidates = pass === 'exact' ? own : [entry.endpoint];
+      const lower = candidates.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase());
+      if (lower.includes(needle)) return entry;
+      if (pass === 'roster' && entry.endpoint) {
+        const roster = require('./local-sandbox-roster');
+        const fromRoster = roster.aliasesOf(roster.load(resolveEndpointsPath(opts.endpointsPath)), entry.endpoint);
+        if (fromRoster.some((x) => typeof x === 'string' && x.trim().toLowerCase() === needle)) return entry;
+      }
+    }
   }
   return null;
 }
@@ -246,13 +257,34 @@ function implementerEngine(name, opts = {}) {
     return opts.explicit ? notReadyResult(matched, 'endpoint_unset') : null;
   }
   const modelEnv = typeof matched.model_env === 'string' ? matched.model_env.trim() : '';
-  const envModel = readNamedEnv(env, modelEnv);
+  let envModel = readNamedEnv(env, modelEnv);
+  // An explicit request names its model: a shared endpoint override (e.g.
+  // AUTOPILOT_ENDPOINT_LLMGW_MODEL=glimmer-1.5 on llmgw) must not silently
+  // substitute a different model for an explicitly named inkling2 (or vice
+  // versa). Reject the override only when it names ANOTHER registered engine
+  // (its entry name, key, model or alias); a variant name the gateway actually
+  // serves (e.g. glimmer-1.5-q4) names no other engine and is kept.
+  if (opts.explicit && envModel) {
+    const otherNames = new Set();
+    for (const [entryName, entry] of Object.entries(implementerEngines())) {
+      if (!entry || typeof entry !== 'object' || entry === matched) continue;
+      for (const x of [entryName, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]) {
+        if (typeof x === 'string' && x.trim()) otherNames.add(x.trim().toLowerCase());
+      }
+    }
+    if (otherNames.has(envModel.toLowerCase())) envModel = '';
+  }
   const model = envModel || matched.model;
   const foremanEntry = role('foreman');
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
-  const maxRunning = poolRow && poolRow.max_concurrency
+  const maxRunningBase = poolRow && poolRow.max_concurrency
     ? poolRow.max_concurrency
-    : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1);
+    : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath)
+      : (Number.isSafeInteger(matched.max_running) && matched.max_running >= 1 ? matched.max_running : 1));
+  // A per-engine cap (e.g. inkling2: one V100 backend) narrows the endpoint cap.
+  const maxRunning = Number.isSafeInteger(matched.max_running) && matched.max_running >= 1
+    ? Math.min(maxRunningBase, matched.max_running)
+    : maxRunningBase;
   const out = {
     engine: matched.key || matched.model,
     model,

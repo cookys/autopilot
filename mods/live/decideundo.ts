@@ -74,6 +74,25 @@ export const reloadedJobs = (jobs: readonly DecideJob[]): DecideJob[] => jobs.ma
 // both answers come from decideAnswer, so their field order is the same and a JSON compare is the whole truth
 const sameAnswer = (a: ClaimAnswer, b: ClaimAnswer): boolean => JSON.stringify(a) === JSON.stringify(b)
 
+// The open cards that carry an answer (a pick, or a note alone): a card with neither is never sent. A taken card never sends again (undomin4-1224):
+// its job is the 已有人先答 notice until the owner moves on.
+function sendable(pool: readonly LiveDecision[], st: DecideState): LiveDecision[] {
+  const takenIds = new Set((st.pending ?? []).filter(j => j.taken === true).map(j => j.id))
+  return pool.filter(c => c.id !== null && decideOpen(c, st) && !decideHeld(c, st) && decideLine(c, st) !== null && !takenIds.has(c.id as string))
+}
+// What a send press would freeze right now (01MB34RQ: the drawing shows it before the press): holdSend's cards, then the unsent jobs they do not cover.
+export function sendList(pool: readonly LiveDecision[], st: DecideState): { id: string; title: string; answer: ClaimAnswer }[] {
+  const jobs = st.pending ?? []
+  const cards = sendable(pool, st).flatMap(c => {
+    const answer = decideAnswer(c, st)
+    const old = jobs.find(j => j.id === c.id)
+    if (answer === null || old?.stage === 'holding' || old?.stage === 'sending') return []
+    const frozen = old !== undefined && old.stage === 'unsent' && !old.correction && old.answerId !== undefined
+    return [{ id: c.id as string, title: c.title ?? c.question, answer: frozen ? old.answer : answer }]
+  })
+  const revived = jobs.filter(j => j.stage === 'unsent' && j.taken !== true && !cards.some(x => x.id === j.id))
+  return [...cards, ...revived.map(j => ({ id: j.id, title: j.title, answer: j.answer }))]
+}
 // Send pressed: the answered open cards are frozen into jobs, and every `unsent` job that is not taken re-enters the countdown from
 // itself — even when its card left the list and the picks are gone (a reopened conversation). A job whose registration already
 // succeeded (answerId set, null counts) is sent again with its frozen answer and answer_id (its card is locked, the pick cannot
@@ -81,9 +100,7 @@ const sameAnswer = (a: ClaimAnswer, b: ClaimAnswer): boolean => JSON.stringify(a
 export async function holdSend(d: UndoDeps, entry: 'page' | 'v74' = 'page'): Promise<string[]> {
   await flushRollbacks() // a keypress is a writable moment: a rollback a refused update left behind lands before this freeze
   const st = await d.read()
-  // a taken card never sends again (undomin4-1224): its job is the 已有人先答 notice until the owner moves on
-  const takenIds = new Set((st.pending ?? []).filter(j => j.taken === true).map(j => j.id))
-  const cards = d.pool(st).filter(c => c.id !== null && decideOpen(c, st) && !decideHeld(c, st) && decideLine(c, st) !== null && !takenIds.has(c.id as string))
+  const cards = sendable(d.pool(st), st)
   if (cards.length === 0 && !(st.pending ?? []).some(j => j.stage === 'unsent' && j.taken !== true)) return []
   const now = await d.now()
   const until = now + DECIDE_UNDO_MS
@@ -203,7 +220,7 @@ export async function reopen(d: UndoDeps, id: string): Promise<void> {
 // v7.4 s: the card store close of ONE frozen job (open-decision.js close, the same step writeV74Answers always ran), before any model turn.
 // Only a card whose close succeeded is registered; a failed close (non-zero exit, timeout, no script) comes back `failed`. A close whose
 // output shows the card was answered elsewhere first comes back `taken` with that seat's answer — the close's own verdict, nothing else is queried.
-export type CloseRun = { ok: boolean; output: string }
+export type CloseRun = { ok: boolean; output: string; reason?: string } // reason: the close script's first stderr line (0cfe5499e01)
 // open-decision.js close prints this on stdout (claim exit 3, claimBeforeClose), followed by the console answer as one JSON object
 const ALREADY_ANSWERED = 'already answered on the console:'
 const winnerOf = (output: string): string => {
@@ -360,12 +377,14 @@ export async function sendNow(d: SendDeps, batch: readonly DecideJob[]): Promise
   return { sent: sentIds, closed: live.filter(j => j.entry === 'v74' && !j.correction).map(j => j.id), failed }
 }
 
+export const answerParts = (a: ClaimAnswer): { choice: string | null; note: string | null } => ({ choice: 'option' in a ? a.option : null, note: a.freeText === undefined || a.freeText.trim() === '' ? null : a.freeText })
 // the batch's jobs leave `pending` and the cards read sent; a correction also leaves `fixing`
 async function markSent(d: SendDeps, batch: readonly DecideJob[], ids: readonly string[], at: number): Promise<void> {
   const seqs = new Set(batch.map(j => j.seq))
   await d.update(s => ({
     ...s,
     sent: { ...s.sent, ...Object.fromEntries(ids.map(i => [i, at])) },
+    done: { ...(s.done ?? {}), ...Object.fromEntries(batch.filter(j => ids.includes(j.id)).map(j => [j.id, { title: j.title, ...answerParts(j.answer) }])) },
     fixing: dropIds(s.fixing, ids),
     pending: (s.pending ?? []).filter(j => !seqs.has(j.seq) || !ids.includes(j.id)),
   }))

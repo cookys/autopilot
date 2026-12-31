@@ -74,6 +74,14 @@ export function dockFrameRows(bodyRows: number, placement: 'dock' | 'inline' = '
   return Math.min(decideDockRows(bodyRows), paneFrameHeight(bodyRows, placement, viewport))
 }
 
+// Band box rows: the host allocation minus the one band row, capped by the same
+// wide-terminal reservation as paneFrameHeight. The box path previously took
+// maxRows - 1 raw, so at 209x51 (host maxRows 50) it drew 49 rows + the band
+// row and the host cut the box's top border off-screen.
+export function boxFrameRows(maxRows: number, viewport?: { rows?: number; columns?: number }): number {
+  return paneFrameHeight(Math.max(0, maxRows - 1), 'dock', viewport)
+}
+
 export { actionRows }
 // N3: the hanging indent of a body row the frame has to wrap (the cells under the left status-glyph column stay blank); rows.ts owns the number so a page can measure the same way
 export { WRAP_HANG }
@@ -187,9 +195,13 @@ const backToList = (page: Page, ctx: PageCtx): boolean =>
   page.id === 'decide' && ctx.v74 !== undefined && decideBackToList({ wide: ctx.wide, cardCount: (ctx.v74.decide ?? []).length, compactExpanded: ctx.decide?.compactExpanded, textMode: ctx.decide?.textMode, cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows })
 const twoColumnDecide = (page: Page, ctx: PageCtx): boolean =>
   page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && ctx.decide?.style !== 'C' && ctx.decide?.bgOpen !== true && decideTwoColumnNav({ cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows, cardCount: (ctx.v74.decide ?? []).length, wide: ctx.wide }) && !cardless(page, ctx)
-export const frameHintText = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.border.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.border.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.border.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : compactDecide(page, ctx) ? ctx.t('v74.b.border.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.border.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : styleC(page, ctx) ? ctx.t('v74.b.border.decide_c', { keys: keysWord(ctx) }) : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.border.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : ctx.t(cardless(page, ctx) ? 'v74.b.border.cardless' : V74_BORDER_KEY[page.id] ?? 'v74.b.border.default', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) })
-export const frameHintShort = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.short.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.short.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.short.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.short.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.short.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.short.decide_c') : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.short.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ctx.t(cardless(page, ctx) ? 'v74.b.short.scroll' : V74_SHORT_KEY[page.id] ?? 'v74.b.short.scroll', { ud: GLYPHS.structure.up + GLYPHS.structure.behind })
-export const frameHintMin = (page: Page, ctx: PageCtx): string => armed(page, ctx) || bgOpen(page, ctx) || cardless(page, ctx) ? '' : backToList(page, ctx) ? ctx.t('v74.b.min.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.min.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.min.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.min.decide_c', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : page.id === 'decide' ? ctx.t(loneGuard(page, ctx) ? 'v74.b.decide_guard' : loneDecide(page, ctx) ? 'v74.b.min.decide_one' : 'v74.b.min.decide', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ''
+// 01MB34RQ: in the docked Pane Enter goes to whatever Button holds the host's focus, not to the send row, so the hint there
+// names s, the key that sends. The band box keeps its Enter.
+const dockSend = (page: Page, ctx: PageCtx, hint: string): string =>
+  page.id === 'decide' && ctx.box !== true && ctx.pendingScroll !== undefined ? hint.replace(/(^| )Enter(?= |$)/, '$1s') : hint
+export const frameHintText = (page: Page, ctx: PageCtx): string => dockSend(page, ctx, armed(page, ctx) ? ctx.t('v74.b.border.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.border.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.border.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : compactDecide(page, ctx) ? ctx.t('v74.b.border.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.border.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : styleC(page, ctx) ? ctx.t('v74.b.border.decide_c', { keys: keysWord(ctx) }) : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.border.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : ctx.t(cardless(page, ctx) ? 'v74.b.border.cardless' : V74_BORDER_KEY[page.id] ?? 'v74.b.border.default', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }))
+export const frameHintShort = (page: Page, ctx: PageCtx): string => dockSend(page, ctx, armed(page, ctx) ? ctx.t('v74.b.short.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.short.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.short.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.short.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.short.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.short.decide_c') : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.short.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ctx.t(cardless(page, ctx) ? 'v74.b.short.scroll' : V74_SHORT_KEY[page.id] ?? 'v74.b.short.scroll', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }))
+export const frameHintMin = (page: Page, ctx: PageCtx): string => dockSend(page, ctx, armed(page, ctx) || bgOpen(page, ctx) || cardless(page, ctx) ? '' : backToList(page, ctx) ? ctx.t('v74.b.min.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.min.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.min.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.min.decide_c', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : page.id === 'decide' ? ctx.t(loneGuard(page, ctx) ? 'v74.b.decide_guard' : loneDecide(page, ctx) ? 'v74.b.min.decide_one' : 'v74.b.min.decide', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : '')
 // Panefix2: the middle rung of the back-to-list ladder. At the 120-col box the short rung still
 // does not fit next to the page tabs and the min rung dropped the scroll keys — this one keeps
 // ↑↓ and PgUp/PgDn and is used whenever it fits.
@@ -396,7 +408,7 @@ function v74PageFailure(page: Page, ctx: PageCtx): TitleFailure | null {
   switch (page.id) {
     case 'now': {
       const err = errOf('now') ?? (ctx.v74?.pmError?.trim() || null)
-      if (err !== null) return { kind: 'failed', reason: err }
+      if (err !== null) return { kind: 'failed', reason: null } // the CLI's error text is not for the reader: the page says one plain line
       if (ctx.v74 !== undefined && ctx.v74.pm === null) return { kind: 'failed', reason: null }
       return null
     }
@@ -449,7 +461,7 @@ function v74PageFailure(page: Page, ctx: PageCtx): TitleFailure | null {
     }
     case 'fleet': {
       const err = errOf('fleet') ?? (ctx.v74?.fleetError?.trim() || null)
-      if (err !== null) return { kind: 'failed', reason: err }
+      if (err !== null) return { kind: 'failed', reason: null }
       if (ctx.live === null) return { kind: 'nosrc', reason: ctx.t('v74.c.reason_no_live') }
       if (ctx.live.state !== 'ok' && ctx.live.state !== 'stale') return { kind: 'nosrc', reason: liveWhy() }
       if (ctx.live.rows === null) return { kind: 'nosrc', reason: ctx.t('v74.c.reason_no_runs') }

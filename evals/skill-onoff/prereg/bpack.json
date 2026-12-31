@@ -115,7 +115,27 @@
     "score-bpack.js",
     "arms/bpack",
     "run-skill-onoff-eval-bpack.sh",
-    "run-skill-onoff-matrix-bpack.sh"
+    "run-skill-onoff-matrix-bpack.sh",
+    "lib-gdorm/gdorm-markers.sh",
+    "lib/dcard-markers.sh",
+    "lib/dcard-v3-markers.sh",
+    "lib/transcript-query.js"
+  ],
+  "closure_roots": [
+    "prereg/bpack.json",
+    "lib-bpack",
+    "tasks/bpack-revoked",
+    "tasks/bpack-tree",
+    "tasks/dcard-owner-decision",
+    "run-bpack-campaign.js",
+    "score-bpack.js",
+    "arms/bpack",
+    "run-skill-onoff-eval-bpack.sh",
+    "run-skill-onoff-matrix-bpack.sh",
+    "lib-gdorm/gdorm-markers.sh",
+    "lib/dcard-markers.sh",
+    "lib/dcard-v3-markers.sh",
+    "lib/transcript-query.js"
   ],
   "freeze_packs": [
     "ceo-agent-bpack-base",

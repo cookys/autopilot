@@ -57,7 +57,32 @@ test('tmux environment helper restores FLEET_TMUX only for a matching stash mark
   assert.notEqual(tmuxEnv(none), none);
 });
 
-// Review stash-sandbox-collision: TMUX_TMPDIR equality proves nothing when
+// One server per account: a stashed fleet-seatops socket restores as the
+// sibling `fleet` socket, so lane-reopen / roundtable open panes on the one
+// server instead of reviving the second one.
+test('tmux environment helper rewrites a stashed fleet-seatops socket to fleet', () => {
+  const { tmuxEnv } = require('./lib/tmux-env');
+  const stashed = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,2982065,0', TMUX_TMPDIR: '/sb', FLEET_TMUX_STASH_TMPDIR: '/sb', TMUX_PANE: '%1' });
+  const result = tmuxEnv(stashed);
+  assert.equal(result.TMUX, '/tmp/tmux-1002/fleet,2982065,0');
+  assert.equal(Object.hasOwn(result, 'TMUX_PANE'), false, 'pane ids are per-server; legacy pane context dropped on rewrite');
+  // Sandbox-proof path rewrites too.
+  const sandboxed = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,7,2', TMUX_TMPDIR: '/sb2', FLEET_TMUX_SANDBOX: '/sb2', FLEET_TMUX_TMPDIR: '/real-tmpdir' });
+  assert.equal(tmuxEnv(sandboxed).TMUX, '/tmp/tmux-1002/fleet,7,2');
+  assert.equal(tmuxEnv(sandboxed).TMUX_TMPDIR, '/real-tmpdir');
+  // Other socket names restore verbatim.
+  const other = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/default,1,0', TMUX_TMPDIR: '/sb', FLEET_TMUX_STASH_TMPDIR: '/sb' });
+  assert.equal(tmuxEnv(other).TMUX, '/tmp/tmux-1002/default,1,0');
+  // No proof: still no restore, fleet-seatops or not.
+  const bare = Object.freeze({ FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,1,0', TMUX_TMPDIR: '/sb' });
+  assert.equal(Object.hasOwn(tmuxEnv(bare), 'TMUX'), false);
+  assert.deepEqual(tmuxEnv(bare), bare);
+  // A live TMUX is never rewritten.
+  const live = Object.freeze({ TMUX: '/tmp/tmux-1002/fleet-seatops,9,0', FLEET_TMUX: '/tmp/tmux-1002/fleet-seatops,9,0' });
+  assert.equal(tmuxEnv(live).TMUX, '/tmp/tmux-1002/fleet-seatops,9,0');
+});
+
+
 // both sides are empty. SessionStart stashes with TMUX_TMPDIR unset (empty
 // marker); a process in a DIFFERENT sandbox inherits FLEET_TMUX + the empty
 // marker with TMUX_TMPDIR still unset — the marker must tie no identity there

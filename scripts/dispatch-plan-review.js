@@ -2010,6 +2010,31 @@ function firstPreconditionPolicyReason(seatReviews) {
   return null;
 }
 
+// BL-0296: the resumable (non-terminal) override exists so an author-side precondition
+// failure — which the operator can fix and re-run on the same generation — does not burn
+// the logical id. Two things disqualify it:
+//   - an exhausted seat that died on anything other than a precondition (that failure is
+//     not author-side fixable), including a seat carrying a salvaged payload or a salvage
+//     conflict, since that payload is review output already in hand;
+//   - any seat that completed a review. A non-exhausted seat is a completedReview
+//     (its verdict is published in reviewer_verdicts), even when it answered READY
+//     with an empty findings array or no findings array at all — the verdict itself
+//     is review content, so the logical id is spent and the round stays terminal.
+function isResumablePreconditionPanel(seatReviews) {
+  for (const seat of seatReviews) {
+    if (seat.exhausted) {
+      if (seat.attempts.length === 0) return false;
+      if (!seat.attempts.every((record) => record.transport_status === 'precondition_failed')) return false;
+      if (seat.unratified || seat.unratified_conflict) return false;
+    } else {
+      // Non-exhausted seats are completedReviews: a verdict was produced and
+      // published, so the logical id is spent even with zero findings.
+      return false;
+    }
+  }
+  return true;
+}
+
 function policyArtifact(context, reason, details = {}) {
   return {
     schema_version: 1,
@@ -3200,11 +3225,19 @@ function main() {
         })),
       };
     } else if (requiredExhausted.length > 0) {
+      const preconditionReason = firstPreconditionPolicyReason(requiredExhausted);
+      const resumable = Boolean(preconditionReason) && isResumablePreconditionPanel(seatReviews);
       artifact = {
         ...policyArtifact(
           context,
-          firstPreconditionPolicyReason(requiredExhausted) || 'required_seat_transport_exhausted',
+          preconditionReason || 'required_seat_transport_exhausted',
         ),
+        // Author-side precondition failure is fixable before any seat consumed
+        // review content: do not burn the logical id — leave the session
+        // resumable on this same generation (BL-0296). A mixed panel (some seat
+        // already reviewed, or a seat that died on something other than a
+        // precondition) is not resumable and stays terminal.
+        ...(resumable ? { terminal: false, next_generation: opts.generation } : {}),
         verdict: 'CONDITIONAL',
         semantic_verdict: null,
         transport_status: 'transport_exhausted',
@@ -3213,11 +3246,18 @@ function main() {
         ...(unratifiedObservations.length ? { unratified_observations: unratifiedObservations } : {}),
       };
     } else if (familyCount < (seatChoice.mode === 'single' ? 1 : manifest.minimum_distinct_families)) {
+      const preconditionReason = firstPreconditionPolicyReason(seatReviews);
+      const resumable = Boolean(preconditionReason) && isResumablePreconditionPanel(seatReviews);
       artifact = {
         ...policyArtifact(
           context,
-          firstPreconditionPolicyReason(seatReviews) || 'panel_family_diversity_exhausted',
+          preconditionReason || 'panel_family_diversity_exhausted',
         ),
+        // Same resumable rule as requiredExhausted above (BL-0296). This branch is the
+        // sharper case: it publishes reviewer_verdicts from completedReviews, so going
+        // non-terminal while seats already hold review content would hand the operator a
+        // resumable round whose findings the next round silently re-earns.
+        ...(resumable ? { terminal: false, next_generation: opts.generation } : {}),
         // Public verdict stays CONDITIONAL for schema consumers; transport
         // exhaustion has no semantic plan verdict.
         verdict: 'CONDITIONAL',
@@ -3420,7 +3460,11 @@ function main() {
         state.terminal_verdict = artifact.verdict;
         state.terminal_reason = artifact.policy_reason;
       } else {
-        state.next_generation = opts.generation + 1;
+        // A resumable artifact may pin next_generation (precondition_failed
+        // reruns the same generation); others advance to the next one.
+        state.next_generation = Number.isInteger(artifact.next_generation)
+          ? artifact.next_generation
+          : opts.generation + 1;
         state.repair_authorized = artifact.repair_authorized;
       }
       atomicWriteJson(statePath, state);

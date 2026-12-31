@@ -586,10 +586,27 @@ if (args[0] === 'task' && args[1] === 'comment') {
   log('task comment ' + args.slice(2).join(' '));
   process.exit(0);
 }
+// The run-record write (offload_run_record in the rail): fleet task progress <original_id>
+// running "[run-record] engine=... run=... result=... commit=...". Logged like every other
+// verb so a test can count the writes. (No backticks here: this comment sits INSIDE the
+// template literal that generates the stub, and a backtick would close it.)
+if (args[0] === 'task' && args[1] === 'progress') {
+  log('task progress ' + args.slice(2).join(' '));
+  process.exit(0);
+}
 if (args[0] === 'task' && args[1] === 'accept') {
   log('task accept ' + args[2]);
   if (legacyIntake || !fs.existsSync(w.ref)) { process.stderr.write('refused: not_result_reported\\n'); process.exit(1); }
   fs.writeFileSync(w.ref + '.accepted', '');
+  process.exit(0);
+}
+// The execution-channel close fallback (offload_close_child in the rail): when accept is
+// refused — the child never reported a result, so the result_reported state was never
+// reached — the close falls back to reject --abandon. Default: success (rc 0), logged like
+// every other verb. The rejectFails flag forces the failure the fail-soft warning asserts.
+if (args[0] === 'task' && args[1] === 'reject') {
+  log('task reject ' + args.slice(2).join(' '));
+  if (${JSON.stringify(opts.rejectFails === true)}) { process.stderr.write('refused: hub unreachable\\n'); process.exit(1); }
   process.exit(0);
 }
 if (args[0] === 'task' && args[1] === 'show') {
@@ -866,7 +883,10 @@ function dispatch(cwd, env, branch, opts = {}) {
     encoding: 'utf8',
     cwd,
     timeout: opts.spawnTimeout || 90000,
-    env,
+    // autoPublish: the entry-owned auto-push flag (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0).
+    // dispatch.js spawns the rail with this; a fixture that sets it exercises the auto path
+    // WITHOUT passing --publish-branch (which would own the push and refuse on failure).
+    env: opts.autoPublish ? { ...env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1' } : env,
   });
   let parsed = null;
   const stdoutLines = (res.stdout || '').trim().split('\n').filter(Boolean);
@@ -989,6 +1009,358 @@ test('offload ordering: terminal receipt line precedes the [offload:json] commen
   const line = calls.slice(updateIdx).split('\n')[0].replace(/^task comment \S+ /, '');
   assert.match(line, /^\[dispatch:implementer\] /, combined);
   assert.match(line, /sha=[0-9a-f]{40}/, combined);
+});
+
+// ── the run-record on the ORIGINAL task (stopgap B, Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG) ──
+// The a-代跑 result used to live only on the CHILD task, which is the executor channel:
+// scripts/offload-intake.js reads `fleet task show <child>` and answers there, so the
+// dispatch itself stays. What was missing is the record on the ticket the run was ORDERED
+// from. Two cases: bound → exactly one `task progress <original> running "[run-record] ..."`
+// carrying engine/run/result/commit and the offload still completing; unbound → no such
+// call at all and one reason line on stderr (a silent skip is how a record gets lost).
+//
+// Negative control: deleting the offload_run_record call in offload_run turns the first
+// test red on the missing call, and the second test's reason line with it.
+const RR_TICKET = '01M0FF40ADTESTTASK0000000R';
+
+test('offload run-record: a bound original task receives exactly one task_progress record and the run still completes', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  // Named here, never searched for: the runner of this suite may export its own directory.
+  env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord', { fleetTask: RR_TICKET });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // The record is ADDITIVE: the run itself must still complete exactly as before.
+  assert.strictEqual(res.status, 0, `the record must not change the exit code\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const records = calls.split('\n').filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET} is expected\n${calls}`);
+  const note = records[0].replace(/^task progress \S+ running /, '');
+  assert.match(note, /^\[run-record\] /, `the record must carry the [run-record] marker\n${note}`);
+  // engine / run / result / commit, in that order, one line, no embedded newline.
+  assert.match(note, /engine=grok\/grok-4\.5/, `the record must name the engine\n${note}`);
+  assert.match(note, / run=\S+ /, `the record must name the run\n${note}`);
+  assert.match(note, / result=committed /, `the record must carry the receipt status\n${note}`);
+  // The commit sha is 40 hex and fleet refuses any write carrying a 32+ hex run
+  // (secret_detected / long_hex_run), so the record carries the shortHex cut — the same
+  // 16 chars lib/fleet-task.js sends for every other sha it writes.
+  assert.match(note, new RegExp(` commit=${parsed.commit.slice(0, 16)}( |$)`),
+    `the record must carry this round's commit sha\n${note}`);
+  assert.doesNotMatch(note, /[0-9a-fA-F]{32,}/, `the record must carry no 32+ hex run (fleet would refuse it)\n${note}`);
+  assert.ok(!note.includes('\n'), `the record is one line\n${JSON.stringify(note)}`);
+  // The child stays the executor channel: it is still answered on, and it is NOT where the
+  // record went (the record names the ORIGINAL id, the child id is a different ULID).
+  const childId = String((parsed.offload || {}).task || '');
+  assert.ok(childId && childId !== RR_TICKET, `the executor child must be its own task\n${combined}`);
+  assert.ok(calls.includes(`task comment ${childId} [dispatch:`), `the child must still carry the receipt\n${calls}`);
+  // One stderr line says where the record went and why the child is still there.
+  assert.match(res.stderr || '', /run-record: wrote task_progress on original task 01M0FF40ADTESTTASK0000000R/, combined);
+  assert.match(res.stderr || '', /child task .* kept as executor channel/, combined);
+});
+
+test('offload run-record (unbound): no original task means no record and one reason line on stderr', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-unbound-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  // No --fleet-task and no AUTOPILOT_FLEET_TASK: the rail resolves an EMPTY original task.
+  delete env.AUTOPILOT_FLEET_TASK;
+  delete env.AUTOPILOT_UPSTREAM_TASK_ID;
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord-unbound');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `the unbound path is not a failure\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.ok(!/^task progress /m.test(calls), `no task may receive a run-record when no original task is bound\n${calls}`);
+  // The reason is ON stderr: a skipped record has to be visible, never silent.
+  assert.match(res.stderr || '', /run-record: no original task found \(HETERO_FLEET_TASK_ID unset\); offload result not recorded on a task/, combined);
+});
+
+// The record write is FAIL-SOFT by contract: a fleet that refuses it must not change the
+// caller's exit code, its result JSON, or TIP_VERIFY_RESULT_JSON. Driven through the real
+// rail with a fleet stub that refuses ONLY `task progress` — the refusal has to actually
+// fire, or the test proves nothing (a note that never trips the scan would pass either way).
+test('offload run-record is fail-soft: a refused record write leaves the run and its result untouched', { timeout: 90000 }, () => {
+  const dir = mk('offload-runrecord-refused-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, cloneRepo, fleetBin } = fx;
+  env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+  // Every call is recorded, then delegated to the fixture stub — replacing the stub
+  // outright would make the rail answer precondition_failed before it reaches the record.
+  const fleetLog = path.join(dir, 'fleet-rec.log');
+  const fleetFixture = path.join(dir, 'fleet-fixture.sh');
+  fs.copyFileSync(fleetBin, fleetFixture);
+  fs.writeFileSync(fleetBin, `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${fleetLog}"
+if [ "$1 $2" = "task progress" ]; then
+  printf "refused: secret_detected: matched credential pattern 'long_hex_run'\\n" >&2
+  exit 1
+fi
+exec node "${fleetFixture}" "$@"
+`, { mode: 0o755 });
+
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-runrecord-refused', { fleetTask: RR_TICKET });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  // A refused record is a LOGGING GAP, never a lost run: same exit, same committed result,
+  // same sha as the healthy fixture above.
+  assert.strictEqual(res.status, 0, `a refused record must not change the exit code\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
+  // The attempt was made and the failure is visible — swallowed, not silent.
+  const log = fs.existsSync(fleetLog) ? fs.readFileSync(fleetLog, 'utf8') : '';
+  assert.ok(log.includes(`task progress ${RR_TICKET} running [run-record]`),
+    `the run-record must still be ATTEMPTED\n${log}`);
+  assert.match(res.stderr || '', /run-record write on task .* failed/, `the refusal must reach stderr\n${combined}`);
+  // ...and the "wrote" line must NOT claim success on a refused write.
+  assert.doesNotMatch(res.stderr || '', /run-record: wrote task_progress/, combined);
+});
+
+// ── the execution-channel child auto-close (r2, Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG) ──
+// The --parent offload child (and the --root new ctl-gate child) is a CHANNEL: every terminal
+// shape — success, failure, killed, timeout — must end the child and leave ONE result line on
+// the ORIGINAL ticket; no output is still a result (commit=-). The success path records and
+// closes at its own sites; every post-submission refusal funnels through offload_refuse into
+// offload_close_child (record if not already recorded, accept, else reject --abandon).
+
+// (1) the child stopped without committing: the stub child ends in a terminal state with NO
+// receipt pair — the ctl refuses offload_remote_failed, and the funnel must (a) write exactly
+// one run-record with result=refused:offload_remote_failed and commit=- on the ORIGINAL ticket,
+// and (b) close the child: accept is refused (no result was ever reported → not_result_reported)
+// so the close falls back to reject --abandon — the log proves the degradation.
+test('offload close: a child that stopped without output is closed and the original gets one no-output record', { timeout: 90000 }, () => {
+  const dir = mk('offload-close-child-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  delete env.AUTOPILOT_FLEET_TASK;
+  delete env.AUTOPILOT_UPSTREAM_TASK_ID;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-close-child', { fleetTask: RR_TICKET });
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 3, `a terminal child without the receipt pair refuses\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 30000, `the close must not wait out the bound, elapsed=${elapsed}ms`);
+
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  const child = String((parsed.offload || {}).task || '');
+  assert.ok(child, `the refusal JSON must name the child channel task\n${combined}`);
+  // (a) exactly ONE record on the original ticket: the refused result, commit=- (nothing produced).
+  const records = calls.split('\n').filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `the original ticket gets exactly ONE run-record\n${calls}`);
+  const note = records[0].replace(/^task progress \S+ running /, '');
+  assert.match(note, /^\[run-record\] engine=grok\/grok-4\.5 run=\S+ result=refused:offload_remote_failed commit=-( reason=.*)?$/,
+    `the record names the no-output refusal and commit=-\n${note}`);
+  // (b) accept was tried FIRST, then the reject --abandon fallback closed the child.
+  // (The stub logs `task accept <id>` and `task reject <id> <flags>` — match each exactly.)
+  const acceptIdx = calls.search(new RegExp(`^task accept ${child}$`, 'm'));
+  const rejectIdx = calls.search(new RegExp(`^task reject ${child} `, 'm'));
+  assert.ok(acceptIdx >= 0, `the close must try accept first\n${calls}`);
+  assert.ok(rejectIdx >= 0, `accept was refused (no result was ever reported) — the close must fall back to reject --abandon\n${calls}`);
+  assert.ok(acceptIdx < rejectIdx, `accept precedes the reject fallback\n${calls}`);
+  assert.match(calls.slice(rejectIdx).split('\n')[0], /--abandon/, `the fallback is a reject --abandon\n${calls}`);
+});
+
+// (2) the timeout shape: the wait bound expires without the receipt pair (offload_wait_timeout
+// refusal). Driving the full rail to its wait bound is untestable (bound = wall + 300s courier
+// grace + the remote's tip verify), so the funnel is exercised where the timeout refusal is
+// MADE: offload_refuse with the post-submission state, through a fake fleet that refuses accept
+// (not_result_reported) and answers reject. The extracted functions are the rail's own (same
+// style as the ticket-lock helper tests below): a removed funnel line turns this red.
+test('offload close funnel: a wait timeout records commit=- and closes the child accept→reject --abandon', () => {
+  const dir = mk('offload-close-timeout-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'case "$1 $2" in',
+    '  "task accept") printf \'refused: not_result_reported\\n\' >&2; exit 1 ;;',
+    '  "task reject") exit 0 ;;',
+    '  "task progress") exit 0 ;;',
+    'esac',
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID="01M0FF40ADTESTTASK0000000A"',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-timeout"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'offload_refuse "offload_wait_timeout" "offload task 01M0FF40ADTESTTASK0000000A produced no terminal receipt line within its bound; timeout shape"',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'funnel.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin } });
+  // The refusal still exits 3 and prints the refused JSON: the funnel never changes the outcome.
+  assert.strictEqual(run.status, 3, `the timeout refusal must still exit 3\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /"status": "refused", "reason": "offload_wait_timeout"/, `the refusal JSON is untouched\n${run.stdout}`);
+
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  // Exactly ONE record on the original ticket: the timeout refusal, commit=-, and it lands
+  // BEFORE the close (record-then-close is the funnel's order).
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-timeout result=refused:offload_wait_timeout commit=-(\\s+reason=.*)?$`),
+    `the timeout record carries the refusal and commit=-\n${records[0]}`);
+  const acceptIdx = log.findIndex((l) => l === 'task accept 01M0FF40ADTESTTASK0000000A --note dispatch-hetero: offload task 01M0FF40ADTESTTASK0000000A produced no terminal receipt line within its bound; timeout shape');
+  const rejectIdx = log.findIndex((l) => l.startsWith('task reject 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(acceptIdx > records.length - 1 && acceptIdx >= 0, `accept is tried AFTER the record\n${log.join('\n')}`);
+  assert.ok(rejectIdx > acceptIdx, `accept was refused — the close falls back to reject --abandon\n${log.join('\n')}`);
+  assert.match(log[rejectIdx], /--abandon/, `the fallback is a reject --abandon\n${log[rejectIdx]}`);
+  // One close, one record: no second accept/reject/record after the fallback.
+  assert.strictEqual(log.filter((l) => l.startsWith('task reject ')).length, 1, `the child is closed exactly once\n${log.join('\n')}`);
+});
+
+// (2b) the timeout shape THROUGH the real wait: offload_wait_for_task with a controlled
+// short bound (poll 1s, bound 2s) against a task show that never yields a receipt pair,
+// then the offload_run caller pattern (`if ! wait; then offload_refuse offload_wait_timeout`).
+// A funnel test that calls offload_refuse directly would still pass if the wait stopped
+// invoking it — this one pins the wait → refuse → record + close chain end to end.
+test('offload close funnel: a real wait bound expiring records commit=- and closes the child', () => {
+  const dir = mk('offload-close-waittimeout-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_poll_seconds', 'offload_read_outer_timeout', 'offload_wait_for_task',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'case "$1 $2" in',
+    '  "task show") printf \'{"task":{"state":"running","comments":[]}}\' ;;',
+    '  "task accept") printf \'refused: not_result_reported\\n\' >&2; exit 1 ;;',
+    '  "task reject") exit 0 ;;',
+    '  "task progress") exit 0 ;;',
+    'esac',
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID="01M0FF40ADTESTTASK0000000B"',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-waittimeout"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'if ! offload_wait_for_task "$AUTOPILOT_FLEET_BIN" "01M0FF40ADTESTTASK0000000B" 2 "offload_pair"; then',
+    '  offload_refuse "offload_wait_timeout" "offload task 01M0FF40ADTESTTASK0000000B produced no terminal receipt line / [offload:json] ref within its bound (2s); the remote run continues within its own limits"',
+    'fi',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'waittimeout.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin, AUTOPILOT_OFFLOAD_POLL_SECONDS: '1', AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS: '5' } });
+  assert.strictEqual(run.status, 3, `the wait timeout refusal must still exit 3\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /"status": "refused", "reason": "offload_wait_timeout"/, `the refusal JSON is untouched\n${run.stdout}`);
+
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  assert.ok(log.some((l) => l.startsWith('task show ')), `the wait must poll task show\n${log.join('\n')}`);
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE run-record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], new RegExp(`^task progress ${RR_TICKET} running \\[run-record\\] engine=grok/grok-4\\.5 run=r-close-waittimeout result=refused:offload_wait_timeout commit=-(\\s+reason=.*)?$`),
+    `the wait-timeout record carries the refusal and commit=-\n${records[0]}`);
+  const acceptIdx = log.findIndex((l) => l.startsWith('task accept 01M0FF40ADTESTTASK0000000B '));
+  const rejectIdx = log.findIndex((l) => l.startsWith('task reject 01M0FF40ADTESTTASK0000000B '));
+  assert.ok(acceptIdx >= 0 && rejectIdx > acceptIdx, `accept precedes the reject --abandon fallback\n${log.join('\n')}`);
+  assert.match(log[rejectIdx], /--abandon/, `the fallback is a reject --abandon\n${log[rejectIdx]}`);
+  assert.strictEqual(log.filter((l) => l.startsWith('task reject ')).length, 1, `the child is closed exactly once\n${log.join('\n')}`);
+});
+
+// (3) a bound original task that was never dispatched (the dispatch itself failed): the funnel
+// has no child id — it records dispatch_failed on the original and closes nothing. Same
+// function-extraction harness as (2): phase submitted, OFFLOAD_TASK_ID still empty.
+test('offload close funnel: a failed dispatch records dispatch_failed on the original and closes nothing', () => {
+  const dir = mk('offload-close-nodispatch-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const extract = (name) => {
+    const at = src.indexOf(`\n${name}() {`);
+    assert.ok(at >= 0, `the rail carries ${name}`);
+    const end = src.indexOf('\n}\n', at);
+    assert.ok(end > at, `${name} is a whole function`);
+    return src.slice(at + 1, end + 3);
+  };
+  const fns = ['_offload_record_field', 'offload_fleet_bin', 'offload_capture',
+    'offload_run_record', 'offload_close_child', 'offload_refuse'].map(extract).join('\n\n');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fleetLog = path.join(dir, 'fleet-close.log');
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> "${fleetLog}"`,
+    'exit 0',
+  ].join('\n'), { mode: 0o755 });
+  const script = [
+    'set -uo pipefail',
+    fns,
+    '_flat_json_escape() { printf %s "$1"; }',
+    'record_task_fail_line() { :; }',
+    'current_runner_name() { printf grok; }',
+    'OFFLOAD_PHASE="submitted"',
+    'OFFLOAD_TASK_ID=""',
+    'OFFLOAD_RECORD_DONE=""',
+    'OFFLOAD_CHILD_CLOSED=""',
+    'RUNNER="grok"; MODEL="grok-4.5"; BASE=""; BRANCH=""; REPO_ROOT_BRANCH_JSON="null"',
+    `HETERO_FLEET_TASK_ID="${RR_TICKET}"`,
+    'DISPATCH_RUN_ID="r-close-nodispatch"',
+    'OFFLOAD_TARGET="ns/build/courier"; OFFLOAD_TARGET_SOURCE="env"; IS_PI=0; EFFECTIVE_SKILL_MODE="off"; SKILLS_INJECTED_JSON="[]"',
+    'offload_refuse "offload_target_unavailable" "fleet dispatch on ns/build/courier failed (rc=7)"',
+  ].join('\n');
+  const scriptFile = path.join(dir, 'funnel.sh');
+  fs.writeFileSync(scriptFile, script, { mode: 0o755 });
+  const run = cp.spawnSync('bash', [scriptFile], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_FLEET_BIN: fleetBin, FLEET_BIN: fleetBin } });
+  assert.strictEqual(run.status, 3, `the refusal still exits 3\n${run.stdout}\n${run.stderr}`);
+  const log = fs.readFileSync(fleetLog, 'utf8').split('\n').filter(Boolean);
+  const records = log.filter((l) => l.startsWith(`task progress ${RR_TICKET} `));
+  assert.strictEqual(records.length, 1, `exactly ONE dispatch_failed record on ${RR_TICKET}\n${log.join('\n')}`);
+  assert.match(records[0], /result=dispatch_failed commit=-( reason=.*)?$/, `the record is the dispatch failure with commit=-\n${records[0]}`);
+  // No child exists: no accept, no reject — the close is impossible and must not be attempted.
+  assert.ok(!log.some((l) => l.startsWith('task accept ')), `no accept may be attempted without a child id\n${log.join('\n')}`);
+  assert.ok(!log.some((l) => l.startsWith('task reject ')), `no reject may be attempted without a child id\n${log.join('\n')}`);
 });
 
 // (c) large brief: the payload carries a `fleet upload` artifact ref, never a
@@ -1237,6 +1609,116 @@ process.exit(0);
   assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
   // The diverged remote branch is untouched.
   assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-pubdiv'], env), divergedSha, combined);
+});
+
+// ── auto-publish (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0) ──
+// dispatch.js spawns the rail with AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and never passes
+// --publish-branch, so the rail must auto-push a committed branch to origin itself. Unlike
+// the explicit path, a failed auto-push does NOT refuse the receipt: committed stays, the
+// unpublished sha is reported, and the bound task gets a comment.
+
+// A local grok stub so the local rail can actually run (writes a file => a real commit).
+const AUTO_PUBLISH_GROK = `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+fs.writeFileSync(process.cwd() + '/deliverable.txt', 'shipped locally\\n');
+process.exit(0);
+`;
+
+test('auto-publish (entry flag): committed run without --publish-branch pushes origin', { timeout: 90000 }, () => {
+  const dir = mk('offload-apub-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // autoPublish only: NO publishBranch — the rail must decide to push on its own.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apub', { autoPublish: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, false, `a landed push must not be flagged\n${combined}`);
+  // The branch landed on origin at exactly the reported commit.
+  const remoteHead = git(originDir, ['rev-parse', 'refs/heads/feat/offload-apub'], env);
+  assert.strictEqual(remoteHead, parsed.commit, combined);
+});
+
+test('auto-publish (entry flag): push failure keeps committed and comments on the task', { timeout: 90000 }, () => {
+  const dir = mk('offload-apubfail-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, mainRepo, originDir, fleetBin } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // Diverge a same-name branch on origin FIRST: the local run's non-force push is rejected.
+  git(mainRepo, ['checkout', '-q', '-b', 'feat/offload-apubdiv'], env);
+  fs.writeFileSync(path.join(mainRepo, 'diverged.txt'), 'diverged on origin\n');
+  git(mainRepo, ['add', 'diverged.txt'], env);
+  git(mainRepo, ['commit', '-q', '-m', 'diverged'], env);
+  git(mainRepo, ['push', '-q', 'origin', 'refs/heads/feat/offload-apubdiv'], env);
+  git(mainRepo, ['checkout', '-q', 'develop'], env);
+  const divergedSha = git(originDir, ['rev-parse', 'refs/heads/feat/offload-apubdiv'], env);
+
+  // A recording fleet stub: every call's argv is appended to its own log, then the call is
+  // delegated to the fixture stub so the verbs the rail depends on (notably `whoami`, which
+  // answers the ctl-host detection) keep working. Replacing the stub outright would make the
+  // rail answer precondition_failed before it ever reaches the closeout.
+  const fleetLog = path.join(dir, 'fleet-rec.log');
+  const fleetFixture = path.join(dir, 'fleet-fixture.sh');
+  fs.copyFileSync(fleetBin, fleetFixture);
+  fs.writeFileSync(fleetBin, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${fleetLog}"\nexec node "${fleetFixture}" "$@"\n`, { mode: 0o755 });
+
+  const taskId = '01MATM9N9QED9CK59VGQ7T1CK0';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apubdiv', { autoPublish: true, fleetTask: taskId });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  // committed is KEPT (unlike --publish-branch, which refuses): the operator needs the sha.
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, `the unpublished commit must still be reported\n${combined}`);
+  assert.strictEqual(parsed.publish_unpublished, true, `a failed auto-push must be flagged\n${combined}`);
+  // The diverged remote branch is untouched (non-force, no history rewrite).
+  assert.strictEqual(git(originDir, ['rev-parse', 'refs/heads/feat/offload-apubdiv'], env), divergedSha, combined);
+  // The recovery is bound to the task: a comment naming the branch and the sha.
+  const log = fs.existsSync(fleetLog) ? fs.readFileSync(fleetLog, 'utf8') : '';
+  const commentLines = log.split('\n').filter(l => l.startsWith(`task comment ${taskId}`));
+  assert.ok(commentLines.length >= 1, `expected a task comment on ${taskId}\n${log}`);
+  assert.ok(commentLines.some(l => l.includes('有提交未推')), `the comment must say the commit is unpublished\n${commentLines.join('\n')}`);
+  assert.ok(commentLines.some(l => l.includes('feat/offload-apubdiv')), `the comment must name the branch\n${commentLines.join('\n')}`);
+  // Never the push error text or a URL (a configured remote can be credential-bearing).
+  assert.ok(!/rejected|error:|fatal|https?:\/\//i.test(commentLines.join('\n')), `the comment must carry no push error text or URL\n${commentLines.join('\n')}`);
+});
+
+test('auto-publish (entry flag): without the flag a committed run does not push origin', { timeout: 90000 }, () => {
+  const dir = mk('offload-apuboff-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+
+  // No autoPublish and no publishBranch: the pre-existing behaviour (branch stays local).
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apuboff');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, false, combined);
+  const ls = git(originDir, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-apuboff'], env, { allowFail: true, raw: true });
+  assert.notStrictEqual(ls.status, 0, `the branch must NOT reach origin without the flag\n${ls.stdout || ''}`);
+});
+
+test('auto-publish (entry flag): guard refusal marks publish_unpublished without pushing', { timeout: 90000 }, () => {
+  const dir = mk('offload-apubguard-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok' });
+  const { env, cloneRepo, originDir } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), AUTO_PUBLISH_GROK, { mode: 0o755 });
+  // The public-repo guard refuses publication for an internal (public) repo: the run
+  // still commits, but the receipt must say the branch never reached origin.
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-apubguard', { autoPublish: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.publish_unpublished, true, `guard-refused auto-publish must mark publish_unpublished\n${combined}`);
+  const ls = git(originDir, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-apubguard'], env, { allowFail: true, raw: true });
+  assert.notStrictEqual(ls.status, 0, `a public repo must never be pushed\n${ls.stdout || ''}`);
 });
 
 // KR1 negative control: with the target UNSET the dispatch stays local — the current
@@ -2984,6 +3466,25 @@ test('publish public guard: an internal (public) repo is refused on the control 
   assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
 });
 
+test('publish kill switch: AUTOPILOT_DISABLE_PUBLISH_BRANCH refuses on the control rail before any task', { timeout: 90000 }, () => {
+  const dir = mk('pubks-ctl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  // Private registry: only the kill switch can refuse this publication.
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'private');
+  env.AUTOPILOT_DISABLE_PUBLISH_BRANCH = '1';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubks-ctl', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `kill switch must refuse\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_branch_disabled', combined);
+  assert.match(parsed.error || '', /AUTOPILOT_DISABLE_PUBLISH_BRANCH/, `refusal must name the switch\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch with kill switch set\n${calls}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `kill switch must never push\n${combined}`);
+});
+
 test('publish public guard: an internal (public) repo is refused on the local rail before the worktree', { timeout: 90000 }, () => {
   const dir = mk('pubrefuse-local-');
   const fx = setupFixture(dir, { target: null, executor: 'ok', preReceiveCount: true });
@@ -4148,7 +4649,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
     assert.strictEqual(r.doc.status, 'verify_failed', r.all);
     assert.match(r.doc.tip_verify.commands[0].tail, /without a \[ctl-gate\] verdict: offload-intake error: could not check out .*no room/, r.all);
-    assert.deepStrictEqual(fx.children().map((c) => c.state), ['result_reported'], r.all);
+    // r2 (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG): a terminal gate child without a verdict is
+    // CLOSED by the ctl (accept after the intake's own close) and its no_verdict record is
+    // attempted on the ORIGINAL ticket — no longer left result_reported for the hub to chase.
+    assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+    assert.match(r.all, new RegExp(`test-ctl task progress ${WALK_TICKET}`),
+      `the no_verdict record must be attempted on the original ticket\n${r.all}`);
   }
 });
 

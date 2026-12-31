@@ -88,7 +88,34 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
 
   case "$class" in
     retryable_no_commit)
-      # A successful skipped receipt: the fallback belongs to the launcher.
+      # Engine death mid-dispatch (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): when the
+      # implementation engine died on a SIGNAL with no committed tip, the SAME
+      # pipeline swaps once to the next engine and relaunches — the timer is only
+      # a backstop. The swap is a one-shot per lineage (LANE_ENGINE_SWAP_TRIED)
+      # and only local -> codex exists (next_engine: codex -> none). Anything else
+      # — already tried, no successor, or a non-signal death — keeps the old
+      # behavior: a skipped receipt and exit 0 (the launcher owns the retry).
+      _dispatch_rc="${LANE_DISPATCH_RC:-}"
+      _cur_engine=local
+      case "$branch" in
+        impl/q4l-*) _cur_engine=codex ;;
+      esac
+      _next_engine="$(next_engine "$_cur_engine")"
+      if [[ ${LANE_ENGINE_SWAP_TRIED:-0} != 1 ]] && [[ "$_next_engine" == codex ]] \
+         && { [ "$_dispatch_rc" = 137 ] || { [[ "$_dispatch_rc" =~ ^[0-9]+$ ]] && (( _dispatch_rc >= 128 && _dispatch_rc <= 160 )); }; }
+      then
+        case "$branch" in
+          impl/q4l-*) _swap_short="${branch#impl/q4l-}" ;;
+          impl/q-*)   _swap_short="${branch#impl/q-}" ;;
+          *)          _swap_short="${branch#impl/}" ;;
+        esac
+        _swap_short="${_swap_short%-swap1}"
+        [ -n "$_swap_short" ] || _swap_short=swap
+        _swap_line="$(date -u +%FT%TZ) engine-swap $ticket $branch $_cur_engine -> codex attempt=1"
+        echo "$_swap_line" >&2
+        echo "$_swap_line" >> "$STATE/runs/lane.log" 2>/dev/null || true
+        LANE_ENGINE_SWAP_TRIED=1 exec "$BIN/launch.sh" codex "$ticket" "$_swap_short-swap1" "$prepared_brief" "${base:-$BASE}"
+      fi
       write_receipt skipped
       exit 0
       ;;

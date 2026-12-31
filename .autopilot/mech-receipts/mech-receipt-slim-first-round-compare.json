@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-30-slim-first-round-compare.md@13ea44389e3e8ab33b81e024df46db13bf858ef3#slim-first-round-compare",
+  "plan_base_sha": "13ea44389e3e8ab33b81e024df46db13bf858ef3",
+  "trio_artifact": "trio-slim-first-round-compare.json",
+  "pm_ruling": "01MB40HSWC91BE4W9YGV13130W",
+  "note": "PM ruling 01MB40HSWC91BE4W9YGV13130W: one single-seat SHIP-AS-IS review (of a166cc24be03b87f929229e402226df1c9bdbf87) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "slim-first-round-compare",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "a166cc24be03b87f929229e402226df1c9bdbf87",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hard-link protection for both input types, large-sample collection, read-only behavior, regression coverage and mirror consistency; evidence=both script copies compare device and inode alongside realpath, append samples individually while preserving order and skipped counts, and introduce only metadata reads. The regression test checks rejection and unchanged contents through both hard-link names. Supplied validation reports 10 passing tests and successful mirror checks; conclusion=the changes preserve existing comparison behavior and address both identified failure modes without introducing an in-scope correctness or security defect",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-b--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-Y2l1oZ",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "554684ba85d3be0488c33ada6209b3dd4e484eefcc93517da4ddb434ea01146c",
+      "head_sha": "a166cc24be03b87f929229e402226df1c9bdbf87",
+      "read_sha": "a166cc24be03b87f929229e402226df1c9bdbf87",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/slim-first-round-compare.js",
+      "mode": "100644",
+      "before": null,
+      "after": "a2ff8c82742d10070c7a90c9a1058765cbca89aa"
+    }
+  ]
+}

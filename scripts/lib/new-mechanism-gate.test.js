@@ -77,27 +77,34 @@ function gate(ctx, { tip, receipt, planRepo = ctx.planRepo, env = ctx.env, extra
 const planRef = (ctx, id = 'M6') => `pm:plan.md@${ctx.A}#${id}`;
 const withMsg = (ctx, msg) => { const f = path.join(ctx.d, 'msg.txt'); fs.writeFileSync(f, msg); return ['--message-file', f]; };
 
-test('block: new hooks file without Plan', () => {
+test('warn-pass: new hooks file without Plan', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add gate');
   const r = gate(c, { tip });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan'); assert.deepStrictEqual(r.out.files, ['hooks/new-gate.js']);
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/); assert.deepStrictEqual(r.out.files, ['hooks/new-gate.js']);
   const audit = fs.readFileSync(c.env.AUTOPILOT_STOP_AUDIT, 'utf8');
   assert.match(audit, /"gate":"m6-merge-gate"/); assert.match(audit, /hooks\/new-gate\.js/);
 });
 
-test('M6-2: a missing --message-file (git has no MERGE_MSG at pre-merge-commit time) is an empty message, so the gate still blocks, never fail-open', () => {
+test('no_plan_warn positive: missing Plan trailer passes with one stderr warning naming the flagged file', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add gate');
+  const r = gate(c, { tip });
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn');
+  assert.match(r.stderr, /no_plan/); assert.match(r.stderr, /hooks\/new-gate\.js/);
+});
+
+test('M6-2: a missing --message-file (git has no MERGE_MSG at pre-merge-commit time) is an empty message, so the gate warns and passes, never fail-open', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add gate');
   const r = gate(c, { tip, extra: ['--message-file', path.join(c.d, 'no-such-MERGE_MSG')] });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.result, 'block'); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn');
   const ok = gate(c, { tip, extra: withMsg(c, 'merge\n\nPlan: ' + planRef(c) + '\n') });
   assert.notStrictEqual(ok.out.reason, 'gate_error');
 });
 
-test('block: new blocking branch / new auto action in an existing file', () => {
+test('warn-pass: new blocking branch / new auto action in an existing file without Plan', () => {
   const c = mk(); put(c.root, 'hooks/old.js', 'process.exit(0);\nif (bad) process.exit(2);\n'); const tip = commit(c.root, 'b');
-  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan');
+  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan_warn');
   const c2 = mk(); put(c2.root, 'scripts/old.js', 'console.log(1);\nrun("fleet task open x");\n'); const tip2 = commit(c2.root, 'c');
-  const r = gate(c2, { tip: tip2 }); assert.strictEqual(r.out.reason, 'no_plan'); assert.ok(r.out.kinds.c);
+  const r = gate(c2, { tip: tip2 }); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.ok(r.out.kinds.c);
 });
 
 test('pass: unchanged-count edit, comment-only exit mention, and non-managed tests/ change', () => {
@@ -106,12 +113,12 @@ test('pass: unchanged-count edit, comment-only exit mention, and non-managed tes
   const r = gate(c, { tip }); assert.strictEqual(r.code, 0); assert.strictEqual(r.out.reason, 'no_new_mechanism');
 });
 
-test('block: deleting one line of the managed-path config (d), judged by the pre-merge config', () => {
+test('warn-pass: deleting one line of the managed-path config (d), judged by the pre-merge config', () => {
   const c = mk(); put(c.root, 'scripts/lib/managed-paths.json', CFG.replace('"hooks/", ', '')); const tip = commit(c.root, 'drop hooks');
-  const r = gate(c, { tip }); assert.strictEqual(r.code, 1); assert.deepStrictEqual(r.out.kinds.d, ['scripts/lib/managed-paths.json']);
-  // a later file under hooks/ is still judged by the base config, which still manages hooks/
+  const r = gate(c, { tip }); assert.strictEqual(r.code, 0); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.deepStrictEqual(r.out.kinds.d, ['scripts/lib/managed-paths.json']);
+  // a later file under hooks/ is still judged by the base config, which still manages hooks/ (kind a, no_plan_warn)
   put(c.root, 'hooks/sneak.js', 'x\n'); const tip2 = commit(c.root, 'sneak');
-  assert.strictEqual(gate(c, { tip: tip2 }).code, 1);
+  assert.strictEqual(gate(c, { tip: tip2 }).code, 0); assert.strictEqual(gate(c, { tip: tip2 }).out.reason, 'no_plan_warn');
 });
 
 test('pass: Plan + lineage + per-file receipt', () => {
@@ -392,7 +399,7 @@ test('pass: a pure revert', () => {
   const c = mk(); put(c.root, 'hooks/back.js', 'x\n'); const tip = commit(c.root, 'Revert "removed thing"');
   // a mixed range (one revert, one plain commit) is not a revert
   put(c.root, 'hooks/other.js', 'y\n'); const tip2 = commit(c.root, 'plain add');
-  assert.strictEqual(gate(c, { tip: tip2 }).code, 1);
+  assert.strictEqual(gate(c, { tip: tip2 }).code, 0); assert.strictEqual(gate(c, { tip: tip2 }).out.reason, 'no_plan_warn');
   const r = gate(c, { tip }); assert.strictEqual(r.code, 0); assert.strictEqual(r.out.reason, 'revert');
 });
 
@@ -425,17 +432,17 @@ test('base_ref_missing reverse: the empty tree (pre-push base of a root commit) 
   assert.notStrictEqual(out.result, 'fail_open');
 });
 
-test('trunk resolution: repo with only origin/main (no origin/develop) is checked and blocks new mechanism without Plan', () => {
+test('trunk resolution: repo with only origin/main (no origin/develop) is checked and warns on new mechanism without Plan', () => {
   const c = mk();
   const base = sh(c.root, ['rev-parse', 'HEAD']).trim();
   sh(c.root, ['update-ref', 'refs/remotes/origin/main', base]);
   put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
   commit(c.root, 'add hook');
   const r = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--tip', 'HEAD'], { encoding: 'utf8', env: c.env });
-  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   const out = JSON.parse(r.stdout.trim());
-  assert.strictEqual(out.result, 'block');
-  assert.strictEqual(out.reason, 'no_plan');
+  assert.strictEqual(out.result, 'pass');
+  assert.strictEqual(out.reason, 'no_plan_warn');
 });
 
 test('trunk resolution: repo with no trunk refs falls back to fail_open and records notice + audit', () => {
@@ -460,10 +467,10 @@ test('trunk resolution: legacy --base origin/develop caller falls back to origin
   put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n');
   const tip = commit(c.root, 'add hook');
   const blocked = spawnSync('node', [CLI, '--mech-gate', '--repo-root', c.root, '--base', 'origin/develop', '--tip', tip], { encoding: 'utf8', env: c.env });
-  assert.strictEqual(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.strictEqual(blocked.status, 0, blocked.stdout + blocked.stderr);
   const bOut = JSON.parse(blocked.stdout.trim());
-  assert.strictEqual(bOut.result, 'block');
-  assert.strictEqual(bOut.reason, 'no_plan');
+  assert.strictEqual(bOut.result, 'pass');
+  assert.strictEqual(bOut.reason, 'no_plan_warn');
 
   // With valid Plan + receipt via --message-file, message-file is still read after fallback and gate passes
   const ref = planRef(c);
@@ -531,7 +538,7 @@ test('BL-0562 reverse: trailer prefix autopilot: ignores a configured plan repo 
   assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
 });
 
-test('PM ruling M6-1: a registered repo blocks when the plan repo is unreadable; a missing Plan still blocks', () => {
+test('PM ruling M6-1: a registered repo blocks when the plan repo is unreadable; a missing Plan warns and passes', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'add');
   const ref = planRef(c); const receipt = receiptFor(c, tip, ref);
   const missing = path.join(c.d, 'no-such-plan-repo');
@@ -539,7 +546,7 @@ test('PM ruling M6-1: a registered repo blocks when the plan repo is unreadable;
   assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.result, 'block'); assert.strictEqual(r.out.reason, 'plan_repo_unreadable');
   assert.match(r.out.detail, /pm/); assert.match(r.out.detail, /no-such-plan-repo/);
   const r2 = gate(c, { tip, receipt, planRepo: missing, extra: withMsg(c, 'feat: no plan line\n') });
-  assert.strictEqual(r2.code, 1, JSON.stringify(r2));
+  assert.strictEqual(r2.code, 0, JSON.stringify(r2)); assert.strictEqual(r2.out.reason, 'no_plan_warn');
 });
 
 test('autopilot: prefix with the plan inside the gated repo resolves from the root', () => {
@@ -938,19 +945,19 @@ test('relocation: moving a file (low-similarity rename) is log-only', () => {
   assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.reason, 'm6_log_only_relocation');
 });
 
-test('relocation negative control: extract plus a new deny/exit branch still blocks', () => {
+test('relocation negative control: extract plus a new deny/exit branch is not log-only (no_plan_warn)', () => {
   const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
   const base = sh(c.root, ['rev-parse', 'HEAD']);
   put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
   put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\nif (bad) process.exit(2);\nmodule.exports = { a, b };\n");
   const tip = commit(c.root, 'extract lib with deny');
   const r = gate(c, { tip, extra: ['--base', base] });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
-test('relocation negative control: a genuinely new file (no deleted source) still blocks', () => {
+test('relocation negative control: a genuinely new file (no deleted source) is not log-only (no_plan_warn)', () => {
   const c = mk(); put(c.root, 'scripts/lib/fresh.js', LIB_BODY.join('\n') + '\n'); const tip = commit(c.root, 'fresh');
-  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan');
+  assert.strictEqual(gate(c, { tip }).out.reason, 'no_plan_warn');
 });
 
 test('classifyRelocation: pure function verdicts', () => {
@@ -964,14 +971,14 @@ test('classifyRelocation: pure function verdicts', () => {
   assert.strictEqual(classifyRelocation({ newFiles: ['n.js'], kinds, added: { 'n.js': ['exit 1', 'a'] }, removed: ['exit 1', 'a'] }).logOnly, true);
 });
 
-test('relocation negative control: an added "++ x;" line before process.exit(2) does not hide the block path', () => {
+test('relocation negative control: an added "++ x;" line before process.exit(2) is not log-only (no_plan_warn)', () => {
   const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC); commit(c.root, 'seed');
   const base = sh(c.root, ['rev-parse', 'HEAD']);
   put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
   put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + "\n++ x;\nprocess.exit(2);\nmodule.exports = { a, b };\n");
   const tip = commit(c.root, 'extract lib with ++ line then exit');
   const r = gate(c, { tip, extra: ['--base', base] });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
 test('parseDiffLines: content lines that look like ++/-- headers stay content', () => {
@@ -991,17 +998,17 @@ test('test-only: a new scripts/test-*.sh not called by anything is log-only (pas
   assert.match(r.stderr, /source=test-only/);
 });
 
-test('test-only negative control: a new scripts/check-*.sh blocking script is still kind a no_plan', () => {
+test('test-only negative control: a new scripts/check-*.sh blocking script is kind a, not test-only (no_plan_warn, not log-only)', () => {
   const c = mk(); put(c.root, 'scripts/check-thing.sh', '#!/usr/bin/env bash\nexit 1\n'); const tip = commit(c.root, 'add check');
   const r = gate(c, { tip });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
-test('test-only negative control: a test file that a hook/gate script calls still blocks', () => {
+test('test-only negative control: a test file that a hook/gate script calls is not test-only (no_plan_warn)', () => {
   const c = mk(); put(c.root, 'scripts/test-called.sh', '#!/usr/bin/env bash\nexit 1\n');
   put(c.root, 'hooks/pre.sh', '#!/usr/bin/env bash\nbash scripts/test-called.sh\n'); const tip = commit(c.root, 'test wired into hook');
   const r = gate(c, { tip });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
 test('classifyTestOnly: pure function verdicts', () => {
@@ -1032,7 +1039,7 @@ test('test-only: git grep failure (status null / error) is test_only_check_error
   assert.deepStrictEqual(r, { logOnly: false, reason: 'test_only_check_error' });
 });
 
-test('relocation negative control: lines deleted from a test script / doc do not make a new blocking script a relocation', () => {
+test('relocation negative control: lines deleted from a test script / doc do not make a new blocking script a relocation (no_plan_warn)', () => {
   const c = mk();
   put(c.root, 'scripts/test-old.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
   put(c.root, 'docs/x.md', 'echo c\necho d\n'); commit(c.root, 'seed');
@@ -1041,7 +1048,7 @@ test('relocation negative control: lines deleted from a test script / doc do not
   put(c.root, 'scripts/check-new.sh', '#!/bin/sh\nexit 1\nif bad; then exit 1; fi\necho a\necho b\n');
   const tip = commit(c.root, 'new blocker, deletions from test/doc');
   const r = gate(c, { tip, extra: ['--base', base] });
-  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
 test('parseDiffLines: removedByFile attributes deleted lines to their source file', () => {
@@ -1078,13 +1085,13 @@ test('merge of upstream into a branch: files brought in by upstream are not judg
   assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
 });
 
-test('merge of upstream negative control: the branch own new mechanism is still blocked', () => {
+test('merge of upstream negative control: the branch own new mechanism now warns and passes (no_plan_warn)', () => {
   const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
     (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); }, mergeUp);
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
-test('merge of upstream negative control: a mechanism smuggled into the merge itself is still blocked', () => {
+test('merge of upstream negative control: a mechanism smuggled into the merge itself now warns and passes (no_plan_warn)', () => {
   const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
     (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
     (root, env, msg) => {
@@ -1095,14 +1102,14 @@ test('merge of upstream negative control: a mechanism smuggled into the merge it
       fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
       return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...e } });
     });
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
-test('M6 trunk-gated upstream path: feature branch with a new blocking script merged INTO develop is blocked (negative control)', () => {
+test('M6 trunk-gated upstream path: feature branch with a new blocking script merged INTO develop now warns and passes (no_plan_warn)', () => {
   const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
     (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
     (root, env, msg) => { sh(root, ['checkout', '-q', 'develop']); return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env); });
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
 test('M6 trunk-gated upstream path: git merge develop inside a feature branch still passes upstream-brought files', () => {
@@ -1111,21 +1118,21 @@ test('M6 trunk-gated upstream path: git merge develop inside a feature branch st
   assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`);
 });
 
-test('M6 trunk-gated upstream path: feature merged into another feature (not trunk) takes the strict path', () => {
+test('M6 trunk-gated upstream path: feature merged into another feature (not trunk) takes the strict path, now warns and passes (no_plan_warn)', () => {
   const r = upstreamMerge((root) => { put(root, 'hooks/mine.js', 'process.exit(2);\n'); commit(root, 'mine'); },
     (root) => { put(root, 'docs/up.md', 'u\n'); commit(root, 'upstream docs'); },
     (root, env, msg) => {
       sh(root, ['checkout', '-q', '-b', 'feature2', 'develop']); put(root, 'docs/f2.md', 'x\n'); commit(root, 'f2');
       return gitRaw(root, ['merge', '--no-ff', '-m', msg, 'feature'], env);
     });
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
-test('M6 trunk-gated upstream path: unresolvable trunk fails closed to the strict path', () => {
+test('M6 trunk-gated upstream path: unresolvable trunk takes the strict path, now warns and passes (no_plan_warn)', () => {
   const r = upstreamMerge((root) => { put(root, 'docs/mine.md', 'm\n'); commit(root, 'mine'); },
     (root) => { put(root, 'hooks/upstream-new.js', 'process.exit(2);\n'); commit(root, 'upstream adds a hook'); },
     (root, env, msg) => { sh(root, ['config', '--unset', 'autopilot.trunk']); return mergeUp(root, env, msg); });
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
 // ---- fx5: relocation cross-file bypass, unfiltered added, merge-tree exit status ----
@@ -1138,7 +1145,7 @@ test('classifyRelocation: blocking line on an existing (non-new) file rejects th
   assert.strictEqual(r2.logOnly, true);
 });
 
-test('relocation negative control: delete process.exit(2) from one script, add it to an existing hook, extract a lib -> still blocks', () => {
+test('relocation negative control: delete process.exit(2) from one script, add it to an existing hook, extract a lib -> not log-only (no_plan_warn)', () => {
   const c = mk(); put(c.root, 'scripts/ticket.js', OLD_SRC + 'if (bad) process.exit(2);\n'); put(c.root, 'hooks/old-hook.js', 'run();\n'); commit(c.root, 'seed');
   const base = sh(c.root, ['rev-parse', 'HEAD']);
   put(c.root, 'scripts/ticket.js', "const k = 1;\nrun();\n");
@@ -1146,7 +1153,7 @@ test('relocation negative control: delete process.exit(2) from one script, add i
   put(c.root, 'scripts/lib/claim-key.js', LIB_BODY.join('\n') + '\nmodule.exports = { a, b };\n');
   const tip = commit(c.root, 'sneak');
   const r = gate(c, { tip, extra: ['--base', base] });
-  assert.strictEqual(r.code, 1, r.stderr); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0, r.stderr); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
 test('relocation: extract lib + docs mentioning block + a new test is still log-only', () => {
@@ -1185,7 +1192,7 @@ test('M6 merge-tree rc!=0 negative control: conflict-resolved merge smuggling a 
       fs.writeFileSync(path.join(root, '.git', 'MERGE_MSG'), msg);
       return spawnSync(path.join(root, '.githooks/pre-merge-commit'), [], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
     });
-  assert.ok(gateRan(r), `${r.stderr}${r.stdout}`);
+  assert.ok(!gateRan(r), `${r.stderr}${r.stdout}`); assert.strictEqual(r.status, 0, `${r.stderr}${r.stdout}`);
 });
 
 // ---- Fix-of a task that already has a Plan receipt (fix_of_planned) ----
@@ -1245,10 +1252,10 @@ test('fix_of_planned (2c): optional receipt.fleet_task still matches', () => {
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of_planned');
 });
 
-test('fix_of_planned (3): no Fix-of on a new blocking script is still no_plan (negative control)', () => {
+test('fix_of_planned (3): no Fix-of on a new blocking script is not fix_of_planned (no_plan_warn)', () => {
   const { c, tip } = fixOfCtx(PLANNED_ID);
   const r = gate(c, { tip, extra: ['--ledger', path.join(c.d, 'ledger')] });
-  assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn'); assert.match(r.stderr, /no_plan/);
 });
 
 test('fix_of_planned (4): malformed Fix-of (not 26 chars) never matches a receipt', () => {
@@ -1281,17 +1288,17 @@ for (const [name, line] of [
   ['path outside plan dirs', 'Plan-Ref: fleet/src/p.md@0123456'],
   ['dotdot path', 'Plan-Ref: fleet/docs/plans/../../src/p.md@0123456'],
 ]) {
-  test(`plan_ref_external (2) negative: ${name} still no_plan`, () => {
+  test(`plan_ref_external (2) negative: ${name} is not plan_ref_external (no_plan_warn)`, () => {
     const { c, tip, extra } = planRefCtx(line);
     const r = gate(c, { tip, extra });
-    assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
+    assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn');
   });
 }
 
-test('plan_ref_external (3): no trailer unchanged (no_plan)', () => {
+test('plan_ref_external (3): no trailer is no_plan_warn', () => {
   const { c, tip, extra } = planRefCtx(null);
   const r = gate(c, { tip, extra });
-  assert.strictEqual(r.code, 1, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'no_plan');
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.result, 'pass'); assert.strictEqual(r.out.reason, 'no_plan_warn');
 });
 
 // ---- BL-0599 follow-up: a blank Plan: line is judged before the Plan-Ref / Fix-of early returns ----

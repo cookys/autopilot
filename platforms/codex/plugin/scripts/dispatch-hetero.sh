@@ -1,733 +1,5 @@
 #!/usr/bin/env bash
-# dispatch-hetero — heterogeneous implementer dispatch (Claude Code → agy
-# headless) with MANDATORY git-worktree isolation.
-#
-# Why a script (not prose): the safety rails must be impossible to skip.
-# agy has no `--allowedTools`-grade granular allowlist — its
-# `--dangerously-skip-permissions` is all-or-nothing — so mutation work MUST
-# run in a throwaway worktree, never the main checkout. And the agent's
-# self-report is not evidence: this script verifies by artifacts (commit
-# presence, diff stats, tree cleanliness). Empirical basis:
-# references/multi-agent-portability.md § "Verified by Spike (agy 1.0.5
-# headless dispatch, 2026-06-11)".
-#
-# Contract: this script only IMPLEMENTS. Verdict stays at depth 0 — the
-# dispatching session reviews the branch diff (quality-pipeline) before any
-# merge. Committed rounds touching BACKLOG.md or .hippo/ also run
-# scripts/check-backlog-single-writer.js --range <base>..<tip> (hand commits
-# bypass pre-commit hooks, so single-writer drift is boundary_rejected with
-# boundary_code backlog_single_writer). See references/hetero-dispatch.md.
-#
-# BENCH WINDOW: while fleet lock strix-bench-window is ACTIVE, a dispatch that may run on the Strix GPU
-# (runner local, runner auto which can resolve to the local model, or cc-shim / pi with a listed local endpoint) waits
-# (max 50 min, exit 75; the wait line names the lock, its holder and its expiry). A cloud runner (codex, agy,
-# grok, cursor, opencode, kimi, claude-native, qoderclicn) does not query the lock (fleet 01M9BB6PEJ).
-# `--wait-bench-window` (first argument only) runs just that wait; no dispatch.
-#
-# USAGE:
-#   scripts/dispatch-hetero.sh --branch <name> --prompt-file <file>
-#       [--fleet-task <id>]                   # 26-character ULID. Wins over AUTOPILOT_FLEET_TASK,
-#                                             #   AUTOPILOT_UPSTREAM_TASK_ID, and a Fleet-Task line in the brief.
-#                                             #   Passed to fleet-task-ref.js resolve-parent.
-#                                             #   The per-ticket lock is taken on the FINAL resolved ticket
-#                                             #   (after the fill list), before any worktree is created.
-#       [--allow-parallel]                    # bypass the per-ticket implementation lock
-#                                             #   (a second run of the same ticket prints lane_busy and exits 75)
-#                                             #   and the digest:<ticket> fleet lock (the refill-sweep half of
-#                                             #   the same per-ticket lock: refill-sweep only sees the fleet's
-#                                             #   ACTIVE digest:<id> locks, so a direct lane holding no digest
-#                                             #   lock is invisible to it and gets re-dispatched on top of this
-#                                             #   one). Bypassing is the operator's explicit parallel claim.
-#                                             #   Passed to fleet-task-ref.js resolve-parent and pm-check.
-#                                             #   Before any worktree: check-fleet-task-merged.js
-#                                             #   (--repo-root this checkout, --target origin/develop, --json).
-#                                             #   A merged task exits 3 (status refused, reason already_merged)
-#                                             #   unless --allow-merged. Checker failure adds preflight_warning.
-#       [--reclaim]                          # disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK):
-#                                             #   the disk guard then needs only 1 GiB free instead of
-#                                             #   the 20% / 100 GiB rules, so a P0 cleanup ticket still
-#                                             #   dispatches on a nearly full disk. Also inferred from a
-#                                             #   whole line "Reclaim: disk" in the --prompt-file brief.
-#       [--allow-merged]                      # Dispatch a --fleet-task that is already on origin/develop.
-#                                             #   Result JSON includes allow_merged:true.
-#       [--allow-umbrella]                    # 已無作用，保留相容。
-#       [--pin-reason <text>]                 # 1..200 characters, one line; explain an explicit engine pin
-#       [--model <id>]                        # no built-in model. An implementer call with no --runner,
-#                                             # and no pace selection or strict-contract pin, uses runner local
-#                                             # and, when --model is omitted, the routing table's qualified
-#                                             # implementer model (scripts/lib/routing-table.json
-#                                             # roles.implementer.model) on the endpoint that lists it.
-#                                             # --runner grok with
-#                                             # no --model is still grok-4.7 at effort low; --runner codex -> gpt-6.1-terra low,
-#                                             # --runner agy -> the fleet pool default (gemini-helium-low builtin) low (never carbon),
-#                                             # --runner opencode -> opencode-go/beam-free (no variant),
-#                                             # cursor/kimi use broker defaults; other runners REQUIRE --model.
-#                                             # A gemini-flash[-tier] alias still resolves against the live
-#                                             # `agy models` inventory. Explicit --model/--effort always win.
-#       [--runner auto|codex|agy|grok|cc-shim|local|pi|cursor|opencode|kimi|claude-native|qoderclicn] # implementer default (no --runner, no pace selection or contract pin): local only when qwen_local resolves ready and the cn gate allows that seat; otherwise grok-4.7.
-#                                              #   Other roles stay auto: *gpt*/*codex*→codex,
-#                                              #   local: shorthand for cc-shim + --sandbox bwrap + an endpoint that
-#                                              #   is the endpoint whose models/aliases list --model
-#                                              #   (qwen_local when none), or --endpoint when that name is listed
-#                                              #   in scripts/lib/local-sandbox-endpoints.json. An unlisted
-#                                              #   --endpoint is refused (exit 2). A --sandbox other than bwrap
-#                                              #   is a precondition conflict. Result and manifest record runner
-#                                              #   local, resolved_runner cc-shim, and the endpoint actually used
-#                                              #   (the endpoint whose models/aliases list --model, qwen_local when
-#                                              #   none, or the listed --endpoint).
-#                                              #   A local run with no --worktree-parent uses a 0700 per-user directory
-#                                              #   under $XDG_RUNTIME_DIR if set, else ${TMPDIR:-/tmp}, never inside the repo.
-#                                              #   Child env sets ENABLE_TOOL_SEARCH=false, does not set
-#                                              #   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, and sets
-#                                              #   ANTHROPIC_CUSTOM_HEADERS to the caller's existing headers
-#                                              #   plus an x-lane line after them (AUTOPILOT_LANE first; when it
-#                                              #   is unset, a `Lane: <slug>` line in the --prompt-file brief's
-#                                              #   header block — the lines before the first blank one; then the
-#                                              #   seat name; then the account name (id -un) when none of those
-#                                              #   is set). A lane
-#                                              #   that is empty, "." or
-#                                              #   "..", or that contains "/" or any character outside
-#                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
-#                                              #   After the x-lane line an x-fleet-seat line rides when the
-#                                              #   shared seat lib (lib/fleet-task-header.js --seat, the
-#                                              #   dispatch-board-publish.js ownSeatNames order) resolves a seat;
-#                                              #   an unknown seat sends no line (the header is then byte-
-#                                              #   identical to the x-lane-only form). Only the listed-local
-#                                              #   (x-lane) paths send it; external endpoints send neither.
-#                                              #   The check runs once and is reused for the token path and
-#                                              #   the x-lane header. A non-empty file
-#                                              #   $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane> (default
-#                                              #   $HOME/.config/local-llm-gateway/tokens) overrides
-#                                              #   ANTHROPIC_AUTH_TOKEN with its trimmed contents. Result and
-#                                              #   manifest record gateway_token as lane-file, endpoint or
-#                                              #   no_token (registry no_token endpoint: no bearer carried),
-#                                              #   never the token value.
-#                                              #   *grok*/*composer*→grok, no --model→grok, else agy (*qwen*/*qwq* refused; use cc-shim + --endpoint).
-#                                              #   qoderclicn (EXPLICIT only, never auto): Qoder CLI CN.
-#                                              #   Explicit wins (don't rely on name luck).
-#                                              #   grok: default grok-4.7 (effort low); also grok-4.5 (ex-grok-build), grok-composer-2.5-fast
-#                                              #   cc-shim (EXPLICIT only): Claude Code CLI
-#                                              #   driving an Anthropic-compatible endpoint —
-#                                              #   needs ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN
-#                                              #   in env (e.g. MiniMax-M3, GLM-*).
-#                                              #   opencode (EXPLICIT only): OpenCode CLI
-#                                              #   `opencode run` headless; --model is a
-#                                              #   provider/model id from `opencode models`
-#                                              #   (e.g. opencode-go/muse-spark-1.3-contributor).
-#                                              #   kimi: shared Unix-socket broker; pace eligible.
-#                                              #   Default kimi-code/kimi-for-coding; configurable
-#                                              #   model grammar. No model-name auto inference.
-#                                              #   --kimi-bin selects the local CLI fixture seam.
-#                                              #   pi (EXPLICIT only): pi coding agent over RPC
-#                                              #   (duplex supervisor scripts/lib/pi-rpc-run.js;
-#                                              #   provider default minimax via PI_RPC_PROVIDER).
-#                                              #   cursor: broker when present, otherwise local cursor-agent.
-#                                              #   Default composer-2.5. The broker arm takes composer
-#                                              #   models and grok-4.7-low/medium/high; the local
-#                                              #   cursor-agent arm also accepts the full ids from
-#                                              #   scripts/lib/cursor-model.sh.
-#                                              #   Pace may select it; the model-name guard remains.
-#       [--pace-role <role>]                   # override the default implementer quota-selection role.
-#                                              #   No named runner/model: pace-select chooses by quota
-#                                              #   among four cheap seats only (grok-4.7/low,
-#                                              #   gpt-6.1-terra/low, gemini-helium-low/low,
-#                                              #   opencode-go/beam-free/default). Records engine_choice
-#                                              #   + pace_choice; pace_unknown retains the existing default.
-#                                              #   Named seats win and warn at the ceiling. An explicit
-#                                              #   --model/--effort always wins.
-#       [--effort xhigh]                       # reasoning effort (low|medium|high|xhigh|max; unpinned codex/grok/agy→low, opencode→none)
-#       [--endpoint <name>]                    # cc-shim only (also --endpoint=<name>; last one
-#                                              #   wins; @none clears; empty is refused): resolve
-#                                              #   creds via resolve-endpoint.sh
-#                                              #   (AUTOPILOT_ENDPOINT_<NAME>_*) into
-#                                              #   ANTHROPIC_BASE_URL/AUTH_TOKEN; raw env still
-#                                              #   used when omitted (byte-identical)
-#       [--allow-cloud-fallback]               # opt-in to one-shot cloud fallback when --endpoint
-#                                              #   pre-probe is unreachable/busy (also
-#                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
-#                                              #   unavailable endpoints fail closed (exit 1,
-#                                              #   engine_unavailable) without switching to cloud.
-#       LOCAL-BUSY FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
-#                                              #   seat (published list, then in-code endpoints). When
-#                                              #   every local candidate fails or is full (no_free_slot
-#                                              #   / draining) the run switches once off the local seat to
-#                                              #   the published model-pool role_pools.implementer.cloud
-#                                              #   list in its published order (the built-in list when the
-#                                              #   list is unreadable; the source is printed). Every listed
-#                                              #   candidate runs the same executable/endpoint, CN-gate,
-#                                              #   data-class and fresh quota-record checks; any refusal
-#                                              #   records the reason and moves to the next candidate.
-#                                              #   Local candidates are never retried. Each handover is
-#                                              #   recorded in the manifest/result JSON fell_back and on
-#                                              #   stderr with the skipped candidates and reasons. No
-#                                              #   local-slot queue exists, so there is no wait. When no
-#                                              #   candidate can be used: engine_unavailable, exit 1.
-#       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
-#                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
-#                                             #   read-only readback that must not write.
-#       [--sandbox off|bwrap|read-only]        # off: no sandbox. bwrap: cc-shim, or opencode (sealed
-#                                              #   key proxy; any other runner is refused). read-only: --runner codex only, and only together
-#                                              #   with --fleet-readonly (any other runner, or read-only without
-#                                              #   --fleet-readonly, is refused). read-only replaces the worker's
-#                                              #   write bypass with the codex CLI's own policy: the rail
-#                                              #   feature-detects `--sandbox <MODE>` in `codex exec --help` and
-#                                              #   puts `--sandbox read-only` on the argv instead of
-#                                              #   --dangerously-bypass-approvals-and-sandbox (every other
-#                                              #   SANDBOX keeps that flag). The ticket read captures STDOUT
-#                                              #   ONLY, so a fleet stderr warning can never become ticket
-#                                              #   text; a non-zero exit stays precondition_failed. The rail also
-#                                              #   PREFETCHES the ticket outside the worker for BOTH read-only
-#                                              #   seats — a codex seat has no broker socket, and a cc-shim hand
-#                                              #   (explicit --runner cc-shim or --runner local, under --sandbox
-#                                              #   bwrap) gets the same head-of-prompt copy so the worker never
-#                                              #   spends a turn calling fleet — (fleet task show <id>, plus
-#                                              #   fleet task done-when <id> show when that subcommand exists)
-#                                              #   and puts it at the head of the prompt under
-#                                              #   `## 原單內容（派工端預先取得，唯讀）`; a ticket that cannot be
-#                                              #   read is precondition_failed (exit 2) with a "; hint:" line,
-#                                              #   never a dispatch. No config, credential or transcript file is
-#                                              #   read for it.
-#                                              #   bwrap: the worker runs inside bubblewrap with `/` read-only, so a write outside
-#                                              #   the worker's own directories fails BEFORE it lands (EROFS) instead of
-#                                              #   being found afterwards by the main-checkout fingerprint (which still
-#                                              #   runs, second layer). Writable, and nothing else: (1) the worktree,
-#                                              #   (2) this dispatch's own scratch dir (TMPDIR, the throwaway
-#                                              #   CLAUDE_CONFIG_DIR, the result envelope; made and removed per run),
-#                                              #   (3) /dev and /proc as bwrap's minimal device/proc mounts. The real
-#                                              #   ~/.claude and ~/.claude.json are masked, never writable. Network as
-#                                              #   before. Fails closed: no bwrap, bwrap cannot start, or the worktree
-#                                              #   sits inside any repo's working tree => precondition_failed, never a
-#                                              #   silent run without the sandbox. Result JSON + manifest carry
-#                                              #   `sandbox: {mode, writable, denied_writes}`. Default off.
-#                                              #   A local implementer seat (scripts/lib/local-sandbox-endpoints.json,
-#                                              #   today qwen_local) on cc-shim — and on --runner auto, which
-#                                              #   re-resolves to cc-shim when that endpoint is listed — is refused
-#                                              #   at runner resolution, BEFORE resolve-endpoint and before any
-#                                              #   model call, unless this flag is bwrap
-#                                              #   (boundary_code local_implementer_sandbox_required, PM 01M748P8G8).
-#                                              #   Read-only rails are not this script. No unsandboxed fallback.
-#                                              #   The worktree's `.git` gitfile is bound read-only; the rail also
-#                                              #   checks it is unchanged before any git against the worktree
-#                                              #   (else boundary_rejected, worktree_gitfile_tampered), sandbox or not; any nested `.git` below the
-#                                              #   worktree root is refused too (worktree_nested_repo), except under the `.scratch/` engine-scratch
-#                                              #   dir, which the rail removes before the scan; the rail's git runs with fsmonitor and hooksPath off.
-#                                              #   references/hetero-dispatch.md § Write sandbox.
-#       [--worktree-parent <abs dir>]          # place the new worktree under this directory instead of
-#                                              #   <main checkout>/.claude/worktrees (required with --sandbox bwrap
-#                                              #   unless --reuse-worktree, except --runner local, which fills this
-#                                              #   with a 0700 per-user dir outside the repo when the flag is omitted)
-#       [--repo-root <dir>]                    # main repo to fetch the committed candidate branch back into
-#                                              #   (non-force git fetch <clone> refs/heads/<branch>:refs/heads/<branch>;
-#                                              #   never touches HEAD, working tree, checked-out branch, or remotes;
-#                                              #   omitted or equal to clone => skipped, repo_root_branch: null).
-#                                              #   The offload path honors the same contract: the readback fetches
-#                                              #   origin INTO --repo-root and syncs the verified candidate branch
-#                                              #   there (MUST-FIX offload-repo-root).
-#       [env AUTOPILOT_CLONE_POOL_CONFIG <file>]  # clone-pool config (pools[name] with root/source/trunk/size).
-#                                              #   When set together with AUTOPILOT_CLONE_POOL_NAME, every dispatch
-#                                              #   first borrows a fixed clone via `clone-pool.js acquire`; if all
-#                                              #   clones are busy, clone-pool automatically creates an overflow clone.
-#                                              #   The inner run gets --repo-root $CLONE appended when omitted.
-#                                              #   A missing/unreadable/invalid config or pool warns on stderr and
-#                                              #   falls back to the normal dispatch (fail-open).
-#       [env AUTOPILOT_CLONE_POOL_NAME <pool>]   # pool name in AUTOPILOT_CLONE_POOL_CONFIG.
-#       [env AUTOPILOT_CLONE_POOL_OFF=1]         # disable the clone-pool borrow above (no re-exec).
-#       [--context-window off|warn|block]      # pre-dispatch context-window gate (default:
-#                                              #   block; also AUTOPILOT_CONTEXT_WINDOW_GATE).
-#                                              #   Over budget ⇒ fail closed BEFORE the runner
-#                                              #   spawns and before the worktree exists.
-#                                              #   See references/hetero-dispatch.md
-#                                              #   § Context-window gate.
-#       [--skill-mode off|prompt|native|auto]  # skill transport mode (default: off)
-#       [--skill <name>]                       # repeatable skill name (0+)
-#       [--approved-sha <sha>]                 # require base to resolve to this commit
-#       [--base develop]                       # default; a repo without develop falls back to its
-#                                              #   own default branch (origin/HEAD, then main, then master)
-#       [--timeout 9m]                         # wall deadline (default 9m). It kills the worker
-#                                              #   unless --idle-timeout was also passed and progress
-#                                              #   (output bytes or process-tree CPU) is still inside
-#                                              #   that idle window — then one "extend:" line per idle
-#                                              #   window and the run continues until idle or --hard-timeout.
-#                                              #   Local runner with NO limit flags: the wall becomes
-#                                              #   the local hard cap and progress extends past it
-#                                              #   (see --idle-timeout / --hard-timeout below).
-#       [--idle-timeout 5m]                    # no output-byte or process-tree CPU growth for
-#                                              #   this long kills the worker group (default 5m;
-#                                              #   local runner with no limit flags: 5m). Broker
-#                                              #   runs (cursor/kimi via broker) ignore it: the
-#                                              #   client sees no output until the broker replies,
-#                                              #   so only --timeout + 60s grace (or a shorter
-#                                              #   --hard-timeout) ends the run.
-#                                              #   AUTOPILOT_HETERO_SAMPLE_S is the sample period
-#                                              #   (default 15; tests set it lower).
-#       [--hard-timeout 4h]                    # wall cap even while progress continues
-#                                              #   (default 4h, or AUTOPILOT_HETERO_HARD_TIMEOUT;
-#                                              #   local runner with no limit flags: 40m).
-#       [--publish-branch <remote>]             # after status=committed and BEFORE the closeout
-#                                              #   terminal line, non-force push the committed
-#                                              #   candidate branch to <remote>. A same-name remote
-#                                              #   branch that diverged, or a failed push, is a
-#                                              #   refused receipt — committed is never reported
-#                                              #   when the push did not land (plan
-#                                              #   2026-12-20-ctl-dispatch-offload.md P2).
-#       [--gate-rules <file>]                  # claude-native / cc-shim only (any other runner is refused):
-#                                              #   per-turn gate for THIS hand. Mints a fresh session id, arms
-#                                              #   scripts/per-turn-gate-arm.js (gate-verify --check first; nothing
-#                                              #   is written for a bad list) and starts claude with a per-run
-#                                              #   --settings file whose Stop hook is hooks/per-turn-gate.js. The gate
-#                                              #   file and the settings file are removed when the worker ends
-#                                              #   (success, failure, timeout) and by the exit/abort traps. Off unless given.
-#       [--role-kit <dir>]                     # claude-native / cc-shim (including local; any other runner is
-#                                              #   refused): the child
-#                                              #   gets <dir>/role.md as --system-prompt, <dir>/plugin as
-#                                              #   --plugin-dir (when present) and the one-line <dir>/tools
-#                                              #   allowlist as --tools. Validated before anything is created
-#                                              #   (references/hetero-dispatch.md "Role kit"). Off unless given.
-#       [--commit-quiet-secs 120]              # implement stage: stop the runner once the branch has
-#                                              #   advanced past base, the worktree is clean and the log
-#                                              #   has not grown and the agent has no child process for N s (0 disables); ledger note
-#                                              #   ended_after_commit_quiet, status committed
-#       [--needs <a,b>]                        # capabilities this hand requires. Union
-#                                              #   with a brief "Needs:" line. Adds only;
-#                                              #   -name, none, or covering a brief need
-#                                              #   is refused (exit 6, capability_refused)
-#                                              #   before the worktree exists.
-#       [--prefetch-ref <ref>]                 # repeatable. Fetch <ref> from origin into
-#                                              #   the main repo before the worktree.
-#                                              #   A fetch failure exits 6 and does not dispatch.
-#       [--agy-bin agy]                        # alternate binary (test seam)
-#       [--grok-bin grok]                      # alternate binary (test seam)
-#       [--codex-bin codex]                    # alternate/pinned codex (test seam; avoids a
-#                                              #   stale codex earlier in PATH lacking the flag)
-#       [--pi-bin pi]                          # alternate/pinned pi executable (test seam)
-#       [--cursor-bin cursor-agent]            # retained legacy option; refused by the broker
-#       [--opencode-bin opencode]              # alternate/pinned OpenCode CLI (test seam)
-#       [--kimi-bin kimi]                      # explicit local Kimi CLI fixture seam; default broker
-#       [--qoder-bin qoderclicn]               # alternate/pinned Qoder CLI CN (test seam)
-#       [--qoder-config-dir <dir>]             # passed as --config-dir only when set
-#       [--agy-edit-only]                      # agy only: forbid shell and git in the worker turn
-#                                              #   (edit files only; the wrapper commits). Default
-#                                              #   off since 2026-12-09: agy runs a short
-#                                              #   foreground test and its own local git commit
-#                                              #   reliably (4/4, PM 01M9BER2FK). Use it when the
-#                                              #   task would start a long-running or background
-#                                              #   command (a full suite, a server, a watcher).
-#                                              #   Also AUTOPILOT_AGY_EDIT_ONLY=1.
-#       [--no-campaign]                        # ordinary backlog work outside any campaign.
-#                                              #   Under Mission enforce this admits the dispatch
-#                                              #   and records campaign_scope=none_declared plus
-#                                              #   the enforcement_mode seen. Refused together
-#                                              #   with any --campaign-* flag, and refused while
-#                                              #   an active l5/l6 session marker says a campaign
-#                                              #   is in scope for this repo (PM 01M794CK).
-#       [--campaign-contract <path>]            # sealed ICC boundary, prepended to prompt
-#       [--campaign-contract-sha256 <digest>]    # intake-bound digest for private snapshot
-#       [--campaign-seal <path>]                # intake-validated seal, rechecked at leaf admission
-#       [--base-preflight]                      # run the resolved acceptance
-#                                               #   commands at the base before
-#                                               #   dispatching (base_preflight);
-#                                               #   a red base refuses as an
-#                                               #   environment failure. Under
-#                                               #   --strict-contract the
-#                                               #   preflight is explicitly
-#                                               #   skipped (skipped_strict_contract).
-#       [--strict-contract]                     # required together with --contract-file
-#                                               #   Does not run base preflight
-#                                               #   (strict contract has its own
-#                                               #   acceptance checks).
-#       [--contract-file <path>]                # required together with --strict-contract
-#       [--write-scope <comma-separated paths>] # the worker may create or modify ONLY these
-#                                               #   paths. When absent, the scope is derived
-#                                               #   from the --prompt-file brief's
-#                                               #   "SCOPE: You may create or modify ONLY these
-#                                               #   paths: ..." line or a bare "Scope: a, b"
-#                                               #   line (scripts/lib/write-scope.js).
-#                                               #   Neither given: the run is NOT blocked —
-#                                               #   it just logs scope=absent.
-#                                               #   A change outside the scope refuses the
-#                                               #   round: status scope_violation, worktree
-#                                               #   kept (fail closed). Both commit paths are
-#                                               #   checked over the round's base..HEAD diff:
-#                                               #   the wrapper's staged delta before its
-#                                               #   capture commit, and the implementer's own
-#                                               #   committed range in classify_outcome.
-#       [--conformance-intent <path>]           # REQUIRED when the contract carries
-#                                               #   frozen_four_tuple: the round's declared
-#                                               #   intent, gated pre-spawn by
-#                                               #   check-blueprint-conformance.js preflight
-#       [--verify-cmd <shell command>]         # repeatable. Re-run this command at the
-#                                               #   committed tip (bash -c). First source
-#                                               #   that yields a command wins; see
-#                                               #   "Tip verification" below.
-#       [--verify-timeout <seconds>]           # per-command tip-verify timeout (positive
-#                                               #   integer; default 1800). GNU timeout's
-#                                               #   exit 124 is recorded as timeout.
-#       [--no-verify-tip]                      # skip tip verification. Result JSON is
-#                                               #   "tip_verify": "skipped_by_flag".
-#                                               #   Exam/eval dispatches that carry
-#                                               #   their own scoring only; other
-#                                               #   dispatches must not add it.
-#                                               #   Refused together with --verify-cmd.
-#                                               #   Ignored under --strict-contract
-#                                               #   (that path does not emit tip_verify).
-#       [--no-verify-reason <text>]            # advised with --no-verify-tip: why the
-#                                               #   tip is not re-verified (exam/eval
-#                                               #   dispatches that score their own
-#                                               #   output). Recorded as
-#                                               #   "tip_verify_reason" in the result
-#                                               #   JSON and the manifest. Omitting it
-#                                               #   does not refuse: the run goes on
-#                                               #   and records "not_given". A blank
-#                                               #   reason refuses (exit 2) before the
-#                                               #   worktree is built; giving it
-#                                               #   without --no-verify-tip also
-#                                               #   refuses.
-#       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
-#                                               #   suite gates when this host is ctl.
-#                                               #   Wins over FLEET_TRAIN_BUILD_HOST /
-#                                               #   dispatch.train_build_host. Ctl never
-#                                               #   runs those gates locally; missing host
-#                                               #   refuses. No flag re-enables local gates
-#                                               #   on ctl.
-#       [env AUTOPILOT_TIP_VERIFY_REQUIRE=1]   # when no source yields a command,
-#                                               #   refuse before the worker starts
-#                                               #   (the die_precondition text below).
-#                                               #   Unset: a non-empty grace list
-#                                               #   (scripts/lib/tip-verify-grace.json)
-#                                               #   is "tip_verify": "no_source";
-#                                               #   an empty list refuses the same way.
-#       [env AUTOPILOT_TIP_VERIFY_GRACE_FILE]  # test-only path of that grace list.
-#                                               #   Unset reads the file next to
-#                                               #   this script. Not a user knob.
-#       [--keep-worktree]                      # keep worktree even on success
-#       [--sibling-ref-prefix refs/heads/x/]   # repeatable: a ref namespace the CALLER owns
-#                                              #   (e.g. refs/heads/hands/kr1/). Must start with
-#                                              #   refs/heads/ and end with /; refs/heads/ alone
-#                                              #   is refused. The round fingerprint (fleet
-#                                              #   01M788GD) already ignores every other
-#                                              #   refs/heads/*, so two dispatch-hetero runs no
-#                                              #   longer reject each other for each other's
-#                                              #   branches. The flag still drops that namespace
-#                                              #   from whatever is measured (the checkout's
-#                                              #   branch, --base, and — for a caller that leaves
-#                                              #   the scope unset — every ref).
-#       [--sibling-path-prefix <dir>/]         # repeatable: a checkout-relative directory the
-#                                              #   CALLER writes its own rail I/O into (hand
-#                                              #   stderr/result under the checkout, 308-8f).
-#                                              #   Pruned from the fingerprint's stat walk only;
-#                                              #   refs/diffs/config/hooks/index there still
-#                                              #   count. The directory must exist BEFORE the
-#                                              #   round (creating it touches the root mtime).
-#                                              #   Rail I/O should live OUTSIDE the checkout —
-#                                              #   this is the declared exception.
-#       [env AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX / _PATH_PREFIX]  # colon-separated defaults
-#                                              #   for the two flags above, ADDED to whatever the
-#                                              #   CLI gave (never replacing it); a parent rail can
-#                                              #   set these in a hand's environment instead of
-#                                              #   the hand's own prompt having to pass the flag
-#                                              #   (308 BACKLOG #46 — dispatch-foreman.sh sets
-#                                              #   AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX to its
-#                                              #   own hands/<run>/ namespace for every hand).
-#       [--retain-owner <id> --retain-reason <text> --retain-until <epoch>]
-#       [--reuse-worktree <absolute-path>]      # campaign repair: reuse an exact retained
-#       [--resume-on-timeout]                   # depth0-H (c): a timeout that left a clean
-#                                                # candidate commit re-dispatches ONCE on the
-#                                                # same branch from candidate_ref (worktree
-#                                                # HEAD); the final result carries
-#                                                # resumed_from_run + resume_count. A second
-#                                                # timeout is terminal (cap: one resume).
-#       [--reuse-branch]                        # re-dispatch onto a branch the branch owner
-#                                                # already created (ticket-run's round-2 ladder
-#                                                # and timeout re-dispatch; env
-#                                                # AUTOPILOT_HETERO_REUSE_BRANCH=1 also enables
-#                                                # it). The rail attaches a worktree to the
-#                                                # existing branch WITHOUT re-creating it, and
-#                                                # the per-attempt base becomes the branch tip the
-#                                                # previous attempt left, so the wrapper-commit
-#                                                # detection, shortstat and tip_verify judge only
-#                                                # THIS attempt's commits. The content gates
-#                                                # (check-hands-commit, secret scan, disjointness
-#                                                # postcheck, target pre-commit) keep scanning
-#                                                # from the caller's --base, so an inherited
-#                                                # commit never escapes them.
-#                                                # The pre-existing tip is never deleted.
-#                                                # When another worktree holds the branch
-#                                                # checked out, the rail NEVER touches that
-#                                                # checkout: it continues on a NEW branch
-#                                                # `<BRANCH>-c<nonce>` (the nonce is mktemp's
-#                                                # per-call random suffix — a deterministic
-#                                                # -c1/-c2 scan would let two parallel
-#                                                # re-dispatches race the same name),
-#                                                # created at the branch's current tip, and
-#                                                # prints one stderr line naming the holder,
-#                                                # the new branch and the merge-back command.
-#       [--scratch]                             # restricted operators work in a fresh private directory;
-#                                                # captured edits are committed through the disposable worktree
-#       [--exam]                                # (cwd must be an engine-qualify exam repo) synthetic qualification exam only: the CN gate still runs in full on the
-#                                                # brief (tier, scan, template, shingle) but from a fresh empty non-git
-#                                                # directory, because the worker sits in a synthetic exam repo; requires
-#                                                # --source-repo to be a placeholder source (else restricted_operator_exam_real_source)
-#       [--expected-worktree-instance <sha256>] # required identity fence for retained reuse
-#       [--resume-session <uuid>]               # Grok repair: resume the exact prior session
-#   (`--gc`, `--reap-unmarked`, `--yes` and the `stale_reaper_age_days` setting were removed at 3.0.0;
-#    the automatic residue time-points are list-only (`scripts/repo-residue-sweep.js reap --auto --dry-run` via scripts/residue-list-only.js).)
-#   ⏳ TIMEOUT: the implementer run can take MANY minutes. Under Claude Code's Bash tool,
-#   pass a generous `timeout` — the 120s tool default SIGTERMs long runs (exit 143). Persist
-#   once with BASH_DEFAULT_TIMEOUT_MS (and BASH_MAX_TIMEOUT_MS) in ~/.claude/settings.json `env`.
-#
-# OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
-# stdout — keeps the JSON parseable):
-#   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "no_matching_test" | "verify_env_error" | "verify_inconclusive" | "capability_refused" | "secret_in_diff" | "scope_violation",
-#     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
-#     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (the routing-table implementer endpoint when none), or the listed --endpoint>",   # only when --runner local
-#     "gateway_token": "lane-file"|"endpoint"|"no_token",   # only when --runner local; which auth source won (no_token = registry no_token endpoint, no bearer), never the secret
-#     "containment": "...", "contained": true|false,  # teardown-hygiene provenance
-#     "branch": "...", "base": "...", "commit": "...|null",
-#     "files_changed": N, "insertions": N, "deletions": N,
-#     "worktree": "...|null", "agent_log": "..." , "error": "...|null",
-#     "timed_out": true|false, "timeout_enforced": true|false,
-#     "timeout_kind": "idle"|"hard"            # only when this rail killed the worker
-#     "candidate_ref": "<sha>|null"            # worktree HEAD when it moved past base, on a kill
-#     "killed_at": {"elapsed_s": N, "last_progress_s_ago": N, "signal": "idle"|"hard"}
-#     "timeout_source": "caller"|"contract_wall"|"caller_within_wall"
-#       (when present; caller = no-contract --timeout, caller_within_wall = within
-#        a Mission contract wall, contract_wall = contract-supplied). The run
-#        manifest additionally uses default for an unenforced run.
-#     "idle_timeout_seconds": N, "idle_timeout_source": "flag"|"default_local"|"env"|"default"|"broker_disabled",
-#     "hard_timeout_seconds": N, "hard_timeout_source": "flag"|"default_local"|"env"|"default"|"broker"
-#       (the limits actually adopted; default_local = the local runner's progress-based
-#        defaults. One stderr line records the same three: "watch limits: idle=… hard=… wall=…".)
-#     "skill_mode_effective": "...", "skills_injected": [...],
-#     "orphan_worktree": "...|null",           # non-null iff remove failed and dir remains
-#     "repo_root_branch": "<branch>|null",     # on status=committed: branch fetched back to --repo-root, else null
-#     "repo_root_branch_error": "..." }        # only when fetching back to --repo-root failed (e.g. non-fast-forward)
-#     "no_op_kind": "already_equivalent"|"refused"|"unclassified"   # only when status=no_op
-#
-# OUTCOME states (the no-commit case is split by HOW the worker ended so a legit
-# no-op task is not confused with a stalled/paused one — see
-# references/hetero-dispatch.md § "Outcome states"):
-#   committed          — new commit + clean tree + agent exit 0 → success.
-#   dirty              — new commit but tree left uncommitted-dirty → failure.
-#   no_op              — exit 0, no new commit → agent legitimately judged
-#                        nothing was needed; NOT a failure of the dispatch.
-#                        error_category agent_declined + agent_last_message
-#                        (<= 500 chars); log text is not classified.
-#                        The JSON also carries no_op_kind (only on no_op):
-#                        already_equivalent (sealed zero-diff receipt, or the
-#                        worker marked NO_OP: already_equivalent in its evidence
-#                        notes / last message), refused (the worker marked
-#                        NO_OP: refused — it declined or judged the task wrong),
-#                        unclassified (neither marker found).
-#   question_suspected — timeout or non-zero exit, no new commit → worker likely
-#                        paused on a clarifying question (auto-approve does NOT
-#                        silence the model's own question — see
-#                        references/blind-dispatch.md § "Clarifying questions
-#                        survive auto-approve") or otherwise stalled.
-#   CLI-agnostic: reuses the git read + the already-captured AGENT_EXIT, adds
-#   ZERO stream parsing.
-#
-# EXIT: 0 = committed (new commit + clean tree + agent exit 0; the worktree is KEPT until
-#           the merge (post-merge hook / repo-residue-sweep) or the lane's own end
-#           (lane-pipe/after-run.sh, closeout --phase lane-end) removes it; the result
-#           JSON carries "kept": true, "path": <worktree>; no_op / no-commit outcomes
-#           still remove it at closeout. Fleet 01MA5P31X7ZBGZS5WVABSE8FGR), or
-#           verify_timeout (same commit, clean tree and agent exit 0, but a
-#           tip-verify command timed out: the work landed and the check was cut
-#           short, so the run is not a failure. Commit and worktree are KEPT),
-#           or one of no_matching_test / verify_env_error / verify_inconclusive
-#           (same commit, clean tree and agent exit 0, and every red tip-verify
-#           command proves nothing about the commit — no test maps to the
-#           change, the environment never ran the test, or the base is red the
-#           same way. Same shape as verify_timeout: exit 0, commit and worktree
-#           KEPT, "unverified": {kind, line} rides the result JSON.)
-#       1 = ran but did not yield a reviewable clean commit — one of: failure,
-#           dirty, no_op, question_suspected, secret_in_diff, scope_violation (worktree KEPT for inspection — clean up
-#           with `git worktree remove`)
-#           A kept worktree's marker carries `retention_reason=<token>` and
-#           `retention_expires_at=<now + residue.lease_hours (default 72 h)>` (also on boundary_rejected,
-#           main_checkout_mutated and the detach-forced keep); an explicit --keep-worktree lease keeps its own
-#           expiry. repo-residue-sweep.js reap --auto reads these.
-#       2 = precondition failure (nothing was created)
-#       6 = capability refusal (nothing was created)
-#       75 = lane_busy: the ticket/digest lock is held by another live dispatch
-#           (temporary, retryable later; nothing was created). Same 75 as the
-#           bench-window / rc-alarm "temporarily unavailable" exits — callers
-#           must judge lane_busy by the result JSON status, never by rc alone.
-#       3 = verify_failed (a commit exists and the tree was clean and the agent
-#           exited 0, but a tip-verify command exited non-zero, or moved HEAD or
-#           refs/heads/<branch> off the committed sha).
-#           Distinct from 0. The commit stays on the branch for inspection and
-#           the worktree is kept. Not a success. A command that TIMED OUT is not
-#           this: it is verify_timeout, exit 0. A red that proves nothing about
-#           the commit (every red command classified by lib/tip-verify-verdict.js)
-#           is one of no_matching_test / verify_env_error / verify_inconclusive,
-#           exit 0.
-#
-# Tip verification (default on; --strict-contract does not use this path and
-# does not emit tip_verify):
-# After the rail commits the worker's edits, and only on the path that would
-# otherwise be status committed, each command is re-run at that commit. The
-# worker's own "green" is not evidence (ADR-0001).
-#
-# Command source, first that yields at least one command:
-#   1. every --verify-cmd <shell command>, in flag order (source "flag");
-#   2. the brief (--prompt-file) ## Acceptance section (source "brief");
-#   3. the consuming checkout's .claude/quality-gate-config.md:
-#      ## Tip Verify Command when that section yields a command, else
-#      ## Test Command (source "repo_config"), via
-#      scripts/lib/tip-verify-repo-default.js. ## Tip Verify Command is the
-#      narrower affected-range command; ## Test Command is the full suite. A
-#      section that parses to no command never masks the other one.
-#   4. none. AUTOPILOT_TIP_VERIFY_REQUIRE=1 refuses before the worker starts
-#      (die_precondition, naming --verify-cmd, ## Acceptance, and ## Test Command).
-#      Otherwise, if scripts/lib/tip-verify-grace.json has a non-empty repos
-#      list, one stderr line is printed before the worker starts:
-#      dispatch-hetero: tip verify: <repo> has no default test command; add a fenced bash block under ## Test Command in .claude/quality-gate-config.md (or a fenced block under ## Acceptance in the brief); the tip is not re-verified
-#      <repo> is the basename of `git remote get-url origin` minus a trailing
-#      .git, else the toplevel directory basename. TIP_VERIFY_SKIP is set and
-#      the result is tip_verify:"no_source" (no commands run). An empty grace
-#      list refuses with the same die_precondition text.
-#      AUTOPILOT_TIP_VERIFY_GRACE_FILE is a test-only path override of the grace
-#      list (unset reads the file next to this script; not a user knob).
-#      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
-#      (no commands run). Exam/eval dispatches that carry their own scoring
-#      only; other dispatches must not add it. --no-verify-tip advises
-#      --no-verify-reason <text> naming why the tip is not re-verified; the
-#      reason is recorded as "tip_verify_reason" next to tip_verify in the
-#      result JSON and the manifest. Omitting it passes and records
-#      "not_given"; a blank reason still refuses (exit 2).
-#      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
-#      dispatch.tip_verify=skip (nested under "dispatch" in
-#      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
-#      tip verification when no --verify-cmd is given, records
-#      tip_verify:"skipped_by_host" and prints one stderr line. An explicit
-#      --verify-cmd still runs. Any other value behaves as unset.
-#
-# Acceptance extraction (deterministic; the original brief, before skill-pack):
-#   put acceptance commands in a fenced block under ## Acceptance.
-#   The section is the lines after a line matching ^## Acceptance[[:space:]]*$
-#   until the next line matching ^##[[:space:]] or EOF. A longer heading
-#   (## Acceptance criteria) does not open the section.
-#   Only lines inside a fenced code block directly under that heading are
-#   commands. The opener is a trimmed line ``` or ```bash or ```sh; any other
-#   ``` line toggles a non-command fence. Inline code in prose is ignored.
-#   A fenced line containing a <word> placeholder (<[A-Za-z_][A-Za-z0-9_-]*>)
-#   fails extraction with a precondition error naming that line, before the
-#   worker starts. Other fenced lines are kept when, after trim, they are
-#   non-empty, do not start with #, and the first whitespace-separated token
-#   is executable-looking: it starts with ./ or ../ or /, OR it matches
-#   ^[A-Za-z][A-Za-z0-9_+-]*$ (no dot, so tip_verify.status is not a command;
-#   true, false, sleep, bash, cargo, npm, node, make, pytest, go, env,
-#   timeout match). Kept text is the trimmed line, in document order.
-#   ## Test Command: lines after ^## Test Command[[:space:]]*$ until the next
-#   ^##[[:space:]] or EOF. Read by scripts/lib/tip-verify-repo-default.js.
-#   A command counts only inside a fenced code block
-#   (a line whose trim starts with ``` opens or closes it; ```bash and ```sh
-#   count, other languages do not) or when the whole trimmed line is one
-#   inline span `...`. It must pass the same executable-looking check and
-#   contain no <word> placeholder (a <[A-Za-z_][A-Za-z0-9_-]*> token). Anything
-#   else is not a repo_config source. Prose and a numbered step with an inline
-#   span are not commands. A placeholder here is skipped, not a precondition.
-#
-# Run: `timeout <secs> bash -c <cmd>` in the dispatch worktree, stdin from
-# /dev/null, environment without AUTOPILOT_SESSION_ID. --verify-timeout is a
-# positive integer (default 1800). GNU timeout exit 124, or a spawn error
-# ETIMEDOUT, is tip_verify status "timeout" (a command that itself exits 124
-# is also recorded as timeout). Any other non-zero rc is "fail" unless
-# baseline comparison accepts it. A spawn
-# error other than ETIMEDOUT or ENOENT is "fail" and is decided before the
-# exit status; that error's code is included in the command tail. stdout and
-# stderr are kept up to 64 MiB (maxBuffer). All commands
-# are recorded. If any command times out, tip_verify.status is "timeout"; else
-# if any rc is non-zero and was not baseline-accepted, "fail"; else "pass".
-# Every command also sees the affected range of this dispatch, so a repo can
-# scope its own command instead of running the whole suite at every tip:
-#   AUTOPILOT_TIP_VERIFY_BASE         this path's diff base sha (DIFF_BASE_SHA)
-#   AUTOPILOT_TIP_VERIFY_HEAD         the committed tip sha (HEAD_SHA)
-#   AUTOPILOT_TIP_VERIFY_CHANGED_FILE path of a temp file, one changed path per
-#                                     line for `git diff --name-only <base>..<head>`
-#                                     (empty file when the diff cannot be read).
-# None of the three is a gate: a command that ignores them runs what it always
-# ran. They are exported only for the tip-verify commands.
-# A missing `timeout` binary is
-# fail with rc 127. After each command, `git -C <worktree> rev-parse HEAD` and
-# `git -C <worktree> rev-parse --verify refs/heads/<branch>` must both still
-# equal the committed sha. If either differs, that command is "fail" (rc 1
-# when the command itself exited 0) and its tail names the command, the
-# expected sha, and both observed shas. A moved tip is not baseline-compared.
-# Untracked or modified files left by the command are not a failure.
-# Baseline comparison: a normal non-zero exit (not timeout, spawn error,
-# signal, or a moved tip) is re-run with the same env and timeout in a
-# temporary detached worktree of DIFF_BASE_SHA, created under mktemp and
-# always removed with `git worktree remove --force`. Failing-case ids come
-# from the full ANSI-stripped stdout+stderr. Shapes, with durations
-# stripped: `not ok N - name` (drop N; also drop a TAP directive
-# `# TODO`, `# SKIP`, or `# time=`); `FAIL: name`;
-# `FAIL [suite] message`; `--- FAIL: Name (0.01s)`; `test x ... FAILED`;
-# `FAILED path::name - msg`; a line starting with ✖ ✗ × ✘ or ❌. Summary
-# lines are not ids (`N passed, M failed`, `test result: FAILED`,
-# `FAILED (failures=N)`), including a summary after a `FAIL [suite] `
-# prefix. Accepted only when the tip id set is non-empty,
-# the base run exited normally with the same rc, no id occurs more
-# times on the tip than on the base, every crash signature on the tip is
-# covered by the base, and summary lines are not fewer on the tip with a
-# total failed count that is not higher. Crash signatures are ANSI-stripped
-# stdout+stderr lines matching Segmentation fault, core dumped,
-# Bus error, Illegal instruction, Floating point exception,
-# Traceback (most recent call last), panic:, panicked at, a JS `Error: `
-# or `Uncaught ` line, bash `: line N:` (command not found, syntax error,
-# or unbound variable), syntax error, Aborted, Killed, or out of memory.
-# Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
-# already parsed as a failing-case id is not a signature. Summary lines are
-# `N passed, M failed`, including after `FAIL [suite] `, or
-# `PASS [suite] N assertions` (zero failed). A changed pass
-# count alone stays accepted. The baseline object adds "unnamed": short
-# reason strings, empty when none. Otherwise, including no parsable ids
-# or any error creating or running the base, the command stays a failure.
-# An accepted command counts as passed for tip_verify status and keeps its
-# real rc and tail. Each compared command records
-# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed, note?}.
-# Accepted baselines include note `基線原本 N 紅`, counting base_reds.
-# When the base worktree cannot be created, or the base run does not exit
-# normally, baseline is still recorded with base_rc null, base_reds [],
-# new_reds equal to tip_reds, accepted false, and a short error string.
-# Result JSON, when this path runs:
-#   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
-#     "source": "flag"|"brief"|"repo_config",
-#     "commands": [ { "cmd", "rc", "duration_s", "tail", "baseline"? } ] }
-#   tail is the last 40 lines of stdout followed by stderr (one trailing empty
-#   line from a final newline is dropped). duration_s is integer seconds.
-#   When no source yields a command and the grace list is non-empty,
-#   "tip_verify" is the string "no_source" (not an object). An empty grace
-#   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
-#   that carry their own scoring only; other dispatches must not add it); the
-#   advised --no-verify-reason <text> rides next to it as the string
-#   "tip_verify_reason" ("not_given" when the reason is omitted; absent on
-#   every run that does not skip); a
-#   host setting
-#   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
-#   --verify-cmd) sets "skipped_by_host".
-# A non-zero rc that baseline comparison did not accept → dispatch status
-# verify_failed, exit 3 — unless scripts/lib/tip-verify-verdict.js classifies every
-# red command as proving nothing about the commit (no_matching_test, env_error,
-# inconclusive): then the status is that kind with exit 0, like verify_timeout.
-# A timeout instead → dispatch status verify_timeout,
-# error_category "environment", exit 0: the commit already landed and the tree
-# is clean, so a slow verification is the environment's fault, not the work's.
-# The commit and the worktree are kept on both paths.
-# no_source is neither verify_failed nor verify_timeout.
-# The same write_manifest that stamps final_status records compact
-# "tip_verify" (the object's status pass|fail|timeout, the string
-# no_source|skipped_by_flag, or null when this path never computed one),
-# "tip_verify_source" (flag|brief|repo_config, else null), and
-# "tip_verify_baseline" (array of {cmd, rc, base_rc, tip_reds, base_reds,
-# new_reds, accepted, unnamed, note?, error?} for each compared command,
-# or null when nothing was compared). Values come from masked result JSON.
-# Source is null for no_source, skipped_by_flag, and when tip verify was
-# not computed. Command tails stay in the result JSON.
-
+# dispatch-hetero — heterogeneous implementer dispatch。完整合約與參數說明見 references/dispatch-hetero-header.md；一般派工用 node scripts/dispatch.js <單號> <任務書> <大小>.
 set -uo pipefail
 # Every claude child below runs with user settings out of the loop (and the worker spawn
 # is `env -i`), so the account-level "disable auto-update" never applies; without this a
@@ -1696,6 +968,7 @@ OFFLOAD_TARGET=""          # resolved target seat address (ns/courier/member); e
 OFFLOAD_TARGET_SOURCE=""   # "env" | "config" | "" (where the target came from; provenance only)
 OFFLOAD_RESOLVED=0         # 1 once offload_resolve_target has run (idempotent guard)
 PUBLISH_BRANCH=""          # --publish-branch <remote>: non-force push the committed branch here before the closeout line
+AUTO_PUBLISH_UNPUBLISHED="" # 1 once auto_publish_committed() failed to push the entry-owned branch (emit reports publish_unpublished)
 GATE_HOST=""               # --gate-host <seat>: ctl tip-verify/suite gates run on this build-host seat
 # offload payload / artifact scratch path, reaped by cleanup (every mktemp here carries its own rm -f on success and every failure path)
 OFFLOAD_TMP_FILE=""
@@ -2294,53 +1567,7 @@ target_release_step() {
   return 0
 }
 
-# ============================ lane closeout hook (plan 2026-12-18-lane-launch.md) ============================
-# One call per ACCEPTED attempt, after the result JSON and the branch sync are final and BEFORE
-# the EXIT cleanup releases the ticket/digest locks. Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB.
-# Contract (plan § 介面：dispatcher 收尾鉤子):
-#   - the hook is a SINGLE executable, never run through a shell:
-#       cmd <impl-json-abs-path> <branch> <ticket>   (empty ticket = empty-string argument)
-#   - env: LANE_IMPL_JSON LANE_BRANCH LANE_TICKET LANE_DISPATCH_RC LANE_REPO_ROOT LANE_HETERO_CLONE
-#     LANE_PREPARED_BRIEF LANE_BASE_SHA LANE_TICKET_RUN LANE_RECEIPT LANE_RUN_ID LANE_ATTEMPT_ID
-#     LANE_ATTEMPT_CLASS — all paths absolute and validated. LANE_REPO_ROOT is the absolute
-#     intake repo (--repo-root) and LANE_HETERO_CLONE the absolute dispatch clone (main
-#     checkout): both frozen at flag validation into the admission snapshot (distinct required;
-#     no live fallback, MUST-FIX lane-repo-root-unspecified) and carried on the receipt.
-#   - the stdout JSON and the exit code stay the DISPATCH result only: a hook failure, timeout or
-#     crash NEVER rewrites them. The hook's own outcome lands in the atomic receipt
-#     <runs>/<run_id>/<attempt_id>/after-run.json with an independent closeout_rc.
-#   - early refusals (lane_busy, die_precondition, die_probe_unavailable, capability_refused,
-#     blocked) never call the hook. A NON-FINAL redispatch re-exec never calls it either: the
-#     mid-run attempt is not the accepted attempt (item 4). MUST-FIX reexec-closeout-owner: a
-#     marker process that reaches a classified FINAL result IS the final process (the re-exec
-#     chain replaces it) and DOES call the hook — the old unconditional skip lost that receipt.
-#   - a signal that interrupted the attempt suppresses the hook call (unknown receipt, resources
-#     kept); the run+attempt lock and the receipt dedup make the call once-per-attempt even
-#     across a crashed-caller retry.
-# ADMISSION: the ticket lock is taken NON-BLOCKING (flock -n): a held lock is a refusal shape —
-# one lane_busy JSON on stdout, exit 75, before any worktree or receipt exists, and cleanup()
-# never calls the hook on that path (the exit-75 happens before the locks are taken; the hook's
-# own guards keep it hook-free and receipt-free as a second layer). An attempt that WAS
-# accepted (the ticket lock held, the run identity final) and is then interrupted by a
-# catchable signal — worktree exists, impl JSON may not — is the plan's unknown verdict: the
-# cleanup-pass guard below creates the attempt tree and lands the unknown receipt.
-#
-# PLACEMENT: cleanup() releases the digest/ticket locks FIRST, THEN calls
-# lane_after_run_hook (MUST-FIX self-lock-still-fails): the hook's fix-round
-# re-dispatch probes this ticket with flock -n, and the lock lives on the open
-# descriptor — a hook called while the descriptor is still held would meet the
-# attempt's own lock. cleanup() is the one process-wide exit funnel: it fires after
-# the inline path's final emit, after the detached parent relays the child's result,
-# and on every early exit and signal path (the re-trapped INT/TERM/HUP traps all
-# `exit`, and exit runs the EXIT trap). That gives one call site with NO hook call on
-# lane_busy (exit 75 happens before the locks are
-# taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
-# says early refusals never call the hook), or on a NON-FINAL redispatch re-exec
-# (AFTER_RUN_REEXEC=1 with no classified outcome; MUST-FIX reexec-closeout-owner).
-# The detached child calls the hook itself after its result + exit sidecar are durable and sets
-# AFTER_RUN_DONE=1, so the parent's cleanup pass (which also sources the state file) skips; a
-# child that died before that point leaves the receipt absent and the parent's cleanup writes
-# the plan's crash-without-receipt unknown verdict — never an auto-rerun.
+# 設計說明見 references/dispatch-hetero-notes.md（# ============================ lane clos）
 
 _lane_hook_state_dir() { # <runs>/<run_id>/<attempt_id>
   local runs="${LANE_RUNS_DIR:-}"
@@ -3095,6 +2322,10 @@ cleanup() {
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
+  # Stale sandbox scratch under /tmp (dispatch-hetero-{sandbox,ocseal,examseal}-*) left by
+  # runs whose TMPDIR later fell back home-private: sweep only this uid's real dirs with no
+  # process cwd inside. Best-effort, never fails EXIT.
+  [ -n "${SELF_DIR:-}" ] && node "$SELF_DIR/lib/runtime-paths.js" reap-stale-sandbox-tmpdirs /tmp >/dev/null 2>&1 || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
@@ -3607,6 +2838,63 @@ remove_own_worktree_after_release() {
   return 0
 }
 
+# preserve_committed_in_main_repo — Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79:
+# _dispatch_archive_remove writes refs/archive/dispatch/<run_id> into the tree's OWN
+# common dir; when the tree belongs to a throwaway clone, its commits die with the
+# clone and a committed-but-unpushed run was lost the moment the tree was removed
+# (01MAW5KD 17cdfd8cf7, 01MB00Q4 864e90cd4159). Called right before the tree is
+# removed, it proves the archived commit is readable in the MAIN repo. Main repo
+# resolution: REPO_ROOT (--repo-root), then MAIN_CHECKOUT, IDENTITY_REPO_ROOT,
+# CONSUMING_REPO_ROOT — the first that resolves a common dir; none resolvable is a
+# failure. When the main repo shares the tree's common dir it verifies in place
+# (the object is a commit and the archive ref — or refs/autopilot-preserved/<sha> —
+# resolves to the sha). When the common dirs differ it fetches ONLY the archive ref
+# from the tree's own path into a local refs/autopilot-preserved/<sha> of the main
+# repo (sync_branch_to_repo_root's fetch guard set, file transport only) and
+# verifies the fetch landed. Nothing is ever pushed to any remote. Fail-closed:
+# any failure sets _DISPATCH_REMOVE_REASON=commit_unreadable_in_main_repo and the
+# tree is KEPT, never removed.
+# $1 = worktree path  $2 = commit sha (the archive ref's tip)  $3 = archive ref  $4 = the tree's common dir
+preserve_committed_in_main_repo() {
+  local wt="$1" commit="$2" ref="$3" wt_common="$4"
+  local main="" main_common="" main_src="" wt_src="" resolved=""
+  # Clear the object-store env too: an inherited GIT_OBJECT_DIRECTORY /
+  # GIT_ALTERNATE_OBJECT_DIRECTORIES (e.g. pointing at the disposable tree's
+  # objects) would let fetch/verification "succeed" against objects outside
+  # the main repo's own store, then the tree removal would lose the commit.
+  local -a penv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
+  _DISPATCH_REMOVE_REASON=commit_unreadable_in_main_repo
+  [ -n "$commit" ] && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ -n "$wt_common" ] || return 1
+  for main in "${REPO_ROOT:-}" "${MAIN_CHECKOUT:-}" "${IDENTITY_REPO_ROOT:-}" "${CONSUMING_REPO_ROOT:-}"; do
+    [ -n "$main" ] || continue
+    main_common="$(_repo_root_common_git_dir "$main")" && break
+    main_common=""
+  done
+  [ -n "$main_common" ] || return 1
+  if [ "$main_common" = "$wt_common" ]; then
+    # Same object store: the archive ref already lives in the main repo.
+    [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+    resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "$ref^{commit}" 2>/dev/null)" || resolved=""
+    if [ "$resolved" != "$commit" ]; then
+      resolved="$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" || resolved=""
+    fi
+    [ "$resolved" = "$commit" ] || return 1
+    return 0
+  fi
+  # Separate clones: pull ONLY the archive ref into a local ref of the main repo.
+  main_src="$(cd "$main" 2>/dev/null && pwd -P)" || main_src="$main_common"
+  wt_src="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_src="$wt"
+  "${penv[@]}" \
+    GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+    git -C "$main" -c protocol.file.allow=always -c core.fsmonitor=false -c gc.auto=0 \
+    fetch --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head \
+    "$wt_src" "$ref:refs/autopilot-preserved/${commit}" >/dev/null 2>&1 || return 1
+  [ "$("${penv[@]}" git -C "$main" cat-file -t "$commit" 2>/dev/null)" = "commit" ] || return 1
+  [ "$("${penv[@]}" git -C "$main" rev-parse --verify "refs/autopilot-preserved/${commit}^{commit}" 2>/dev/null)" = "$commit" ] || return 1
+  return 0
+}
+
 _dispatch_archive_remove() {
   local wt="$1" run_id="$2" head dirty common index tree commit ref
   _DISPATCH_REMOVE_REASON=archive_failed
@@ -3638,6 +2926,10 @@ _dispatch_archive_remove() {
   git -C "$wt" update-ref "$ref" "$commit" || return 1
   [ "$(git -C "$wt" rev-parse --verify "$ref" 2>/dev/null)" = "$commit" ] || return 1
   common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  # Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79: the archive ref lives in THIS tree's
+  # common dir; before the tree goes, prove the archived commit is readable in the
+  # main repo (a throwaway clone's commits die with the clone). Failure keeps it.
+  preserve_committed_in_main_repo "$wt" "$commit" "$ref" "$common" || return 1
   _DISPATCH_REMOVE_REASON=remove_failed
   git --git-dir="$common" worktree remove --force "$wt" || return 1
   WORKTREE_ARCHIVE_REF="$ref"
@@ -4256,6 +3548,11 @@ emit() { # status commit files ins del worktree error
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
   local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
   local worktree_removed_json="false" worktree_archive_ref_json="null" worktree_archive_commit_json="null"
+  # publish_unpublished (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0): the entry auto-push could not
+  # land. The receipt still says committed (the operator recovers the sha), so this boolean is
+  # the only machine-readable signal that the branch never reached origin.
+  local publish_unpublished_json="false"
+  [ "${AUTO_PUBLISH_UNPUBLISHED:-}" = "1" ] && publish_unpublished_json="true"
   [ "${WORKTREE_COLLAPSE_REASON:-}" = removed ] && worktree_removed_json=true
   [ -z "${WORKTREE_ARCHIVE_REF:-}" ] || worktree_archive_ref_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_REF")\""
   [ -z "${WORKTREE_ARCHIVE_COMMIT:-}" ] || worktree_archive_commit_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_COMMIT")\""
@@ -4657,7 +3954,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix$verdict_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}, \"publish_unpublished\": ${publish_unpublished_json}$(reviewer_booking_fields)")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -9269,7 +8566,10 @@ if [ -n "$_dc_task" ] && [ -n "${PROMPT_FILE:-}" ] && [ -f "$PROMPT_FILE" ]; the
   if [ -n "$ITEM_KEY" ] && ! dispatch_is_review_class; then
     _dc_cap="$(node -e 'const dc=require(process.argv[1]); const loaded=require(process.argv[2]).loadModelPool({env:process.env}); const max=dc.maxAttempts({repo:dc.resolveRepo(process.env),poolDoc:loaded.doc}); const n=dc.countRealFailures(process.argv[3], process.env); if(max!=null && n>=max){process.stdout.write("BLOCKED:"+n);}else{process.stdout.write("");}' "$SELF_DIR/lib/dispatch-config.js" "$SELF_DIR/lib/model-pool.js" "$ITEM_KEY" 2>/dev/null || true)"
     if [[ "$_dc_cap" == BLOCKED:* ]]; then
-      die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，請拆單或改寫後換標題"
+      # The cap still dies as precondition_failed (this rail's own ceiling), but the
+      # message names the redispatch: the dispatch entry reads the status and retries
+      # on the next engine, carrying this reason into the new question (01MB34Q1 item 1).
+      die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，換下一顆引擎重派（原因記在新題目）"
     fi
   fi
 fi
@@ -10106,41 +9406,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   # means "never ours" (the lane_busy refusal above exits before reaching here).
   _ticket_lock_owner_pid="$$"
 fi
-# digest_self_held_check <lock-list-json> <ticket> <this-run-id> <runs-dir> [seat-ids]
-# Splits a self-held digest:<ticket> (the pre-acquire `lock list` row that says mine:true,
-# or whose holder equals one of the newline-separated seat identity candidates in $5 —
-# the 12-24 rows carry the seat address as holder while mine stays session-relative) into
-# the two cases the acquire answer cannot tell apart:
-#   rc 0 — proceed: no self-held row, no live foreign run, or the runs dir is
-#          unreadable (degrade; never invent a refusal from a missing read).
-#          With a self-held row whose run is DEAD (no live pid, manifest terminal)
-#          the scan prints `self-dead <expires_at>` and the caller sets
-#          DIGEST_SELF_DEAD_LOCK=1: the name is ours but its run ended without
-#          releasing (lane locklk1-1224), so the caller releases the stale name and
-#          re-acquires instead of trusting a same-member refresh that the hub may
-#          refuse. 12-24 locklk2 tightening: `self-dead` additionally requires the
-#          lock to be PROVABLY the one that dead run took — the row carries
-#          expires_at (this lane acquires with a fixed --ttl 86400, so the take
-#          time is derivable), a terminal manifest whose start..end window covers
-#          that take time (120 s slack) and whose recorded process is gone, no
-#          same-ticket manifest unreadable or without an end record, and the row's
-#          member (when it names one) equal to this seat's identity — mine/holder
-#          can resolve at courier level, a sibling seat must not be steamrolled.
-#          Anything short of that prints nothing: no takeover, the acquire
-#          decides — the same fail-closed lane_busy as before.
-#          DIGEST_SELF_DEAD_EXPIRES_AT carries JSON.stringify(expires_at) so the
-#          caller can re-verify the same original string or number before releasing.
-#   rc 10 — refuse: a *.manifest.json in the runs dir names this ticket, a
-#          different run_id, is non-terminal (ended_at and final_status both
-#          empty) and its pid is alive (kill -0, EPERM = alive — the same
-#          liveness judgment dispatch-refill.sh's live_running_run uses).
-#          10, not 1: a node error also exits 1, and the caller must never
-#          read a broken check as a busy lock.
-#          DIGEST_SELF_BUSY_RUN / _PID / _HOLDER are set for the refusal.
-# The lock list itself is parsed with the same tolerant scan the refusal
-# branch below uses (JSONL rows or one array), then the runs-dir scan is
-# skipped when there is no self-held row, so foreign holders and a missing
-# fleet answer keep their existing behaviour.
+# 設計說明見 references/dispatch-hetero-notes.md（# digest_self_held_check <lock-list-json）
 DIGEST_SELF_BUSY_RUN="" DIGEST_SELF_BUSY_PID="" DIGEST_SELF_BUSY_HOLDER=""
 DIGEST_SELF_DEAD_LOCK=0 DIGEST_SELF_DEAD_EXPIRES_AT=""
 # _digest_seat_id_candidates <fleet-bin> — this seat's identity strings for the takeover
@@ -10568,14 +9834,14 @@ elif declare -F dispatch_size_value >/dev/null 2>&1; then
 fi
 # Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): --size wins, then the
 # task book (the brief header the resolver just read), then the task ticket. When nothing
-# names one, the record says "unknown" with one stderr line — the dispatch itself is never
-# blocked, and the hub-facing sends below keep the empty value (the hub only takes XS|S|M|L|XL).
+# names one, the size falls back to S with one stderr line — the dispatch itself is never
+# blocked, and S is always a hub-valid value.
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
 fi
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
-  DISPATCH_SIZE_VALUE="unknown"
-  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; recording size=unknown" >&2
+  DISPATCH_SIZE_VALUE="S"
+  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; falling back to size=S" >&2
 fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"
@@ -13549,6 +12815,12 @@ ctl_require_gate_host_before_worker() {
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
   local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
+  # This gate child is a separate execution channel from any offload_run in the same
+  # process: reset the close/record funnel state so a prior run's flags never suppress
+  # this gate's record or close (same reset as the offload_run entry).
+  OFFLOAD_RECORD_DONE=""
+  OFFLOAD_CHILD_CLOSED=""
+  OFFLOAD_CORRECTION_DONE=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -13666,6 +12938,12 @@ process.stdout.write(JSON.stringify({
   offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new --size XS "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
+    # The gate channel never opened: no child to close, but the 代跑 attempt is recorded on
+    # the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, and the
+    # JSON/printf below stay untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch failed (rc=${rc})"
+    fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -13688,6 +12966,11 @@ process.stdin.on("end", () => {
   }
 });' 2>/dev/null)" || task_id=""
   if [ -z "$task_id" ]; then
+    # No child id: nothing to close, but a bound original task still gets the dispatch_failed
+    # record (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, JSON below untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "ctl gate dispatch returned no task id"
+    fi
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
@@ -13706,6 +12989,11 @@ process.stdin.on("end", () => {
     # Terminal state without a verdict, or 3 consecutive unreadable reads:
     # a failure whose tail carries the remote's reason / first fleet error —
     # never a pass, never a local fallback.
+    # The gate channel is over: close the child and leave the no_verdict record on the
+    # ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2) — fail-soft, the return below
+    # and the JSON stay untouched.
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
     printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2
@@ -13714,6 +13002,10 @@ process.stdin.on("end", () => {
     return 1
   fi
   if [ "$_gate_rc" -ne 0 ]; then
+    # Wait bound expired or the result could not be read: the child channel is over too —
+    # close it and record the timeout on the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "timeout" "-" "ctl gate wait ended without a readable result${OFFLOAD_WAIT_ERROR:+: ${OFFLOAD_WAIT_ERROR}}"
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -13723,6 +13015,10 @@ process.stdin.on("end", () => {
   gate_rc="${CTL_GATE_RC:-}"
   [ -z "$gate_rc" ] || offload_accept_child "$fleet_bin" "$task_id"
   if [ -z "$gate_rc" ]; then
+    # Readable wait, no [ctl-gate] rc verdict: the child is closed (it already ended) and the
+    # no_verdict record lands on the ORIGINAL task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2).
+    offload_close_child "$fleet_bin" "$task_id" "${HETERO_FLEET_TASK_ID:-}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "no_verdict" "-" "ctl gate ended without a verdict"
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
@@ -13731,10 +13027,26 @@ process.stdin.on("end", () => {
   if [ "$gate_rc" -eq 0 ]; then
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
+    # The gate verdict is a 代跑 result too: record it on the ORIGINAL task (the child is
+    # the executor channel). Fail-soft — the record never touches the return code or
+    # TIP_VERIFY_RESULT_JSON above. Only the two DECIDED exits record; the fail-closed
+    # returns above (bundle upload / dispatch / unreadable) keep their JSON untouched.
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" \
+        "${DISPATCH_RUN_ID:-unknown}" "gate_pass" "${HEAD_SHA:--}" "$task_id"
+    else
+      printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); ctl gate result not recorded on a task\n' >&2
+    fi
     return 0
   fi
   TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    offload_run_record "${HETERO_FLEET_TASK_ID}" "ctl-gate/${host}" \
+      "${DISPATCH_RUN_ID:-unknown}" "gate_fail_${gate_rc}" "${HEAD_SHA:--}" "$task_id"
+  else
+    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); ctl gate result not recorded on a task\n' >&2
+  fi
   return 1
 }
 
@@ -14434,114 +13746,7 @@ if [ "$BRANCH_REUSE" -eq -1 ]; then
   die_precondition "AUTOPILOT_HETERO_REUSE_BRANCH must be 1 or 0 (got: ${AUTOPILOT_HETERO_REUSE_BRANCH})"
 fi
 
-# ============================ offload to the build host (plan 2026-12-20-ctl-dispatch-offload.md P2) ============================
-# Two roles, one mechanism:
-#
-# (a) EARLY OFFLOAD BRANCH (control host): when a target seat is resolved (env
-#     FLEET_TRAIN_BUILD_HOST > operator config dispatch.train_build_host, through
-#     scripts/lib/offload-target.js — a set-but-malformed value is a hard error, never
-#     treated as unset), the dispatch does NOT run locally. This branch runs BEFORE any
-#     local side effect: no mktemp scratch, no resolve-repo-placement.js (which mkdirs
-#     .claude/worktrees), no branch, no runner. It builds a structured payload, sends it
-#     to the target seat as a fleet task, polls `fleet task show` (bounded, see
-#     offload_wait_for_task) for the executor's
-#     `[offload:json] <ref>` comment on that task, reads this round's terminal receipt
-#     line `[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->` from the same
-#     task, fetches the candidate branch back from origin WITHOUT force, asserts the
-#     fetched head EQUALS this round's receipt sha (a branch fast-forwarded by another
-#     round after the receipt line is NOT this round's result — fail closed),
-#     re-derives commit stats locally (invariant 2: verify by artifacts, never by
-#     self-report), fetches the complete result JSON via `fleet fetch <ref>`, and prints
-#     the standard result JSON plus an appended `offload` provenance block. Existing
-#     result-JSON fields are never removed or renamed (KR3). An unreachable target is
-#     refused (`offload_target_unavailable`) — never a silent local fallback.
-#
-# (b) --publish-branch <remote> (EXECUTING host): after status=committed and BEFORE the
-#     closeout terminal line, the committed candidate branch is pushed to <remote>
-#     WITHOUT force. A diverged same-name remote branch or a push failure is a refused
-#     receipt — committed is never reported when the push did not land.
-#
-# Payload JSON shape (the build-host intake adapter implements against this; field names
-# and types are the contract — plan §4 P2):
-#   {
-#     "schema": 1,                          // int; payload shape version
-#     "kind": "hetero_dispatch",             // string; intake discriminator
-#     "task": "<ULID>|null",                 // the caller's fleet task this dispatch was for (null when none resolved)
-#     "run_id": "<id>|null",                 // string|null; this round's DISPATCH_RUN_ID — the executor MUST echo it on the
-#                                            //   terminal receipt line so the ctl can bind the artifact to this run
-#     "branch": "<name>",                    // string; candidate branch the run must create/attach
-#     "base": "<ref>",                       // string; base ref (post-resolution, e.g. origin/develop)
-#     "base_sha": "<sha>",                   // string; resolved base commit sha
-#     "runner": "<name>",                    // string; runner as resolved so far ("auto" stays "auto" — the target host resolves it).
-#                                            //   With an endpoint, only "cc-shim" and the local rail spelling "local" are
-#                                            //   accepted, and the runner travels as the user gave it
-#     "endpoint": "<name>|null",             // string|null; --endpoint as given, NAME only (never a URL). The executor
-#                                            //   judges the name against ITS OWN local-endpoint registry
-#     "local_only": <bool>,                  // boolean; true exactly when an endpoint was given ("this endpoint must be
-#                                            //   a local endpoint on the executor host")
-#     "model": "<id>|null",                  // string|null; --model as given (null = not given)
-#     "effort": "<level>|null",              // string|null; --effort as given (null = not given)
-#     "size": "<XS|S|M|L|XL>|null",          // string|null; size as given (null = not given)
-#     "timeouts": {                          // object; watch limits the executor should adopt
-#       "wall": "<spec>",                    // string; --timeout as given (default "9m" when not given)
-#       "idle": "<spec>",                    // string; --idle-timeout as given (default "5m")
-#       "hard": "<spec>|null"                // string|null; --hard-timeout as given
-#     },
-#     "wall_seconds": N,                     // int; the ctl-side watch upper bound (contract wall when a strict contract
-#                                            //   named one, else the normalized wall timeout) — the offload wait upper bound
-#     "brief": "<text>",                     // string; the brief text, INLINE only when <= 60000 bytes
-#     "brief_ref": "<sha256>|null",          // string|null; `fleet upload` artifact ref when the brief is larger than 60000 bytes
-#                                            //   (never a truncated body — invariant 4: contract is the prompt)
-#     "publish_branch": "<remote>|null"      // string|null; --publish-branch as given (the executor pushes the committed
-#                                            //   branch here before its closeout terminal line). The controller validated
-#                                            //   the remote's EFFECTIVE PUSH destinations against origin on the control
-#                                            //   host, but the executor's checkout may differ: the intake adapter must
-#                                            //   re-check that `git push <remote>`'s effective destination (pushurl(s)
-#                                            //   when defined, else the fetch URL) resolves to the same repository as
-#                                            //   origin before pushing, and refuse (refused receipt) when it does not.
-#     "repo": "<origin url>"                 // string; this clone's origin url with any user:password userinfo
-#                                            //   stripped ("" when there is no origin). The intake uses it only to locate
-#                                            //   a same-named clone under OFFLOAD_INTAKE_CLONE_ROOTS when its cwd is
-#                                            //   another repo; absent on payloads from older senders.
-#   }
-# The task is SENT with `fleet dispatch <target> [flags] <text>` — the only task-creating
-# verb the fleet CLI actually ships (`fleet task create` does NOT exist: the real CLI
-# answers `usage: fleet task list` and exits non-zero, which is how the
-# offload_target_unavailable red path was first hit on live). The body rides as the
-# positional <text> (`fleet dispatch --help`: no --body-file, no stdin): the first line is
-# the title and the payload JSON is the LAST line of the task text, one line, verbatim
-# (JSON.stringify; the inline brief is capped at 60000 bytes precisely so the text stays
-# inside the OS per-argument limit).
-# The executor answers on the SAME task: a terminal line `[dispatch:<role>] <run_id>
-# <status> sha=<sha> log=<path|->` first, then one comment `[offload:json] <ref>` whose
-# ref is the `fleet upload` artifact of the COMPLETE result JSON (a committed result
-# byte-for-byte as the rail wrote it; a non-committed result is normalized to the
-# frozen contract shape before upload — branch/commit null, error kept verbatim;
-# refused/failed results carry no branch, so the artifact is the
-# only complete-result channel for them).
-#
-# RECEIVING END — scripts/offload-intake.js (the build-host intake adapter; the
-# existing scripts/lane-pipe intake supports none of this contract, so the build-host
-# lane drives the adapter, not the raw task text). The adapter does, for one fleet
-# task id:
-#   1. `fleet task show <id> --json`; the payload JSON is the LAST line of the task
-#      text (schema 1; kind "hetero_dispatch" or "hetero_ctl_gate") — a mismatching
-#      schema/kind, a missing required field, or a payload whose repo is not a known
-#      clone on this host is DECLINED (reason written on the task, exit 2; nothing is
-#      run and the adapter never clones a repo itself);
-#   2. runs scripts/dispatch-hetero.sh with the payload's fields as the corresponding
-#      rail flags (--branch, --runner, --model, --effort, --timeout, --idle-timeout,
-#      --hard-timeout, --publish-branch, --run-id, …), writing payload.brief (or the
-#      fleet-fetched brief_ref artifact) to a prompt file for --prompt-file; unknown
-#      payload fields are ignored, never spliced into the command line;
-#   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
-#      the SAME task — the terminal receipt line FIRST, then the `[offload:json] <ref>` line, both as
-#      comments (the progress field is replaced by the next report), then the close.
-#      A ctl also reads the receipt from the progress field: older intakes put it there.
-#      For the gate kind instead (no rail): a throwaway worktree of payload.commit,
-#      payload.commands in order, then the `[ctl-gate] rc=<n>` comment FIRST, the
-#      intake's own terminal line after, and the worktree removed.
-# Usage, exit codes and seams: the adapter's header; test: scripts/offload-intake.test.sh.
+# 設計說明見 references/dispatch-hetero-notes.md（# ============================ offload t）
 
 offload_fleet_bin() {
   local b="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -14562,6 +13767,91 @@ offload_capture() {
   OFFLOAD_CAP_ERR="$(cat "$errf" 2>/dev/null || true)"
   rm -f "$outf" "$errf"
   return "$rc"
+}
+
+# offload_run_record — stamp the a-代跑 result on the ORIGINAL fleet task (stopgap B).
+# The child task at the offload / ctl-gate sites is the EXECUTOR channel: offload-intake.js
+# reads `fleet task show <child>` and answers there, so the dispatch itself stays. What was
+# missing is the record — a 代跑 result used to live only on the child, invisible on the
+# ticket the run was ordered from. One note, no newlines:
+#   fleet task progress <original_id> running "[run-record] engine=<e> run=<r> result=<s> commit=<sha|->"
+# $1 original task id  $2 engine  $3 run id  $4 result  $5 commit sha ("" → "-")  $6 child task id
+# FAIL-SOFT BY CONTRACT: the write is timeout-capped and every failure is swallowed, and
+# this function ALWAYS returns 0. A record failure must never change a caller's return code
+# or TIP_VERIFY_RESULT_JSON (a lost record is a logging gap; a failed dispatch is a lost run).
+#
+# Every field goes through _offload_record_field FIRST. fleet refuses ANY task write whose
+# text carries a 32+ hex run (secret_detected / 'long_hex_run' — the same rule lib/fleet-task.js
+# shortHex exists for, and a receipt sha is 40 hex), so an uncut note would be refused every
+# single time: the record would look wired and never land. Same cut as shortHex — a 32+ hex run
+# becomes its first 16 chars. The 26-char ULID task id is a separate argv and never touched.
+_offload_record_field() {
+  local v="$1" out="" rest="$1"
+  while [[ "$rest" =~ ^([^0-9a-fA-F]*)([0-9a-fA-F]{32,})(.*)$ ]]; do
+    out+="${BASH_REMATCH[1]}${BASH_REMATCH[2]:0:16}"
+    rest="${BASH_REMATCH[3]}"
+  done
+  printf '%s%s' "$out" "$rest"
+}
+offload_run_record() {
+  local task="${1:-}" engine="${2:-unknown}" run="${3:-unknown}" result="${4:-unknown}"
+  local commit="${5:--}" child="${6:-}" reason="${7:-}"
+  [ -n "$task" ] || return 0
+  { [ -n "$commit" ] && [ "$commit" != "-" ]; } || commit="-"
+  local note
+  note="[run-record] engine=$(_offload_record_field "$engine") run=$(_offload_record_field "$run") result=$(_offload_record_field "$result") commit=$(_offload_record_field "$commit")"
+  [ -n "$reason" ] && note="$note reason=$(_offload_record_field "$reason")"
+  note="$(printf '%s' "$note" | tr -d '\n\r' | cut -c1-500)"
+  local fleet_bin="" rc=0
+  fleet_bin="$(offload_fleet_bin)"
+  offload_capture timeout 30 "$fleet_bin" task progress "$task" running "$note" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'dispatch-hetero: warn: run-record write on task %s failed (rc=%s): %s\n' "$task" "$rc" \
+      "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+    return 0
+  fi
+  printf 'dispatch-hetero: run-record: wrote task_progress on original task %s; child task %s kept as executor channel\n' \
+    "$task" "${child:-<none>}" >&2
+  return 0
+}
+
+# offload_close_child — close the EXECUTION-CHANNEL child task (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2):
+# the --parent offload task and the --root new ctl-gate task are channels, not work tickets. Every
+# terminal shape — success, failure, killed, timeout, refusal — must end the child and leave ONE
+# result line on the ORIGINAL task, so the hub's open count and the patrol never chase a channel
+# that is over; a run with no output is still recorded (commit=-).
+#   $1 fleet binary  $2 child id ('' = nothing to close)  $3 original task id ('' = unbound)
+#   $4 engine  $5 run id  $6 result  $7 commit sha ('' or a non-sha records as "-")  $8 reason
+# FAIL-SOFT BY CONTRACT: every fleet call is timeout-capped, every failure is swallowed, and this
+# ALWAYS returns 0 — an uncloseable child is a hub-side residue with one stderr line, never a
+# changed run outcome (same fail-soft contract as offload_run_record above). The run-record is
+# written HERE only when it was not already written at the success record point
+# (OFFLOAD_RECORD_DONE=1); OFFLOAD_CHILD_CLOSED caps the close at once per run (both are reset
+# at the offload_run entry).
+offload_close_child() { # $1 fleet bin  $2 child id  $3 original id  $4 engine  $5 run  $6 result  $7 commit  $8 reason
+  local fleet_bin="$1" child="${2:-}" original="${3:-}" engine="${4:-unknown}" run="${5:-unknown}"
+  local result="${6:-unknown}" commit="${7:-}" reason="${8:-}"
+  local rc=0
+  if [ -n "$original" ] && [ "${OFFLOAD_RECORD_DONE:-0}" != "1" ]; then
+    offload_run_record "$original" "$engine" "$run" "$result" "$commit" "$child" "$reason"
+    OFFLOAD_RECORD_DONE=1
+  fi
+  [ -n "$child" ] || return 0
+  [ "${OFFLOAD_CHILD_CLOSED:-0}" = "1" ] && return 0
+  OFFLOAD_CHILD_CLOSED=1
+  offload_capture timeout 30 "$fleet_bin" task accept "$child" --note "dispatch-hetero: $reason" || rc=$?
+  # already_accepted may surface on either stream (same two-stream check as offload_accept_child).
+  if [ "$rc" -eq 0 ] || printf '%s' "${OFFLOAD_CAP_ERR:-}${OFFLOAD_CAP_OUT:-}" | grep -q already_accepted; then
+    return 0
+  fi
+  # accept refused (not_result_reported or older build host): the channel is over either way —
+  # reject --abandon is the documented close for a task the requester will never report.
+  rc=0
+  offload_capture timeout 30 "$fleet_bin" task reject "$child" --abandon --note "dispatch-hetero: $reason" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  printf 'dispatch-hetero: warn: 執行通道子單 %s 沒有收掉（accept 後 reject --abandon 也失敗 rc=%s）：%s\n' "$child" "$rc" \
+    "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+  return 0
 }
 
 # Resolve the offload target seat through scripts/lib/offload-target.js (env > config >
@@ -15438,6 +14728,11 @@ process.stdout.write(out + "\n");
 offload_validate_publish_destination() { # $1 = remote name (already dash-checked at the parser)
   local remote="${1:-}"
   [ -n "$remote" ] || return 0
+  # Kill switch (01MATMAXSK): refuse before any task is created, mirroring the
+  # local-rail preflight and the publish_candidate_branch choke point.
+  case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true|on|yes) offload_refuse "publish_branch_disabled" "--publish-branch ${remote} is refused: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; drop --publish-branch and the result comes back as a bundle" ;;
+  esac
   # Public-repo publication guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN): a repo classified
   # public (internal), or unregistered with a github.com destination, never gains remote
   # activity — refused here BEFORE any task is created, the same gate the local rail runs
@@ -15488,6 +14783,32 @@ offload_refuse() { # $1 reason  $2 detail
   local phase="${OFFLOAD_PHASE:-send}"
   local task_json="null"
   [ -n "${OFFLOAD_TASK_ID:-}" ] && task_json="\"$(_flat_json_escape "$OFFLOAD_TASK_ID")\""
+  # Execution-channel close funnel (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2): after
+  # submission, EVERY refusal is a terminal shape for the child channel — the success path
+  # records and closes at its own sites, and every post-submission refusal lands HERE, before
+  # the JSON and the exit 3. One run-record on the ORIGINAL task (offload_close_child honors
+  # OFFLOAD_RECORD_DONE, so a refusal after the success record point never double-records),
+  # the child closed accept → reject --abandon, or — when no task id was ever obtained
+  # (dispatch failed / no id) — a dispatch_failed record only, no close (there is no child).
+  # With no original task the child still closes: the channel is over either way, and
+  # offload_close_child with an empty original records nothing. fail-soft by contract:
+  # the funnel never changes this run's outcome.
+  if [ "$phase" != "send" ] && [ "${OFFLOAD_CHILD_CLOSED:-0}" != "1" ] \
+    && { [ -n "${HETERO_FLEET_TASK_ID:-}" ] || [ -n "${OFFLOAD_TASK_ID:-}" ]; }; then
+    local _cl_engine="${RUNNER:-local}/${MODEL:-unknown}" _cl_bin
+    _cl_bin="$(offload_fleet_bin)"
+    if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+      if [ -n "${OFFLOAD_TASK_ID:-}" ]; then
+        offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "$HETERO_FLEET_TASK_ID" "$_cl_engine" \
+          "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+      else
+        offload_run_record "$HETERO_FLEET_TASK_ID" "$_cl_engine" "${DISPATCH_RUN_ID:-unknown}" "dispatch_failed" "-" "" "${detail:-$reason}"
+      fi
+    else
+      offload_close_child "$_cl_bin" "$OFFLOAD_TASK_ID" "" "$_cl_engine" \
+        "${DISPATCH_RUN_ID:-unknown}" "refused:$reason" "-" "${detail:-$reason}"
+    fi
+  fi
   # A refusal is a NON-COMMITTED result: the frozen-contract validator requires branch
   # null for every non-committed result, so the controller emits null here too — the
   # requested branch string on a refusal would be rejected by the controller's own validator.
@@ -15545,6 +14866,12 @@ offload_run() {
   # zero activity.
   OFFLOAD_PHASE="send"
   OFFLOAD_TASK_ID=""
+  # Execution-channel close funnel state (Fleet-Task 01MB00HT0CS4ETQY28QCA86QNG r2):
+  # OFFLOAD_RECORD_DONE=1 once the run-record landed at the success record point, so a later
+  # refusal closes the child without a second record; OFFLOAD_CHILD_CLOSED=1 once the child
+  # was closed, so the same run closes it exactly once (offload_refuse reads both).
+  OFFLOAD_RECORD_DONE=""
+  OFFLOAD_CHILD_CLOSED=""
   # --repo-root sync deferral (MUST-FIX offload-sync-before-binding): 1 once the
   # committed receipt verified, so the sync runs AFTER the artifact + run-ID
   # validation; 0 for every non-committed receipt (nothing to sync) and at entry.
@@ -15831,6 +15158,12 @@ process.stdout.write(String((j && j.sha) || ""));
     *[!0-9a-fA-F]*)
       offload_refuse "offload_receipt_binding_failed" "terminal receipt sha '${receipt_sha}' is not a valid commit sha; refusing to bind an unrecognizable receipt" ;;
   esac
+
+  # The run-record is written ONCE, at the success record point just before
+  # offload_accept_child (below): every refusal before that point is refused
+  # through offload_refuse, whose funnel records via offload_close_child when
+  # OFFLOAD_RECORD_DONE is still unset. No early record here — a second record
+  # point would double-record or need a correction record.
 
   # --- fetch back the branch from origin, NO force; head must equal the receipt sha ---
   # Branch verification runs ONLY for committed receipts: every other status is read back
@@ -16240,7 +15573,27 @@ process.stdout.write(JSON.stringify(doc) + "\n");
     "$receipt_run_id" "$receipt_status" "$receipt_sha" "$artifact_ref" \
     "${REPO_ROOT:+1}" "${REPO_ROOT_BRANCH_JSON:-null}" "${REPO_ROOT_BRANCH_ERROR:-}" \
     || { rm -f "$result_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_result_invalid" "cannot stamp the offload provenance block onto the result JSON"; }
+  # The validated outcome reason (the artifact's error field, first line) for the
+  # run-record below: a non-committed result must leave an explanation on the
+  # original task, not just a status with commit=-. Extracted BEFORE the temp is
+  # removed; empty for a committed result with no error.
+  _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
+  # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
+  # The child task is the executor channel (offload-intake.js answers on it) and stays;
+  # the run-record lands on the ticket the run was ordered from. This is the ONLY record
+  # point on the success path, just before offload_accept_child: every refusal before
+  # here is refused through offload_refuse, whose funnel records via offload_close_child
+  # (OFFLOAD_RECORD_DONE still unset), so a run records exactly once either way.
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    offload_run_record "${HETERO_FLEET_TASK_ID}" \
+      "${RUNNER:-local}/${MODEL:-unknown}" \
+      "${receipt_run_id:-${DISPATCH_RUN_ID:-unknown}}" \
+      "$receipt_status" "${receipt_sha:--}" "$task_id" "${_record_reason:-}"
+    OFFLOAD_RECORD_DONE=1
+  else
+    printf 'dispatch-hetero: run-record: no original task found (HETERO_FLEET_TASK_ID unset); offload result not recorded on a task\n' >&2
+  fi
   # The exit status comes from the VALIDATED result, not the raw receipt word: the
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally
@@ -16271,6 +15624,9 @@ else
   # gate the offload rail runs inside offload_validate_publish_destination before any
   # task is created, with the same reason code (publish_public_refused) in the text.
   if [ -n "${PUBLISH_BRANCH:-}" ]; then
+    case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+      1|true|on|yes) die_precondition "--publish-branch is refused: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; drop --publish-branch and the result comes back as a bundle" ;;
+    esac
     _ppg_reason="$(publish_public_guard "$PUBLISH_BRANCH")" || die_precondition "$_ppg_reason"
   fi
 fi
@@ -17719,39 +17075,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ]; then
     || die_precondition "cannot register worktree bookkeeping exclusion"
 fi
 
-# --- main-checkout boundary (item (E), 2026-09-13) ---------------------------------------
-# Hands run in $WT, never here. But a worktree shares refs and remotes with the main
-# checkout, and git refuses only `checkout` of a branch held elsewhere: `git -C <main>`,
-# `update-ref`, and — the irreversible one — `git push` all work from inside $WT. A peer
-# measured agy committing straight to the main branch because a brief said "commit".
-# Two layers, neither trusting the prompt's "do not push":
-#   prevention — the worker's env sets `protocol.allow=never` (GIT_CONFIG_COUNT env config).
-#     git then refuses EVERY remote transport — file, ssh, https — at the core, before any
-#     hook: `--no-verify` does not bypass it, a tag push does not bypass it, and a
-#     repo-configured pushurl does not bypass it. Measured 2026-09-13 against all three
-#     transports; commit, worktree add and the repo's own pre-commit hook are unaffected.
-#     Two designs were tried and rejected by measurement first: `remote.<r>.pushurl` is
-#     multivalued, so an env value is APPENDED and the push lands on the repo's own pushurl;
-#     `core.hooksPath` + a refusing pre-push is skipped by `--no-verify` and shadows every
-#     other repo hook. Fetch is blocked too, which is correct: the worktree is pinned at
-#     BASE_SHA and hands have no business moving it. Inherited GIT_CONFIG_* entries are
-#     preserved by continuing the index. This is an accident guard, not a sandbox: a worker
-#     that `env -i`s or unsets the variable is evading, and detection is the backstop.
-#   detection — the main checkout is fingerprinted before hands and re-read after, on EVERY
-#     outcome (MAIN_CHECKOUT_FP_REF_SCOPE=round, fleet 01M788GD): HEAD sha and symbolic
-#     target (rev-parse, whose rc separates "detached" from "could not measure"), the branch
-#     that checkout is on, this round's --base when it names a ref, this round's own --branch
-#     exempt unless it is that branch or the --base ref, every non-branch ref (tags, remotes,
-#     replace, notes), and the index + worktree dirty inventory. Creating, moving or deleting
-#     any other refs/heads/* is not a mutation, and adding or removing another worktree is
-#     not one either. A real main-checkout change (HEAD moved, its branch moved, the working
-#     tree dirtied, a tag/remote/replace/config/hook change) still rejects as
-#     `main_checkout_mutated`, except `--runner grok`: that runner rejects only when its own
-#     worker process wrote the delta (GROK_BOUNDARY_SCOPE=ownproc). Another lane's merge does
-#     not. A measurement that fails yields UNVERIFIABLE-<nonce> and
-#     never compares equal. This CANNOT attribute a real change: a concurrent edit of this
-#     checkout discards the round with the worktree retained. Re-dispatch once the main
-#     checkout is quiescent.
+# 設計說明見 references/dispatch-hetero-notes.md（# --- main-checkout boundary (item (E), ）
 MAIN_CHECKOUT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 # Item 11 (lane-repo-root-unspecified) admission snapshot: REPO_ROOT is final after the cd
 # above; the dispatch clone is the CALLER's checkout captured BEFORE that cd
@@ -18149,10 +17473,15 @@ if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_R
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   # Only the shared config upgrade is expected here. Preserve the boundary for
   # every other measured component across worktree creation and sparse setup.
-  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
-    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
-    || _wt_lock_fail "main checkout changed during sparse setup"
-  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  # A mismatch retries the measurement ONCE (sparse_fp_stable_accept,
+  # lib/sparse-worktree.sh; 01MB34Q1 item 2): a second reading equal to the first
+  # with `^P cfg `/`^D ` lines stripped is a stabilized change (an outside writer
+  # touched the checkout once and stopped) and becomes the new baseline; only a
+  # still-changing fingerprint fails the dispatch.
+  if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
+    _wt_lock_fail "main checkout changed during sparse setup"
+  fi
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ] \
   && [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
@@ -18166,10 +17495,13 @@ elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_
   # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
   sparse_worktree_disable_inherited "$WT" dispatch-hetero || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
-  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
-    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
-    || _wt_lock_fail "main checkout changed during sparse setup"
-  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  # Same retry-once contract as the branch above (sparse_fp_stable_accept,
+  # lib/sparse-worktree.sh; 01MB34Q1 item 2): accept only a stabilized second
+  # reading, fail closed on a still-changing fingerprint.
+  if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
+    _wt_lock_fail "main checkout changed during sparse setup"
+  fi
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 fi
 # Record a continuation on its predecessor only after the new branch exists.
@@ -19694,46 +19026,7 @@ WORKER_ENV_ALLOWLIST_BASE=(
   GIT_CEILING_DIRECTORIES
 )
 
-# Per-runner allowlists (forwarded ONLY for the active runner, only when set and non-empty):
-#   cc-shim       — ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN travel via the 0600 endpoint
-#                   file read inside the worker shell (never inherited from parent env);
-#                   CLAUDE_CONFIG_DIR, HOME, ANTHROPIC_CUSTOM_HEADERS (validated) and
-#                   ENABLE_TOOL_SEARCH are set explicitly on the exec env line. When
-#                   --gate-rules is armed, AUTOPILOT_LIVE_DIR (or XDG_RUNTIME_DIR) lets
-#                   hooks/per-turn-gate.js locate the armed gate file.
-#                   CCSHIM_STUB_ARGV_FILE, CCSHIM_STUB_ENV_FILE, CCSHIM_STUB_ENVELOPE and
-#                   CCSHIM_SCOPE_ENV_FILE are the cc-shim test-fixture seams (same shape as
-#                   GROK_FIXTURE_HELPER / AGY_FIXTURE_HELPER above): the suite's stub claude
-#                   records its argv, headers and envelope text through these paths, which the
-#                   worker's `env -i` would otherwise drop. NO_TOKEN_EXPECT_FILE is the same
-#                   kind of seam: a registry no_token suite's stub compares the worker's bearer
-#                   against a sentinel file it must be handed (01MA8JJ0F257SGTV9FGK9PT0Z8).
-#                   Set ONLY by test harnesses; production never sets them.
-#   claude-native — legacy seeded path needs CLAUDE_CODE_OAUTH_TOKEN (seat token, PM 01M7975S),
-#                   AUTOPILOT_TOKEN_SEAT, AUTOPILOT_SESSION_MODE_DIR; active account-registry
-#                   path spawns node scripts/claude-account.js run (which applies its own strict
-#                   account-env.js allowlist before spawning claude) and needs its locator/config
-#                   variables.
-#   codex         — OPENAI_API_KEY, OPENAI_BASE_URL, CODEX_API_KEY (CODEX_HOME is set
-#                   explicitly by the codex arm).
-#   grok          — XAI_API_KEY, GROK_API_KEY, XAI_BASE_URL, GROK_BASE_URL.
-#                   GROK_FIXTURE_HELPER is the grok test-fixture seam (same shape as
-#                   AGY_FIXTURE_HELPER above): the suite's marker-driven grok double reads
-#                   its behaviour file from this path, which the worker's `env -i` would
-#                   otherwise drop. Set ONLY by test harnesses; production never sets it.
-#   agy           — GEMINI_API_KEY, GOOGLE_API_KEY, AGY_FIXTURE_HELPER plus the agy-stream-json.js
-#                   transport bounds listed in WORKER_ENV_ALLOWLIST_AGY. AGY_FIXTURE_HELPER is the
-#                   test-fixture seam: the suite stubs (via lib.sh make_agy_stub_versioned) emit
-#                   their answer through this helper path, which the worker's `env -i` would
-#                   otherwise drop.
-#   qoderclicn    — QODER_API_KEY, QODER_BASE_URL, QODER_PERSONAL_ACCESS_TOKEN.
-#   opencode      — OPENCODE_API_KEY (opencode-containment.js passes HOME/XDG_*/OPENCODE_CONFIG_*
-#                   explicitly via OC_ENV).
-#   kimi (CLI)    — KIMI_MODEL_THINKING_EFFORT (exported by the effort gate), KIMI_API_KEY,
-#                   KIMI_BASE_URL, MOONSHOT_API_KEY.
-#   cursor / kimi (broker) — broker socket / work-root locators read by cursor-broker-run.js.
-#   pi            — PI_RPC_* supervisor knobs, PI_MODELS_JSON, PI_CODING_AGENT_DIR, plus only
-#                   the active PI_RPC_PROVIDER's token/endpoint variable.
+# 設計說明見 references/dispatch-hetero-notes.md（# Per-runner allowlists (forwarded ONLY ）
 WORKER_ENV_ALLOWLIST_CCSHIM=(
   CCSHIM_STUB_ARGV_FILE
   CCSHIM_STUB_ENV_FILE
@@ -20169,7 +19462,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
         # bus — on the seats this fix targets (no bus variables) those would
         # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
         # on the unchanged session path; the unit name only feeds the oom read.
-        SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
+        SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-bg-$$.scope"
         setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
       else
         setsid env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
@@ -20192,7 +19485,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     fi
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_CGROUP" -eq 1 ]; then
-    SCOPE_UNIT="hetero-${BRANCH//\//-}-$$.scope"
+    SCOPE_UNIT="hetero-${BRANCH//[\/@]/-}-$$.scope"
     CONTAINMENT="cgroup"
     # Isolate the systemd-run job so its pgid can be a safe fallback if
     # systemctl --user kill fails (must not share the dispatcher group).
@@ -20235,7 +19528,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     if [ "${#_mem_args[@]}" -gt 0 ]; then
       scope_memory_wrap_prepare _oom_countfile _oom_shell
       # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
-      SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
+      SCOPE_MEMORY_UNIT="hetero-${BRANCH//[\/@]/-}-fg-$$.scope"
       setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
     else
       setsid --wait env -i bash -c '. "$1"; rm -f -- "$1"; shift; exec "$@"' _ "$WORKER_ENV_FILE" "$@" >>"$LOG" 2>&1 &
@@ -23884,7 +23177,7 @@ _emit_question_waiting_event() {
 _repo_root_common_git_dir() {
   local d="$1" g=""
   [ -n "$d" ] && [ -d "$d" ] || return 1
-  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  g="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
     git -C "$d" rev-parse --git-common-dir 2>/dev/null)" || return 1
   [ -n "$g" ] || return 1
   case "$g" in
@@ -23986,6 +23279,26 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
     printf 'publish_candidate_branch: %s is not a configured remote in this checkout\n' "$remote"
     return 1
   fi
+  # Public-repo publication guard, RE-CHECKED at the push choke point (01MATMAXSK):
+  # the preflight gate (local rail) and offload_validate_publish_destination run
+  # BEFORE any work exists, but this helper is the single place a candidate branch
+  # can actually be pushed, from either closeout path or any future caller — a
+  # PUBLISH_BRANCH that somehow survived preflight must still not reach a public
+  # destination (github.com, or a data-class-internal repo such as autopilot /
+  # codeforge). Fail closed: an unavailable guard function refuses, never pushes.
+  # AUTOPILOT_DISABLE_PUBLISH_BRANCH=1 is the operator kill switch: every
+  # publication is refused regardless of destination, result returns as a bundle.
+  case "$(printf '%s' "${AUTOPILOT_DISABLE_PUBLISH_BRANCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true|on|yes) printf 'publish_candidate_branch: AUTOPILOT_DISABLE_PUBLISH_BRANCH is set; publication refused, result returns as a bundle\n'; return 1 ;;
+  esac
+  local _guard_fn=""
+  for _guard_fn in publish_public_guard publish_public_dest_host publish_public_dest_repo publish_public_ssh_hostname publish_public_norm_host; do
+    if ! declare -F "$_guard_fn" >/dev/null 2>&1; then
+      printf 'publish_candidate_branch: %s is unavailable; publication refused fail-closed\n' "$_guard_fn"
+      return 1
+    fi
+  done
+  _ppg_reason="$(publish_public_guard "$remote")" || { printf '%s\n' "$_ppg_reason"; return 1; }
   # Cross-repo ancestry guard (2026-12-10 incident): before the push moves ANY ref on
   # the remote, the classified commit must share a common ancestor with the remote's
   # mainline — that remote's FETCHED tracking ref (develop/main or its default branch
@@ -24034,6 +23347,70 @@ publish_candidate_branch() { # $1 = remote name  $2 = classified commit sha
   if [ "$push_rc" -ne 0 ]; then
     printf 'publish push failed (rc=%s): %s\n' "$push_rc" "$(printf '%s' "$push_out" | head -n 3 | tr '\n' ' ')"
     return 1
+  fi
+  return 0
+}
+
+# auto_publish_committed — the entry-owned auto-push (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0).
+# dispatch.js spawns the rail with AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and never passes
+# --publish-branch, so a committed run's branch would otherwise stay local forever. This
+# helper is the ONLY auto path: it differs from the explicit --publish-branch path in exactly
+# one way — a failed push does NOT downgrade the receipt. OUTCOME_STATUS stays `committed`
+# and OUTCOME_COMMIT stays set (the operator must be able to see the sha to recover it);
+# instead AUTO_PUBLISH_UNPUBLISHED=1 marks the receipt, and the branch/sha are reported on
+# stderr and (when a task is bound) as a task comment.
+# Guards mirror the explicit path's preflight, but every refusal is silent-and-successful
+# (return 0): not being able to auto-publish is never a failure of the run.
+#   - an explicit --publish-branch owns the push (that path already ran and owns the receipt)
+#   - the flag is absent (a direct rail call, a test fixture) => no auto-push at all
+#   - nothing was committed => nothing to publish
+# The push error text is NEVER recorded (it can carry a credential-bearing remote URL): the
+# stderr line names the branch and the short sha only.
+auto_publish_committed() {
+  [ -n "${PUBLISH_BRANCH:-}" ] && return 0
+  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" = "1" ] || return 0
+  [ "${OUTCOME_STATUS:-}" = "committed" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  [ -n "${OUTCOME_COMMIT:-}" ] || return 0
+  # Skipping the push (no origin, guard refusal, strict-contract push ban) is not a run
+  # failure, but the receipt must not claim the branch reached origin: mark it unpublished
+  # so dispatch.js warns. No task comment on a skip — a guard refusal is the designed
+  # bundle path for public repos, not a lost commit; only an attempted push that fails
+  # comments on the task.
+  if ! git remote get-url --push -- origin >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
+  if ! declare -F publish_public_guard >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
+  if ! publish_public_guard origin >/dev/null 2>&1; then
+    AUTO_PUBLISH_UNPUBLISHED=1; return 0
+  fi
+  # A strict contract that forbids `push` binds this auto-push too (read the same way the
+  # preflight at the strict-contract gate reads it). Refusal names nothing: no remote, no URL.
+  if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ] \
+     && declare -F read_contract_array_lines >/dev/null 2>&1; then
+    local _apc_forbidden=""
+    _apc_forbidden="$(read_contract_array_lines "$CONTRACT_FILE" "no_go.forbidden_actions" 2>/dev/null || true)"
+    if printf '%s\n' "$_apc_forbidden" | grep -qx 'push'; then
+      AUTO_PUBLISH_UNPUBLISHED=1; return 0
+    fi
+  fi
+  local _apc_err="" _apc_rc=0
+  _apc_err="$(publish_candidate_branch origin "$OUTCOME_COMMIT" 2>&1)" || _apc_rc=$?
+  [ "$_apc_rc" -eq 0 ] && return 0
+  # Failed auto-push: the receipt still says committed (the operator recovers the sha), and
+  # the unpublished state is carried in AUTO_PUBLISH_UNPUBLISHED for emit() to report.
+  AUTO_PUBLISH_UNPUBLISHED=1
+  printf 'dispatch-hetero: warn: 有提交未推 — 分支 %s（提交 %s）推 origin 失敗；提交仍在本地工作樹\n' \
+    "$BRANCH" "${OUTCOME_COMMIT:0:12}" >&2
+  # Bind the recovery to the task when one is known, so the main line sees it without
+  # reading this log. The comment text carries the branch and the sha only — never the
+  # push error, never a URL. `|| true`: a fleet outage must not touch the receipt.
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    timeout 10 "${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}" task comment "$HETERO_FLEET_TASK_ID" \
+      "[dispatch] 有提交未推：分支 ${BRANCH} 推 origin 失敗（提交 ${OUTCOME_COMMIT:0:12} 仍在本地工作樹，未推上 origin），請主線取回重推" \
+      >/dev/null 2>&1 || true
   fi
   return 0
 }
@@ -24268,6 +23645,9 @@ detached_main() {
         printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
       fi
     fi
+    # Auto-push the entry-owned branch (dispatch.js passes AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and
+    # no --publish-branch). No-op when PUBLISH_BRANCH is set — the block above owns that push.
+    auto_publish_committed || true
   fi
   # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
   # has read the tree, the result is settled — fold the released worktree before the
@@ -24453,6 +23833,11 @@ dispatch_detached_run() {
     # --publish-branch (plan 2026-12-20-ctl-dispatch-offload.md P2): the detached child owns the
     # committed-outcome publish, so the flag value must cross the setsid boundary with the state.
     declare -p PUBLISH_BRANCH 2>/dev/null || true
+    # AUTO_PUBLISH_UNPUBLISHED crosses the same way (Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0): the
+    # detached child owns the auto-push and the emit that reports it, and the state file is how
+    # every other publish variable reaches that child.
+    declare -p AUTO_PUBLISH_UNPUBLISHED 2>/dev/null || true
+    declare -f auto_publish_committed publish_candidate_branch publish_public_guard read_contract_array_lines 2>/dev/null || true
     declare -p GATE_HOST 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
@@ -24577,11 +23962,15 @@ dispatch_detached_run() {
     # review_verdict_from_log the carried record_task_fail_line, and the ctl group
     # (dispatch_host_is_ctl → resolve_ctl_host_detection/_courier_* → run_tip_verify_remote
     # → resolve_ctl_gate_host/offload_*) the run_tip_verify ctl-host branch.
+    # offload_run_record + _offload_record_field cross with it: the ctl-gate verdict is
+    # recorded from INSIDE the detached child, and the record is fail-soft only if the
+    # helper exists — a missing name turns the swallow into "command not found" on the
+    # child's stderr for every gated run.
     # account_layer_state (scripts/lib/account-state.sh) backs cnative_account_state: the
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin _offload_record_field offload_run_record offload_close_child offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).
@@ -24594,13 +23983,13 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch publish_public_guard publish_public_dest_host publish_public_dest_repo publish_public_ssh_hostname publish_public_norm_host heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_base_preflight run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two
@@ -24881,7 +24270,7 @@ if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${
   MANIFEST_CONTAINMENT="setsid-detached"
 elif [ "$HAVE_CGROUP" -eq 1 ]; then
   MANIFEST_CONTAINMENT="cgroup"
-  MANIFEST_SCOPE_UNIT="hetero-${BRANCH//\//-}-$$.scope"
+  MANIFEST_SCOPE_UNIT="hetero-${BRANCH//[\/@]/-}-$$.scope"
 elif [ "$HAVE_SETSID" -eq 1 ]; then
   MANIFEST_CONTAINMENT="setsid"
 else
@@ -25177,6 +24566,9 @@ if [ "$OUTCOME_STATUS" = "committed" ]; then
       printf 'dispatch-hetero: warn: publish_candidate_branch to %s failed; the push error text is not recorded (it can carry a credential-bearing remote URL)\n' "$PUBLISH_BRANCH" >&2
     fi
   fi
+  # Auto-push the entry-owned branch (dispatch.js passes AUTOPILOT_ENTRY_AUTO_PUBLISH=1 and
+  # no --publish-branch). No-op when PUBLISH_BRANCH is set — the block above owns that push.
+  auto_publish_committed || true
 fi
 # Inline mirror of the detached flow: the target-release sweep reads the tree one last
 # time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.

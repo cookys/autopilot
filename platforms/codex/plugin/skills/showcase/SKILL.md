@@ -6,6 +6,7 @@ description: >
   Not for: 一行就能講完的結果（直接回覆）；內部證據與 log（記在單上）。
 ---
 
+
 # showcase — 成果書架
 
 全機隊「給操作員看」的統一地方：進度表、交付成果展示、發布頁。任何席位（Claude、Codex、agy）都用同一個書架。
@@ -22,6 +23,8 @@ description: >
 ## SHOWCASE.json 的 `log`
 
 `log` 是必填的純字串陣列（3 到 5 條），卡片說明取第一條字串；寫給外行看的白話，不寫術語、單號或提交碼。`images` 也是純字串陣列（資料夾相對路徑，最多 4 個）——`log`、`images` 一律純字串陣列，不要寫成物件。欄位細節見 [references/publish.md](references/publish.md)。
+
+交件文字裡單獨一行的「給操作員看：<一句白話>」就是 `log` 的第一條，`images` 第一張當封面；沒有該行就照舊發、不擋交件，不拿標題硬湊。
 
 ## 流程
 

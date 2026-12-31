@@ -156,13 +156,16 @@ function preflightExec(cmd0, env, cwd) {
   return null;
 }
 
-/** Forward SIGTERM/SIGINT to the child, escalate to SIGKILL after TERM_GRACE_MS. Returns a disposer. */
-function installSignalForwarding(child) {
+/** Forward SIGTERM/SIGINT to the child, escalate to SIGKILL after TERM_GRACE_MS. Returns a disposer.
+ *  Takes a getter: handlers are installed BEFORE spawn so a signal landing between fork and
+ *  handler registration still forwards once the child handle exists (BL-0421). */
+function installSignalForwarding(getChild) {
   let killTimer = null;
   const fwd = (sig) => () => {
-    try { child.kill(sig); } catch (_) { /* gone */ }
+    const child = getChild();
+    if (child && child.pid) { try { child.kill(sig); } catch (_) { /* gone */ } }
     if (!killTimer) {
-      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) { /* gone */ } }, TERM_GRACE_MS);
+      killTimer = setTimeout(() => { const c = getChild(); if (c && c.pid) { try { c.kill('SIGKILL'); } catch (_) { /* gone */ } } }, TERM_GRACE_MS);
     }
   };
   const onTerm = fwd('SIGTERM');
@@ -568,16 +571,20 @@ function execAttempt(ctx, args) {
       result.stderr = fs.readFileSync(errFile);
       resolve(result);
     };
+    let dispose = () => {};
     try {
-      if (stdinFile) inFd = fs.openSync(stdinFile, 'r');
       const prefix = pdeathsigPrefix();
       const full = prefix.concat(argv);
       const pre = prefix.length ? preflightExec(argv[0], env, cwd) : null;
       if (pre) { result.spawnError = pre; finish(); return; }
+      // BL-0421: --stdin <file> must reach the child; inFd stays null (stdio 'ignore') without this open.
+      if (stdinFile) inFd = fs.openSync(stdinFile, 'r');
+      dispose = installSignalForwarding(() => child);
       child = spawn(full[0], full.slice(1), {
         env, cwd: cwd || undefined, stdio: [inFd === null ? 'ignore' : inFd, 'pipe', 'pipe'],
       });
     } catch (e) {
+      dispose();
       result.spawnError = e && e.code ? e.code : 'spawn_failed';
       finish();
       return;
@@ -589,7 +596,6 @@ function execAttempt(ctx, args) {
     if (timeoutSecs) {
       timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch (_) { /* gone */ } }, timeoutSecs * 1000);
     }
-    const dispose = installSignalForwarding(child);
     child.on('close', (code, sig) => {
       if (timer) clearTimeout(timer);
       dispose();
@@ -1132,16 +1138,18 @@ async function cmdExec(ctx, argv) {
   }
   return new Promise((resolve) => {
     let child;
+    let dispose = () => {};
     try {
       const prefix = pdeathsigPrefix();
       const pre = prefix.length ? preflightExec(cmd[0], env, undefined) : null;
       if (pre) { const er = new Error(pre); er.code = pre; throw er; }
+      dispose = installSignalForwarding(() => child);
       const full = prefix.concat(cmd); child = spawn(full[0], full.slice(1), { env, stdio: 'inherit' }); } catch (e) {
+      dispose();
       ctx.err(`child_spawn_failed (${e && e.code ? e.code : 'error'})`);
       resolve(EXIT.CHILD_ERROR);
       return;
     }
-    const dispose = installSignalForwarding(child);
     child.on('error', (e) => { dispose(); ctx.err(`child_spawn_failed (${e && e.code ? e.code : 'error'})`); resolve(EXIT.CHILD_ERROR); });
     child.on('close', (code, sig) => {
       dispose();

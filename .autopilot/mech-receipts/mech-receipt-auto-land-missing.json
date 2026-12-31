@@ -1,0 +1,45 @@
+{
+  "plan": "autopilot:project/plans/2026-12-31-auto-land-missing.md@f791397932556ae003e9186efff7185ca406ef23#auto-land-missing",
+  "plan_base_sha": "f791397932556ae003e9186efff7185ca406ef23",
+  "trio_artifact": "trio-auto-land-missing.json",
+  "pm_ruling": "01MB4AVW6Q1SEC4FN3ZFX3Z2XR",
+  "note": "PM ruling 01MB4AVW6Q1SEC4FN3ZFX3Z2XR: one single-seat SHIP-AS-IS review (of 4975108fc4448808d7d4173a775d808c7fc37381) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "auto-land-missing",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "4975108fc4448808d7d4173a775d808c7fc37381",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=registration detection, reminder filtering, merge_sha fallback, and the added regression case in the supplied diff; evidence=the new check recognizes the shown [land] merge line, retains the nonempty merge_sha fallback, and changes only the missing-items list; the added test checks that registration is omitted while the missing pin remains; conclusion=no reachable in-scope MUST-FIX is established by the supplied diff; tests were not run",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot-guard--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-2Ah84V",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "8c2deb84239737f8f62472d8131708288e1e7570ff9ba6aa3eab75fa5eabaa45",
+      "head_sha": "4975108fc4448808d7d4173a775d808c7fc37381",
+      "read_sha": "4975108fc4448808d7d4173a775d808c7fc37381",
+      "served_model": null,
+      "reviewer_booking": {
+        "used": false,
+        "reason": "explicit"
+      }
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "31cd68474322c25532dcde91eb6511d5ac25acec",
+      "after": "3684fa75e9a0f0166305f6eabd767872d2af4823"
+    }
+  ]
+}

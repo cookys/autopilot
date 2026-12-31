@@ -23,7 +23,10 @@
     "qwen4-35b-a3b": { "key": "qwen4", "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-a3b", "qwen4_35b_local"], "role": "implementer", "foreman": "gpt-6.1-terra", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "model": "qwen4-a3b", "family": "alibaba", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "provenance": "qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row; endpoint qwen4_35b_local 在建置主機經閘道（URL 同 qwen_local，hangar 01M9MBMGRB）" },
     "cursor-grok-4.7-low": { "key": "cursor", "aliases": ["cursor", "cursor-grok", "cursor-grok-4.7-low", "grok-4.7-low"], "role": "implementer", "runner": "cursor", "model": "grok-4.7-low", "family": "xai", "local": false, "counts_toward_claude_subagent_cap": false, "provenance": "refill local-a3b engine_unavailable retreat; resolve-dispatch --engine cursor" },
     "opencode-deepseek-v4.1-flash": { "key": "deepseek-flash", "aliases": ["deepseek-flash", "opencode-deepseek", "opencode-go/deepseek-v4.1-flash"], "role": "implementer", "runner": "opencode", "model": "opencode-go/deepseek-v4.1-flash", "family": "deepseek", "local": false, "counts_toward_claude_subagent_cap": false, "zdr_until": "2026-12-31", "provenance": "PM d-68d55b35 / 01MAB99DBBBFBZPG5Y497S8F39: cloud fallback after local implementer failure, fleet and autopilot code-only repos only" },
-    "glimmer-1.5": { "key": "glimmer-1.5", "aliases": ["glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "glimmer-1.5", "family": "meta", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_LLMGW_MODEL", "provenance": "gpu-lead 01MAC3914AHBHSPDR3QZWADZG0: LAN <gateway> Glimmer 1.5; gateway serving" }
+    "glimmer-1.5": { "key": "glimmer-1.5", "aliases": ["glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "glimmer-1.5", "family": "meta", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_LLMGW_MODEL", "provenance": "gpu-lead 01MAC3914AHBHSPDR3QZWADZG0: LAN <gateway> Glimmer 1.5; gateway serving" },
+    "inkling2": { "key": "inkling2", "aliases": ["inkling2"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "inkling2", "family": "meta", "local": true, "counts_toward_claude_subagent_cap": false, "max_running": 1, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_INKLING2_MODEL", "provenance": "PM 01MB3BBF9E5N0D8ZMM6711E0PD / Fleet-Task 01MB3DQJB7CA1HDRDR7628PAMZ: Ink inkling2 on fleet-owned xl270d V100 via fleet gateway backend ink-kv4; single-concurrency, named-only (not default, no automatic fallback)" },
+    "deepseek-local": { "key": "deepseek-local", "aliases": ["deepseek-local"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "DeepSeek-V4.1-Flash", "family": "deepseek", "local": true, "counts_toward_claude_subagent_cap": false, "max_running": 10, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_DEEPSEEK_LOCAL_MODEL", "provenance": "Fleet-Task 01MB3TWCEW9TEJ1AP7HBEJM5F5 (v21, base feed v20): DeepSeek-V4.1-Flash on the fleet-owned llmgw gateway; cap 10 of gateway 14; distinct from cloud opencode-deepseek-v4.1-flash; fleet/autopilot/hangar code only, PM/private repos barred" },
+    "agyclaude": { "key": "agyclaude", "aliases": ["agyclaude", "claude-opus-5-5-medium"], "role": "implementer", "runner": "agy", "model": "claude-opus-5-5-medium", "family": "anthropic", "local": false, "counts_toward_claude_subagent_cap": false, "max_running": 2, "provenance": "fleet.model-pool v21 role_pools.implementer.cloud[0] (PM 01MB3YQY6MSCJ3RXNM0CGKT7V8): Claude inside agy, first cloud implementer; two pools (agyclaude, agyclaude(alias 2)) at max 2 parallel each; private lanes allowed; quota-skip and model-pool consult still gate it" }
   },
   "trio": [
     { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
@@ -190,6 +193,7 @@
     ],
     "priority": {
       "implementer": [
+        "agyclaude",
         "agy",
         "codex",
         "grok",
@@ -246,6 +250,7 @@
     },
     "role_models": {
       "implementer": {
+        "agyclaude": "claude-opus-5-5-medium",
         "agy": "gemini-helium-low",
         "codex": "gpt-6.1-terra",
         "grok": "grok-4.7",
@@ -321,10 +326,11 @@
       "kimi": 12
     },
     "paid_subscriptions": {
-      "_why": "Task 01MASSMV6GZ231ZP3GB69SF3RZ: paid subscriptions without a quota reading still dispatch, up to this concurrent cap, ranked after every engine with a remaining reading and before the exhausted ones. Running counts come from the dispatch-state records; a provider limit message recorded by lib/kimi-quota-observe.js stops the subscription until its reset (1 h when the message named none). qoder-cn keeps its place but has no runner in this repo yet, so it never contributes a candidate. opencode-go carries a second engine, glm-go (runner opencode, model opencode-go/glm-5.4), under the same cap of 2; the CN dispatch gate judges it exactly like the deepseek seat, and the game repos in pace.cn_cloud_barred_repos cannot select either. expiry_window (route5b): 'five_hour' subscriptions ride the epoch-aligned 5-hour window — they rank at the front of the paid tier while the window has room and are stopped after 3 picks in it until the next window opens; the default 'weekly' ignores that window.",
+      "_why": "Task 01MASSMV6GZ231ZP3GB69SF3RZ: paid subscriptions without a quota reading still dispatch, up to this concurrent cap, ranked after every engine with a remaining reading and before the exhausted ones. Running counts come from the dispatch-state records; a provider limit message recorded by lib/kimi-quota-observe.js stops the subscription until its reset (1 h when the message named none). qoder-cn keeps its place but has no runner in this repo yet, so it never contributes a candidate. opencode-go carries a second engine, glm-go (runner opencode, model opencode-go/glm-5.4), under the same cap of 2; the CN dispatch gate judges it exactly like the deepseek seat, and the game repos in pace.cn_cloud_barred_repos cannot select either. expiry_window (route5b): 'five_hour' subscriptions ride the epoch-aligned 5-hour window — they rank at the front of the paid tier while the window has room and are stopped after 3 picks in it until the next window opens; the default 'weekly' ignores that window. zai (Fleet-Task 01MB3F41ZC13C0WNHN7XPHD1HY): cap 1, engine glm = cc-shim --endpoint glm (AUTOPILOT_ENDPOINT_GLM_URL, api.z.ai/api/anthropic Coding Plan only; never the pay-as-you-go /api/paas/v4 endpoint).",
       "minimax": { "cap": 1, "engines": ["minimax", "minimax-m4"], "expiry_window": "weekly" },
       "kimi": { "cap": 2, "engines": ["kimi"] },
       "opencode-go": { "cap": 2, "engines": ["deepseek-flash", "glm-go"] },
+      "zai": { "cap": 1, "engines": ["glm"], "expiry_window": "weekly" },
       "qoder-cn": { "cap": 1, "engines": [] }
     },
     "broker_audit": {
@@ -334,8 +340,9 @@
   },
   "implementer_order": {
     "tiers": [
+      { "seats": [{ "key": "agyclaude", "runner": "agy", "model": "claude-opus-5-5-medium", "effort": "medium" }] },
       { "pick": "most_remaining", "seats": [{ "key": "agy", "runner": "agy", "model": "gemini-helium-low", "effort": "low" }, { "key": "codex", "runner": "codex", "model": "gpt-6.1-terra", "effort": "medium" }] },
-      { "seats": [{ "key": "grok", "runner": "grok", "model": "grok-4.7", "effort": "low" }, { "key": "minimax", "runner": "cc-shim", "model": "MiniMax-M4", "endpoint": "minimax" }, { "key": "kimi", "runner": "kimi", "model": "kimi-code/k3.2-flash", "effort": "low" }, { "key": "kimi", "runner": "kimi", "model": "kimi-code/kimi-for-coding", "effort": "low" }] },
+      { "seats": [{ "key": "grok", "runner": "grok", "model": "grok-4.7", "effort": "low" }, { "key": "minimax", "runner": "cc-shim", "model": "MiniMax-M4", "endpoint": "minimax" }, { "key": "kimi", "runner": "kimi", "model": "kimi-code/k3.2-flash", "effort": "low" }, { "key": "kimi", "runner": "kimi", "model": "kimi-code/kimi-for-coding", "effort": "low" }, { "key": "glm", "runner": "cc-shim", "model": "glm-5.3", "endpoint": "glm" }] },
       { "seats": [{ "key": "claude", "runner": "claude-native", "model": "claude-sonnet-5-6", "effort": "medium" }] }
     ]
   },

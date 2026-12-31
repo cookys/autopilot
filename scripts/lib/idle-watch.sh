@@ -199,10 +199,60 @@ seat_leader_alive() {
   return 0
 }
 
-# Signal only the forked leader when its recorded identity still matches.
+# Kill the recorded seat leader AND its whole process group, but only while the
+# group is proven to be the seat's own: CHILD_PGID was recorded at fork, and a
+# pgid is never reassigned while live members remain, so CHILD_PGID == CHILD
+# (job control isolated the leader into its own group) means `kill -- -$CHILD`
+# can only reach seat members — never the watcher, `timeout`, or a stranger.
+# Without that proof (job control unavailable, pgid unrecorded) only the
+# identity-verified leader pid is signalled. When the leader is already gone
+# (rc1) or after `wait` (post-exit), the pgid alone is not enough: a fully
+# empty group can be reused, so the kill additionally requires a live group
+# member (see group_still_seat). Group containment matters under
+# bwrap --unshare-pid: the leader is the outer bwrap, whose death alone does
+# not reliably tear the namespace down once the rail backgrounds `timeout`;
+# the group kill takes the namespace init and its descendants with it.
+# rc 0 when group $CHILD still has a live member. A pgid is never reassigned
+# while any member of it lives, so seeing a member with pgid == CHILD proves
+# the group is still the seat's own at scan time (a reused pgid can only be
+# assigned once the group is completely empty). This is the post-leader-death
+# proof; the residual scan-to-signal gap is the same class as every
+# pid-based reap, and is narrower than the pre-psfix4 pgid==pid-only kill.
+group_still_seat() {
+  [ "${CHILD_PGID:-}" = "$CHILD" ] || return 1
+  local d line rest
+  for d in /proc/[0-9]*; do
+    [ -r "$d/stat" ] || continue
+    IFS= read -r line < "$d/stat" 2>/dev/null || continue
+    case "$line" in *") "*) rest="${line##*) }" ;; *) continue ;; esac
+    set -- $rest
+    [ "${3:-}" = "$CHILD" ] && return 0
+  done
+  return 1
+}
 kill_seat() {
-  seat_leader_alive || return 1
-  kill -KILL "$CHILD" 2>/dev/null
+  local state
+  seat_leader_alive; state=$?
+  case "$state" in
+    0)
+      if [ "${CHILD_PGID:-}" = "$CHILD" ]; then
+        kill -KILL -- "-$CHILD" 2>/dev/null  # group includes the leader; no second pid signal
+      else
+        kill -KILL "$CHILD" 2>/dev/null
+      fi
+      ;;
+    2)
+      # Identity unreadable: signal NOTHING. An unreadable stat is not proof
+      # the pid is still the seat, and killing it could hit a stranger.
+      ;;
+    *)
+      # Gone / zombie / reused pid: the recorded seat is dead. Signal NOTHING
+      # except a group still proven to hold a seat member born before the
+      # leader's death bound (now, as an upper bound).
+      group_still_seat && kill -KILL -- "-$CHILD" 2>/dev/null
+      ;;
+  esac
+  return 0
 }
 
 # Clock. bash >= 5 has EPOCHREALTIME (microseconds). Older bash only has whole-second SECONDS, whose
@@ -231,7 +281,19 @@ CHILD=$!
 # pgid == pid, which is the recorded proof that `kill -- -$CHILD` can only
 # reach the seat's own group even after the leader exits (pgid reuse safety).
 CHILD_START="$(proc_starttime_ticks "$CHILD" 2>/dev/null || true)"
-CHILD_PGID="$(proc_pgid "$CHILD" 2>/dev/null || true)"
+# With job control on, a background job leads its own process group: pgid ==
+# pid by construction. Assume that, then refine from /proc while the child
+# is still readable; a seat that exits within milliseconds is reaped before
+# any read, and the assumption plus group_still_seat's member proof (not the
+# pgid alone) still gates the post-exit kill.
+CHILD_PGID="$CHILD"
+for _pg_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  _pg="$(proc_pgid "$CHILD" 2>/dev/null || true)"
+  [ -n "$_pg" ] && { CHILD_PGID="$_pg"; break; }
+  kill -0 "$CHILD" 2>/dev/null || break
+  sleep 0.05
+done
+unset _pg_i _pg
 set +m
 exec 5>&-
 trap 'kill_seat; wait "$CHILD" 2>/dev/null; exit 143' TERM INT
@@ -239,9 +301,9 @@ trap 'kill_seat; wait "$CHILD" 2>/dev/null; exit 143' TERM INT
 last="$(watch_size)"; now_us; since=$NOW
 while kill -0 "$CHILD" 2>/dev/null; do
   sleep 0.25
-  cur="$(watch_size)"
-  if [ "$cur" != "$last" ]; then last="$cur"; now_us; since=$NOW; continue; fi
   now_us
+  cur="$(watch_size)"
+  if [ "$cur" != "$last" ]; then last="$cur"; since=$NOW; continue; fi
   if idle_exceeded $((NOW - since)) "$idle" "$WHOLE" && kill -0 "$CHILD" 2>/dev/null; then
     [ -n "$marker" ] && printf 'no output growth for %ss\n' "$idle" > "$marker"
     kill_seat
@@ -251,4 +313,9 @@ while kill -0 "$CHILD" 2>/dev/null; do
 done
 wait "$CHILD"
 rc=$?
+# The seat's own process has exited; whatever it left in its (proven) group — a
+# stalled grandchild — goes too, but only while a live member proves the group
+# is still the seat's (see group_still_seat); without that proof the group may
+# be a reused stranger's and is never group-killed.
+group_still_seat && kill -KILL -- "-$CHILD" 2>/dev/null
 exit "$rc"

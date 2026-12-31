@@ -44,6 +44,7 @@ Codex in this package does not provide `TaskCreate`, `TaskUpdate`, `TaskStop`, n
 branch/session, or a replacement graph. If an exact mapping is unavailable, stop with the existing
 precondition or abort receipt; do not invent another lifecycle authority.
 
+
 # /l6 — CEO autonomy, foreman + full-dispatch verification
 
 > Ladder: the foreman inherits the unknown-escalation ladder (`scripts/probe-unknown.js` at every round end, budgets from `review-loop-config.md`, work unit = this whole run). The probe never recommends U5 (owner) — a spent budget is `none`; the run's own stop (stall fuse §8 / DOA boundary) reaches U5 and attaches `ladder_receipts:` to its `[ESCALATION]` — see `ceo-agent/references/depth0-control-loop.md` §6.
@@ -70,6 +71,10 @@ Hard rules:
   authoritative by itself.
 - Verification authoring goes through `dispatch-author.sh` (the raw-prompt rail —
   NOT `dispatch-review.sh`) on a DIFFERENT family than the implementer engine.
+  For codex/agy, `dispatch-author.sh` prepends "Read `<dir>/AGENTS.md first" for
+  every `dir/` in the brief that ships an `AGENTS.md` (BL-0387,
+  `scripts/lib/subdir-agents-md.js`); do not rely on the engine descending into
+  subdirectories.
 - `/l6` strict verification-author dispatch is exactly:
   `scripts/dispatch-author.sh --strict-contract --contract-file <unit.json> --repo-root <consuming-repo> --prompt-file <file>`.
   Depth-0 freezes the unit contract first; the checker

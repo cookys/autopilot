@@ -184,6 +184,8 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# shellcheck source=lib/scope-memory.sh
+. "$_AUTHOR_SELF_DIR/lib/scope-memory.sh"
 # 01MAY3M5MHDSBVBNB6X6K65ZMS: which backend ACTUALLY answered, read from the relay's x-backend
 # record. RECORD ONLY on this rail — an unknown or stand-in backend is reported (x_backend null /
 # the value) but never blocks an authoring dispatch. Empty on every non-local path, which keeps
@@ -243,6 +245,7 @@ ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; BIN=""; BIN_SUPPLIED=0; ENDPOINT=""
 KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached a knowledge lookup
 KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+SUBDIR_AGENTS_PROMPT_FILE=""  # subdir AGENTS.md prepend temp; init early for trap reap
 KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
@@ -612,6 +615,36 @@ author_watch_prepare() {
   AUTHOR_WATCH_CMD+=(--)
 }
 
+# Memory cap (Fleet-Task 01MAMZ6M6HPM97Y6FGMZVQ1KW1): one scope for the whole
+# author dispatch, same lib/default as dispatch-hetero.sh. _author_scope_prepare
+# resolves the cap once (scope_memory_args_into) and, only when a cap applies,
+# builds _AUTHOR_SCOPE_PFX (systemd-run --user --scope ... -- <oom-counting sh>)
+# plus the bus prefix for seats without XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS.
+# No cap -> both arrays stay empty and every launch below is byte-identical to
+# before (the ${arr[@]+"${arr[@]}"} guards expand to nothing). Codex takes the
+# cap through its transport's own cgroup tier (AUTOPILOT_CODEX_CGROUP) instead.
+_AUTHOR_SCOPE_PFX=(); _AUTHOR_BUS_PFX=(); _AUTHOR_OOM_CF=""; _AUTHOR_SCOPE_UNIT=""; _AUTHOR_SCOPE_READ=0
+_author_scope_prepare() {
+  local -a _mem=() _oom_shell=()
+  scope_memory_args_into _mem
+  [ "${#_mem[@]}" -gt 0 ] || return 0
+  scope_memory_bus_prefix_into _AUTHOR_BUS_PFX
+  _AUTHOR_SCOPE_UNIT="author-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n').scope"
+  scope_memory_wrap_prepare _AUTHOR_OOM_CF _oom_shell
+  _AUTHOR_SCOPE_PFX=(systemd-run --user --scope --quiet --expand-environment=no "${_mem[@]}" --unit="$_AUTHOR_SCOPE_UNIT" -- "${_oom_shell[@]}")
+}
+# Read the in-scope oom_kill count once, after the engine has finished (the
+# count file is authoritative; scope_memory_read_oom_kills falls back to the
+# unit's memory.events). No cap -> no-op. Called from emit_result before the
+# result JSON is built.
+_author_scope_read_oom() {
+  [ "$_AUTHOR_SCOPE_READ" -eq 1 ] || [ -z "${_AUTHOR_SCOPE_UNIT:-}" ] && return 0
+  _AUTHOR_SCOPE_READ=1
+  scope_memory_read_oom_kills "$_AUTHOR_SCOPE_UNIT" "${_AUTHOR_OOM_CF:-}"
+  [ -n "${_AUTHOR_OOM_CF:-}" ] && rm -f "$_AUTHOR_OOM_CF" || true
+  _AUTHOR_OOM_CF=""
+}
+
 # The watcher's stderr is the runner capture. The user-facing line is printed here,
 # outside that redirection. <T> and the hard cap are the configured specs.
 author_note_watch() {
@@ -800,6 +833,11 @@ emit_result() {
   local _au_usage=""
   if [ -n "${AUTHOR_USAGE_JSON:-}" ]; then
     _au_usage=", \"usage\": ${AUTHOR_USAGE_JSON}"
+  fi
+  if declare -F scope_memory_json_fields >/dev/null 2>&1; then
+    declare -F _author_scope_read_oom >/dev/null 2>&1 && _author_scope_read_oom
+    [ -n "${CODEX_OOM_KILLS:-}" ] && WORKER_OOM_KILLS="$CODEX_OOM_KILLS"
+    extra_fields="${extra_fields-}$(scope_memory_json_fields)"
   fi
   _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
@@ -1129,7 +1167,7 @@ author_ccshim_launch() {
   # Same order as dispatch-review.sh's cc-shim launch. $8 is the knowledge-attach web
   # deny pair: empty (flag omitted) when nothing was attached, so the no-attach argv
   # stays byte-identical.
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
     ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} ${8:+--disallowedTools "$8"} < "$4"' \
     _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$_KL_DENY_PAIR" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
@@ -2141,6 +2179,7 @@ _acct_forward() { kill -TERM "$_ACCT_CHILD" 2>/dev/null; wait "$_ACCT_CHILD" 2>/
 RUNNER_EXIT=0
 CODEX_TRANSPORT=0
 CODEX_DEADLINE_HIT=0
+CODEX_OOM_KILLS=""
 CODEX_INCOMPLETE_TREE=0
 CODEX_SESSION_ID=""
 CODEX_RUN_DIR=""
@@ -2198,6 +2237,7 @@ cleanup() {
   # The attached knowledge temp (if any) IS the prompt while attached: reaped here at the
   # same closeout, so a signal or an exit mid-run never leaves a prompt temp behind.
   [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE" || true
+  [ -n "$SUBDIR_AGENTS_PROMPT_FILE" ] && rm -f "$SUBDIR_AGENTS_PROMPT_FILE" || true
   [ -n "$AUTHOR_WATCH_STATUS" ] && rm -f "$AUTHOR_WATCH_STATUS" || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Codex private run artifacts are retained for raw_log consumers (not deleted).
@@ -2233,6 +2273,26 @@ if [ -n "$REPO_ROOT" ]; then
   IDENTITY_PRE_EMAIL="$(git -C "$REPO_ROOT" config --local user.email 2>/dev/null || true)"
   IDENTITY_SNAPSHOT_TAKEN=1
   gitconfig_containment_snapshot "$REPO_ROOT" || true
+fi
+
+# Subdir AGENTS.md prepend (BL-0387): codex/agy do not descend into
+# subdirectories, so a brief whose scope mentions a directory that ships an
+# AGENTS.md gets "Read <dir>/AGENTS.md first" prepended here, before the
+# author wrap. Best effort: any failure leaves PROMPT_FILE untouched.
+# Skipped for strict-contract / polarity briefs, whose bytes stay fixed.
+if [[ "$RUNNER" = "codex" || "$RUNNER" = "agy" ]] && [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
+  _sa_repo="$REPO_ROOT"
+  [ -z "$_sa_repo" ] && _sa_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$_sa_repo" ] && [ -d "$_sa_repo" ]; then
+    SUBDIR_AGENTS_PROMPT_FILE="$(mktemp -t dispatch-author-subdir-agents-XXXXXX)"
+    if _sa_out="$(node "$_AUTHOR_SELF_DIR/lib/subdir-agents-md.js" --repo-root "$_sa_repo" --prompt-file "$PROMPT_FILE" --out "$SUBDIR_AGENTS_PROMPT_FILE" 2>/dev/null)" \
+       && printf '%s' "$_sa_out" | grep -qF '"changed":true'; then
+      PROMPT_FILE="$SUBDIR_AGENTS_PROMPT_FILE"
+    else
+      rm -f "$SUBDIR_AGENTS_PROMPT_FILE"; SUBDIR_AGENTS_PROMPT_FILE=""
+    fi
+  fi
+  unset _sa_repo _sa_out
 fi
 
 # Non-codex: wrap the prompt with a derived nonce-keyed AUTHOR/END frame (same
@@ -2418,6 +2478,7 @@ if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${AUTHOR_RUN_ID:-}" \
 fi
 
 author_resolve_watch_limits
+_author_scope_prepare
 
 if [[ "$RUNNER" = "codex" ]]; then
   _cnf_why="$(codex_no_fast_reason "$MODEL")"
@@ -2448,6 +2509,9 @@ if [[ "$RUNNER" = "codex" ]]; then
   # The codex branch retargets the live log after the manifest was first written;
   # re-emit so a watcher follows the file that is actually being appended to.
   write_author_manifest
+  # Memory cap active: run the transport's own cgroup tier (it reuses the
+  # cached scope_memory resolution and reads the oom count into CODEX_OOM_KILLS).
+  [ "${#_AUTHOR_SCOPE_PFX[@]}" -gt 0 ] && export AUTOPILOT_CODEX_CGROUP=1
   set +e
   # 9th arg: trusted cwd for repository-trust preflight (D3). Prefer explicit
   # --repo-root; empty keeps ambient cwd (legacy callers / non-repo authoring).
@@ -2473,7 +2537,7 @@ elif [[ "$RUNNER" = "grok" ]]; then
   # frame_missing). Restricting to the read-only built-ins that need no approval keeps the run
   # read-only by construction AND lets the model read the repo over many turns.
   author_watch_prepare "$RUNNER_ERR_FILE"
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
     --reasoning-effort "$GROK_EFFORT" \
     --tools read_file,list_dir,grep \
     --no-alt-screen --output-format plain --disable-web-search </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
@@ -2508,7 +2572,7 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   author_watch_prepare "$CURSOR_ERR"
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
     --output-format text < "$4"' \
     _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$RAW_LOG" 2> "$CURSOR_ERR"
   RUNNER_EXIT=$?
@@ -2543,7 +2607,7 @@ elif [[ "$RUNNER" = "kimi" && "$KIMI_VIA_BROKER" -eq 1 ]]; then
   set +e
   AUTHOR_TIMEOUT_START=$SECONDS
   author_watch_prepare "$RUNNER_ERR_FILE"
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
     "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} node "$KIMI_BROKER_JS" \
     "$KIMI_TMP_REPO" "$PROMPT_FILE" "$MODEL" "$KIMI_BROKER_TIMEOUT_S" "${AUTHOR_RUN_ID:-author-$$-$RANDOM}" "$KIMI_BROKER_OUT" kimi \
     </dev/null > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
@@ -2594,7 +2658,7 @@ elif [[ "$RUNNER" = "kimi" ]]; then
   AUTHOR_TIMEOUT_START=$SECONDS
   # kimi.js reads --prompt-file, so stdin is /dev/null (avoids SIGTTOU on a tty).
   author_watch_prepare
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} node "$KIMI_JS" --model "$MODEL" --prompt-file "$PROMPT_FILE" \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} node "$KIMI_JS" --model "$MODEL" --prompt-file "$PROMPT_FILE" \
     ${KIMI_TIMEOUT_ARGS[@]+"${KIMI_TIMEOUT_ARGS[@]}"} ${KIMI_AGENT_ARGS[@]+"${KIMI_AGENT_ARGS[@]}"} </dev/null > "$RAW_LOG" 2>>"$RAW_LOG"
   RUNNER_EXIT=$?
   author_remap_kill_exit "$AUTHOR_TIMEOUT_START"
@@ -2725,7 +2789,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   if [ "$CNATIVE_ACCOUNT" = "1" ]; then
     # Token never appears in bash or argv: claude-account.js reads it and sets it in the child env only.
     CNATIVE_WRAP_ERR="${RUNNER_ERR_FILE}.wrap"
-    "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$_CNATIVE_ACCT_JS" run --pin-default --purpose author --stdin "$PROMPT_FILE" --stdout "$RAW_LOG" --stderr "$RUNNER_ERR_FILE" --cwd "$CNATIVE_CWD" -- \
       "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} ${_KL_DENY_ARGS[@]+"${_KL_DENY_ARGS[@]}"} \
       2>"$CNATIVE_WRAP_ERR" &
@@ -2741,7 +2805,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   else
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
-  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" --exec --collect-err-fd 3 -- \
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" --exec --collect-err-fd 3 -- \
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
     _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} ${_KL_DENY_ARGS[@]+"${_KL_DENY_ARGS[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
     RUNNER_EXIT=$?
@@ -2913,7 +2977,7 @@ try { fs.writeFileSync(process.argv[2], JSON.stringify(usage)); } catch (e) { /*
   set +e
   AGY_TIMEOUT_START=$SECONDS
   author_watch_prepare
-  "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1
+  ${_AUTHOR_BUS_PFX[@]+"${_AUTHOR_BUS_PFX[@]}"} ${_AUTHOR_SCOPE_PFX[@]+"${_AUTHOR_SCOPE_PFX[@]}"} "${AUTHOR_WATCH_CMD[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} script -qec "$RUN_SH" "$RAW_LOG" >/dev/null 2>&1
   RUNNER_EXIT=$?
   author_remap_kill_exit "$AGY_TIMEOUT_START"
   set -e

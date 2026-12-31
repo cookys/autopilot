@@ -94,6 +94,21 @@ assert_eq "$(cat "$TEST_TMP/fast-tmp-broken.out")" "$FAKE_RUN_USER" \
 assert_contains "$(cat "$TEST_TMP/fast-tmp-broken.err")" "no fast-root alternate" \
   "non-directory fast root: the warning fires"
 
+# ---- case 6: hooks/tests/run.sh adopts the fast-tmp default before its first mktemp ------
+# Structural only: the umbrella runner's own scratch must land on the fast disk too, and
+# an explicit TMPDIR must survive (the lib guarantees that; here we only pin the wiring
+# order — source + call, both before the first mktemp in the file).
+RUN_SH="$REPO_ROOT/hooks/tests/run.sh"
+assert_file_exists "$RUN_SH" "hooks/tests/run.sh exists"
+_src_line="$(grep -nE '^\[ -r .*\. .*fast-tmp\.sh' "$RUN_SH" | head -1 | cut -d: -f1)"
+_call_line="$(grep -n 'autopilot_fast_tmp_default' "$RUN_SH" | head -1 | cut -d: -f1)"
+_first_mktemp="$(grep -nE '\$\(mktemp|^[[:space:]]*mktemp ' "$RUN_SH" | head -1 | cut -d: -f1)"
+[ -n "$_src_line" ] && [ -n "$_call_line" ] && [ -n "$_first_mktemp" ] \
+  || fail "run.sh is missing the fast-tmp source/call or any mktemp (src=$_src_line call=$_call_line mktemp=$_first_mktemp)"
+[ "$_src_line" -lt "$_first_mktemp" ] && [ "$_call_line" -lt "$_first_mktemp" ] \
+  || fail "run.sh sources fast-tmp.sh and calls autopilot_fast_tmp_default only after its first mktemp (src=$_src_line call=$_call_line mktemp=$_first_mktemp)"
+assert_contains "$(sed -n "${_src_line}p" "$RUN_SH")" 'fast-tmp.sh' "run.sh sources scripts/lib/fast-tmp.sh"
+
 # ---- restore -------------------------------------------------------------------------------------
 if [ -n "${_FAST_ROOT_PREV+set}" ]; then export AUTOPILOT_FAST_ROOT="$_FAST_ROOT_PREV"
 else unset AUTOPILOT_FAST_ROOT; fi

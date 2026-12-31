@@ -1137,63 +1137,71 @@ function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) 
   return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}\n動手前先跑 fleet pm resume，看完整在途單。`;
 }
 
-// SessionStart FLEET_TMUX stash: a seat's Bash env carries TMUX, so a bare
-// `tmux` there hits the shared fleet-seatops terminal. Park the socket under
-// FLEET_TMUX and unset TMUX for the rest of the session — but only after a
-// VERSION probe proves the running fleet is new enough to honour FLEET_TMUX.
-// The evidence is one `fleet hub release-sha --json` read: the read exists only
-// on the release whose `signing_tmux()` reads TMUX first and falls back to
-// FLEET_TMUX. Exit 0, JSON-parseable stdout, and a 40-hex `.sha` count as the
-// new fleet. `fleet whoami` is no longer evidence: its identity comes from the
-// session (FLEET_ADDRESS and friends) and never reads TMUX, so the three old
-// whoami probes answered the same address and proved nothing about FLEET_TMUX
-// support. Any probe failure (spawn error/signal, non-zero exit, bad JSON,
-// wrong-shaped sha) writes nothing, so an old fleet that only reads TMUX keeps
-// its identity. TMUX_PANE / TMUX_TMPDIR are untouched. Fail-open: the stash
-// never fails the hook.
-const FLEET_TMUX_PROBE_TIMEOUT_MS = 3000;
-const FLEET_RELEASE_SHA_RE = /^[0-9a-f]{40}$/;
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`;
-}
-function fleetReleaseSha(bin) {
-  const r = spawnSync(bin, ['hub', 'release-sha', '--json'], {
-    timeout: FLEET_TMUX_PROBE_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'ignore'],
-    encoding: 'utf8',
-  });
-  if (r.error || r.signal || r.status !== 0) return false;
-  let payload;
-  try { payload = JSON.parse(r.stdout); } catch { return false; }
-  return !!payload && typeof payload.sha === 'string' && FLEET_RELEASE_SHA_RE.test(payload.sha);
-}
-function stashFleetTmux(env) {
+// SessionStart fleet tmux mount: a seat's Bash env carries TMUX, so a bare
+// `tmux` there hits the shared fleet-seatops terminal. The fleet online
+// edition's plugins/claude/hooks/tmux-env.sh parks the socket under
+// FLEET_TMUX / FLEET_TMUX_SANDBOX and unsets TMUX for the rest of the
+// session. The in-hook stash that used to do this is gone: its probes
+// (`fleet hub release-sha`, then `fleet whoami` three ways) could not prove
+// the running fleet honours FLEET_TMUX — whoami's identity comes from the
+// session, never from TMUX. Fleet is not installed as a plugin, so its
+// hooks.json never loads; this hook is the only caller. Fail-open: a
+// missing script or any error skips silently and never fails seat startup.
+const FLEET_TMUX_ENV_TIMEOUT_MS = 3000;
+function resolveFleetTmuxEnvSh(env) {
   try {
-    const tmux = typeof env.TMUX === 'string' ? env.TMUX : '';
-    const envFile = typeof env.CLAUDE_ENV_FILE === 'string' ? env.CLAUDE_ENV_FILE : '';
-    if (!tmux || !envFile || tmux.includes('\n') || env.FLEET_TMUX) return false;
-    // A fleet seat carries one of the seat env keys (or a session id for
-    // `fleet whoami --session`); a plain shell carries none of them.
-    if (!['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_SEAT', 'FLEET_MEMBER', 'CLAUDE_CODE_SESSION_ID']
-      .some((k) => String(env[k] || '').trim())) return false;
-    const bin = require('../scripts/lib/fleet-task.js').bin(env);
-    // Version probe: the new fleet exposes `hub release-sha`; an old courier
-    // lacks the read and fails it. Any failure (spawn error/signal, non-zero
-    // exit, bad JSON, wrong-shaped sha) blocks the stash — TMUX is never
-    // unset against a fleet that may not honour FLEET_TMUX.
-    if (!fleetReleaseSha(bin)) return false;
-    // Record the TMUX_TMPDIR current at stash time as the marker's sandbox
-    // identity: a later restore only fires while the sandbox still carries
-    // the same NONEMPTY TMUX_TMPDIR (a changed value means a different
-    // sandbox, whose inherited FLEET_TMUX must not reach the real terminal).
-    // When TMUX_TMPDIR is unset the marker is written empty: it ties no
-    // sandbox identity and never restores — two empty values are equal
-    // everywhere, so empty equality proves nothing — and rides only as a
-    // record that this session stashed unbound (review
-    // stash-sandbox-collision).
-    const stashTmpdir = typeof env.TMUX_TMPDIR === 'string' ? env.TMUX_TMPDIR : '';
-    fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nexport FLEET_TMUX_STASH_TMPDIR=${shellQuote(stashTmpdir)}\nunset TMUX\n`);
-    return true;
+    const override = typeof env.AUTOPILOT_FLEET_TMUX_ENV_SH === 'string' ? env.AUTOPILOT_FLEET_TMUX_ENV_SH : '';
+    if (override) return fs.existsSync(override) ? override : null;
+    // Resolve the fleet executable with shell PATH semantics, in order:
+    // an explicit FLEET_BIN wins; otherwise the first executable `fleet`
+    // on PATH (empty PATH components mean the cwd, as in POSIX); only
+    // then ~/.local/bin/fleet. A non-executable candidate never masks a
+    // later executable one. A bare name must never reach realpathSync,
+    // which would resolve it against the cwd.
+    const isExecutable = (p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } };
+    const onPath = (name) => {
+      for (const part of String(env.PATH || '').split(path.delimiter)) {
+        const cand = path.join(part || process.cwd(), name);
+        if (isExecutable(cand)) return cand;
+      }
+      return null;
+    };
+    let bin = '';
+    if (typeof env.FLEET_BIN === 'string' && env.FLEET_BIN) {
+      bin = env.FLEET_BIN.includes(path.sep) ? env.FLEET_BIN : (onPath(env.FLEET_BIN) || '');
+    } else {
+      bin = onPath('fleet') || '';
+      if (!bin) {
+        const home = typeof env.HOME === 'string' ? env.HOME : '';
+        const cand = home ? path.join(home, '.local', 'bin', 'fleet') : '';
+        if (cand && isExecutable(cand)) bin = cand;
+      }
+    }
+    if (!bin) return null;
+    // The installed fleet bin is a symlink into
+    // ~/.local/share/fleet/releases/<sha>/bin/fleet, with the plugin tree at
+    // <release>/app/plugins/claude/hooks/tmux-env.sh. Walk the realpath's
+    // ancestors looking for either that or a repo-style plugins/ sibling.
+    let dir = fs.realpathSync(bin);
+    for (;;) {
+      for (const rel of ['app/plugins/claude/hooks/tmux-env.sh', 'plugins/claude/hooks/tmux-env.sh']) {
+        const cand = path.join(dir, rel);
+        if (fs.existsSync(cand)) return cand;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+function runFleetTmuxEnv(env) {
+  try {
+    const script = resolveFleetTmuxEnvSh(env);
+    if (!script) return false;
+    const r = spawnSync('bash', [script], { timeout: FLEET_TMUX_ENV_TIMEOUT_MS, stdio: 'ignore', env });
+    return !r.error && !r.signal && r.status === 0;
   } catch {
     return false;
   }
@@ -1201,7 +1209,7 @@ function stashFleetTmux(env) {
 
 function run() {
   try {
-    stashFleetTmux(process.env);
+    runFleetTmuxEnv(process.env);
     const homeDir = os.homedir();
     const stateDir = path.join(homeDir, '.autopilot');
     const configFile = configPath({ home: homeDir });
@@ -1772,4 +1780,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, shellQuote, stashFleetTmux, readRecentListed, writeRecentListed }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS + recent-listed record: tests
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, resolveFleetTmuxEnvSh, runFleetTmuxEnv, readRecentListed, writeRecentListed };

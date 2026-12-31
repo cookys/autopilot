@@ -12965,6 +12965,53 @@
       "summary": "Set to 1 so a finished dispatch-hetero run launches the background dispatch-refill.sh to pick the seat's next startable ticket; never waits and never changes the run's result or exit code."
     },
     {
+      "name": "AUTOPILOT_REFILL_START_LEASE",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "unset",
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-start-supervise.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+        "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"
+      ],
+      "summary": "Switch for refill's start-evidence watch and fleet execution lease around ticket-run. \"1\" on, \"0\" off; unset it is on only when the repo-root's origin URL names the fleet repository. Off leaves the dispatch command unchanged."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_START_EVIDENCE_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds to wait for start evidence before reporting that a still-running dispatch has none (default 180)."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_START_LEASE"
+      ],
+      "note": "Seconds between execution-lease heartbeats (default 200)."
+    },
+    {
       "name": "AUTOPILOT_IDLE_PUSH",
       "kind": "env",
       "audience": "user",

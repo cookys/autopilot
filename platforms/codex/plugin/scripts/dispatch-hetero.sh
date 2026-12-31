@@ -14858,6 +14858,22 @@ offload_validate_publish_destination() { # $1 = remote name (already dash-checke
   return 0
 }
 
+# offload_require_base_on_origin — refuse before any task exists when BASE_SHA is not
+# reachable from an origin branch. A repo without an origin remote is left to the executor.
+offload_require_base_on_origin() {
+  local sha="${BASE_SHA:-}" err="" rc=0 refs=""
+  [ -n "$sha" ] || return 0
+  base_repo_git remote get-url origin >/dev/null 2>&1 || return 0
+  err="$(base_repo_git fetch --quiet --no-tags --no-recurse-submodules origin 2>&1)" || rc=$?
+  refs="$(base_repo_git for-each-ref --count=1 --contains "$sha" --format='%(refname)' refs/remotes/origin/ 2>/dev/null)" || refs=""
+  [ -z "$refs" ] || return 0
+  if [ "$rc" -ne 0 ]; then
+    err="$(printf '%s' "$err" | grep -v '^[[:space:]]*$' | head -n 3 | tr '\n' ' ' | sed -E 's#(://)[^/@[:space:]]*@#\1#g' | cut -c1-300)"
+    offload_refuse "offload_base_fetch_failed" "cannot check that base ${sha} is on origin; git fetch failed (rc=${rc}): ${err}"
+  fi
+  offload_refuse "offload_base_not_pushed" "base ${sha} is not on any origin branch yet; push the base branch first, then dispatch again — no task was created"
+}
+
 # The control-host offload path. Called once, BEFORE any local side effect (the caller
 # site sits above worktree placement); it never returns — it exits with the result.
 # $1 = reason code for a refusal JSON (offload_target_unavailable etc.).
@@ -14983,6 +14999,10 @@ offload_run() {
   if [ "${STRICT_CONTRACT:-0}" -eq 1 ]; then
     offload_refuse "offload_strict_contract_unsupported" "--strict-contract enforcement (contract checks, scope limits, strict postchecks) runs on the LOCAL rail only; the offload payload carries no contract the executor can enforce — strict-contract dispatches must run local (unset --strict-contract, or unset the offload target)"
   fi
+
+  # The build host can only fetch a base that is already on the remote (01MB4T41: three
+  # hand-offs were declined because the task was sent seconds before the base was pushed).
+  offload_require_base_on_origin
 
   # --- payload: task, branch, base, runner, model, effort, timeouts, brief (+ref) ---
   # Every nullable member starts empty: the builder maps "" to JSON null. (It once started

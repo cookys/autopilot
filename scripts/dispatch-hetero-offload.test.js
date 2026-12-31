@@ -858,6 +858,7 @@ function dispatch(cwd, env, branch, opts = {}) {
     args.push('--runner', opts.runner || 'grok', '--pin-reason', 'test fixture', '--model', opts.model || 'grok-4.5');
   }
   if (opts.endpoint) args.push('--endpoint', opts.endpoint);
+  if (opts.base) args.push('--base', opts.base);
   args.push(
     '--prompt-file', prompt,
     '--branch', branch,
@@ -986,6 +987,38 @@ test('offload happy path: payload received, no local worktree, head==receipt sha
 // (b) ordering: the executor's terminal receipt line is published BEFORE the
 // [offload:json] ref comment. The stub records call order; assert the receipt line
 // precedes the comment on the task.
+test('offload base not on origin: refused before any task is created; pushing it lets the same dispatch through', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-unpushed-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  const base = git(cloneRepo, ['rev-parse', 'HEAD'], env);
+  const first = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  const out = `${first.res.stdout || ''}\n${first.res.stderr || ''}`;
+  assert.strictEqual(first.res.status, 3, out);
+  assert.match(out, /offload_base_not_pushed/);
+  const log = path.join(dir, 'fleet-calls.log');
+  assert.ok(!fs.existsSync(log) || !/^dispatch /m.test(fs.readFileSync(log, 'utf8')), 'no task may be created');
+  git(cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], env);
+  const second = dispatch(cloneRepo, env, 'feat/offload-unpushed', { base });
+  assert.strictEqual(second.res.status, 0, `${second.res.stdout}\n${second.res.stderr}`);
+});
+
+test('offload base unverifiable: a failing fetch is refused with the git error, not as an unpushed base', { timeout: 90000 }, () => {
+  const dir = mk('offload-base-fetchfail-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  fs.writeFileSync(path.join(cloneRepo, 'local-only.txt'), 'not pushed\n');
+  git(cloneRepo, ['add', 'local-only.txt'], env);
+  git(cloneRepo, ['commit', '-q', '-m', 'local only'], env);
+  git(cloneRepo, ['remote', 'set-url', 'origin', path.join(dir, 'gone.git')], env);
+  const { res } = dispatch(cloneRepo, env, 'feat/offload-fetchfail');
+  const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 3, out);
+  assert.match(out, /offload_base_fetch_failed/);
+  assert.match(out, /gone\.git/);
+});
+
 test('offload ordering: terminal receipt line precedes the [offload:json] comment', { timeout: 90000 }, () => {
   const dir = mk('offload-order-');
   const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
@@ -4612,7 +4645,12 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
     fs.writeFileSync(path.join(fx.cloneRepo, 'only-here.txt'), 'x\n');
     git(fx.cloneRepo, ['add', '.'], fx.env);
     git(fx.cloneRepo, ['commit', '-q', '-m', 'only here'], fx.env);
-    git(fx.cloneRepo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD'], fx.env);
+    // The sender's base is pushed, but to a repo the build host is not a clone of.
+    const elsewhere = path.join(fx.dir, 'other', 'elsewhere.git');
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    git(fx.dir, ['init', '-q', '--bare', '-b', 'develop', elsewhere], fx.env);
+    git(fx.cloneRepo, ['remote', 'set-url', 'origin', elsewhere], fx.env);
+    git(fx.cloneRepo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop'], fx.env);
     const r = fx.send('feat/w', [], TO_BUILD);
     assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
     assert.match(r.doc.error, /was declined by the build host: offload-intake declined: .*not a known clone/, r.all);

@@ -44,10 +44,14 @@ function evidence(output) {
   if (count > 0) return { ran: true, count };
   return { ran: RAN_MARKS.test(text), count: null };
 }
-// The line that says the command never ran its tests, else ''. Any sign that a test ran wins.
+// The line that says the command never ran its tests, else ''. A failure mark or any sign that a
+// test ran wins. A wrapper's non-zero `rc=N path` line is no such sign: it is printed for a suite
+// that never started too.
 function notRunLine(output) {
-  const m = NOT_RUN_LINES.exec(String(output || ''));
-  return m && !evidence(output).ran ? m[0].trim().slice(0, 300) : '';
+  const text = String(output || '');
+  const m = NOT_RUN_LINES.exec(text);
+  if (!m || FAILURE_MARKS.test(text)) return '';
+  return evidence(text.replace(/^rc=[1-9]\d* \S+[^\n]*/gm, '')).ran ? '' : m[0].trim().slice(0, 300);
 }
 const oneLine = (s) => String(s || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
 const unchecked = (cause, why) => ({ kind: 'not_verified', cause, count: null, text: `沒驗到：${oneLine(why)}` });

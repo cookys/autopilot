@@ -164,6 +164,24 @@ MF="$(grep -l '"branch": *"vv-tested"' "$MANIFEST_DIR"/*.manifest.json | head -n
 assert_eq "$(jget "$(cat "$MF")" verify_verdict.text)" "測試過（6 題）" "manifest sentence"
 assert_eq "$(jget "$(node "$REPO_ROOT/scripts/dispatch-status.js" --manifest "$MF")" verify_verdict.text)" "測試過（6 題）" "dispatch-status sentence"
 
+# --- a failure mark keeps a red a red; a wrapper's rc=N line does not hide "not run" ---
+run_case vv-ran-failed --verify-cmd 'if test -f ok.txt; then echo "$NS"; echo "FAILED tests/test_x.py::test_y - AssertionError"; exit 1; fi'
+assert_eq "$(jget "$J" status)" "verify_failed" "a FAILED line beside the bwrap line is a red test"
+run_case vv-wrapper-rc --verify-cmd 'echo "$NS"; echo "rc=1 hooks/tests/a.test.sh"; exit 1'
+expect_not_run "wrapper rc=1 only"
+run_case vv-wrapper-green --verify-cmd 'if test -f ok.txt; then echo "$NS"; echo "rc=0 hooks/tests/b.test.sh"; echo "rc=1 hooks/tests/a.test.sh"; exit 1; fi'
+assert_eq "$(jget "$J" status)" "verify_failed" "a wrapper suite that passed means tests ran"
+
+# --- the ticket's closing line: line 1 keeps its grammar, the sentence is line 2 ---
+TICKET_LOG="$TEST_TMP/ticket-fleet.log"
+TICKET_FLEET="$TEST_TMP/ticket-fleet"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$TICKET_LOG" > "$TICKET_FLEET"
+chmod +x "$TICKET_FLEET"
+FLEET_BIN="$TICKET_FLEET" AUTOPILOT_FLEET_BIN="$TICKET_FLEET" AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 \
+  AUTOPILOT_DISPATCH_USAGE=off run_case vv-ticket --verify-cmd 'printf "1..1\nok 1 a\n"'
+assert_eq "$(grep -c '^task update [^ ]* \[dispatch:implementer\] [^ ]* committed sha=[^ ]* log=[^ $]*$' "$TICKET_LOG")" "1" "closing line 1 keeps its grammar"
+assert_eq "$(grep -cx '驗證：測試過（1 題）' "$TICKET_LOG")" "1" "closing line 2 is the sentence"
+
 # --- no matching test is collected as before; a command that never started outranks it ---
 NM_OUT="$(printf '%s' '{"status":"fail","unverified":{"kind":"no_matching_test","line":"no suites selected"}}' | node "$REPO_ROOT/scripts/lib/tip-verify-verdict.js")"
 assert_eq "$(jget "$NM_OUT" cause)" "no_matching_test" "no matching test is not held"

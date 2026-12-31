@@ -148,6 +148,9 @@ function wrap(attrs, inner) {
   return `<${BLOCK_TAG} ${a}>\n${inner}\n</${BLOCK_TAG}>`;
 }
 
+// Ticket and what is awaited, on rows a clear did not wait for.
+function bgWait(r) { return r.task_id ? `｜單 ${r.task_id}｜在等 ${r.waiting_for || ''}` : ''; }
+
 // The list a clear left behind, only for the session that clear opened (source=clear, written within the hour).
 function backgroundLines(dir, source, now) {
   const snapshot = source === 'clear' ? store.readBackgroundJson(dir) : null;
@@ -155,12 +158,12 @@ function backgroundLines(dir, source, now) {
     const items = snapshot.items || [];
     const active = items.filter((r) => r.survives_clear !== false);
     const restart = items.filter((r) => r.survives_clear === false);
-    const line = (r) => `- ${r.id}（${r.kind}）${r.summary || ''}`;
+    const line = (r) => `- ${r.id}（${r.kind}）${r.summary || ''}${bgWait(r)}`;
     return [...active.slice(0, BG_ROWS).map(line), ...(restart.length ? ['要重起', ...restart.slice(0, BG_ROWS).map(line)] : [])];
   }
   const bg = source === 'clear' ? store.readBackground(dir) : null;
   if (!bg || now - bg.at > BG_FRESH_MS) return [];
-  const lines = bg.rows.slice(0, BG_ROWS).map((r) => `- ${r.id}（${r.type}）${r.description || ''}`);
+  const lines = bg.rows.slice(0, BG_ROWS).map((r) => `- ${r.id}（${r.type}）${r.description || ''}${bgWait(r)}`);
   if (bg.rows.length > BG_ROWS) lines.push(`- 另有 ${bg.rows.length - BG_ROWS} 件，見 ${path.join(dir, store.BACKGROUND_FILE)}`);
   return lines;
 }

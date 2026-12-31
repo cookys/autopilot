@@ -801,6 +801,11 @@
   },
   {
    "file": "scripts/refill-sweep.sh",
+   "match": "mktemp \"$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX\"",
+   "reason": "Allocates the registered .refill-sweep-pending.* staging prefix under $state_dir/refill-sweep.pending/ (not a TMPDIR literal, so the gate cannot extract the prefix). The file is mv'd into place as the hash-named pending request on success and rm -f'd on write failure; a kill between mktemp and mv leaves a dot-prefixed file that replay ignores."
+  },
+  {
+   "file": "scripts/refill-sweep.sh",
    "match": "echo \"refill-sweep: mktemp failed\"",
    "reason": "Continuation lines of the registered refill-sweep-live-* and refill-sweep-reasons-* mktemp failure handlers above; they allocate nothing."
   },

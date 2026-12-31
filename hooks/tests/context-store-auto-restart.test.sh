@@ -50,6 +50,19 @@ test ! -s "$FLEET_LOG"
 node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p));if(s.autoRestart.outcome!=="deferred")process.exit(1);s.clearDefer.backgroundSince=Date.now()-601000;fs.writeFileSync(p,JSON.stringify(s))' "$STATE"
 stop '[{"id":"background-1","status":"running"}]'
 grep -q 'seat clear' "$FLEET_LOG"
+# (b2) A subagent or background shell holds the clear past the timer; once it is gone the clear goes out.
+for KIND in subagent shell; do
+  reset_case
+  fire
+  note
+  rm -f "$FLEET_LOG"
+  stop "[{\"id\":\"bg-1\",\"type\":\"$KIND\",\"status\":\"running\"}]"
+  node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p));if(s.autoRestart.outcome!=="deferred")process.exit(1);s.clearDefer.backgroundSince=Date.now()-601000;fs.writeFileSync(p,JSON.stringify(s))' "$STATE"
+  stop "[{\"id\":\"bg-1\",\"type\":\"$KIND\",\"status\":\"running\"}]"
+  test ! -s "$FLEET_LOG"
+  stop "[{\"id\":\"bg-1\",\"type\":\"$KIND\",\"status\":\"completed\"}]"
+  grep -q 'seat clear' "$FLEET_LOG"
+done
 # (c) A valid note with an index timestamp older than the fire does not request clear.
 reset_case
 note

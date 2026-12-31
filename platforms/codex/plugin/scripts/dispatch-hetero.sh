@@ -14868,7 +14868,7 @@ offload_require_base_on_origin() {
   base_repo_git remote get-url origin >/dev/null 2>&1 \
     || offload_refuse "offload_base_remote_unverifiable" "cannot check the remote: this repo has no origin remote, so base ${sha} cannot be confirmed as pushed"
   # ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL must not decide this fetch (same scrub as the bundle fetch)
-  local -a _env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT) _git=(git)
+  local -a _env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS) _git=(git)
   local _name
   for _name in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do _env+=(-u "$_name"); done
   [ -n "$REPO_ROOT" ] && _git+=(-C "$REPO_ROOT")

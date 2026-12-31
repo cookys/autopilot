@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict'
-// idle-push.js — 閒置單推播：把「沒人開工、也没寫在等什麼」的單推給它的席，逾時仍無動靜就報 PM。
+// idle-push.js — 閒置單推播：把「沒人開工、也沒寫在等什麼」的單推給它的席，逾時仍無動靜就報 PM。
 //
 // 每輪 refill-sweep.sh 對每個席叫一次（見 scripts/refill-sweep.sh 的 idle push 段）。合同：
 //   node scripts/idle-push.js --state-dir D [--dry-run] [--out F] [--exclude-file F] --seat <ns/courier/member>...
@@ -13,7 +13,7 @@
 // checkout 開（peers cwd 的 origin repo 名稱必須是 fleet）。AUTOPILOT_IDLE_PUSH_DRY_RUN=1 與
 // --dry-run 同義：不送、不寫 ledger。時鐘走 AUTOPILOT_IDLE_PUSH_NOW_MS，否則 Date.now()。
 //
-// 席的闸门（順序固定，第一個命中就是 skip，該席永不推）：
+// 席的閘門（順序固定，第一個命中就是 skip，該席永不推）：
 //   1 off                                 AUTOPILOT_IDLE_PUSH == "0"
 //   2 operator_unknown:address            席址不是三段
 //   3 operator_unknown:directory_unreadable / operator_unknown:no_directory_row
@@ -63,7 +63,7 @@ const PER_SEAT_CAP = 3
 const TITLE_MAX = 40
 const LEDGER_FILE = 'idle-push-ledger.json'
 const PICKABLE_STATES = new Set(['open', 'queued', 'task_accepted'])
-// 席的身分還沒確定（闸门 1–6）：這些 skip 連 escalation 都不做。
+// 席的身分還沒確定（閘門 1–6）：這些 skip 連 escalation 都不做。
 const NO_ESCALATION_SKIPS = new Set([
   'off',
   'operator_unknown:address',
@@ -89,11 +89,11 @@ function spawn_(bin, args) {
   }
 }
 
-// JSON 解讀：先整段试，再退到第一個 [ 或 { 到最後一個 ] 或 }（前面的 log 行不能蓋掉載體）。
+// JSON 解讀：先整段試，再退到第一個 [ 或 { 到最後一個 ] 或 }（前面的 log 行不能蓋掉載體）。
 function parseJson(text) {
   const s = String(text == null ? '' : text).trim()
   if (!s) return undefined
-  try { return JSON.parse(s) } catch { /* 退成切片再试 */ }
+  try { return JSON.parse(s) } catch { /* 退成切片再試 */ }
   const start = s.search(/[[{]/)
   const end = Math.max(s.lastIndexOf(']'), s.lastIndexOf('}'))
   if (start === -1 || end <= start) return undefined
@@ -347,17 +347,17 @@ function readExclude(file) {
   return ids
 }
 
-// ---- 席的闸门 --------------------------------------------------------------------------------
+// ---- 席的閘門 --------------------------------------------------------------------------------
 
-// 回傳 skip 字串，或 null（過了所有闸门）。ctx 带共用讀取（lazy：只在需要時叫 fleet）。
+// 回傳 skip 字串，或 null（過了所有閘門）。ctx 帶共用讀取（lazy：只在需要時叫 fleet）。
 function seatGate(ctx, seat) {
   const env = ctx.env
-  if (env.AUTOPILOT_IDLE_PUSH === '0') return 'off' // 闸门 1
+  if (env.AUTOPILOT_IDLE_PUSH === '0') return 'off' // 閘門 1
   const parts = String(seat).split('/')
-  if (parts.length !== 3 || parts.some((p) => p.trim() === '')) return 'operator_unknown:address' // 闸门 2
+  if (parts.length !== 3 || parts.some((p) => p.trim() === '')) return 'operator_unknown:address' // 閘門 2
   const [ns, courier, member] = parts.map((p) => p.trim())
 
-  // 闸门 3：peers 目錄
+  // 閘門 3：peers 目錄
   if (!('peers' in ctx)) ctx.peers = readPeers(ctx.bin)
   if (ctx.peers.unreadable) return 'operator_unknown:directory_unreadable'
   const row = ctx.peers.members.find(
@@ -365,15 +365,15 @@ function seatGate(ctx, seat) {
   )
   if (!row || typeof row !== 'object') return 'operator_unknown:no_directory_row'
 
-  // 闸门 4：peers 列上的操作員旗標
+  // 閘門 4：peers 列上的操作員旗標
   if (row.operator_owned === true || row.operator_run === true) return 'operator_seat'
 
-  // 闸门 5：hub.toml 的操作員席清單
+  // 閘門 5：hub.toml 的操作員席清單
   const hub = hubOperatorSeats(env)
   if (hub.unreadable) return 'operator_unknown:hub_toml'
   if (hub.seats.some((entry) => namesSeat(entry, [ns, courier, member]))) return 'operator_seat'
 
-  // 闸门 6：seat config
+  // 閘門 6：seat config
   const cfg = readSeatConfig(ctx.bin, seat)
   if (cfg.unreadable) return 'operator_unknown:config_unreadable'
   const conf = cfg.value && typeof cfg.value === 'object' && !Array.isArray(cfg.value) ? cfg.value : null
@@ -384,7 +384,7 @@ function seatGate(ctx, seat) {
   }
   if (conf.protected !== false) return 'operator_unknown:not_registered'
 
-  // 闸门 7：開關未設時，只在 fleet checkout 開
+  // 閘門 7：開關未設時，只在 fleet checkout 開
   const sw = env.AUTOPILOT_IDLE_PUSH
   if (sw == null || String(sw) === '') {
     const cwd = typeof row.cwd === 'string' ? row.cwd.trim() : ''
@@ -396,7 +396,7 @@ function seatGate(ctx, seat) {
     if (last.replace(/\.git$/, '') !== 'fleet') return 'off'
   }
 
-  // 闸门 8：暫停
+  // 閘門 8：暫停
   if (row.paused_since_ms != null || (row.paused_reason != null && String(row.paused_reason).trim() !== '')) {
     return 'seat_paused'
   }
@@ -404,7 +404,7 @@ function seatGate(ctx, seat) {
   if (pause.status !== 0) return 'pause_unreadable'
   if (!/: not paused\b/.test(String(pause.stdout || ''))) return 'seat_paused'
 
-  // 闸门 9：配額
+  // 閘門 9：配額
   if (!('quota' in ctx)) ctx.quota = readQuota(ctx.bin)
   if (ctx.quota.unreadable) return 'limit_unknown'
   const quotaRow = ctx.quota.rows.find(
@@ -518,7 +518,7 @@ function main() {
     }
   }
 
-  // 闸门 1：開關關掉時連 fleet 都不叫，ledger 也不讀。
+  // 閘門 1：開關關掉時連 fleet 都不叫，ledger 也不讀。
   if (env.AUTOPILOT_IDLE_PUSH === '0') {
     out.seats = opts.seats.map((seat) => ({ seat, skip: 'off', outstanding: 0, push: [], skipped: {} }))
     emit()
@@ -531,7 +531,7 @@ function main() {
     emit()
     return
   }
-  const entries = ledger.entries // 这一輪的 in-memory ledger，送成功才留著
+  const entries = ledger.entries // 這一輪的 in-memory ledger，送成功才留著
 
   const ctx = { env, bin }
   for (const seat of opts.seats) {
@@ -540,7 +540,7 @@ function main() {
     const skip = seatGate(ctx, seat)
     if (skip) {
       seatOut.skip = skip
-      // 闸门 7–9 的 skip（身分確定、只是現在不能推）照樣讀單，把推過的拿去做 escalation。
+      // 閘門 7–9 的 skip（身分確定、只是現在不能推）照樣讀單，把推過的拿去做 escalation。
       if (!NO_ESCALATION_SKIPS.has(skip)) {
         const rows = readSeatRows(bin, seat)
         if (!rows.unreadable) {
@@ -578,7 +578,7 @@ function main() {
     }
     seatOut.push = picked.map((item) => ({ id: item.id, priority: priorityOf(item.row), title: oneLine(item.row.title) }))
 
-    // ledger 先寫再送；寫不下去就不送（这一輪當作沒推，sent 不動）。Dry run 兩者都不做。
+    // ledger 先寫再送；寫不下去就不送（這一輪當作沒推，sent 不動）。Dry run 兩者都不做。
     if (picked.length && !dryRun) {
       const added = {}
       for (const item of picked) {
@@ -593,7 +593,7 @@ function main() {
       if (send(bin, seat, text)) {
         out.sent += 1
       } else {
-        // 送失敗：把刚記的 entry 撤掉再寫一次，下一輪才還會推這張單。
+        // 送失敗：把剛記的 entry 撤掉再寫一次，下一輪才還會推這張單。
         for (const key of Object.keys(added)) delete entries[key]
         if (!writeLedger(file, entries)) out.error = out.error || 'ledger_unwritable'
       }

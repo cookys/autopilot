@@ -238,8 +238,9 @@ test('a corrupt ledger or a failed send never double pushes', () => {
 test('refill-sweep --dry-run lists through the hook and sends nothing', () => {
   const s = sandbox(world([ticket(1)]));
   const fleet = path.join(s.dir, 'fleet');
-  fs.writeFileSync(fleet, FAKE.replace("if (a[0] === 'peers')", `if (a[0] === 'directory') out('w--claude state=live\\\\n');
-else if (a[0] === 'whoami') out('address: ${SEAT}\\\\n  ${SEAT}\\\\n');
+  fs.writeFileSync(fleet, FAKE.replace("if (a[0] === 'peers')", `if (a[0] === 'directory') out('w--claude state=live\\n');
+else if (a[0] === 'lock') out([]);
+else if (a[0] === 'whoami') out('address: ${SEAT}\\n  ${SEAT}\\n');
 else if (a[0] === 'peers')`), { mode: 0o755 });
   const r = spawnSync('bash', [path.join(__dirname, '..', 'refill-sweep.sh'), '--dry-run', '--repo-root', s.dir], {
     encoding: 'utf8',

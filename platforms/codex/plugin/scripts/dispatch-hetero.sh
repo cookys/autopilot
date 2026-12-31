@@ -921,7 +921,7 @@ _digest_lock_release() {
       if (row.mine !== false && process.argv[2] !== "" && row.holder === process.argv[2]) { process.stdout.write("mine:"); process.exit(0); }
       process.stdout.write("other:" + who);
     ' "$DIGEST_LOCK_NAME" "$DIGEST_LOCK_HOLDER" 2>"${errf:-/dev/null}")" || parse_rc=$?
-    _digest_node_note "digest lock release verdict" "$parse_rc" "${errf:-}" 
+    _digest_node_note "digest lock release verdict" "$parse_rc" "${errf:-}"
     if [ "$parse_rc" -ne 0 ]; then
       verdict="unread:lock list query failed (the answer could not be read, parser rc $parse_rc)"
     fi
@@ -9732,6 +9732,7 @@ digest_self_held_check() {
   # (2,100+ rows = 430 KB), node never started (`Argument list too long`) and neither the
   # live-run refusal nor the dead-run takeover ran (Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT).
   _dsh_errf="$(mktemp -t dispatch-hetero-digest-err-XXXXXX 2>/dev/null)" || _dsh_errf=""
+  _dsh_rc=0
   _dsh_out="$(printf '%s' "$_dsh_list" | node -e "${_DIGEST_EXPIRES_FN}"'
     const fs = require("fs"), path = require("path");
     const [want, self, dir, seatIds] = process.argv.slice(1);
@@ -9831,7 +9832,6 @@ digest_self_held_check() {
     }
     process.exit(0);
   ' "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>"${_dsh_errf:-/dev/null}")" || _dsh_rc=$?
-  _dsh_rc=${_dsh_rc:-0}
   _digest_node_note "digest_self_held_check" "$_dsh_rc" "${_dsh_errf:-}"
   if [ -n "${_dsh_errf:-}" ]; then rm -f -- "$_dsh_errf" 2>/dev/null || true; fi
   if [ "$_dsh_rc" -eq 0 ] && [ "${_dsh_out%% *}" = "self-dead" ] && [ "$_dsh_out" != "self-dead" ]; then

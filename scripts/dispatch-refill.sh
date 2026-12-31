@@ -2449,8 +2449,8 @@ if [ "${classify_action:-}" = "candidate" ]; then
   else
     # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
     # An unreadable body simply has no engine line and falls to the default seat.
-    raw="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || raw=""
-    engine_body="$(printf '%s' "$raw" | node -e '
+    engine_raw="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || engine_raw=""
+    engine_body="$(printf '%s' "$engine_raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         let j; try { j = JSON.parse(s); } catch { process.exit(0); }
         if (!j || typeof j !== "object") process.exit(0);

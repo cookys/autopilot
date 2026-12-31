@@ -162,7 +162,7 @@ assert_not_contains "$out" 'skip task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the e
 # assertion goes red by exactly one. J (size L AND typed wait) is now named by the
 # pick skip instead: the shared order is load-bearing, so disabling one class exposes
 # the next one, not a startable ticket. The mutant must still produce output.
-sed_mutant "$ELIG" "$MUT_ELIG_ROUND" "s|if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }|if (false) return { ok: false, reason: 'waiting_on' }|"
+sed_mutant "$ELIG" "$MUT_ELIG_ROUND" "s|if (hasWait(row.waiting_on) \&\& (state !== 'queued' \|\| isReleaseWait(row.waiting_on))) {|if (false) {|"
 mut_out="$(DISPATCH_REFILL_ELIGIBILITY_JS="$MUT_ELIG_ROUND" round_out "$REFILL")"
 [ -n "$mut_out" ] || fail 'parity-NC1: the broken mutant produced no output (a broken mutant must never masquerade as green)'
 mut_round_eligible="$(printf '%s\n' "$mut_out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"

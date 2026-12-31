@@ -1391,8 +1391,7 @@ if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
     refill_sweep_write_pending || refill_sweep_pending_ok=0
     if ! flock -n 9; then
       if [ "$refill_sweep_pending_ok" -ne 1 ]; then
-        echo "refill-sweep: already running, and this request could not be saved under $refill_sweep_pending_dir" >&2
-        exit 1
+        echo "refill-sweep: this request could not be saved under $refill_sweep_pending_dir; it is lost" >&2
       fi
       echo "refill-sweep: already running"
       exit 0

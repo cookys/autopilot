@@ -1666,12 +1666,13 @@ mv "$PENDING_DIR/aaaaaaaaaaaaaaaa" "$PENDING_DIR/.run.aaaaaaaaaaaaaaaa"
 AUTOPILOT_FLEET_BIN="$PEND_G_DIR/fleet" timeout 60 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha >"$PEND_G_DIR/out" 2>"$PEND_G_DIR/stderr"
 assert_contains "$(cat "$PEND_G_DIR/stderr")" 'replaying pending request aaaaaaaaaaaaaaaa' 'pending-G: the next round serves an interrupted request'
 assert_eq "$(find "$PENDING_DIR" -type f | wc -l | tr -d ' ')" '0' 'pending-G: a served request leaves nothing behind'
-# H: a contended round that cannot save its request says so and fails.
+# H: a contended round that cannot save its request says so.
 rm -rf "$PENDING_DIR"; : > "$PENDING_DIR"
 exec 9>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"; flock -n 9
 out="$(timeout 10 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha 2>&1)"; rc=$?
 exec 9>&-
-assert_eq "$rc" '1' 'pending-H: an unsaved request is a failure'
+assert_eq "$rc" '0' 'pending-H: an unsaved request keeps the contended exit status'
+assert_contains "$out" 'already running' 'pending-H: the contended line is unchanged'
 assert_contains "$out" 'could not be saved' 'pending-H: the output says the request was not saved'
 rm -f "$PENDING_DIR"
 # E: a dry-run round does not consume a pending file.

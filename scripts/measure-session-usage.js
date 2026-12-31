@@ -84,9 +84,11 @@ function forEachLine(file, fn) {
   try { fd = fs.openSync(file, 'r'); } catch (e) { fail(`cannot read ${file}: ${e.code || e.message}`); }
   const buf = Buffer.allocUnsafe(CHUNK_BYTES);
   let pending = Buffer.alloc(0);
+  let readErr = null;
   try {
     for (;;) {
-      const n = fs.readSync(fd, buf, 0, CHUNK_BYTES, null);
+      let n;
+      try { n = fs.readSync(fd, buf, 0, CHUNK_BYTES, null); } catch (e) { readErr = e; break; }
       if (n === 0) break;
       const data = pending.length
         ? Buffer.concat([pending, Buffer.from(buf.subarray(0, n))])
@@ -99,10 +101,11 @@ function forEachLine(file, fn) {
       }
       pending = Buffer.from(data.subarray(start));
     }
-    if (pending.length) fn(pending);
+    if (!readErr && pending.length) fn(pending);
   } finally {
     fs.closeSync(fd);
   }
+  if (readErr) fail(`cannot read ${file}: ${readErr.code || readErr.message}`);
 }
 
 function firstAfterLastBoundary(file) {

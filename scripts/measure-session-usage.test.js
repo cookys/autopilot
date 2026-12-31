@@ -210,3 +210,31 @@ test('a missing file keeps the original error message and exit code', () => {
   assert.ok(r.stderr.startsWith(`measure-session-usage: no such path: ${missing}\n`), r.stderr);
   assert.equal(r.stdout, '');
 });
+
+test('a read error after a successful open exits 2 with "cannot read", not a crash', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, `${assistant('m1', 'x-model', '2026-12-30T00:02:00Z', 1, 2, 3)}\n`);
+  const preload = path.join(dir, 'eio-readsync.js');
+  // Simulate a mid-stream filesystem failure (EIO) only for the target file's fd.
+  fs.writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const target = process.env.MEASURE_USAGE_TARGET;',
+    'const fds = new Set();',
+    'const origOpen = fs.openSync;',
+    'fs.openSync = function (p, ...rest) { const fd = origOpen.call(this, p, ...rest); if (p === target) fds.add(fd); return fd; };',
+    'const origRead = fs.readSync;',
+    'fs.readSync = function (fd, ...rest) {',
+    '  if (fds.has(fd)) { const e = new Error("EIO: i/o error, read"); e.code = "EIO"; throw e; }',
+    '  return origRead.call(this, fd, ...rest);',
+    '};',
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, ['--require', preload, SCRIPT, file], {
+    encoding: 'utf8',
+    env: { ...process.env, MEASURE_USAGE_TARGET: file },
+  });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `measure-session-usage: cannot read ${file}: EIO\n`);
+  assert.equal(r.stdout, '');
+});

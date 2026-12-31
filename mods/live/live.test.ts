@@ -5710,6 +5710,24 @@ test('activity: a result flagged backgroundEndsWithFinalResponse ends its row on
   expect(scanBackground([U('q'), A('', [plain, flagged('f2')]), A('done'), U('next'), A('', [flagged('f3')])]).map(t => t.id)).toEqual(['p1', 'f3'])
 })
 
+test('activity: a session resume replay ends every row its resume notification names, including an aggregate notification with several task ids', () => {
+  // Shape written by a real Claude Code 2.1.358 resume: a user task-notification before the next real turn.
+  const resumeNotes = (ids: string[], more = '') => U('<task-notification>\n' + ids.map(id => '<task-id>' + id + '</task-id>\n').join('') +
+    '<status>stopped</status>\n<summary>Background shell command didn\'t finish before the previous session ended</summary>' + more + '\n</task-notification>')
+  // single orphaned row: the resume notification ends it before the next real prompt
+  expect(scanBackground([U('q'), A('', [bgUse('b1')]), A('done'), resumeNotes(['b1']), U('next')]).map(t => t.id)).toEqual([])
+  // several orphaned tasks ride in one aggregate notification: every listed task id ends its row, not only the first
+  const start = A('', [bgUse('b1'), bgUse('b2'), monUse('m1')])
+  expect(scanBackground([
+    U('q'), start, A('done'),
+    resumeNotes(['b1', 'b2', 'm1', '__orphan_summary__:shell'], '\n<note>They have been marked stopped. Task ids in this notification beginning with "__orphan_summary" are internal scan markers, not tasks.</note>'),
+    U('next'),
+  ]).map(t => t.id)).toEqual([])
+  // negative controls: a running status, a Monitor event and a plain later prompt without a resume notification leave rows alone
+  expect(scanBackground([U('q'), start, note('b1', '<status>running</status>'), U('next')]).map(t => t.id)).toEqual(['b1', 'b2', 'm1'])
+  expect(scanBackground([U('q'), A('', [bgUse('b3'), monUse('m2')]), eventNote('m2', 'build 1 passed')]).map(t => [t.id, t.lastEvent])).toEqual([['b3', null], ['m2', 'build 1 passed']])
+})
+
 test('activity: labels are one line, redacted and clipped', () => {
   const secret = 'curl -H "Authorization: Bearer ' + 'k'.repeat(30) + '"\nsecond line'
   const [t] = scanBackground([A('', [bgUse('b1', {}, { command: secret, run_in_background: true })])])

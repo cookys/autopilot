@@ -1647,6 +1647,8 @@ if [[ "$RUNNER" = "cursor" ]]; then
   fi
 fi
 [[ -n "$DIFF_FILE" && -f "$DIFF_FILE" && -r "$DIFF_FILE" ]] || die_precondition "--diff-file is required and must be a readable regular file"
+# An empty diff would still be recorded as "reviewed" and block the real review of the same head.
+[ -s "$DIFF_FILE" ] || die_precondition "--diff-file is empty, nothing to review: $DIFF_FILE"
 # diff_sha256: one hash of the diff bytes, before any reviewer spawn. Omit if neither tool yields 64 hex.
 _diff_sum_line=""
 if command -v sha256sum >/dev/null 2>&1; then

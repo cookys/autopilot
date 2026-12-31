@@ -807,6 +807,13 @@ test('hetero_dispatch same repo over ssh vs https dispatches', t => {
   assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
   assert.ok(fs.existsSync(path.join(dir,'calls')),'same repo (ssh vs https) must dispatch');
 });
+test('an @ inside the repository path is kept over https and ssh', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clone = makeClone(dir, 'git@github:cookys/repo@x');
+  const r=runRepo({...env,TASK_STATE:'open',HETERO_REPO:'https://user@github/cookys/repo@x'}, clone);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+});
 test('task body without hetero_dispatch JSON dispatches', t => {
   const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const clone = makeClone(dir, 'git@github:cookys/autopilot.git');

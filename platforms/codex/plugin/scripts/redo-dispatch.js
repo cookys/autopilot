@@ -294,8 +294,8 @@ function normalizeRepo(url) {
     if (i >= 0) s = s.slice(i + 1);
   } else if (s.includes('://')) {
     s = s.slice(s.indexOf('://') + 3);
-    const at = s.lastIndexOf('@');
-    if (at >= 0) s = s.slice(at + 1);
+    // Everything up to the first `/` is the authority (user, host, port): drop it
+    // whole, so an `@` inside the repository path is kept.
     const slash = s.indexOf('/');
     if (slash >= 0) s = s.slice(slash + 1);
   } else if (s.includes('@')) {

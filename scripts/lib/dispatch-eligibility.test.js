@@ -537,3 +537,20 @@ test('pinnedEligibility: a waiting row whose waited task is done is pickable wit
   assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'state_waiting')
   assert.equal(pinnedEligibility(shownRow({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'waiting_on')
 })
+
+test('pinnedEligibility: a stale queue row never relaxes a live snooze or a live waiting state via waitDone', () => {
+  let calls = 0
+  const ctx = pinCtx({ waitShow: () => { calls++; return { task_id: WAIT_OTHER_ID, state: 'done' } } })
+  const stale = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: null, refill_ok: true })
+  // live show row still snoozed: the queue's stale null snooze must not lift the wait
+  const snoozed = shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, snoozed_until_ms: CTX.nowMs + 60000 })
+  assert.equal(pinnedEligibility(snoozed, stale, ctx).ok, false)
+  // live show row waiting with no typed wait: a stale queue wait on a done task must not relax it
+  const bareWaiting = shownRow({ state: 'waiting', waiting_on: null })
+  assert.equal(pinnedEligibility(bareWaiting, stale, ctx).reason, 'state_waiting')
+  // control: live show agrees and is not snoozed -> pickable, and the waited ticket is read once
+  calls = 0
+  const ok = pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), stale, ctx)
+  assert.equal(ok.ok, true, JSON.stringify(ok))
+  assert.equal(calls, 1)
+})

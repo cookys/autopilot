@@ -243,20 +243,33 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
     row = { ...shown, ...queueRow, state: live.state, waiting_on: waitingOn, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
-  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown }, waitShow: typeof c.waitShow === 'function' ? c.waitShow : () => null }
-  const wd = waitDone(row, pinCtxFull)
-  if (wd) row = { ...row, waiting_on: null, state: row.state === 'waiting' ? 'open' : row.state }
+  // waitShow reads the WAITED ticket (optin.show is pinned to this one); memoized so
+  // each pass judges waitDone on its own row without a second read of the same ticket.
+  const rawWaitShow = typeof c.waitShow === 'function' ? c.waitShow : () => null
+  const waitMemo = new Map()
+  const waitShow = (q) => {
+    const k = q && q.task_id
+    if (!waitMemo.has(k)) {
+      let res
+      try { res = { v: rawWaitShow(q) } } catch (e) { res = { e } }
+      waitMemo.set(k, res)
+    }
+    const res = waitMemo.get(k)
+    if (res.e) throw res.e
+    return res.v
+  }
+  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown }, waitShow }
   const v = eligibilityVerdict(row, pinCtxFull)
   if (!v.ok) return v
   // The queue row may be stale: judge again with show winning, so a refusal from either side holds.
+  // waitDone is judged again on this row (live snooze, live wait), never carried over.
   if (queueRow) {
     const said = Object.fromEntries(Object.entries(shown).filter(([, x]) => x != null && x !== ''))
-    if (wd && said.state === 'waiting') said.state = 'open'
-    const live = eligibilityVerdict({ ...row, ...said, waiting_on: row.waiting_on, refill_ok: queueRow.refill_ok }, pinCtxFull)
+    const live = eligibilityVerdict({ ...row, ...said, waiting_on: shown.waiting_on ?? null, refill_ok: queueRow.refill_ok }, pinCtxFull)
     if (!live.ok) return live
   }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
-  return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
+  return hasWait(row.waiting_on) && !waitDone(row, pinCtxFull) ? { ok: false, reason: 'waiting_on' } : v
 }
 // Early-exit pre-scan: how many queue rows could be opted in at all.
 function countOptin(rows, list) {

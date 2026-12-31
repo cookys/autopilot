@@ -2568,7 +2568,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       [ "$lane_now" -lt "$lane_deadline" ] || break
     fi
     # stdout is the result document; stderr is the log. Never parse stderr.
-    timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+    AUTOPILOT_REVIEW_BY_CALLER=1 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
     IMPL_RC=$?
     IMPL_ENDED="$(now_iso)"
     # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.

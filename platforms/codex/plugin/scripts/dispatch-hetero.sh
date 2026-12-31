@@ -15868,6 +15868,9 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # original task, not just a status with commit=-. Extracted BEFORE the temp is
   # removed; empty for a committed result with no error.
   _record_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
+  # The executor's actual engine, for the auto-review handoff below — read before the
+  # temp is removed; the controller's own RUNNER/MODEL are only what it asked for.
+  _ar_impl="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write([String(d.model||""),String(d.runner||"")].join("\t"))}catch{}' "$result_file" 2>/dev/null || true)"
   rm -f "$result_file"; OFFLOAD_TMP_FILE=""
   # --- record the a-代跑 result on the ORIGINAL task (stopgap B) ---
   # The child task is the executor channel (offload-intake.js answers on it) and stays;
@@ -15889,6 +15892,9 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # receipt, so a committed result reaching here is committed AND bound AND locally
   # re-derived.
   offload_accept_child "$fleet_bin" "$task_id"
+  # This controller exit never reaches the foreground/background emit exits, so a
+  # committed remote result gets its own auto-review handoff here (guards inside).
+  start_auto_review_direct "$receipt_status" "$receipt_sha" "${_ar_impl%%$'\t'*}" "${_ar_impl#*$'\t'}" || true
   case "$receipt_status" in
     committed) exit 0 ;;
     *) exit 1 ;;
@@ -23704,6 +23710,54 @@ auto_publish_committed() {
   return 0
 }
 
+# start_auto_review_direct — direct rail runs have no ticket-run.sh / dispatch.js to
+# start auto-review, so hand a committed result to auto-review.js detached, exactly
+# like ticket-run.sh's trigger_auto_review_after_terminal: never waits, never writes
+# stdout, never changes the outcome. Optional args override the terminal globals for
+# the offload controller path, which validates a remote receipt instead of running
+# the worker itself: $1 status $2 commit $3 impl-model $4 impl-runner.
+# Guards mirror the other two call sites; every refusal is a silent return 0.
+start_auto_review_direct() {
+  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
+  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" != "1" ] || return 0
+  [ "${AUTOPILOT_REVIEW_BY_CALLER:-}" != "1" ] || return 0
+  local _ar_status="${1:-${OUTCOME_STATUS:-}}" _ar_commit="${2:-${OUTCOME_COMMIT:-}}"
+  [ "$_ar_status" = "committed" ] || return 0
+  [[ "$_ar_commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  [ -n "${HETERO_FLEET_TASK_ID:-}" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  local _ar_script _ar_state _ar_runner
+  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
+  [ -r "$_ar_script" ] || return 0
+  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
+  mkdir -p "$_ar_state" 2>/dev/null || return 0
+  # The runner/model that ACTUALLY ran: RUNNER/MODEL and the IS_* flags are final by
+  # the terminal points (set_runner_flags runs after every fallback switch), so the
+  # emit() mapping names the same engine the result JSON reported.
+  _ar_runner="agy"
+  [ "${IS_CODEX:-0}" -eq 1 ] && _ar_runner="codex"
+  [ "${IS_GROK:-0}" -eq 1 ] && _ar_runner="grok"
+  [ "${IS_CCSHIM:-0}" -eq 1 ] && _ar_runner="cc-shim"
+  [ "${IS_PI:-0}" -eq 1 ] && _ar_runner="pi"
+  [ "${IS_CURSOR:-0}" -eq 1 ] && _ar_runner="cursor"
+  [ "${IS_OPENCODE:-0}" -eq 1 ] && _ar_runner="opencode"
+  [ "${IS_KIMI:-0}" -eq 1 ] && _ar_runner="kimi"
+  [ "${IS_QODER:-0}" -eq 1 ] && _ar_runner="qoderclicn"
+  [ "${IS_CNATIVE:-0}" -eq 1 ] && _ar_runner="claude-native"
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _ar_runner="local"
+  setsid nohup node "$_ar_script" \
+    --task "$HETERO_FLEET_TASK_ID" \
+    --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
+    --branch "$BRANCH" \
+    --head "$_ar_commit" \
+    --base "${BASE:-origin/develop}" \
+    --impl-model "${3:-${MODEL:-}}" \
+    --impl-runner "${4:-$_ar_runner}" \
+    >>"$_ar_state/run.log" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+  return 0
+}
+
 # ============================ R1 DETACH (setsid kill-survival) ============================
 # heartbeat_loop — periodic liveness beat to the ledger, keyed to the detached child's lease
 # (generation/nonce/pid). Immediate first beat, then every HEARTBEAT_SECS. Runs backgrounded
@@ -23951,6 +24005,7 @@ detached_main() {
   printf '%s' "$json" > "$payload_tmp"
   bash "$run_ledger" write-result --path "$RESULT_FILE" --payload-file "$payload_tmp" >/dev/null 2>&1 || true
   rm -f "$payload_tmp"
+  start_auto_review_direct || true
   # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code.
   # Background chain (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): when this seat's death is a
   # retryable engine_unavailable AND the parent may still chain onto the next seat AND that
@@ -24279,7 +24334,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _entry_state_write _entry_state_verify _digest_fleet_reason _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts start_auto_review_direct _dispatch_archive_remove preserve_committed_in_main_repo _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two
@@ -24866,6 +24921,7 @@ target_release_step || true
 clean_worktree_artifacts || true
 collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+start_auto_review_direct || true
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
 # AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit
 # below — before the ticket/digest locks are released — so exactly one process calls it once.

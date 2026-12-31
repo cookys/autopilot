@@ -663,7 +663,7 @@
 # temporary detached worktree of DIFF_BASE_SHA, created under mktemp and
 # always removed with `git worktree remove --force`. Failing-case ids come
 # from the full ANSI-stripped stdout+stderr. Shapes, with durations
-# stripped: `not ok N - name` (drop N; also drop a TAP directive
+# stripped: `not ok N - name` or `not ok N name` (drop N; also drop a TAP directive
 # `# TODO`, `# SKIP`, or `# time=`); `FAIL: name`;
 # `FAIL [suite] message`; `--- FAIL: Name (0.01s)`; `test x ... FAILED`;
 # `FAILED path::name - msg`; a line starting with ✖ ✗ × ✘ or ❌. Summary

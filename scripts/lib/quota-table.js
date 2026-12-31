@@ -92,6 +92,11 @@ function observedAtMs(row) {
   return best ?? finiteNum(row.seven_day_seen_at_ms) ?? recencyMs(row);
 }
 
+// Later by `at`; an equal `at` falls to the later read.
+function isNewer(row, other, at) {
+  return at(row) > at(other) || (at(row) === at(other) && recencyMs(row) > recencyMs(other));
+}
+
 // Reset time of a harness row, in precedence order (task 01MASSMV6GZ231ZP3GB69SF3RZ):
 // the `windows` entry whose kind is "seven_day" and its resets_at_ms first — the real
 // live shape has no top-level reset column — then the legacy seven_day_resets_at and
@@ -163,11 +168,13 @@ function engineReadings(rows, completed = null) {
   }
   const readings = new Map();
   for (const [key, keyRows] of byKey.entries()) {
-    const choose = (allRows, reading, reset) => {
+    // `at` orders rows: the weekly pick by when the number was observed (a courier can
+    // poll later yet still carry an older cached number), the 5-hour pick by read time.
+    const choose = (allRows, reading, reset, at = recencyMs) => {
       const numberedRows = allRows.filter((row) => reading(row) !== null);
-      const known = latestByAccount(numberedRows);
+      const known = latestByAccount(numberedRows, at);
       const knownAliases = new Set(known.map((row) => row.alias || ''));
-      let rows = [...known, ...latestByAccount(allRows).filter((row) => !knownAliases.has(row.alias || ''))];
+      let rows = [...known, ...latestByAccount(allRows, at).filter((row) => !knownAliases.has(row.alias || ''))];
       if (key === 'codex') rows = voidOldCycleCodex(rows);
       // codex aliases are ONE account: the newest observer decides. An older observer's
       // lower number must not outvote a newer one that says the account is used up.
@@ -179,9 +186,9 @@ function engineReadings(rows, completed = null) {
       const candidates = available.length ? available : rows;
       const numbered = candidates.filter((row) => reading(row) !== null);
       const pool = numbered.length ? numbered : candidates;
-      return pool.reduce((best, row) => recencyMs(row) > recencyMs(best) ? row : best);
+      return pool.reduce((best, row) => isNewer(row, best, at) ? row : best);
     };
-    const newest = choose(keyRows, (row) => finiteNum(row.seven_day_pct), resetMsOf);
+    const newest = choose(keyRows, (row) => finiteNum(row.seven_day_pct), resetMsOf, observedAtMs);
     const fiveSource = choose(keyRows, (row) => fiveHourOf(row)?.used_pct ?? null,
       (row) => fiveHourOf(row)?.resets_at_ms ?? null);
     readings.set(key, {
@@ -214,7 +221,7 @@ function untrustedOf(key, keyRows, completed) {
   const numbered = keyRows.filter((row) => finiteNum(row.seven_day_pct) !== null);
   if (numbered.length === 0) return false;
   let newest = numbered[0];
-  for (const row of numbered) if (recencyMs(row) > recencyMs(newest)) newest = row;
+  for (const row of numbered) if (isNewer(row, newest, observedAtMs)) newest = row;
   // The quota row names a status and it is not 1 (in use): the reading is untrusted.
   if (Object.prototype.hasOwnProperty.call(newest, 'status') && newest.status !== 1) return true;
   if (!completed || typeof completed.get !== 'function') return false;
@@ -259,15 +266,15 @@ function voidOldCycleCodex(rows) {
   return [...clusters[0].rows, ...rows.filter((r) => resetMsOf(r) === null)];
 }
 
-// One row per account (harness+alias): the newest by last_read_ms.
-function latestByAccount(rows) {
+// One row per account (harness+alias): the newest by `at` (default: last_read_ms).
+function latestByAccount(rows, at = recencyMs) {
   const best = new Map();
   for (const row of rows) {
     const harness = String(row.harness || '').toLowerCase();
     const alias = typeof row.alias === 'string' && row.alias.trim() !== '' ? row.alias.trim() : `${harness}#default`;
     const accountKey = `${harness}\u0000${alias}`;
     const prev = best.get(accountKey);
-    if (!prev || recencyMs(row) >= recencyMs(prev)) best.set(accountKey, row);
+    if (!prev || !isNewer(prev, row, at)) best.set(accountKey, row);
   }
   return [...best.values()];
 }

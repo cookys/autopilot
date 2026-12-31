@@ -1004,6 +1004,18 @@ test('an account the table marks used up is never picked, even when an older obs
   }
 });
 
+test('the weekly reading is picked by observation time, not by when the row was read', () => {
+  const reset = NOW + 24 * 3600 * 1000;
+  const row = (alias, pct, readAt, seenAt) => harnessRow({ harness: 'codex', alias, seven_day_pct: pct, last_read_ms: readAt, windows: [{ kind: 'seven_day', used_pct: pct, resets_at_ms: reset, seen_at_ms: seenAt }] });
+  for (const alias of ['b', 'a']) { // another courier alias, and the same alias on two couriers
+    const reading = quotaTable.engineReadings([
+      row('a', 60, NOW - 10 * 1000, NOW - 2 * 3600 * 1000), // read last, cached number
+      row(alias, 100, NOW - 60 * 1000, NOW - 60 * 1000),
+    ]).get('codex');
+    assert.equal(reading.used_pct, 100, alias);
+  }
+});
+
 // --- 13. 5 小時讀數不被週用量列擠掉（單 01MASSMV6GZ231ZP3GB69SF3RZ）--------------------------------------------
 
 test('a newer five-hour-only row keeps its 5-hour reading even when an older weekly row exists', () => {

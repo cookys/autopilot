@@ -1,4 +1,9 @@
 # Shared fixtures for dispatch-review-{a,b,c}.test.sh (sourced after lib.sh).
+# The shards pin one fixture fleet_task + head across ~200 cases; the
+# duplicate-review guard (AUTOPILOT_REVIEW_INFLIGHT_GUARD) would refuse every
+# repeat, so the seam is off for fixture-driven invocations only. Production
+# dispatch-review.sh runs never source this file and keep the guard on.
+export AUTOPILOT_REVIEW_INFLIGHT_GUARD=0
 SCRIPT="$REPO_ROOT/scripts/dispatch-review.sh"
 
 DIFF="$TEST_TMP/d.diff"

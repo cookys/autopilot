@@ -144,6 +144,74 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: cleanup-failure case (chmod 555 does not
   { [ "$rc" != 0 ] && [ ! -s "$T/ro.list" ]; } && ok || bad "a failed find -delete must propagate (rc=$rc) and the engine must not start (lister saw: $(cat "$T/ro.list" 2>/dev/null))"
 fi
 
+# BL-0396: the run gets its own process group (setsid) and the whole group is KILLed after the helper's wait returns and BEFORE the
+# identity check — a background child of the run (including one left behind by an expired `timeout`) can no longer touch the sandbox
+# between the run and the scan.
+
+# leftover: a background child that outlives the run must be dead (or already reaped) when the helper returns
+export AP_CHILD_PID="$T/left.pid"
+fake left '( sleep 30 ) & echo $! > "$AP_CHILD_PID"; exit 0'
+run left; rc=$?
+[ "$rc" = 0 ] && ok || bad "a run whose only extra is a background child must stay green (rc=$rc)"
+lpid="$(cat "$AP_CHILD_PID" 2>/dev/null)"
+lstate="$( { [ -n "$lpid" ] && [ -e "/proc/$lpid/stat" ] && sed -n 's/^[0-9]* (.*) //p' "/proc/$lpid/stat" | awk '{ print $1; exit }'; } 2>/dev/null )"
+if [ -n "$lpid" ] && { [ -z "$lstate" ] || [ "$lstate" = Z ]; }; then
+  ok
+else
+  kill -KILL "$lpid" 2>/dev/null || true # nothing is left behind even when this check goes red
+  bad "a leftover background child must be dead when the helper returns (pid=$lpid state=$lstate)"
+fi
+
+# race: a background child waits until the scan's find starts, then moves the sandbox root aside and leaves a symlink to an empty dir in
+# its place, so the transcript the run wrote is out of the scan's reach (old code returned 0). The child is a member of the run's
+# process group, so the group kill lands before it can act and the scan still finds the *.jsonl (rc 98). The fake find records the
+# scan's start, waits up to 10 s for the child's re-root, then runs the real find.
+mkdir -p "$T/rbin" "$T/race-empty"
+cat > "$T/rbin/find" <<'EOF'
+#!/usr/bin/env bash
+if [ ! -e "$RACE_MARKER" ]; then
+  touch "$RACE_MARKER"
+  for _i in $(seq 1 100); do [ -L "$1" ] && break; sleep 0.1; done
+fi
+exec /usr/bin/find "$@"
+EOF
+chmod +x "$T/rbin/find"
+export RACE_MARKER="$T/race.marker" RACE_EMPTY="$T/race-empty"
+rm -f "$RACE_MARKER"
+fake racer 'r="$(dirname "$HOME")"; mkdir -p "$CLAUDE_CONFIG_DIR/projects"; echo "{}" > "$CLAUDE_CONFIG_DIR/projects/p.jsonl"; ( n=0; while [ ! -e "$RACE_MARKER" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; mv "$r" "$r.moved"; ln -s "$RACE_EMPTY" "$r"; ) & exit 0'
+PATH="$T/rbin:$PATH" run racer; rc=$?
+rroot="$(sed -n 's/^ROOT=//p' "$T/racer.env" 2>/dev/null)"
+rm -rf "${rroot}.moved" 2>/dev/null # the red path leaves the moved root behind; the green path has nothing to remove
+{ [ "$rc" = 98 ] && grep -q 'guard RED' "$T/racer.err" && grep -q 'p.jsonl' "$T/racer.err"; } && ok || bad "a child that re-roots the sandbox when the scan starts must go red 98, not slip past with rc 0 (rc=$rc)"
+
+# timeout path: a fake timeout on PATH swaps the 600 s budget for 1 s; the run starts a grandchild that ignores TERM, which the timeout's
+# own signalling (and its -k escalation) cannot remove. After the helper returns the grandchild must be dead: the whole group was KILLed.
+mkdir -p "$T/tbin"
+cat > "$T/tbin/timeout" <<'EOF'
+#!/usr/bin/env bash
+a=("$@")
+for i in "${!a[@]}"; do [ "${a[i]}" = 600 ] && a[i]=1; done
+exec /usr/bin/timeout "${a[@]}"
+EOF
+chmod +x "$T/tbin/timeout"
+export AP_GRAND_PID="$T/grand.pid"
+cat > "$T/tochild" <<'EOF'
+#!/usr/bin/env bash
+( trap '' TERM; sleep 300 ) &
+echo $! > "$AP_GRAND_PID"
+wait
+EOF
+chmod +x "$T/tochild"
+PATH="$T/tbin:$PATH" run tochild; rc=$?
+gpid="$(cat "$AP_GRAND_PID" 2>/dev/null)"
+gstate="$( { [ -n "$gpid" ] && [ -e "/proc/$gpid/stat" ] && sed -n 's/^[0-9]* (.*) //p' "/proc/$gpid/stat" | awk '{ print $1; exit }'; } 2>/dev/null )"
+if [ -n "$gpid" ] && { [ -z "$gstate" ] || [ "$gstate" = Z ]; }; then
+  ok
+else
+  pkill -KILL -P "$gpid" 2>/dev/null || true; kill -KILL "$gpid" 2>/dev/null || true
+  bad "a TERM-ignoring grandchild of a timed-out run must be dead when the helper returns (pid=$gpid state=$gstate rc=$rc)"
+fi
+
 # end to end through a real runner (viewer): the runner wires the helper and the guard fires there too
 VR="${MODS_VIEWER_RUNNER:-$REPO_ROOT/mods/viewer/run-tests.sh}"
 AUTOPILOT_MODS_REAL_CLAUDE="$T/cred" bash "$VR" >"$T/e2e.out" 2>"$T/e2e.err" </dev/null; rc=$?

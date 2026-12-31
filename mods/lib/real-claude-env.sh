@@ -9,6 +9,19 @@
 #                    RED (rc 98, message on stderr) if that dir holds a .credentials.json or any *.jsonl (a transcript = a session/model call);
 #                    the dir is removed afterwards either way.
 # Returns the test run's rc (98 when the guard fires and the run itself was green).
+#
+# BL-0396 helpers: /proc/<pid>/stat fields are read after the last ')' in case the comm field contains spaces or parens.
+mods_pg_starttime() { # <pid>: starttime (field 22); empty when the process is gone or unreadable
+  sed -n 's/^[0-9]* (.*) //p' "/proc/$1/stat" 2>/dev/null | awk '{ print $20; exit }'
+}
+mods_pg_alive() { # <pgid>: 0 when any non-zombie process of that process group is alive
+  awk -v pg="$1" '
+    { i = 0; for (k = 1; k <= NF; k++) if ($k ~ /\)$/) i = k
+      if (i == 0) next
+      if ($(i + 3) == pg && $(i + 1) != "Z") found = 1
+    }
+    END { exit (found ? 0 : 1) }' <(cat /proc/[0-9]*/stat 2>/dev/null)   # cat: a process that exits mid-scan must not abort awk
+}
 mods_run_plugin_test() {
   local tmp="$1"; shift
   # BL-0576: the direct caller's source file (BASH_SOURCE[1]; [0] is this lib) decides. viewer's and roundtable's run-tests.sh stage a copy of
@@ -38,7 +51,7 @@ mods_run_plugin_test() {
     (cd "$tmp" && timeout 600 claude plugin test "$tmp" "$@")
     return $?
   fi
-  local bin="$AUTOPILOT_MODS_REAL_CLAUDE" root rc=0 found=""
+  local bin="$AUTOPILOT_MODS_REAL_CLAUDE" root rc=0 found="" frc=0 scan_bad="" pid="" st0="" st1="" t_int="" t_term=""
   if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
     echo "AUTOPILOT_MODS_REAL_CLAUDE=$bin is not an executable file" >&2
     return 99
@@ -47,14 +60,50 @@ mods_run_plugin_test() {
   root="$(mktemp -d)"
   local id0; id0="$(stat -c %d:%i "$root")"
   mkdir -p "$root/home" "$root/config" "$root/xdg-config" "$root/xdg-data" "$root/xdg-state" "$root/xdg-cache"
-  (cd "$tmp" && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN \
+  if command -v setsid >/dev/null 2>&1; then
+    # BL-0396: the run gets its own process group so its background children (including the ones an expired `timeout` leaves behind)
+    # can be KILLed as a group before the identity check below. A descendant that calls setsid itself escapes the group kill and can
+    # still race; covering that needs a cgroup, which is deliberately not done.
+    ( cd "$tmp" && exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN \
+      -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u ANTHROPIC_BASE_URL -u ANTHROPIC_BEDROCK_BASE_URL \
+      -u ANTHROPIC_VERTEX_PROJECT_ID -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
+      -u GOOGLE_APPLICATION_CREDENTIALS \
+      HOME="$root/home" CLAUDE_CONFIG_DIR="$root/config" XDG_CONFIG_HOME="$root/xdg-config" XDG_DATA_HOME="$root/xdg-data" \
+      XDG_STATE_HOME="$root/xdg-state" XDG_CACHE_HOME="$root/xdg-cache" \
+      setsid timeout -k 10 600 "$bin" plugin test "$tmp" "$@" ) &
+    pid=$!
+    st0="$(mods_pg_starttime "$pid")" || st0=""
+    t_int="$(trap -p INT)"; t_term="$(trap -p TERM)"
+    trap 'if [ -n "${pid:-}" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -KILL -- "-$pid" 2>/dev/null || true; fi; exit 130' INT TERM
+    wait "$pid" || rc=$?
+    if [ -n "$t_int" ]; then eval "$t_int"; else trap - INT; fi   # restore the caller's INT/TERM traps (trap -p prints nothing for a default)
+    if [ -n "$t_term" ]; then eval "$t_term"; else trap - TERM; fi
+  else
+    (cd "$tmp" && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN \
       -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u ANTHROPIC_BASE_URL -u ANTHROPIC_BEDROCK_BASE_URL \
       -u ANTHROPIC_VERTEX_PROJECT_ID -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE \
       -u GOOGLE_APPLICATION_CREDENTIALS \
       HOME="$root/home" CLAUDE_CONFIG_DIR="$root/config" XDG_CONFIG_HOME="$root/xdg-config" XDG_DATA_HOME="$root/xdg-data" \
       XDG_STATE_HOME="$root/xdg-state" XDG_CACHE_HOME="$root/xdg-cache" \
       timeout 600 "$bin" plugin test "$tmp" "$@") || rc=$?
-  local frc=0 scan_bad=""
+  fi
+  # BL-0396: kill the whole run group before the identity check — the leader being dead does not stop a background child from
+  # re-rooting the sandbox between the run and the scan. Never signal an empty, 0 or 1 pid; if /proc/$pid/stat exists with a
+  # different starttime the pid was reused: do not signal.
+  if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then
+    st1="$(mods_pg_starttime "$pid")" || st1=""
+    if [ ! -e "/proc/$pid/stat" ] || [ "$st1" = "$st0" ]; then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
+    local _i
+    for _i in 1 2 3 4 5 6 7 8 9 10; do   # bounded drain (~5 s): until no non-zombie member of the group is left
+      mods_pg_alive "$pid" || break
+      sleep 0.5
+    done
+    if mods_pg_alive "$pid"; then
+      scan_bad="background children of the claude run were still alive 5 s after the group was killed, so the sandbox could still be changed"
+    fi
+  fi
   if [ -L "$root" ]; then
     # the child replaced the root with a symlink: nothing behind it is ours to scan, chmod or remove
     scan_bad="the sandbox dir $root was replaced by a symlink, so nothing could be checked"

@@ -10628,6 +10628,7 @@ _fbnext_pick_candidate() { # $1 = tried rungs (space-separated runner/model); pr
   return 0
 }
 local_busy_next_retry() { # re-exec onto the next candidate; rc 1 = the current result stands
+  # $1 (detached parent only) = archive commit of a tree the detached child already removed.
   [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] || [ -n "${LOCAL_BUSY_NEXT:-}" ] || return 1
   [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] || return 1
   case "${CLASSIFIED_ERROR:-}" in
@@ -10637,15 +10638,21 @@ local_busy_next_retry() { # re-exec onto the next candidate; rc 1 = the current 
   # A worktree or branch this dispatch did not create belongs to its caller: never reap it.
   [ "${WORKTREE_REUSED:-0}" -eq 0 ] || return 1
   [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ] || return 1
-  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 1
+  [ -n "${WT:-}" ] || return 1
   [ -n "${BASE_SHA:-}" ] && [ -n "${BRANCH:-}" ] || return 1
   # Only a run that left NOTHING behind may hand the seat to the next candidate:
   # no commit (HEAD still at the attempt base) and no changed file.
-  local _fbn_head="" _fbn_status=""
-  _fbn_head="$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null || true)"
-  [ -n "$_fbn_head" ] && [ "$_fbn_head" = "$BASE_SHA" ] || return 1
-  _fbn_status="$(git -C "$WT" status --porcelain 2>/dev/null || true)"
-  [ -z "$_fbn_status" ] || return 1
+  if [ -d "$WT" ]; then
+    local _fbn_head="" _fbn_status=""
+    _fbn_head="$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null || true)"
+    [ -n "$_fbn_head" ] && [ "$_fbn_head" = "$BASE_SHA" ] || return 1
+    _fbn_status="$(git -C "$WT" status --porcelain 2>/dev/null || true)"
+    [ -z "$_fbn_status" ] || return 1
+  else
+    # A detached child removes its own tree at closeout, after archiving it: commits and
+    # changed files end up in a new archive commit, so only base means nothing was left.
+    [ "${1:-}" = "$BASE_SHA" ] || return 1
+  fi
   local _fbn_tried="${LOCAL_BUSY_NEXT:-}"
   _fbn_tried="${_fbn_tried:+$_fbn_tried }${RUNNER:?}/${MODEL:?}"
   local _fbn_pick=""
@@ -24699,13 +24706,14 @@ dispatch_detached_run() {
       fi
     fi
     # Local-busy fallback chain, background twin (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF):
-    # the detached child kept its (empty) worktree; the parent reaps it and re-execs onto the
-    # next cloud candidate under the same chain rules. Runs BEFORE the result relay so the
+    # the detached child has normally removed its (empty) worktree already; the parent frees
+    # the branch and re-execs onto the next cloud candidate under the same chain rules. Runs BEFORE the result relay so the
     # chain still prints exactly one final JSON.
     if [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] || [ -n "${LOCAL_BUSY_NEXT:-}" ]; then
-      _fbn_detached_cat="$(node -e 'let o;try{o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))}catch{};process.stdout.write([o&&o.status||"",o&&o.error_category||""].join("\n"))' "$RESULT_FILE" 2>/dev/null || true)"
+      _fbn_detached_cat="$(node -e 'let o;try{o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))}catch{};process.stdout.write([o&&o.status||"",o&&o.error_category||"",o&&o.worktree_removed===true&&o.worktree_archive_commit||""].join("\n"))' "$RESULT_FILE" 2>/dev/null || true)"
       _fbn_detached_status="$(printf '%s\n' "$_fbn_detached_cat" | sed -n '1p')"
       _fbn_detached_class="$(printf '%s\n' "$_fbn_detached_cat" | sed -n '2p')"
+      _fbn_detached_removed="$(printf '%s\n' "$_fbn_detached_cat" | sed -n '3p')"
       if [ "$_fbn_detached_status" = "engine_unavailable" ]; then
         case "$_fbn_detached_class" in
           quota_exhausted|rate_limited|overloaded|auth_failed)
@@ -24717,7 +24725,7 @@ dispatch_detached_run() {
             # foreground emit (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
             OUTCOME_ERR="$(node -e 'let o;try{o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))}catch{};process.stdout.write(String((o&&o.error)||""))' "$RESULT_FILE" 2>/dev/null || true)"
             local _fbn_exhausted=0
-            local_busy_next_retry || _fbn_exhausted=1
+            local_busy_next_retry "$_fbn_detached_removed" || _fbn_exhausted=1
             # The re-exec replaced this process when a next seat was picked; reaching here
             # means the chain ends in THIS process. When every candidate is out, fold the
             # same error line and fell_back record the foreground emit would print back
@@ -24729,7 +24737,7 @@ dispatch_detached_run() {
             ;;
         esac
       fi
-      unset _fbn_detached_cat _fbn_detached_status _fbn_detached_class
+      unset _fbn_detached_cat _fbn_detached_status _fbn_detached_class _fbn_detached_removed
     fi
     # depth0-H (c): the detach-mode twin of the inline-tail hook. The detached child has
     # already emitted the result; when it is a timeout that left a candidate commit and the

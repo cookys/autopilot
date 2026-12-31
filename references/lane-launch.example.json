@@ -23,7 +23,7 @@
     "wall": "20m",
     "idle": "10m",
     "hard": "3h",
-    "closeout": "10m"
+    "closeout": "3h"
   },
   "env": {
     "FLEET_GATE_BUDGET_S": "900"

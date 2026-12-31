@@ -87,7 +87,9 @@ and hyphens, with `--state-dir` for STATE and `--quota` for LANE_TARGET.
 
   hangar sets its own equivalent. The gate's rc is authoritative (the --known-red
   deduction never runs under it), and an unresolvable first word is red with
-  reason test_gate_cmd_not_found. When no gate is configured and the
+  reason test_gate_cmd_not_found. The gate may run for
+  TICKET_RUN_TEST_GATE_TIMEOUT seconds (seat config, default 900); the default
+  affected-suites gate keeps its 300 seconds. When no gate is configured and the
   affected-suites selection is empty, the run is red (exit 1) and prints one
   explicit line: "no test gate configured: set TICKET_RUN_TEST_GATE_CMD
   (e.g. bash deploy/gate-select.sh) for this repo; empty selection is not a pass".
@@ -220,6 +222,13 @@ A configuration that collapses them — `paths.repo` equal to `paths.hetero_clon
 non-absolute / nonexistent intake root — is refused at flag validation, not silently
 resolved. `after-run.sh` fetches the branch from the clone when it is missing in the
 closing repo, so the closeout still verifies the candidate commit.
+
+`timeouts.closeout` bounds the WHOLE closeout hook (review, test gate, any fix
+round, merge), so it must be longer than the sum of those; the default is 3h.
+A config that still says `10m` cuts a slow gate or a fix round off as
+`closeout_timeout`. A closeout that ends on a hot path (ticket-run rc=5) is
+recorded `deferred` (reason `hot_path`) in `after-run.json.adapter.json` and does
+not block the next dispatch of the task.
 
 A run appends `start`, `attempt` and `end` lines to `paths.lane_log`. For a
 dry run, point `paths.dispatch` at a stub that prints a result JSON; the

@@ -1340,5 +1340,52 @@ assert_eq "1" "$MUT_NODT_RC" "case25-neg: RED (intended) — the pre-fix shape e
 assert_eq "merge_failed" "$(jfield "$MUT_NODT_OUT" terminal)" "case25-neg: RED (intended) — the terminal is merge_failed, the incident's shape"
 assert_contains "$(cat "$(step_field "$MUT_NODT_OUT" merge log)" 2>/dev/null)" "'--detach' cannot be used" "case25-neg: the merge log carries the incident's fatal line"
 rm -rf "$MUT_NODT_DIR"
+# ---- 26. repair rounds pass --allow-merged; round 1 never does ----
+# (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2) The fake answers per call from $MODE_DIR/seq
+# (noop | commit); the engine-swap re-dispatch inherits the round that fired it.
+SEQ_HETERO="$TEST_TMP/seq-hetero.sh"
+cat > "$SEQ_HETERO" <<'SEQ'
+#!/usr/bin/env bash
+# its own log: the review/suites fakes share TICKET_RUN_FAKE_ARGS_FILE
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_MODE_DIR/impl-args"
+n="$(wc -l < "$TICKET_RUN_FAKE_MODE_DIR/impl-args")"
+step="$(sed -n "${n}p" "$TICKET_RUN_FAKE_MODE_DIR/seq")"
+if [ "$step" != commit ]; then
+  printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"unclassified","commit":null}\n'
+  exit 1
+fi
+cd "$TICKET_RUN_REPO" || exit 1
+git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+echo "$n" >> impl.txt
+git add impl.txt
+git commit -qm "impl: $TICKET_RUN_FLEET"
+sha="$(git rev-parse HEAD)"
+printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$sha" "$sha"
+SEQ
+chmod +x "$SEQ_HETERO"
+allow_per_call() { # -> one 0/1 per impl dispatch, space-joined
+  local line out=""
+  while IFS= read -r line; do
+    case "$line" in *--allow-merged*) out="$out 1" ;; *) out="$out 0" ;; esac
+  done < "$MODE_DIR/impl-args"
+  printf '%s' "${out# }"
+}
+_saved_hetero="$FAKE_HETERO"; FAKE_HETERO="$SEQ_HETERO"
+for _case in "noop commit commit|0 0 1|r1-swap" "commit noop commit|0 1 1|repair-swap"; do
+  IFS='|' read -r _seq _want _name <<< "$_case"
+  make_repo "allow_$_name"
+  rm -f "$MODE_DIR/impl-args"   # the fake counts its calls per case
+  printf '%s\n' $_seq > "$MODE_DIR/seq"
+  printf 'committed\n' > "$MODE_DIR/hetero"
+  printf 'fix\n' > "$MODE_DIR/review"
+  printf 'ship\n' > "$MODE_DIR/review_r2"
+  printf 'pass\n' > "$MODE_DIR/suites"
+  run_ticket "$WORK" "$TEST_TMP/state-allow-$_name.json"
+  assert_eq "$(jfield "$TICKET_OUT" terminal)" "merged" "$_name: run merges"
+  assert_eq "$(allow_per_call)" "$_want" "$_name: --allow-merged per impl dispatch"
+done
+rm -f "$MODE_DIR/seq" "$MODE_DIR/review_r2"
+FAKE_HETERO="$_saved_hetero"
+
 rm -f "$TEST_TMP/fake-args.txt"
 finalize_test

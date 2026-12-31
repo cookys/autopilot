@@ -356,7 +356,7 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
     // afterStop: the courier found the pane busy, which it is while this Stop runs. The worker sends once it is over.
-    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
+    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && (seatAutoRestart().holdsUntilDone(backgroundPayload) || Date.now() - bgSince < rc.maxS * 1000)
       ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });

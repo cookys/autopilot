@@ -80,6 +80,13 @@
    "reason": "dir holding the logging fleet shim; `run` removes it on exit, `start` leaves it for the caller"
   },
   {
+   "pattern": "fleet-readonly-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "fleet-readonly broker dir (host-side broker socket plus the bin/fleet shim) allocated by fleet_readonly_broker_start under a caller parent (sandbox scratch dir or the short sock root); removed by reap_sandbox_config_dir on normal and abort paths, age-reaped if the dispatcher is SIGKILLed."
+  },
+  {
    "pattern": "hookq-parity.*",
    "kind": "scratch",
    "owner": "scripts/hookq-parity.sh",

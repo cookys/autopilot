@@ -13,7 +13,8 @@
 //      merge verdict cannot stand in for the remote check (sdgap1-1225).
 //   2. clean: `git status --porcelain --ignored --untracked-files=all` has no
 //      entry except the root .autopilot-worktree / .autopilot-worktree.lock,
-//      an entirely ignored top-level build-output directory, and IGNORED (`!!`)
+//      an entirely ignored top-level build-output directory (at any depth for
+//      `node_modules/` and `target/` only), and IGNORED (`!!`)
 //      content inside the explicit build-junk directories — untracked (`??`)
 //      content there still counts as dirt (sdgap1-1225). In-progress merge/
 //      rebase/cherry-pick/bisect, assume-unchanged/skip-worktree entries still
@@ -1039,7 +1040,9 @@ function indexFlagsDirty(worktree) {
 // this function (both run --ignored=matching, so an entirely ignored
 // directory is listed ONCE in directory form). Exempt:
 //   · a lifecycle file at the repo root;
-//   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`);
+//   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`); at
+//     any depth for `node_modules/` and `target/` only — `!! pkg/node_modules/`
+//     is exempt, while a deep `pkg/build/` still counts as dirt;
 //   · IGNORED (`!!`) content of a junk-exclude directory (anchored, real
 //     directory required) — an UNTRACKED (`??`) file there is dirt that keeps
 //     the tree (sdgap1-1225). A worktree's own build-artifacts.json
@@ -1063,6 +1066,12 @@ function statusPathExempt(worktree, xy, rawPath, patterns) {
   if (xy === '!!' && p.endsWith('/')
       && !p.slice(0, -1).includes('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) {
     return true;
+  }
+  // Deep ignored directories: only node_modules and target are exempt at
+  // any depth; other names (build, dist, ...) stay dirt below the top level.
+  if (xy === '!!' && p.endsWith('/')) {
+    const last = p.slice(0, -1).split('/').pop();
+    if (last === 'node_modules' || last === 'target') return true;
   }
   // sdgap1-1225: a junk-exclude directory excuses only IGNORED (`!!`)
   // content — disposable build output git already hides. Every other entry is
@@ -1131,7 +1140,7 @@ function checkClean(worktree, ctx) {
   const status = git(worktree, ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all', '-z'], {
     raw: true,
     configs: ['advice.graftFileDeprecated=false'],
-    env: { ...process.env, LC_ALL: 'C' },
+    env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
   });
   if (status.status !== 0) {
     reasons.push('status_unknown');
@@ -3362,6 +3371,51 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, regist
   }
 }
 
+// Dispatch-copy removal: unlike a worktree there is no lock or archive pin,
+// so the caller-supplied recheck (fresh remote / task / structure proof) is
+// the only git-side guard. Fail closed at every step.
+function removeDispatchClone(dir, { ctx, recheck } = {}) {
+  const keep = (reasons) => ({ removed: false, reasons: [...new Set(reasons)] });
+  if (!dir || typeof dir !== 'string') return keep(['status_unknown']);
+  const target = path.resolve(dir);
+  let st;
+  try { st = fs.lstatSync(target); } catch { return keep(['status_unknown']); }
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (!st.isDirectory() || st.isSymbolicLink() || myUid === null || st.uid !== myUid) return keep(['status_unknown']);
+  let gitSt;
+  try { gitSt = fs.lstatSync(path.join(target, '.git')); } catch { return keep(['status_unknown']); }
+  if (!gitSt.isDirectory() || gitSt.isSymbolicLink()) return keep(['status_unknown']);
+  const c = normalizeCtx(ctx);
+  const runRecheck = () => {
+    if (typeof recheck !== 'function') return null;
+    try {
+      const reasons = recheck();
+      return Array.isArray(reasons) ? reasons : null;
+    } catch { return null; }
+  };
+  let use = checkUse(target, c);
+  if (use.reasons.length) return keep(use.reasons);
+  const first = runRecheck();
+  if (first === null) return keep(['recheck_failed']);
+  if (first.length) return keep(first);
+  awaitRecheckDelay(c);
+  if (c.rootQueryBatchCache) c.rootQueryBatchCache.clear();
+  refreshProcSnapshot(c);
+  use = checkUse(target, c);
+  if (use.reasons.length) return keep(use.reasons);
+  const second = runRecheck();
+  if (second === null) return keep(['recheck_failed']);
+  if (second.length) return keep(second);
+  const cwdInside = ownCwdInsideTarget(c.procRoot, target);
+  if (cwdInside === true) return keep(['in_use']);
+  if (cwdInside === null) return keep(['use_unknown']);
+  try { fs.rmSync(target, { recursive: true, force: false }); } catch { return keep(['partial_removal']); }
+  let remains = true;
+  try { fs.lstatSync(target); } catch { remains = false; }
+  if (remains) return keep(['partial_removal']);
+  return { removed: true, reasons: [] };
+}
+
 function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
@@ -4193,6 +4247,8 @@ module.exports = {
   DISPATCH_JUNK_DIRS,
   createContext,
   checkClean,
+  checkUse,
+  removeDispatchClone,
   judgeWorktree,
   judgeBranch,
   deleteWorktree,

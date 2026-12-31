@@ -835,12 +835,19 @@ test('must-keep: a worktree-declared build artifact dir is dirty; directory rule
   const wt = addWorktree(fx, 'declared', 'feat/declared', { from: 'develop' });
   fs.mkdirSync(path.join(wt, 'courier', 'target', 'debug'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'courier', 'target', 'debug', 'out.bin'), 'x\n');
-  // The worktree's own declaration no longer widens the disposable range:
-  // ignored content of courier/target/ is dirt and the tree is kept.
+  // Deep ignored `target/` is exempt at any depth (like node_modules/);
+  // the worktree's own declaration is irrelevant to the exemption.
   const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(j.deletable, false, JSON.stringify(j));
-  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.ok(!j.reasons.includes('dirty_ignored'), JSON.stringify(j));
   assert.equal(fs.existsSync(path.join(wt, 'courier', 'target', 'debug', 'out.bin')), true);
+  // Any other deep ignored name stays dirt.
+  fs.appendFileSync(path.join(fx.repo, '.git', 'info', 'exclude'), '\nbuild/\n');
+  fs.mkdirSync(path.join(wt, 'courier', 'build'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'courier', 'build', 'out.bin'), 'x\n');
+  const deep = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(deep.deletable, false, JSON.stringify(deep));
+  assert.ok(deep.reasons.includes('dirty_ignored'), JSON.stringify(deep));
 
   const fxFile = fixture(t, 'junk-file', { ignore: ['target'] });
   const wtFile = addWorktree(fxFile, 'junk-file', 'feat/junk-file');

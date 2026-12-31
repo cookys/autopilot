@@ -446,18 +446,15 @@ if [ "$RESUME" -eq 0 ]; then
     _sparse_cfg_touched=1
   fi
   # The sparse setup's worktreeConfig upgrade is a shared-config change THIS dispatch made
-  # after the before-fingerprint. Re-measure and accept ONLY that delta — every other
-  # measured component must stay byte-identical (the same post-apply re-measure contract as
-  # dispatch-hetero.sh; fleet 01MAGKNZE7THCFNBPGSJGBTV01). A mismatch retries the measurement
-  # ONCE through the shared helper (sparse_fp_stable_accept, lib/sparse-worktree.sh;
-  # 01MB34Q1 item 2): a stabilized second reading becomes the new baseline, a still-changing
-  # fingerprint dies exactly like before.
+  # after the before-fingerprint, and others sharing the checkout may have moved it too.
+  # Re-measure and re-baseline; only changed hooks fail (sparse_fp_stable_accept,
+  # lib/sparse-worktree.sh; fleet 01MAGKNZE7THCFNBPGSJGBTV01, 01MAWK09).
   if [ "$_sparse_cfg_touched" -eq 1 ]; then
     _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
     if ! _sparse_accepted="$(sparse_fp_stable_accept "$MAIN_CHECKOUT_BEFORE_PARTS" "$_sparse_after_parts")"; then
       git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
       worktree_intent_clear
-      die_precondition "main checkout changed during sparse setup for $WT"
+      die_precondition "main checkout hooks changed, or could not be measured, during sparse setup for $WT"
     fi
     MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_accepted"
     MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"

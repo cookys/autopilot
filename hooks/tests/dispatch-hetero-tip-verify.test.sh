@@ -704,6 +704,11 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_rc)" "0" "bats-format
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["第一題"]' "bats-format red names 第一題 without a dash"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["第一題"]' "bats-format new_reds names 第一題"
 
+# A bats name that itself starts with a hyphen (a CLI-flag test) keeps that hyphen: only a
+# dash followed by whitespace is the TAP separator.
+run_case tv-base-bats-flag-name --verify-cmd 'if test -f ok.txt; then printf "not ok 1 --help prints usage\n"; exit 1; fi; exit 0'
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["--help prints usage"]' "bats-format red keeps a leading --flag"
+
 # Duration suffix: the same red with different timings on base and tip is not a new red.
 manifest_get() { # field → JSON of manifest field
   local id runs

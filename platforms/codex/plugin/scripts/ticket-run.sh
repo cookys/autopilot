@@ -2804,30 +2804,33 @@ resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
 # seat, so consulting the table for the terra side would hand back the seat being replaced.
 # The table stays the second-round ladder's business (resolve_next_engine above); this pair
 # is the no_op lane's own.
-NOOP_PAIR_LOCAL_LOOKUP="builtin"
-NOOP_PAIR_LOCAL_LOOKUP="$(node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || NOOP_PAIR_LOCAL_LOOKUP="builtin"
-case "$NOOP_PAIR_LOCAL_LOOKUP" in
-  none)
-    # Table readable but no local seat: the local side of the pair does not exist, and
-    # impl_noop_retry refuses a terra -> local retry (rc 1) instead of printing an empty seat.
-    NOOP_PAIR_LOCAL_MODEL=""
-    NOOP_PAIR_LOCAL_RUNNER="cc-shim"
-    NOOP_PAIR_LOCAL_ENDPOINT=""
-    ;;
-  table*)
-    NOOP_PAIR_LOCAL_RUNNER="cc-shim"
-    NOOP_PAIR_LOCAL_MODEL=""
-    NOOP_PAIR_LOCAL_ENDPOINT=""
-    IFS=$'\t' read -r _noop_seat_tag NOOP_PAIR_LOCAL_MODEL NOOP_PAIR_LOCAL_ENDPOINT <<< "$NOOP_PAIR_LOCAL_LOOKUP"
-    ;;
-  *)
-    # 只在模型表讀不到時用
-    NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
-    NOOP_PAIR_LOCAL_RUNNER="cc-shim"
-    NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
-    ;;
-esac
-unset _noop_seat_tag
+# Read only when the local side is asked for: a model-table read asks fleet, and a run that
+# never takes the terra -> local retry has no reason to.
+noop_pair_read_local_seat() {
+  local NOOP_PAIR_LOCAL_LOOKUP _noop_seat_tag
+  NOOP_PAIR_LOCAL_LOOKUP="$(node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || NOOP_PAIR_LOCAL_LOOKUP="builtin"
+  case "$NOOP_PAIR_LOCAL_LOOKUP" in
+    none)
+      # Table readable but no local seat: the local side of the pair does not exist, and
+      # impl_noop_retry refuses a terra -> local retry (rc 1) instead of printing an empty seat.
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      ;;
+    table*)
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      IFS=$'\t' read -r _noop_seat_tag NOOP_PAIR_LOCAL_MODEL NOOP_PAIR_LOCAL_ENDPOINT <<< "$NOOP_PAIR_LOCAL_LOOKUP"
+      ;;
+    *)
+      # 只在模型表讀不到時用
+      NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+      ;;
+  esac
+}
 NOOP_PAIR_TERRA_RUNNER="codex"
 NOOP_PAIR_TERRA_MODEL="gpt-6.1-terra"
 
@@ -2846,6 +2849,7 @@ impl_noop_retry() { # <from-runner> <from-model>
   if [[ "${from_runner}:${from_model}" == "${NOOP_PAIR_TERRA_RUNNER}:${NOOP_PAIR_TERRA_MODEL}" ]]; then
     # terra -> the local seat. No local side (table reads no local seat): rc 1, never a
     # seat with an empty model.
+    noop_pair_read_local_seat
     [ -n "$NOOP_PAIR_LOCAL_MODEL" ] || return 1
     printf '%s\t%s\t%s' "$NOOP_PAIR_LOCAL_RUNNER" "$NOOP_PAIR_LOCAL_MODEL" "$NOOP_PAIR_LOCAL_ENDPOINT"
     return 0

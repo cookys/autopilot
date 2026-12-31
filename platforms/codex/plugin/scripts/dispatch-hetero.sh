@@ -4874,6 +4874,8 @@ process.stdout.write(JSON.stringify({
 }
 
 die_precondition() {
+  # A refusal before `git worktree add` drops the registry-only outer this run just created.
+  [ "${WT_TMP_REGISTERED:-0}" -eq 1 ] && [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}" # tmp-outer:refusal
   local runner
   runner="$(current_runner_name)"
   local run_id_json="null"
@@ -17110,6 +17112,8 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
       # The move notice is the operator-facing record of the fallback (the guard's own stderr was
       # captured into _dg_out and would otherwise never reach the terminal).
       printf '%s\n' "$_dg_out" >&2
+      # The disk moved: drop the outer registered at the original place before leaving it.
+      [ "${WT_TMP_REGISTERED:-0}" -eq 1 ] && { _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"; WT_TMP_OUTER=""; WT_TMP_REGISTERED=0; WT_TMP_OWNER_PID=""; WT_TMP_OWNER_TASK=""; } # tmp-outer:move
       _wt_template="$_dg_root/$(basename "$_wt_template")"
       WT="$(mktemp -u -d "$_wt_template")"
       WT="$(realpath -m "$WT" 2>/dev/null)" \

@@ -138,6 +138,37 @@ test('the default list does not override a model the caller named; the record sa
   } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
 });
 
+test('claude-native candidate blocked by data class falls through to next candidate', () => {
+  const xdg = fresh();
+  try {
+    // fable passes claudeFamilyOf but its family is unknown to the data-class gate, so it is blocked; opus is next.
+    writeTable(xdg, { schema: 'route.v1', defaults: {}, overrides: [override('review', [{ runner: 'claude-native', model: 'fable' }, { runner: 'claude-native', model: 'opus' }])] });
+    const res = run({ tool_name: 'Agent', cwd: xdg, tool_input: { model: 'sonnet', subagent_type: 'general-purpose', prompt: brief('reviewer') } }, makeEnv(xdg));
+    assert.equal(res.json.hookSpecificOutput.updatedInput.model, 'opus');
+    assert.match(res.stderr, /模型來源=表（暫時改派 rt-1/);
+  } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+});
+
+test('default non-Claude candidate with caller model keeps caller model, no rewrite', () => {
+  const xdg = fresh();
+  try {
+    writeTable(xdg, { schema: 'route.v1', defaults: { review: [{ runner: 'codex', model: 'gpt-test-1' }] }, overrides: [] });
+    const res = run({ tool_name: 'Agent', cwd: xdg, tool_input: { model: 'sonnet', subagent_type: 'general-purpose', prompt: brief('reviewer') } }, makeEnv(xdg));
+    assert.ok(!res.json?.hookSpecificOutput?.updatedInput, res.stdout);
+    assert.match(res.stderr, /模型來源=備援（保留呼叫端指定的 sonnet/);
+  } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+});
+
+test('default non-Claude candidate without caller model still reroutes to haiku', () => {
+  const xdg = fresh();
+  try {
+    writeTable(xdg, { schema: 'route.v1', defaults: { review: [{ runner: 'codex', model: 'gpt-test-1' }] }, overrides: [] });
+    const res = run({ tool_name: 'Agent', cwd: xdg, tool_input: { subagent_type: 'general-purpose', prompt: brief('reviewer') } }, makeEnv(xdg));
+    assert.equal(res.json.hookSpecificOutput.updatedInput.model, 'haiku', res.stderr);
+    assert.match(res.json.hookSpecificOutput.updatedInput.prompt, /--runner codex --model gpt-test-1/);
+  } finally { fs.rmSync(xdg, { recursive: true, force: true }); }
+});
+
 test('a model-less dispatch without a table records its model source in the usage ledger', () => {
   for (const extra of [{}, { ANTHROPIC_MODEL: 'qwen4-a3b' }]) {
     const xdg = fresh();

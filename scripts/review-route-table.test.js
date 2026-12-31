@@ -129,6 +129,14 @@ test('default row reroutes when no repo reviewer override group exists', t => {
   assert.match(field.stderr, /模型來源=表（預設）/);
 });
 
+test('deriveEndpoint re-derives from the selected model even when orig runner matches', () => {
+  const { deriveEndpoint } = require('./lib/review-route-apply');
+  assert.equal(deriveEndpoint('cc-shim', 'qwen3-max', { runner: 'cc-shim', endpoint: 'glm' }), 'qwen_local');
+  assert.equal(deriveEndpoint('anthropic-compatible', 'glm-5', { runner: 'anthropic-compatible', endpoint: 'qwen_local' }), 'glm');
+  assert.equal(deriveEndpoint('codex', 'qwen3-max', { runner: 'codex', endpoint: 'glm' }), '');
+  assert.equal(deriveEndpoint('cc-shim', 'unknown-model', { runner: 'cc-shim', endpoint: 'glm' }), '');
+});
+
 test('cn_models: deny — a rerouted Chinese-family engine is refused; allow takes it', t => {
   const cn = { runner: 'codex', model: 'qwen3.8-max', class: 'cloud' };
   for (const [knob, want] of [['allow', 'qwen3.8-max'], ['deny', 'gpt-5.5']]) {

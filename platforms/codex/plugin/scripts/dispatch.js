@@ -510,7 +510,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   const rt = require('./lib/route-table');
   let modelSource = rt.describe(rtRes || {});
   if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, model_source: modelSource, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

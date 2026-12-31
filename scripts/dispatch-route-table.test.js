@@ -83,7 +83,7 @@ test('no table file: order unchanged, fallback note on stderr', t => {
   const r = f.run();
   const s = f.result(r);
   assert.equal(s.attempts[0].engine, 'qwen4-a3b');
-  assert.equal(s.model_source, '模型來源=備援（讀不到）');
+  assert.equal('model_source' in s, false);
   assert.match(r.stderr, /模型來源=備援（讀不到）/);
   assert.ok(!r.stdout.trim().split('\n').some(l => l.startsWith('模型來源')), 'the note is stderr-only on fallback');
 });
@@ -93,7 +93,7 @@ test('empty table: same order as no file', t => {
   f.writeTable(table());
   const s = f.result(f.run());
   assert.equal(s.attempts[0].engine, 'qwen4-a3b');
-  assert.equal(s.model_source, '模型來源=備援（沒設定）');
+  assert.equal('model_source' in s, false);
 });
 
 test('expired override: back to the current order', t => {
@@ -102,7 +102,7 @@ test('expired override: back to the current order', t => {
   const r = f.run();
   const s = f.result(r);
   assert.equal(s.attempts[0].engine, 'qwen4-a3b');
-  assert.equal(s.model_source, '模型來源=備援（過期）');
+  assert.equal('model_source' in s, false);
   assert.match(r.stderr, /模型來源=備援（過期）/);
 });
 
@@ -129,7 +129,8 @@ test('a stopped engine (kimi) is never dispatched', t => {
   const s = f.result(r);
   assert.equal(s.attempts[0].engine, 'qwen4-a3b');
   assert.ok(s.attempts.every(a => !/kimi/.test(a.engine)), s.attempts.map(a => a.engine).join());
-  assert.match(s.model_source, /^模型來源=備援（改派全被擋：kimi:kimi-x /);
+  // lookup reports the stopped table as fallback with no engines, so no model_source field.
+  assert.equal('model_source' in s, false);
   assert.match(r.stderr, /改派全被擋/);
 });
 

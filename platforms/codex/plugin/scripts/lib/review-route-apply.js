@@ -41,7 +41,6 @@ function fallbackLine(note) {
 
 function deriveEndpoint(runner, model, orig) {
   if (!LOCAL_RUNNERS.has(runner)) return '';
-  if (orig && orig.runner === runner && orig.endpoint) return orig.endpoint;
   const m = String(model || '').toLowerCase();
   if (/minimax/.test(m)) return 'minimax';
   if (/glm|zhipu/.test(m)) return 'glm';
@@ -109,4 +108,5 @@ function main() {
   process.stdout.write(JSON.stringify({ applied: false, line: '模型來源=備援（改派引擎未過本入口資格檢查）' }) + '\n');
 }
 
-try { main(); } catch { process.stdout.write(JSON.stringify({ applied: false, line: fallbackLine() }) + '\n'); }
+module.exports = { deriveEndpoint };
+if (require.main === module) { try { main(); } catch { process.stdout.write(JSON.stringify({ applied: false, line: fallbackLine() }) + '\n'); } }

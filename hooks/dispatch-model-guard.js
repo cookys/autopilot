@@ -1147,6 +1147,7 @@ function resolveRouteTable(input, toolInput, prompt, cwd, explicitModelRaw, agen
         || headLines(prompt, 8).some((l) => /^Model-Reason:[ \t]*\S/.test(l))
         || /Engine:\s*\S+[^\n]*\(intentional:/i.test(headLines(prompt, 8).join('\n')));
       if (kept) { out.line = `模型來源=備援（保留呼叫端指定的 ${explicitModelRaw}；${routeDescribe(result)}）`; return out; }
+      if (!enginePassesDataClass(engine, prompt, cwd)) { blocked.push(`${engine.runner}:${engine.model} 資料類別擋下`); continue; }
       out.line = routeDescribe(result);
       out.updatedInput = { ...toolInput, model: family };
       out.effectiveModel = family;
@@ -1154,6 +1155,7 @@ function resolveRouteTable(input, toolInput, prompt, cwd, explicitModelRaw, agen
       return out;
     }
     if (alreadyRoutedPrompt(prompt)) { out.line = `模型來源=備援（任務書已含轉派，不重包；${routeDescribe(result)}）`; return out; }
+    if (result.source === 'default' && explicitModelRaw) { out.line = `模型來源=備援（保留呼叫端指定的 ${explicitModelRaw}；${routeDescribe(result)}）`; return out; }
     // Implementer work goes through dispatch.js, which takes any runner; other roles through dispatch-author.sh.
     if (!/^impl-/.test(role) && !DISPATCH_AUTHOR_RUNNERS.has(engine.runner)) { blocked.push(`${engine.runner}:${engine.model} dispatch-author.sh 不收的 runner`); continue; }
     if (!enginePassesDataClass(engine, prompt, cwd)) { blocked.push(`${engine.runner}:${engine.model} 資料類別擋下`); continue; }

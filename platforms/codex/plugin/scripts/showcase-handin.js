@@ -6,10 +6,13 @@
 // a 「給操作員看：」 line. Reads one JSON object from stdin:
 //   {task_id, text, attachments}
 // Seat address: FLEET_ADDRESS. Always exit 0 — a hand-in must never be
-// affected by showcase work. Never overwrites a hand-written page that has
-// no per-seat copy yet: with no copy, portal `list` is checked first and the
-// seat is skipped when its page already exists.
+// affected by showcase work. Never overwrites a page it does not hold the
+// current version of: portal `list` is always read first, and an existing page
+// is refreshed only when its version equals the one saved with the per-seat
+// copy. A page this script generated itself is rebuilt from each hand-in; one
+// anybody edited keeps its content.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -31,10 +34,6 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function sleepSync(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
-}
-
 function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -52,26 +51,17 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-function acquireLock(root, key) {
-  const lockDir = path.join(root, `.lock-${key}`);
-  const deadline = Date.now() + 180 * 1000;
-  for (;;) {
-    try {
-      fs.mkdirSync(lockDir);
-      return lockDir;
-    } catch (error) {
-      if (!error || error.code !== 'EEXIST') return null;
-      if (Date.now() >= deadline) return null;
-      try {
-        const age = Date.now() - fs.statSync(lockDir).mtimeMs;
-        if (age > 10 * 60 * 1000) { fs.rmSync(lockDir, { recursive: true, force: true }); continue; }
-      } catch (statError) {
-        // Lock vanished between mkdir and stat: retry at once. Anything else (EACCES/EPERM) waits.
-        if (statError && statError.code === 'ENOENT') continue;
-      }
-      sleepSync(1000);
-    }
-  }
+// Kernel lock on an open file: it is shared with bin/showcase-publish and drops
+// by itself when this process ends, so there is no stale lock to clean up.
+function acquireLock(address, env) {
+  let fd = null;
+  try {
+    fd = fs.openSync(seatCopy.lockPath(address, env), 'a', 0o600);
+    const r = spawnSync('flock', ['-w', '180', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    if (r.status === 0) return fd;
+  } catch { /* fall through */ }
+  if (fd !== null) fs.closeSync(fd);
+  return null;
 }
 
 function portalBin(env) {
@@ -80,13 +70,16 @@ function portalBin(env) {
 }
 
 function listExisting(env, key) {
-  // {ok:true, has} | {ok:false}
+  // {ok:true, item: <this seat's page> | null} | {ok:false}
   try {
     const r = spawnSync(portalBin(env), ['list', '--json'], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, env,
     });
     if (!r || r.error || r.status !== 0) return { ok: false };
-    return { ok: true, has: `${r.stdout || ''}\n${r.stderr || ''}`.includes(key) };
+    const body = JSON.parse(r.stdout);
+    if (!body || body.ok !== true || !Array.isArray(body.items)) return { ok: false };
+    if (!body.items.every((it) => it && typeof it.id === 'string')) return { ok: false };
+    return { ok: true, item: body.items.find((it) => it.id === key) || null };
   } catch {
     return { ok: false };
   }
@@ -119,11 +112,28 @@ function fleetComment(env, taskId, text) {
   } catch { /* best effort */ }
 }
 
+const AUTO_MARK_RE = /<!-- autopilot-handin ([0-9a-f]{64}) -->\n$/;
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+// True only for a page buildNewPage wrote that nobody has edited since.
+function isGeneratedPage(file) {
+  try {
+    const html = fs.readFileSync(file, 'utf8');
+    const m = AUTO_MARK_RE.exec(html);
+    return Boolean(m) && sha256(html.slice(0, m.index)) === m[1];
+  } catch {
+    return false;
+  }
+}
+
 function buildNewPage(workDir, sentence, images) {
   fs.mkdirSync(path.join(workDir, 'pages'), { recursive: true });
   // images are folder-root relative (handin/0.png); the page lives in pages/, so resolve from there.
   const imgs = images.map((rel) => `<img src="${escapeHtml(path.posix.relative('pages', rel))}" alt="">`).join('\n');
-  fs.writeFileSync(path.join(workDir, 'pages', 'index.html'), [
+  const html = [
     '<!DOCTYPE html>',
     '<html lang="zh-Hant"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -133,7 +143,8 @@ function buildNewPage(workDir, sentence, images) {
     imgs,
     '</body></html>',
     '',
-  ].join('\n'), 'utf8');
+  ].join('\n');
+  fs.writeFileSync(path.join(workDir, 'pages', 'index.html'), `${html}<!-- autopilot-handin ${sha256(html)} -->\n`, 'utf8');
 }
 
 function main() {
@@ -146,32 +157,35 @@ function main() {
   const sentence = firstValidOperatorLine(text);
   if (sentence === null) { process.stdout.write('skipped no_operator_line\n'); return; }
 
-  const root = seatCopy.copyRoot(env);
   const key = seatCopy.seatKey(address);
-  let lockDir = null;
-  try { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); } catch { /* acquireLock reports failure */ }
-  lockDir = acquireLock(root, key);
-  if (!lockDir) { process.stdout.write('skipped locked\n'); return; }
+  const lockFd = acquireLock(address, env);
+  if (lockFd === null) { process.stdout.write('skipped locked\n'); return; }
 
   let workDir = null;
   try {
     workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-handin-'));
-    const existingCopy = seatCopy.copyDir(address, env);
+    const listed = listExisting(env, key);
+    if (!listed.ok) { process.stdout.write('skipped list_failed\n'); return; }
+    const copy = seatCopy.savedCopy(address, env);
+    if (listed.item && !copy) { process.stdout.write('skipped existing_page_no_copy\n'); return; }
+    if (listed.item && listed.item.expires_at !== copy.version) { process.stdout.write('skipped page_changed\n'); return; }
+
     let title = '交件成果';
     let preservedImages = null;
-    if (existingCopy) {
-      copyTree(existingCopy, workDir);
+    let generated = true;
+    if (copy) {
+      copyTree(copy.path, workDir);
       const spec = readJson(path.join(workDir, 'SHOWCASE.json'));
       if (spec && typeof spec.title === 'string' && spec.title) title = spec.title;
       if (spec && Array.isArray(spec.images)) preservedImages = spec.images;
-    } else {
-      const listed = listExisting(env, key);
-      if (!listed.ok) { process.stdout.write('skipped list_failed\n'); return; }
-      if (listed.has) { process.stdout.write('skipped existing_page_no_copy\n'); return; }
+      generated = isGeneratedPage(path.join(workDir, 'pages', 'index.html'));
     }
 
     const images = collectImages(input.attachments, workDir);
-    if (!existingCopy) buildNewPage(workDir, sentence, images);
+    if (generated) {
+      const kept = (preservedImages || []).filter((rel) => typeof rel === 'string');
+      buildNewPage(workDir, sentence, images.length ? images : kept);
+    }
 
     const restCount = text.split(/\r\n|\r|\n/).filter((l) => l.trim() && !LINE_RE.test(l)).length;
     const effectiveText = restCount < 2 ? `${text}\n${PAD_LINES.join('\n')}` : text;
@@ -194,9 +208,9 @@ function main() {
       }
     }
 
-    const published = publishShowcaseDir(workDir, env);
+    const published = publishShowcaseDir(workDir, { ...env, SHOWCASE_LOCK_HELD: '1' });
     if (published.status === 'published') {
-      seatCopy.saveCopy(workDir, address, env);
+      seatCopy.saveCopy(workDir, address, env, published.version);
       fleetComment(env, input.task_id, `[showcase] 已更新：${published.url || ''}`.trimEnd());
     } else {
       const detail = String((published && published.detail) || 'publish_failed').slice(0, 300);
@@ -206,7 +220,7 @@ function main() {
     try { process.stdout.write(`skipped ${String((error && error.message) || error).slice(0, 200)}\n`); } catch { /* ignore */ }
   } finally {
     if (workDir) { try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ } }
-    if (lockDir) { try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* ignore */ } }
+    try { fs.closeSync(lockFd); } catch { /* ignore */ }
   }
 }
 

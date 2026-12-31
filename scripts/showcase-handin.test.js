@@ -12,8 +12,11 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
-const { saveCopy, seatKey } = require('./lib/showcase-seat-copy');
+const { saveCopy, savedCopy, seatKey, lockPath } = require('./lib/showcase-seat-copy');
 
+const WRAPPER = path.join(__dirname, '..', 'bin', 'showcase-publish');
+const V1 = 1800000000.125;
+const V2 = 1800000001.25;
 const HANDIN = path.join(__dirname, 'showcase-handin.js');
 const ADDR = 'ns/courier/member';
 
@@ -28,7 +31,7 @@ function setup(t) {
   const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
   const pub = writeExe(path.join(bin, 'publisher-ok'), [
     '#!/bin/sh',
-    `d="$PUBLISH_RECORD_DIR"; mkdir -p "$d"; cp -r "$1" "$d/published"; echo 'published /open/0123456789abcdef0123456789abcdef'`,
+    `d="$PUBLISH_RECORD_DIR"; mkdir -p "$d"; rm -rf "$d/published"; cp -r "$1" "$d/published"; echo '{"ok": true, "url": "https://p.invalid/open/0123456789abcdef0123456789abcdef", "expires_at": ${V2}}'`,
     '',
   ].join('\n'));
   const pubFail = writeExe(path.join(bin, 'publisher-fail'), '#!/bin/sh\necho boom-err >&2\nexit 3\n');
@@ -36,8 +39,9 @@ function setup(t) {
     '#!/bin/sh',
     'case "$PORTAL_MODE" in',
     '  fail) exit 1 ;;',
-    '  has) echo "$PORTAL_SEATKEY" ;;',
-    '  *) echo "[]" ;;',
+    '  has) printf \'{"ok": true, "items": [{"id": "%s", "expires_at": %s}]}\\n\' "$PORTAL_SEATKEY" "$PORTAL_VERSION" ;;',
+    '  junk) echo "try later" ;;',
+    '  *) echo \'{"ok": true, "items": []}\' ;;',
     'esac',
     '',
   ].join('\n'));
@@ -59,6 +63,7 @@ function setup(t) {
     FLEET_LOG: path.join(root, 'fleet.log'),
     PORTAL_MODE: 'empty',
     PORTAL_SEATKEY: seatKey(ADDR),
+    PORTAL_VERSION: String(V1),
   };
   return { root, env, pub, pubFail, fleet };
 }
@@ -81,7 +86,8 @@ function makeSourceCopy(t, env) {
     seat: 'old', title: '手寫標題', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['舊說明', '舊一', '舊二'], images: [], entry: 'pages/index.html',
   }, null, 2));
-  assert.strictEqual(saveCopy(src, ADDR, env).saved, true);
+  assert.strictEqual(saveCopy(src, ADDR, env, V1).saved, true);
+  env.PORTAL_MODE = 'has';
   return src;
 }
 
@@ -177,4 +183,71 @@ test('image attachments are copied into handin/ and images[0] is it; non-images 
   const html = fs.readFileSync(path.join(env.PUBLISH_RECORD_DIR, 'published', 'pages', 'index.html'), 'utf8');
   assert.match(html, /<img src="\.\.\/handin\/0\.png"/);
   assert.ok(!/<img src="handin\//.test(html));
+});
+
+const TEXT = '給操作員看：已完成上線。\n讀回通過\n第二行';
+
+test('page published elsewhere since the copy was saved: skipped page_changed', (t) => {
+  const { env } = setup(t);
+  makeSourceCopy(t, env);
+  env.PORTAL_VERSION = String(V2);
+  const r = runHandin(env, { task_id: 'T8', text: TEXT, attachments: [] });
+  assert.match(r.stdout, /skipped page_changed/);
+  assert.ok(!fs.existsSync(env.PUBLISH_RECORD_DIR));
+});
+
+test('list exits 0 with something that is not a list: skipped list_failed', (t) => {
+  const { env } = setup(t);
+  env.PORTAL_MODE = 'junk';
+  const r = runHandin(env, { task_id: 'T9', text: TEXT, attachments: [] });
+  assert.match(r.stdout, /skipped list_failed/);
+  assert.ok(!fs.existsSync(env.PUBLISH_RECORD_DIR));
+});
+
+test('a copy that cannot be replaced is no longer used', (t) => {
+  const { root, env } = setup(t);
+  makeSourceCopy(t, env);
+  assert.ok(savedCopy(ADDR, env));
+  assert.strictEqual(saveCopy(path.join(root, 'missing'), ADDR, env, V2).saved, false);
+  assert.strictEqual(savedCopy(ADDR, env), null);
+});
+
+test('generated page is rebuilt by the next hand-in, but kept once edited', (t) => {
+  const { env } = setup(t);
+  const page = path.join(env.PUBLISH_RECORD_DIR, 'published', 'pages', 'index.html');
+  runHandin(env, { task_id: 'T10', text: '給操作員看：第一次。\n一\n二', attachments: [] });
+  assert.match(fs.readFileSync(page, 'utf8'), /<h1>第一次。<\/h1>/);
+  env.PORTAL_MODE = 'has';
+  env.PORTAL_VERSION = String(V2);
+  runHandin(env, { task_id: 'T11', text: '給操作員看：第二次。\n一\n二', attachments: [] });
+  assert.match(fs.readFileSync(page, 'utf8'), /<h1>第二次。<\/h1>/);
+  const saved = path.join(savedCopy(ADDR, env).path, 'pages', 'index.html');
+  fs.writeFileSync(saved, fs.readFileSync(saved, 'utf8').replace('第二次', '手改過'));
+  runHandin(env, { task_id: 'T12', text: '給操作員看：第三次。\n一\n二', attachments: [] });
+  assert.match(fs.readFileSync(page, 'utf8'), /<h1>手改過。<\/h1>/);
+});
+
+function wrapperEnv(root, env, python) {
+  writeExe(path.join(root, 'bin', 'python3'), python);
+  return { ...env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}` };
+}
+
+test('manual publish: output and exit code pass through, copy saved with its version, lock shared', (t) => {
+  const { root, env } = setup(t);
+  const src = makeSourceCopy(t, env);
+  const e = wrapperEnv(root, env, [
+    '#!/bin/sh',
+    `flock -n "${lockPath(ADDR, env)}" true && echo free > "${root}/lock" || echo held > "${root}/lock"`,
+    '[ -z "$FAKE_RC" ] || { echo no; exit "$FAKE_RC"; }',
+    `echo '{"ok": true, "expires_at": ${V2}}'`,
+    '',
+  ].join('\n'));
+  const ok = spawnSync(WRAPPER, [src], { encoding: 'utf8', env: e });
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.strictEqual(ok.stdout, `{"ok": true, "expires_at": ${V2}}\n`);
+  assert.strictEqual(fs.readFileSync(path.join(root, 'lock'), 'utf8'), 'held\n');
+  assert.strictEqual(savedCopy(ADDR, env).version, V2);
+  const bad = spawnSync(WRAPPER, [src], { encoding: 'utf8', env: { ...e, FAKE_RC: '3' } });
+  assert.strictEqual(bad.status, 3);
+  assert.strictEqual(bad.stdout, 'no\n');
 });

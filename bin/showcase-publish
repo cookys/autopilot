@@ -4,29 +4,35 @@
 # Appends --json unless the caller already passed it; never adds --force.
 # Configuration (PORTAL_URL / PORTAL_INTAKE_ADDRESS, or client.toml) is
 # read by the publisher itself — no values are baked in here.
-# On success only, save a per-seat copy of the published folder (best effort,
-# no stdout, never changes the exit code) so a later hand-in can refresh it.
+# Publishing and the per-seat copy share one flock with the hand-in refresh
+# (scripts/showcase-handin.js, which sets SHOWCASE_LOCK_HELD=1 because it holds
+# the lock and saves the copy itself). On success the published folder is saved
+# with the page version from the response. Copy trouble never changes the output
+# or the exit code: a copy without the live page's version is simply not used.
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 has_json=0
+target=""
 for arg in "$@"; do
-  if [ "$arg" = "--json" ]; then has_json=1; fi
+  case "$arg" in
+    --json) has_json=1 ;;
+    --*) ;;
+    *) [ -n "$target" ] || target="$arg" ;;
+  esac
 done
-if [ "$has_json" -eq 1 ]; then
-  python3 "$dir/portal-standalone/bin/portal" showcase "$@"
-else
-  python3 "$dir/portal-standalone/bin/portal" showcase "$@" --json
+[ "$has_json" -eq 1 ] || set -- "$@" --json
+if [ "${SHOWCASE_LOCK_HELD:-}" = 1 ] || ! command -v node >/dev/null 2>&1; then
+  exec python3 "$dir/portal-standalone/bin/portal" showcase "$@"
 fi
+copy_js="$dir/../scripts/lib/showcase-seat-copy.js"
+lock=$(node "$copy_js" lockfile 2>/dev/null) || lock=""
+if [ -n "$lock" ] && command -v flock >/dev/null 2>&1 && ( : >>"$lock" ) 2>/dev/null; then
+  exec 9>>"$lock"
+  flock -w 240 9 || true
+fi
+out=$(python3 "$dir/portal-standalone/bin/portal" showcase "$@" 9>&-)
 rc=$?
-if [ "$rc" -eq 0 ]; then
-  target=""
-  for arg in "$@"; do
-    case "$arg" in
-      --*) ;;
-      *) target="$arg"; break ;;
-    esac
-  done
-  if [ -n "$target" ] && command -v node >/dev/null 2>&1; then
-    node "$dir/../scripts/lib/showcase-seat-copy.js" save "$target" >/dev/null 2>&1 || true
-  fi
+[ -z "$out" ] || printf '%s\n' "$out"
+if [ "$rc" -eq 0 ] && [ -n "$target" ]; then
+  printf '%s' "$out" | node "$copy_js" save "$target" >/dev/null 2>&1 9>&- || true
 fi
 exit "$rc"

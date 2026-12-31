@@ -576,11 +576,18 @@ fi
 unset _ENTRY_STATE_FILE
 _ENTRY_STATE_FILE="${AUTOPILOT_ENTRY_STATE_FILE:-}"
 unset AUTOPILOT_ENTRY_STATE_FILE
-# _entry_state_write <line, empty clears> — temp file then mv, so the entry never reads half a line.
+# The file holds the current manifest path and at most one mark (offloaded, verify_until=N).
+_ENTRY_MARK=""
+# _entry_state_write [mark] — an argument replaces the mark (empty clears it), none keeps it.
+# Temp file then mv, so the entry never reads half a line.
 _entry_state_write() {
+  [ "$#" -eq 0 ] || _ENTRY_MARK="$1"
   [ -n "${_ENTRY_STATE_FILE:-}" ] || return 0
   local tmp="${_ENTRY_STATE_FILE}.${BASHPID}.tmp"
-  if printf '%s\n' "$1" > "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$_ENTRY_STATE_FILE" 2>/dev/null || true; fi
+  if {
+    [ -z "${MANIFEST_FILE:-}" ] || printf 'manifest=%s\n' "$MANIFEST_FILE"
+    [ -z "${_ENTRY_MARK:-}" ] || printf '%s\n' "$_ENTRY_MARK"
+  } > "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$_ENTRY_STATE_FILE" 2>/dev/null || true; fi
   return 0
 }
 # _entry_state_verify <seconds the verify may still take> — the entry counts idleness again once it passes.
@@ -7983,6 +7990,8 @@ write_manifest() {
   [ -n "${1:-}" ] && MANIFEST_PID_RECORDED="$1"
   local safe_id; safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
   MANIFEST_FILE="$MANIFEST_DIR_PATH/${safe_id}.manifest.json"
+  # The dispatch entry learns which manifest (so which worktree) to watch from here, not from stderr.
+  declare -F _entry_state_write >/dev/null 2>&1 && _entry_state_write || true
   local tmp="$MANIFEST_FILE.tmp.$$"
   local runner="agy"
   [ "${IS_CODEX:-0}" -eq 1 ] && runner="codex"
@@ -24253,7 +24262,7 @@ dispatch_detached_run() {
     # Worktree collapse: the collapse function crosses via declare -f above, and its
     # keep-list path must cross with it — under set -u an unbound name kills the fold
     # mid-flight (the tree then never collapses in the detached child).
-    declare -p WT_COLLAPSE_KEEP_FILE _ENTRY_STATE_FILE 2>/dev/null || true
+    declare -p WT_COLLAPSE_KEEP_FILE _ENTRY_STATE_FILE _ENTRY_MARK 2>/dev/null || true
     declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true

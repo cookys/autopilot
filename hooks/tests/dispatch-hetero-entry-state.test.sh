@@ -47,10 +47,14 @@ OUT="$(cd "$SBX" && AUTOPILOT_ENTRY_STATE_FILE="$STATE" "$REPO_ROOT/scripts/disp
   --agy-bin "$STUB" --runner agy --pin-reason 'test fixture' \
   --verify-cmd "cat '$STATE' > '$DURING'; if [ -z \"\${AUTOPILOT_ENTRY_STATE_FILE+x}\" ]; then echo unseen > '$SAW'; else echo seen > '$SAW'; fi" 2>&1)" || rc=$?
 assert_eq "$rc" "0" "the run commits ($(printf '%s' "$OUT" | tail -n 3))"
-mark="$(cat "$DURING" 2>/dev/null || true)"
+during="$(cat "$DURING" 2>/dev/null || true)"
+mf="$(printf '%s\n' "$OUT" | sed -n 's/.* manifest=\([^ ]*\) .*/\1/p' | tail -n 1)"
+[ -n "$mf" ] || fail 'fixture: no manifest path on stderr'
+assert_contains "$during" "manifest=$mf" "the file names this run's manifest"
+mark="$(printf '%s\n' "$during" | grep '^verify_until=' || true)"
 assert_contains "$mark" 'verify_until=' "marked while the verify runs"
 [ "${mark#verify_until=}" -gt "$((before + 60))" ] 2>/dev/null || fail "the mark does not reach past the verify limit: $mark"
-assert_eq "$(cat "$STATE" 2>/dev/null || echo missing)" "" "the mark is cleared after the verify"
+assert_eq "$(cat "$STATE" 2>/dev/null || echo missing)" "manifest=$mf" "the mark is cleared after the verify, the manifest stays"
 assert_eq "$(cat "$SAW" 2>/dev/null)" "unseen" "the verify command does not see the variable"
 assert_eq "$(cat "$TEST_TMP/engine-saw" 2>/dev/null)" "unseen" "the engine does not see the variable"
 

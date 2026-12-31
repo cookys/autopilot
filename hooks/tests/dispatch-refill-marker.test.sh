@@ -20,6 +20,9 @@
 #      by trap.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/dispatch-refill-fixture.sh"
+# The gate skips another session's marker when it knows its own session id (9904e08e00). The
+# cases below are about the fail-closed path (no own id), so the caller's id must not leak in.
+unset CLAUDE_CODE_SESSION_ID
 
 # ---- extract the real gate from dispatch-hetero.sh -----------------------------------------
 # Heredoc-aware: the first bare `}` inside the function closes the embedded

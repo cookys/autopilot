@@ -612,7 +612,9 @@ case "$SCENARIO" in
     while [ ! -s "$ESCAPEE" ]; do sleep 0.02; done
     exit 0 ;;
   # $PPID is `hold`. The worker stays in hold's session, its child is outside it.
-  hold-killed) escape; echo $$ > "$ESCAPEE.worker"; kill -KILL "$PPID"; sleep 60 ;;
+  hold-killed) escape; echo $$ > "$ESCAPEE.worker"
+    [ "$PPID" -gt 1 ] && [ "$(cat "/proc/$PPID/comm")" != systemd ] || exit 9 # orphaned: hold is gone
+    kill -KILL "$PPID"; sleep 60 ;;
   deadline) escape; sleep 60 ;;
   idle) exec sleep 60 ;;
 esac

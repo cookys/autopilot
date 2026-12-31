@@ -43,6 +43,8 @@ case "$mode" in
   dterm) # detached child: nearest ancestor outside the worker's own session
     sid="$(ps -o sid= -p $$ | tr -d ' ')"; p=$PPID
     while [ "$p" -gt 1 ] && [ "$(ps -o sid= -p "$p" | tr -d ' ')" = "$sid" ]; do p="$(awk '/^PPid:/{print $2}' /proc/$p/status)"; done
+    # The walk ends at the user's systemd when the dispatcher is already gone: never signal that.
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'dispatch-hetero\.sh' || { echo "no-dispatcher" > "$STUB_DIR/sent-$mode"; exit 9; }
     echo "$p" > "$STUB_DIR/sent-$mode"; kill -TERM "$p"
     sleep 20; : > "$STUB_DIR/finished-$mode" ;;
 esac

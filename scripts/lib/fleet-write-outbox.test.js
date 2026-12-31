@@ -28,7 +28,7 @@ function box() {
 m=$(cat "${mode}")
 in=""; [ "$1" = event ] && in=$(cat)
 if [ "$m" = hang ]; then echo $$ >> "${root}/hang.pids"; exec sleep 3600; fi
-if [ "$m" = die-once ] && [ "$*" = "task update T2 two" ] && [ ! -e "${root}/died" ]; then touch "${root}/died"; kill -9 $PPID; exit 0; fi
+if [ "$m" = die-once ] && [ "$*" = "task update T2 two" ] && [ ! -e "${root}/died" ]; then touch "${root}/died"; [ "$(cat /proc/$PPID/comm)" != systemd ] || exit 9; kill -9 $PPID; exit 0; fi
 if [ "$m" = fail ]; then echo x >> "${root}/calls"; exit 1; fi
 if [ "$m" = slow ]; then echo $PPID >> "${root}/ppids"; sleep 0.15; fi
 echo "\${FLEET_FYI:-}" >> "${root}/env.log"

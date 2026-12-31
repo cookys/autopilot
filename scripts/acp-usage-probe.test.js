@@ -121,7 +121,12 @@ const usage = { input: 1, output: 1 };
 if (argv[0] === 'run') { console.log(JSON.stringify({ usage })); process.exit(0); }
 if (process.env.FAKE_MODE === 'fail') process.exit(3);
 if (process.env.FAKE_MODE === 'timeout') setInterval(() => {}, 1000);
-else if (process.env.FAKE_MODE === 'term') { process.kill(process.ppid, 'SIGTERM'); setInterval(() => {}, 1000); }
+else if (process.env.FAKE_MODE === 'term') {
+  // An orphan's parent is the user's systemd: signal only a parent that is the probe itself.
+  const parent = process.ppid;
+  if (!fs.readFileSync('/proc/' + parent + '/cmdline', 'utf8').includes('acp-usage-probe')) process.exit(9);
+  process.kill(parent, 'SIGTERM'); setInterval(() => {}, 1000);
+}
 else require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method } = JSON.parse(line);
   const result = method === 'session/new' ? { sessionId: 's' } : method === 'session/prompt' ? { usage } : {};

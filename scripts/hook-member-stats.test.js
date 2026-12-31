@@ -45,7 +45,14 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
   assert.deepEqual(report.host.seats, []);
   const row = get(hook);
   assert.equal(report.injection?.UserPromptSubmit?.median, 12);
-  assert.ok(report.probe?.some(p => p.event === 'PostCompact' && Number.isInteger(p.context)));
+  // Without user namespaces the members are not run and the report says why.
+  if (report.probe_unavailable) assert.deepEqual(report.probe, []);
+  else assert.ok(report.probe?.some(p => p.event === 'PostCompact' && Number.isInteger(p.context)));
+  // No bwrap on PATH: never a direct run outside the sandbox.
+  const bare = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
+    '--days', '2', '--json', '--probe-injection'], { env: { ...env, PATH: path.join(home, 'no-bin') } }));
+  assert.deepEqual(bare.probe, []);
+  assert.match(bare.probe_unavailable, /^bwrap: ENOENT$/);
   assert.equal(get("branch-protection")?.activation, "opt-in 未開");
   assert.equal(get(hook).activation, "預設開");
   assert.deepEqual([row.calls, row.blocks, row.rewrites, row.medianSeconds, row.p95Seconds], [4, 1, 1, 1.5, 3]);

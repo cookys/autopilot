@@ -443,3 +443,11 @@ test('parity report: two different refusals are a difference', () => {
   fs.rmSync(dir, { recursive: true, force: true })
   assert.equal(r.status, 1, r.stdout + r.stderr)
 })
+
+test('pinned: a stale queue field never relaxes what the show row says', () => {
+  const stale = [[{ size: 'XL' }, { size: 'S' }], [{ priority: 'P2', title: 'x 不可派' }, { title: 'plain' }]]
+  for (const [live, old] of stale) {
+    const v = pinnedEligibility(shownRow(live), row(old), pinCtx({}))
+    assert.equal(v.ok, false, JSON.stringify(live))
+  }
+})

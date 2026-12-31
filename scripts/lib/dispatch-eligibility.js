@@ -210,13 +210,15 @@ function pinnedEligibility(shownRaw, queueRow, ctx) {
     row = { ...shown, ...queueRow, state: live.state, waiting_on: waitingOn, refill_ok: queueRow.refill_ok }
     if (queueRow.queue_claimed === undefined) delete row.queue_claimed
   }
-  const v = eligibilityVerdict(row, { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } })
+  const pinCtxFull = { ...c, ownHeld: true, optin: c.optin && { ...c.optin, show: () => shown } }
+  const v = eligibilityVerdict(row, pinCtxFull)
   if (!v.ok) return v
-  // The queue row may be stale: a restriction the show row still carries holds.
-  if (notDispatchable(shown)) return { ok: false, reason: 'not_dispatchable' }
-  if (queueRow && pinnedToOtherSeat(shown, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
-  const shownTitleReason = queueRow ? rowTitleReason(shown) : null
-  if (shownTitleReason) return { ok: false, reason: shownTitleReason }
+  // The queue row may be stale: judge again with show winning, so a refusal from either side holds.
+  if (queueRow) {
+    const said = Object.fromEntries(Object.entries(shown).filter(([, x]) => x != null && x !== ''))
+    const live = eligibilityVerdict({ ...row, ...said, waiting_on: row.waiting_on, refill_ok: queueRow.refill_ok }, pinCtxFull)
+    if (!live.ok) return live
+  }
   // A pin names one ticket: it never starts one that is still waiting, whatever its state.
   return hasWait(row.waiting_on) ? { ok: false, reason: 'waiting_on' } : v
 }

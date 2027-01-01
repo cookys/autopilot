@@ -142,9 +142,24 @@ function readCurrentSession(stateDir, member) {
 
 // What `fleet seat clear` said. skipped = nothing was sent; unknown = it may have been pressed. The result line decides:
 // the courier answers a clear it did not send with ok=false, which the CLI prints as `refused:skipped:<why>`, exit 2.
-function clearReply(r) {
+// `refused:handoff_stale` (the seat's current conversation is newer than the note the clear would clear) is a refusal,
+// not a failure: kind 'stale' (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+// An ETIMEDOUT kills the courier child mid-call — the press may or may not have landed — so the seat's current
+// session is read back before judging: `readCurrent()` returns the recorded sid ONLY when it differs from the
+// sid that triggered the clear (the seat moved on, so the clear took -> kind 'sent'); the same sid or no record
+// returns null and the reply stays 'unknown' flagged unpressed: the caller treats it as NOT accepted (no
+// clear_sent, no cooldown stamp) and the fire stays open for the next Stop.
+function clearReply(r, readCurrent) {
   const result = (/\bresult=(\S+)/.exec(String(r.stdout || '')) || [])[1] || '';
-  if (r.error) return { result, kind: r.error.code === 'ETIMEDOUT' ? 'unknown' : 'failed' };
+  if (r.error) {
+    if (r.error.code === 'ETIMEDOUT') {
+      const moved = readCurrent ? readCurrent() : null;
+      if (moved) return { result: result || `timeout:cleared:${moved}`, kind: 'sent' };
+      return { result, kind: 'unknown', unpressed: true };
+    }
+    return { result, kind: 'failed' };
+  }
+  if (result === 'refused:handoff_stale') return { result, kind: 'stale' };
   const why = result.replace(/^refused:/, '');
   if (why.startsWith('skipped')) return { result, kind: 'skipped', busy: why === 'skipped:busy' };
   if (result.startsWith('failed') || result.includes('end_audit_failed')) return { result, kind: 'unknown' };
@@ -503,18 +518,36 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
         }
         const r = courier(args, env, timeout);
         const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
-        const reply = action === 'clear' ? clearReply(r) : { result: '', kind: !r.error && r.status === 0 ? 'sent' : 'failed' };
-        accepted = reply.kind === 'sent' || reply.kind === 'unknown';
+        const reply = action === 'clear' ? clearReply(r, () => {
+          const current = readCurrentSession(stateDir, member);
+          return current && current !== sid ? current : null; // a moved session is the readback proof the clear took
+        }) : { result: '', kind: !r.error && r.status === 0 ? 'sent' : 'failed' };
+        accepted = reply.kind === 'sent' || (reply.kind === 'unknown' && !reply.unpressed);
         const out = {
-          outcome: { sent: 'requested', unknown: 'unknown', skipped: 'courier-skipped', failed: 'failed' }[reply.kind], rc,
+          outcome: { sent: 'requested', unknown: 'unknown', skipped: 'courier-skipped', failed: 'failed', stale: 'handoff-stale' }[reply.kind], rc,
           stderr: (String(r.stderr || '').split('\n')[0] || reply.result).slice(0, 200),
           ...(reply.result ? { courier: reply.result } : {}),
+          ...(reply.kind === 'stale' ? { stale: true } : {}),
         };
         // Nothing was sent: wait one cooldown and try again on a later Stop. Not a failure. A busy pane with a caller
         // that still has a try coming (retryBusy) starts no cooldown: that try must not be held back by it.
         if (reply.kind === 'skipped') {
           if (reply.busy) out.busy = true;
           if (!(reply.busy && retryBusy)) { try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ } }
+          return out;
+        }
+        // The seat refused the clear as handoff_stale: the note it would clear is older than the seat's current
+        // conversation. Nothing was sent and it is NOT a failure: no cooldown stamp, no backoff stamp, no failure
+        // count, no gave-up. The fire stays open — the gate prompts the seat (once per session) to rewrite the
+        // handoff and the next Stop re-sends (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6). Bounded like the unknown
+        // resend: at most one resend per fire, then final — an unrewritten note must not cost a pause/clear/resume
+        // trip on every Stop for the life of the session.
+        if (reply.kind === 'stale') {
+          if (state && typeof state === 'object') {
+            const prev = state.handoffStale && state.handoffStale.fireAt === (fire.at || 0) ? state.handoffStale : null;
+            state.handoffStale = { at: Date.now(), fireAt: fire.at || 0, count: (prev ? prev.count : 0) + 1 };
+            if (state.handoffStale.count >= 2) out.final = true;
+          }
           return out;
         }
         if (state && typeof state === 'object') {
@@ -543,7 +576,9 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
           try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
           try { fs.rmSync(failStamp, { force: true }); } catch { /* best effort */ }
           try { fs.rmSync(sessionFail, { force: true }); } catch { /* best effort */ }
-        } else {
+        } else if (reply.kind === 'failed') {
+          // Only a definite refusal counts as a failure: an unpressed ETIMEDOUT unknown (accepted false, above)
+          // skips both branches — no clear_sent, no cooldown, no failure count — and retries on the next Stop.
           failures = { sid, count: (failures.count || 0) + 1 };
           if (failures.count >= 3) failures.gaveUp = Date.now();
           try { fs.writeFileSync(failStamp, JSON.stringify(failures)); } catch { /* best effort */ }

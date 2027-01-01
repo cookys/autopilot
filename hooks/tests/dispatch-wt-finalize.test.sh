@@ -321,8 +321,8 @@ dispatch_wtf "$OK_REPO" "wtf-ok-1" "hetero/wtf-ok-1" "" \
      --retain-until "$(( $(date +%s) + 3600 ))" > "$OK_OUT" 2>&1
 OK_RC=$?
 assert_eq "$OK_RC" "0" "case2 add-success dispatch rc 0"
-assert_contains "$(cat "$OK_OUT")" '"status": "committed"' "case2 add-success committed"
-OK_WT="$(sed -n 's/.*"worktree": "\([^"]*\)".*/\1/p' "$OK_OUT" | tail -n 1)"
+assert_json "$(cat "$OK_OUT")" status '"committed"' "case2 add-success committed"
+OK_WT="$(json_field "$(cat "$OK_OUT")" worktree)"
 assert_neq "$OK_WT" "" "case2 worktree path reported"
 OK_REG_STATE="$(reg_get_state "$OK_STATE_ROOT" "wtf-ok-1")"
 assert_eq "$OK_REG_STATE" "retained" "case2 keep-lease record retained at closeout"
@@ -666,7 +666,7 @@ chmod 755 "$PR6_INTENT"
 if [ "$PR6_RC" != 0 ]; then echo "--- case6 dispatch output unexpectedly failed (first 20 lines) ---" >&2; head -20 "$PR6_OUT" >&2; fi
 assert_eq "$PR6_RC" "0" "case6 intent-write failure with persisted create continues (rc 0)"
 assert_contains "$(cat "$PR6_OUT")" "intent record not writable" "case6 warned the intent record was not published"
-assert_contains "$(cat "$PR6_OUT")" '"status": "committed"' "case6 dispatch committed without the intent record"
+assert_json "$(cat "$PR6_OUT")" status '"committed"' "case6 dispatch committed without the intent record"
 # The orphan-add HEAD is a root commit, never an ancestor of develop, so the
 # release class cannot prove reclaimability: the closeout retains at the floor.
 assert_eq "$(reg_get_state "$PR6_STATE" "wtf-p6-1")" "retained" "case6 registry record closed out at the retained floor"
@@ -917,7 +917,7 @@ dispatch_r2 "$DISPATCH" "$RU_REPO" "wtf-p9-2" "hetero/wtf-p9-1" "$RU_STATE" "$RU
 RU_RC2=$?
 if [ "$RU_RC2" != 0 ]; then echo "--- case9 reuse output (first 25 lines) ---" >&2; head -25 "$RU_OUT2" >&2; fi
 assert_eq "$RU_RC2" "0" "case9 reuse dispatch rc 0"
-assert_contains "$(cat "$RU_OUT2")" '"worktree_reused": true' "case9 the worktree was reused"
+assert_json "$(cat "$RU_OUT2")" worktree_reused 'true' "case9 the worktree was reused"
 assert_contains "$(cat "$RU_OUT2")" "existing-resource record skipped" "case9 the skip printed exactly one stderr line"
 RU_ORPH="$(reg_get_state "$RU_STATE" "wtf-p9-2")"
 assert_eq "$RU_ORPH" "" "case9 NO creating row for the new run id (the registry write was skipped)"

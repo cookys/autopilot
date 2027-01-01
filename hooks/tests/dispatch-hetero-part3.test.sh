@@ -779,17 +779,14 @@ assert_contains "$REQ_MATRIX_OUT" '"engine_caller_zero_diff_forbidden":true' \
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/alias-resolve --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --model gemini-flash-high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "gemini-flash alias dispatch exit code"
-assert_contains "$OUT" '"model": "gemini-3.7-flash-high"' \
-  "alias resolves against the two-column agy models inventory"
-assert_not_contains "$OUT" '"model": "gemini-flash-high"' \
-  "the unresolved alias never reaches the vendor as a literal model name"
+assert_json "$OUT" model '"gemini-3.7-flash-high"' "alias resolves against the two-column agy models inventory"
+assert_not_json "$OUT" model '"gemini-flash-high"' "the unresolved alias never reaches the vendor as a literal model name"
 
 # --runner agy without --model defaults to the cheap hydrogen tier (never carbon, an expensive seat).
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/alias-default --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "default-model dispatch exit code"
-assert_contains "$OUT" '"model": "gemini-4-hydrogen-low"' \
-  "the agy default is gemini-4-hydrogen-low"
+assert_json "$OUT" model '"gemini-4-hydrogen-low"' "the agy default is gemini-4-hydrogen-low"
 assert_not_contains "$OUT" 'carbon' "the agy default never names carbon"
 
 # --- runners without their own default (e.g. pi) must be told; codex/grok/agy/opencode default (impl-defaults.test.sh) ---
@@ -798,7 +795,7 @@ assert_not_contains "$OUT" 'carbon' "the agy default never names carbon"
 OUT="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/nomodel-pi --prompt-file "$PROMPT" \
   --runner pi --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "non-agy runner without --model exit code"
-assert_contains "$OUT" '"status": "precondition_failed"' "non-agy default refusal is a precondition"
+assert_json "$OUT" status '"precondition_failed"' "non-agy default refusal is a precondition"
 assert_contains "$OUT" "--model is required for runner 'pi'" \
   "the refusal names the runner and says --model is required"
 OUT="$(cd "$SBX" && env -u PI_RPC_PROVIDER "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/nomodel-pi-default-endpoint --prompt-file "$PROMPT" \

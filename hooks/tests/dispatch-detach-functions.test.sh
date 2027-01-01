@@ -104,7 +104,7 @@ run_dispatch() { # <script> <run-id> <stub> [extras...]
 LEAKED_WTS=()
 reap_wt() { # <json> → extract "worktree" and remove it
   local wt
-  wt="$(printf '%s' "$1" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
+  wt="$(json_field "$1" worktree)"
   [ -n "$wt" ] && [ "$wt" != "null" ] && LEAKED_WTS+=("$wt")
   return 0
 }

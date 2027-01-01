@@ -41,15 +41,15 @@ if [ "${1:-}" = "--help" ]; then
   exit 0
 fi
 
-[ "$#" -ge 4 ] && [ "$#" -le 5 ] || fail_usage "expected 4 or 5 arguments (see usage; task-id is 26 characters)"
+[ "$#" -ge 4 ] && [ "$#" -le 5 ] || fail_usage "expected 4 or 5 arguments (see usage; 單號是 26 碼)"
 
 task_id="$1"
 slug="$2"
 repo="$3"
 start_point="$4"
-branch="${5:-feat/$slug}"
+branch="${5-feat/$slug}"
 
-[[ "$task_id" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || fail_usage "task-id must be exactly 26 Crockford base32 uppercase characters (example: 01MB8ZEW5W0N2PQ6699VC4N3CH)"
+[[ "$task_id" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || fail_usage "單號必須是 26 碼 / task-id must be exactly 26 Crockford base32 uppercase characters (example: 01MB8ZEW5W0N2PQ6699VC4N3CH)"
 [[ "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail_usage "slug must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ and must not contain '/'"
 
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail_usage "repo is not a git worktree: $repo"

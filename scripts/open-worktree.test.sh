@@ -32,7 +32,9 @@ run_bin() { # run_bin args... -> OUT, ERR, RC
 
 # 1. Missing task-id -> exit 2, message mentions 26.
 run_bin
-if [ "$RC" -eq 2 ] && printf '%s' "$ERR" | grep -q '26'; then report "missing task-id exits 2 mentioning 26" 0; else report "missing task-id exits 2 mentioning 26" 1; fi
+if [ "$RC" -eq 2 ] && printf '%s' "$ERR" | grep -q '26 碼'; then report "missing task-id exits 2 mentioning 26 碼" 0; else report "missing task-id exits 2 mentioning 26 碼" 1; fi
+run_bin bad badslug "$REPO" HEAD
+if [ "$RC" -eq 2 ] && printf '%s' "$ERR" | grep -q '26 碼'; then report "bad task-id message says 26 碼" 0; else report "bad task-id message says 26 碼" 1; fi
 
 # 2. Malformed task-ids -> exit 2, nothing created.
 bad_ids=(
@@ -94,6 +96,14 @@ report "existing branch exits 3 without creating a directory" "$ok6"
 # 7. Unknown start-point -> exit 2.
 run_bin "01MB8ZEW5W0N2PQ6699VC4N3C7" delta "$REPO" "no-such-ref-xyz"
 if [ "$RC" -eq 2 ]; then report "unknown start-point exits 2" 0; else report "unknown start-point exits 2" 1; fi
+
+# 8. Explicit empty branch -> exit 2, nothing created.
+run_bin "01MB8ZEW5W0N2PQ6699VC4N3C8" epsilon "$REPO" HEAD ""
+ok8=0
+[ "$RC" -eq 2 ] || ok8=1
+[ ! -e "$AUTOPILOT_WT_ROOT/01MB8ZEW5W0N2PQ6699VC4N3C8-epsilon" ] || ok8=1
+git -C "$REPO" show-ref --verify --quiet "refs/heads/feat/epsilon" && ok8=1
+report "explicit empty branch exits 2 and creates nothing" "$ok8"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures test(s) failed" >&2

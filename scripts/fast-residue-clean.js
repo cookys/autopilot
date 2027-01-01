@@ -896,8 +896,22 @@ function checkInUse(cand) {
   if (!isProcVisibilityOk(pids, procRoot() === '/proc')) return { ok: false, reason: 'unknown:proc' };
   if (procRoot() === '/proc' && procVisibilityRestricted(readTextOrNull('/proc/self/mountinfo'), pids)) return { ok: false, reason: 'unknown:proc' };
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  // Sibling --jobs shards (and the git subprocesses they spawn inside
+  // candidates) must not count as "in use" for each other: a shard's own
+  // git status inside candidate A would otherwise keep A forever. Collect
+  // shard pids first from their cmdlines, then skip them and their children.
+  const shardPids = new Set();
   for (const pid of pids) {
     if (pid === process.pid || parentPids.has(pid)) continue;
+    const e0 = procEntry(pid);
+    const cmd0 = cachedRead(e0, 'cmdline', () => {
+      try { return { ok: fs.readFileSync(procFile(pid, 'cmdline')) }; }
+      catch (err) { return { err: err.code }; }
+    });
+    if (!cmd0.err && cmd0.ok.toString('utf8').includes('--evaluate-only')) shardPids.add(pid);
+  }
+  for (const pid of pids) {
+    if (pid === process.pid || parentPids.has(pid) || shardPids.has(pid)) continue;
     const e = procEntry(pid);
     // cmdline check (any user)
     const cmd = cachedRead(e, 'cmdline', () => {
@@ -913,6 +927,10 @@ function checkInUse(cand) {
     // A zombie holds no cwd, fd or mapping (its fd dir reads as EACCES).
     const stat = cachedRead(e, 'stat', () => readTextOrNull(procFile(pid, 'stat')));
     if (stat && stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z') continue;
+    if (shardPids.size) {
+      const ppid = stat ? Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (ppid !== null && shardPids.has(ppid)) continue;
+    }
     const cmdText = cmdBytes.toString('utf8');
     if (containsPathFollowed(cmdText, cand.path)) return { ok: false, reason: 'in-use' };
     if (uid === null) continue;

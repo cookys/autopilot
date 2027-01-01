@@ -115,6 +115,23 @@ test('a protected directory whose name also matches a name pattern still counts 
   assert.ok(containsProtected(root, list));
 });
 
+test('containsProtected sees name-matching directories and looks inside node_modules', (t) => {
+  const { loadProtectedList, containsProtected } = require(LIB);
+  const list = loadProtectedList();
+  for (const rel of ['a/mnemos.git', 'node_modules/residue-preserve-1', 'node_modules/p/Alfred']) {
+    const root = tmp(t);
+    fs.mkdirSync(path.join(root, rel), { recursive: true });
+    assert.ok(containsProtected(root, list), rel);
+  }
+});
+
+test('a list that is not valid UTF-8 is an error', (t) => {
+  const { loadProtectedList } = require(LIB);
+  const file = path.join(tmp(t), 'list.json');
+  fs.writeFileSync(file, Buffer.concat([Buffer.from('{"schema":"protected-paths/1","name_patterns":["x"],"paths":["a'), Buffer.from([0xff]), Buffer.from('"]}')]));
+  assert.equal(loadProtectedList(file).ok, false);
+});
+
 test('a malformed list is an error, never an empty list', (t) => {
   const { loadProtectedList } = require(LIB);
   const file = path.join(tmp(t), 'list.json');

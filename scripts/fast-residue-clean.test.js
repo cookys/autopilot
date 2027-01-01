@@ -1374,6 +1374,33 @@ test('bare: no origin, no HEAD commit, or broken refs keeps the bare', (t) => {
   assert.equal(summary.deleted, 0);
 });
 
+test('bare: a tag object only FETCH_HEAD or ORIG_HEAD names keeps the bare', (t) => {
+  const base = makeBase(t);
+  const bares = ['FETCH_HEAD', 'ORIG_HEAD'].map((name) => {
+    const bare = bareClone(base, `tag-in-${name.toLowerCase()}.git`);
+    git(['--git-dir', bare, 'tag', '-a', '-m', `only here ${name}`, 'tmp-tag', 'main'], base.base);
+    const sha = git(['--git-dir', bare, 'rev-parse', 'refs/tags/tmp-tag'], base.base);
+    git(['--git-dir', bare, 'update-ref', '-d', 'refs/tags/tmp-tag'], base.base);
+    fs.writeFileSync(path.join(bare, name), `${sha}\n`);
+    return bare;
+  });
+  runCleanDelete(base, [], {}, t);
+  for (const bare of bares) assert.equal(fs.existsSync(bare), true, `${bare} must survive`);
+});
+
+test('audit: url credentials never reach the audit file', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'cred-clone');
+  const url = 'https://someone:not-a-real-pw@h.invalid/r.git';
+  git(['remote', 'set-url', 'origin', url], c);
+  // Resolve the made-up url to the local remote, so the run stays offline.
+  const env = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${base.remote}.insteadOf`, GIT_CONFIG_VALUE_0: url };
+  const { audit } = runCleanDelete(base, [], env, t);
+  const text = fs.readFileSync(audit, 'utf8');
+  assert.ok(auditRows(audit).some((r) => r.path === c), 'the clone must be deleted and audited');
+  assert.equal(text.includes('not-a-real-pw'), false, text);
+});
+
 test('audit: a deletion records every ref, the reason, and where the commits were found', (t) => {
   const base = makeBase(t);
   git(['push', 'origin', 'main:refs/heads/second'], base.seed);

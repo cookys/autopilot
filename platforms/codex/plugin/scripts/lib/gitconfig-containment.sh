@@ -54,12 +54,17 @@ _gc_lower() {
 
 # _gc_mask_creds — stdin/stdout filter over key text: a config key can itself be a
 # credentialed URL (url.<url>.insteadOf, or a base64 password ending in `=`), so naming
-# the key in operator-facing output would carry the account. Mask `://user:pass@` userinfo
-# to `://***@`. No-op for ordinary keys and for a scheme URL that has no `@` userinfo, so
-# a plain `url.<host>.insteadof` still names the host it protects. Applied to emitted keys
-# only — the git config --unset-all/--add ops that need the real key run first, unmasked.
+# the key in operator-facing output would carry the account. Mask the `://userinfo@` part
+# to `://***@`, greedy to the LAST `@` before a `/` so an email-style username or a
+# password containing `@` leaves no plaintext tail; and mask sensitive URL query params
+# (`?token=` / `&password=` / `&key=` and the like, case-insensitive) to `=***`. No-op for
+# ordinary keys and for a scheme URL that has no `@` userinfo, so a plain `url.<host>.insteadof`
+# still names the host it protects. Applied to emitted keys only — the git config
+# --unset-all/--add ops that need the real key run first, unmasked.
 _gc_mask_creds() {
-  sed -E 's#://[^/@]*@#://***@#g'
+  sed -E \
+    -e 's#://[^/[:space:]]*@#://***@#g' \
+    -e 's,([?&])(token|password|passwd|pwd|secret|access_token|api_key|apikey|auth|key)=[^&#[:space:]]*,\1\2=***,Ig'
 }
 
 gitconfig_key_on_denylist() {

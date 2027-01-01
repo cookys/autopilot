@@ -7893,13 +7893,16 @@ maybe_redispatch_cloud_busy() {
 }
 
 # context_too_large (suite case g): the local seat's context budget cannot hold the prompt and
-# the run is opt-in to cloud. pace-select has no eligible cloud candidate here (no qualified
-# rows / no pace), so pace_cloud_fallback would land on codex; the oversized run instead takes
-# the cloud default (grok-4.7), the same seat the busy path uses. This is PRE-worker —
+# the run is opt-in to cloud. The oversized run re-execs onto the first usable existing cloud
+# candidate (the model-pool cloud list, in order — its first entry is grok-4.7, so the
+# local-default g-case grok stub path is unchanged), and only falls back to the cloud default
+# (grok-4.7) when no candidate passes the admission checks. This is PRE-worker —
 # context_too_large is a pre-lease refusal (local-impl-slot checks it before the slot/lease
 # flow), so no lease was granted and none is released here (the (g) case asserts zero lease
-# traffic). The already-created worktree is reused and the child records the fallback reason
-# from the preset. The no-flag engine_unavailable death is emitted by the caller first.
+# traffic). The already-created worktree is reused (with its instance digest) and the child
+# records the fallback reason from the preset. The no-flag engine_unavailable death is
+# emitted by the caller first; a re-dispatch that cannot compute the worktree digest refuses
+# (no re-exec) rather than re-exec with --reuse-worktree but no --expected-worktree-instance.
 redispatch_context_too_large() {
   [ "${CONTEXT_TOO_LARGE_REDISPATCH:-}" = "1" ] && return 1
   local -a args=()
@@ -7912,7 +7915,24 @@ redispatch_context_too_large() {
       *) args+=("$a"); i=$((i + 1)) ;;
     esac
   done
-  args+=(--runner grok --model grok-4.7)
+  # Prefer a usable existing cloud candidate (the model-pool cloud list, in order) over a
+  # hardcoded grok default: grok may be unavailable (binary missing / quota exhausted /
+  # CN-gate refused) while another cloud seat is usable. The list's first candidate is
+  # grok-4.7, so when it is usable the selection is a no-op (the local-default g-case grok
+  # stub path); only when no candidate passes the admission checks do we fall back to the
+  # cloud default (grok-4.7), the same seat the busy path uses.
+  local _ctx_runner="grok" _ctx_model="grok-4.7" _ctx_endpoint=""
+  _fb_cloud_candidates
+  local _ctx_cands="$_FB_CANDS" _pr _pm _pe _pep
+  while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
+    [ -n "$_pr" ] || continue
+    _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
+    [ -n "$_fb_skip" ] && continue
+    _ctx_runner="$_pr"; _ctx_model="$_pm"; _ctx_endpoint="$_pep"
+    break
+  done <<< "$_ctx_cands"
+  args+=(--runner "$_ctx_runner" --model "$_ctx_model")
+  [ -n "${_ctx_endpoint:-}" ] && args+=(--endpoint "$_ctx_endpoint")
   # The local probe already owns a worktree; reuse it so the child does not start a second
   # branch. (context_too_large is pre-lease, so there is no retention lease to carry over.)
   if [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
@@ -7940,15 +7960,24 @@ process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
 })).digest('hex'));
 NODE
 )" || true
+    if [ -z "$_inst" ]; then
+      # The instance digest could not be computed. Re-exec with --reuse-worktree but no
+      # --expected-worktree-instance would fail-open the child precondition, so refuse the
+      # re-dispatch (no re-exec) rather than hand the child a worktree it cannot verify.
+      printf 'engine_unavailable: %s/%s reason context_too_large\n' "$(current_runner_name)" "${MODEL:-}"
+      printf '%s\n' "${LOCAL_FALLBACK_JSON:-context_too_large}"
+      record_task_fail_line "engine_unavailable" "" "context_too_large: worktree instance digest unavailable"
+      exit 1
+    fi
     args+=(--reuse-worktree "$WT")
-    [ -n "$_inst" ] && args+=(--expected-worktree-instance "$_inst")
+    args+=(--expected-worktree-instance "$_inst")
     [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   fi
   unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
   export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
   export CONTEXT_TOO_LARGE_REDISPATCH=1
   export AUTOPILOT_LOCAL_FALLBACK_PRESET="$LOCAL_FALLBACK_JSON"
-  printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason context_too_large)\n' "$(current_runner_name)" "${MODEL:-}"
+  printf 'actual_engine: %s/%s (requested %s/%s; reason context_too_large)\n' "$_ctx_runner" "$_ctx_model" "$(current_runner_name)" "${MODEL:-}"
   _reexec_self_after_lock_release "${args[@]}"
 }
 
@@ -11408,9 +11437,10 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$_slot_fb_reason" = "context_too_large" ]; then
         # Oversized local context (suite case g): the local seat's budget cannot hold the
-        # prompt. pace-select has no eligible cloud candidate here (no qualified rows / no
-        # pace), so it is not the routing path; the oversized run takes the cloud default
-        # (grok-4.7) directly. No opt-in flag -> the engine_unavailable death (case g-deny).
+        # prompt. redispatch_context_too_large re-execs onto the first usable existing cloud
+        # candidate (the model-pool cloud list, first entry grok-4.7) and only falls back to
+        # the grok-4.7 cloud default when no candidate is usable. No opt-in flag -> the
+        # engine_unavailable death (case g-deny).
         if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
           printf 'engine_unavailable: %s/%s reason context_too_large\n' "${RUNNER:-auto}" "${MODEL:-}"
           printf '%s\n' "${LOCAL_FALLBACK_JSON}"

@@ -118,10 +118,12 @@ function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/p
   try { names = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { return { root, scanned_at: new Date(now).toISOString(), entries: [], error: String(e.message || e) }; }
   const latestDescendantMtime = (dir, latest, err) => {
     let kids;
-    try { kids = fs.readdirSync(dir, { withFileTypes: true }); }
+    try { kids = fs.readdirSync(dir, { withFileTypes: true, encoding: 'buffer' }); }
     catch (e) { if (e && e.code !== 'ENOENT') err.value = err.value || `descendant scan unreadable: ${dir}: ${e.code}`; return latest; }
     for (const k of kids) {
-      const p = path.join(dir, k.name);
+      const nameBuf = Buffer.isBuffer(k.name) ? k.name : Buffer.from(String(k.name));
+      if (!Buffer.from(nameBuf.toString('utf8'), 'utf8').equals(nameBuf)) { err.value = err.value || `descendant name not UTF-8 round-trippable: ${dir}`; continue; }
+      const p = Buffer.concat([Buffer.from(dir), Buffer.from(path.sep), nameBuf]);
       try { const st = fs.lstatSync(p); if (st.mtimeMs > latest) latest = st.mtimeMs; }
       catch (e) { if (e && e.code !== 'ENOENT') err.value = err.value || `descendant stat unreadable: ${p}: ${e.code}`; continue; }
       if (k.isDirectory()) latest = latestDescendantMtime(p, latest, err);

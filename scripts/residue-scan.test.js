@@ -128,6 +128,13 @@ test('--root: recent descendant keeps dir idle-false; live/unknown proc keeps st
     const e4 = scanTmpRoot({ root: root3, now, procRoot: emptyProc }).entries.find((e) => e.path === p4);
     assert.equal(e4.verdict, 'kept'); assert.equal(e4.readings.age.value, null); assert.ok(e4.blockers.includes('age_unknown'), JSON.stringify(e4));
   } finally { fs.readdirSync = origReaddir2; }
+  // Non-UTF-8 descendant filename -> age unknown, kept.
+  const root4 = path.join(SANDBOX, 'root4-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root4, { recursive: true });
+  const p5 = oldDir(root4, 'old-nonutf8', now);
+  fs.writeFileSync(Buffer.concat([Buffer.from(p5), Buffer.from(path.sep), Buffer.from([0xff, 0xfe])]), 'recent\n');
+  fs.utimesSync(p5, oldDate, oldDate);
+  const e5 = scanTmpRoot({ root: root4, now, procRoot: emptyProc }).entries.find((e) => e.path === p5);
+  assert.equal(e5.verdict, 'kept'); assert.equal(e5.readings.age.value, null); assert.ok(e5.blockers.includes('age_unknown'), JSON.stringify(e5));
 });
 test('main checkout always kept; unreadable proc root is fail-closed unknown', () => {
   const repo = setupRepo();

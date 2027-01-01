@@ -574,11 +574,18 @@ function main() {
     if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, null, payload, true);
     const logDecision = seatAutoRestart().logDecision;
     const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' || ar.outcome === 'handoff-stale' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
     if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
     restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
+    // A handoff_stale refusal is not a failure and never closes the fire: the seat is told, once per
+    // session, that its handoff is older than its current conversation and to rewrite it before ending
+    // the turn, and the next Stop re-sends the clear (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+    if (ar.outcome === 'handoff-stale' && !retried && !st.stalePrompted) {
+      st.stalePrompted = true;
+      prompt(`交接太舊：席位 ${seatName || '（本席位）'} 的当前對話已先於這份交接結束。請重新寫交接（照最新對話內容）再結束這一輪；交接寫完就結束這一輪，清對話會自動送。這是提示，同一 session 只提示這一次，不會擋你。${gateHint('重新寫交接後再結束 turn', 'autopilot:handoff')}`);
+    }
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
-      || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
+      || ar.outcome === 'courier-skipped' || ar.outcome === 'handoff-stale' || (ar.outcome === 'unknown' && !ar.final));
     if (!retry) {
       for (const t of pending) fires[t].done = true;
     }

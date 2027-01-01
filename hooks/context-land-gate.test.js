@@ -917,8 +917,8 @@ test('courier skipped:*: nothing was sent, so it stays pending and goes again af
   }
 });
 
-test('courier failed / end_audit_failed / no answer: may have been pressed, resent at most once after the cooldown', () => {
-  for (const [result, rc] of [['failed:nonce_missing', 10], ['refused:end_audit_failed', 2], ['timeout', 0]]) {
+test('courier failed / end_audit_failed: may have been pressed, resent at most once after the cooldown', () => {
+  for (const [result, rc] of [['failed:nonce_missing', 10], ['refused:end_audit_failed', 2]]) {
     const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
     try {
       courierAnswers(t, result, rc);
@@ -934,6 +934,53 @@ test('courier failed / end_audit_failed / no answer: may have been pressed, rese
       assert.strictEqual(clears(t), 2, `${result}: only once more`);
     } finally { rm(t.sb); }
   }
+});
+
+// An ETIMEDOUT kills the courier child mid-call: the press may or may not have landed, so the trip
+// is judged on the seat's current session. The record still names the triggering sid, so the reply
+// is unknown WITHOUT the accepted treatment: no clear_sent, no cooldown stamp, not a failure.
+// Unlike an accepted unknown there is NO cooldown to wait out — the very next Stop re-sends, and
+// the second unknown is final (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+test('courier ETIMEDOUT with the seat session unchanged: unknown, no clear_sent, no cooldown — resent on the next Stop, at most once', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const sid = 'eto-unchanged';
+    fs.writeFileSync(path.join(t.sb.stateDir, `current-session-${t.seat}.json`), JSON.stringify({ sid, at: Date.now() }));
+    courierAnswers(t, 'timeout');
+    t.state(sid);
+    t.stopAt(sid);
+    assert.strictEqual(clears(t), 1);
+    assert.strictEqual(t.read(sid).autoRestart.outcome, 'unknown');
+    assert.ok(!fs.existsSync(stampFile(t)), 'no cooldown stamp on an unpressed timeout');
+    assert.ok(!fs.existsSync(path.join(t.sb.stateDir, `autorestart-${t.seat}.fail`)), 'a timeout is not a failure');
+    const rows = fs.readFileSync(path.join(t.sb.clearLogDir, 'handoff-clear.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.ok(!rows.some((r) => r.event === 'clear_sent'), `no clear_sent: ${JSON.stringify(rows.map((x) => x.event))}`);
+    t.stopAt(sid);
+    assert.strictEqual(clears(t), 2, 'no cooldown: the next Stop re-sends');
+    t.stopAt(sid);
+    assert.strictEqual(clears(t), 2, 'the second unknown is final: at most one resend');
+    assert.strictEqual(t.read(sid).landFire.t2.done, true, 'the fire closes after the final unknown');
+  } finally { rm(t.sb); }
+});
+
+test('courier refused:handoff_stale: fire stays open, 太舊 prompt once per session, resend on the next Stop', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    courierAnswers(t, 'refused:handoff_stale', 2);
+    t.state('stale');
+    const r1 = t.stopAt('stale');
+    assert.strictEqual(r1.status, 0);
+    assert.match(r1.stderr || '', /太舊/, 'the stale prompt tells the seat the handoff is older than its conversation');
+    assert.strictEqual(t.read('stale').autoRestart.outcome, 'handoff-stale');
+    assert.notStrictEqual(t.read('stale').landFire.t2.done, true, 'the fire stays open: refused, not failed');
+    assert.ok(!fs.existsSync(path.join(t.sb.stateDir, `autorestart-${t.seat}.fail`)), 'a stale refusal is not a failure');
+    assert.ok(!fs.existsSync(stampFile(t)), 'no cooldown stamp: the next Stop re-sends');
+    const r2 = t.stopAt('stale');
+    assert.strictEqual(r2.status, 0);
+    assert.ok(!/太舊/.test(r2.stderr || ''), 'prompted once per session, not again');
+    assert.strictEqual(clears(t), 2, 'the next Stop re-sends the clear');
+    assert.notStrictEqual(t.read('stale').landFire.t2.done, true, 'still open after the second stale');
+  } finally { rm(t.sb); }
 });
 
 test('an unknown reply is not resent once the context has dropped', () => {

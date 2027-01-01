@@ -502,6 +502,76 @@ for (const action of ['clear', 'restart']) {
   });
 }
 
+// (a) `refused:handoff_stale` (exit 2): the seat's current conversation is newer than the note the
+// clear would clear. It is a refusal, NOT a failure: outcome 'handoff-stale' with stale: true, no
+// autorestart-*.fail stamp, no cooldown stamp, no gave-up — the handoff-level trip still runs in
+// full (pause + clear + the finally resume) and the next Stop re-sends after the seat refreshes
+// its handoff (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+test('refused:handoff_stale: outcome handoff-stale, no fail stamp, no gave-up, full trip', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-stale');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') { process.stdout.write('seat_clear seat=x result=refused:handoff_stale\\n'); process.exit(2); }
+`, { mode: 0o755 });
+  const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+  assert.equal(r.out.outcome, 'handoff-stale');
+  assert.equal(r.out.stale, true);
+  assert.equal(r.out.courier, 'refused:handoff_stale');
+  assert.equal(r.state.autoRestart.gaveUp, undefined, 'no gave-up');
+  assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear', 'resume'], 'pause + clear + the finally resume all in the trip');
+  assert.ok(!fs.readdirSync(path.join(fleet.dir, 'state')).some((f) => f.endsWith('.fail')), 'no autorestart-*.fail stamp');
+  assert.ok(!fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), 'no cooldown stamp: the next Stop re-sends');
+});
+
+// (b) An ETIMEDOUT kills the courier child mid-call: the press may or may not have landed, so the
+// seat's current session is read back before the trip is judged. A DIFFERENT sid means the clear
+// took (requested: clear_sent + cooldown stamp); the same sid or a removed record stays unknown
+// WITHOUT the accepted treatment (no clear_sent, no cooldown stamp, no fail stamp) — the fire
+// stays open for the next Stop. The clear is sent on the waited path with a small
+// AUTOPILOT_CLEAR_TIMEOUT_MS so the hang is measured in milliseconds.
+for (const [mode, expect] of [['moved', 'requested'], ['unchanged', 'unknown'], ['removed', 'unknown']]) {
+  test(`ETIMEDOUT readback: session ${mode} -> outcome ${expect}`, (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const stateDir = path.join(fleet.dir, 'state');
+    const sessionFile = path.join(stateDir, 'current-session-worker--claude.json');
+    const bin = path.join(fleet.dir, 'fleet-hang');
+    fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') {
+  const f = ${JSON.stringify(sessionFile)};
+  if (process.env.HANG_MODE === 'moved') fs.writeFileSync(f, JSON.stringify({ sid: 'sid2', at: Date.now() }));
+  else if (process.env.HANG_MODE === 'removed') fs.rmSync(f, { force: true });
+  setTimeout(() => process.exit(0), 3000);
+}
+`, { mode: 0o755 });
+    fs.mkdirSync(stateDir, { recursive: true });
+    // The pre-send check passes: the record still names the triggering sid.
+    fs.writeFileSync(sessionFile, JSON.stringify({ sid: 'sid1', at: Date.now() }));
+    const r = call(fleet, { autoRestart: true }, {
+      waited: true,
+      env: { ...process.env, FLEET_BIN: bin, HANG_MODE: mode, AUTOPILOT_CLEAR_TIMEOUT_MS: '100', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+    });
+    assert.equal(r.out.outcome, expect, JSON.stringify(r.out));
+    const events = rowsOf(fleet.dir).map((x) => x.event);
+    if (mode === 'moved') {
+      assert.equal(r.out.courier, 'timeout:cleared:sid2');
+      assert.ok(events.includes('clear_sent'), `the moved session proves the clear took: ${events}`);
+      assert.ok(fs.existsSync(path.join(stateDir, 'autorestart-worker--claude.stamp')), 'cooldown stamp written (accepted path)');
+    } else {
+      assert.ok(!events.includes('clear_sent'), `no clear_sent: ${events}`);
+      assert.ok(!fs.existsSync(path.join(stateDir, 'autorestart-worker--claude.stamp')), 'no cooldown stamp: retryable on the next Stop');
+      assert.equal(r.state.clearUnknown && r.state.clearUnknown.count, 1, 'tracked as an unknown reply: resent at most once');
+    }
+    assert.ok(!fs.readdirSync(stateDir).some((f) => f.endsWith('.fail')), 'a timeout is never a failure');
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear', 'resume']);
+  });
+}
+
 // (a) An exception between the pause and the accepted branch (anything dispatch's try body throws on) must
 // still lift the pause: the finally resumes in the same trip. Model the throw with a courier stub that
 // kills itself with a signal — the press may or may not have happened, so it is not resent at once.

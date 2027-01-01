@@ -1699,6 +1699,11 @@ fi
 # PM Console Fleet-Task admission gate (pm-check): REMOVED on PM ruling 2026-12-19
 # (01MA7Q5280E081C83MCY7SBA7E) — pure cost per block stats. Ticket-id resolution below
 # (resolve-parent) is untouched.
+# Cloud stop (01MB8TSM4677F8WTG6DE4C4APH): same destination-based judgment as
+# dispatch-hetero.sh, on the resolved seat, before the CN gate and any spawn.
+_cloud_stop_msg="$(node "$_AUTHOR_SELF_DIR/lib/route-table.js" check-cloud-stop --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" 2>&1 >/dev/null)" \
+  || die_precondition "${_cloud_stop_msg:-雲端停派：${RUNNER:-}:${MODEL:-}}"
+unset _cloud_stop_msg
 # d-1dfcf757 / 01M7E2A1: operator-based cloud gate checks endpoint, workdir and brief before spawn.
 _tfg_msg="$(node "$_AUTHOR_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"

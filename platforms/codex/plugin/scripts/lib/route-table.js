@@ -142,6 +142,87 @@ function stopReason(engine, env) {
   }
 }
 
+// ---- Cloud stop (Fleet-Task 01MB8TSM4677F8WTG6DE4C4APH) -----------------------------------------------
+// The ONE stop judgment every dispatch rail calls on a RESOLVED runner+model+endpoint,
+// before any engine spawns or any network call: dispatch-hetero.sh (implement,
+// fallback re-invocations, exams), dispatch-review.sh, dispatch-author.sh
+// (consult / author). lookup()'s roster filter above stays for table picks;
+// this is the check that also catches a direct --runner/--model pin.
+//
+// Judgment is by DESTINATION, never by model name: a runner on the cloud-stop
+// list is stopped only when the dispatch would leave this machine. An endpoint
+// that is a registered local endpoint name, or that published-local proves to
+// be this host's own gateway, is local and passes — so cc-shim GLM over the
+// local gateway (glm_local / a private gateway address) dispatches, while
+// cc-shim MiniMax / cloud GLM, Kimi, opencode-go and Qoder do not.
+// Fail closed: a cloud-listed runner with no local-destination proof is stopped.
+const CLOUD_STOP_VENDORS = { kimi: 'Kimi', opencode: 'opencode-go', qoderclicn: 'Qoder', qoder: 'Qoder' };
+const CLOUD_STOP_RUNNERS = new Set([...Object.keys(CLOUD_STOP_VENDORS), 'cc-shim']);
+const CLOUD_STOP_FALLBACK_LOCAL = ['local:qwen4-a3b@qwen_local', 'local:glm@glm_local'];
+
+function isLocalDestination({ runner, model, endpoint, env }) {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return false;
+  try {
+    const pl = require('./published-local');
+    if (pl.isInCodeLocalEndpoint(ep)) return true;
+    if (pl.isOwnGatewayDestination({ endpoint: ep, runner, model, env })) return true;
+  } catch { /* unreadable local registry: no local proof */ }
+  return false;
+}
+
+// Local engines a refusal can point at: the published local pool, else the
+// two in-code local endpoints. Names carry the local: prefix on purpose.
+function localAlternatives(env) {
+  try {
+    const list = require('./model-pool').localEngines('', { env }).list || [];
+    const out = [];
+    for (const row of list) {
+      if (row && row.model && row.endpoint) out.push(`local:${row.model}@${row.endpoint}`);
+      if (out.length >= 4) break;
+    }
+    if (out.length) return out;
+  } catch { /* fall through to the in-code names */ }
+  return [...CLOUD_STOP_FALLBACK_LOCAL];
+}
+
+function cloudVendor(engine) {
+  if (CLOUD_STOP_VENDORS[engine.runner]) return CLOUD_STOP_VENDORS[engine.runner];
+  if (engine.runner === 'cc-shim') {
+    const ep = String(engine.endpoint || '').trim().toLowerCase();
+    if (ep === 'minimax') return 'MiniMax';
+    if (ep === 'glm') return 'GLM（雲端）';
+    return 'cc-shim 雲端';
+  }
+  return engine.runner;
+}
+
+// '' when the resolved engine may be dispatched, else the refusal line.
+// `engine` is { runner, model, endpoint? }.
+function cloudStopReason(engine, env) {
+  const e = env || process.env;
+  if (!engine || !isStr(engine.runner) || !isStr(engine.model)) return '';
+  const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
+  if (runner === 'local') return '';
+  if (!CLOUD_STOP_RUNNERS.has(runner)) return '';
+  if (isLocalDestination({ runner, model: engine.model, endpoint: engine.endpoint, env: e })) return '';
+  const dest = String(engine.endpoint || '').trim() || '預設雲端端點';
+  return `雲端停派：${runner}:${engine.model}（${cloudVendor({ ...engine, runner })}）送往雲端端點 ${dest}，停派中；改用本機引擎：${localAlternatives(e).join('、')}`;
+}
+
+// cloud | local for a dispatch record, by destination (same judgment as the
+// stop check, minus the stop list): a local endpoint name or own-gateway
+// destination is local; a cloud-listed runner without that proof is cloud.
+// Other runners without an endpoint keep null (no destination was named).
+function engineScope(engine, env) {
+  if (!engine || !isStr(engine.runner)) return null;
+  const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
+  if (runner === 'local') return 'local';
+  if (String(engine.endpoint || '').trim() && isLocalDestination({ runner, model: engine.model, endpoint: engine.endpoint, env: env || process.env })) return 'local';
+  if (CLOUD_STOP_RUNNERS.has(runner)) return 'cloud';
+  return null;
+}
+
 // The injected whoami(env) must answer the "ns/courier" prefix (two segments), or '' on failure — the member
 // name comes from env and is appended by ownSeat.
 function defaultWhoami(env) {
@@ -274,14 +355,20 @@ function implRole(size) {
 }
 
 if (require.main === module) {
-  const [, , cmd, role] = process.argv;
-  if (cmd !== 'lookup' || !isStr(role)) {
-    process.stderr.write('usage: node scripts/lib/route-table.js lookup <role>\n');
+  const [, , cmd, ...rest] = process.argv;
+  if (cmd === 'check-cloud-stop') {
+    const take = (flag) => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] || '' : ''; };
+    const why = cloudStopReason({ runner: take('--runner'), model: take('--model'), endpoint: take('--endpoint') });
+    if (why) { process.stderr.write(`${why}\n`); process.exitCode = 1; }
+    return;
+  }
+  if (cmd !== 'lookup' || !isStr(rest[0])) {
+    process.stderr.write('usage: node scripts/lib/route-table.js lookup <role> | check-cloud-stop --runner <r> --model <m> [--endpoint <e>]\n');
     process.exitCode = 2;
   } else {
-    const r = lookup(role);
+    const r = lookup(rest[0]);
     process.stdout.write(`${JSON.stringify({ ...r, line: describe(r) })}\n`);
   }
 }
 
-module.exports = { cachePath, lookup, ownSeat, describe, implRole };
+module.exports = { cachePath, lookup, ownSeat, describe, implRole, cloudStopReason, localAlternatives, engineScope, CLOUD_STOP_RUNNERS };

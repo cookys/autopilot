@@ -128,8 +128,8 @@ try {
   fs.unlinkSync(path.join(examRepo, 'secret.txt'));
   check(pc.verifyExamRepo(examRepo).ok === true, 'removing the extra file restores it');
   check(!/exam_real_workdir/.test(dh(realSrc, '--exam')), 'a marked exam repo passes the workdir binding (source check still decides)');
-  check(/restricted_operator_private_workdir/.test(dh(placeholder)), 'negative control: dispatch-hetero without --exam is still refused from the git exam repo');
-  check(/restricted_operator_exam_real_source/.test(dh(realSrc, '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused');
+  check(/雲端停派|restricted_operator_private_workdir/.test(dh(placeholder)), 'negative control: dispatch-hetero without --exam is still refused from the git exam repo (cloud-stop fires first for the stopped MiniMax seat)');
+  check(/雲端停派|restricted_operator_exam_real_source/.test(dh(realSrc, '--exam')), 'negative control: dispatch-hetero --exam with a real source repo is refused (cloud-stop fires first for the stopped MiniMax seat)');
 
   // (4) SWE34 private originals stay closed. A de-identified pack is T1 and opens only after a clean leak-scan.
   const sw = pc.bankEligibility('swe34', MM.runner, MM.model, MM.endpoint);

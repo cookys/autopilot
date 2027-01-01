@@ -1473,6 +1473,11 @@ fi
 # `local` is consumed by the mapping above; this whitelist only ever sees the mapped runner.
 case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/null 2>&1 && child_session_mint review-seat ;; esac
 case "$RUNNER" in codex|agy|grok|cc-shim|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode) ;; *) die_precondition "--runner must be codex, agy, grok, cc-shim, anthropic-compatible, claude-native, qoderclicn, kimi, cursor, or opencode (got: $RUNNER)" ;; esac
+# Cloud stop (01MB8TSM4677F8WTG6DE4C4APH): same destination-based judgment as
+# dispatch-hetero.sh, on the resolved seat, before the CN gate and any spawn.
+_cloud_stop_msg="$(node "$_REVIEW_SELF_DIR/lib/route-table.js" check-cloud-stop --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" 2>&1 >/dev/null)" \
+  || die_precondition "${_cloud_stop_msg:-雲端停派：${RUNNER:-}:${MODEL:-}}"
+unset _cloud_stop_msg
 # d-1dfcf757 / 01M7E2A1: restricted operators require a fresh sandbox and clean brief; local names must resolve locally.
 _tfg_endpoint="${ENDPOINT:-$RUNNER}"
 # cc-shim can use the raw Anthropic-compatible URL when --endpoint is omitted.

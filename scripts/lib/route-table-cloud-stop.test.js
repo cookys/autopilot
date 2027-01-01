@@ -1,0 +1,34 @@
+'use strict';
+// Cloud stop (Fleet-Task 01MB8TSM4677F8WTG6DE4C4APH): destination-based, one
+// judgment in route-table.js shared by all dispatch rails.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { cloudStopReason, engineScope, localAlternatives } = require('./route-table');
+
+const ENV = { HOME: '/nonexistent-home', XDG_STATE_HOME: '/nonexistent-xdg' };
+
+test('five cloud vendors refused by destination, not model name', () => {
+  for (const [runner, model] of [['kimi', 'k2'], ['opencode', 'opencode-go/beam-free'], ['qoderclicn', 'qoder-max'], ['cc-shim', 'MiniMax-M2.7'], ['cc-shim', 'glm-5.1']]) {
+    const why = cloudStopReason({ runner, model, endpoint: runner === 'cc-shim' ? 'minimax' : '' }, ENV);
+    assert.match(why, /雲端停派/);
+    assert.match(why, /改用本機引擎：local:/);
+  }
+  assert.match(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'glm' }, ENV), /GLM（雲端）/);
+});
+
+test('local GLM over the own gateway passes; non-cloud runners pass', () => {
+  assert.equal(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'glm_local' }, ENV), '');
+  assert.equal(cloudStopReason({ runner: 'local', model: 'qwen4-a3b', endpoint: 'qwen_local' }, ENV), '');
+  assert.equal(cloudStopReason({ runner: 'codex', model: 'gpt-5' }, ENV), '');
+});
+
+test('engineScope distinguishes cloud from local', () => {
+  assert.equal(engineScope({ runner: 'kimi', model: 'k2' }, ENV), 'cloud');
+  assert.equal(engineScope({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'glm_local' }, ENV), 'local');
+  assert.equal(engineScope({ runner: 'codex', model: 'gpt-5' }, ENV), null);
+});
+
+test('refusal lists local alternatives', () => {
+  assert.ok(localAlternatives(ENV).length >= 1);
+  assert.ok(localAlternatives(ENV).every((a) => a.startsWith('local:')));
+});

@@ -103,6 +103,10 @@ function parseLimit(value) {
 
 function parseArgs(argv) {
   const mode = argv[0];
+  if (mode === '-h' || mode === '--help') {
+    process.stdout.write(`${USAGE}\n`);
+    process.exit(0);
+  }
   if (mode !== 'first-try' && mode !== 'verify') die(`unknown mode: ${mode === undefined ? '(missing)' : mode}`);
   const args = { mode, runs: [], since: null, until: null, limit: null, entryOnly: false, json: false };
   for (let i = 1; i < argv.length; i++) {

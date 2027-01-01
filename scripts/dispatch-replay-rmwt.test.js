@@ -86,8 +86,8 @@ test('rmwt4: no_op（同 rmwt3）換引擎重派成功', t => {
 // 84 個檔，其中只有 1 行是真的改動，其餘是 .tmp/ 下的測試殘留。兩段斷言：(a) 驗收輸出 SKIP 時
 // 入口在呼叫接力之前印出「整支跳過」（--check 跑，接力 0 次）；(b) dispatch-hetero.sh 的
 // core.excludesFile 樣式清單讓 .tmp/ 進不了 git add -A（只重放殘留排除，不重放引擎）。
-test('rmwt5: 驗收整支跳過時交件混入 .tmp/ 殘留 — 跳過告示與殘留排除', t => {
-  t.test('(a) SKIP 的驗收在呼叫接力前印出整支跳過', t2 => {
+test('rmwt5: 驗收整支跳過時交件混入 .tmp/ 殘留 — 跳過告示與殘留排除', async t => {
+  await t.test('(a) SKIP 的驗收在呼叫接力前印出整支跳過', t2 => {
     // The acceptance sandbox needs a bwrap that can actually start; without one there is nothing
     // to announce, so skip this part and say why.
     const probe = spawnSync('bwrap', ['--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', 'bash', '-c', 'true'], { encoding: 'utf8', timeout: 15000 });
@@ -100,7 +100,7 @@ test('rmwt5: 驗收整支跳過時交件混入 .tmp/ 殘留 — 跳過告示與�
     assert.equal(f.calls().length, 0, 'the relay must not be called under --check');
     t2.diagnostic('rmwt5 | 沙箱驗收整支跳過時照樣交件，84 個檔裡只有 1 行真改動（其餘 .tmp/ 殘留；run hetero-1798484821-2638456-ffd2）| 現在：--check 在呼叫接力之前印「整支跳過」，接力 0 次');
   });
-  t.test('(b) rail 的 excludesFile 樣式把 .tmp/ 排除在 git add -A 外', t2 => {
+  await t.test('(b) rail 的 excludesFile 樣式把 .tmp/ 排除在 git add -A 外', t2 => {
     const f = replayFixture(t2, '');
     // The pattern list lives in one line of the rail; extract it, never copy it by hand.
     const sh = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');

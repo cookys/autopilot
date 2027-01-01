@@ -107,6 +107,12 @@ test('an old record that never got ended_epoch was killed: counted as not delive
   assert.match(p.stdout, /第一次就交件 0\/1/);
 });
 
+test('--help as the first argument prints usage and exits 0', () => {
+  const p = run(['--help']);
+  assert.equal(p.status, 0, p.stderr);
+  assert.match(p.stdout, /usage: node scripts\/dispatch-stats\.js/);
+});
+
 test('--limit keeps the newest trips only', t => {
   const dir = setup(t, {
     'a.manifest.json': baseRecord({ fleet_task: TASK_A, started_epoch: 1_000 }),

@@ -578,9 +578,10 @@ async function main() {
     }
     rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
     // A cloud-stopped engine is never a default or a switch target. One the caller named with
-    // --engine is still handed to the rail, which refuses it with its own reason.
+    // --engine is still handed to the rail, which refuses it with its own reason — but only as
+    // the first attempt: further down the chain it would be an automatic switch target.
     let named = ''; if (o.engine) { const e = resolveEngine(o.engine); named = `${e.runner}:${e.model}`; }
-    const usable = e => { const reason = cloudStop(e); if (!reason) return true; console.log(`警告：${e.name} ${reason}`); return `${e.runner}:${e.model}` === named; };
+    const usable = (e, i) => { const reason = cloudStop(e); if (!reason) return true; console.log(`警告：${e.name} ${reason}`); return i === 0 && `${e.runner}:${e.model}` === named; };
     // Table engines still pass the same data-class filter and availability probe as the chain.
     engines = distinct(resolved).filter(usable).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
   } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }

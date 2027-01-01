@@ -880,7 +880,7 @@ test('parallel --jobs shards keep --skip-unreadable-foreign-procs-under', { skip
   fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00', cwd: '/', root: '/', exe: '/bin/job', fdMode: 0o000 });
   const { summary } = runCleanDelete(base, ['--jobs', '4', '--skip-unreadable-foreign-procs-under', base.scanRoot], fix.env, t);
   assert.equal(summary.deleted, 21, 'all shards must apply the skip-under flag');
-  assert.ok(summary.foreignProcsSkipped >= 1);
+  assert.equal(summary.foreignProcsSkipped, 1, 'one foreign pid skipped by every shard counts once');
 });
 
 
@@ -1149,10 +1149,10 @@ test('origin/remote/head caches keep same-origin candidates consistent', (t) => 
   assert.equal(fs.existsSync(a), true, 'list-only deletes nothing');
 });
 
-// procCache TTL: within the TTL a cached entry is returned without
-// re-stat'ing /proc/<pid> (the per-candidate-per-pid statSync was the
-// dominant cost of a full run); clearLiveCaches() forces a fresh entry.
-test('procEntry trusts the cache within the TTL and rebuilds after clearLiveCaches', (t) => {
+// procCache: a vanished pid is invalidated immediately on the next
+// procEntry call (no blind-trust TTL — a recycled pid must never be judged
+// from its predecessor's cached reads); clearLiveCaches() rebuilds too.
+test('procEntry invalidates a vanished pid immediately and rebuilds after clearLiveCaches', (t) => {
   const root = fs.mkdtempSync(path.join(tmpRoot(), 'frc-proc-ttl-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const pidDir = path.join(root, '4242');
@@ -1165,11 +1165,11 @@ test('procEntry trusts the cache within the TTL and rebuilds after clearLiveCach
     assert.equal(first.valid, true);
     fs.renameSync(pidDir, pidDir + '.gone');
     const second = procEntry(4242);
-    assert.equal(second, first, 'within the TTL the cached entry is returned even though the pid dir vanished');
+    assert.notEqual(second, first, 'a vanished pid dir is invalidated on the next call, not trusted from cache');
+    assert.equal(second.valid, false, 'vanished pid dir is not trusted');
     clearLiveCaches();
     const third = procEntry(4242);
-    assert.notEqual(third, first, 'after clearLiveCaches the entry is rebuilt fresh');
-    assert.equal(third.valid, false, 'vanished pid dir is not trusted');
+    assert.notEqual(third, second, 'after clearLiveCaches the entry is rebuilt fresh');
   } finally {
     if (prev === undefined) delete process.env.FRC_PROC_ROOT; else process.env.FRC_PROC_ROOT = prev;
     clearLiveCaches();

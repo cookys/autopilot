@@ -72,7 +72,7 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, testTempOut: null, only: null, sinceStamp: null, maxDepth: null, jobs: Math.min(16, (os.availableParallelism ? os.availableParallelism() : 8)) };
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, testTempOut: null, only: null, sinceStamp: null, maxDepth: null, jobs: Math.min(32, (os.availableParallelism ? os.availableParallelism() : 8)) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
@@ -781,25 +781,21 @@ function commOf(pid) {
 // cached (valid: false) — its reads are the fresh ENOENT/ESRCH skips.
 // Cached error outcomes matter as much as cached content: a cached EACCES
 // fails closed exactly like a fresh one would.
-// Re-validating every entry with statSync on every call cost one syscall
-// per pid per candidate (millions per run). Instead, trust an entry for
-// PROC_CACHE_TTL_MS and only then re-check dev+ino: a dead pid reused within
-// the TTL may be judged from its predecessor's reads for at most 30 s, which
-// is acceptable for a first pass — the pre-delete re-check calls
-// clearLiveCaches() and re-reads everything fresh before anything is removed.
-const PROC_CACHE_TTL_MS = 30000;
-const procCache = new Map(); // pid -> { valid, dev, ino, cachedAt, r: {} }
+// Every hit re-verifies (dev, ino) with statSync: a vanished or recycled
+// pid must never be judged from its predecessor's cached reads. (An earlier
+// 30 s blind-trust TTL was tried and reverted — it was not the bottleneck
+// and it weakened the fail-closed in-use check.)
+const procCache = new Map(); // pid -> { valid, dev, ino, r: {} }
 function procEntry(pid) {
   let e = procCache.get(pid);
-  if (e && e.valid && Date.now() - e.cachedAt <= PROC_CACHE_TTL_MS) return e;
   if (e && e.valid) {
     try {
       const st = fs.statSync(procPid(pid));
-      if (st.dev === e.dev && st.ino === e.ino) { e.cachedAt = Date.now(); return e; }
+      if (st.dev === e.dev && st.ino === e.ino) return e;
     } catch { /* pid gone (or unreadable): fall through and re-read */ }
     procCache.delete(pid);
   }
-  e = { valid: false, dev: 0, ino: 0, cachedAt: Date.now(), r: {} };
+  e = { valid: false, dev: 0, ino: 0, r: {} };
   try {
     const st = fs.statSync(procPid(pid));
     e.valid = true; e.dev = st.dev; e.ino = st.ino;
@@ -851,33 +847,36 @@ function crontabOnce() {
 let systemdOnceVal = null; // { home, units: string[], fail }
 function systemdOnce(home) {
   if (systemdOnceVal && systemdOnceVal.home === home) return systemdOnceVal;
+  // Ordered entries: { txt } for a readable unit, { fail: true } for an
+  // unreadable one, in readdir order. checkInUse walks them in order, so a
+  // readable unit mentioning the candidate still wins over a later
+  // unreadable unit (the pre-snapshot behaviour).
   const units = [];
-  let fail = false;
   const sysDir = path.join(home, '.config', 'systemd', 'user');
   if (isDir(sysDir)) {
     let entries;
     try { entries = fs.readdirSync(sysDir, { withFileTypes: true }); }
-    catch (e) { if (e.code !== 'ENOENT') { fail = true; entries = []; } else entries = []; }
+    catch (e) { if (e.code !== 'ENOENT') units.push({ fail: true }); entries = []; }
     for (const ent of entries) {
       if (!ent.isFile() && !ent.isSymbolicLink()) continue;
       let txt;
       if (ent.isSymbolicLink()) {
         let target;
         try { target = fs.readlinkSync(path.join(sysDir, ent.name)); }
-        catch (e) { if (e.code === 'ENOENT') continue; fail = true; continue; }
+        catch (e) { if (e.code === 'ENOENT') continue; units.push({ fail: true }); continue; }
         // A symlinked unit still references the path via its target file;
         // an unreadable/missing target fails closed.
         const targetPath = path.isAbsolute(target) ? target : path.resolve(sysDir, target);
         txt = readTextOrNull(targetPath);
-        if (txt === null) { fail = true; continue; }
+        if (txt === null) { units.push({ fail: true }); continue; }
       } else {
         txt = readTextOrNull(path.join(sysDir, ent.name));
-        if (txt === null) { fail = true; continue; }
+        if (txt === null) { units.push({ fail: true }); continue; }
       }
-      units.push(txt);
+      units.push({ txt });
     }
   }
-  systemdOnceVal = { home, units, fail };
+  systemdOnceVal = { home, units };
   return systemdOnceVal;
 }
 
@@ -1043,9 +1042,9 @@ function checkInUse(cand) {
   // systemd user units (one snapshot per run, per HOME)
   if (process.env.HOME) {
     const snap = systemdOnce(process.env.HOME);
-    if (snap.fail) return { ok: false, reason: 'unknown:systemd' };
     for (const unit of snap.units) {
-      if (containsPathFollowed(unit, cand.path)) return { ok: false, reason: 'in-use' };
+      if (unit.fail) return { ok: false, reason: 'unknown:systemd' };
+      if (containsPathFollowed(unit.txt, cand.path)) return { ok: false, reason: 'in-use' };
     }
   }
   return { ok: true };
@@ -1238,7 +1237,7 @@ function evaluateOnly(candFile, borrowFile, outFile) {
     const ev = evaluate(cand, ctx);
     lines.push(JSON.stringify({ ...cand, ...ev }));
   }
-  lines.push(JSON.stringify({ __summary: true, foreignProcsSkipped: foreignProcs.skipped.size }));
+  lines.push(JSON.stringify({ __summary: true, skippedPids: [...foreignProcs.skipped] }));
   fs.writeFileSync(outFile, lines.join('\n') + '\n');
 }
 function runShards(cands, ctx, jobs) {
@@ -1257,32 +1256,42 @@ function runShards(cands, ctx, jobs) {
         const child = spawn(process.execPath, [__filename, '--evaluate-only', candFile, borrowFile, outFile], { stdio: ['ignore', 'inherit', 'inherit'] });
         return { child, outFile, i };
       });
-      let done = 0; const failed = [];
-      for (const { child, outFile, i } of procs) {
-        child.on('error', (e) => { failed.push(`shard ${i}: ${e.message}`); });
-        child.on('close', (code) => {
-          if (code !== 0) failed.push(`shard ${i}: exit ${code}`);
-          else if (!fs.existsSync(outFile)) failed.push(`shard ${i}: no output`);
-          if (++done === procs.length) {
-            if (failed.length) {
-              try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-              return reject(new Error(failed.join('; ')));
+      let settled = 0; const failed = []; let finished = false;
+      const finish = () => {
+        if (finished) return; finished = true;
+        if (failed.length) {
+          try { if (!process.env.FRC_KEEP_SHARDS) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+          return reject(new Error(failed.join('; ')));
+        }
+        const out = [];
+        try {
+          for (const { outFile } of procs) {
+            for (const line of fs.readFileSync(outFile, 'utf8').split('\n')) {
+              if (!line) continue;
+              const rec = JSON.parse(line);
+              if (rec.__summary) { for (const pid of rec.skippedPids || []) foreignProcs.skipped.add(pid); }
+              else out.push(rec);
             }
-            const out = [];
-            try {
-              for (let si = 0; si < procs.length; si++) {
-                const { outFile } = procs[si];
-                for (const line of fs.readFileSync(outFile, 'utf8').split('\n')) {
-                  if (!line) continue;
-                  const rec = JSON.parse(line);
-                  if (rec.__summary) { for (let k = 0; k < rec.foreignProcsSkipped; k++) foreignProcs.skipped.add(`shard-${si}-#${k}`); }
-                  else out.push(rec);
-                }
-              }
-            } catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } return reject(e); }
-            try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-            resolve(out);
           }
+        } catch (e) { return reject(e); }
+        try { if (!process.env.FRC_KEEP_SHARDS) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+        resolve(out);
+      };
+      for (const { child, outFile, i } of procs) {
+        let shardDone = false;
+        const settle = (errMsg) => {
+          if (shardDone) return; shardDone = true;
+          if (errMsg) {
+            failed.push(errMsg);
+            for (const p of procs) { try { p.child.kill(); } catch { /* ignore */ } }
+          }
+          if (++settled === procs.length) finish();
+        };
+        child.on('error', (e) => settle(`shard ${i}: spawn error ${e.message}`));
+        child.on('close', (code) => {
+          if (code !== 0) settle(`shard ${i}: exit ${code}`);
+          else if (!fs.existsSync(outFile)) settle(`shard ${i}: no output`);
+          else settle(null);
         });
       }
     } catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } reject(e); }

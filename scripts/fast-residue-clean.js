@@ -4,7 +4,8 @@
 // Usage:
 //   node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]...
 //     [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>]
-//     [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...
+//     [--test-temp-out <jsonl>] [--remote-dir <dir>]...
+//     [--skip-unreadable-foreign-procs-under <dir>]...
 //     [--since-stamp <file> [--max-depth <n>]]
 //
 // --since-stamp <file> (incremental, list-only): only candidates whose
@@ -42,11 +43,18 @@
 // --remote-dir (tests only): an origin located under a --remote-dir is
 // treated as the true remote directly (ls-remote against it), instead of
 // following the local-path chain to a network URL.
+//
+// --test-temp-out <file> (reporting only): a list-only JSONL of test scratch
+// directories that are NOT candidates (they are not git repos, so nothing in
+// this tool ever deletes them): depth <= 2 under --root, name-matching
+// (tmp./temp./bats-run-/safe-bats./mktemp/-test-*-<id>), not inside a
+// candidate. Each line: path, mtimeMs, idleMin, bytes (fastBytes). The
+// summary carries the count as testTemp (0 when the flag is absent).
 
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, spawn } = require('node:child_process');
 
 const GIT_TIMEOUT = 20000;
 const LS_REMOTE_TIMEOUT = 30000;
@@ -57,20 +65,29 @@ const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LO
 const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
 const HEX40 = /^[0-9a-f]{40}$/;
 const foreignProcs = { under: [], minIdleMin: 24 * 60, skipped: new Set() };
+// PIDs of other cleaner processes (the parent when this process is a
+// --jobs shard) whose own cwd/fds must not count as "in use" for a
+// candidate — the single-process run skipped only its own pid.
+const parentPids = new Set();
 
 function usage() {
-  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]... [--since-stamp <file>] [--max-depth <n>]\n');
+  process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--test-temp-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]... [--since-stamp <file>] [--max-depth <n>]\n');
   process.exit(2);
 }
 
 function parseArgs(argv) {
-  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, only: null, sinceStamp: null, maxDepth: null };
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, testTempOut: null, only: null, sinceStamp: null, maxDepth: null, jobs: Math.min(32, (os.availableParallelism ? os.availableParallelism() : 8)) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
+    // Internal shard mode: --evaluate-only <candidates.json> <borrow.json> <out.jsonl>
+    if (a === '--evaluate-only') {
+      return { evaluateOnly: [need(), need(), need()] };
+    }
     if (a === '--root') opts.root = need();
     else if (a === '--borrow-root') opts.borrowRoots.push(need());
     else if (a === '--remote-dir') opts.remoteDirs.push(need());
+    else if (a === '--jobs') { const n = Number(need()); if (!Number.isInteger(n) || n < 1) usage(); opts.jobs = n; }
     else if (a === '--delete') opts.delete = true;
     else if (a === '--since-stamp') opts.sinceStamp = need();
     else if (a === '--max-depth') { const n = Number(need()); if (!Number.isInteger(n) || n < 1) usage(); opts.maxDepth = n; }
@@ -79,6 +96,7 @@ function parseArgs(argv) {
     else if (a === '--audit') opts.audit = need();
     else if (a === '--only') opts.only = need();
     else if (a === '--list-out') opts.listOut = need();
+    else if (a === '--test-temp-out') opts.testTempOut = need();
     else usage();
   }
   if (!opts.root || (opts.delete && !opts.audit)) usage();
@@ -149,6 +167,32 @@ function duBytes(p) {
   if (!r.ok) return null;
   const n = Number(r.stdout.trim().split(/\s+/)[0]);
   return Number.isFinite(n) ? n : null;
+}
+// The per-candidate bytes report used to spawn `du -s -B1` per candidate
+// (thousands of spawns, minutes of wall time). fastBytes does the same
+// accounting in-process: sum st_blocks*512 over every inode under p (files,
+// directories, symlinks — the same inodes du counts), never following
+// symlinks. Any read error anywhere falls back to the old du spawn, so an
+// unreadable tree reports exactly what du would (du's number, or null).
+function fastBytes(p) {
+  let root;
+  try { root = fs.lstatSync(p); } catch { return duBytes(p); }
+  if (!root.isDirectory()) return duBytes(p);
+  let total = root.blocks * 512;
+  const stack = [p];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch { return duBytes(p); }
+    for (const ent of entries) {
+      const st = lstatOrNull(path.join(dir, ent.name));
+      if (!st) return duBytes(p);
+      total += st.blocks * 512;
+      if (st.isDirectory()) stack.push(path.join(dir, ent.name));
+    }
+  }
+  return total;
 }
 
 // ---------- lock ----------
@@ -266,6 +310,44 @@ function discover(root, maxDepth = null) {
   return { found, scanErrors };
 }
 
+// ---------- test-temp report (--test-temp-out, list-only) ----------
+// Scratch dirs left behind by test runs (mktemp, bats, tmp.* templates) are
+// NOT candidates — they are not git repos, so no gate in this tool ever
+// deletes them. This collector only reports the ones shallow enough to be a
+// per-run residue: depth <= 2 under root (root itself excluded), name
+// matching, real directory (symlinks are never followed, like everywhere
+// else in this tool), not a candidate, and not inside one. It is reporting
+// only: no verdict, no fail-closed semantics, and without the flag it never
+// runs. Unreadable dirs are skipped (the report must not gate the run).
+const TEST_TEMP_RE = /(^tmp[.-]|^temp[.-]|bats-run-|safe-bats\.|mktemp|-test-.*-[A-Za-z0-9]{6,}$)/i;
+function collectTestTemp(root, found, now) {
+  const candPaths = new Set(found.map((c) => c.path));
+  const out = [];
+  const consider = (p, name) => {
+    if (!TEST_TEMP_RE.test(name)) return;
+    if (candPaths.has(p)) return;
+    if (found.some((c) => c.path !== p && inside(c.path, p))) return;
+    let st;
+    try { st = fs.statSync(p); } catch { return; }
+    if (!st.isDirectory()) return;
+    out.push({ path: p, mtimeMs: st.mtimeMs, idleMin: (now - st.mtimeMs) / 60000, bytes: fastBytes(p) ?? 0 });
+  };
+  let top;
+  try { top = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  for (const ent of top) {
+    if (ent.isSymbolicLink() || !ent.isDirectory()) continue;
+    const p = path.join(root, ent.name);
+    consider(p, ent.name);
+    let kids;
+    try { kids = fs.readdirSync(p, { withFileTypes: true }); } catch { continue; }
+    for (const k of kids) {
+      if (k.isSymbolicLink() || !k.isDirectory()) continue;
+      consider(path.join(p, k.name), k.name);
+    }
+  }
+  return out;
+}
+
 // ---------- generic subtree walk (nested-repo detection / credential scan / idle) ----------
 function walkTree(start, { skipNodeModules = false, onError = null } = {}) {
   const files = []; const dirs = []; const links = [];
@@ -311,18 +393,30 @@ function hasNestedRepo(candidate) {
 }
 
 // ---------- git helpers ----------
+// Per-run caches: the same repo is asked the same questions many times
+// (every keep-reason path re-reads head, the denylist and remote checks both
+// ask for the origin). Keyed so one candidate's state never leaks into
+// another's. clearLiveCaches() drops all of them right before a pre-delete
+// re-check, exactly where the ls-remote cache was already cleared: that
+// re-check must see live git state, and the cache must not hide a repo that
+// changed between the first pass and the deletion.
+const originUrlCache = new Map(); // cwd -> { ok, url? }
+const headCache = new Map(); // cand.path -> sha|null
 function headSha(cand) {
+  if (headCache.has(cand.path)) return headCache.get(cand.path);
   const r = runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], cand.path);
-  if (!r.ok) return null;
-  const sha = r.stdout.trim();
-  return HEX40.test(sha) ? sha : null;
+  const sha = r.ok ? r.stdout.trim() : null;
+  const out = sha && HEX40.test(sha) ? sha : null;
+  headCache.set(cand.path, out);
+  return out;
 }
 function getOriginUrl(cand) {
   const cwd = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
+  if (originUrlCache.has(cwd)) return originUrlCache.get(cwd);
   const r = runGit(['config', '--get', 'remote.origin.url'], cwd);
-  if (!r.ok) return { ok: false };
-  const url = r.stdout.trim();
-  return url ? { ok: true, url } : { ok: false };
+  const out = !r.ok ? { ok: false } : (r.stdout.trim() ? { ok: true, url: r.stdout.trim() } : { ok: false });
+  originUrlCache.set(cwd, out);
+  return out;
 }
 function isNetworkUrl(u) {
   if (/^https?:\/\//i.test(u) || /^ssh:\/\//i.test(u)) return true;
@@ -331,36 +425,60 @@ function isNetworkUrl(u) {
   return /^[^\s\/:]+:[^\s]+$/.test(u);
 }
 function isLocalUrl(u) { return !isNetworkUrl(u); }
+const resolveRemoteCache = new Map(); // (baseRepo, origin url, remoteDirs key) -> result
 function resolveRemote(cand, remoteDirs) {
   const first = getOriginUrl(cand);
   if (!first.ok) return { kind: 'no-origin' };
+  const baseRepo0 = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
+  const key = baseRepo0 + '\u0000' + first.url + '\u0000' + remoteDirs.join('\u0000');
+  const hit = resolveRemoteCache.get(key);
+  if (hit) return hit;
   let url = first.url;
-  let baseRepo = cand.type === 'worktree' && cand.mainRepo ? cand.mainRepo : cand.path;
-  for (let depth = 0; depth < 3; depth++) {
-    if (isNetworkUrl(url)) return { kind: 'ok', url };
-    const local = url.startsWith('file://') ? new URL(url).pathname : path.resolve(baseRepo, url);
-    const realLocal = safeRealpath(local) || local;
-    for (const rd of remoteDirs) {
-      const realRd = safeRealpath(rd) || rd;
-      if (inside(realRd, realLocal)) return { kind: 'ok', url: realLocal };
+  let baseRepo = baseRepo0;
+  const compute = () => {
+    for (let depth = 0; depth < 3; depth++) {
+      if (isNetworkUrl(url)) return { kind: 'ok', url };
+      const local = url.startsWith('file://') ? new URL(url).pathname : path.resolve(baseRepo, url);
+      const realLocal = safeRealpath(local) || local;
+      for (const rd of remoteDirs) {
+        const realRd = safeRealpath(rd) || rd;
+        if (inside(realRd, realLocal)) return { kind: 'ok', url: realLocal };
+      }
+      const r = runGit(['config', '--get', 'remote.origin.url'], realLocal);
+      if (!r.ok) {
+        // Distinguish a non-repo / unreadable repo from a repo without origin:
+        // both fail closed; non-repo reads as an unknown resolution failure.
+        const probe = runGit(['rev-parse', '--git-dir'], realLocal);
+        if (!probe.ok) return { kind: 'unknown', check: 'remote-resolution' };
+        return { kind: 'no-network-remote' };
+      }
+      const next = r.stdout.trim();
+      if (!next) return { kind: 'no-network-remote' };
+      url = next;
+      baseRepo = realLocal;
     }
-    const r = runGit(['config', '--get', 'remote.origin.url'], realLocal);
-    if (!r.ok) {
-      // Distinguish a non-repo / unreadable repo from a repo without origin:
-      // both fail closed; non-repo reads as an unknown resolution failure.
-      const probe = runGit(['rev-parse', '--git-dir'], realLocal);
-      if (!probe.ok) return { kind: 'unknown', check: 'remote-resolution' };
-      return { kind: 'no-network-remote' };
-    }
-    const next = r.stdout.trim();
-    if (!next) return { kind: 'no-network-remote' };
-    url = next;
-    baseRepo = realLocal;
-  }
-  return { kind: 'no-network-remote' };
+    return { kind: 'no-network-remote' };
+  };
+  const out = compute();
+  resolveRemoteCache.set(key, out);
+  return out;
 }
 
 const lsRemoteCache = new Map();
+// Everything evaluate() may have memoized for the first pass. The pre-delete
+// re-check must see live state (a remote that moved, a repo whose HEAD
+// changed, an origin that was re-pointed), so every one of these is dropped
+// right before it — the ls-remote cache alone was not enough once the other
+// reads got cached.
+function clearLiveCaches() {
+  lsRemoteCache.clear();
+  originUrlCache.clear();
+  resolveRemoteCache.clear();
+  headCache.clear();
+  procCache.clear();
+  crontabOnceVal = null;
+  systemdOnceVal = null;
+}
 function lsRemote(url) {
   if (lsRemoteCache.has(url)) return lsRemoteCache.get(url);
   const r = runGit(['ls-remote', url], '/', LS_REMOTE_TIMEOUT);
@@ -516,9 +634,18 @@ function checkClean(cand) {
   // A bare repo has no work tree and no index: nothing can be dirty or
   // untracked, and git status refuses to run outside a work tree (rc 128).
   if (cand.type === 'bare') return { ok: true };
-  const r = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
+  // Two passes: pass 1 omits --ignored and collapses untracked directories
+  // (-uall would expand every untracked file, and --ignored=matching walks
+  // every ignored file — together minutes on million-file trees, for a
+  // verdict that pass 1 alone already decides whenever anything is dirty).
+  // Pass 2 runs only when pass 1 is clean, with the original flags, so the
+  // ignored-files verdict is unchanged.
+  const r = runGit(['status', '--porcelain=v1', '-z', '--ignore-submodules=none'], cand.path);
   if (!r.ok) return { ok: false, reason: 'unknown:status' };
-  const parts = r.stdout.split('\0');
+  if (r.stdout) return { ok: false, reason: 'dirty' };
+  const ignored = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
+  if (!ignored.ok) return { ok: false, reason: 'unknown:status' };
+  const parts = ignored.stdout.split('\0');
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i];
     if (!entry) continue;
@@ -648,17 +775,113 @@ function commOf(pid) {
   if (comm === 'systemd' && /\0--user\0/.test(readTextOrNull(procFile(pid, 'cmdline')) || '')) return '(sd-pam)';
   return comm;
 }
+
+// Per-run /proc read cache. One run evaluates dozens of candidates, and every
+// candidate used to re-read every process's cmdline, stat, cwd/root/exe, fd
+// table and maps — the dominant cost of the in-use check. Each entry is
+// keyed by pid and re-validated by the inode of /proc/<pid> before any cached
+// read is trusted: a dead pid's number gets reused, and a reused pid must
+// re-read (消失即失效). A pid whose dir cannot even be stat()d is never
+// cached (valid: false) — its reads are the fresh ENOENT/ESRCH skips.
+// Cached error outcomes matter as much as cached content: a cached EACCES
+// fails closed exactly like a fresh one would.
+// Every hit re-verifies (dev, ino) with statSync: a vanished or recycled
+// pid must never be judged from its predecessor's cached reads. (An earlier
+// 30 s blind-trust TTL was tried and reverted — it was not the bottleneck
+// and it weakened the fail-closed in-use check.)
+const procCache = new Map(); // pid -> { valid, dev, ino, r: {} }
+function procEntry(pid) {
+  let e = procCache.get(pid);
+  if (e && e.valid) {
+    try {
+      const st = fs.statSync(procPid(pid));
+      if (st.dev === e.dev && st.ino === e.ino) return e;
+    } catch { /* pid gone (or unreadable): fall through and re-read */ }
+    procCache.delete(pid);
+  }
+  e = { valid: false, dev: 0, ino: 0, r: {} };
+  try {
+    const st = fs.statSync(procPid(pid));
+    e.valid = true; e.dev = st.dev; e.ino = st.ino;
+    // Same call the main flow needs for the uid check: seed it so a fresh
+    // entry does not stat the pid dir twice.
+    e.r.pidstat = { st };
+  } catch { /* unreadable pid dir: reads happen fresh every time */ }
+  procCache.set(pid, e);
+  return e;
+}
+// Single-read result shapes (the cached value IS the outcome):
+//   read    -> { ok: <value> } | { err: <errno> }
+//   link    -> { target: <string> } | { err: <errno> }
+//   fdlist  -> { names: <string[]> } | { err: <errno> }
+// The errno is what the original inline try/catch branched on, so every
+// ENOENT/ESRCH skip, EACCES/EPERM fail-closed and other-code skip behaves
+// identically to an uncached read.
+function cachedRead(e, key, fn) {
+  if (key in e.r) return e.r[key];
+  e.r[key] = fn();
+  return e.r[key];
+}
 // Does an unreadable own process count? Not if it has exited meanwhile.
-function blocks(pid) {
-  const stat = readTextOrNull(procFile(pid, 'stat'));
+function blocks(pid, e) {
+  const stat = cachedRead(e, 'stat', () => readTextOrNull(procFile(pid, 'stat')));
   if (stat === null) return fs.existsSync(procPid(pid));
   const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
   // f[0] = state, f[6] = task flags; PF_EXITING (0x4) means it is tearing down.
   if ('ZX'.includes(f[0]) || (Number(f[6]) & 4)) return false;
-  const comm = commOf(pid);
+  const comm = cachedRead(e, 'comm', () => commOf(pid));
   if (comm && EXEMPT_COMMS.has(comm)) return false;
-  if (process.env.FRC_DEBUG) process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${readTextOrNull(procFile(pid, 'cmdline'))}\n`);
+  if (process.env.FRC_DEBUG) {
+    const cmdline = e.r.cmdline && e.r.cmdline.ok ? e.r.cmdline.ok.toString('utf8') : readTextOrNull(procFile(pid, 'cmdline'));
+    process.stderr.write(`blocked-by pid=${pid} stat=${stat.slice(0, 80)} cmd=${cmdline}\n`);
+  }
   return true;
+}
+
+// One crontab listing and one systemd user-unit snapshot per run (per HOME):
+// their contents only ever decide whether they mention a given candidate, and
+// spawning `crontab -l` plus re-reading every unit file per candidate was pure
+// overhead. clearLiveCaches() drops both before a pre-delete re-check so the
+// deletion still sees the current state.
+let crontabOnceVal = null;
+function crontabOnce() {
+  if (crontabOnceVal === null) crontabOnceVal = runCmd('crontab', ['-l'], 5000);
+  return crontabOnceVal;
+}
+let systemdOnceVal = null; // { home, units: string[], fail }
+function systemdOnce(home) {
+  if (systemdOnceVal && systemdOnceVal.home === home) return systemdOnceVal;
+  // Ordered entries: { txt } for a readable unit, { fail: true } for an
+  // unreadable one, in readdir order. checkInUse walks them in order, so a
+  // readable unit mentioning the candidate still wins over a later
+  // unreadable unit (the pre-snapshot behaviour).
+  const units = [];
+  const sysDir = path.join(home, '.config', 'systemd', 'user');
+  if (isDir(sysDir)) {
+    let entries;
+    try { entries = fs.readdirSync(sysDir, { withFileTypes: true }); }
+    catch (e) { if (e.code !== 'ENOENT') units.push({ fail: true }); entries = []; }
+    for (const ent of entries) {
+      if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+      let txt;
+      if (ent.isSymbolicLink()) {
+        let target;
+        try { target = fs.readlinkSync(path.join(sysDir, ent.name)); }
+        catch (e) { if (e.code === 'ENOENT') continue; units.push({ fail: true }); continue; }
+        // A symlinked unit still references the path via its target file;
+        // an unreadable/missing target fails closed.
+        const targetPath = path.isAbsolute(target) ? target : path.resolve(sysDir, target);
+        txt = readTextOrNull(targetPath);
+        if (txt === null) { units.push({ fail: true }); continue; }
+      } else {
+        txt = readTextOrNull(path.join(sysDir, ent.name));
+        if (txt === null) { units.push({ fail: true }); continue; }
+      }
+      units.push({ txt });
+    }
+  }
+  systemdOnceVal = { home, units };
+  return systemdOnceVal;
 }
 
 function checkInUse(cand) {
@@ -668,32 +891,77 @@ function checkInUse(cand) {
   catch { return { ok: false, reason: 'unknown:proc' }; }
   // hidepid: a real /proc listing without pid 1 cannot be trusted (see
   // isProcVisibilityOk). Fail closed rather than delete on a partial list.
+  // The listing itself is always fresh (a new process must be seen); only the
+  // per-pid reads below are cached.
   if (!isProcVisibilityOk(pids, procRoot() === '/proc')) return { ok: false, reason: 'unknown:proc' };
   if (procRoot() === '/proc' && procVisibilityRestricted(readTextOrNull('/proc/self/mountinfo'), pids)) return { ok: false, reason: 'unknown:proc' };
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  // Sibling --jobs shards (and the git subprocesses they spawn inside
+  // candidates) must not count as "in use" for each other: a shard's own
+  // git status inside candidate A would otherwise keep A forever. Collect
+  // shard pids first from their cmdlines, then skip them and their children.
+  const shardPids = new Set();
+  if (parentPids.size) {
+    // Verified children only: a pid whose parent is this run's parent
+    // process and whose cmdline is this script's shard mode. An arbitrary
+    // process that merely mentions --evaluate-only is never exempted.
+    for (const pid of pids) {
+      if (pid === process.pid || parentPids.has(pid)) continue;
+      const e0 = procEntry(pid);
+      const stat0 = cachedRead(e0, 'stat', () => readTextOrNull(procFile(pid, 'stat')));
+      const ppid0 = stat0 ? Number(stat0.slice(stat0.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (ppid0 === null || !parentPids.has(ppid0)) continue;
+      const cmd0 = cachedRead(e0, 'cmdline', () => {
+        try { return { ok: fs.readFileSync(procFile(pid, 'cmdline')) }; }
+        catch (err) { return { err: err.code }; }
+      });
+      if (!cmd0.err && cmd0.ok.toString('utf8').includes('--evaluate-only')) shardPids.add(pid);
+    }
+  }
   for (const pid of pids) {
-    if (pid === process.pid) continue;
+    if (pid === process.pid || parentPids.has(pid) || shardPids.has(pid)) continue;
+    const e = procEntry(pid);
     // cmdline check (any user)
-    let cmdBytes;
-    try { cmdBytes = fs.readFileSync(procFile(pid, 'cmdline')); }
-    catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
-      if (e.code === 'EACCES' || e.code === 'EPERM') return { ok: false, reason: 'unknown:in-use-proc' };
+    const cmd = cachedRead(e, 'cmdline', () => {
+      try { return { ok: fs.readFileSync(procFile(pid, 'cmdline')) }; }
+      catch (err) { return { err: err.code }; }
+    });
+    if (cmd.err) {
+      if (cmd.err === 'ENOENT' || cmd.err === 'ESRCH') continue;
+      if (cmd.err === 'EACCES' || cmd.err === 'EPERM') return { ok: false, reason: 'unknown:in-use-proc' };
       continue;
     }
+    const cmdBytes = cmd.ok;
     // A zombie holds no cwd, fd or mapping (its fd dir reads as EACCES).
-    const stat = readTextOrNull(procFile(pid, 'stat'));
+    const stat = cachedRead(e, 'stat', () => readTextOrNull(procFile(pid, 'stat')));
     if (stat && stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z') continue;
+    if (shardPids.size) {
+      const ppid = stat ? Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (ppid !== null && shardPids.has(ppid)) continue;
+    }
     const cmdText = cmdBytes.toString('utf8');
     if (containsPathFollowed(cmdText, cand.path)) return { ok: false, reason: 'in-use' };
     if (uid === null) continue;
-    let st;
-    try { st = fs.statSync(procPid(pid)); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (e.code === 'EACCES' || e.code === 'EPERM') { /* fall through to comm check */ } else continue; }
-    const unreadable = (err) => err.code === 'EACCES' || err.code === 'EPERM';
+    const stRes = cachedRead(e, 'pidstat', () => {
+      try { return { st: fs.statSync(procPid(pid)) }; }
+      catch (err) { return { err: err.code }; }
+    });
+    let st = stRes.st || null;
+    if (stRes.err) { if (stRes.err === 'ENOENT' || stRes.err === 'ESRCH') continue; if (stRes.err === 'EACCES' || stRes.err === 'EPERM') { /* fall through to comm check */ } else continue; }
+    const unreadable = (code) => code === 'EACCES' || code === 'EPERM';
+    // 'inuse' | 'unreadable' | null — the same classification the original
+    // inline probeLink produced, now from cached readlink outcomes.
     const probeLink = (name) => {
-      try { const target = fs.readlinkSync(procFile(pid, name)); if (inside(cand.path, target)) return 'inuse'; }
-      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') return null; if (unreadable(e)) return 'unreadable'; }
-      return null;
+      const r = cachedRead(e, 'link:' + name, () => {
+        try { return { target: fs.readlinkSync(procFile(pid, name)) }; }
+        catch (err) { return { err: err.code }; }
+      });
+      if (r.err) {
+        if (r.err === 'ENOENT' || r.err === 'ESRCH') return null;
+        if (unreadable(r.err)) return 'unreadable';
+        return null;
+      }
+      return inside(cand.path, r.target) ? 'inuse' : null;
     };
     if (st && uidOf(pid, st) !== uid) {
       // null = carry on (--skip-unreadable-foreign-procs-under), otherwise fail closed.
@@ -711,8 +979,7 @@ function checkInUse(cand) {
       // candidate is in-use; any unreadable probe (EACCES/EPERM) fails the
       // whole run closed — an other-user process we cannot inspect may be
       // holding the path, and guessing "fine" is what loses data.
-      const statTxt = readTextOrNull(procFile(pid, 'stat'));
-      const ppid = statTxt ? Number(statTxt.slice(statTxt.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      const ppid = stat ? Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) : null;
       if (pid === 1 || (ppid === 2 && cmdBytes.length === 0)) continue;
       for (const name of ['cwd', 'root', 'exe']) {
         const res = probeLink(name);
@@ -720,50 +987,80 @@ function checkInUse(cand) {
         if (res === 'unreadable') { const u = unknownForeign(); if (u) return u; }
       }
       // fd/*
+      const fdRes = cachedRead(e, 'fdlist', () => {
+        try { return { names: fs.readdirSync(path.join(procPid(pid), 'fd')) }; }
+        catch (err) { return { err: err.code }; }
+      });
       let fdEntries = null;
-      try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
-      catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no fd dir */ } else if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } else continue; }
+      if (fdRes.err) {
+        if (fdRes.err === 'ENOENT' || fdRes.err === 'ESRCH') { /* no fd dir */ }
+        else if (unreadable(fdRes.err)) { const u = unknownForeign(); if (u) return u; }
+        else continue;
+      } else fdEntries = fdRes.names;
       if (fdEntries) {
         for (const fd of fdEntries) {
-          try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
-          catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } }
+          const tr = cachedRead(e, 'fd:' + fd, () => {
+            try { return { target: fs.readlinkSync(path.join(procPid(pid), 'fd', fd)) }; }
+            catch (err) { return { err: err.code }; }
+          });
+          if (tr.err) {
+            if (tr.err === 'ENOENT' || tr.err === 'ESRCH') continue;
+            if (unreadable(tr.err)) { const u = unknownForeign(); if (u) return u; }
+          } else if (inside(cand.path, tr.target)) return { ok: false, reason: 'in-use' };
         }
       }
       // maps
-      try {
-        const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
-        if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
-      } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') { /* no maps */ } else if (unreadable(e)) { const u = unknownForeign(); if (u) return u; } }
+      const mapsRes = cachedRead(e, 'maps', () => {
+        try { return { text: fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8') }; }
+        catch (err) { return { err: err.code }; }
+      });
+      if (mapsRes.err) {
+        if (mapsRes.err === 'ENOENT' || mapsRes.err === 'ESRCH') { /* no maps */ }
+        else if (unreadable(mapsRes.err)) { const u = unknownForeign(); if (u) return u; }
+      } else if (containsPathFollowed(mapsRes.text, cand.path)) return { ok: false, reason: 'in-use' };
       continue;
     }
     for (const name of ['cwd', 'root', 'exe']) {
       const res = probeLink(name);
       if (res === 'inuse') return { ok: false, reason: 'in-use' };
       if (res === 'unreadable') {
-        if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' };
+        if (blocks(pid, e)) return { ok: false, reason: 'unknown:in-use-proc' };
       }
     }
     // fd/*
-    let fdEntries = null;
-    try { fdEntries = fs.readdirSync(path.join(procPid(pid), 'fd')); }
-    catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
-    if (fdEntries) {
-      for (const fd of fdEntries) {
-        try { const target = fs.readlinkSync(path.join(procPid(pid), 'fd', fd)); if (inside(cand.path, target)) return { ok: false, reason: 'in-use' }; }
-        catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') continue; if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; } }
+    const fdRes2 = cachedRead(e, 'fdlist', () => {
+      try { return { names: fs.readdirSync(path.join(procPid(pid), 'fd')) }; }
+      catch (err) { return { err: err.code }; }
+    });
+    let fdEntries2 = null;
+    if (fdRes2.err) {
+      if (fdRes2.err === 'ENOENT' || fdRes2.err === 'ESRCH') continue;
+      if (unreadable(fdRes2.err)) { if (blocks(pid, e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+    } else fdEntries2 = fdRes2.names;
+    if (fdEntries2) {
+      for (const fd of fdEntries2) {
+        const tr = cachedRead(e, 'fd:' + fd, () => {
+          try { return { target: fs.readlinkSync(path.join(procPid(pid), 'fd', fd)) }; }
+          catch (err) { return { err: err.code }; }
+        });
+        if (tr.err) {
+          if (tr.err === 'ENOENT' || tr.err === 'ESRCH') continue;
+          if (unreadable(tr.err)) { if (blocks(pid, e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+        } else if (inside(cand.path, tr.target)) return { ok: false, reason: 'in-use' };
       }
     }
     // maps
-    try {
-      const maps = fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8');
-      if (containsPathFollowed(maps, cand.path)) return { ok: false, reason: 'in-use' };
-    } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
-      if (unreadable(e)) { if (blocks(pid)) return { ok: false, reason: 'unknown:in-use-proc' }; }
-    }
+    const mapsRes2 = cachedRead(e, 'maps', () => {
+      try { return { text: fs.readFileSync(path.join(procPid(pid), 'maps'), 'utf8') }; }
+      catch (err) { return { err: err.code }; }
+    });
+    if (mapsRes2.err) {
+      if (mapsRes2.err === 'ENOENT' || mapsRes2.err === 'ESRCH') continue;
+      if (unreadable(mapsRes2.err)) { if (blocks(pid, e)) return { ok: false, reason: 'unknown:in-use-proc' }; }
+    } else if (containsPathFollowed(mapsRes2.text, cand.path)) return { ok: false, reason: 'in-use' };
   }
-  // crontab
-  const ct = runCmd('crontab', ['-l'], 5000);
+  // crontab (one listing per run)
+  const ct = crontabOnce();
   if (ct.ok) {
     if (containsPathFollowed(ct.stdout, cand.path)) return { ok: false, reason: 'in-use' };
   } else if (ct.errorCode === 'ENOENT' || /no crontab|no such file or directory/i.test(ct.stderr || '') || /no crontab|no such file or directory/i.test(ct.stdout || '')) {
@@ -772,31 +1069,12 @@ function checkInUse(cand) {
   } else if (!/no crontab/i.test(ct.stderr || '') && !/no crontab/i.test(ct.stdout || '')) {
     return { ok: false, reason: 'unknown:crontab' };
   }
-  // systemd user units
+  // systemd user units (one snapshot per run, per HOME)
   if (process.env.HOME) {
-    const sysDir = path.join(process.env.HOME, '.config', 'systemd', 'user');
-    if (isDir(sysDir)) {
-      let entries;
-      try { entries = fs.readdirSync(sysDir, { withFileTypes: true }); }
-      catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; entries = []; }
-      for (const ent of entries) {
-        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
-        let txt;
-        if (ent.isSymbolicLink()) {
-          let target;
-          try { target = fs.readlinkSync(path.join(sysDir, ent.name)); }
-          catch (e) { if (e.code !== 'ENOENT') return { ok: false, reason: 'unknown:systemd' }; continue; }
-          // A symlinked unit still references the path via its target file;
-          // an unreadable/missing target fails closed.
-          const targetPath = path.isAbsolute(target) ? target : path.resolve(sysDir, target);
-          txt = readTextOrNull(targetPath);
-          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
-        } else {
-          txt = readTextOrNull(path.join(sysDir, ent.name));
-          if (txt === null) return { ok: false, reason: 'unknown:systemd' };
-        }
-        if (containsPathFollowed(txt, cand.path)) return { ok: false, reason: 'in-use' };
-      }
+    const snap = systemdOnce(process.env.HOME);
+    for (const unit of snap.units) {
+      if (unit.fail) return { ok: false, reason: 'unknown:systemd' };
+      if (containsPathFollowed(unit.txt, cand.path)) return { ok: false, reason: 'in-use' };
     }
   }
   return { ok: true };
@@ -837,11 +1115,22 @@ function collectBorrowAndRefs(roots, candidates) {
       if (isRoot || e.code !== 'ENOENT') scanErrors.push({ path: dir, error: e.code || String(e.message || e), ...(isRoot ? { global: true } : {}) });
       return;
     }
-    // alternates for this dir (bare: objects/, clone: .git/objects/)
-    const altLocations = [
-      { file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') },
-      { file: path.join(dir, '.git', 'objects', 'info', 'alternates'), base: path.join(dir, '.git', 'objects') },
-    ];
+    // alternates for this dir (bare: objects/, clone: .git/objects/).
+    // Probing is gated on the entries we already read: a dir that has no
+    // `objects` and no `.git` entry (as a dir or symlink) cannot hold an
+    // alternates file, so the lstat+read happen only where one is possible.
+    // Everything else about the probe is unchanged: symlinks are read through,
+    // a present-but-unreadable file fails the run closed, and missing is the
+    // only silent skip.
+    let hasObjects = false; let hasGit = false;
+    for (const ent of entries) {
+      if (ent.name === 'objects' && (ent.isDirectory() || ent.isSymbolicLink())) hasObjects = true;
+      else if (ent.name === '.git' && (ent.isDirectory() || ent.isSymbolicLink())) hasGit = true;
+      if (hasObjects && hasGit) break;
+    }
+    const altLocations = [];
+    if (hasObjects) altLocations.push({ file: path.join(dir, 'objects', 'info', 'alternates'), base: path.join(dir, 'objects') });
+    if (hasGit) altLocations.push({ file: path.join(dir, '.git', 'objects', 'info', 'alternates'), base: path.join(dir, '.git', 'objects') });
     for (const { file: altFile, base: objectsDir } of altLocations) {
       // An alternates file may be a symlink, which lstat().isFile() reports
       // false for — never gate on the entry type. Gate only on existence
@@ -958,8 +1247,90 @@ function appendJsonl(file, obj) {
   fs.appendFileSync(file, JSON.stringify(obj) + '\n');
 }
 
-function main() {
+// ---------- parallel evaluation (--jobs) ----------
+// Discovery and the borrow scan run once in the parent; only evaluate()
+// is sharded across child processes of this same script. Each shard
+// re-reads the same candidate/borrow JSON and writes one results JSONL
+// (plus a trailing summary record). Fail-closed semantics are per
+// candidate, so sharding cannot change a verdict; a shard that exits
+// non-zero or writes no output fails the whole run before anything is
+// deleted (the delete phase re-evaluates sequentially anyway).
+function evaluateOnly(candFile, borrowFile, outFile) {
+  const cands = JSON.parse(fs.readFileSync(candFile, 'utf8'));
+  const borrowScan = JSON.parse(fs.readFileSync(borrowFile, 'utf8'));
+  const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan };
+  // minIdleMin/remoteDirs travel inside the candidate file's envelope.
+  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; if (Array.isArray(cands.envelope.skipUnder)) foreignProcs.under = cands.envelope.skipUnder; if (Number.isInteger(cands.envelope.parentPid)) parentPids.add(cands.envelope.parentPid); }
+  const list = cands.list || cands;
+  const lines = [];
+  for (const cand of list) {
+    const ev = evaluate(cand, ctx);
+    lines.push(JSON.stringify({ ...cand, ...ev }));
+  }
+  lines.push(JSON.stringify({ __summary: true, skippedPids: [...foreignProcs.skipped] }));
+  fs.writeFileSync(outFile, lines.join('\n') + '\n');
+}
+function runShards(cands, ctx, jobs) {
+  return new Promise((resolve, reject) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frc-shards-'));
+    try {
+      const borrowFile = path.join(dir, 'borrow.json');
+      fs.writeFileSync(borrowFile, JSON.stringify(ctx.borrowScan));
+      const n = Math.min(jobs, cands.length);
+      const chunks = Array.from({ length: n }, () => []);
+      cands.forEach((c, i) => chunks[i % n].push(c));
+      const procs = chunks.map((chunk, i) => {
+        const candFile = path.join(dir, `cands-${i}.json`);
+        const outFile = path.join(dir, `out-${i}.jsonl`);
+        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs, skipUnder: foreignProcs.under, parentPid: process.pid }, list: chunk }));
+        const child = spawn(process.execPath, [__filename, '--evaluate-only', candFile, borrowFile, outFile], { stdio: ['ignore', 'inherit', 'inherit'] });
+        return { child, outFile, i };
+      });
+      let settled = 0; const failed = []; let finished = false;
+      const finish = () => {
+        if (finished) return; finished = true;
+        if (failed.length) {
+          try { if (!process.env.FRC_KEEP_SHARDS) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+          return reject(new Error(failed.join('; ')));
+        }
+        const out = [];
+        try {
+          for (const { outFile } of procs) {
+            for (const line of fs.readFileSync(outFile, 'utf8').split('\n')) {
+              if (!line) continue;
+              const rec = JSON.parse(line);
+              if (rec.__summary) { for (const pid of rec.skippedPids || []) foreignProcs.skipped.add(pid); }
+              else out.push(rec);
+            }
+          }
+        } catch (e) { return reject(e); }
+        try { if (!process.env.FRC_KEEP_SHARDS) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+        resolve(out);
+      };
+      for (const { child, outFile, i } of procs) {
+        let shardDone = false;
+        const settle = (errMsg) => {
+          if (shardDone) return; shardDone = true;
+          if (errMsg) {
+            failed.push(errMsg);
+            for (const p of procs) { try { p.child.kill(); } catch { /* ignore */ } }
+          }
+          if (++settled === procs.length) finish();
+        };
+        child.on('error', (e) => settle(`shard ${i}: spawn error ${e.message}`));
+        child.on('close', (code) => {
+          if (code !== 0) settle(`shard ${i}: exit ${code}`);
+          else if (!fs.existsSync(outFile)) settle(`shard ${i}: no output`);
+          else settle(null);
+        });
+      }
+    } catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } reject(e); }
+  });
+}
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.evaluateOnly) { evaluateOnly(...opts.evaluateOnly); return; }
   let releaseLock = () => {};
   try { releaseLock = acquireLock(opts.audit); }
   catch (e) { process.stderr.write(`fast-residue-clean: cannot acquire lock: ${e.message}\n`); process.exit(1); }
@@ -1016,17 +1387,50 @@ function main() {
   ctx.borrowScan = borrowScan;
 
   const results = [];
+  const toEvaluate = [];
+  const preKept = new Map();
   for (const cand of candidates) {
     const err = cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
-    let ev = err
-      ? { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null }
-      : evaluate(cand, ctx);
+    if (err) preKept.set(cand.path, { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null });
+    else toEvaluate.push(cand);
+  }
+  const evaluated = new Map();
+  if (opts.jobs > 1 && toEvaluate.length > 20) {
+    let shardResults;
+    try {
+      shardResults = await runShards(toEvaluate, ctx, opts.jobs);
+    } catch (e) {
+      process.stderr.write(`fast-residue-clean: parallel evaluation failed: ${e.message}\n`);
+      releaseLock(); process.exit(1);
+    }
+    for (const rec of shardResults) {
+      const { path: p, type, verdict, reason, head, remote, blockedBy, ...rest } = rec;
+      evaluated.set(p, { verdict, reason, head: head ?? null, remote: remote ?? null, ...(blockedBy ? { blockedBy } : {}) });
+      void rest; void type;
+    }
+  }
+  for (const cand of toEvaluate) {
+    if (evaluated.has(cand.path)) continue;
+    evaluated.set(cand.path, evaluate(cand, ctx));
+  }
+  for (const cand of candidates) {
+    let ev = preKept.get(cand.path) || evaluated.get(cand.path);
     if (incremental && ev.verdict === 'delete') ev = { ...ev, verdict: 'keep', reason: 'borrow-unchecked' };
     results.push({ ...cand, ...ev });
   }
 
-  // bytes for every item
-  for (const res of results) res.bytes = duBytes(res.path) ?? 0;
+  // bytes for every item (in-process walk; falls back to du on read errors)
+  for (const res of results) res.bytes = fastBytes(res.path) ?? 0;
+
+  // Test scratch dir report (list-only; nothing in this run deletes these).
+  let testTemp = [];
+  if (opts.testTempOut) {
+    testTemp = collectTestTemp(opts.root, found, realStartedAt);
+    try {
+      const lines = testTemp.map((r) => JSON.stringify(r));
+      fs.writeFileSync(opts.testTempOut, lines.length ? lines.join('\n') + '\n' : '');
+    } catch (e) { process.stderr.write(`fast-residue-clean: cannot write --test-temp-out: ${e.message}\n`); releaseLock(); process.exit(1); }
+  }
 
   if (opts.listOut) {
     try {
@@ -1081,9 +1485,10 @@ function main() {
       if (fresh.scanErrors.some((e) => e.global)) break;
       if (scanErrorFor(res, fresh.scanErrors)) { failed++; continue; }
       // Every gate runs again right before this item is removed. The
-      // remote check must be live: drop the first-pass ls-remote cache
-      // so a remote that moved since the scan is seen fresh.
-      lsRemoteCache.clear();
+      // remote check must be live: drop the first-pass caches (ls-remote
+      // and the origin/resolve/head memo) so a remote that moved since the
+      // scan is seen fresh.
+      clearLiveCaches();
       const again = evaluate(res, ctx);
       if (again.verdict !== 'delete' || again.head !== res.head) { failed++; continue; }
       const bytes = duBytes(res.path);
@@ -1122,6 +1527,7 @@ function main() {
     borrowScanMs: borrowScan.durationMs,
     borrowRescans,
     foreignProcsSkipped: foreignProcs.skipped.size,
+    testTemp: testTemp.length,
     ...(incremental ? { incremental: true, elapsedMs: Date.now() - realStartedAt } : {}),
   };
   if (opts.delete && opts.audit && !auditBlocked) {
@@ -1134,5 +1540,5 @@ function main() {
 
 // Running the script directly is unchanged: main() runs. Requiring it as a
 // module (node --test) exposes the helpers below without starting a run.
-if (require.main === module) main();
-module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted };
+if (require.main === module) main().catch((e) => { process.stderr.write(`fast-residue-clean: ${e && e.message ? e.message : e}\n`); process.exit(1); });
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches };

@@ -161,7 +161,10 @@ const CLOUD_STOP_RUNNERS = new Set([...Object.keys(CLOUD_STOP_VENDORS), 'cc-shim
 const CLOUD_STOP_FALLBACK_LOCAL = ['local:qwen4-a3b@qwen_local', 'local:glm@glm_local'];
 
 function isLocalDestination({ runner, model, endpoint, env }) {
-  const ep = String(endpoint || '').trim();
+  let ep = String(endpoint || '').trim();
+  // cc-shim with no --endpoint sends to ANTHROPIC_BASE_URL: judge that
+  // actual destination here so every caller (incl. engineScope) agrees.
+  if (!ep && runner === 'cc-shim') ep = String((env || process.env).ANTHROPIC_BASE_URL || '').trim();
   if (!ep) return false;
   // Vendor CLIs (kimi / opencode / qoderclicn) do not route through the
   // endpoint-routed local endpoints: an endpoint name never proves a vendor
@@ -169,17 +172,18 @@ function isLocalDestination({ runner, model, endpoint, env }) {
   if (CLOUD_STOP_VENDORS[runner]) return false;
   try {
     const pl = require('./published-local');
-    if (pl.isInCodeLocalEndpoint(ep)) return true;
     const parsed = (url) => {
       const p = typeof url === 'string' && url ? pl.parseBaseUrl(url) : null;
       return Boolean(p && p.host && (pl.isPrivateHost(p.host) || pl.isLoopbackHost(p.host)));
     };
     if (/^https?:\/\//i.test(ep)) return parsed(ep);
-    // Endpoint name: judge the address it actually resolves to (resolver /
-    // host override), never the name alone.
-    if (parsed(pl.resolveEndpointAddress(ep, env || process.env))) return true;
+    // Endpoint name: a host override is the address the host ACTUALLY
+    // sends to, so it decides first — a public override must fail closed
+    // even over a local endpoint name.
     const override = pl.hostOverrideUrl(ep, env || process.env);
-    if (override && parsed(override.url)) return true;
+    if (override) return parsed(override.url);
+    if (pl.isInCodeLocalEndpoint(ep)) return true;
+    return parsed(pl.resolveEndpointAddress(ep, env || process.env));
   } catch { /* unreadable local registry: no local proof */ }
   return false;
 }

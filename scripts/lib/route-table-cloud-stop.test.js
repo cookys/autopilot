@@ -48,3 +48,18 @@ test('engineScope records an explicit remote destination as cloud for any runner
   assert.equal(engineScope({ runner: 'codex', model: 'gpt-5', endpoint: 'https://api.openai.com/v1' }, ENV), 'cloud');
   assert.equal(engineScope({ runner: 'codex', model: 'gpt-5', endpoint: 'http://127.0.0.1:8080/v1' }, ENV), 'local');
 });
+
+test('cc-shim without endpoint judges ANTHROPIC_BASE_URL centrally', () => {
+  const localEnv = { ...ENV, ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080/v1' };
+  const cloudEnv = { ...ENV, ANTHROPIC_BASE_URL: 'https://api.z.ai/v1' };
+  assert.equal(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: '' }, localEnv), '');
+  assert.equal(engineScope({ runner: 'cc-shim', model: 'glm-5.1', endpoint: '' }, localEnv), 'local');
+  assert.match(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: '' }, cloudEnv), /雲端停派/);
+  assert.equal(engineScope({ runner: 'cc-shim', model: 'glm-5.1', endpoint: '' }, cloudEnv), 'cloud');
+});
+
+test('public host override fails closed over a local endpoint name', () => {
+  const overrideEnv = { ...ENV, AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'https://api.z.ai/v1' };
+  assert.match(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'glm_local' }, overrideEnv), /雲端停派/);
+  assert.equal(engineScope({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'glm_local' }, overrideEnv), 'cloud');
+});

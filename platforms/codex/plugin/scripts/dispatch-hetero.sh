@@ -6530,7 +6530,10 @@ sandbox_setup() {
       # outside $HOME, or when a canonical entry was seen earlier. Only the
       # alias path itself must be under $HOME; the target may live anywhere
       # except "/" (already visible read-only via the base root bind).
-      if [ "$_mh_pd" != "$_mh_pd_real" ] && [ "$_mh_pd_real" != "/" ] \
+      # Only a real symlink is an alias. A non-canonical spelling of the same
+      # directory ($WT/, $WT/., $HOME/x/../wt) is not: binding it read-only
+      # would cover the writable WT/SANDBOX_TMP bind below.
+      if [ "$_mh_pd" != "$_mh_pd_real" ] && [ -L "$_mh_pd" ] && [ "$_mh_pd_real" != "/" ] \
         && [ "$_mh_pd_real" != "$_home_real" ]; then
         # A target at or above $HOME would re-expose the whole real home
         # (~/tools -> $HOME, or -> its parent) through the alias: never bind it.
@@ -6633,7 +6636,8 @@ sandbox_setup() {
           _mh_bin_ok=1
           case "$_home_real" in "$_mh_gbin_real"/*) _mh_bin_ok=0 ;; esac
           if [ "$_mh_bin_ok" -eq 1 ] && [ -n "$_mh_gbin_real" ] && [ -d "$_mh_gbin_real" ] \
-            && [ "$_mh_gbin_real" != "/" ] && [ "$_mh_gbin_real" != "$_home_real" ]; then
+            && [ "$_mh_gbin_real" != "/" ] && [ "$_mh_gbin_real" != "$_home_real" ] \
+            && [ "$_mh_gbin_real" != "$_home_real/.grok" ]; then
             SANDBOX_ARGV+=(--ro-bind "$_mh_gbin_real" "$_home_real/.grok/bin")
           fi
         fi

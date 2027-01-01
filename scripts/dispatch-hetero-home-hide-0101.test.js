@@ -493,6 +493,30 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   assert.ok(pairs(argv, '--ro-bind').some(p => p.src === outside && p.dst === path.join(home, '.grok', 'bin')), 'symlinked .grok/bin re-bound at resolved target');
 });
 
+test('non-canonical PATH spellings of the worktree get no read-only alias bind', () => {
+  for (const spelling of ['slash', 'dot']) {
+    const root = fs.realpathSync(mkTestTmp('home-hide-wt-spelling-'));
+    const home = fakeHome(root, 'agy');
+    const wt = path.join(home, 'worktree'); fs.mkdirSync(wt, { recursive: true });
+    const pathEntry = spelling === 'slash' ? `${wt}/` : `${wt}/.`;
+    const argvFile = path.join(root, 'argv');
+    const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(pathEntry)}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+    const r = runBash(script);
+    assert.equal(r.status, 0, r.stderr);
+    const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+    assert.ok(!pairs(argv, '--ro-bind').some(p => p.src === wt), `${spelling}: no ro-bind over the writable WT bind`);
+    assert.ok(pairs(argv, '--bind').some(p => p.src === wt && p.dst === wt), `${spelling}: WT still writable-bound`);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('grok .grok parent symlink: no named files copied from outside $HOME', () => {
   const root = fs.realpathSync(mkTestTmp('home-hide-grok-parent-'));
   const home = fakeHome(root, 'grok');

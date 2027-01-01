@@ -18,12 +18,14 @@
 //                           for this class (its reasons list only names true exclusions
 //                           of pickable rows); the round names it on stderr.
 //   3. not_dispatchable     the 不可派 marker (dispatch-skip.js marked()).
-//   4. waiting_on           a typed wait on a NON-queued row (a queued ticket's wait was
+//   4. snoozed              a NON-manual row whose snoozed_until_ms is still in the future
+//                           (waitDone reads the same field to keep a typed wait alive).
+//   5. waiting_on           a typed wait on a NON-queued row (a queued ticket's wait was
 //                           already cleared by task_requeue), and a go: / card: wait on any row.
-//   5. queue_claimed        a `queued` row the queue has already claimed.
-//   6. pinned_to_other_seat the ticket's to/assignee names another seat.
-//   7. no_title / escalation_template / wait_expired / last_fail — title & history classes.
-//   8. pickSkip             refill-pick-skip.js: size_requires_plan, then self_opened_recent.
+//   6. queue_claimed        a `queued` row the queue has already claimed.
+//   7. pinned_to_other_seat the ticket's to/assignee names another seat.
+//   8. no_title / escalation_template / wait_expired / last_fail — title & history classes.
+//   9. pickSkip             refill-pick-skip.js: size_requires_plan, then self_opened_recent.
 // Callers keep the two history classes that sit ABOVE this verdict — stuck_repeat_failure
 // (the failures ledger) and the id/excluded pre-filters — because they are not properties
 // of the row alone.
@@ -34,10 +36,10 @@
 // `detail` for no_refill_optin (the WHY: refill_ok_unmarked / refill_ok_false /
 // refill_ok_non_boolean / refill_optin_unavailable, plus the unmarked-only scope's
 // unmarked_size / unmarked_repo / unmarked_seat_progress refusals — Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C),
-// `detail` for human_only (WHICH class matched: the three human-only classes
-// display_or_clock / branch_or_worktree_delete / hetero_offload_title —
-// Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174 — plus, on UNMARKED rows only, the five
-// unmarked-only categories guard_change / operator_or_pm_ruling /
+// `detail` for human_only (WHICH class matched: the four human-only classes
+// display_or_clock / branch_or_worktree_delete / hetero_offload_title /
+// test_ticket_title — Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174 — plus, on UNMARKED rows only,
+// the five unmarked-only categories guard_change / operator_or_pm_ruling /
 // permission_or_consent / token_or_login / data_delete), and
 // `skip` (the raw refillPickSkip object) for formatters that render from it.
 // The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
@@ -184,6 +186,10 @@ function eligibilityVerdict(row, ctx) {
     if (!held) return { ok: false, reason: 'state_not_pickable', state }
   }
   if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
+  // A snooze that has not expired yet holds a NON-manual pick (waitDone reads the same field to
+  // keep a typed wait alive through the snooze); a manual pick is never snooze-held. The clock
+  // reads exactly as waitDone's does.
+  if (!c.manual && typeof row.snoozed_until_ms === 'number' && row.snoozed_until_ms > (Number.isFinite(c.nowMs) ? c.nowMs : Date.now())) return { ok: false, reason: 'snoozed' }
   // Queueing clears a wait, except go: / card: — only the release or the ruling does.
   if (hasWait(row.waiting_on) && (state !== 'queued' || isReleaseWait(row.waiting_on))) {
     const wi = waitIdle(row, c)

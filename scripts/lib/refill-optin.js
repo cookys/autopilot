@@ -36,13 +36,14 @@ const path = require('path')
 // rotation (金鑰/憑證) both touch the running service, so both refuse (01MATKAC9X5G9PBB9PMWDXQ44C).
 const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線上', '重啟', '金鑰', '憑證']
 
-// ---- the three human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -------------------------------
-// The ONE non-auto-dispatch judgment (nonAutoDispatchKind below) recognises three more classes on
+// ---- the four human-only kinds (Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174) -------------------------------
+// The ONE non-auto-dispatch judgment (nonAutoDispatchKind below) recognises four more classes on
 // the SAME text pass — no second check, no second gate. Each hit is named on the verdict's
 // `detail` so the operator sees WHICH class refused:
 //   display_or_clock           改顯示卡 / 處理器時脈 — hardware or its clock/voltage setting
 //   branch_or_worktree_delete  刪分支 / 刪工作樹
 //   hetero_offload_title       標題以 hetero offload 開頭
+//   test_ticket_title          標題明確寫測試單不用做 — title only, never the body
 // The hardware and delete classes are LINE-scoped and exclusion-guarded: a mention is not a
 // request. 「修時脈顯示的錯字」 carries 時脈 but asks for a text fix, and a line about reading a
 // branch back carries 分支 but deletes nothing — both stay pickable.
@@ -58,6 +59,20 @@ const TEXT_FIX_RE = /(錯字|錯別字|typo|文案|字卡|拼寫|spelling|錯譯
 const DELETE_RE = /(刪|移除|清除|清掉|去除|delete|remove|prune|\bdrop\b|(?:^|\s)rm\s+-)/i
 const BRANCH_OBJECT_RE = /(分支|branch|工作樹|worktree|work\s?tree)/i
 const HETERO_OFFLOAD_TITLE_RE = /^\s*hetero[\s_-]+offload\b/i
+// A title that explicitly says the ticket is a test ticket and must not be worked: 測試單 also
+// accepts 測試票, and 不用做 also accepts 不需做 / 不需要做 / 不要做 / 請勿做 / 勿做. The title may
+// carry the `[title: ` wrapper prefix and a trailing `]`. Exactly three shapes count, nothing else
+// is skipped, and the body / progress / done_when are never consulted:
+//   1. a bracketed marker at the START — the separator inside the brackets is optional — anything may follow;
+//   2. the same bracketed marker at the END — only the wrapper `]` and whitespace may follow it;
+//   3. a BARE marker at the START — the separator between the two halves must be one of ，,、；;,
+//      and after it only the end, trailing whitespace, the full stop 。 or the wrapper `]` may follow.
+const TEST_TICKET_NO_WORK = String.raw`(?:不用做|不需做|不需要做|不要做|請勿做|勿做)`
+const TEST_TICKET_MARK = String.raw`測試[單票]\s*[，,、；;]?\s*${TEST_TICKET_NO_WORK}`
+const TEST_TICKET_BRACKETED = String.raw`(?:（${TEST_TICKET_MARK}）|\(${TEST_TICKET_MARK}\)|【${TEST_TICKET_MARK}】|\[${TEST_TICKET_MARK}\])`
+// The wrapper `]` is accepted only when the `[title: ` prefix opened it.
+const testTicketShapes = (close) => String.raw`(?:${TEST_TICKET_BRACKETED}|.*${TEST_TICKET_BRACKETED}\s*${close}$|測試[單票][ \t]*[，,、；;][ \t]*${TEST_TICKET_NO_WORK}\s*。?\s*${close}$)`
+const TEST_TICKET_TITLE_RE = new RegExp(String.raw`^(?:\[title:\s*${testTicketShapes(String.raw`\]?\s*`)}|(?!\[title:)${testTicketShapes('')})`)
 
 // Whether a row opts in. `list` is the parsed list map (id -> 'yes'|'no'|undefined)
 // or null when the list could not be read / is absent. Returns true only on a
@@ -243,14 +258,16 @@ function isLiveService(row) {
   return LIVE_SERVICE_KEYWORDS.some((kw) => text.includes(kw))
 }
 
-// Which of the three human-only classes a row's text names, or null. PURE: one text pass,
+// Which of the four human-only classes a row's text names, or null. PURE: one text pass,
 // clause by clause, so a clause about WORDS (錯字/typo/文案/文件) never reads as a hardware request
 // and a line that only reads a branch back never reads as a delete. The title prefix is its
-// own class and is checked on the title alone (outer and nested task), never on the body.
+// own class and is checked on the title alone (outer and nested task), never on the body;
+// test_ticket_title follows the same title-only rule.
 function humanOnlyKind(row) {
   if (!row || typeof row !== 'object') return null
   const titleOf = (r) => String((r && (r.title ?? (r.task && r.task.title))) || '')
   if (HETERO_OFFLOAD_TITLE_RE.test(titleOf(row)) || HETERO_OFFLOAD_TITLE_RE.test(titleOf(row.task))) return 'hetero_offload_title'
+  if (TEST_TICKET_TITLE_RE.test(titleOf(row)) || TEST_TICKET_TITLE_RE.test(titleOf(row.task))) return 'test_ticket_title'
   const lines = liveServiceText(row).split('\n')
   for (const line of lines) {
     // Clauses that ask for a text fix drop out; the rest of the line still counts.
@@ -395,6 +412,7 @@ function isAutoOpenDenied(row, shown) {
 module.exports = {
   LIVE_SERVICE_KEYWORDS,
   HETERO_OFFLOAD_TITLE_RE,
+  TEST_TICKET_TITLE_RE,
   AUTO_OPEN_REPOS,
   AUTO_OPEN_SIZES,
   isRefillOptedIn,

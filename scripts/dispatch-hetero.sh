@@ -6512,7 +6512,7 @@ sandbox_setup() {
   #     (chmod 600 after copy) and ro-binds the real .grok/bin (binary location) on top
   #     of the copy; every other .grok entry stays masked.
   if [ "$_runner_home_mask" -eq 1 ]; then
-    local _mh_wt_real _mh_st_real _mh_pd _mh_pd_real _mh_pd_seen _mh_rpd
+    local _mh_wt_real _mh_st_real _mh_pd _mh_pd_real _mh_pd_seen _mh_rpd _mh_alias_ok
     local -a _mh_path_dirs=()
     local -a _mh_rebound=()
     local -a _mh_alias_rebound=()
@@ -6530,19 +6530,26 @@ sandbox_setup() {
       # outside $HOME, or when a canonical entry was seen earlier. Only the
       # alias path itself must be under $HOME; the target may live anywhere
       # except "/" (already visible read-only via the base root bind).
-      if [ "$_mh_pd" != "$_mh_pd_real" ] && [ "$_mh_pd_real" != "/" ]; then
-        case "$_mh_pd" in
-          "$_home_real"/*)
-            _mh_pd_seen=0
-            for _mh_rpd in "${_mh_alias_rebound[@]+"${_mh_alias_rebound[@]}"}"; do
-              [ "$_mh_rpd" = "$_mh_pd" ] && { _mh_pd_seen=1; break; }
-            done
-            if [ "$_mh_pd_seen" -eq 0 ]; then
-              _mh_alias_rebound+=("$_mh_pd")
-              SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd")
-            fi
-            ;;
-        esac
+      if [ "$_mh_pd" != "$_mh_pd_real" ] && [ "$_mh_pd_real" != "/" ] \
+        && [ "$_mh_pd_real" != "$_home_real" ]; then
+        # A target at or above $HOME would re-expose the whole real home
+        # (~/tools -> $HOME, or -> its parent) through the alias: never bind it.
+        _mh_alias_ok=1
+        case "$_home_real" in "$_mh_pd_real"/*) _mh_alias_ok=0 ;; esac
+        if [ "$_mh_alias_ok" -eq 1 ]; then
+          case "$_mh_pd" in
+            "$_home_real"/*)
+              _mh_pd_seen=0
+              for _mh_rpd in "${_mh_alias_rebound[@]+"${_mh_alias_rebound[@]}"}"; do
+                [ "$_mh_rpd" = "$_mh_pd" ] && { _mh_pd_seen=1; break; }
+              done
+              if [ "$_mh_pd_seen" -eq 0 ]; then
+                _mh_alias_rebound+=("$_mh_pd")
+                SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd")
+              fi
+              ;;
+          esac
+        fi
       fi
       # Canonical re-bind: strictly under the resolved HOME (HOME itself never
       # re-enters, nothing outside does).

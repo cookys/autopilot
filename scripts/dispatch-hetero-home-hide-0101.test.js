@@ -430,6 +430,30 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   assert.ok(argv.lastIndexOf(wt) > argv.indexOf('--ro-bind', argv.indexOf(path.join(home, 'tools'))), 'final WT bind comes after the ancestor ro-bind');
 });
 
+test('PATH alias pointing at $HOME or its ancestor is never bound (would unmask home)', () => {
+  for (const target of ['home', 'parent']) {
+    const root = fs.realpathSync(mkTestTmp('home-hide-path-leak-'));
+    const home = fakeHome(root, 'agy');
+    const alias = path.join(home, 'tools');
+    fs.symlinkSync(target === 'home' ? home : path.dirname(home), alias);
+    const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+    const argvFile = path.join(root, 'argv');
+    const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(alias)}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+    const r = runBash(script);
+    assert.equal(r.status, 0, r.stderr);
+    const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+    assert.ok(!pairs(argv, '--ro-bind').some(p => p.dst === alias), `${target}: alias must not be bound`);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('grok .grok parent symlink: no named files copied from outside $HOME', () => {
   const root = fs.realpathSync(mkTestTmp('home-hide-grok-parent-'));
   const home = fakeHome(root, 'grok');
@@ -598,7 +622,10 @@ test('live: masked home hides probes, login copies and PATH dir work, real login
 mapfile -d '' -t A < ${sq(c.argvFile)}
 "\${A[@]}" sh -c ${sq(probeCmd.join('\n'))}
 `;
-    const r = runBash(script, { WT: c.wt, HOME: c.home });
+    // The bwrap argv carries --setenv PATH from the setup PATH; pass the same
+    // fixture PATH to the outer process too so the probe does not depend on
+    // which variable the harness happens to read.
+    const r = runBash(script, { WT: c.wt, HOME: c.home, PATH: `${c.homeBin}:${process.env.PATH}` });
     assert.equal(r.status, 0, `${runner}: live probe failed: ${r.stderr}`);
     const marks = (/MARKS:(.*)/.exec(r.stdout) || [, ''])[1];
     for (const m of p.must) assert.ok(marks.includes(m), `${runner}: missing ${m} (marks:${marks})`);

@@ -93,6 +93,43 @@ test('requestAfterHandoff default argv is seat clear', () => {
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+function compactedUnsureCall(fleet, extra) {
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS;
+  process.env.FLEET_ADDRESS = addr;
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const state = { lastContext: 30000, landFire: { t2: { at: 1000, thr: 150000 } }, clearUnknown: { at: Date.now(), fireAt: 1000, count: 1 } };
+  try {
+    const out = requestAfterHandoff({
+      tier: 't2', sid: 'sid1', state, stateDir, config: { autoRestart: true },
+      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+      ...extra,
+    });
+    return { out, state };
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+  }
+}
+
+test('unsure resend after compaction below thr still sends seat clear', () => {
+  const fleet = fakeFleet();
+  try {
+    const r = compactedUnsureCall(fleet);
+    assert.equal(r.out.outcome, 'requested');
+    assert.ok(fleet.argv().some((a) => a[0] === 'seat' && a[1] === 'clear'), JSON.stringify(fleet.argv()));
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('unsure resend after compaction still defers on running background work', () => {
+  const fleet = fakeFleet();
+  try {
+    const r = compactedUnsureCall(fleet, { payload: { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] } });
+    assert.equal(r.out.outcome, 'deferred');
+    assert.deepEqual(fleet.argv(), []);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
 test('requestAfterHandoff auto_action restart sends the original restart command', () => {
   const fleet = fakeFleet();
   try {

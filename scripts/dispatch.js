@@ -310,7 +310,10 @@ function fingerprint(wt) {
 const remoteTask = logText => (logText.match(/^dispatch-hetero: offload: dispatched to \S+ as task (\S+)/m) || [])[1] || '';
 async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
-  if (engine.local) args.push('--sandbox', 'bwrap');
+  // One set check for every sandboxed seat (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K):
+  // the local implementer seat plus the four remote engines. The rail's host-root
+  // bwrap arm masks $HOME for codex/grok/agy/cursor; cc-shim seats carry their own.
+  if (engine.local || ['codex', 'grok', 'agy', 'cursor'].includes(engine.runner)) args.push('--sandbox', 'bwrap');
   if (engine.endpoint) args.push('--endpoint', engine.endpoint);
   if (engine.effort) args.push('--effort', engine.effort);
   args.push('--model', engine.model, '--fleet-task', o.id, ...(o.size === 'unknown' ? [] : ['--size', o.size]), '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');

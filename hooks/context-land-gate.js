@@ -27,7 +27,8 @@
  * A session with no fleet seat keeps the file-mtime check below.
  * Handoff file candidates: the path the checklist names ($XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md, else
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
- * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
+ * A recorded fire stays pending until `done` is set, even if a compaction dropped `lastContext` below the
+ * threshold recorded at the fire; usage alone never drops or rejects a pending fire.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
  * A retried Stop (`stop_hook_active`) never prompts; it still clears when the handoff is already written.
  * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
@@ -474,20 +475,9 @@ function main() {
     const retried = payload.stop_hook_active === true;
     if (retried && st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
     const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
-    // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
-    // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
-    // seat at 21% writing a handoff) is dropped: no prompt.
-    const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
-    let dropped = false;
-    if (fires) {
-      for (const t of TIERS) {
-        const f = fires[t];
-        if (!f || f.done === true) continue;
-        const thr = Number.isFinite(f.thr) ? f.thr : cfg[t];
-        if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
-      }
-      if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
-    }
+    // Pending is decided only by the recorded fire: `done !== true`. A compaction may have dropped
+    // st.lastContext below the fire's threshold since the fire was recorded; that must not delete the
+    // fire or suppress the handoff/clear evaluation below.
     const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
     // Cheap early return: nothing pending and no landing skill means no candidate
     // paths, no seat resolution and no store read. The .fires writeback in the

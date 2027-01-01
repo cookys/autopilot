@@ -371,6 +371,34 @@ test('auto restart: landed + enabled sends pause + clear + resume, a second land
   } finally { rm(t.sb); }
 });
 
+test('compacted fire: lastContext below thr after compaction still lands and clears', () => {
+  const t = restartSandbox();
+  try {
+    writeState(t.sb, 'compacted', { calls: 1, lastContext: 30000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0, done: false } } });
+    const r = stop(t.sb, 'compacted', t.env);
+    assert.strictEqual(r.status, 0);
+    assert.ok(t.argv().some((l) => /^seat clear /.test(l)), `compacted fire must clear, got ${JSON.stringify(t.argv())}`);
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'compacted.json'), 'utf8'));
+    assert.strictEqual(st.autoRestart.outcome, 'requested');
+    assert.strictEqual(st.landFire.t2.done, true, 'fire closed only by the landed clear, not deleted by usage');
+  } finally { rm(t.sb); }
+});
+
+test('compacted fire with running background work still defers, not clears', () => {
+  const t = restartSandbox();
+  try {
+    writeState(t.sb, 'compacted-bg', { calls: 1, lastContext: 30000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0, done: false } } });
+    const r = stop(t.sb, 'compacted-bg', t.env, { background_tasks: [{ id: 'bg', type: 'shell', status: 'running' }] });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.argv().length, 0, 'background work holds the clear');
+    const st = JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 'compacted-bg.json'), 'utf8'));
+    assert.strictEqual(st.autoRestart.outcome, 'deferred');
+    assert.strictEqual(st.autoRestart.reason, 'background-work');
+    assert.notStrictEqual(st.landFire.t2.done, true, 'deferred fire stays open');
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /compacted-bg skipped: background-work/);
+  } finally { rm(t.sb); }
+});
+
 test('auto restart: disabled and excluded member send nothing', () => {
   const done = (t) => JSON.parse(fs.readFileSync(path.join(t.sb.stateDir, 's1.json'), 'utf8')).landFire.t2.done;
   const off = restartSandbox({ enabled: false });
@@ -984,7 +1012,7 @@ test('courier refused:handoff_stale: fire stays open, 太舊 prompt once per ses
   } finally { rm(t.sb); }
 });
 
-test('an unknown reply is not resent once the context has dropped', () => {
+test('an unknown reply is resent once the context has dropped below the fire threshold', () => {
   const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
   try {
     courierAnswers(t, 'failed:sid_unchanged', 10);
@@ -995,7 +1023,7 @@ test('an unknown reply is not resent once the context has dropped', () => {
     fs.writeFileSync(path.join(t.sb.stateDir, 'low.json'), JSON.stringify(st));
     cooldownPasses(t, 'low');
     t.stopAt('low');
-    assert.strictEqual(clears(t), 1);
+    assert.strictEqual(clears(t), 2, 'compaction below thr does not suppress the unsure resend');
   } finally { rm(t.sb); }
 });
 

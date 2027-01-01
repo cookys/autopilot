@@ -473,10 +473,10 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const survivesClear = handoff && action === 'clear';
     const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear, pastBackground: survivesClear && clearsPastBackground(config, addr) });
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
-    // A reply that may have been a press is resent only for the same trigger, and only while still over its threshold.
+    // A reply that may have been a press is resent only for the same trigger. A compaction may have
+    // dropped lastContext below the fire threshold by then; usage alone never rejects the resend.
     const fire = (state && state.landFire && state.landFire[tier]) || {};
     const unsure = state && state.clearUnknown && state.clearUnknown.fireAt === (fire.at || 0) ? state.clearUnknown : null;
-    if (unsure && Number.isFinite(fire.thr) && Number(state.lastContext) < fire.thr) return remember(state, tier, action, { outcome: 'skip-below-threshold' });
     const fp = fingerprintPath(stateDir, sid);
     const target = fullMemberAddress(addr);
     const args = action === 'restart'

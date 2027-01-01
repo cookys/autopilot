@@ -87,8 +87,9 @@ test('liveProcessUse: unreadable fd / over-cap fd list is unknown, not unused', 
   fs.rmSync(fake, { recursive: true, force: true });
   const fake2 = path.join(SANDBOX, 'fake-proc2-' + Math.random().toString(36).slice(2));
   fs.mkdirSync(path.join(fake2, '998', 'fd'), { recursive: true });
-  fs.chmodSync(path.join(fake2, '998', 'fd'), 0o000);
-  try { assert.equal(liveProcessUse(target, fake2).value, null); } finally { fs.chmodSync(path.join(fake2, '998', 'fd'), 0o755); fs.rmSync(fake2, { recursive: true, force: true }); }
+  const origReaddir = fs.readdirSync;
+  fs.readdirSync = function (p, o) { if (String(p) === path.join(fake2, '998', 'fd')) { const e = new Error('denied'); e.code = 'EACCES'; throw e; } return origReaddir.call(this, p, o); };
+  try { assert.equal(liveProcessUse(target, fake2).value, null); } finally { fs.readdirSync = origReaddir; fs.rmSync(fake2, { recursive: true, force: true }); }
 });
 
 function oldDir(root, name, now) {
@@ -101,6 +102,7 @@ test('--root: recent descendant keeps dir idle-false; live/unknown proc keeps st
   const root = path.join(SANDBOX, 'root-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
   const p1 = oldDir(root, 'old-desc', now);
   fs.writeFileSync(path.join(p1, 'out.txt'), 'recent\n'); // descendant mtime = now
+  const oldDate = new Date(now - 3 * 24 * 60 * 60 * 1000); fs.utimesSync(p1, oldDate, oldDate); // parent old again: descendant must decide
   const p2 = oldDir(root, 'old-live', now);
   const child = spawn('sleep', ['30'], { cwd: p2, stdio: 'ignore', detached: true });
   try {
@@ -115,6 +117,17 @@ test('--root: recent descendant keeps dir idle-false; live/unknown proc keeps st
   const p3 = oldDir(root2, 'old-idle', now);
   const emptyProc = path.join(SANDBOX, 'empty-proc2'); fs.mkdirSync(emptyProc, { recursive: true });
   assert.equal(scanTmpRoot({ root: root2, now, procRoot: emptyProc }).entries.find((e) => e.path === p3).verdict, 'stale_candidate');
+  // Unreadable subtree -> age unknown, kept (not stale_candidate).
+  const root3 = path.join(SANDBOX, 'root3-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root3, { recursive: true });
+  const p4 = oldDir(root3, 'old-hidden', now);
+  const sub = path.join(p4, 'sub'); fs.mkdirSync(sub); fs.writeFileSync(path.join(sub, 'fresh.txt'), 'x\n');
+  fs.utimesSync(p4, oldDate, oldDate);
+  const origReaddir2 = fs.readdirSync;
+  fs.readdirSync = function (p, o) { if (String(p) === sub) { const e = new Error('denied'); e.code = 'EACCES'; throw e; } return origReaddir2.call(this, p, o); };
+  try {
+    const e4 = scanTmpRoot({ root: root3, now, procRoot: emptyProc }).entries.find((e) => e.path === p4);
+    assert.equal(e4.verdict, 'kept'); assert.equal(e4.readings.age.value, null); assert.ok(e4.blockers.includes('age_unknown'), JSON.stringify(e4));
+  } finally { fs.readdirSync = origReaddir2; }
 });
 test('main checkout always kept; unreadable proc root is fail-closed unknown', () => {
   const repo = setupRepo();

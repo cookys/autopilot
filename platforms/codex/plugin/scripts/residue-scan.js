@@ -26,9 +26,12 @@ function git(repo, args, opts = {}) {
 function liveProcessUse(target, procRoot = '/proc') {
   const real = (() => { try { return fs.realpathSync(target); } catch { return path.resolve(target); } })();
   const insideLink = (link) => {
-    const clean = String(link).replace(/ \(deleted\)$/, '');
-    try { const r = fs.realpathSync(clean); return r === real || r.startsWith(real + path.sep); }
-    catch { const r = path.resolve(clean); return r === real || r.startsWith(real + path.sep); }
+    const variants = String(link).endsWith(' (deleted)') ? [String(link), String(link).slice(0, -' (deleted)'.length)] : [String(link)];
+    for (const v of variants) {
+      try { const r = fs.realpathSync(v); if (r === real || r.startsWith(real + path.sep)) return true; }
+      catch { const r = path.resolve(v); if (r === real || r.startsWith(real + path.sep)) return true; }
+    }
+    return false;
   };
   let entries;
   try { entries = fs.readdirSync(procRoot); } catch { return { value: null, evidence: `proc root unreadable: ${procRoot}`, error: true }; }
@@ -113,33 +116,37 @@ function scanWorktrees({ repo, integrationRef, procRoot = '/proc', fetch = true,
 function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/proc' }) {
   let names;
   try { names = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { return { root, scanned_at: new Date(now).toISOString(), entries: [], error: String(e.message || e) }; }
-  const latestDescendantMtime = (dir, latest) => {
+  const latestDescendantMtime = (dir, latest, err) => {
     let kids;
-    try { kids = fs.readdirSync(dir, { withFileTypes: true }); } catch { return latest; }
+    try { kids = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { if (e && e.code !== 'ENOENT') err.value = err.value || `descendant scan unreadable: ${dir}: ${e.code}`; return latest; }
     for (const k of kids) {
       const p = path.join(dir, k.name);
-      try { const st = fs.lstatSync(p); if (st.mtimeMs > latest) latest = st.mtimeMs; } catch { continue; }
-      if (k.isDirectory()) latest = latestDescendantMtime(p, latest);
+      try { const st = fs.lstatSync(p); if (st.mtimeMs > latest) latest = st.mtimeMs; }
+      catch (e) { if (e && e.code !== 'ENOENT') err.value = err.value || `descendant stat unreadable: ${p}: ${e.code}`; continue; }
+      if (k.isDirectory()) latest = latestDescendantMtime(p, latest, err);
     }
     return latest;
   };
   const entries = names.filter((d) => d.isDirectory()).map((d) => {
     const p = path.join(root, d.name); let st;
     try { st = fs.lstatSync(p); } catch { return null; }
-    const latest = latestDescendantMtime(p, st.mtimeMs);
+    const scanErr = { value: null };
+    const latest = latestDescendantMtime(p, st.mtimeMs, scanErr);
     const ageMin = Math.floor((now - latest) / 60000);
     const hasGit = fs.existsSync(path.join(p, '.git'));
     const live = liveProcessUse(p, procRoot);
-    const idle = ageMin >= minIdleMin;
+    const idle = !scanErr.value && ageMin >= minIdleMin;
     const verdict = (!hasGit && idle && !st.isSymbolicLink() && live.value === false) ? 'stale_candidate' : 'kept';
     const blockers = [];
     if (hasGit) blockers.push('contains_git');
-    if (!idle) blockers.push('not_idle');
+    if (scanErr.value) blockers.push('age_unknown');
+    else if (!idle) blockers.push('not_idle');
     if (st.isSymbolicLink()) blockers.push('symlink');
     if (live.value === true) blockers.push('in_use');
     else if (live.value === null) blockers.push('use_unknown');
     return { path: p, kind: 'tmp_root', is_symlink: st.isSymbolicLink(), has_git: hasGit,
-      readings: { age: { value: idle, evidence: `${ageMin} min idle incl. descendants (min ${minIdleMin})` },
+      readings: { age: { value: scanErr.value ? null : idle, evidence: scanErr.value || `${ageMin} min idle incl. descendants (min ${minIdleMin})`, ...(scanErr.value ? { error: true } : {}) },
                   symlink: { value: !st.isSymbolicLink(), evidence: st.isSymbolicLink() ? 'symlink' : 'real dir' },
                   contains_git: { value: !hasGit, evidence: hasGit ? 'contains .git; use --repo scan' : 'no .git' },
                   live: { value: live.value, evidence: live.evidence, ...(live.pid ? { pid: live.pid } : {}), ...(live.error ? { error: true } : {}) } },

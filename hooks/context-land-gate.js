@@ -582,7 +582,7 @@ function main() {
     // the turn, and the next Stop re-sends the clear (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
     if (ar.outcome === 'handoff-stale' && !retried && !st.stalePrompted) {
       st.stalePrompted = true;
-      prompt(`交接太舊：席位 ${seatName || '（本席位）'} 的当前對話已先於這份交接結束。請重新寫交接（照最新對話內容）再結束這一輪；交接寫完就結束這一輪，清對話會自動送。這是提示，同一 session 只提示這一次，不會擋你。${gateHint('重新寫交接後再結束 turn', 'autopilot:handoff')}`);
+      prompt(`交接太舊：這份交接比席位 ${seatName || '（本席位）'} 的對話還舊（對話已經往前走）。請重新寫交接（照最新對話內容）再結束這一輪；交接寫完就結束這一輪，清對話會自動送。這是提示，同一 session 只提示這一次，不會擋你。${gateHint('重新寫交接後再結束 turn', 'autopilot:handoff')}`);
     }
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
       || ar.outcome === 'courier-skipped' || ar.outcome === 'handoff-stale' || (ar.outcome === 'unknown' && !ar.final));

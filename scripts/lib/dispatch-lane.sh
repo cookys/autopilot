@@ -187,7 +187,7 @@ dispatch_task_size() {
   local id="${1:-}" out rc
   case "$id" in ""|none) return 0 ;; esac
   command -v node >/dev/null 2>&1 || return 0
-  out="$(timeout 12 node "${BASH_SOURCE[0]%/*}/dispatch-task-size.js" "$id" 2>/dev/null)"
+  out="$(timeout 15 node "${BASH_SOURCE[0]%/*}/dispatch-task-size.js" "$id" 2>/dev/null)"
   rc=$?
   [ "$rc" -eq 0 ] || return 0
   printf '%s' "$out"

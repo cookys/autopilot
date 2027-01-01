@@ -142,7 +142,8 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      first non-zero rc stops the run and IS the verdict. A command whose tests never
 //      started (notRunLine in lib/tip-verify-verdict.js) is named in a `[ctl-gate]
 //      not_run <line>` comment ahead of the verdict; if nothing else failed the verdict
-//      is rc=125, never 0. The ctl reports it as verify_env_error.
+//      is rc=125, never 0. The ctl reports it as verify_env_error. So is a command that
+//      says some of its tests did not run, or ends 127 on a missing program.
 //   5. Answer on the SAME task: the verdict comment `[ctl-gate] rc=<n>` is written
 //      FIRST (the ctl parses exactly that line), then the intake's own terminal
 //      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`,
@@ -175,7 +176,7 @@ const path = require('path');
 const { isLocalEndpointName } = require('./lib/data-class-policy');
 const { localEndpoints } = require('./lib/cn-model-dispatch-gate');
 const modelPool = require('./lib/model-pool');
-const { notRunLine } = require('./lib/tip-verify-verdict');
+const { notRunLine, partialNotRun, missingProgramLine } = require('./lib/tip-verify-verdict');
 
 const ROLE = 'offload-intake';
 const SCHEMA = 1;
@@ -752,8 +753,20 @@ function checkRepoKnown(root, f) {
     ? { desc: `payload base_sha ${f.baseSha}`, has: () => repoHasCommit(root, f.baseSha) }
     : { desc: `payload base ${f.base}`, has: () => repoHasRef(root, f.base) };
   const res = fetchUntilPresent(root, { desc: probe.desc, has: probe.has, repo: f.repo || null });
-  if (res.ok) return { ok: true };
-  return { ok: false, reason: absentReason(probe.desc, res, '') };
+  if (!res.ok) return { ok: false, reason: absentReason(probe.desc, res, '') };
+  if (f.baseSha) fetchForBaseName(root, f.base);
+  return { ok: true };
+}
+
+// The rail is handed the base NAME. A clone can hold base_sha (it sits on another
+// branch) without ever having fetched that name: fetch once. Whatever the outcome,
+// the run goes on and the rail judges the name — this adds no decline.
+function fetchForBaseName(root, base) {
+  if (!base || repoHasRef(root, base)) return;
+  const got = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
+  if (got.rc !== 0) {
+    process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${got.rc}): ${redactCredentials(firstLine(got.err))}\n`);
+  }
 }
 
 // --- payload.repo candidate-clone fallback (dispatch kind only) ------------------
@@ -1316,7 +1329,8 @@ function runGateCommands(wt, f) {
     else if (r.error && r.error.code === 'ENOENT') rc = 127;
     else if (r.error) rc = 1;
     else rc = r.rc;
-    const seen = r.error ? '' : notRunLine(`${r.out || ''}\n${r.err || ''}`);
+    const said = `${r.out || ''}\n${r.err || ''}`;
+    const seen = r.error ? '' : notRunLine(said) || (rc === 0 ? partialNotRun(said, cmd) : missingProgramLine(said, rc, true));
     notRun = rc !== 0 ? seen : notRun || seen;
     if (rc !== 0) {
       const tail = String(r.out || '').split('\n').map((x) => x.trimEnd()).filter(Boolean).slice(-5).join(' | ');

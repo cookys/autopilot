@@ -913,7 +913,7 @@ vg_case() { # vg_case <name> <commands-json> <expected rc> <not_run: yes|no>
   write_task "$s" "$p"
   run_intake "$REPO_KNOWN" "$s" "$s/rail-args.txt"
   local said=no
-  grep -q '^\[ctl-gate\] not_run bwrap: No permissions' "$s/comments.jsonl" && said=yes
+  grep -qE "^\[ctl-gate\] not_run ${5:-bwrap: No permissions}" "$s/comments.jsonl" && said=yes
   if [ "$RC" -eq 0 ] && grep -q "^\[ctl-gate\] rc=$3\$" "$s/comments.jsonl" && [ "$said" = "$4" ]; then
     pass "vg-$1: rc=$3 not_run=$4"
   else
@@ -924,6 +924,11 @@ NS_CMD='echo \"bwrap: No permissions to create a new namespace\"'
 vg_case piped "[\"$NS_CMD | tail -1\",\"true\"]" 125 yes
 vg_case nonzero "[\"$NS_CMD; exit 1\"]" 1 yes
 vg_case later-real-red "[\"$NS_CMD\",\"exit 3\"]" 3 no
+# some tests ran and some did not; a program the gate host does not have
+vg_case partial "[\"echo ok 1 a; $NS_CMD\"]" 125 yes
+vg_case own-skip "[\"echo ok 1 a; echo ok 2 b '#' skip no sandbox; $NS_CMD\"]" 0 no
+vg_case no-program '["no-such-program-xyz"]' 127 yes '.*no-such-program-xyz'
+vg_case red-and-127 '["echo FAIL: real; no-such-program-xyz"]' 127 no '.*no-such-program-xyz'
 
 # ================= (f) ctl gate, unknown repo: declined, nothing executed ==========
 STATE_F="$(new_state f)"
@@ -2822,7 +2827,7 @@ git -C "$G1_SRC" remote add origin "$G1_ORIGIN"
 G1_CLONE="$WORK/g1-clone"
 git clone -q "$G1_ORIGIN" "$G1_CLONE" 2>/dev/null
 printf '%s\n' "$G1_SRC" > "$WORK/push-src"
-printf '%s\n' main > "$WORK/push-ref"
+printf '%s\n' main:develop > "$WORK/push-ref"   # the payload's base is origin/develop
 rm -f "$WORK/pushed-once" "$WORK/git-calls.log"
 STATE_G3="$(new_state g3)"
 write_task "$STATE_G3" "$(g_payload hetero-test-run-g3 "$SHA_G1_SRC")"
@@ -2905,6 +2910,36 @@ if [ "$RC" -eq 2 ] && [ ! -f "$STATE_G6/rail-args.txt" ] && [ "$(git_fetches)" -
 else
   fail "g6: origin is a different repo (rc=$RC fetches=$(git_fetches) comments=$(head -1 "$STATE_G6/comments.jsonl" 2>/dev/null))"
 fi
+
+# ================= (g9) base_sha already here, base NAME not fetched yet ========
+# The sha sits on a branch this clone has; the payload names a branch pushed to origin
+# after the clone. The rail resolves the NAME, so one fetch has to bring it in.
+G9_ORIGIN="$WORK/g9-origin.git"
+G9_SRC="$WORK/g9-src"
+git init -q --bare "$G9_ORIGIN"
+SHA_G9="$(make_repo "$G9_SRC")"
+git -C "$G9_SRC" remote add origin "$G9_ORIGIN"
+git -C "$G9_SRC" push -q origin main 2>/dev/null
+G9_CLONE="$WORK/g9-clone"
+git clone -q "$G9_ORIGIN" "$G9_CLONE" 2>/dev/null
+git -C "$G9_SRC" push -q origin main:late 2>/dev/null
+g9_case() { # g9_case <name> <base-name> <expected-fetches>
+  local s; s="$(new_state "g9-$1")"
+  write_task "$s" "$(g_payload "hetero-test-run-g9-$1" "$SHA_G9" | sed "s|origin/develop|$2|")"
+  rm -f "$WORK/git-calls.log"
+  INTAKE_EXTRA_ENV="PATH=$GITBIN:$PATH" run_intake "$G9_CLONE" "$s" "$s/rail-args.txt"
+  INTAKE_EXTRA_ENV=""
+  G9_FETCHES="$(grep -c ' fetch ' "$WORK/git-calls.log" 2>/dev/null)"
+  if [ "$RC" -eq 0 ] && [ -f "$s/rail-args.txt" ] && [ "${G9_FETCHES:-0}" -eq "$3" ]; then
+    pass "g9-$1: dispatched after $3 fetch(es)"
+  else
+    fail "g9-$1: (rc=$RC fetches=${G9_FETCHES:-0} want=$3 stderr=$(tail -1 "$s/intake-stderr.log" 2>/dev/null))"
+  fi
+}
+g9_case untracked origin/late 1
+check "g9-untracked: the base name resolves when the rail starts" git -C "$G9_CLONE" rev-parse --verify --quiet "origin/late^{commit}"
+g9_case present origin/main 0
+g9_case nowhere origin/never-pushed 1
 
 # ================= (vv) the verification sentence on the ticket and the progress note =====
 vv_case() { # vv_case <name> <rail-doc-json> <expected sentence>

@@ -172,6 +172,66 @@ expect_not_run "wrapper rc=1 only"
 run_case vv-wrapper-green --verify-cmd 'if test -f ok.txt; then echo "$NS"; echo "rc=0 hooks/tests/b.test.sh"; echo "rc=1 hooks/tests/a.test.sh"; exit 1; fi'
 assert_eq "$(jget "$J" status)" "verify_failed" "a wrapper suite that passed means tests ran"
 
+# --- some tests ran and some never did: not verified, with how many ran ---
+DECL='mods: claude is not on PATH; the engine tests did NOT run (set AUTOPILOT_MODS_REAL_CLAUDE or fix PATH)'
+export DECL
+expect_partial() { # <label> <needle>
+  assert_eq "$EXIT" "0" "$1: exits 0"
+  assert_eq "$(jget "$J" status)" "verify_env_error" "$1: status"
+  assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "$1: cause"
+  assert_contains "$(jget "$J" verify_verdict.text)" "$2" "$1: reason"
+  assert_contains "$(jget "$J" verify_verdict.text)" "（已跑 1 題）" "$1: how many ran"
+}
+run_case vv-part-green --verify-cmd 'echo "ok 1 a"; echo "$DECL" >&2'
+expect_partial "rc 0, one part declared not run" "沒驗到：mods: claude is not on PATH"
+run_case vv-part-baseline --verify-cmd 'echo "ok 1 a"; echo "not ok 2 old"; echo "$DECL" >&2; exit 1'
+expect_partial "red as the base, one part declared not run" "沒驗到：mods: claude is not on PATH"
+run_case vv-part-bwrap --verify-cmd 'echo "ok 1 a"; echo "$NS" >&2'
+expect_partial "rc 0, a nested sandbox refused beside a test that ran" "沒驗到：bwrap: No permissions"
+run_case vv-own-skip --verify-cmd 'printf "1..2\nok 1 a\nok 2 b # skip no sandbox\n"; echo "$NS" >&2'
+assert_eq "$(jget "$J" status)" "committed" "a skip the framework reports is not a lost test"
+
+run_case vv-part-dots --verify-cmd ': node --test --test-reporter=dot; echo ".."; echo "$NS" >&2'
+assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "a refused sandbox beside a dot reporter's tests"
+run_case vv-skip-pytest --verify-cmd 'echo "s.                    [100%]"; echo "$NS" >&2'
+assert_eq "$(jget "$J" status)" "committed" "pytest's s marker is its own skip"
+run_case vv-skip-unittest --verify-cmd 'echo "Ran 2 tests in 0.001s"; echo "OK (skipped=1)"; echo "$NS" >&2'
+assert_eq "$(jget "$J" status)" "committed" "unittest's skip count is its own skip"
+GONE="$(node -e 'const l=require(process.argv[1]);process.stdout.write(["bash: line 1: x: command not found","bash: x: command not found","sh: 1: x: not found","sh: x: not found","zsh:1: command not found: x","x: command not found"].filter((t)=>!l.missingProgramLine(t,127,true)).join(","))' "$REPO_ROOT/scripts/lib/tip-verify-verdict.js")"
+assert_eq "$GONE" "" "every shell's command-not-found wording is a missing program"
+
+# --- a missing program is not a red test ---
+run_case vv-no-program --verify-cmd 'if test -f ok.txt; then echo "$DECL" >&2; echo "rc=127 mods/x/run-tests.sh"; exit 1; fi'
+assert_eq "$(jget "$J" status)" "verify_env_error" "declared missing program, base green"
+assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "declared missing program: cause"
+run_case vv-no-program-red --verify-cmd 'if test -f ok.txt; then echo "$DECL" >&2; echo "rc=1 hooks/tests/a.test.sh"; echo "rc=127 mods/x/run-tests.sh"; exit 1; fi'
+assert_eq "$(jget "$J" status)" "verify_failed" "a suite red for another reason stays a failure"
+
+# --- progress dots are tests that ran, with no number ---
+run_case vv-dots-pytest --verify-cmd 'echo "....                                     [100%]"'
+assert_eq "$(jget "$J" verify_verdict.text)" "測試過（題數不明）" "pytest dots"
+run_case vv-dots-node --verify-cmd ': node --test --test-reporter=dot; echo ".."'
+assert_eq "$(jget "$J" verify_verdict.text)" "測試過（題數不明）" "node dot reporter"
+run_case vv-ellipsis --verify-cmd 'test -f ok.txt; echo "..."'
+assert_eq "$(jget "$J" verify_verdict.text)" "只查了語法" "an ellipsis is not a test"
+
+# --- before the worker starts: one line about the commands, never a refusal ---
+NOTE='要補測試指令'
+BRIEF_TEST="$TEST_TMP/prompt-brief-test.txt"
+printf 'edit the tree\n\n## Acceptance\n```bash\ntest -f ok.txt\n./run-tests.sh || true\n```\n' > "$BRIEF_TEST"
+BRIEF_STATIC="$TEST_TMP/prompt-brief-static.txt"
+printf 'edit the tree\n\n## Acceptance\n```bash\ntest -f ok.txt\nbash -n ok.txt || true\ngrep -q "a|b;c" ok.txt || true\n```\n' > "$BRIEF_STATIC"
+CASE_PROMPT="$BRIEF_TEST" run_case vv-note-test
+assert_eq "$(printf '%s\n' "$OUT" | grep -c "$NOTE")" "0" "a brief with a test command: no reminder"
+CASE_PROMPT="$BRIEF_STATIC" run_case vv-note-static
+assert_eq "$(printf '%s\n' "$OUT" | grep -c "^dispatch-hetero: 提醒：驗收指令只有字面或語法檢查，$NOTE")" "1" "static only: reminded once"
+assert_eq "$(jget "$J" status)" "committed" "static only: still dispatched and collected"
+mkdir -p "$SBX/.claude"
+printf '## Test Command\n```bash\ntrue_suite=1 ./run-tests.sh || true\n./run-tests.sh || true\n```\n' > "$SBX/.claude/quality-gate-config.md"
+run_case vv-note-default
+assert_eq "$(printf '%s\n' "$OUT" | grep -c '^dispatch-hetero: 帶上 repo 預設驗收指令：./run-tests.sh || true$')" "1" "the repo default is named"
+rm -rf "$SBX/.claude"
+
 # --- the ticket's closing line: line 1 keeps its grammar, the sentence is line 2 ---
 TICKET_LOG="$TEST_TMP/ticket-fleet.log"
 TICKET_FLEET="$TEST_TMP/ticket-fleet"

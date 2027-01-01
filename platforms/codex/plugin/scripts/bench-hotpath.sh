@@ -15,6 +15,9 @@ while [ $# -gt 0 ]; do
 done
 [ "$stage" = "s0" ] && [ "$selftest" = 1 ] || { echo "usage: bench-hotpath.sh --stage s0 --selftest" >&2; exit 64; }
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 SB="$(mktemp -d "${TMPDIR:-/tmp}/bench-hotpath.XXXXXX")"
 trap 'rm -rf "$SB"' EXIT
 mkdir -p "$SB"/{state,config,run}

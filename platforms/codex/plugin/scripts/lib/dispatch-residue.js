@@ -1196,9 +1196,30 @@ function applyCloseout(repo, input) {
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');
-        } else {
+        } else if (!statusIgnoredClean(worktree).clean) {
+          // Ignored content (e.g. a locally created .env) is invisible to dirtyTree but
+          // `git worktree remove` deletes it with the tree. Keep the worktree.
           worktreeKept = true;
-          reasons.push('closeout_record_only');
+          reasons.push('ignored_content');
+        } else {
+          // The decision wants this worktree gone and every safety leg above cleared, so remove it
+          // here (the closeout owns the removal; a later reaper would never run before the receipt
+          // is read). Non-force: git refuses a dirty tree as a second gate, and the build-junk
+          // excludes mirror dirtyTree so a junk-only tree reads clean the same way the rail does.
+          // The receipt then reports not-kept and the removal is audited; a failed remove keeps
+          // it fail-open with the reason (the closeout's own decision is never downgraded).
+          const junk = buildJunkExcludes(worktree);
+          const rm = git(repo, ['worktree', 'remove', '--', worktree], junk ? { excludesFile: junk } : {});
+          if (rm.status === 0 && !fs.existsSync(worktree)) {
+            worktreeKept = false;
+            try {
+              const { logWorktreeRemoval } = require('./worktree-removal-log');
+              logWorktreeRemoval({ remover: 'dispatch-residue', path: worktree, branch, reason: [...new Set(reasons.filter(Boolean))].join(','), outcome: 'removed' });
+            } catch { /* the audit log never fails the closeout */ }
+          } else {
+            worktreeKept = true;
+            reasons.push(rm.status === 0 ? 'closeout_record_only' : ((rm.stderr || 'worktree_remove_failed').split('\n')[0]));
+          }
         }
       }
     } else if (decision.removeWt) {

@@ -319,8 +319,12 @@ function spawnDetach(argv, opts) {
     if (mode === 'systemd') fail2(`systemd-run --user failed: ${(r.stderr || r.error?.message || '').trim()}`);
   }
   const fd = fs.openSync(log, 'a');
+  // Detached child leaves the caller session tree: scrub caller identity so
+  // any fleet call from the detached command signs as its own process.
+  const childEnv = { ...process.env };
+  for (const k of ['CLAUDE_PID', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID']) delete childEnv[k];
   const child = spawn('setsid', [process.execPath, __filename, ...childArgs],
-    { detached: true, stdio: ['ignore', fd, fd], env: process.env });
+    { detached: true, stdio: ['ignore', fd, fd], env: childEnv });
   fs.closeSync(fd);
   child.unref();
   err(`detached via setsid pid/unit ${child.pid} result ${resultPath}`);

@@ -7,10 +7,11 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 const script = path.resolve(__dirname, '../scripts/open-decision.js');
 let count = 0;
 function run(category, extra = [], kind = 'decide') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opstep-'));
+  const root = mkTestTmp('opstep-');
   const home = path.join(root, 'home'); const repo = path.join(root, 'repo');
   fs.mkdirSync(home); fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q'], { cwd: repo });
@@ -42,7 +43,7 @@ test('short individual step', () => { const r = run('identity', ['--operator-ste
 // Library route (hooks call openDecision() directly, no CLI): the same guard must refuse there (task 01M88ASYJ7).
 const { openDecision } = require('../scripts/open-decision.js');
 function lib(extra) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opstep-lib-'));
+  const root = mkTestTmp('opstep-lib-');
   const repo = path.join(root, 'repo'); fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q'], { cwd: repo });
   process.env.HOME = path.join(root, 'home'); fs.mkdirSync(process.env.HOME);

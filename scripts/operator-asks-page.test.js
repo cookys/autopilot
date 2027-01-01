@@ -1,5 +1,6 @@
 'use strict';
 // scripts/operator-asks-page.test.js — operator asks tracker page. Run: node --test scripts/operator-asks-page.test.js
+require('./lib/test-tmp').isolateTmp('oap-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

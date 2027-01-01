@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { mkTestTmp } = require('../lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, '../seat-unused-tools.js');
 const { bareSkillName, mcpServerFromToolName, applyToSettingsObject, disabledFromSettings, isAccountConfigPath } =
@@ -23,7 +24,7 @@ function run(args, overrides = {}) {
 }
 
 function mkFixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-unused-'));
+  const root = mkTestTmp('seat-unused-');
   const transcripts = path.join(root, 'transcripts');
   const skills = path.join(root, 'skills');
   fs.mkdirSync(path.join(transcripts, 'sub'), { recursive: true });
@@ -105,7 +106,7 @@ test('--apply writes deny + skillOverrides off, preserves other keys, idempotent
 test('--apply refuses account-layer config paths', () => {
   const fakeHome = path.join(os.tmpdir(), 'fake-home-unused');
   const target = path.join(fakeHome, '.claude', 'settings.local.json');
-  const r = run(['--seat', 's', '--transcripts-dir', fs.mkdtempSync(path.join(os.tmpdir(), 'seat-empty-')),
+  const r = run(['--seat', 's', '--transcripts-dir', mkTestTmp('seat-empty-'),
     '--apply', '--settings', target], { HOME: fakeHome, CLAUDE_CONFIG_DIR: path.dirname(target) });
   assert.equal(r.rc, 2);
   assert.match(r.out, /refusing to write account-layer config/);
@@ -181,7 +182,7 @@ test('--apply protects every --account-base and CLAUDE_CONFIG_DIR', () => {
 });
 
 test('isAccountConfigPath combines explicit bases, configDir and home and ignores blanks', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-base-'));
+  const root = mkTestTmp('seat-base-');
   const base = path.join(root, 'account');
   const configDir = path.join(root, 'config');
   const opts = { accountBases: [base], configDir, home: root };
@@ -196,7 +197,7 @@ test('isAccountConfigPath combines explicit bases, configDir and home and ignore
 });
 
 test('without explicit home, HOME does not add account bases', (t) => {
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-home-'));
+  const fakeHome = mkTestTmp('seat-home-');
   const prev = process.env.HOME;
   t.after(() => {
     if (prev === undefined) delete process.env.HOME;
@@ -266,7 +267,7 @@ test('--apply preserves existing file mode and refuses symlinked account path', 
   assert.equal(r.rc, 0, r.out);
   assert.equal(fs.statSync(settings).mode & 0o777, 0o600);
 
-  const fakeHome = path.join(os.tmpdir(), 'fake-home-symlink-unused');
+  const fakeHome = mkTestTmp('fake-home-symlink-');
   fs.rmSync(fakeHome, { recursive: true, force: true });
   fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
   const alias = path.join(fakeHome, 'alias');
@@ -511,7 +512,7 @@ test('restore command shell-escapes both paths (single quote in a legal path)', 
 
 test('unreadable keep-source aborts before --apply instead of counting as no reference', () => {
   const { scanKeepSources } = require('../seat-unused-tools');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-unused-'));
+  const root = mkTestTmp('seat-unused-');
   const refs = path.join(root, 'refs');
   fs.mkdirSync(refs);
   const target = path.join(refs, 'rule.md');

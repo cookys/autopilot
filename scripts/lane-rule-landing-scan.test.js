@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./lib/test-tmp').isolateTmp('lrls-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

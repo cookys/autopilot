@@ -93,6 +93,43 @@ test('requestAfterHandoff default argv is seat clear', () => {
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
+function compactedUnsureCall(fleet, extra) {
+  const addr = 'cookys/testhost/worker--claude';
+  const prev = process.env.FLEET_ADDRESS;
+  process.env.FLEET_ADDRESS = addr;
+  const stateDir = path.join(fleet.dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const state = { lastContext: 30000, landFire: { t2: { at: 1000, thr: 150000 } }, clearUnknown: { at: Date.now(), fireAt: 1000, count: 1 } };
+  try {
+    const out = requestAfterHandoff({
+      tier: 't2', sid: 'sid1', state, stateDir, config: { autoRestart: true },
+      env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+      ...extra,
+    });
+    return { out, state };
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+  }
+}
+
+test('unsure resend after compaction below thr still sends seat clear', () => {
+  const fleet = fakeFleet();
+  try {
+    const r = compactedUnsureCall(fleet);
+    assert.equal(r.out.outcome, 'requested');
+    assert.ok(fleet.argv().some((a) => a[0] === 'seat' && a[1] === 'clear'), JSON.stringify(fleet.argv()));
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('unsure resend after compaction still defers on running background work', () => {
+  const fleet = fakeFleet();
+  try {
+    const r = compactedUnsureCall(fleet, { payload: { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] } });
+    assert.equal(r.out.outcome, 'deferred');
+    assert.deepEqual(fleet.argv(), []);
+  } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
 test('requestAfterHandoff auto_action restart sends the original restart command', () => {
   const fleet = fakeFleet();
   try {
@@ -499,6 +536,76 @@ for (const action of ['clear', 'restart']) {
     assert.equal(result.out.outcome, 'failed');
     assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', action, 'resume']);
     assert.deepEqual(fleet.argv()[2], resume);
+  });
+}
+
+// (a) `refused:handoff_stale` (exit 2): the seat's current conversation is newer than the note the
+// clear would clear. It is a refusal, NOT a failure: outcome 'handoff-stale' with stale: true, no
+// autorestart-*.fail stamp, no cooldown stamp, no gave-up — the handoff-level trip still runs in
+// full (pause + clear + the finally resume) and the next Stop re-sends after the seat refreshes
+// its handoff (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+test('refused:handoff_stale: outcome handoff-stale, no fail stamp, no gave-up, full trip', (t) => {
+  const fleet = fakeFleet();
+  t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+  const bin = path.join(fleet.dir, 'fleet-stale');
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') { process.stdout.write('seat_clear seat=x result=refused:handoff_stale\\n'); process.exit(2); }
+`, { mode: 0o755 });
+  const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+  assert.equal(r.out.outcome, 'handoff-stale');
+  assert.equal(r.out.stale, true);
+  assert.equal(r.out.courier, 'refused:handoff_stale');
+  assert.equal(r.state.autoRestart.gaveUp, undefined, 'no gave-up');
+  assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear', 'resume'], 'pause + clear + the finally resume all in the trip');
+  assert.ok(!fs.readdirSync(path.join(fleet.dir, 'state')).some((f) => f.endsWith('.fail')), 'no autorestart-*.fail stamp');
+  assert.ok(!fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), 'no cooldown stamp: the next Stop re-sends');
+});
+
+// (b) An ETIMEDOUT kills the courier child mid-call: the press may or may not have landed, so the
+// seat's current session is read back before the trip is judged. A DIFFERENT sid means the clear
+// took (requested: clear_sent + cooldown stamp); the same sid or a removed record stays unknown
+// WITHOUT the accepted treatment (no clear_sent, no cooldown stamp, no fail stamp) — the fire
+// stays open for the next Stop. The clear is sent on the waited path with a small
+// AUTOPILOT_CLEAR_TIMEOUT_MS so the hang is measured in milliseconds.
+for (const [mode, expect] of [['moved', 'requested'], ['unchanged', 'unknown'], ['removed', 'unknown']]) {
+  test(`ETIMEDOUT readback: session ${mode} -> outcome ${expect}`, (t) => {
+    const fleet = fakeFleet();
+    t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
+    const stateDir = path.join(fleet.dir, 'state');
+    const sessionFile = path.join(stateDir, 'current-session-worker--claude.json');
+    const bin = path.join(fleet.dir, 'fleet-hang');
+    fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') {
+  const f = ${JSON.stringify(sessionFile)};
+  if (process.env.HANG_MODE === 'moved') fs.writeFileSync(f, JSON.stringify({ sid: 'sid2', at: Date.now() }));
+  else if (process.env.HANG_MODE === 'removed') fs.rmSync(f, { force: true });
+  setTimeout(() => process.exit(0), 3000);
+}
+`, { mode: 0o755 });
+    fs.mkdirSync(stateDir, { recursive: true });
+    // The pre-send check passes: the record still names the triggering sid.
+    fs.writeFileSync(sessionFile, JSON.stringify({ sid: 'sid1', at: Date.now() }));
+    const r = call(fleet, { autoRestart: true }, {
+      waited: true,
+      env: { ...process.env, FLEET_BIN: bin, HANG_MODE: mode, AUTOPILOT_CLEAR_TIMEOUT_MS: '100', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+    });
+    assert.equal(r.out.outcome, expect, JSON.stringify(r.out));
+    const events = rowsOf(fleet.dir).map((x) => x.event);
+    if (mode === 'moved') {
+      assert.equal(r.out.courier, 'timeout:cleared:sid2');
+      assert.ok(events.includes('clear_sent'), `the moved session proves the clear took: ${events}`);
+      assert.ok(fs.existsSync(path.join(stateDir, 'autorestart-worker--claude.stamp')), 'cooldown stamp written (accepted path)');
+    } else {
+      assert.ok(!events.includes('clear_sent'), `no clear_sent: ${events}`);
+      assert.ok(!fs.existsSync(path.join(stateDir, 'autorestart-worker--claude.stamp')), 'no cooldown stamp: retryable on the next Stop');
+      assert.equal(r.state.clearUnknown && r.state.clearUnknown.count, 1, 'tracked as an unknown reply: resent at most once');
+    }
+    assert.ok(!fs.readdirSync(stateDir).some((f) => f.endsWith('.fail')), 'a timeout is never a failure');
+    assert.deepEqual(fleet.argv().map((a) => a[1]), ['pause', 'clear', 'resume']);
   });
 }
 
@@ -1119,4 +1226,27 @@ test('hasRunningBackgroundWork: a running background task defers the clear; a co
   assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'running' }] }, null, {}), 1);
   assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'completed' }] }, null, {}), 0);
   assert.equal(hasRunningBackgroundWork({}, null, {}), 0);
+});
+
+test('clear_with_background_include: the boundary clear (no handoff) and restart still hold shells and subagents', () => {
+  const { requestAtBoundary, clearsPastBackground } = require('./seat-auto-restart.js');
+  const on = { autoRestart: true, autoRestartInclude: ['worker--claude'], clearWithBackgroundInclude: ['worker--claude'] };
+  const fleet = fakeFleet();
+  const prev = process.env.FLEET_ADDRESS;
+  try {
+    for (const row of RUNNING) {
+      assert.equal(call(fleet, { ...on, autoAction: 'restart' }, { payload: { background_tasks: [row] } }).out.outcome, 'deferred', row.type);
+      process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
+      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir: path.join(fleet.dir, 'state'), contextTokens: 150000, payload: { background_tasks: [row] }, config: on, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') } });
+      assert.equal(out.outcome, 'deferred', row.type);
+    }
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(clearsPastBackground(on, 'cookys/testhost/worker--claude'), true);
+    for (const cfg of [{ ...on, clearWithBackgroundInclude: [] }, { ...on, autoRestart: false }, { ...on, machineHandoff: true }]) {
+      assert.equal(clearsPastBackground(cfg, 'cookys/testhost/worker--claude'), false);
+    }
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
 });

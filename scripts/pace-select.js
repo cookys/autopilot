@@ -188,6 +188,7 @@ const USAGE_TEXT = [
   '  --scope S       Work scope; a cn_gate (Chinese-family restricted) seat is a candidate only with --scope mechanical',
   '  --now ISO       Clock for availability windows and seam-day dates (default: now)',
   '  --cn-limit-checked  Caller has already run the CN code-only limit check (e.g. via dispatch-hetero.sh); skip the built-in cn_code_only gate (default: gate on)',
+  '  --no-local      Cloud-only: suppress the local-implementer rescue (used by the cloud fallback, which must not be steered back onto the local seat)',
   '  --json          Emit JSON output (default)',
   '',
 ].join('\n');
@@ -635,6 +636,7 @@ function selectEngine({
   cnRepoBarred: cnRepoBarredHint = null,
   cnLimitChecked = false,
   claudeNativeConfirmed,
+  noLocal = false,
 } = {}) {
   const resolvedEnv = env && typeof env === 'object' ? env : process.env;
   const resolvedPools = pools === undefined ? loadPools() : pools;
@@ -906,15 +908,25 @@ function selectEngine({
     }
     // Rank: the size's local order first (local_first.size_model_order, env size), then
     // the published model-pool list order, then everything else by quota score.
-    const size = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim().toUpperCase();
-    const sizeModels = (
-      table
-      && table.local_first
-      && typeof table.local_first === 'object'
-      && table.local_first.enabled !== false
-      && table.local_first.size_model_order
-      && typeof table.local_first.size_model_order === 'object'
-    ) ? (table.local_first.size_model_order[size] || []) : [];
+    const rawSize = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim();
+    const size = ['XS', 'S', 'M', 'L', 'XL', 'S_compile'].includes(rawSize) ? rawSize : rawSize.toUpperCase();
+    let poolDoc = null;
+    try { poolDoc = require('./lib/model-pool').loadModelPool({ env: resolvedEnv }).doc; } catch { poolDoc = null; }
+    let sizeModels = [];
+    try {
+      const ordered = require('./lib/dispatch-config').orderForSize({ size, env: resolvedEnv, poolDoc });
+      if (ordered && Array.isArray(ordered.order) && ordered.order.length) sizeModels = ordered.order;
+    } catch {}
+    if (!sizeModels.length) {
+      sizeModels = (
+        table
+        && table.local_first
+        && typeof table.local_first === 'object'
+        && table.local_first.enabled !== false
+        && table.local_first.size_model_order
+        && typeof table.local_first.size_model_order === 'object'
+      ) ? (table.local_first.size_model_order[size] || []) : [];
+    }
     const localRankOf = (key) => {
       const hit = localEntries.find(({ entry }) => (entry.key === key));
       if (!hit) return Infinity;
@@ -922,11 +934,7 @@ function selectEngine({
       const idx = sizeModels.indexOf(model);
       return idx >= 0 ? idx : sizeModels.length;
     };
-    let poolList = [];
-    try {
-      const doc = require('./lib/model-pool').loadModelPool({ env: resolvedEnv });
-      poolList = Array.isArray(doc && doc.local_engines) ? doc.local_engines : [];
-    } catch { poolList = []; }
+    let poolList = Array.isArray(poolDoc && poolDoc.local_engines) ? poolDoc.local_engines : [];
     const modelRankOf = (key) => {
       const hit = localEntries.find(({ entry }) => entry.key === key);
       const model = hit ? hit.entry.model : null;
@@ -1451,7 +1459,7 @@ function selectEngine({
     // Local engines rescue a select_failed pick (task 01MASSMV6GZ231ZP3GB69SF3RZ):
     // no quota reading needed, endpoint already probed above. Size order, then the
     // model-pool list, then declaration order.
-    if (role === 'implementer' && localHits.length > 0 && !legacyRoute) {
+    if (role === 'implementer' && localHits.length > 0 && !legacyRoute && !noLocal) {
       const hit = [...localHits].sort((a, b) => (localRank.get(a.key) ?? Infinity) - (localRank.get(b.key) ?? Infinity))[0];
       return {
         engine: hit.key,
@@ -1747,6 +1755,7 @@ function parseArgs(argv) {
     scope: null,
     now: null,
     cnLimitChecked: false,
+    noLocal: false,
     json: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -1769,6 +1778,14 @@ function parseArgs(argv) {
     }
     if (a === '--cn-limit-checked') {
       out.cnLimitChecked = true;
+      continue;
+    }
+    if (a === '--no-local') {
+      // Cloud-only selection: the local-implementer rescue (and the legacy local
+      // admission) is suppressed. Used by dispatch-hetero.sh's cloud fallback, which
+      // has already ruled the local seat out (local_ctx_over / no free slot /
+      // cn_gate_barred) and must not be steered back onto it by the local rescue.
+      out.noLocal = true;
       continue;
     }
     if (a === '--role' || a === '--pace' || a === '--qualified' || a === '--exclude' || a === '--scope' || a === '--now') {
@@ -1986,6 +2003,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
         cnLimitChecked: flags.cnLimitChecked,
         env,
         dispatchCheap,
+        noLocal: flags.noLocal,
       });
       return emitSelection(unknownResult, flags, null, pools, roles, nowDate);
     }
@@ -2016,6 +2034,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
       cnLimitChecked: flags.cnLimitChecked,
       env,
       dispatchCheap,
+      noLocal: flags.noLocal,
     });
   } catch (err) {
     if (flags.dispatch) return emitSelection({ engine: null, reason: 'pace_unknown' }, flags, pace, pools, roles, nowDate);

@@ -1,5 +1,6 @@
 'use strict';
 // node --test scripts/gate-deny-summary.test.js
+require('./lib/test-tmp').isolateTmp('gds-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

@@ -1,4 +1,5 @@
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('cis-');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

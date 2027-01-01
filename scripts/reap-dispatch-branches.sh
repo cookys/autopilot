@@ -24,6 +24,9 @@ self_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/worktree-reap.sh
 . "$self_dir/lib/worktree-reap.sh"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$self_dir/lib/fast-tmp.sh" ] && . "$self_dir/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 command_name="${1:-}"
 case "$command_name" in
   scan|check|reap) shift ;;

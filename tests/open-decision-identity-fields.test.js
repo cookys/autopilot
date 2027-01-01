@@ -9,11 +9,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const test = require('node:test');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const SCRIPT = path.resolve(__dirname, '..', 'scripts', 'open-decision.js');
 
 function makeSandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'od-identity-'));
+  const root = mkTestTmp('od-identity-');
   const home = path.join(root, 'home');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(home, { recursive: true });

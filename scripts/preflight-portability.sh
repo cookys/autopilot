@@ -15,6 +15,9 @@ set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$REPO/scripts/lib/fast-tmp.sh" ] && . "$REPO/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 FAILS=0
 TOTAL=0
 HARD_TOTAL=0

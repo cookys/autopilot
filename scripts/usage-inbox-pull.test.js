@@ -12,9 +12,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const CLI = path.join(__dirname, 'usage-inbox-pull.js');
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'usage-inbox-'));
+const mk = () => mkTestTmp('usage-inbox-');
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
 const SINCE = ['--since', '2026-12-01']; // inside every fixture's window
 const REF_A = 'a'.repeat(64);
@@ -132,7 +133,7 @@ test('first pull: fetched=2, files land under inbox/<host>/, bad_host skipped, c
 });
 
 test('--limit above 50 is capped to fleet recent\'s maximum, not exit 64', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-inbox-pull-'));
+  const dir = mkTestTmp('usage-inbox-pull-');
   const r = pull(['--limit', '200', ...SINCE], dir);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout.trim().split('\n').at(-2), /^summary fetched=2 /);

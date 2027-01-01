@@ -1,5 +1,6 @@
 'use strict';
 // PM ruling 01M8JPXD5Y: a Bash command that starts a cloud Chinese-provider CLI must not carry host facts to it.
+require('../scripts/lib/test-tmp').isolateTmp('ccog-');
 require('../scripts/lib/test-git-env');
 const test = require('node:test');
 const assert = require('node:assert/strict');

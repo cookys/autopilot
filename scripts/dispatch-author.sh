@@ -1699,6 +1699,11 @@ fi
 # PM Console Fleet-Task admission gate (pm-check): REMOVED on PM ruling 2026-12-19
 # (01MA7Q5280E081C83MCY7SBA7E) — pure cost per block stats. Ticket-id resolution below
 # (resolve-parent) is untouched.
+# Cloud stop (01MB8TSM4677F8WTG6DE4C4APH): same destination-based judgment as
+# dispatch-hetero.sh, on the resolved seat, before the CN gate and any spawn.
+_cloud_stop_msg="$(node "$_AUTHOR_SELF_DIR/lib/route-table.js" check-cloud-stop --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-}" 2>&1 >/dev/null)" \
+  || die_precondition "${_cloud_stop_msg:-雲端停派：${RUNNER:-}:${MODEL:-}}"
+unset _cloud_stop_msg
 # d-1dfcf757 / 01M7E2A1: operator-based cloud gate checks endpoint, workdir and brief before spawn.
 _tfg_msg="$(node "$_AUTHOR_SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$RUNNER}" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
@@ -1720,16 +1725,12 @@ CLAUDE_EFFORT_ARG=""
 if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then
   CLAUDE_EFFORT_ARG="$EFFORT"
 elif [ "$EFFORT_EXPLICIT" -eq 0 ] && [ "$RUNNER" = "cc-shim" ]; then
-  # Model-specific defaults for backends whose CLI default is unsupported.
-  case "$MODEL" in
-    qwen-local) CLAUDE_EFFORT_ARG="medium" ;;
-  esac
-  # Endpoint-based default (01MAHB15Z5J0B876MW1Z67MVT2): the qwen_local backend (Qwen 27B)
-  # rejects the CLI's own default effort (high) whatever model spelling named it. This branch
-  # only runs when no effort was explicit, so an explicit --effort is never overridden here.
-  case "$ENDPOINT" in
-    qwen_local) CLAUDE_EFFORT_ARG="medium" ;;
-  esac
+  # Model-specific defaults come from the model table (lib/model-params.js);
+  # an empty result keeps the CLI default. The CLI prints the builtin effort
+  # when the table is unreadable, so qwen-local keeps medium there.
+  _ccshim_effort="$(node "$_AUTHOR_SELF_DIR/lib/model-params.js" effort --model "$MODEL" --endpoint "$ENDPOINT" 2>/dev/null || true)"
+  [ -n "$_ccshim_effort" ] && CLAUDE_EFFORT_ARG="$_ccshim_effort"
+  unset _ccshim_effort
 fi
 # kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
 # config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests
@@ -2396,7 +2397,7 @@ if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
     # from its own runner state — a fallback engine never inherits an attachment it is not
     # allowed to carry.
     KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-author-knowledge-prompt-XX''XX''XX')"
-    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE" "${PROMPT_FILE_ORIG:-}"
     if [ -n "$KL_RESULT_JSON" ]; then KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"; fi
     # Attached text must not leave via the engine's web search or web fetch. 0 on every
     # other path, including a re-dispatch that judges again.
@@ -2706,11 +2707,12 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   [ -z "${LOCAL_LANE:-}" ] || _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
   # x-fleet-seat: the gateway also records which seat is in use. One shared lib
   # call, listed endpoints only (LOCAL_LANE is set exactly when x-lane above was
-  # sent); the lib prints the line or nothing and always exits 0. '' (unknown
-  # seat) -> the header stays byte-identical to the x-lane-only form. The seat
-  # name is not printed, like the lane.
+  # sent); the lib prints the line or nothing (unknown seat: one stderr warning line
+  # naming this entry point plus one record line in the state dir), and always exits
+  # 0. '' (unknown seat) -> the header stays byte-identical to the x-lane-only form.
+  # The seat name is not printed, like the lane.
   if [ -n "${LOCAL_LANE:-}" ]; then
-    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --seat)"
     if [ -n "$_author_lane_seat" ]; then
       _FT_HEADER="${_FT_HEADER}"$'\n'"$_author_lane_seat"
     fi

@@ -20,6 +20,10 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${AUTOPILOT_REVIEW_UNDER_TEST:-$ROOT/scripts/dispatch-review.sh}"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+# Runs BEFORE the trust check below so an untrusted TMPDIR found there is the relocated one.
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 # A TMPDIR whose parent is owned by neither the current user nor root is not a
 # trustworthy scratch base for this test (mktemp under it can pick up another
 # user's stale files); fall back to /tmp for this test file only.

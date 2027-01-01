@@ -124,6 +124,7 @@ function railEnv(sbx, extra) {
     ...extra,
     PATH: `${sbx.bin}:${process.env.PATH}`,
     HOME: sbx.home,
+    TMPDIR: sbx.dir, // the rail keeps log dirs under TMPDIR; without this they land in the host /tmp
     AUTOPILOT_STATE_DIR: sbx.state,
     FLEET_BIN: sbx.fleet,
     AUTOPILOT_FLEET_BIN: sbx.fleet,

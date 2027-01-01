@@ -3,6 +3,20 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "dned-test-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero-next-evidence-due.test.js",
+   "retention_days": 1,
+   "reason": "fixture roots for the next-evidence-due rail test; removed by test.after (age-sweep fallback only)."
+  },
+  {
+   "pattern": "seat-repo-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/dispatch-eligibility.test.js",
+   "retention_days": 1,
+   "reason": "mkdtemp seat-repo fixtures for the unmarked auto-open scope test; removed by the test's after hook (age-sweep fallback only)."
+  },
+  {
    "pattern": "dispatch-hetero-digest-err-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",
@@ -1336,6 +1350,13 @@
    "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "branch-tests-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/branch-test-report.js",
+   "retention_days": 1,
+   "reason": "throwaway clones and private build caches of one branch-only test report; removed in a finally, swept by the next report after a hard kill."
+  },
+  {
    "pattern": "ticket-run-wt-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",
@@ -1691,6 +1712,27 @@
    "owner": "scripts/fast-residue-clean.test.js",
    "retention_days": 1,
    "reason": "Per-run empty fake /proc dir (hermetic FRC_PROC_ROOT default of runClean/runCleanDelete); removed by t.after in the test."
+  },
+  {
+   "pattern": "frc-bytes-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.test.js",
+   "retention_days": 1,
+   "reason": "Per-run small-fixture dir for the fastBytes vs `du -s -B1` agreement test; removed by t.after in the test."
+  },
+  {
+   "pattern": "frc-shards-*",
+   "kind": "scratch",
+   "owner": "scripts/fast-residue-clean.js",
+   "retention_days": 1,
+   "reason": "Per-run shard input/output dir for --jobs parallel evaluation; removed by runShards in all exit paths (success, shard failure, exception)."
+  },
+  {
+   "pattern": "check-js-syntax-test-*",
+   "kind": "scratch",
+   "owner": "scripts/check-js-syntax.test.js",
+   "retention_days": 1,
+   "reason": "Per-test mkdtemp scratch git repos for the check-js-syntax contract suite; removed by the test's after hook (age-sweep fallback only)."
   }
  ]
 }

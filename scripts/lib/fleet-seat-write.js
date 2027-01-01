@@ -141,7 +141,28 @@ function seatWrite(row, opts = {}) {
     return { ok: false, status: null, error: code === 'ETIMEDOUT' ? `timed out after ${timeoutMs}ms` : String((res && res.error && res.error.message) || 'spawn failed') };
   }
   if (res.signal) return { ok: false, status: null, error: `signal ${res.signal}` };
-  if (res.status === 0) return { ok: true, mode: 'direct' };
+  if (res.status === 0) {
+    // Additive: surface the courier's message_id (the ack JSON) so callers can record evidence
+    // without a second lookup. `fleet send` does not promise the ack is the whole stdout — it
+    // may print a human line (「已送出 <id>」) first — so the whole-string JSON.parse used to
+    // throw on exactly the sends that carry an id. Parse line by line, keep the first object
+    // with a non-empty message_id string, and only then retry the trimmed whole stdout (an ack
+    // spanning lines). No regex over the human line: an id is taken from parsed JSON or not at
+    // all, and nothing parseable stays plain success (no invented id, no null field).
+    const stdout = String(res.stdout || '');
+    const ackId = (doc) => (doc && typeof doc === 'object' && typeof doc.message_id === 'string' && doc.message_id ? doc.message_id : '');
+    for (const line of stdout.split(/\r?\n/)) {
+      let doc = null;
+      try { doc = JSON.parse(line); } catch { continue; }
+      const id = ackId(doc);
+      if (id) return { ok: true, mode: 'direct', message_id: id };
+    }
+    try {
+      const id = ackId(JSON.parse(stdout.trim()));
+      if (id) return { ok: true, mode: 'direct', message_id: id };
+    } catch { /* fall through to plain success */ }
+    return { ok: true, mode: 'direct' };
+  }
   const stderr = String(res.stderr || '');
   if (SEAT_REFUSAL_RE.test(stderr)) {
     // No seat identity here: park the row for the seat's own foreground flush. The chain

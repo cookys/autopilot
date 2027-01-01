@@ -23,15 +23,19 @@ function resolveSubagentModel(toolInput, env = process.env) {
   return 'inherit';
 }
 
-// Non-Claude chair + no explicit model: pin `inherit` so the subagent never lands on a Claude default.
+// Non-Claude chair + no explicit model: omit `model` entirely so the subagent
+// never lands on a Claude default. The Agent tool only accepts
+// sonnet|opus|haiku|fable — `inherit` is not one of them and fails the call.
 function inheritForNonClaudeChair(toolInput) {
   if (chairIsClaude()) return null;
   if (resolveSubagentModel(toolInput) !== 'inherit' || (typeof toolInput.model === 'string' && toolInput.model.trim())) return null;
+  const updatedInput = { ...toolInput };
+  delete updatedInput.model;
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'allow',
-      updatedInput: { ...toolInput, model: 'inherit' },
+      updatedInput,
     },
   };
 }

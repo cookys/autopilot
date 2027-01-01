@@ -61,6 +61,10 @@ dispatch_detach_supervise() {
   DD_LEDGER="$ledger" DD_RUNID="$run_id" DD_STAGE="$stage" \
   DD_RESULT="$result_file" DD_EXIT="$exit_file" DD_HB="$hb" DD_STDERR="$stderr_file" \
   setsid bash -c '
+    # Detached: no longer in the caller session tree. Drop the inherited
+    # caller identity so a fleet call from here signs as its own process,
+    # not the (now unrelated) caller pid — peer_pid_mismatch otherwise.
+    unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
     set -uo pipefail
     _args=()
     if [ -s "$DD_ARGFILE" ]; then mapfile -d "" _args < "$DD_ARGFILE"; fi

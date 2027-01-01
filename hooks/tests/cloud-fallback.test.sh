@@ -240,6 +240,15 @@ sed_mutant "$REPO_ROOT/scripts/resolve-review-loop.sh" "$T/scripts/resolve-revie
 resolver_all "$T"
 case "$RES_SHIM" in *rc=3*) fail "mutant R (cc-shim allowed) must make the cc-shim rung pass" ;; esac
 
+# The picker-rung cases below assert the fallback lands on agy/gemini-helium-low. The fleet's
+# live pace order (routing-table.json pace.priority.implementer) now leads with agyclaude, so
+# without a pin the picker picks agyclaude and the assertions below turn red. Pin the implementer
+# chain (loadFallbackChain merges this file over the builtin; only the implementer order is
+# pinned, everything else falls back to builtin) so agy leads and the picker rung is
+# deterministic here.
+CF_CHAIN="$TEST_TMP/fallback-chain.json"
+printf '{"chains":{"implementer":["agy","agyclaude","codex","grok","minimax","kimi"]}}\n' > "$CF_CHAIN"
+
 # --- 3. engine: redispatch, ask stop, single retreat ---------------------------------------------
 cat > "$TEST_TMP/engine-case.js" <<'NODE'
 const fs = require('fs');
@@ -300,7 +309,7 @@ NODE
 engine_case() {
   local root="$1" mode="$2" cap="$TEST_TMP/ecap-$3"
   mkdir -p "$cap"
-  ENGINE_CAPABILITY_DIR="$cap" node "$TEST_TMP/engine-case.js" "$root" "$mode" "$cap" 2>&1 < /dev/null
+  ENGINE_CAPABILITY_DIR="$cap" AUTOPILOT_FALLBACK_CHAIN_FILE="$CF_CHAIN" node "$TEST_TMP/engine-case.js" "$root" "$mode" "$cap" 2>&1 < /dev/null
 }
 engine_all() {
   local root="$1" tag="$2"
@@ -486,7 +495,7 @@ const f = path.join(capDir, 'cloud-fallbacks.jsonl');
 const row = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8').trim().split('\n')[0]) : {};
 console.log(`row=${row.run_id}|${row.fallback_run_id}|${row.branch}`);
 NODE
-ident_case() { local cap="$TEST_TMP/icap-$2"; mkdir -p "$cap"; ENGINE_CAPABILITY_DIR="$cap" node "$TEST_TMP/ident-case.js" "$1" "$cap" 2>&1 < /dev/null; }
+ident_case() { local cap="$TEST_TMP/icap-$2"; mkdir -p "$cap"; ENGINE_CAPABILITY_DIR="$cap" AUTOPILOT_FALLBACK_CHAIN_FILE="$CF_CHAIN" node "$TEST_TMP/ident-case.js" "$1" "$cap" 2>&1 < /dev/null; }
 I_GOOD="$(ident_case "$REPO_ROOT" good)"
 assert_contains "$I_GOOD" "ids=run-id-1|implement>run-id-1-cloudfb|implement-cloudfb" "fallback gets its own run id and stage suffix"
 assert_contains "$I_GOOD" "branches=impl-branch>impl-branch-cloudfb bases=1111111111111111111111111111111111111111>1111111111111111111111111111111111111111" "fallback branch is -cloudfb off the original base"

@@ -35,6 +35,10 @@ LIB="scripts/lib/worktree-reap.sh"
 [ -f "$SRC" ] || { echo "FAIL: $SRC missing"; exit 1; }
 [ -f "$LIB" ] || { echo "FAIL: $LIB missing"; exit 1; }
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+# Only the TMPDIR FALLBACK below benefits: /dev/shm stays the preferred base.
+[ -r scripts/lib/fast-tmp.sh ] && . scripts/lib/fast-tmp.sh && autopilot_fast_tmp_default || true
+
 # Writable scratch OUTSIDE the repo (never commit temp); host /tmp can be read-only.
 # Prefer /dev/shm: a per-namespace PRIVATE tmpfs. When the host's /proc is visible
 # (root daemons, sibling sandboxes), a fixture on the shared host fs is kept by

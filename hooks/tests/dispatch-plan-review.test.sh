@@ -548,23 +548,50 @@ assert_contains "$(json_field "$OUT" policy_reason)" \
   "seat architect precondition_failed: active session-mode=l5 blocks non-strict dispatch" \
   "artifact policy_reason names the precondition"
 assert_artifact_schema "$OUT" "precondition_failed artifact matches schema"
-# BL-0296: an author-side precondition_failed is fixable before any seat
-# consumed review content, so it must not burn the logical id: the artifact
-# stays non-terminal, state.next_generation stays on this generation, and a
-# same-generation rerun (precondition cleared) proceeds normally.
-assert_eq "$(json_field "$OUT" terminal)" "false" \
-  "precondition_failed artifact is not terminal"
-assert_eq "$(json_field "$OUT" next_generation)" "1" \
-  "precondition_failed artifact keeps the same generation resumable"
+# BL-0296 (tightened): a precondition_failed is resumable only when every
+# seat exhausted on precondition_failed. Here architect failed on the
+# precondition but the other three seats completed READY reviews, so the
+# logical id is spent: the artifact and the state stay terminal and a
+# same-generation rerun is not offered.
+assert_eq "$(json_field "$OUT" terminal)" "true" \
+  "mixed panel with a completed seat is terminal despite one precondition_failed"
 PREC_STATE="$(grep -rl '"logical_plan_id": "precondition-l5-plan"' "$STATE_DIR" --include=state.json)"
-assert_eq "$(json_field "$(cat "$PREC_STATE")" terminal)" "false" \
-  "precondition_failed writes no terminal lock into state"
-assert_eq "$(json_field "$(cat "$PREC_STATE")" next_generation)" "1" \
-  "precondition_failed leaves state on generation 1"
-PREC_RERUN_SEQ="$(sequence "architect=$READY" "operations=$READY" "skeptic=$READY" "product=$READY")"
-OUT="$(run_manifest precondition-l5 1 "$PREC_MANIFEST" "$PREC_RERUN_SEQ")"; EXIT=$?
-assert_exit_code "$EXIT" "0" "same-generation rerun after precondition_failed succeeds"
-assert_eq "$(json_field "$OUT" verdict)" "READY" "rerun after precondition_failed reaches the panel verdict"
+assert_eq "$(json_field "$(cat "$PREC_STATE")" terminal)" "true" \
+  "mixed panel writes a terminal lock into state"
+
+# BL-0296: all four seats exhausting on precondition_failed (no seat
+# consumed review content) stays non-terminal on the same generation, and
+# a same-generation rerun after the precondition clears reaches READY.
+ALLPREC_MANIFEST="$TEST_TMP/precondition-all-manifest.json"
+copy_manifest precondition-all-plan "$ALLPREC_MANIFEST"
+OUT="$(PLAN_REVIEW_PROBE_AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh" \
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$PREC_PRELOAD" \
+  AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
+  AUTOPILOT_PLAN_REVIEW_RESPONSE_SEQUENCE='{}' \
+  node "$SCRIPT" \
+    --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
+    --ticket precondition-all --session-id session-precondition-all --generation 1 \
+    --manifest-file "$ALLPREC_MANIFEST" --state-dir "$STATE_DIR")"; EXIT=$?
+assert_exit_code "$EXIT" "4" "all-seat precondition_failed still exits 4"
+assert_eq "$(json_length "$OUT" attempts)" "4" \
+  "all four seats record a precondition_failed attempt"
+for seat_index in 0 1 2 3; do
+  assert_eq "$(json_field "$OUT" "attempts.$seat_index.transport_status")" "precondition_failed" \
+    "seat attempt $seat_index is precondition_failed"
+done
+assert_eq "$(json_field "$OUT" terminal)" "false" \
+  "all-precondition_failed panel is not terminal"
+assert_eq "$(json_field "$OUT" next_generation)" "1" \
+  "all-precondition_failed panel keeps the same generation resumable"
+ALLPREC_STATE="$(grep -rl '"logical_plan_id": "precondition-all-plan"' "$STATE_DIR" --include=state.json)"
+assert_eq "$(json_field "$(cat "$ALLPREC_STATE")" terminal)" "false" \
+  "all-precondition_failed writes no terminal lock into state"
+assert_eq "$(json_field "$(cat "$ALLPREC_STATE")" next_generation)" "1" \
+  "all-precondition_failed leaves state on generation 1"
+ALLPREC_RERUN_SEQ="$(sequence "architect=$READY" "operations=$READY" "skeptic=$READY" "product=$READY")"
+OUT="$(run_manifest precondition-all 1 "$ALLPREC_MANIFEST" "$ALLPREC_RERUN_SEQ")"; EXIT=$?
+assert_exit_code "$EXIT" "0" "same-generation rerun after all-seat precondition_failed succeeds"
+assert_eq "$(json_field "$OUT" verdict)" "READY" "rerun after all-seat precondition_failed reaches the panel verdict"
 
 # Fallback is allowed only from the frozen manifest and preserves family count.
 FALLBACK_SEQUENCE="$(sequence \
@@ -1681,6 +1708,7 @@ p=sys.argv[1]; s=open(p).read()
 # a dated override block (the resolver refuses seat fields outside one)
 s=re.sub(r'^- override: implementer\b.*\n?','',s,flags=re.M)
 s=re.sub(r'^- implementer_(engine|effort|runner|ladder):.*\n?','',s,flags=re.M)
+s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 pin='''## Settings
 
 - override: implementer | until 2099-12-31 | test fixture pin
@@ -1688,11 +1716,11 @@ pin='''## Settings
 - implementer_effort: high
 - implementer_runner: codex
 - implementer_ladder:
+- allow_same_runner_dual_seat: off
 
 '''
 s,n=re.subn(r'^## Settings\n',lambda m:pin,s,count=1,flags=re.M)
 assert n==1,'no Settings section to pin the implementer in'
-s=re.sub(r'^- allow_same_runner_dual_seat:.*\n?','',s,flags=re.M)
 open(p,'w').write(s)
 PY2
 # Legacy chair/deep response seams (same env names the legacy-compatibility case above uses):
@@ -1714,9 +1742,9 @@ DUAL_OUT2="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" A
   --runner cc-shim --model MiniMax-M3 --effort high --timeout 5s \
   --deep-runner agy --deep-model gemini-3.8-flash-medium --deep-effort high 2>&1)"
 assert_not_contains "$DUAL_OUT2" "implementer's own runner" "legacy CLI: a different runner is not refused by the guard"
-# the copy above has the key removed (the repo config may set it on); append it for the lift cases
+# the pin above writes the key off (the roster template sets it on); flip it for the lift cases
 # (DUAL_OUT3 below is the negative control: with the key on, the refusal must disappear)
-printf '\n- allow_same_runner_dual_seat: on\n' >> "$DUAL_CFG"
+sed -i 's/^- allow_same_runner_dual_seat: off$/- allow_same_runner_dual_seat: on/' "$DUAL_CFG"
 DUAL_OUT3="$(env "${DUAL_SEAM_ENV[@]}" REVIEW_LOOP_CONFIG_OVERRIDE="$DUAL_CFG" AUTOPILOT_TEST_ALLOW_PLAN_REVIEW_SEAMS=1 \
   node "$SCRIPT" --repo-root "$PLAN_REPO" --plan-file "$PLAN_FILE" --rubric-file "$RUBRIC_FILE" \
   --ticket dual-3 --session-id s-dual3 --generation 1 --state-dir "$STATE_DIR" \

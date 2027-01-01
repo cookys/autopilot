@@ -26,11 +26,45 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
+const { BUILTIN_LOCAL_ENGINES } = require('./lib/model-params');
 const ENGINES = {
   grok: { runner: 'grok', model: 'grok-4.7', endpoint: null },
-  qwen4: { runner: 'cc-shim', model: 'qwen4-a3b', endpoint: 'qwen4_35b_local' },
-  '27b': { runner: 'cc-shim', model: 'qwen-local', endpoint: 'qwen_local' },
+  ...Object.fromEntries(Object.entries(BUILTIN_LOCAL_ENGINES).map(([k, v]) => [k, { ...v }])),
 };
+
+// Pool-aware engine resolution (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH): when the model
+// table is readable, qwen4/27b take model and endpoint from the row serving their model
+// string (a row that keeps the old name only as an alias serves its own model, never the
+// retired name), and an engine whose model has no row
+// is treated as a nonexistent engine name. Any published table name is also accepted
+// as an engine (runner cc-shim, model and endpoint from its row). When the table is
+// unreadable (builtin), the literals above stand unchanged.
+const { localSeat } = require('./lib/model-pool');
+const { paramsFor } = require('./lib/model-params');
+
+function poolEngineHit(name) {
+  // A blank name would ask localSeat for the default seat; it is not an engine name.
+  if (!String(name || '').trim()) return null;
+  try {
+    const { readable, seat } = localSeat(name);
+    return readable && seat ? seat : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyPoolEngines() {
+  let readable = false;
+  try { readable = localSeat('').readable; } catch { readable = false; }
+  if (!readable) return; // builtin: the literals stand
+  for (const name of ['qwen4', '27b']) {
+    const spec = ENGINES[name];
+    if (!spec) continue;
+    const hit = poolEngineHit(spec.model);
+    if (hit) Object.assign(spec, { model: hit.model, endpoint: hit.endpoint });
+    else delete ENGINES[name]; // no row serves this engine's model: the name does not exist
+  }
+}
 
 const EQ_PHRASE = /班車讀回通過|live\s*==\s*tip/i;
 const VERDICTS = new Set(['verified', 'not_met', 'cannot_verify', 'no_artifact']);
@@ -60,7 +94,7 @@ function clipBytes(text, limit) {
 function usage() {
   return [
     'Usage: node scripts/verify-tasks.js --list <tsv> --out <jsonl> [--limit N] [--jobs 8]',
-    '       [--engine grok|qwen4|27b] [--repos name=path ...] [--live name=<sha-or-ref> ...]',
+    '       [--engine grok|qwen4|27b|<published model-table name>] [--repos name=path ...] [--live name=<sha-or-ref> ...]',
     '       [--timeout-sec 600] [--apply]',
     'Without --apply, fleet write commands are printed in the row and not executed.',
     '--live is repeatable. A named repo uses that commit instead of checkout HEAD.',
@@ -249,6 +283,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
       env: {},
     };
   }
+  const effort = paramsFor(spec.model).params.effort;
   return {
     runner: 'cc-shim',
     endpoint: spec.endpoint,
@@ -257,6 +292,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
     args: [
       '-p',
       '--model', spec.model,
+      ...(effort ? ['--effort', effort] : []),
       '--setting-sources', 'project',
       '--strict-mcp-config',
       '--tools', 'Bash',
@@ -698,6 +734,13 @@ async function main(argv) {
   if (!opts.list || !opts.out) {
     process.stderr.write(`${usage()}\n`);
     return 2;
+  }
+  applyPoolEngines();
+  if (!ENGINES[opts.engine]) {
+    // A published table name is a valid engine name when the table is readable:
+    // runner cc-shim, model and endpoint from its row.
+    const hit = poolEngineHit(opts.engine);
+    if (hit) ENGINES[opts.engine] = { runner: 'cc-shim', model: hit.model, endpoint: hit.endpoint };
   }
   if (!ENGINES[opts.engine]) {
     process.stderr.write(`unknown --engine ${opts.engine}\n`);

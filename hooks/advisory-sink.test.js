@@ -8,12 +8,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const LIB = path.join(__dirname, '_shared', 'advisory-sink.js');
 
 // The lib reads os.homedir() and process.env, so each case runs in a child with a pinned HOME and live dir.
 function run(expr, env = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'advsink-home-'));
+  const home = mkTestTmp('advsink-home-');
   const live = path.join(home, 'live');
   if (env.__config) {
     fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });

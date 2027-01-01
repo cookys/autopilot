@@ -6,6 +6,7 @@
 // Every case runs a fake fleet and a throwaway AUTOPILOT_STATE_DIR — no network, no real files.
 // Negative control: the same happy-path command with the pull failure removed (working fleet) exits 0 — the non-zero
 // above is the broken pull, not the wrapper plumbing.
+require('./lib/test-tmp').isolateTmp('hud-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

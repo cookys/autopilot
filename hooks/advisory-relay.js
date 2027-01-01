@@ -356,6 +356,9 @@ try {
     bye();
   }
 
+  // A refill that a SubagentStop deferred (no console cache then) joins the queue before it is drained.
+  try { require('./subagent-refill.js').relayDeferredRefill(payload); } catch { /* fail-open */ }
+
   const { resolveLiveDir, sanitizeSessionId } = require('../scripts/lib/live-state-dir.js');
   const qdir = path.join(resolveLiveDir().base, 'advisory-queue');
   const safeSid = sanitizeSessionId(sid);

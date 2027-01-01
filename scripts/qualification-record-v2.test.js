@@ -6,6 +6,7 @@
 // Run: node --test scripts/qualification-record-v2.test.js
 // tsUtc parity with llm-playground ts_utc (truncation to milliseconds, never rounded).
 // Every case uses a temp HOME. This file does not touch ~/.autopilot.
+require('./lib/test-tmp').isolateTmp('qrv-');
 
 const test = require('node:test').test;
 const assert = require('node:assert/strict');

@@ -8,24 +8,36 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const lib = require('./context-budget-lib.js');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const LEAK = ['', 'home', 'bob'].join('/'); // a path the leak scan rejects, built so the file itself holds none
 const HOOK = path.join(__dirname, 'state-checkpoint.js');
+// Fake routing table for the local-engine compaction instruction (Fleet-Task 01MB7NKCTNZN7T3Q8DSC1YJ1GW):
+// one local row (name / key / alias all match) and one cloud row (never matches).
+const FAKE_TABLE = { implementer_engines: {
+  localbox: { key: 'localbox', model: 'lb-model', aliases: ['lb-model', 'localbox-alias'], local: true, endpoint: 'lb' },
+  cloudbox: { key: 'cloudbox', model: 'cb-model', local: false },
+} };
 
-function box({ operator = 'ok', cacheRead = 150000 } = {}) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-cycle-'));
+function box({ operator = 'ok', cacheRead = 150000, model = null, routingTable = 'fake' } = {}) {
+  const d = mkTestTmp('ckpt-cycle-');
   const home = path.join(d, 'home'); fs.mkdirSync(home);
   const budget = path.join(d, 'budget'); fs.mkdirSync(budget);
   const sid = 'sess-cycle';
   const sidDir = path.join(d, sid); fs.mkdirSync(sidDir);
   const tp = path.join(sidDir, 'transcript.jsonl');
+  const assistant = model ? { model, content: 'ok' } : { content: 'ok' };
   const rows = [{ type: 'user', message: { content: operator === 'leak' ? `看 ${LEAK}/x` : '做 P1' } },
-    { type: 'assistant', message: { content: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 7000, output_tokens: 5 } } }];
+    { type: 'assistant', message: { ...assistant, usage: { input_tokens: 10, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 7000, output_tokens: 5 } } }];
   fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
   const stub = path.join(d, 'fleet'); fs.writeFileSync(stub, '#!/bin/sh\necho ""\n', { mode: 0o755 });
   const stateFile = path.join(budget, `${sid}.json`);
   const env = { ...process.env, HOME: home, TMPDIR: '/tmp', AUTOPILOT_CONTEXT_BUDGET_DIR: budget, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, FLEET_SEAT: 'lane--claude', AUTOPILOT_LIVE_DIR: path.join(d, 'live'), AUTOPILOT_SCRUB_HOSTS: 'fakebox' };
   delete env.FLEET_ADDRESS; delete env.AUTOPILOT_FLEET_ADDRESS;
+  delete env.AUTOPILOT_PRECOMPACT_STDOUT; // stdout assertions must not inherit an ambient silencer
+  const rtFile = path.join(d, 'routing-table.json');
+  if (routingTable === 'fake') { fs.writeFileSync(rtFile, JSON.stringify(FAKE_TABLE)); env.AUTOPILOT_ROUTING_TABLE_PATH = rtFile; }
+  else if (routingTable === 'missing') env.AUTOPILOT_ROUTING_TABLE_PATH = path.join(d, 'no-such-routing-table.json');
   const run = (event, extra = {}) => spawnSync(process.execPath, [HOOK], { env, cwd: d, encoding: 'utf8', input: JSON.stringify({ hook_event_name: event, session_id: sid, transcript_path: tp, cwd: d, ...extra }) });
   const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const log = () => fs.readFileSync(path.join(home, '.autopilot', '.state-checkpoint.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -103,4 +115,50 @@ test('observed compaction pulls T2 below the real compaction point (a3b: 167k vs
   const obs = lib.tiersForKnownWindow(cfg, 1000000, 'x', lib.observedAcw({ observedCompactAt: 167000 }, 350000, 1000000));
   assert.ok(base.t2 > 167000, `before: t2 ${base.t2} never reached`);
   assert.ok(obs.t2 < 167000, `after: t2 ${obs.t2} is below the compaction at 167000`);
+});
+
+// Fleet-Task 01MB7NKCTNZN7T3Q8DSC1YJ1GW: an auto PreCompact on a local engine appends a plain-text
+// word-limit instruction as the LAST stdout section (a plain stdout is merged into the compaction
+// instructions per the hooks docs). Cloud, unresolvable-model and manual triggers must not print it.
+test('auto PreCompact on a local engine appends the 3000-word instruction after the checkpoint note (row name, key and alias all match)', () => {
+  for (const m of ['localbox', 'lb-model', 'localbox-alias']) {
+    const b = box({ model: m }); b.seed(busy());
+    const r = b.run('PreCompact', { trigger: 'auto' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('3000 words'), `model ${m}: instruction missing from stdout:\n${r.stdout}`);
+    const iNote = r.stdout.indexOf('Preserve the following workflow state');
+    const iInstr = r.stdout.indexOf('3000 words');
+    assert.ok(iNote >= 0, `model ${m}: checkpoint note still present:\n${r.stdout}`);
+    assert.ok(iInstr > iNote, `model ${m}: the instruction is the last section (note@${iNote} instruction@${iInstr})`);
+    assert.ok(r.stdout.includes('in-flight'), `model ${m}: the instruction keeps the in-flight tickets`);
+  }
+});
+
+test('auto PreCompact on a cloud model prints no instruction (cloud stdout unchanged)', () => {
+  const b = box({ model: 'cb-model' }); b.seed(busy());
+  const r = b.run('PreCompact', { trigger: 'auto' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('3000 words'), r.stdout);
+  assert.ok(r.stdout.includes('Preserve the following workflow state'), 'the normal checkpoint note still goes out');
+});
+
+test('auto PreCompact with no model on the last assistant message prints no instruction', () => {
+  const b = box(); b.seed(busy());
+  const r = b.run('PreCompact', { trigger: 'auto' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('3000 words'), r.stdout);
+});
+
+test('manual PreCompact on a local engine prints no instruction', () => {
+  const b = box({ model: 'localbox' }); b.seed(busy());
+  const r = b.run('PreCompact', { trigger: 'manual' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('3000 words'), r.stdout);
+});
+
+test('an unreadable routing table means no instruction (fail-open to cloud behavior)', () => {
+  const b = box({ model: 'localbox', routingTable: 'missing' }); b.seed(busy());
+  const r = b.run('PreCompact', { trigger: 'auto' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('3000 words'), r.stdout);
 });

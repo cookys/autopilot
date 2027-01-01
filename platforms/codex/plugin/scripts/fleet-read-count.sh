@@ -18,6 +18,9 @@ exec "$real" "\$@"
 SHIM
   chmod 755 "$dir/fleet"
 }
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+_fc_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -r "$_fc_self_dir/lib/fast-tmp.sh" ] && . "$_fc_self_dir/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 case "$mode" in
   start)
     log="${1:-${TMPDIR:-/tmp}/fleet-read-count.$$.log}"

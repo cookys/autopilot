@@ -64,7 +64,7 @@ const WHITELIST = {
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
   'hooks/subagent-budget.js': 3, // ticket ledger default env; dispatchUsageLedgerFiles in-process alias reads named keys; infra-seat check default env
-  'hooks/subagent-start-chain.js': 2, // stateDir() in-process reader; member spawn child env
+  'hooks/subagent-start-chain.js': 1, // stateDir() in-process reader
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
   'hooks/waiting-on-remind.js': 2, // detached showcase-handin child env (override and default spawn); the child's stdout/stderr are ignored

@@ -146,6 +146,9 @@ export BG_QUIET_ID="$JOB_ID"
 export BG_QUIET_LABEL="$LABEL"
 
 setsid nohup bash -c '
+  # Detached: drop caller session identity so inner fleet calls sign as
+  # this process, not the unrelated caller pid (peer_pid_mismatch).
+  unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
   timeout "$BG_QUIET_TIMEOUT" "$@" > "$BG_QUIET_LOG" 2>&1
   rc=$?
   ended="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

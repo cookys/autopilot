@@ -57,9 +57,34 @@ function showcaseMetaFromHandin(text, attachments) {
   return { log, images };
 }
 
-function buildShowcaseSpec({ title, seat, updatedAt, handinText, attachments, entry } = {}) {
+// The project name for a repo path: the origin remote's repo name first
+// (a worktree's top-level basename is the worktree directory, not the repo),
+// then the git top-level basename, then the path basename. Null for no path.
+// SHOWCASE.json's `seat` is a display label, not an address: a full seat
+// address (ns/courier/member) is refused downstream as a hostname, so the
+// generator writes the project name instead. Never write an address here.
+function projectNameForRepo(repoPath) {
+  if (!repoPath || typeof repoPath !== 'string') return null;
+  const git = (args) => {
+    try {
+      const r = spawnSync('git', ['-C', repoPath, ...args],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+      return r && r.status === 0 ? String(r.stdout || '').trim() : '';
+    } catch { return ''; }
+  };
+  const remote = git(['remote', 'get-url', 'origin']).replace(/\/+$/, '').replace(/\.git$/, '');
+  if (remote) return path.basename(remote) || null;
+  const top = git(['rev-parse', '--show-toplevel']);
+  if (top) return path.basename(top) || null;
+  return path.basename(repoPath) || null;
+}
+
+function buildShowcaseSpec({ title, seat, updatedAt, handinText, attachments, entry, repo } = {}) {
   const meta = showcaseMetaFromHandin(handinText, attachments);
   if (meta === null) return null;
+  // An address-shaped seat (contains '/') is replaced by the project name;
+  // a plain label without '/' is already a display name and passes through.
+  if (typeof seat === 'string' && seat.includes('/')) seat = projectNameForRepo(repo) || '';
   const spec = {
     seat,
     title,
@@ -216,4 +241,4 @@ function publishShowcaseDir(dir, env = process.env) {
   }
 }
 
-module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, refreshShowcaseFromHandin, publishShowcaseDir };
+module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, refreshShowcaseFromHandin, publishShowcaseDir, projectNameForRepo };

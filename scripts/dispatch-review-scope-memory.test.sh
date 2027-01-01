@@ -19,6 +19,9 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${AUTOPILOT_REVIEW_UNDER_TEST:-$ROOT/scripts/dispatch-review.sh}"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dr-scope-mem-XXXXXX")" || exit 2
 trap 'rm -rf "$TEST_TMP"' EXIT
 PASS=0; FAIL=0

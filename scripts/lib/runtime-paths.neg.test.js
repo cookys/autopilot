@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./test-tmp');
 
 const SRC = path.join(__dirname, 'runtime-paths.js');
 const UNIT = path.join(__dirname, 'runtime-paths.test.js');
@@ -21,7 +22,7 @@ const CASES = [
   { name: 'middle symlink check removed', red: 'symlink in a middle layer outside the home directory is refused',
     from: 'let follow = false;', to: 'let follow = true;' },
   { name: 'ancestor owner check removed', red: 'a middle layer owned by another user is refused even when it is not writable',
-    from: 'if (st.uid !== ctx.uid && st.uid !== 0) return refuse(', to: 'if (false) return refuse(' },
+    from: 'if (st.uid !== ctx.uid && st.uid !== 0) return { ...refuse(', to: 'if (false) return { ...refuse(' },
   { name: 'sticky judgement removed', red: 'a world-writable parent without the sticky bit is refused',
     from: 'if (!(st.uid === 0 && sticky)) return refuse(', to: 'if (false) return refuse(' },
   { name: 'writable leaf chmod-ed instead of refused', red: 'a leaf that was once writable by others is refused and not chmod-ed',
@@ -63,7 +64,7 @@ const CASES = [
   { name: 'reader ignores the origin marker (marked TMPDIR treated as user-chosen)', red: 'railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades to the plain chain, like the writer',
     from: "    const railAssigned = norm(env.AUTOPILOT_FAST_TMPDIR || '') === norm(t) && norm(t) === norm(fastTmp);",
     to: '    const railAssigned = false; // mutation: the marker never makes a candidate' },
-  { name: 'fast-candidate origin marker ignored (equality alone falls back)', red: 'ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp is refused, never moved',
+  { name: 'fast-candidate origin marker ignored (equality alone falls back)', red: 'ensureRailRunsDir: a user-selected TMPDIR equal to <root>/tmp under a foreign parent is reported as TMPDIR, not as the fast-root candidate',
     from: "    const railAssigned = norm(env.AUTOPILOT_FAST_TMPDIR || '') === norm(t) && norm(t) === norm(fastTmp);",
     to: '    const railAssigned = norm(t) === norm(fastTmp); // mutation: equality alone is enough' },
   // ---- review round 2 (01MAXC1BQV50RAR62NZK2FKSQ0) ----
@@ -105,7 +106,7 @@ test('the unmutated copy passes (the controls start from green)', () => {
 
 for (const c of CASES) {
   test(`negative control: ${c.name} turns "${c.red}" red`, () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtp-neg-'));
+    const dir = mkTestTmp('rtp-neg-');
     const copy = path.join(dir, 'runtime-paths.js');
     fs.writeFileSync(copy, mutate(c));
     const r = run(copy);

@@ -4,6 +4,7 @@
 // Stub fleet binary via FLEET_BIN records its argv (one line per call); the hub breaker is
 // parked in a per-test dir (AUTOPILOT_LIVE_DIR) so no shared state is touched.
 // Run: node --test scripts/lib/fleet-task.test.js
+require('./test-tmp').isolateTmp('ft-');
 
 const assert = require('assert');
 const fs = require('fs');

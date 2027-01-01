@@ -1,5 +1,6 @@
 'use strict';
 // Tests for scripts/lib/chain-command.js and the hook-harness-matrix caller (BL-0241, g1 class A).
+require('./test-tmp').isolateTmp('cc-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

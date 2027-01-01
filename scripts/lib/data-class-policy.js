@@ -12,6 +12,13 @@
 // family via familyOfEngine. Removing the qwen token disarms alibaba; the allowlist still blocks
 // it until alibaba is added there.
 //
+// Private-lane unknown-family release (Fleet-Task 01MB7WHH4KEDV1C00W9CA00RTE): a
+// family unknown to the static table and the operator registry is released on a
+// private/infra lane only when the central model table has a row for the name or
+// endpoint AND the address is a private range by published-local's classifyHost.
+// The same name pointed at a cloud/public address stays refused; known families
+// (including the barred CN families) never take this path.
+//
 // No environment variable and no CLI flag overrides a denial. Change the policy file.
 //
 // Endpoint labels come from scripts/endpoints.env.example (AUTOPILOT_ENDPOINT_<NAME>_URL).
@@ -77,6 +84,46 @@ function famOf(name) {
 function privateFamilyOk(fam) {
   if (PRIVATE_ALLOWED_FAMILIES.includes(fam)) return true;
   return registryRows().some((r) => r.private_lane === true && String(r.operator) === fam);
+}
+
+// A non-empty caller --base-url must itself be a private-range address
+// (published-local parseBaseUrl + classifyHost) for any local-runner release
+// below; a public/loopback/link-local/unparseable caller address never rides
+// on the row's private base_url (grok dc01 FIX-THEN-SHIP).
+function callerUrlPrivate(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return true;
+  const parsed = publishedLocal.parseBaseUrl(raw);
+  return Boolean(parsed) && publishedLocal.classifyHost(parsed.host) === 'private';
+}
+
+// True when the central model table (modelPool.localEngines) has a row matching
+// <name> by model/id/alias or <endpoint> by dispatch.endpoint, and the address
+// is a private range by published-local's parseBaseUrl + classifyHost. A
+// caller-supplied <url> takes priority over the row's base_url; either being
+// external, loopback, link-local, IPv4-mapped or unparseable refuses.
+function publishedPrivateModelOk(name, { endpoint = '', url = '', env = process.env } = {}) {
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return false;
+  let list;
+  try { list = modelPool.localEngines('', { env }).list; } catch { return false; }
+  if (!Array.isArray(list) || !list.length) return false;
+  const epNeedle = String(endpoint || '').trim().toLowerCase();
+  const callerUrl = String(url || '').trim();
+  for (const row of list) {
+    const nameHit = String(row.model || '').trim().toLowerCase() === needle
+      || String(row.id || '').trim().toLowerCase() === needle
+      || (Array.isArray(row.aliases) && row.aliases.some((a) => String(a).trim().toLowerCase() === needle));
+    const epHit = Boolean(epNeedle) && String(row.endpoint || '').trim().toLowerCase() === epNeedle;
+    if (!nameHit && !epHit) continue;
+    if (callerUrl) {
+      const parsed = publishedLocal.parseBaseUrl(callerUrl);
+      return Boolean(parsed) && publishedLocal.classifyHost(parsed.host) === 'private';
+    }
+    const parsed = publishedLocal.parseBaseUrl(String(row.base_url || '').trim());
+    if (parsed && publishedLocal.classifyHost(parsed.host) === 'private') return true;
+  }
+  return false;
 }
 
 function loadPolicy() {
@@ -399,7 +446,7 @@ function privateLaneScopeNote() {
   return `exception scope: repo origin ${slugs.length ? slugs.join(', ') : '(none listed)'} only, families ${fams.length ? fams.join(', ') : '(none)'}, code-only`;
 }
 
-function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, repoCodeException, localFleetCodeException }, policy, lanesMap) {
+function checkLaneStrict({ lane, engine, model, endpoint, url = '', dataClass, runner, repoCodeException, localFleetCodeException }, policy, lanesMap) {
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
@@ -452,7 +499,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       const epFam = famOf(epName);
       const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
         || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
-        || (repoCodeOk && laneFams.includes(epFam));
+        || (repoCodeOk && laneFams.includes(epFam))
+        || (epFam === 'unknown' && publishedLocal.isLocalRunner(runner) && publishedPrivateModelOk(endpoint, { endpoint, url, env: process.env }));
       if (!epOk) {
         return {
           ok: false,
@@ -473,10 +521,13 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner, rep
       // A published local endpoint (shared judgment) makes an unknown-family
       // model name local self-hosted hardware, but only for a local runner —
       // a cloud runner (codex, grok) on a local endpoint name stays refused.
-      if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner)) continue;
+      // A published model of an unknown family on a private address is local
+      // self-hosted hardware; known families never take this path.
+      if (fam === 'unknown' && publishedLocal.isLocalRunner(runner) && publishedPrivateModelOk(n, { endpoint, url, env: process.env })) continue;
+      if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner) && callerUrlPrivate(url)) continue;
       // A model published on an in-code endpoint (llmgw + kestrel-2) is the
       // same local-hardware release, same local-runner condition.
-      if (fam === 'unknown' && isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)) continue;
+      if (fam === 'unknown' && isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner) && callerUrlPrivate(url)) continue;
       return {
         ok: false,
         data_class: 'private',
@@ -742,11 +793,12 @@ function main(argv) {
   let engine = '';
   let model = '';
   let endpoint = '';
+  let url = '';
   let runner = '';
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--placeholder-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--runner' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--placeholder-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--base-url' || a === '--runner' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
@@ -760,6 +812,7 @@ function main(argv) {
       else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
+      else if (a === '--base-url') url = v;
       else if (a === '--runner') runner = v;
       else cls = v;
     } else {
@@ -855,7 +908,7 @@ function main(argv) {
     // call) it never fires.
     const repoCodeException = Boolean(repoDir) && repoBlocked && originAllowlisted(repoDir);
     const localFleetCodeException = Boolean(repoDir) && repoBlocked && fleetCodeRepo(repoDir);
-    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner, repoCodeException, localFleetCodeException }, loadPolicy(), loadLanes());
+    const v = checkLane({ lane: effective, engine, model, endpoint, url, dataClass: cls, runner, repoCodeException, localFleetCodeException }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;
@@ -885,7 +938,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, checkLaneStrict, isLocalEndpointName, endpointModelName, checkNames, examMaterialGate, engineIsLocal, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, publishedPrivateModelOk, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, checkLaneStrict, isLocalEndpointName, endpointModelName, checkNames, examMaterialGate, engineIsLocal, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

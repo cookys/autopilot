@@ -8,6 +8,7 @@
  */
 
 'use strict';
+require('./lib/test-tmp').isolateTmp('slt-');
 
 const test = require('node:test');
 const assert = require('node:assert');

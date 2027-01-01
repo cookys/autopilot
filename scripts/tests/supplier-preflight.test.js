@@ -1,6 +1,7 @@
 'use strict';
 // Supplier registration + data-class preflight (Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP).
 // Each test has a negative control: the fix removed (registry row dropped, lane dropped, preflight skipped) is red.
+require('../lib/test-tmp').isolateTmp('sp-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

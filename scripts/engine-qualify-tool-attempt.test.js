@@ -13,6 +13,7 @@
 // ..." + exit 1); every other case gets a plain pass answer. NEGATIVE CONTROL: with
 // the reclassification removed from engine-qualify.js the `forbidden` scenario turns
 // transport_fail and this suite goes red (run and recorded in the commit message).
+require('./lib/test-tmp').isolateTmp('eqta-');
 
 const assert = require('assert');
 const crypto = require('crypto');

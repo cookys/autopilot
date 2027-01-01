@@ -7,6 +7,7 @@
 // its two fixture files and a throwaway working copy — no live store, no real HOME.
 //
 // Run: node --test scripts/replay-route.test.js
+require('./lib/test-tmp').isolateTmp('rr-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -1000,7 +1001,7 @@ test('route6: readings dated after a row\'s started_at are invisible at that row
     // completion only exists for row 1: row 0 still sees a trusted reading, row 1 sees
     // the frozen gauge and dispatches nothing (agy is not a paid subscription).
     const quota2 = [
-      { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a1', seven_day_pct: 50, last_read_ms: t0 - 10 * 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 - 10 * 60 * 1000 }] },
+      { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a1', seven_day_pct: 50, last_read_ms: t0 - 3 * 3600 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 - 3 * 3600 * 1000 }] },
       { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a2', seven_day_pct: 50, last_read_ms: t0 + 5 * 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 + 5 * 60 * 1000 }] },
     ];
     const rows2 = [0, 1].map((i) => ({

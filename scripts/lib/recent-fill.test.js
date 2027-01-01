@@ -10,12 +10,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { saveSnapshot, fill, loadSnapshot, FYI_CAP } = require('./recent-fill.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const MEMBER = 'ns/courier/member';
 const ID = (i) => `01FAKEMSG0000000000000${String(i).padStart(4, '0')}`;
 
 function tmpFile(name) {
-  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'recent-fill-'));
+  const dir = mkTestTmp('recent-fill-');
   return path.join(dir, name);
 }
 

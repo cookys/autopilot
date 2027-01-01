@@ -13,6 +13,7 @@
 // merge-base --is-ancestor check, turns the two 反例 cases red. Adding a key to the --json object
 // turns every shape assertion here red: hooks/tests/check-fleet-task-merged.test.sh pins the whole
 // line, so the fallback must stay invisible to the output shape.
+require('./lib/test-tmp').isolateTmp('cftm-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

@@ -17,6 +17,7 @@
 // -> folding -> evidence compilation -> record), not the exam's difficulty
 // (that is D1's own admission-gate self-check, covered by
 // hooks/tests/engine-qualify-consult.test.sh).
+require('./lib/test-tmp').isolateTmp('eqc-');
 
 const assert = require('assert');
 const crypto = require('crypto');

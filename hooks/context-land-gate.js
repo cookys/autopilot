@@ -27,7 +27,8 @@
  * A session with no fleet seat keeps the file-mtime check below.
  * Handoff file candidates: the path the checklist names ($XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md, else
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
- * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
+ * A recorded fire stays pending until `done` is set, even if a compaction dropped `lastContext` below the
+ * threshold recorded at the fire; usage alone never drops or rejects a pending fire.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
  * A retried Stop (`stop_hook_active`) never prompts; it still clears when the handoff is already written.
  * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
@@ -356,7 +357,7 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
     // afterStop: the courier found the pane busy, which it is while this Stop runs. The worker sends once it is over.
-    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && (seatAutoRestart().holdsUntilDone(backgroundPayload) || Date.now() - bgSince < rc.maxS * 1000)
+    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && (seatAutoRestart().holdsUntilDone(backgroundPayload, { pastBackground: seatAutoRestart().clearsPastBackground(cfg) }) || Date.now() - bgSince < rc.maxS * 1000)
       ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
@@ -375,6 +376,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     cur.handoffAt = handoffAt;
+    if (cfg.machineHandoff) cur.machineHandoff = true;
+    else delete cur.machineHandoff;
     // `calls` moves with every tool call: a changed value means the seat went back to work.
     if (afterStop) cur.afterStop = { at: Date.now(), calls: st.calls || 0, tries: 0 };
     else delete cur.afterStop;
@@ -472,20 +475,9 @@ function main() {
     const retried = payload.stop_hook_active === true;
     if (retried && st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
     const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
-    // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
-    // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
-    // seat at 21% writing a handoff) is dropped: no prompt.
-    const ctxNow = Number.isFinite(st.lastContext) ? st.lastContext : 0;
-    let dropped = false;
-    if (fires) {
-      for (const t of TIERS) {
-        const f = fires[t];
-        if (!f || f.done === true) continue;
-        const thr = Number.isFinite(f.thr) ? f.thr : cfg[t];
-        if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
-      }
-      if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
-    }
+    // Pending is decided only by the recorded fire: `done !== true`. A compaction may have dropped
+    // st.lastContext below the fire's threshold since the fire was recorded; that must not delete the
+    // fire or suppress the handoff/clear evaluation below.
     const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
     // Cheap early return: nothing pending and no landing skill means no candidate
     // paths, no seat resolution and no store read. The .fires writeback in the
@@ -546,8 +538,15 @@ function main() {
     // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
     const handoffAt = handoffAtOverride !== undefined ? handoffAtOverride : (gate ? Date.parse(gate.ts) : mtimeMs(landed));
     let backgroundTimedOut = false;
-    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
-      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
+    // A machine handoff is not the model's: until a newer note replaces it, the clear waits as it always did.
+    // The override is only passed when the machine retries ran out. A note newer than the machine record is the model's.
+    const machine = handoffAtOverride !== undefined
+      || (st.machineHandoff && pending.includes(st.machineHandoff.tier) && !(handoffAt > Date.parse(st.machineHandoff.at)));
+    const landCfg = machine ? { ...cfg, machineHandoff: true } : cfg;
+    const pastBackground = seatAutoRestart().clearsPastBackground(landCfg);
+    if (pastBackground) seatAutoRestart().annotateBackground(payload);
+    if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart', pastBackground })) {
+      if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, payload, payload)) {
         st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
         fs.writeFileSync(stateFile, JSON.stringify(st));
         // One spelling, one line: the state row and the log both say background-work; the spool line below
@@ -560,16 +559,23 @@ function main() {
       backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
         && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
     }
-    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
-    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
-    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
+    if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
+    const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: landCfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+    if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), landCfg, handoffAt, null, payload, true);
     const logDecision = seatAutoRestart().logDecision;
     const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+    logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' || ar.outcome === 'handoff-stale' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
     if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
     restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
+    // A handoff_stale refusal is not a failure and never closes the fire: the seat is told, once per
+    // session, that its handoff is older than its current conversation and to rewrite it before ending
+    // the turn, and the next Stop re-sends the clear (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+    if (ar.outcome === 'handoff-stale' && !retried && !st.stalePrompted) {
+      st.stalePrompted = true;
+      prompt(`交接太舊：這份交接比席位 ${seatName || '（本席位）'} 的對話還舊（對話已經往前走）。請重新寫交接（照最新對話內容）再結束這一輪；交接寫完就結束這一輪，清對話會自動送。這是提示，同一 session 只提示這一次，不會擋你。${gateHint('重新寫交接後再結束 turn', 'autopilot:handoff')}`);
+    }
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
-      || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
+      || ar.outcome === 'courier-skipped' || (ar.outcome === 'handoff-stale' && !ar.final) || (ar.outcome === 'unknown' && !ar.final));
     if (!retry) {
       for (const t of pending) fires[t].done = true;
     }

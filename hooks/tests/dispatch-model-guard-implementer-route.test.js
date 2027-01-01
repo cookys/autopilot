@@ -96,7 +96,7 @@ t('non-Claude chair or seat gets no route', () => {
   const prompt = brief('implementer');
   assert.ok(!run({ model: 'sonnet', prompt }, { AUTOPILOT_CHAIR_FAMILY: 'local' }).updatedInput);
   // A local seat cannot run a Claude-family model: it is rewritten to the seat's own model, and nothing else.
-  assert.deepStrictEqual(run({ model: 'sonnet', prompt }, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }).updatedInput, { model: 'inherit', prompt });
+  assert.deepStrictEqual(run({ model: 'sonnet', prompt }, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }).updatedInput, { prompt });
 });
 t('malformed input fails open', () => {
   for (const bad of [null, 5, [], {}, { prompt: 7 }]) assert.strictEqual(implementerRoute(bad), null);

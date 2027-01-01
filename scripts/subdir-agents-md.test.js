@@ -2,6 +2,7 @@
 // scripts/lib/subdir-agents-md.js: prepend "read <subdir>/AGENTS.md first" to a
 // dispatch brief when its scope touches a subdirectory that ships an AGENTS.md
 // (BL-0387). Run: node --test scripts/subdir-agents-md.test.js < /dev/null
+require('./lib/test-tmp').isolateTmp('sam-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

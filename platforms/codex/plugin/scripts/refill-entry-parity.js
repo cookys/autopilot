@@ -49,7 +49,9 @@ for (const row of rows) {
   const shownRaw = readShow(id)
   if (!shownRaw) { noShow++; continue }
   judged++
-  const base = { refillSeat: seatOf(row.assignee), selfOpenedSkipMinutes, nowMs, approvals: () => ({ status: 'unreadable' }) }
+  // The offline tool knows only this checkout: the same root every entry here runs in, so
+  // the unmarked scope resolves the seat repo from it (a marker on the ticket still wins).
+  const base = { refillSeat: seatOf(row.assignee), selfOpenedSkipMinutes, nowMs, repoRoot: path.resolve(__dirname, '..'), approvals: () => ({ status: 'unreadable' }) }
   const optin = { list: list.map, listStatus: list.status, show: () => normalizeShowRow(shownRaw) }
   const history = failures.get(id) || []
   // scan and target refuse a repeat failure before the verdict; the pin gets the same history.

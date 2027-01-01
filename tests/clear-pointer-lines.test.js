@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const REPO = path.resolve(__dirname, '..');
 const SEAT = 'worker--claude';
@@ -35,7 +36,7 @@ function build(root, { slim, seedHandoff = true, sample = SAMPLE } = {}) {
   const plugin = path.join(root, 'plugin');
   for (const d of [home, cwd, path.join(plugin, '.claude-plugin'), path.join(home, '.autopilot')]) fs.mkdirSync(d, { recursive: true });
   let xdg;
-  try { xdg = fs.mkdtempSync(path.join('/dev/shm', 'ap-clearptr-')); } catch { xdg = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-clearptr-')); }
+  try { xdg = mkTestTmp('ap-clearptr-', '/dev/shm'); } catch { xdg = mkTestTmp('ap-clearptr-'); }
   fs.chmodSync(xdg, 0o700);
   fs.writeFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), '{"name":"autopilot","version":"3.0.1"}');
   fs.writeFileSync(path.join(plugin, 'CHANGELOG.md'), '## v3.0.1 - x\n');
@@ -112,7 +113,7 @@ const handoffPath = (sb) => path.join(sb.hroot, SEAT, HANDOFF_FILE);
 const POINTER_TAIL = '動手前先跑 fleet pm resume，看完整在途單。';
 
 test('clear, slim on: three pointer lines, no user prompt needed; parked block untouched', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   const ctx = runSessionStart(sb, 'clear', 'sess-clear-pointer', { slim: true });
   assert.ok(!ctx.includes('[fleet pm resume'), 'slim prefix must not carry the resume block inline');
   assert.deepStrictEqual(lastLines(ctx, 3), [
@@ -128,7 +129,7 @@ test('clear, slim on: three pointer lines, no user prompt needed; parked block u
 });
 
 test('startup, slim on: three pointer lines with correct counts', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   const ctx = runSessionStart(sb, 'startup', 'sess-start-pointer', { slim: true });
   assert.ok(!ctx.includes('[fleet pm resume]'));
   assert.deepStrictEqual(lastLines(ctx, 3), [
@@ -139,7 +140,7 @@ test('startup, slim on: three pointer lines with correct counts', () => {
 });
 
 test('clear, slim on, no handoff file: line 1 says 沒讀到, count still parsed', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, seedHandoff: false });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true, seedHandoff: false });
   const ctx = runSessionStart(sb, 'clear', 'sess-no-handoff', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     '交接檔：沒讀到',
@@ -149,7 +150,7 @@ test('clear, slim on, no handoff file: line 1 says 沒讀到, count still parsed
 });
 
 test('clear, slim on, fleet fails: count is 沒讀到 (never 0), third line still present', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   setFleet(sb, 'exit1');
   const ctx = runSessionStart(sb, 'clear', 'sess-fleet-down', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
@@ -161,7 +162,7 @@ test('clear, slim on, fleet fails: count is 沒讀到 (never 0), third line stil
 });
 
 test('clear, slim on, fleet times out: count is 沒讀到, third line still present', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   setFleet(sb, 'slow');
   const ctx = runSessionStart(sb, 'clear', 'sess-fleet-slow', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
@@ -175,7 +176,7 @@ test('clear, slim on, fleet times out: count is 沒讀到, third line still pres
 // line printed a second count read off that fragment ("在途 0 張" when the fragment held no running
 // status, 沒讀到 otherwise). The pointer block must carry no in-flight number at all.
 test('clear, slim on, truncated 在途 line: only the 未結 count, no 在途 number anywhere', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, sample: SAMPLE_TRUNCATED_INFLIGHT });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true, sample: SAMPLE_TRUNCATED_INFLIGHT });
   const ctx = runSessionStart(sb, 'clear', 'sess-trunc-inflight', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
@@ -194,7 +195,7 @@ test('clear, slim on, 在途 array with no running record: no in-flight number p
     'HANDOFF /sb/.local/state/autopilot/handoff/worker--claude/000001-20261222T000000Z-stop.md  mtime 2026-12-22T00:00:00Z sha16 abcdef0123456789',
     '在手 worker--claude 未結 3 在途 [{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"done"}]',
   ].join('\n') + '\n';
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, sample });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true, sample });
   const ctx = runSessionStart(sb, 'clear', 'sess-no-running', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
@@ -260,16 +261,16 @@ const GOLDEN_RESUME_SLIM_ON = [
 ].join('\n');
 
 test('clear, slim off: byte-identical to the pre-change golden', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: false });
+  const sb = build(mkTestTmp('clearptr-'), { slim: false });
   assert.strictEqual(normalize(sb, runSessionStart(sb, 'clear', 'sess-clear-off')), GOLDEN_CLEAR_SLIM_OFF);
 });
 
 test('compact, slim on: byte-identical to the pre-change golden', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   assert.strictEqual(normalize(sb, runSessionStart(sb, 'compact', 'sess-cmp-on', { slim: true })), GOLDEN_COMPACT_SLIM_ON);
 });
 
 test('resume, slim on: byte-identical to the pre-change golden', () => {
-  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
+  const sb = build(mkTestTmp('clearptr-'), { slim: true });
   assert.strictEqual(normalize(sb, runSessionStart(sb, 'resume', 'sess-res-on', { slim: true })), GOLDEN_RESUME_SLIM_ON);
 });

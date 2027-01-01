@@ -14,6 +14,9 @@ const { mkTestTmp } = require('./lib/test-tmp');
 
 const TOOL = path.join(__dirname, 'lib', 'knowledge-attach.js');
 const MARKER = '<!-- knowledge-lookup -->';
+// Never the real library: an empty sandbox store, no hub.
+process.env.FLEET_LIBRARY_STORE = path.join(mkTestTmp('knowledge-attach-lib-'), 'library.jsonl');
+process.env.FLEET_LIBRARY_NO_HUB = '1';
 
 function mkrepo() {
   const repo = mkTestTmp('knowledge-attach-');
@@ -33,7 +36,7 @@ function fakePythonDir() {
 function runTool(repo, brief, out, extraEnv) {
   const env = { ...process.env, ...extraEnv };
   return execFileSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000', '--audience', 'fleet',
   ], { env, encoding: 'utf8' });
 }
 
@@ -98,7 +101,7 @@ test('lookup_timeout_dispatches_anyway', () => {
   const out = path.join(repo, 'out.md');
   const started = Date.now();
   const stdout = execFileSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300', '--audience', 'fleet',
   ], { encoding: 'utf8' });
   const elapsed = Date.now() - started;
   const { result } = parseResult(stdout);
@@ -190,7 +193,7 @@ test('lookup_timeout_with_inheriting_descendant_bounds_call', () => {
   const out = path.join(repo, 'out.md');
   const started = Date.now();
   const stdout = execFileSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300', '--audience', 'fleet',
   ], { encoding: 'utf8', timeout: 20000 });
   const elapsed = Date.now() - started;
   const { result } = parseResult(stdout);
@@ -211,7 +214,7 @@ test('lookup_normal_exit_with_pipe_holding_descendant_bounds_call', () => {
   const out = path.join(repo, 'out.md');
   const started = Date.now();
   const stdout = execFileSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000', '--audience', 'fleet',
   ], { encoding: 'utf8', timeout: 20000 });
   const elapsed = Date.now() - started;
   const { result } = parseResult(stdout);
@@ -275,7 +278,7 @@ test('oversized_stdout_not_attached', () => {
   fs.writeFileSync(brief, '# 任務\n');
   const out = path.join(repo, 'out.md');
   const run = spawnSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000', '--audience', 'fleet',
   ], { encoding: 'utf8' });
   assert.equal(run.status, 0, 'tool exits 0 even over the cap');
   const { result } = parseResult(run.stdout);
@@ -294,7 +297,7 @@ test('scan_hit_not_attached', () => {
   fs.writeFileSync(brief, '# 任務\n\n做一件事。\n');
   const out = path.join(repo, 'out.md');
   const run = spawnSync(process.execPath, [
-    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000', '--audience', 'fleet',
   ], { encoding: 'utf8' });
   assert.equal(run.status, 0, 'tool exits 0 even on a scan hit');
   const result = parseResult(run.stdout);
@@ -588,4 +591,26 @@ test('dispatch_wires_attach_before_outbound_scan', () => {
   for (const needle of ['EXAM', 'SCRATCH', 'FLEET_READONLY', 'CAMPAIGN_PROMPT_FILE']) {
     assert.ok(cond.includes(needle), `attach condition mentions ${needle}`);
   }
+});
+
+test('no lookup script: library notes attach, terms from --terms-from, cn unless named fleet', () => {
+  const dir = mkTestTmp('knowledge-attach-cli-');
+  const entry = { question: 'note zz_term', way: 'w', source: 'docs/n.md', scope: '', status: '走通', visibility: '機隊', author: 't' };
+  fs.writeFileSync(path.join(dir, 'fleet'), `#!/bin/sh\n[ "$2" = zz_term ] && echo '${JSON.stringify([entry])}' || echo '[]'\n`, { mode: 0o755 });
+  const brief = path.join(dir, 'brief');
+  const task = path.join(dir, 'task');
+  const out = path.join(dir, 'out');
+  fs.writeFileSync(brief, 'envelope aa_a bb_b cc_c dd_d ee_e ff_f\ntask zz_term\n');
+  fs.writeFileSync(task, 'task zz_term\n');
+  const call = (audience) => parseResult(execFileSync(process.execPath, [TOOL, '--repo', mkrepo(), '--brief', brief,
+    '--out', out, '--timeout-ms', '2000', '--terms-from', task, ...audience],
+  { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' }));
+  const restricted = call([]);
+  assert.equal(restricted.result, 'filtered');
+  assert.equal(restricted.library, 'filtered');
+  assert.ok(!fs.existsSync(out));
+  const own = call(['--audience', 'fleet']);
+  assert.equal(own.result, 'attached');
+  assert.equal(own.count, 1);
+  assert.ok(fs.readFileSync(out, 'utf8').endsWith(`${MARKER}\nnote zz_term\nw\n出處：docs/n.md\n來源：fleet library\n`));
 });

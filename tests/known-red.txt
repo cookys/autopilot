@@ -46,6 +46,5 @@ scripts/check-events-contract.test.js
 scripts/dispatch-hetero-account.test.js
 scripts/dispatch-hetero-outbound-scan.test.js
 scripts/engine-qualify-impl-hardening.test.js
-scripts/pace-select.test.js
 scripts/statusline-live-tee.test.js
 scripts/vision-guard.test.js

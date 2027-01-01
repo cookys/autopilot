@@ -7,8 +7,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const A = require('./account-alias.js');
+const { mkTestTmp } = require('./test-tmp');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'acctalias-'));
+const mk = () => mkTestTmp('acctalias-');
 const ORG1 = '00000000-0000-4000-8000-000000000001';
 const ORG2 = '00000000-0000-4000-8000-000000000002';
 const writeClaudeJson = (dir, org, email) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { organizationUuid: org, emailAddress: email } }));

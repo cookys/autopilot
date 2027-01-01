@@ -166,8 +166,13 @@ run_case() {
   J="$(last_json "$OUT")"
 }
 
-HELP="$(awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$SCRIPT")"
+# The full header comment now lives in references/dispatch-hetero-header.md (the
+# script's line-2 comment only points at it); the acceptance-guidance sentence is
+# documented there, so read it from the doc instead of the trimmed script header.
+HELP="$(cat "$REPO_ROOT/references/dispatch-hetero-header.md" 2>/dev/null)"
 assert_contains "$HELP" "put acceptance commands in a fenced block under ## Acceptance" "help says to put acceptance commands in a fenced block under ## Acceptance"
+# The script header itself must still point readers at the guidance document.
+assert_contains "$(head -2 "$SCRIPT")" "references/dispatch-hetero-header.md" "script header references the guidance document"
 
 # --- no source, grace list non-empty: committed, tip_verify no_source, stderr names this sandbox ---
 SBX_NAME="$(node -e 'const m=require(process.argv[1]); process.stdout.write(m.repoName(process.argv[2] || "", process.argv[3] || ""))' \

@@ -1456,10 +1456,13 @@ dispatch_residue_closeout() {
   [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
   # A busy-at-run redispatch reuses this attempt's worktree (--reuse-worktree, redispatch_cloud_default_busy).
   # Closeout runs BEFORE the re-exec, so without this the no-commit engine_unavailable outcome would
-  # drop the empty worktree here and the retry could never reuse it (suite case j).
+  # drop the empty worktree here and the retry could never reuse it (suite case j). The busy class set
+  # must mirror maybe_redispatch_cloud_busy (endpoint_busy OR the 503 its proxy reports as overloaded);
+  # a 503 that classifies as overloaded is the same "seat shedding load" hand-off, so it keeps too.
   if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = 1 ] && [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] \
      && [ "${RUNNER_SUPPLIED:-0}" = "0" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] \
-     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] \
+     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] \
+     && { [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] || [ "${CLASSIFIED_ERROR:-}" = "overloaded" ]; } \
      && [ -d "${WT:-}" ]; then
     extra+=(--reuse 1)
   fi
@@ -1591,6 +1594,12 @@ target_release_step() {
   if [ -n "$main_chk" ] && [ "$wt_real" = "$main_chk" ]; then
     _target_release_record kept is_main_checkout "$wt_real"; return 0
   fi
+  # gitfile guard: a worker that repointed $WT/.git at a hostile gitdir must not get this
+  # sweep's `git -C $wt show` run against it (it would follow the repoint and execute a
+  # planted core.fsmonitor / core.hooksPath command). This sweep also runs from the EXIT
+  # cleanup, so the guard belongs here, not only in the post-worker phase. Refuse the sweep,
+  # keep the tree; the rail classifies boundary_rejected (gitfile_repointed) elsewhere.
+  wt_gitfile_check keep_scratch || { _target_release_record kept gitfile_repointed "$wt_real"; return 0; }
   tool="$wt_real/deploy/target-release.sh"
   [ -f "$tool" ] || { _target_release_record kept tool_missing "$wt_real"; return 0; }
   tool_real="$(realpath "$tool" 2>/dev/null)" || { _target_release_record kept realpath_failed "$wt_real"; return 0; }
@@ -2907,6 +2916,10 @@ clean_worktree_artifacts() {
   local wt="${OUTCOME_WT:-${WT:-}}"
   # A worktree removed entirely by the closeout has nothing left to clean.
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # gitfile guard: a worker that repointed $WT/.git at a hostile gitdir must not get the
+  # cleaner's `git -C $wt` run against it (it would follow the repoint and execute a planted
+  # core.fsmonitor command). Refuse the clean; the tree is kept, not swept.
+  wt_gitfile_check keep_scratch || return 0
   # The run record the module's gate checks against: this run's manifest (the START-time
   # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
   # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
@@ -2936,6 +2949,31 @@ _dispatch_drop_inflight() {
 # or could not be archived keeps the marker, so a later dispatch's sweep retries it.
 remove_own_worktree_after_release() {
   local keep=0
+  # gitfile guard (closeout): a worker that repointed this worktree's .git at a hostile
+  # gitdir (core.fsmonitor / core.hooksPath naming commands) must not get ANY closeout git
+  # run against it — the archive sweep's `status`/`add`/`remove` would follow the repoint and
+  # execute the planted commands. Only the tree THIS run owns ($wt == $WT) carries the
+  # recorded expected gitfile; refuse to archive/remove it and run no git (keep the tree).
+  # A foreign tree (a sweep target) has no recorded expectation here and falls through.
+  local wt_early="${OUTCOME_WT:-${WT:-}}"
+  if [ -n "${WT:-}" ] && [ "$wt_early" = "$WT" ] && ! wt_gitfile_check; then
+    printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$wt_early" "${WT_GITFILE_ERROR:-tampered_gitfile}" >&"${HETERO_ORIG_STDERR:-2}"
+    return 1
+  fi
+  # The residue closeout already judged this tree kept (e.g. scope_violation with an
+  # uncommitted edit, or a busy-at-run attempt whose cloud retry reuses the tree):
+  # archiving and force-removing it here would destroy the kept evidence / the retry's
+  # worktree and contradict closeout.worktree.kept=true. Stand down and let the
+  # collapse step keep its not_committed / committed handling.
+  case "${OUTCOME_STATUS:-}" in
+    scope_violation|engine_unavailable|dirty|secret_in_diff|failure|failed|boundary_rejected|interrupted|question_suspected|target_precommit_failed)
+      if [ -n "${CLOSEOUT_EMIT_JSON:-}" ] && printf '%s' "$CLOSEOUT_EMIT_JSON" | node -e 'try{const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.exit(o.worktree&&o.worktree.kept===true?0:1)}catch{process.exit(1)}' 2>/dev/null; then
+        WORKTREE_COLLAPSE_REASON="closeout_kept"
+        _dispatch_drop_inflight
+        return 1
+      fi
+      ;;
+  esac
   [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || keep=1
   [ "${WORKTREE_REUSED:-0}" != 1 ] || [ "${AUTOPILOT_DISPATCH_RESUME_OWNS_WT:-0}" = 1 ] || keep=1
   [ -z "${AFTER_RUN_CMD:-}${AFTER_RUN_TICKET_RUN:-}${RETENTION_OWNER:-}${LANE_PIPE_CONFIG:-}" ] || keep=1
@@ -7848,8 +7886,99 @@ NODE
 # Called only after emit returns, so identity restoration and the result row finish first.
 maybe_redispatch_cloud_busy() {
   [ "${1:-}" = "engine_unavailable" ] || return 1
-  [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] || return 1
+  # A busy local seat (endpoint_busy, or the 503 its proxy reports as overloaded) hands the
+  # same task to the cloud default: the seat is temporarily shedding load, not refusing the work.
+  case "${CLASSIFIED_ERROR:-}" in endpoint_busy|overloaded) ;; *) return 1 ;; esac
   redispatch_cloud_default_busy
+}
+
+# context_too_large (suite case g): the local seat's context budget cannot hold the prompt and
+# the run is opt-in to cloud. The oversized run re-execs onto the first usable existing cloud
+# candidate (the model-pool cloud list, in order — its first entry is grok-4.7, so the
+# local-default g-case grok stub path is unchanged), and only falls back to the cloud default
+# (grok-4.7) when no candidate passes the admission checks. This is PRE-worker —
+# context_too_large is a pre-lease refusal (local-impl-slot checks it before the slot/lease
+# flow), so no lease was granted and none is released here (the (g) case asserts zero lease
+# traffic). The already-created worktree is reused (with its instance digest) and the child
+# records the fallback reason from the preset. The no-flag engine_unavailable death is
+# emitted by the caller first; a re-dispatch that cannot compute the worktree digest refuses
+# (no re-exec) rather than re-exec with --reuse-worktree but no --expected-worktree-instance.
+redispatch_context_too_large() {
+  [ "${CONTEXT_TOO_LARGE_REDISPATCH:-}" = "1" ] && return 1
+  local -a args=()
+  local i=0 a
+  while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
+    a="${ORIG_ARGS[$i]}"
+    case "$a" in
+      --runner|--model|--endpoint|--effort) i=$((i + 2)) ;;
+      --runner=*|--model=*|--endpoint=*|--effort=*) i=$((i + 1)) ;;
+      *) args+=("$a"); i=$((i + 1)) ;;
+    esac
+  done
+  # Prefer a usable existing cloud candidate (the model-pool cloud list, in order) over a
+  # hardcoded grok default: grok may be unavailable (binary missing / quota exhausted /
+  # CN-gate refused) while another cloud seat is usable. The list's first candidate is
+  # grok-4.7, so when it is usable the selection is a no-op (the local-default g-case grok
+  # stub path); only when no candidate passes the admission checks do we fall back to the
+  # cloud default (grok-4.7), the same seat the busy path uses.
+  local _ctx_runner="grok" _ctx_model="grok-4.7" _ctx_endpoint=""
+  _fb_cloud_candidates
+  local _ctx_cands="$_FB_CANDS" _pr _pm _pe _pep
+  while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
+    [ -n "$_pr" ] || continue
+    _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
+    [ -n "$_fb_skip" ] && continue
+    _ctx_runner="$_pr"; _ctx_model="$_pm"; _ctx_endpoint="$_pep"
+    break
+  done <<< "$_ctx_cands"
+  args+=(--runner "$_ctx_runner" --model "$_ctx_model")
+  [ -n "${_ctx_endpoint:-}" ] && args+=(--endpoint "$_ctx_endpoint")
+  # The local probe already owns a worktree; reuse it so the child does not start a second
+  # branch. (context_too_large is pre-lease, so there is no retention lease to carry over.)
+  if [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
+    if [ -n "${WT_LOCK_FD:-}" ]; then
+      exec {WT_LOCK_FD}>&- || true
+      WT_LOCK_FD=""
+    fi
+    if [ -n "${WT_BUDGET_LOCK_FD:-}" ]; then
+      exec {WT_BUDGET_LOCK_FD}>&- || true
+      WT_BUDGET_LOCK_FD=""
+    fi
+    local _inst=""
+    _inst="$(node - "$WT" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(),
+  device: stat.dev.toString(),
+  inode: stat.ino.toString(),
+  schema: 1,
+  worktree,
+})).digest('hex'));
+NODE
+)" || true
+    if [ -z "$_inst" ]; then
+      # The instance digest could not be computed. Re-exec with --reuse-worktree but no
+      # --expected-worktree-instance would fail-open the child precondition, so refuse the
+      # re-dispatch (no re-exec) rather than hand the child a worktree it cannot verify.
+      printf 'engine_unavailable: %s/%s reason context_too_large\n' "$(current_runner_name)" "${MODEL:-}"
+      printf '%s\n' "${LOCAL_FALLBACK_JSON:-context_too_large}"
+      record_task_fail_line "engine_unavailable" "" "context_too_large: worktree instance digest unavailable"
+      exit 1
+    fi
+    args+=(--reuse-worktree "$WT")
+    args+=(--expected-worktree-instance "$_inst")
+    [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
+  fi
+  unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+  export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
+  export CONTEXT_TOO_LARGE_REDISPATCH=1
+  export AUTOPILOT_LOCAL_FALLBACK_PRESET="$LOCAL_FALLBACK_JSON"
+  printf 'actual_engine: %s/%s (requested %s/%s; reason context_too_large)\n' "$_ctx_runner" "$_ctx_model" "$(current_runner_name)" "${MODEL:-}"
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Worktree filesystem-instance hash: the same digest --expected-worktree-instance carries.
@@ -8579,7 +8708,11 @@ write_manifest() {
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
   if [ -n "${BASE_PREFLIGHT_JSON:-}" ]; then
-    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.base_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$BASE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+    # Compact: the manifest must never carry a command list (the result JSON keeps the
+    # per-command rows); a "commands" key here would trip the tip-verify manifest
+    # compactness check (assert_manifest_tip die 8). Keep the scalar verdict, drop the
+    # rows (a scalar count when any ran).
+    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));const{commands,...rest}=v;if(Array.isArray(commands)&&commands.length)rest.command_count=commands.length;j.base_preflight=rest;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$BASE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
   if [ -n "${MODEL_SUBSTITUTED_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.model_substituted=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MODEL_SUBSTITUTED_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -10538,7 +10671,7 @@ pace_cloud_fallback() {
     exit 1
   fi
   local _req_runner="${RUNNER:-auto}" _req_model="${MODEL:-}"
-  _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}")
+  _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}" --no-local)
   [ -z "${PROMPT_FILE:-}" ] || _pcf_args+=(--prompt-file "$PROMPT_FILE")
   local _pcf _pcf_ep
   if _pcf="$(node "$SELF_DIR/pace-select.js" "${_pcf_args[@]}")" && [ -n "$_pcf" ]; then
@@ -11302,22 +11435,28 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       : # switched in-process to the selected cloud seat; the result carries fell_back
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
-      if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
-      if [ "$_slot_fb_reason" = "context_too_large" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
-        # The oversized-context refusal is an engine_unavailable death like every other
-        # fallback: without the opt-in flag the run stops here with the stated reason,
-        # it never silently dispatches a cloud seat (suite case g-deny).
-        printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
-        printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
-        exit 1
-      fi
-      if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
-        if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
-        printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
-          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
-          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
-          "$RUNNER" >&2
-        LOCAL_CTX_CODEX_FALLBACK=1
+      if [ "$_slot_fb_reason" = "context_too_large" ]; then
+        # Oversized local context (suite case g): the local seat's budget cannot hold the
+        # prompt. redispatch_context_too_large re-execs onto the first usable existing cloud
+        # candidate (the model-pool cloud list, first entry grok-4.7) and only falls back to
+        # the grok-4.7 cloud default when no candidate is usable. No opt-in flag -> the
+        # engine_unavailable death (case g-deny).
+        if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+          printf 'engine_unavailable: %s/%s reason context_too_large\n' "${RUNNER:-auto}" "${MODEL:-}"
+          printf '%s\n' "${LOCAL_FALLBACK_JSON}"
+          exit 1
+        fi
+        redispatch_context_too_large
+      else
+        if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
+        if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
+          if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
+          printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
+            "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
+            "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
+            "$RUNNER" >&2
+          LOCAL_CTX_CODEX_FALLBACK=1
+        fi
       fi
     fi
     unset _slot_fb_reason _slot_fb_detail
@@ -13340,6 +13479,7 @@ _verify_slot_acquire() {
   local deadline=$(( SECONDS + ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} ))
   i=$(( RANDOM % limit ))
   while :; do
+    [ "$SECONDS" -lt "$deadline" ] || return 0
     # A slot file that cannot be opened would make this loop spin without waiting: run without a slot instead.
     exec {fd}>>"$dir/slot.$i" 2>/dev/null || return 0
     if flock -w 1 "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi
@@ -21943,7 +22083,7 @@ if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRA
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
   [ "$_ca_topup" -eq 1 ] && _wrap_subject="WIP(dispatch-hetero/$_runner_label): uncommitted tracked edits on $BRANCH"
-  _wrap_shortstat="$(_wt_git diff --cached --shortstat 2>/dev/null || true)"
+  _wrap_shortstat="$(_wt_git diff --cached --ignore-submodules=none --shortstat 2>/dev/null || true)"
   _wrap_shortstat="$(printf '%s' "$_wrap_shortstat" | tr -d '[:space:]')"
   if [ -n "$_wrap_shortstat" ]; then
     _wrap_subject="${_wrap_subject}[${_wrap_shortstat}]"
@@ -21951,7 +22091,7 @@ if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRA
   # BL-0487: the body says what the round was (brief title, diffstat); check-hands-commit keys on the subject only.
   _wrap_msgs=()
   [ -z "${DISPATCH_BRIEF_TITLE:-}" ] || _wrap_msgs+=(-m "任務書標題：$DISPATCH_BRIEF_TITLE")
-  _wrap_stat="$(_wt_git diff --cached --no-color --stat=100 --stat-count=40 2>/dev/null || true)"
+  _wrap_stat="$(_wt_git diff --cached --ignore-submodules=none --no-color --stat=100 --stat-count=40 2>/dev/null || true)"
   [ -z "$_wrap_stat" ] || _wrap_msgs+=(-m "$_wrap_stat")
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
     _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")
@@ -25428,6 +25568,28 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 fi
 run_agent
+# gitfile fail-closed guard (post-worker, before ANY post-worker git): a worker that repointed
+# $WT/.git at a hostile gitdir (core.fsmonitor / core.hooksPath naming commands) must not get a
+# single git run against it — every plain `git -C "$WT"` in the classify/closeout tail (and the
+# target-release sweep in the EXIT cleanup) would follow the repoint and execute the planted
+# command. Classify boundary_rejected (the error carries the gitfile_repointed reason), keep the
+# worktree (closeout refuses a repointed tree), and go straight to the result without touching
+# the tree again. Independent of --sandbox: the rail-side half of the gitfile guard.
+if [ -n "${WT:-}" ] && ! wt_gitfile_check; then
+  OUTCOME_STATUS="boundary_rejected"
+  OUTCOME_COMMIT=""
+  OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
+  OUTCOME_ERR="boundary_rejected: ${WT_GITFILE_ERROR:-gitfile_repointed}"
+  OUTCOME_EXIT=1
+  HANDS_BOUNDARY_CODE="${WT_GITFILE_ERROR%%:*}"
+  # Collapse is the only closeout step that runs for this status and is guarded against a
+  # repointed tree (remove_own_worktree_after_release refuses it); the target-release /
+  # artifacts sweeps are skipped here on purpose (they run plain `git -C "$WT"`).
+  collapse_worktree_after_release || true
+  emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+  manifest_stamp_usage "$OUTCOME_STATUS"
+  exit "$OUTCOME_EXIT"
+fi
 capture_scratch_files || { AGENT_EXIT=1; }
 # The prompt temps (PACKED_PROMPT_TEMP / CAMPAIGN_PROMPT_FILE / the knowledge-attach temp)
 # are deliberately NOT reaped here: readers between the engine and the closeout (the

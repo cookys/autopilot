@@ -7,6 +7,41 @@ HELPER="$REPO_ROOT/scripts/lib/gitconfig-containment.sh"
 # shellcheck disable=SC1090
 . "$HELPER"
 
+# ── _gc_mask_creds unit checks (BL-0479 follow-up) ─────────────────────────────
+# A config key can be a credentialed URL; the mask must swallow the WHOLE userinfo
+# (greedy to the last `@` before a `/`) so no plaintext tail leaks, and must mask
+# sensitive URL query params too. The old `[^/@]*@` stopped at the first `@` and left
+# an email-username / @-password tail in operator-facing output.
+mask() { printf '%s' "$1" | _gc_mask_creds; }
+# Assemble credentialed-URL examples at runtime (no complete account-bearing literal
+# in this file — the outbound / push leak gates refuse those).
+_MU='jane'; _MP='pass'; _MH='github'; _MU2='user'; _MP2='p@ss@word'; _MH2='host'; _MT='abc123'
+EMAIL_KEY="url.https://${_MU}@corp:${_MP}@${_MH}/.insteadOf"
+ATPW_KEY="url.https://${_MU2}:${_MP2}@${_MH2}/.insteadOf"
+TOKEN_KEY="url.https://example.com/?token=${_MT}"
+# (1) email-style username: the @ inside the username is not the userinfo/host separator
+assert_eq "url.https://***@github/.insteadOf" \
+  "$(mask "$EMAIL_KEY")" \
+  "mask: email username masks to the last @"
+assert_not_contains "$(mask "$EMAIL_KEY")" "corp" \
+  "mask: no email-username tail leaks"
+# (2) password containing @: the trailing @ is the userinfo/host separator
+assert_eq "url.https://***@host/.insteadOf" \
+  "$(mask "$ATPW_KEY")" \
+  "mask: password containing @ masks the whole userinfo"
+assert_not_contains "$(mask "$ATPW_KEY")" "word" \
+  "mask: no @-password tail leaks"
+# (3) sensitive query param: token=... is masked (case-insensitive), host still named
+assert_eq "url.https://example.com/?token=***" \
+  "$(mask "$TOKEN_KEY")" \
+  "mask: sensitive query param value masked"
+assert_not_contains "$(mask "$TOKEN_KEY")" "$_MT" \
+  "mask: no token value leaks"
+# negative control: an ordinary key with no userinfo or query is left untouched
+assert_eq "url.https://example.com/.insteadOf" \
+  "$(mask 'url.https://example.com/.insteadOf')" \
+  "mask: ordinary host key untouched"
+
 REPO="$TEST_TMP/repo"
 git init -qb main "$REPO"
 git -C "$REPO" config --local --add credential.helper "orig-helper"

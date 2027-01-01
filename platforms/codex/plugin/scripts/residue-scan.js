@@ -321,9 +321,14 @@ function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/p
 }
 
 // ---------- list subcommand (read-only TSV, never deletes) ----------
-function gitNL(repo, args) {
+// rev-list --objects of a big repo can exceed spawnSync's default 1MiB
+// maxBuffer, which would fail-close every candidate in such a repo; give the
+// list git calls a 1GiB ceiling and a 5-minute timeout.
+const GITNL_MAX_BUFFER = 1024 * 1024 * 1024;
+const GITNL_TIMEOUT_MS = 300000;
+function gitNL(repo, args, opts = {}) {
   const r = spawnSync('git', ['-c', 'protocol.file.allow=always', '-C', repo, '--no-optional-locks', ...args],
-    { encoding: 'utf8', timeout: 30000 });
+    { encoding: 'utf8', timeout: GITNL_TIMEOUT_MS, maxBuffer: GITNL_MAX_BUFFER, ...(opts.input !== undefined ? { input: opts.input } : {}) });
   return { ok: r.status === 0, status: r.status, stdout: (r.stdout || ''), stderr: (r.stderr || '').trim() };
 }
 function gitNLTrim(repo, args) { const r = gitNL(repo, args); r.stdout = r.stdout.trim(); return r; }
@@ -376,11 +381,22 @@ function discoverList(roots) {
   return [...gitCands, ...dirCands].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-function reachableObjects(repo, ref) {
+// The set of object shas reachable from the mainline. Cached by
+// (git common dir, mainline sha): worktrees share their main checkout's
+// object store, so one rev-list --objects serves all of them.
+function reachableObjects(ctx, repo, ref) {
+  const commonR = gitNLTrim(repo, ['rev-parse', '--git-common-dir']);
+  const shaR = gitNLTrim(repo, ['rev-parse', '--verify', '--quiet', ref]);
+  if (!commonR.ok || !commonR.stdout || !shaR.ok || !/^[0-9a-f]{40}$/.test(shaR.stdout)) return null;
+  const commonDir = path.isAbsolute(commonR.stdout) ? commonR.stdout : path.resolve(repo, commonR.stdout);
+  const key = `${commonDir}@${shaR.stdout}`;
+  const hit = ctx.reachableCache.get(key);
+  if (hit) return hit;
   const r = gitNLTrim(repo, ['rev-list', '--objects', ref]);
   if (!r.ok) return null;
   const set = new Set();
   for (const line of r.stdout.split('\n')) { if (!line.trim()) continue; set.add(line.split(' ')[0]); }
+  ctx.reachableCache.set(key, set);
   return set;
 }
 // Count commits in ref..tip whose changed blobs are not reachable from ref.
@@ -400,15 +416,27 @@ function uniqueCommitCount(repo, ref, tip, reachable) {
   return { count };
 }
 
-function expandDirFiles(dir, out, errBox) {
-  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { errBox.value = true; return; }
-  for (const ent of entries) {
-    if (ent.name === '.git') continue;
-    const p = path.join(dir, ent.name);
-    if (ent.isSymbolicLink()) out.push(p);
-    else if (ent.isDirectory()) { if (ent.name !== 'node_modules') expandDirFiles(p, out, errBox); }
-    else if (ent.isFile()) out.push(p);
+// Batch `git hash-object --stdin-paths`: one spawn per file list, newline
+// joined paths in, one sha per line out, in input order. Paths containing
+// newlines cannot ride the newline-delimited batch and are hashed
+// individually. Objects are never written (no -w).
+function hashObjects(repo, files) {
+  const plain = files.filter((f) => !f.abs.includes('\n'));
+  const special = files.filter((f) => f.abs.includes('\n'));
+  const map = new Map();
+  if (plain.length) {
+    const r = gitNL(repo, ['hash-object', '--stdin-paths'], { input: plain.map((f) => `${f.abs}\n`).join('') });
+    if (!r.ok) return { error: true };
+    const shas = r.stdout.split('\n').filter(Boolean);
+    if (shas.length !== plain.length || !shas.every((s) => /^[0-9a-f]{40}$/.test(s))) return { error: true };
+    plain.forEach((f, i) => map.set(f.abs, shas[i]));
   }
+  for (const f of special) {
+    const h = gitNLTrim(repo, ['hash-object', '--', f.abs]);
+    if (!h.ok || !/^[0-9a-f]{40}$/.test(h.stdout)) return { error: true };
+    map.set(f.abs, h.stdout);
+  }
+  return { map };
 }
 
 function evaluateGitCandidate(cand, ctx) {
@@ -426,24 +454,25 @@ function evaluateGitCandidate(cand, ctx) {
   if (live.value === true) return { verdict: 'keep', reason: 'in use by live process', head, ticket, gitDir };
   if (live.value === null) return { verdict: 'keep', reason: 'use unknown', head, ticket, gitDir, error: true };
   // main checkout: registered worktrees or nested git inside
+  const nestedCand = ctx.allCands.some((c) => c !== cand && isInside(cand.path, c.path));
   if (cand.kind === 'clone') {
-    let hasWt = false;
+    let hasWt = nestedCand;
     const wl = gitNLTrim(cand.path, ['worktree', 'list', '--porcelain']);
-    if (wl.ok) { const blocks = wl.stdout.split(/\n\n+/).filter(Boolean); hasWt = blocks.length > 1; }
+    if (wl.ok) { const blocks = wl.stdout.split(/\n\n+/).filter(Boolean); hasWt = hasWt || blocks.length > 1; }
     else hasWt = true; // fail closed
     if (!hasWt) {
       const wtDir = path.join(gitDir, 'worktrees');
       try { hasWt = fs.readdirSync(wtDir).length > 0; } catch {}
     }
-    if (!hasWt && ctx.allCands.some((c) => c !== cand && isInside(cand.path, c.path))) hasWt = true;
     if (hasWt) return { verdict: 'keep', reason: 'main checkout with registered worktrees', head, ticket, gitDir };
   }
+  if (cand.kind === 'worktree' && nestedCand) return { verdict: 'keep', reason: 'contains another git directory', head, ticket, gitDir };
   const borrowed = ctx.borrowed.get(cand.path);
   if (borrowed === 'yes') return { verdict: 'keep', reason: 'borrowed objects from outside', head, ticket, gitDir };
   if (borrowed === 'unknown') return { verdict: 'keep', reason: 'borrow status unknown', head, ticket, gitDir, error: true };
   const ref = (() => { for (const r of ['origin/develop', 'origin/main', 'origin/master']) { if (gitNLTrim(cand.path, ['rev-parse', '--verify', '--quiet', r]).ok) return r; } return null; })();
   if (!ref) return { verdict: 'ask', reason: 'no integration ref', head, ticket, gitDir };
-  const reachable = reachableObjects(cand.path, ref);
+  const reachable = reachableObjects(ctx, cand.path, ref);
   if (!reachable) return { verdict: 'keep', reason: 'reachable objects unreadable', head, ticket, gitDir, error: true };
   // commits
   let uniqueCommits = 0;
@@ -453,9 +482,22 @@ function evaluateGitCandidate(cand, ctx) {
     const br = gitNLTrim(cand.path, ['for-each-ref', '--format=%(objectname)', 'refs/heads/']);
     if (!br.ok) return { verdict: 'keep', reason: 'local branches unreadable', head, ticket, gitDir, error: true };
     for (const t of br.stdout.split('\n').filter(Boolean)) if (!tips.includes(t)) tips.push(t);
+    // Every stash in the reflog (not just the tip), plus each stash's index
+    // commit (^2) and untracked-files commit (^3, when it exists).
     const st = gitNLTrim(cand.path, ['rev-parse', '--verify', '--quiet', 'refs/stash']);
-    if (st.ok && st.stdout) tips.push(st.stdout);
-    else if (st.status !== 1) return { verdict: 'keep', reason: 'stash unreadable', head, ticket, gitDir, error: true };
+    if (st.ok) {
+      const sl = gitNLTrim(cand.path, ['reflog', 'show', '--format=%H', 'refs/stash']);
+      if (!sl.ok) return { verdict: 'keep', reason: 'stash unreadable', head, ticket, gitDir, error: true };
+      for (const s of sl.stdout.split('\n').filter((x) => /^[0-9a-f]{40}$/.test(x))) {
+        if (!tips.includes(s)) tips.push(s);
+        for (const parent of ['^2', '^3']) {
+          const pp = gitNLTrim(cand.path, ['rev-parse', '--verify', '--quiet', `${s}${parent}`]);
+          if (pp.status === 1) continue; // parent absent (e.g. no untracked commit)
+          if (!pp.ok) return { verdict: 'keep', reason: 'stash unreadable', head, ticket, gitDir, error: true };
+          if (!tips.includes(pp.stdout)) tips.push(pp.stdout);
+        }
+      }
+    } else if (st.status !== 1) return { verdict: 'keep', reason: 'stash unreadable', head, ticket, gitDir, error: true };
   }
   for (const tip of tips) {
     const u = uniqueCommitCount(cand.path, ref, tip, reachable);
@@ -466,27 +508,68 @@ function evaluateGitCandidate(cand, ctx) {
   const status = gitNL(cand.path, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored=matching']);
   if (!status.ok) return { verdict: 'keep', reason: 'git status failed', head, ticket, gitDir, error: true };
   const records = status.stdout.split('\0').filter((s) => s.length > 3);
-  let uniqueCode = 0; let recordOnly = 0; const errBox = { value: false };
+  let uniqueCode = 0; let recordOnly = 0; let errBox = false; let nestedGit = false;
+  const toHash = []; // { abs, size }
+  // A directory record ('?? dir/' / '!! dir/') is expanded: every file under
+  // it is compared. node_modules is skipped as the item itself and below it;
+  // a .git entry at any depth (a nested repo) keeps the whole row.
+  const expand = (d) => {
+    if (nestedGit || errBox) return;
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); }
+    catch { errBox = true; return; }
+    for (const ent of ents) {
+      if (ent.name === '.git') { nestedGit = true; return; }
+      const p = path.join(d, ent.name);
+      if (ent.isSymbolicLink()) { uniqueCode++; continue; }
+      if (ent.isDirectory()) { if (ent.name !== 'node_modules') expand(p); continue; }
+      if (!ent.isFile()) continue;
+      let fst;
+      try { fst = fs.lstatSync(p); }
+      catch (e) { if (e && e.code === 'ENOENT') continue; errBox = true; return; }
+      toHash.push({ abs: p, size: fst.size });
+    }
+  };
   for (let i = 0; i < records.length; i++) {
     const rec = records[i]; const code = rec.slice(0, 2); const filePath = rec.slice(3);
     if ((code.includes('R') || code.includes('C'))) i++; // skip source path of rename/copy
-    if (!filePath || filePath.endsWith('/')) continue;
-    let abs = path.isAbsolute(filePath) ? filePath : path.join(cand.path, filePath);
-    let st; try { st = fs.lstatSync(abs); } catch { continue; } // deleted etc.
-    const files = [];
-    if (st.isDirectory()) { expandDirFiles(abs, files, errBox); }
-    else files.push(abs);
-    for (const f of files) {
-      let fst; try { fst = fs.lstatSync(f); } catch { errBox.value = true; continue; }
-      if (fst.isSymbolicLink()) { uniqueCode++; continue; }
-      if (!fst.isFile()) continue;
-      const h = gitNLTrim(cand.path, ['hash-object', '--', f]);
-      if (!h.ok || !/^[0-9a-f]{40}$/.test(h.stdout)) { errBox.value = true; continue; }
-      if (reachable.has(h.stdout)) continue;
-      if (CODE_EXT_RE.test(f) || fst.size > 8 * 1024 * 1024) uniqueCode++; else recordOnly++;
+    if (!filePath) continue;
+    if (filePath.endsWith('/')) {
+      if (filePath.slice(0, -1).split('/').pop() === 'node_modules') continue; // item itself
+      const d = path.isAbsolute(filePath) ? filePath.slice(0, -1) : path.join(cand.path, filePath.slice(0, -1));
+      expand(d);
+      continue;
     }
+    const abs = path.isAbsolute(filePath) ? filePath : path.join(cand.path, filePath);
+    let stt;
+    try { stt = fs.lstatSync(abs); }
+    catch (e) { if (e && e.code === 'ENOENT') continue; errBox = true; break; } // gone: skip; unreadable: keep
+    if (stt.isSymbolicLink()) { uniqueCode++; continue; }
+    if (stt.isDirectory()) { expand(abs); continue; }
+    if (stt.isFile()) toHash.push({ abs, size: stt.size });
   }
-  if (errBox.value) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
+  if (nestedGit) return { verdict: 'keep', reason: 'nested git repo under uncommitted files', head, ticket, gitDir };
+  if (errBox) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
+  const hb = hashObjects(cand.path, toHash);
+  if (hb.error) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
+  for (const f of toHash) {
+    const h = hb.map.get(f.abs);
+    if (!h) { errBox = true; break; }
+    if (reachable.has(h)) continue;
+    if (CODE_EXT_RE.test(f.abs) || f.size > 8 * 1024 * 1024) uniqueCode++; else recordOnly++;
+  }
+  if (errBox) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
+  // index-only content: blobs staged against HEAD (git add then deleted or
+  // reverted in the worktree) are invisible to the worktree reads above.
+  const cached = gitNL(cand.path, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', 'HEAD']);
+  if (!cached.ok) return { verdict: 'keep', reason: 'staged diff unreadable', head, ticket, gitDir, error: true };
+  for (const line of cached.stdout.split('\n')) {
+    const m = line.match(/^:(\d+) (\d+) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)\t(.*)$/);
+    if (!m) continue;
+    if (m[4] === '0'.repeat(40)) continue; // deletion: no index blob
+    if (reachable.has(m[4])) continue; // index blob already in the mainline
+    if (m[2] === '160000' || CODE_EXT_RE.test(m[6])) uniqueCode++; else recordOnly++;
+  }
   if (uniqueCommits > 0 || uniqueCode > 0) return { verdict: 'ask', reason: `${uniqueCommits} unique commits, ${uniqueCode} unique code files`, head, ticket, gitDir };
   return { verdict: 'delete', reason: recordOnly > 0 ? `only records remain (${recordOnly} files)` : 'contents already in integration ref', head, ticket, gitDir };
 }
@@ -498,10 +581,11 @@ function evaluateDirCandidate(cand, ctx) {
   const borrowed = ctx.borrowed.get(cand.path);
   if (borrowed === 'yes') return { verdict: 'keep', reason: 'borrowed objects from outside', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
   if (borrowed === 'unknown') return { verdict: 'keep', reason: 'borrow status unknown', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-', error: true };
-  let maxMtime = 0; let bad = false; let codeCount = 0;
+  let maxMtime = 0; let bad = false; let codeCount = 0; let nestedGit = false;
   const walk = (dir) => {
     let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { bad = true; return; }
     for (const ent of entries) {
+      if (ent.name === '.git') { nestedGit = true; return; } // nested repo at any depth
       const p = path.join(dir, ent.name);
       let st; try { st = fs.lstatSync(p); if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs; } catch { bad = true; continue; }
       if (ent.isSymbolicLink()) continue;
@@ -512,6 +596,7 @@ function evaluateDirCandidate(cand, ctx) {
   try { const st = fs.lstatSync(cand.path); if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs; } catch { bad = true; }
   walk(cand.path);
   if (bad) return { verdict: 'keep', reason: 'directory unreadable', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-', error: true };
+  if (nestedGit) return { verdict: 'keep', reason: 'contains nested git repo', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
   if (Date.now() - maxMtime < 24 * 60 * 60 * 1000) return { verdict: 'keep', reason: 'written within 24h', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
   if (codeCount > 0) return { verdict: 'ask', reason: `idle but contains ${codeCount} code/large files`, head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
   return { verdict: 'delete', reason: 'idle over 24h with no code files', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
@@ -542,21 +627,22 @@ function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeign
     }
     borrowed.set(c.path, val);
   }
-  const ctx = { procRoot, skipForeignUnder, allCands: candidates, borrowed };
+  const ctx = { procRoot, skipForeignUnder, allCands: candidates, borrowed, reachableCache: new Map() };
   const rows = []; let skipped = 0;
   for (const cand of candidates) {
     if (/[\t\n]/.test(cand.path)) { skipped++; continue; }
     const ev = cand.kind === 'dir' ? evaluateDirCandidate(cand, ctx) : evaluateGitCandidate(cand, ctx);
-    let size = 0; let duFailed = false;
+    let kib = 0; let duFailed = false;
     try {
       const r = spawnSync('du', ['-sk', '--', cand.path], { encoding: 'utf8', timeout: 30000 });
       const n = r.status === 0 ? parseInt((r.stdout || '').split(/\s+/)[0], 10) : NaN;
-      if (Number.isInteger(n)) size = n; else duFailed = true;
+      if (Number.isInteger(n)) kib = n; else duFailed = true;
     } catch { duFailed = true; }
     let verdict = ev.verdict; let reason = ev.reason;
     if (duFailed && verdict === 'delete') { verdict = 'keep'; reason = 'size unreadable (du failed)'; }
     reason = String(reason).replace(/[\t\r\n]+/g, ' ');
-    rows.push([cand.path, cand.kind, verdict, reason, ev.head || '-', ev.ticket || '-', String(size), borrowed.get(cand.path) || 'no'].join('\t'));
+    const sizeMb = duFailed ? 0 : Math.ceil(kib / 1024);
+    rows.push([cand.path, cand.kind, verdict, reason, ev.head || '-', ev.ticket || '-', String(sizeMb)].join('\t'));
   }
   const content = rows.map((r) => r + '\n').join('') + `#end ${rows.length} ${new Date(now).toISOString()}\n`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -614,4 +700,4 @@ if (require.main === module) {
   else for (const e of report.entries) process.stdout.write(`${e.verdict}\t${e.path}\t${(e.blockers || []).join(',')}\n`);
   process.exitCode = report.error ? 3 : 0;
 }
-module.exports = { scanWorktrees, scanTmpRoot, liveProcessUse, parseArgs, runList, parseListArgs, discoverList };
+module.exports = { scanWorktrees, scanTmpRoot, liveProcessUse, parseArgs, runList, parseListArgs, discoverList, evaluateGitCandidate, evaluateDirCandidate };

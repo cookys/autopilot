@@ -26,7 +26,7 @@ node scripts/residue-scan.js list [--root <dir>]... [--out <file>] [--proc-root 
 - root 的第一、二層中，底下完全沒有 git 的目錄 → `kind=dir`。
 - 路徑含 TAB 或換行的目錄不列；略過筆數只在 stderr 印 `skipped_unprintable_paths=<n>`，不寫進 TSV。
 
-## 欄位（8 欄，TAB 分隔，無表頭）
+## 欄位（7 欄，TAB 分隔，無表頭）
 
 | # | 欄位 | 定義 |
 |---|---|---|
@@ -36,12 +36,14 @@ node scripts/residue-scan.js list [--root <dir>]... [--out <file>] [--proc-root 
 | 4 | `reason` | 一句話理由，不含 TAB 或換行（寫出前換成空格） |
 | 5 | `head` | 掃描時 HEAD 的 40 碼；`kind=dir` 或讀不到寫 `-` |
 | 6 | `ticket` | 從路徑或分支名取的第一個符合 `01[0-9A-HJKMNP-TV-Z]{6,24}` 的字串，沒有寫 `-` |
-| 7 | `size_kib` | 整數（`du -sk`）；失敗寫 `0` 且該列不得 `delete` |
-| 8 | `borrowed` | `yes` / `no` / `unknown`（見下） |
+| 7 | `size_mb` | 整數：`du -sk` 的 KiB 除以 1024 無條件進位（`Math.ceil`）；du 失敗寫 `0`，且該列不得 `delete`（降為 keep，reason 寫 `size unreadable (du failed)`） |
 
-`borrowed` 來自 `scripts/lib/residue-probe.js` 的 `collectBorrowAndRefs(roots, candidates)`：
-alternates 的 `targetReal` 落在該目錄內且 borrower 在該目錄外 → `yes`；
-`scanErrors` 有 `global` 或影響到該目錄 → `unknown`；否則 `no`。
+借用判定沒有獨立欄位：probe 是 `yes`（alternates 的 `targetReal` 落在該目錄內、
+borrower 在該目錄外）或 `unknown`（`scanErrors` 有 `global` 或影響到該目錄）時，
+verdict 一律 `keep`，原因寫進 `reason`（`borrowed objects from outside` /
+`borrow status unknown`）。probe 是 `scripts/lib/residue-probe.js` 的
+`collectBorrowAndRefs(roots, candidates)`，且**只查 `--root` 與 `--borrow-root`
+範圍內**的 alternates：範圍外的借用不會被看見（也因此不會誤判）。
 
 最後一行（不算資料列）：
 
@@ -55,40 +57,20 @@ alternates 的 `targetReal` 落在該目錄內且 borrower 在該目錄外 → `
 
 任何讀不到或錯誤一律不得 `delete`。判定順序：
 
-1. **keep**：使用中或使用狀況未知（既有 `liveProcessUse`）；主 checkout（有登記 worktree 的 clone：clone 底下或別處還有它登記的工作樹、或目錄底下包含任何工作樹）；`borrowed` 是 `yes` 或 `unknown`（unknown 也可以是 ask，但絕不 delete）；掃描錯誤。
+1. **keep**：使用中或使用狀況未知（既有 `liveProcessUse`）；主 checkout（有登記 worktree 的 clone：clone 底下或別處還有它登記的工作樹、或目錄底下包含任何工作樹）；worktree 底下包含任何其他 git 目錄；目錄底下任何深度遇到 `.git`（超過 6 層發現限制的巢狀 repo 也照算）；被借（alternates，見上）或借用狀態未知（unknown 也可以是 ask，但絕不 delete）；任何掃描錯誤（含 lstat 非 ENOENT、git 指令失敗、du 失敗）。
 2. **git 目錄**：主線 = 該 repo 的 `origin/develop`、`origin/main`、`origin/master` 第一個存在者（既有 `resolveIntegrationRef`）；沒有主線 → `ask`。
-   - 提交：HEAD 是主線祖先 → 無獨有提交。否則看 `git rev-list <主線>..HEAD` 每個提交改到的 blob（`git log -m --first-parent --raw --no-abbrev --no-renames`）是否全部存在於主線可達物件（`git rev-list --objects <主線>`，每個 repo 算一次快取）；有不在的 → 有獨有提交。clone 另外要看所有本地分支與 stash（不只 HEAD）。
-   - 未提交檔（`git status --porcelain -z --untracked-files=all --ignored=matching`）：目錄項要展開。檔案的 git blob sha（`git hash-object`，不寫入物件）在主線可達物件裡 → 不算獨有。否則副檔名符合程式副檔名清單、或大於 8MiB、或是符號連結 → 獨有程式；其他（紀錄、測試輸出）→ 只剩紀錄。
+   - 提交：HEAD 是主線祖先 → 無獨有提交。否則看 `git rev-list <主線>..HEAD` 每個提交改到的 blob（`git log -m --first-parent --raw --no-abbrev --no-renames`）是否全部存在於主線可達物件（`git rev-list --objects <主線>`，依 git common dir + 主線 sha 快取，worktree 與主 checkout 共用）；有不在的 → 有獨有提交。clone 另外要看所有本地分支與**整個 stash reflog**（不只 tip；每個 stash 的 `^2` 索引提交、`^3` untracked 提交也比對）。
+   - 未提交檔（`git status --porcelain -z --untracked-files=all --ignored=matching`）：目錄項（`?? dir/`、`!! dir/`）要展開比對底下每個檔；項目本身或底下名為 `node_modules` 的略過；展開遇到任何名為 `.git` 的項目（巢狀 repo）→ 整列 keep。檔案的 git blob sha（`git hash-object --stdin-paths` 批次、含換行路徑個別做，不寫入物件）在主線可達物件裡 → 不算獨有。否則副檔名符合程式副檔名清單、或大於 8MiB、或是符號連結 → 獨有程式；其他（紀錄、測試輸出）→ 只剩紀錄。
+   - 只在暫存區的內容（`git add` 後工作檔被刪掉或改回）：`git diff --cached --raw --no-abbrev --no-renames HEAD` 的新 blob 不在主線可達物件 → 算獨有（依副檔名分程式／紀錄）；指令失敗 → keep。
    - 有獨有提交或獨有程式 → `ask`（reason 寫出幾個提交、幾個檔）。否則 `delete`（reason 說明：內容都在主線，或只剩紀錄）。
-3. **`kind=dir`**：24 小時內有寫入 → `keep`；閒置且裡面沒有任何程式副檔名或大檔 → `delete`；否則 `ask`。
+3. **`kind=dir`**：底下任何深度有 `.git` → `keep`；24 小時內有寫入 → `keep`；閒置且裡面沒有任何程式副檔名或大檔 → `delete`；否則 `ask`。
 
 既有 `scan` 子命令行為不變。
 
-## systemd user 單元檔（附全文，不安裝）
+## systemd user 單元檔（不安裝）
 
-`residue-scan-list.service`（oneshot）：
+單元檔是 repo 內的模板（`@REPO_PATH@` 安裝時取代、`systemctl --user` 使用），
+全文以檔案為準，這裡不重貼：
 
-```ini
-[Unit]
-Description=residue-scan list (read-only TSV)
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/env node <autopilot 安裝路徑>/scripts/residue-scan.js list
-Nice=15
-```
-
-`residue-scan-list.timer`：
-
-```ini
-[Unit]
-Description=Run residue-scan list nightly
-
-[Timer]
-OnCalendar=*-*-* 23:40
-Persistent=true
-Unit=residue-scan-list.service
-
-[Install]
-WantedBy=timers.target
-```
+- `scripts/systemd/residue-scan-list.service` — oneshot，跑一次 `list`（`--borrow-root %h/projects`，`TimeoutStartSec=3600`）。
+- `scripts/systemd/residue-scan-list.timer` — 每天 23:40 觸發上面的 service。

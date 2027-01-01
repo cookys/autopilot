@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 require('./lib/test-tmp').isolateTmp('residue-scan-');
-const { scanWorktrees, scanTmpRoot, liveProcessUse } = require('./residue-scan.js');
+const { scanWorktrees, scanTmpRoot, liveProcessUse, evaluateGitCandidate } = require('./residue-scan.js');
 
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-scan-test-'));
 const HOME = path.join(SANDBOX, 'home'); fs.mkdirSync(HOME, { recursive: true });
@@ -694,13 +694,14 @@ function listRootRepo(root, name = 'repo') {
   git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
   return repo;
 }
-function runList(root, extra = []) {
+function runList(root, extra = [], envOverride) {
   const out = path.join(SANDBOX, 'list-out-' + Math.random().toString(36).slice(2), 'latest.tsv');
   const proc = emptyProc();
-  const r = spawnSync('node', ['scripts/residue-scan.js', 'list', '--root', root, '--out', out, '--proc-root', proc, ...extra], { encoding: 'utf8' });
+  const r = spawnSync('node', ['scripts/residue-scan.js', 'list', '--root', root, '--out', out, '--proc-root', proc, ...extra],
+    { encoding: 'utf8', env: envOverride || process.env });
   assert.equal(r.status, 0, r.stderr);
   const lines = fs.readFileSync(out, 'utf8').trimEnd().split('\n');
-  const rows = lines.slice(0, -1).map((l) => { const f = l.split('\t'); return { fields: f, path: f[0], kind: f[1], verdict: f[2], reason: f[3], head: f[4], ticket: f[5], size_kib: f[6], borrowed: f[7] }; });
+  const rows = lines.slice(0, -1).map((l) => { const f = l.split('\t'); return { fields: f, path: f[0], kind: f[1], verdict: f[2], reason: f[3], head: f[4], ticket: f[5], size_mb: f[6] }; });
   return { r, out, lines, rows };
 }
 function snapshot(root) {
@@ -718,11 +719,11 @@ test('list a: run leaves every scanned file in place', () => {
   assert.deepEqual(snapshot(root), before);
 });
 
-test('list b: 8 TAB fields, #end count matches, no temp file left', () => {
+test('list b: 7 TAB fields, #end count matches, no temp file left', () => {
   const root = path.join(SANDBOX, 'list-b-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
   listRootRepo(root);
   const { out, lines, rows } = runList(root);
-  for (const l of lines.slice(0, -1)) assert.equal(l.split('\t').length, 8, l);
+  for (const l of lines.slice(0, -1)) assert.equal(l.split('\t').length, 7, l);
   assert.match(lines[lines.length - 1], /^#end \d+ \d{4}-\d{2}-\d{2}T/);
   assert.equal(Number(lines[lines.length - 1].split(' ')[1]), rows.length);
   assert.deepEqual(fs.readdirSync(path.dirname(out)), ['latest.tsv']);
@@ -736,7 +737,7 @@ test('list c: clone borrowed via alternates is keep with borrowed=yes', () => {
   fs.writeFileSync(path.join(borrower, 'b.txt'), 'b\n'); git(borrower, ['add', '.']); git(borrower, ['commit', '-qm', 'borrower']);
   fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\n');
   const row = runList(root).rows.find((x) => x.path === victim);
-  assert.equal(row.verdict, 'keep', JSON.stringify(row)); assert.equal(row.borrowed, 'yes');
+  assert.equal(row.verdict, 'keep', JSON.stringify(row)); assert.match(row.reason, /borrowed/);
 });
 
 test('list d: clone with a registered worktree is keep', () => {
@@ -771,6 +772,180 @@ test('list f: clean merged worktree delete; unmerged ask; .log only delete; .js 
   assert.match(byPath[unmerged].reason, /1 unique commits/);
   assert.equal(byPath[logOnly].verdict, 'delete', JSON.stringify(byPath[logOnly]));
   assert.equal(byPath[jsOnly].verdict, 'ask', JSON.stringify(byPath[jsOnly]));
+});
+
+// ---------- list v2: 7-column contract and fail-closed fixes ----------
+
+test('list g: 7 TAB fields; size_mb = ceil(du KiB / 1024); du failure is 0 and never delete', () => {
+  const root = path.join(SANDBOX, 'list-g-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const wt = path.join(root, 'wt-g'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'big.bin'), Buffer.alloc(3 * 1024 * 1024)); // 3MiB record-size file
+  const { out, rows } = runList(root);
+  for (const l of fs.readFileSync(out, 'utf8').trimEnd().split('\n').slice(0, -1)) assert.equal(l.split('\t').length, 7, l);
+  for (const row of rows) { assert.equal(row.fields.length, 7, JSON.stringify(row)); assert.equal(row.size_mb, String(Number(row.size_mb)), JSON.stringify(row)); }
+  const duSk = (p) => parseInt(spawnSync('du', ['-sk', '--', p], { encoding: 'utf8' }).stdout.split(/\s+/)[0], 10);
+  const wtRow = rows.find((x) => x.path === wt);
+  assert.equal(wtRow.size_mb, String(Math.ceil(duSk(wt) / 1024)), JSON.stringify(wtRow));
+  // A du that always fails: size_mb 0, and the delete candidate must not stay delete.
+  const bin = path.join(SANDBOX, 'dufail-' + Math.random().toString(36).slice(2)); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'du'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const out2 = path.join(SANDBOX, 'list-g2-' + Math.random().toString(36).slice(2) + '.tsv');
+  const proc = emptyProc();
+  const r2 = spawnSync('node', ['scripts/residue-scan.js', 'list', '--root', root, '--out', out2, '--proc-root', proc],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(r2.status, 0, r2.stderr);
+  const row2 = fs.readFileSync(out2, 'utf8').trimEnd().split('\n').slice(0, -1).map((l) => l.split('\t')).find((f) => f[0] === wt);
+  assert.equal(row2[6], '0', JSON.stringify(row2));
+  assert.notEqual(row2[2], 'delete', JSON.stringify(row2));
+  assert.match(row2[3], /du failed/);
+});
+
+test('list h: untracked/ignored directory records are expanded; a nested .git anywhere keeps the row', () => {
+  const root = path.join(SANDBOX, 'list-h-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'igdir/\n');
+  git(repo, ['add', '.gitignore']); git(repo, ['commit', '-qm', 'ignore igdir']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  const wt = path.join(root, 'wt-h'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  fs.mkdirSync(path.join(wt, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'work', 'prog.js'), 'x\n'); // untracked dir: ?? work/
+  fs.mkdirSync(path.join(wt, 'igdir'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'igdir', 'secret.py'), 'y\n'); // ignored dir: !! igdir/
+  // A nested repo buried deeper than the 6-level discovery limit under another
+  // worktree: only the status expansion can see its .git.
+  const wt2 = path.join(root, 'wt-h2'); git(repo, ['worktree', 'add', '-q', wt2, 'HEAD']);
+  const buried = path.join(wt2, 'd1', 'd2', 'd3', 'd4', 'd5', 'nested'); fs.mkdirSync(buried, { recursive: true });
+  git(buried, ['init', '-q']);
+  const rows = runList(root).rows;
+  const w = rows.find((x) => x.path === wt);
+  assert.equal(w.verdict, 'ask', JSON.stringify(w));
+  assert.match(w.reason, /2 unique code files/, JSON.stringify(w));
+  const w2 = rows.find((x) => x.path === wt2);
+  assert.equal(w2.verdict, 'keep', JSON.stringify(w2));
+  assert.match(w2.reason, /nested git/);
+});
+
+test('list i: index-only content (staged then deleted / reverted in the worktree) is counted', () => {
+  const root = path.join(SANDBOX, 'list-i-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const wtA = path.join(root, 'wt-iA'); git(repo, ['worktree', 'add', '-q', wtA, 'HEAD']);
+  fs.writeFileSync(path.join(wtA, 'x.js'), 'unique staged code\n');
+  git(wtA, ['add', 'x.js']); fs.rmSync(path.join(wtA, 'x.js')); // staged add, worktree file gone
+  const wtB = path.join(root, 'wt-iB'); git(repo, ['worktree', 'add', '-q', wtB, 'HEAD']);
+  fs.writeFileSync(path.join(wtB, 'a.txt'), 'staged record change\n');
+  git(wtB, ['add', 'a.txt']);
+  fs.writeFileSync(path.join(wtB, 'a.txt'), 'a\n'); // worktree file back to HEAD content
+  const byPath = Object.fromEntries(runList(root).rows.map((x) => [x.path, x]));
+  assert.equal(byPath[wtA].verdict, 'ask', JSON.stringify(byPath[wtA]));
+  assert.match(byPath[wtA].reason, /1 unique code files/, JSON.stringify(byPath[wtA]));
+  assert.equal(byPath[wtB].verdict, 'delete', JSON.stringify(byPath[wtB]));
+  assert.match(byPath[wtB].reason, /only records remain/);
+});
+
+test('list j: lstat failures - only ENOENT is skippable, anything else keeps', () => {
+  const root = path.join(SANDBOX, 'list-j-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const wt = path.join(root, 'wt-j'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n'); // untracked record
+  const cand = { path: wt, kind: 'worktree' };
+  const ctx = () => ({ procRoot: emptyProc(), skipForeignUnder: [], allCands: [cand], borrowed: new Map([[cand.path, 'no']]), reachableCache: new Map() });
+  const baseLstat = fs.lstatSync;
+  const denyFor = (p, code) => function (q, ...rest) {
+    if (String(q) === p) { const e = new Error('denied'); e.code = code; throw e; }
+    return baseLstat.call(this, q, ...rest);
+  };
+  fs.lstatSync = denyFor(path.join(wt, 'note.txt'), 'EACCES');
+  try {
+    const ev = evaluateGitCandidate(cand, ctx());
+    assert.equal(ev.verdict, 'keep', JSON.stringify(ev));
+    assert.equal(ev.error, true, JSON.stringify(ev));
+  } finally { fs.lstatSync = baseLstat; }
+  fs.lstatSync = denyFor(path.join(wt, 'note.txt'), 'ENOENT');
+  try {
+    const ev = evaluateGitCandidate(cand, ctx());
+    assert.equal(ev.verdict, 'delete', JSON.stringify(ev));
+  } finally { fs.lstatSync = baseLstat; }
+});
+
+test('list k: rev-list --objects over the old 1MiB maxBuffer (big repo) is still judged', () => {
+  const root = path.join(SANDBOX, 'list-k-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = path.join(root, 'big'); fs.mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'develop']);
+  for (let i = 0; i < 25000; i++) fs.writeFileSync(path.join(repo, `f${String(i).padStart(5, '0')}.txt`), `c${i}\n`);
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-qm', 'bulk']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  const wt = path.join(root, 'wt-k'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const row = runList(root).rows.find((x) => x.path === wt);
+  assert.equal(row.verdict, 'delete', JSON.stringify(row));
+  // prove the reachable set really exceeds the old default 1MiB maxBuffer
+  const raw = spawnSync('git', ['-C', repo, 'rev-list', '--objects', 'HEAD'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  assert.ok(raw.stdout.length > 1024 * 1024, `rev-list is ${raw.stdout.length} bytes`);
+});
+
+test('list l: untracked dir files are hashed in one batch; newline path hashed separately; no objects written', () => {
+  const root = path.join(SANDBOX, 'list-l-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const wt = path.join(root, 'wt-l'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const d = path.join(wt, 'batch'); fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'a.js'), '1\n');
+  fs.writeFileSync(path.join(d, 'b.js'), '2\n');
+  fs.writeFileSync(path.join(d, 'c.log'), '3\n');
+  fs.writeFileSync(path.join(d, 'd.txt'), '4\n');
+  fs.writeFileSync(path.join(d, 'e\nf.js'), '5\n'); // newline in the name: hashed individually
+  const loose = () => parseInt(git(repo, ['count-objects', '-v']).split('\n').find((l) => l.startsWith('count:')).split(':')[1], 10);
+  const before = loose();
+  const row = runList(root).rows.find((x) => x.path === wt);
+  assert.equal(row.verdict, 'ask', JSON.stringify(row));
+  assert.match(row.reason, /3 unique code files/, JSON.stringify(row));
+  assert.equal(loose(), before, 'hash-object must not write objects');
+});
+
+test('list m: every stash reflog entry (plus each ^2/^3) is checked, not only the tip', () => {
+  const root = path.join(SANDBOX, 'list-m-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = path.join(root, 'repo-m'); fs.mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'develop']);
+  fs.writeFileSync(path.join(repo, 't.txt'), 'old content\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'c1']);
+  fs.writeFileSync(path.join(repo, 't.txt'), 'middle\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'c2']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  // Older stash: its untracked file is unique content, visible only via the reflog.
+  fs.writeFileSync(path.join(repo, 't.txt'), 'unique1\n');
+  fs.writeFileSync(path.join(repo, 'secret.js'), 'secret\n');
+  git(repo, ['stash', 'push', '-u', '-m', 'one', '-q']);
+  // Tip stash: its only blob change ('old content') is already in mainline c1.
+  fs.writeFileSync(path.join(repo, 't.txt'), 'old content\n');
+  git(repo, ['stash', 'push', '-m', 'two', '-q']);
+  const row = runList(root).rows.find((x) => x.path === repo);
+  assert.equal(row.verdict, 'ask', JSON.stringify(row));
+  assert.match(row.reason, /unique commits/, JSON.stringify(row));
+});
+
+test('list n: a .git deeper than the 6-level discovery limit under a dir keeps it', () => {
+  const root = path.join(SANDBOX, 'list-n-' + Math.random().toString(36).slice(2));
+  const d = path.join(root, 'plain'); fs.mkdirSync(d, { recursive: true });
+  // One level at a time, keeping the chain so every level gets an old mtime.
+  const chain = [d];
+  let buried = d;
+  for (const n of ['s1', 's2', 's3', 's4', 's5', 'buried']) { buried = path.join(buried, n); fs.mkdirSync(buried); chain.push(buried); }
+  git(buried, ['init', '-q']); // .git at depth 7 below the root: discovery cannot see it
+  const notes = path.join(d, 'notes.txt'); fs.writeFileSync(notes, 'old\n');
+  const old = new Date(Date.now() - 3 * 24 * 3600000);
+  for (const p of [...chain, notes]) fs.utimesSync(p, old, old);
+  const row = runList(root).rows.find((x) => x.path === d);
+  assert.equal(row.verdict, 'keep', JSON.stringify(row));
+  assert.match(row.reason, /nested git/, JSON.stringify(row));
+});
+
+test('list o: a worktree containing another git directory is keep', () => {
+  const root = path.join(SANDBOX, 'list-o-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const wt = path.join(root, 'wt-o'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const inner = path.join(wt, 'inner-repo'); fs.mkdirSync(inner, { recursive: true }); git(inner, ['init', '-q', '-b', 'develop']);
+  fs.writeFileSync(path.join(inner, 'r.txt'), 'r\n'); git(inner, ['add', '.']); git(inner, ['commit', '-qm', 'inner']);
+  const w = runList(root).rows.find((x) => x.path === wt);
+  assert.equal(w.verdict, 'keep', JSON.stringify(w));
+  assert.equal(w.reason, 'contains another git directory', JSON.stringify(w));
 });
 
 test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {

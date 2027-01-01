@@ -109,6 +109,7 @@ test('write failure (events path is a directory): both hooks exit 0, PreCompact 
   const r1 = b.runPre({ trigger: 'auto' });
   assert.equal(r1.status, 0, r1.stderr);
   assert.ok(r1.stdout.includes('3000 words'), r1.stdout);
+  assert.match(r1.stderr, /\[compaction-events\] write failed: /);
   fs.rmdirSync(b.eventsPath);
   const r2 = b.runPre({ trigger: 'auto' });
   assert.equal(r2.status, 0, r2.stderr);
@@ -145,4 +146,12 @@ test('compaction-cost --events --json computes minutes', () => {
   assert.equal(parsed[0].minutes, 1.5);
   assert.equal(parsed[0].post_context_tokens, 5000);
   assert.equal(parsed[0].cap_attached, true);
+});
+
+test('subagent PreCompact writes no start; no data prints [] under --json', () => {
+  const b = box();
+  assert.equal(b.runPre({ trigger: 'auto', agent_id: 'sub-1' }).status, 0);
+  assert.equal(b.events().length, 0);
+  const r = spawnSync(process.execPath, [COST, '--events', b.eventsPath, '--json'], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(r.stdout), []);
 });

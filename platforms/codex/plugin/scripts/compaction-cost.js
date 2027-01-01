@@ -277,12 +277,12 @@ function printEvents(args) {
   const lib = require('./lib/compaction-events.js');
   const file = args.eventsFile || lib.eventsFile();
   const rows = lib.pairEvents(lib.readEvents(file));
-  if (!rows.length) {
-    console.log('no compaction events');
-    return;
-  }
   if (args.json) {
     console.log(JSON.stringify(rows, null, 2));
+    return;
+  }
+  if (!rows.length) {
+    console.log('no compaction events');
     return;
   }
   const dash = (v) => (v === null || v === undefined ? '-' : String(v));

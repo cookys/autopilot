@@ -683,7 +683,8 @@ function writeSeatHandoff(input) {
       if (localInstruction) { process.stdout.write(localInstruction); capAttached = true; }
     }
     // Compaction timing record: start only (SessionStart(compact) writes the end). Fail-open.
-    if (input.session_id) {
+    // Subagents get no SessionStart(compact), so a start for one would never be paired.
+    if (input.session_id && !input.agent_id) {
       try {
         require('../scripts/lib/compaction-events.js').appendStart({ sessionId: input.session_id, seat: seatName, capAttached, trigger: compactTriggerOf(input), now: timestamp });
       } catch { /* recording never affects compaction */ }

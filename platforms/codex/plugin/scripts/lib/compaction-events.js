@@ -63,7 +63,7 @@ function appendStart({ sessionId, seat, capAttached, trigger, now } = {}) {
   }
 }
 
-function appendEnd({ sessionId, postContextTokens, postTokens, boundaryTs, now } = {}) {
+function appendEnd({ sessionId, postTokens, boundaryTs, now } = {}) {
   try {
     const file = eventsFile();
     const events = readEvents(file);
@@ -82,16 +82,10 @@ function appendEnd({ sessionId, postContextTokens, postTokens, boundaryTs, now }
       }
     }
     let tokens = null;
-    if (matchedId !== null) {
-      if (Object.prototype.hasOwnProperty.call(arguments[0] || {}, 'postTokens') || Object.prototype.hasOwnProperty.call(arguments[0] || {}, 'boundaryTs')) {
-        // Transcript-read form: only a finite postTokens whose boundary is not
-        // more than 2000 ms before the matched start counts.
-        const bMs = typeof boundaryTs === 'string' ? Date.parse(boundaryTs) : (Number.isFinite(boundaryTs) ? boundaryTs : NaN);
-        if (Number.isFinite(postTokens) && Number.isFinite(bMs) && Number.isFinite(matchedStartMs) && bMs >= matchedStartMs - 2000) tokens = postTokens;
-      } else if (Number.isFinite(postContextTokens)) {
-        tokens = postContextTokens;
-      }
-    }
+    // Only a finite postTokens whose boundary is not more than 2000 ms before the
+    // matched start counts; anything else stays null (never estimated).
+    const boundaryMs = typeof boundaryTs === 'string' ? Date.parse(boundaryTs) : NaN;
+    if (matchedId !== null && Number.isFinite(postTokens) && boundaryMs >= matchedStartMs - 2000) tokens = postTokens;
     writeLine(file, {
       event: 'end',
       id: matchedId,

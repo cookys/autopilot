@@ -10538,7 +10538,7 @@ pace_cloud_fallback() {
     exit 1
   fi
   local _req_runner="${RUNNER:-auto}" _req_model="${MODEL:-}"
-  _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}")
+  _pcf_args=(--dispatch --role "${PACE_ROLE:-implementer}" --no-local)
   [ -z "${PROMPT_FILE:-}" ] || _pcf_args+=(--prompt-file "$PROMPT_FILE")
   local _pcf _pcf_ep
   if _pcf="$(node "$SELF_DIR/pace-select.js" "${_pcf_args[@]}")" && [ -n "$_pcf" ]; then
@@ -21943,7 +21943,7 @@ if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRA
   fi
   _wrap_subject="dispatch-hetero($_runner_label): edits on $BRANCH"
   [ "$_ca_topup" -eq 1 ] && _wrap_subject="WIP(dispatch-hetero/$_runner_label): uncommitted tracked edits on $BRANCH"
-  _wrap_shortstat="$(_wt_git diff --cached --shortstat 2>/dev/null || true)"
+  _wrap_shortstat="$(_wt_git diff --cached --ignore-submodules=none --shortstat 2>/dev/null || true)"
   _wrap_shortstat="$(printf '%s' "$_wrap_shortstat" | tr -d '[:space:]')"
   if [ -n "$_wrap_shortstat" ]; then
     _wrap_subject="${_wrap_subject}[${_wrap_shortstat}]"
@@ -21951,7 +21951,7 @@ if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$_ca_start" ] || { [ "${SCRA
   # BL-0487: the body says what the round was (brief title, diffstat); check-hands-commit keys on the subject only.
   _wrap_msgs=()
   [ -z "${DISPATCH_BRIEF_TITLE:-}" ] || _wrap_msgs+=(-m "任務書標題：$DISPATCH_BRIEF_TITLE")
-  _wrap_stat="$(_wt_git diff --cached --no-color --stat=100 --stat-count=40 2>/dev/null || true)"
+  _wrap_stat="$(_wt_git diff --cached --ignore-submodules=none --no-color --stat=100 --stat-count=40 2>/dev/null || true)"
   [ -z "$_wrap_stat" ] || _wrap_msgs+=(-m "$_wrap_stat")
   if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ -s "$AUTOPILOT_EVIDENCE_NOTES" ]; then
     _wrap_msgs+=(-m "$(cat "$AUTOPILOT_EVIDENCE_NOTES")")

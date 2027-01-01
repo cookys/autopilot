@@ -6599,7 +6599,7 @@ sandbox_setup() {
           _mh_bad_link=""
           while IFS= read -r _mh_link; do
             case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
-              "$_mh_gemini_copy" | "$_mh_gemini_copy"/*) ;;
+              "$_mh_gemini_copy" | "$_mh_gemini_copy"/* | "$_mh_gemini_real" | "$_mh_gemini_real"/*) ;;
               *) _mh_bad_link="$_mh_link"; break ;;
             esac
           done < <(find "$_mh_gemini_copy" -type l -print 2>/dev/null)
@@ -6648,7 +6648,7 @@ sandbox_setup() {
           _mh_bad_link=""
           while IFS= read -r _mh_link; do
             case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
-              "$_mh_cursor_copy" | "$_mh_cursor_copy"/*) ;;
+              "$_mh_cursor_copy" | "$_mh_cursor_copy"/* | "$_mh_cursor_real" | "$_mh_cursor_real"/*) ;;
               *) _mh_bad_link="$_mh_link"; break ;;
             esac
           done < <(find "$_mh_cursor_copy" -type l -print 2>/dev/null)

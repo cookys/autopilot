@@ -430,6 +430,22 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   assert.ok(argv.lastIndexOf(wt) > argv.indexOf('--ro-bind', argv.indexOf(path.join(home, 'tools'))), 'final WT bind comes after the ancestor ro-bind');
 });
 
+test('agy absolute symlink into the original login dir is allowed (bind covers it)', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-agy-abslink-'));
+  const home = fakeHome(root, 'agy');
+  fs.writeFileSync(path.join(home, '.gemini', 'state'), 'state\n');
+  fs.symlinkSync(path.join(home, '.gemini', 'state'), path.join(home, '.gemini', 'current'));
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup
+`;
+  assert.equal(runBash(script).status, 0, 'absolute link into the original login dir must not fail setup');
+});
+
 test('PATH alias pointing at $HOME or its ancestor is never bound (would unmask home)', () => {
   for (const target of ['home', 'parent']) {
     const root = fs.realpathSync(mkTestTmp('home-hide-path-leak-'));

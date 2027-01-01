@@ -3098,14 +3098,14 @@ _wt_git() {
 # only when something was actually skipped. Status/exit never change because of this.
 SCRATCH_SKIP_ARGS=()   # git pathspec args: ':(exclude,literal)<path>' per skipped dir/file
 SCRATCH_SKIP_FIELDS="" # ', "skipped_untracked": [...]' — empty when nothing was skipped
-SCRATCH_SKIP_ROWS=""   # reason<TAB>bytes<TAB>path per line — archive reporting (local-shadowed there)
+SCRATCH_SKIP_ROWS=()   # one element per skip: reason<TAB>bytes<TAB>path (a path may hold newlines) — archive reporting (local-shadowed there)
 SCRATCH_SKIPS_COMPUTED=0
 compute_scratch_skips() {
   [ "${SCRATCH_SKIPS_COMPUTED:-0}" -eq 0 ] || return 0
   SCRATCH_SKIPS_COMPUTED=1
   SCRATCH_SKIP_ARGS=()
   SCRATCH_SKIP_FIELDS=""
-  SCRATCH_SKIP_ROWS=""
+  SCRATCH_SKIP_ROWS=()
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
   local -A _untracked=() _dir_checked=() _dir_cached=() _dir_tracked=() _excl=() _bytes=()
   local -a _scope_paths=()
@@ -3247,7 +3247,7 @@ compute_scratch_skips() {
   fi
   for _p in "${!_excl[@]}"; do
     SCRATCH_SKIP_ARGS+=(":(exclude,literal)$_p")
-    SCRATCH_SKIP_ROWS+="${_excl[$_p]}"$'\t'"${_bytes[$_p]:-0}"$'\t'"$_p"$'\n'
+    SCRATCH_SKIP_ROWS+=("${_excl[$_p]}"$'\t'"${_bytes[$_p]:-0}"$'\t'"$_p")
   done
   local _json=""
   _json="$( { for _p in "${!_excl[@]}"; do
@@ -3369,7 +3369,12 @@ _dispatch_archive_remove() {
     # _WT_PRESERVE_INDEX_FILE so GIT_INDEX_FILE reaches _wt_git.
     local WT="$wt" WT_GITFILE_EXPECTED="$gitdir" SCRATCH_SKIPS_COMPUTED=0 _WT_PRESERVE_INDEX_FILE=1
     local -a SCRATCH_SKIP_ARGS=()
-    local SCRATCH_SKIP_FIELDS="" SCRATCH_SKIP_ROWS=""
+    local SCRATCH_SKIP_FIELDS=""
+    local -a SCRATCH_SKIP_ROWS=()
+    # No brief SCOPE here: its large-file / build-dir exemptions belong to the
+    # wrapper commit of the current run, never to an archive before removal.
+    local -a WRITE_SCOPE_PATHS=()
+    local WRITE_SCOPE_ARG="" PROMPT_FILE=""
     GIT_INDEX_FILE="$index" compute_scratch_skips || { _WT_PRESERVE_INDEX_FILE=""; rm -f -- "$index"; return 1; }
     # Junk-excluded paths _wt_git drops but the repo's own ignore does not:
     # raw (no excludesFile) vs junk-filtered untracked sets, both against
@@ -3378,7 +3383,8 @@ _dispatch_archive_remove() {
     local _p _sr _sb _sp _rest _cur _comp _hit
     while IFS= read -r -d '' _p; do _raw_paths["$_p"]=1; done < <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR GIT_INDEX_FILE="$index" git --git-dir="$gitdir" --work-tree="$wt" -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false ls-files --others -z --exclude-standard -- . 2>/dev/null)
     while IFS= read -r -d '' _p; do _junk_paths["$_p"]=1; done < <(GIT_INDEX_FILE="$index" _wt_git ls-files --others -z --exclude-standard -- . 2>/dev/null)
-    while IFS=$'\t' read -r _sr _sb _sp; do [ -n "$_sp" ] && _seen_skip["$_sp"]=1; done <<<"${SCRATCH_SKIP_ROWS:-}"
+    local _row
+    for _row in ${SCRATCH_SKIP_ROWS[@]+"${SCRATCH_SKIP_ROWS[@]}"}; do _sp="${_row#*$'\t'*$'\t'}"; _seen_skip["$_sp"]=1; done
     for _p in "${!_raw_paths[@]}"; do
       [ -z "${_junk_paths[$_p]:-}" ] || continue
       _rest="$_p"; _cur=""
@@ -3405,11 +3411,12 @@ _dispatch_archive_remove() {
       done
       [ -n "$_hit" ] || continue
       _seen_skip["$_hit"]=1
-      SCRATCH_SKIP_ROWS+="junk"$'\t'"0"$'\t'"$_hit"$'\n'
+      SCRATCH_SKIP_ROWS+=("junk"$'\t'"0"$'\t'"$_hit")
     done
     local -a _skip_body=()
-    while IFS=$'\t' read -r _sr _sb _sp; do
-      [ -n "$_sp" ] || continue
+    for _row in ${SCRATCH_SKIP_ROWS[@]+"${SCRATCH_SKIP_ROWS[@]}"}; do
+      _sr="${_row%%$'\t'*}"; _sb="${_row#*$'\t'}"; _sb="${_sb%%$'\t'*}"
+      _sp="${_row#*$'\t'*$'\t'}"; _sp="${_sp//$'\n'/\\n}"
       if [ "$_sr" = "large_file" ]; then
         large_kept=1
         printf 'dispatch-hetero: archive skipped (large_file): %s (%s bytes)\n' "$_sp" "${_sb:-0}" >&"${HETERO_ORIG_STDERR:-2}"
@@ -3418,7 +3425,7 @@ _dispatch_archive_remove() {
         printf 'dispatch-hetero: archive skipped (%s): %s\n' "$_sr" "$_sp" >&"${HETERO_ORIG_STDERR:-2}"
         _skip_body+=("archive skipped ($_sr): $_sp")
       fi
-    done <<<"${SCRATCH_SKIP_ROWS:-}"
+    done
     if ! GIT_INDEX_FILE="$index" _wt_git add -u || ! GIT_INDEX_FILE="$index" _wt_git add -A -- . ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} || ! GIT_INDEX_FILE="$index" _wt_git rm -q --cached --ignore-unmatch -- .autopilot-worktree .autopilot-worktree.lock || ! tree="$(GIT_INDEX_FILE="$index" git -C "$wt" write-tree)"; then
       _WT_PRESERVE_INDEX_FILE=""; rm -f -- "$index"; return 1
     fi

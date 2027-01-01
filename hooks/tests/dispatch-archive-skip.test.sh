@@ -146,4 +146,19 @@ assert_neq "0" "$rc_fail" "failed archive rc nonzero"
 assert_eq "${_DISPATCH_REMOVE_REASON:-}" "archive_failed" "failed archive reason"
 assert_file_exists "$wt_fail/new.txt" "failed archive keeps the tree"
 
+# The current run's SCOPE never lifts the archive filter.
+make_wt case-scope; wt_scope="$WT_OUT"
+truncate -s 21M "$wt_scope/big.bin"
+WRITE_SCOPE_ARG="big.bin" _dispatch_archive_remove "$wt_scope" case-scope 2> "$TEST_TMP/scope.err"; rc_scope=$?
+assert_neq "0" "$rc_scope" "scoped large file: rc nonzero"
+assert_file_exists "$wt_scope/big.bin" "scoped large file: tree kept"
+
+# A newline in a large file's name must not lose the keep decision.
+make_wt case-nl; wt_nl="$WT_OUT"
+truncate -s 21M "$wt_nl/"$'\n'"big.bin"
+_dispatch_archive_remove "$wt_nl" case-nl 2> "$TEST_TMP/nl.err"; rc_nl=$?
+assert_neq "0" "$rc_nl" "newline large file: rc nonzero"
+assert_eq "${_DISPATCH_REMOVE_REASON:-}" "large_untracked_kept" "newline large file: reason"
+assert_file_exists "$wt_nl/"$'\n'"big.bin" "newline large file: tree kept"
+
 finalize_test

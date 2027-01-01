@@ -15884,6 +15884,65 @@ _offload_payload_runner() {
   return 0
 }
 
+# start_auto_review_direct — direct rail runs have no ticket-run.sh / dispatch.js to
+# start auto-review, so hand a committed result to auto-review.js detached, exactly
+# like ticket-run.sh's trigger_auto_review_after_terminal: never waits, never writes
+# stdout, never changes the outcome. Optional args override the terminal globals for
+# the offload controller path, which validates a remote receipt instead of running
+# the worker itself: $1 status $2 commit $3 impl-model $4 impl-runner.
+# Guards mirror the other two call sites; every refusal is a silent return 0.
+# Defined above offload_run on purpose: that path runs at top level and exits long before
+# the local rail's functions are read.
+start_auto_review_direct() {
+  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
+  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" != "1" ] || return 0
+  [ "${AUTOPILOT_REVIEW_BY_CALLER:-}" != "1" ] || return 0
+  local _ar_status="${1:-${OUTCOME_STATUS:-}}" _ar_commit="${2:-${OUTCOME_COMMIT:-}}"
+  [ "$_ar_status" = "committed" ] || return 0
+  [[ "$_ar_commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  [ -n "${HETERO_FLEET_TASK_ID:-}" ] || return 0
+  [ -n "${BRANCH:-}" ] || return 0
+  local _ar_script _ar_state _ar_runner
+  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
+  [ -r "$_ar_script" ] || return 0
+  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
+  mkdir -p "$_ar_state" 2>/dev/null || return 0
+  # The runner/model that ACTUALLY ran: RUNNER/MODEL and the IS_* flags are final by
+  # the terminal points (set_runner_flags runs after every fallback switch), so the
+  # emit() mapping names the same engine the result JSON reported.
+  _ar_runner="agy"
+  [ "${IS_CODEX:-0}" -eq 1 ] && _ar_runner="codex"
+  [ "${IS_GROK:-0}" -eq 1 ] && _ar_runner="grok"
+  [ "${IS_CCSHIM:-0}" -eq 1 ] && _ar_runner="cc-shim"
+  [ "${IS_PI:-0}" -eq 1 ] && _ar_runner="pi"
+  [ "${IS_CURSOR:-0}" -eq 1 ] && _ar_runner="cursor"
+  [ "${IS_OPENCODE:-0}" -eq 1 ] && _ar_runner="opencode"
+  [ "${IS_KIMI:-0}" -eq 1 ] && _ar_runner="kimi"
+  [ "${IS_QODER:-0}" -eq 1 ] && _ar_runner="qoderclicn"
+  [ "${IS_CNATIVE:-0}" -eq 1 ] && _ar_runner="claude-native"
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _ar_runner="local"
+  # Own subshell with the ticket-lock and saved-stderr descriptors closed (the
+  # fleet_relay_step idiom): a review runs for many minutes, and an inherited lock fd
+  # would refuse the next dispatch of the same ticket, an inherited stderr would keep a
+  # caller that reads to EOF waiting.
+  (
+    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
+    _fleet_run_nolock setsid nohup node "$_ar_script" \
+      --task "$HETERO_FLEET_TASK_ID" \
+      --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
+      --branch "$BRANCH" \
+      --head "$_ar_commit" \
+      --base "${BASE:-origin/develop}" \
+      --impl-model "${3:-${MODEL:-}}" \
+      --impl-runner "${4:-$_ar_runner}" \
+      >>"$_ar_state/run.log" 2>&1 </dev/null
+  ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+  return 0
+}
+
 offload_run() {
   local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound=""
   # Refusal accounting state (offload_refuse reads these): the phase the controller is
@@ -16108,6 +16167,9 @@ process.stdin.on("end", () => {
   OFFLOAD_PHASE="submitted"
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
   _entry_state_write offloaded
+  local _where_why="設定鍵 dispatch.train_build_host"
+  [ "$OFFLOAD_TARGET_SOURCE" != "env" ] || _where_why="環境變數 FLEET_TRAIN_BUILD_HOST"
+  printf 'dispatch-hetero: offload: 這次在 %s 跑，不在本機：這台設了轉送目標（%s）。本機的 log 只記派送和等待，引擎的紀錄在對方那台\n' "$OFFLOAD_TARGET" "$_where_why" >&2
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
   # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
@@ -16571,6 +16633,11 @@ const fs = require("fs");
 let doc;
 try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
 const stats = JSON.parse(process.argv[2] || "null");
+// No review receipt exists yet when this is printed: the auto-review starts afterwards.
+if (doc.status === "committed") {
+  doc.reviewed = false;
+  doc.mergeable = false;
+}
 if (doc.status === "committed" && stats) {
   doc.files_changed = stats.files_changed;
   doc.insertions = stats.insertions;
@@ -16651,7 +16718,9 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # committed remote result gets its own auto-review handoff here (guards inside).
   start_auto_review_direct "$receipt_status" "$receipt_sha" "${_ar_impl%%$'\t'*}" "${_ar_impl#*$'\t'}" || true
   case "$receipt_status" in
-    committed) exit 0 ;;
+    committed)
+      printf 'dispatch-hetero: offload: 沒審過、不可併：轉派回來的提交 %s 還沒有審查收據\n' "$receipt_sha" >&2
+      exit 0 ;;
     *) exit 1 ;;
   esac
 }
@@ -24502,63 +24571,6 @@ auto_publish_committed() {
       "[dispatch] 有提交未推：分支 ${BRANCH} 推 origin 失敗（提交 ${OUTCOME_COMMIT:0:12} 仍在本地工作樹，未推上 origin），請主線取回重推" \
       >/dev/null 2>&1 || true
   fi
-  return 0
-}
-
-# start_auto_review_direct — direct rail runs have no ticket-run.sh / dispatch.js to
-# start auto-review, so hand a committed result to auto-review.js detached, exactly
-# like ticket-run.sh's trigger_auto_review_after_terminal: never waits, never writes
-# stdout, never changes the outcome. Optional args override the terminal globals for
-# the offload controller path, which validates a remote receipt instead of running
-# the worker itself: $1 status $2 commit $3 impl-model $4 impl-runner.
-# Guards mirror the other two call sites; every refusal is a silent return 0.
-start_auto_review_direct() {
-  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
-  [ "${AUTOPILOT_ENTRY_AUTO_PUBLISH:-}" != "1" ] || return 0
-  [ "${AUTOPILOT_REVIEW_BY_CALLER:-}" != "1" ] || return 0
-  local _ar_status="${1:-${OUTCOME_STATUS:-}}" _ar_commit="${2:-${OUTCOME_COMMIT:-}}"
-  [ "$_ar_status" = "committed" ] || return 0
-  [[ "$_ar_commit" =~ ^[0-9a-f]{40}$ ]] || return 0
-  [ -n "${HETERO_FLEET_TASK_ID:-}" ] || return 0
-  [ -n "${BRANCH:-}" ] || return 0
-  local _ar_script _ar_state _ar_runner
-  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
-  [ -r "$_ar_script" ] || return 0
-  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
-  mkdir -p "$_ar_state" 2>/dev/null || return 0
-  # The runner/model that ACTUALLY ran: RUNNER/MODEL and the IS_* flags are final by
-  # the terminal points (set_runner_flags runs after every fallback switch), so the
-  # emit() mapping names the same engine the result JSON reported.
-  _ar_runner="agy"
-  [ "${IS_CODEX:-0}" -eq 1 ] && _ar_runner="codex"
-  [ "${IS_GROK:-0}" -eq 1 ] && _ar_runner="grok"
-  [ "${IS_CCSHIM:-0}" -eq 1 ] && _ar_runner="cc-shim"
-  [ "${IS_PI:-0}" -eq 1 ] && _ar_runner="pi"
-  [ "${IS_CURSOR:-0}" -eq 1 ] && _ar_runner="cursor"
-  [ "${IS_OPENCODE:-0}" -eq 1 ] && _ar_runner="opencode"
-  [ "${IS_KIMI:-0}" -eq 1 ] && _ar_runner="kimi"
-  [ "${IS_QODER:-0}" -eq 1 ] && _ar_runner="qoderclicn"
-  [ "${IS_CNATIVE:-0}" -eq 1 ] && _ar_runner="claude-native"
-  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && _ar_runner="local"
-  # Own subshell with the ticket-lock and saved-stderr descriptors closed (the
-  # fleet_relay_step idiom): a review runs for many minutes, and an inherited lock fd
-  # would refuse the next dispatch of the same ticket, an inherited stderr would keep a
-  # caller that reads to EOF waiting.
-  (
-    [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-    [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-    [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
-    _fleet_run_nolock setsid nohup node "$_ar_script" \
-      --task "$HETERO_FLEET_TASK_ID" \
-      --repo-root "${REPO_ROOT:-${CONSUMING_REPO_ROOT:-$SELF_DIR/..}}" \
-      --branch "$BRANCH" \
-      --head "$_ar_commit" \
-      --base "${BASE:-origin/develop}" \
-      --impl-model "${3:-${MODEL:-}}" \
-      --impl-runner "${4:-$_ar_runner}" \
-      >>"$_ar_state/run.log" 2>&1 </dev/null
-  ) >/dev/null 2>&1 &
-  disown 2>/dev/null || true
   return 0
 }
 

@@ -4829,3 +4829,31 @@ for (const c of [
     if (c.want) assert.match(calls, c.want, calls);
   });
 }
+
+// 01MB9CMXFMBB71MQAFJHM5CZWF: the forwarded path exits long before the local rail, so the
+// auto-review handoff must already be defined when offload_run reaches it.
+test('offload committed: auto-review is really started for the fetched commit', { timeout: 90000 }, async () => {
+  const dir = mk('offload-review-');
+  const { env, cloneRepo } = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const fake = path.join(dir, 'fake-auto-review.js');
+  const calls = path.join(dir, 'auto-review-calls');
+  fs.writeFileSync(fake, `require('fs').writeFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join('\\n') + '\\n');\n`);
+  delete env.AUTOPILOT_AUTO_REVIEW;
+  delete env.AUTOPILOT_ENTRY_AUTO_PUBLISH;
+  delete env.AUTOPILOT_REVIEW_BY_CALLER;
+  env.TICKET_RUN_AUTO_REVIEW = fake;
+  env.AUTOPILOT_AUTO_REVIEW_STATE_DIR = path.join(dir, 'ar-state');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-review', { fleetTask: '01MAZ2KH0M8PA7RWEECFH80R8E' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, combined);
+  assert.doesNotMatch(res.stderr, /command not found/, combined);
+  assert.strictEqual(parsed.reviewed, false, combined);
+  assert.strictEqual(parsed.mergeable, false, combined);
+  assert.match(res.stderr, /沒審過、不可併：轉派回來的提交 [0-9a-f]{40} 還沒有審查收據/, combined);
+  assert.match(res.stderr, /這次在 ns\/build\/courier 跑，不在本機：這台設了轉送目標（環境變數 FLEET_TRAIN_BUILD_HOST）/, combined);
+  for (let i = 0; i < 100 && !fs.existsSync(calls); i++) await new Promise(r => setTimeout(r, 100));
+  assert.ok(fs.existsSync(calls), `auto-review was not called\n${combined}`);
+  const argv = fs.readFileSync(calls, 'utf8');
+  assert.ok(argv.includes(`--head\n${parsed.commit}\n`), argv);
+  assert.ok(argv.includes('--branch\nfeat/offload-review\n'), argv);
+});

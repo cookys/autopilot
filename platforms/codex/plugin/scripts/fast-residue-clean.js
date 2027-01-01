@@ -54,7 +54,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, spawn } = require('node:child_process');
 
 const GIT_TIMEOUT = 20000;
 const LS_REMOTE_TIMEOUT = 30000;
@@ -72,13 +72,18 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, testTempOut: null, only: null, sinceStamp: null, maxDepth: null };
+  const opts = { root: null, borrowRoots: [], remoteDirs: [], delete: false, minIdleMin: 120, audit: null, listOut: null, testTempOut: null, only: null, sinceStamp: null, maxDepth: null, jobs: Math.min(16, (os.availableParallelism ? os.availableParallelism() : 8)) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const need = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
+    // Internal shard mode: --evaluate-only <candidates.json> <borrow.json> <out.jsonl>
+    if (a === '--evaluate-only') {
+      return { evaluateOnly: [need(), need(), need()] };
+    }
     if (a === '--root') opts.root = need();
     else if (a === '--borrow-root') opts.borrowRoots.push(need());
     else if (a === '--remote-dir') opts.remoteDirs.push(need());
+    else if (a === '--jobs') { const n = Number(need()); if (!Number.isInteger(n) || n < 1) usage(); opts.jobs = n; }
     else if (a === '--delete') opts.delete = true;
     else if (a === '--since-stamp') opts.sinceStamp = need();
     else if (a === '--max-depth') { const n = Number(need()); if (!Number.isInteger(n) || n < 1) usage(); opts.maxDepth = n; }
@@ -625,9 +630,18 @@ function checkClean(cand) {
   // A bare repo has no work tree and no index: nothing can be dirty or
   // untracked, and git status refuses to run outside a work tree (rc 128).
   if (cand.type === 'bare') return { ok: true };
-  const r = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
+  // Two passes: pass 1 omits --ignored and collapses untracked directories
+  // (-uall would expand every untracked file, and --ignored=matching walks
+  // every ignored file — together minutes on million-file trees, for a
+  // verdict that pass 1 alone already decides whenever anything is dirty).
+  // Pass 2 runs only when pass 1 is clean, with the original flags, so the
+  // ignored-files verdict is unchanged.
+  const r = runGit(['status', '--porcelain=v1', '-z', '--ignore-submodules=none'], cand.path);
   if (!r.ok) return { ok: false, reason: 'unknown:status' };
-  const parts = r.stdout.split('\0');
+  if (r.stdout) return { ok: false, reason: 'dirty' };
+  const ignored = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
+  if (!ignored.ok) return { ok: false, reason: 'unknown:status' };
+  const parts = ignored.stdout.split('\0');
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i];
     if (!entry) continue;
@@ -1204,8 +1218,80 @@ function appendJsonl(file, obj) {
   fs.appendFileSync(file, JSON.stringify(obj) + '\n');
 }
 
-function main() {
+// ---------- parallel evaluation (--jobs) ----------
+// Discovery and the borrow scan run once in the parent; only evaluate()
+// is sharded across child processes of this same script. Each shard
+// re-reads the same candidate/borrow JSON and writes one results JSONL
+// (plus a trailing summary record). Fail-closed semantics are per
+// candidate, so sharding cannot change a verdict; a shard that exits
+// non-zero or writes no output fails the whole run before anything is
+// deleted (the delete phase re-evaluates sequentially anyway).
+function evaluateOnly(candFile, borrowFile, outFile) {
+  const cands = JSON.parse(fs.readFileSync(candFile, 'utf8'));
+  const borrowScan = JSON.parse(fs.readFileSync(borrowFile, 'utf8'));
+  const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan };
+  // minIdleMin/remoteDirs travel inside the candidate file's envelope.
+  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; }
+  const list = cands.list || cands;
+  const lines = [];
+  for (const cand of list) {
+    const ev = evaluate(cand, ctx);
+    lines.push(JSON.stringify({ ...cand, ...ev }));
+  }
+  lines.push(JSON.stringify({ __summary: true, foreignProcsSkipped: foreignProcs.skipped.size }));
+  fs.writeFileSync(outFile, lines.join('\n') + '\n');
+}
+function runShards(cands, ctx, jobs) {
+  return new Promise((resolve, reject) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frc-shards-'));
+    try {
+      const borrowFile = path.join(dir, 'borrow.json');
+      fs.writeFileSync(borrowFile, JSON.stringify(ctx.borrowScan));
+      const n = Math.min(jobs, cands.length);
+      const chunks = Array.from({ length: n }, () => []);
+      cands.forEach((c, i) => chunks[i % n].push(c));
+      const procs = chunks.map((chunk, i) => {
+        const candFile = path.join(dir, `cands-${i}.json`);
+        const outFile = path.join(dir, `out-${i}.jsonl`);
+        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs }, list: chunk }));
+        const child = spawn(process.execPath, [__filename, '--evaluate-only', candFile, borrowFile, outFile], { stdio: ['ignore', 'inherit', 'inherit'] });
+        return { child, outFile, i };
+      });
+      let done = 0; const failed = [];
+      for (const { child, outFile, i } of procs) {
+        child.on('error', (e) => { failed.push(`shard ${i}: ${e.message}`); });
+        child.on('close', (code) => {
+          if (code !== 0) failed.push(`shard ${i}: exit ${code}`);
+          else if (!fs.existsSync(outFile)) failed.push(`shard ${i}: no output`);
+          if (++done === procs.length) {
+            if (failed.length) {
+              try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+              return reject(new Error(failed.join('; ')));
+            }
+            const out = [];
+            try {
+              for (let si = 0; si < procs.length; si++) {
+                const { outFile } = procs[si];
+                for (const line of fs.readFileSync(outFile, 'utf8').split('\n')) {
+                  if (!line) continue;
+                  const rec = JSON.parse(line);
+                  if (rec.__summary) { for (let k = 0; k < rec.foreignProcsSkipped; k++) foreignProcs.skipped.add(`shard-${si}-#${k}`); }
+                  else out.push(rec);
+                }
+              }
+            } catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } return reject(e); }
+            try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+            resolve(out);
+          }
+        });
+      }
+    } catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } reject(e); }
+  });
+}
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.evaluateOnly) { evaluateOnly(...opts.evaluateOnly); return; }
   let releaseLock = () => {};
   try { releaseLock = acquireLock(opts.audit); }
   catch (e) { process.stderr.write(`fast-residue-clean: cannot acquire lock: ${e.message}\n`); process.exit(1); }
@@ -1262,11 +1348,34 @@ function main() {
   ctx.borrowScan = borrowScan;
 
   const results = [];
+  const toEvaluate = [];
+  const preKept = new Map();
   for (const cand of candidates) {
     const err = cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
-    let ev = err
-      ? { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null }
-      : evaluate(cand, ctx);
+    if (err) preKept.set(cand.path, { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null });
+    else toEvaluate.push(cand);
+  }
+  const evaluated = new Map();
+  if (opts.jobs > 1 && toEvaluate.length > 20) {
+    let shardResults;
+    try {
+      shardResults = await runShards(toEvaluate, ctx, opts.jobs);
+    } catch (e) {
+      process.stderr.write(`fast-residue-clean: parallel evaluation failed: ${e.message}\n`);
+      releaseLock(); process.exit(1);
+    }
+    for (const rec of shardResults) {
+      const { path: p, type, verdict, reason, head, remote, blockedBy, ...rest } = rec;
+      evaluated.set(p, { verdict, reason, head: head ?? null, remote: remote ?? null, ...(blockedBy ? { blockedBy } : {}) });
+      void rest; void type;
+    }
+  }
+  for (const cand of toEvaluate) {
+    if (evaluated.has(cand.path)) continue;
+    evaluated.set(cand.path, evaluate(cand, ctx));
+  }
+  for (const cand of candidates) {
+    let ev = preKept.get(cand.path) || evaluated.get(cand.path);
     if (incremental && ev.verdict === 'delete') ev = { ...ev, verdict: 'keep', reason: 'borrow-unchecked' };
     results.push({ ...cand, ...ev });
   }
@@ -1392,5 +1501,5 @@ function main() {
 
 // Running the script directly is unchanged: main() runs. Requiring it as a
 // module (node --test) exposes the helpers below without starting a run.
-if (require.main === module) main();
+if (require.main === module) main().catch((e) => { process.stderr.write(`fast-residue-clean: ${e && e.message ? e.message : e}\n`); process.exit(1); });
 module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches };

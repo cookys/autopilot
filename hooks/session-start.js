@@ -1258,6 +1258,22 @@ function run() {
     // PM tracking-loss M2/C1: a compaction opens a new epoch, which voids every earlier read-back credential.
     if (source === 'compact') {
       try { require('../scripts/lib/pm-readback.js').bumpEpoch(payload.session_id); } catch { /* fail-open */ }
+      // Compaction timing record: end only, paired with the PreCompact start.
+      // Subagents (agent_id) do not record. Fail-open.
+      if (!payload.agent_id && payload.session_id) {
+        try {
+          let postTokens;
+          let boundaryTs;
+          try {
+            const boundary = require('../scripts/lib/compaction-handoff.js').lastCompactBoundary(payload.transcript_path);
+            if (boundary) {
+              postTokens = boundary.compactMetadata && boundary.compactMetadata.postTokens;
+              boundaryTs = boundary.timestamp;
+            }
+          } catch { /* no transcript / unreadable: tokens stay null */ }
+          require('../scripts/lib/compaction-events.js').appendEnd({ sessionId: payload.session_id, postTokens, boundaryTs });
+        } catch { /* recording never affects startup */ }
+      }
     }
 
     // A seat restart (startup/resume/clear) opens a new context cycle: a land fire left in the state from before

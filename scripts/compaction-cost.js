@@ -3,16 +3,20 @@
 
 // compaction-cost.js — Measure post-compaction input-token cost delta across *.jsonl transcripts.
 // Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive] [--curve]
+//        node scripts/compaction-cost.js --events [file] [--json]
 
 const fs = require('fs');
 const path = require('path');
 
 function parseArgs(argv) {
-  const args = { dir: null, json: false, recursive: false, curve: false };
+  const args = { dir: null, json: false, recursive: false, curve: false, events: undefined, eventsFile: null };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dir' && i + 1 < argv.length) {
       args.dir = argv[++i];
+    } else if (a === '--events') {
+      args.events = true;
+      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) args.eventsFile = argv[++i];
     } else if (a === '--json') {
       args.json = true;
     } else if (a === '--recursive') {
@@ -21,14 +25,15 @@ function parseArgs(argv) {
       args.curve = true;
     } else if (a === '--help' || a === '-h') {
       console.log('Usage: node scripts/compaction-cost.js --dir <transcripts dir> [--json] [--recursive] [--curve]');
+      console.log('       node scripts/compaction-cost.js --events [file] [--json]');
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${a}`);
       process.exit(2);
     }
   }
-  if (!args.dir) {
-    console.error('Missing required --dir <transcripts dir>');
+  if (args.events === undefined && !args.dir) {
+    console.error('Missing required --dir <transcripts dir> (or --events [file])');
     process.exit(2);
   }
   return args;
@@ -268,8 +273,31 @@ function summarize(dir, recursive) {
   };
 }
 
+function printEvents(args) {
+  const lib = require('./lib/compaction-events.js');
+  const file = args.eventsFile || lib.eventsFile();
+  const rows = lib.pairEvents(lib.readEvents(file));
+  if (args.json) {
+    console.log(JSON.stringify(rows, null, 2));
+    return;
+  }
+  if (!rows.length) {
+    console.log('no compaction events');
+    return;
+  }
+  const dash = (v) => (v === null || v === undefined ? '-' : String(v));
+  console.log('start\tend\tminutes\tseat\ttrigger\tcap\tpost_context_tokens\tid');
+  for (const r of rows) {
+    console.log([dash(r.start), dash(r.end), dash(r.minutes), dash(r.seat), dash(r.trigger), dash(r.cap_attached), dash(r.post_context_tokens), dash(r.id)].join('\t'));
+  }
+}
+
 function main() {
   const args = parseArgs(process.argv);
+  if (args.events !== undefined) {
+    printEvents(args);
+    return;
+  }
   if (!fs.existsSync(args.dir) || !fs.statSync(args.dir).isDirectory()) {
     console.error('Directory does not exist');
     process.exit(1);

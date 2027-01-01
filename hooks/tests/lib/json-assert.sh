@@ -32,7 +32,7 @@
 #                                  pass when the result object does not have
 #                                  <key> == <expected-json>; fails when there
 #                                  is no result object at all, when the
-#                                  residual text after the result object holds
+#                                  text holds
 #                                  a `{"`-started fragment that does not parse
 #                                  to completion (a truncated result), or when
 #                                  the path resolves equal (never passes
@@ -144,7 +144,9 @@ const hit = pathGet(result.value, key);
 const match = hit.found && eq(hit.value, expected);
 if (mode === 'has') process.exit(match ? 0 : 1);
 if (mode === 'not_has') {
-  if (residualTruncated(text.slice(result.end + 1))) process.exit(1); // truncated tail: never a pass
+  // Whole text: a cut-off outer object leaves its inner objects collectable, so
+  // the unclosed `{"` can sit BEFORE the picked result, not only after it.
+  if (residualTruncated(text)) process.exit(1); // truncated JSON: never a pass
   process.exit(match ? 1 : 0);
 }
 process.exit(2);

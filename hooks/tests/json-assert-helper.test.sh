@@ -80,6 +80,10 @@ helper_subshell_check no "truncated control: a complete parseable tail object do
 helper_subshell_check yes "no result object: assert_not_json never passes empty" \
   assert_not_json "just diagnostics, no json at all" status '"x"' "subshell proof"
 
+INNER='{"status":"dirty","containment":{"contained":true},"worktree":"/tm'
+helper_subshell_check yes "truncated: a complete inner object of a cut-off result must not satisfy assert_not_json" \
+  assert_not_json "$INNER" status '"dirty"' "subshell proof"
+
 # ── 4. null values (and missing keys) print the EMPTY string ────────────────
 NULLTXT='{"status":"committed","usage":null,"nested":{"x":null}}'
 assert_eq "" "$(json_field "$NULLTXT" usage)" "null: json_field prints the empty string for a null value"

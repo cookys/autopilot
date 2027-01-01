@@ -351,7 +351,7 @@ assert_eq "0" "$EXIT" "malformed agy envelope with a clean commit exits 0 (statu
 assert_json "$OUT" status '"committed"' "malformed agy envelope no longer converts a landed commit into failure"
 assert_json "$OUT" usage 'null' "malformed agy envelope still cannot expose usage"
 assert_contains "$OUT" 'agy native JSON envelope invalid' "malformed envelope is announced on stderr"
-BAD_ENVELOPE_LOG="$(printf '%s' "$OUT" | grep -o '"agent_log": "[^"]*"' | cut -d'"' -f4)"
+BAD_ENVELOPE_LOG="$(json_field "$OUT" agent_log)"
 assert_contains "$(cat "$BAD_ENVELOPE_LOG")" 'partial-envelope-marker-7f3a' "raw envelope body is retained in the log for reproduction"
 assert_contains "$(cat "$BAD_ENVELOPE_LOG")" 'status decided from git artifacts' "log names the telemetry-loss posture"
 # ...and with NO edits the same malformed envelope is an ordinary no_op, not a failure

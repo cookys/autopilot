@@ -777,22 +777,51 @@ test('forwarded delivery without a review receipt is marked not mergeable', t =>
   assert.equal(summary.reviewed, false);
   assert.equal(summary.mergeable, false);
 });
-test('forwarded delivery with a passing review is not marked unmergeable', t => {
-  const f = forwardedFixture(t);
-  const r = f.run('--name', 'case');
+// A fake bwrap records every acceptance trial, whatever the real sandbox on this host allows.
+function trialSpy(f) {
+  const log = path.join(f.root, 'trials');
+  fs.mkdirSync(path.join(f.root, 'bin'));
+  fs.writeFileSync(path.join(f.root, 'bin', 'bwrap'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  f.env.PATH = `${path.join(f.root, 'bin')}:${process.env.PATH}`;
+  return () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+}
+for (const mode of [['--check'], ['--name', 'case']]) test(`a forwarded dispatch (${mode[0]}) runs no acceptance command on this host`, t => {
+  const f = forwardedFixture(t); const trials = trialSpy(f);
+  const r = f.run(...mode);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /不可併/);
-  assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).reviewed, true);
+  assert.equal(trials(), '');
+  assert.match(r.stdout, /驗收指令沒有在這台跑，會在 ns\/build\/seat 跑/);
 });
-test('forwarded --check runs no acceptance command on this host', t => {
-  const f = fixture(t);
-  fs.writeFileSync(f.brief, `修改 file.txt\n## Acceptance\n\`\`\`bash\ntouch ${path.join(f.root, 'acceptance-ran')}\n\`\`\`\n`);
-  f.env.FLEET_TRAIN_BUILD_HOST = 'ns/build/seat';
+test('the host that takes the run has no forward target and still trials the acceptance command', t => {
+  const f = fixture(t); const trials = trialSpy(f);
+  delete f.env.FLEET_TRAIN_BUILD_HOST;
   const r = f.run('--check');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(fs.existsSync(path.join(f.root, 'acceptance-ran')), false);
-  assert.match(r.stdout, /驗收指令沒有在這台跑，會在 ns\/build\/seat 跑/);
-  assert.ok(!r.stdout.split('\n').some(l => l.startsWith('驗收在')), r.stdout);
+  assert.match(trials(), /bash -c true/);
+});
+test('a malformed forward target stops before any acceptance command runs', t => {
+  const f = fixture(t); const trials = trialSpy(f);
+  f.env.FLEET_TRAIN_BUILD_HOST = 'not-a-seat';
+  const r = f.run();
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(trials(), '');
+  assert.equal(f.calls().length, 0);
+});
+for (const stale of [false, true]) test(`a forwarded delivery is reviewed by sha and never chained to ticket-run here (stale local branch: ${stale})`, async t => {
+  const f = forwardedFixture(t); const seen = path.join(f.root, 'auto-review-args');
+  f.env.TICKET_RUN_AUTO_REVIEW = path.join(f.root, 'auto-review.js');
+  fs.writeFileSync(f.env.TICKET_RUN_AUTO_REVIEW, `require('fs').writeFileSync(${JSON.stringify(seen)}, process.argv.slice(2).join(' '))`);
+  delete f.env.AUTOPILOT_AUTO_REVIEW;
+  if (stale) f.git('branch', 'lane/case');
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(f.reviewCalls().length, 0, r.stdout);
+  assert.equal(summary.reviewed, false);
+  for (let i = 0; i < 100 && !fs.existsSync(seen); i++) await new Promise(res => setTimeout(res, 50));
+  assert.match(fs.readFileSync(seen, 'utf8'), new RegExp(`--head ${summary.commit} `));
+  assert.equal(f.git('rev-parse', 'lane/case').stdout.trim() === summary.commit, !stale);
+  assert.equal(/警告：本機分支 lane\/case 不是這次交回的提交/.test(r.stdout), stale, r.stdout);
 });
 test('forwarded --check still refuses a syntax error in acceptance', t => {
   const f = fixture(t);

@@ -11640,6 +11640,14 @@ if [ "$EXAM" -eq 1 ]; then
   _gate_prompt="$_gate_cwd/brief.md"
   _gate_exam_args=(--exam --require-placeholder)
 fi
+# Cloud stop (01MB8TSM4677F8WTG6DE4C4APH): same destination-based judgment as
+# after set_runner_flags, here on the caller-named pin so a direct
+# --runner/--model never reaches the CN gate or any engine first.
+_cloud_ep="${ENDPOINT:-}"
+if [[ "${RUNNER:-}" = "cc-shim" && -z "$_cloud_ep" && -n "${ANTHROPIC_BASE_URL:-}" ]]; then _cloud_ep="$ANTHROPIC_BASE_URL"; fi
+_cloud_stop_msg="$(node "$SELF_DIR/lib/route-table.js" check-cloud-stop --runner "${RUNNER:-}" --model "${MODEL:-}" --endpoint "$_cloud_ep" 2>&1 >/dev/null)" \
+  || die_precondition "${_cloud_stop_msg:-雲端停派：${RUNNER:-}:${MODEL:-}}"
+unset _cloud_stop_msg _cloud_ep
 _tfg_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$RUNNER" --model "$MODEL" --endpoint "${ENDPOINT:-$(_gate_default_endpoint)}" --cwd "$_gate_cwd" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} ${_gate_exam_args[@]+"${_gate_exam_args[@]}"} --prompt-file "$_gate_prompt" 2>&1 >/dev/null)" \
   || die_precondition "${_tfg_msg:-cn_model_dispatch_barred unknown restricted_operator_unknown_endpoint (01M7E2A1, d-1dfcf757)}"
 unset _tfg_msg
@@ -11886,6 +11894,16 @@ if [ "$MISSION_NOOP_SHORT_CIRCUIT" -eq 1 ]; then
     "Mission no-op marker requires the exact matching sealed zero_diff_receipt"
 fi
 set_runner_flags
+# Cloud stop (01MB8TSM4677F8WTG6DE4C4APH): the ONE destination-based stop
+# judgment (lib/route-table.js check-cloud-stop), on the resolved runner/model/
+# endpoint, before any worktree, endpoint resolution or engine spawn. Fallback
+# switches re-invoke this script, so they re-enter here. Direct --runner/--model
+# pins reach here too — route-table lookup alone never saw them.
+_cloud_ep="${ENDPOINT:-}"
+if [[ "${RUNNER:-}" = "cc-shim" && -z "$_cloud_ep" && -n "${ANTHROPIC_BASE_URL:-}" ]]; then _cloud_ep="$ANTHROPIC_BASE_URL"; fi
+_cloud_stop_msg="$(node "$SELF_DIR/lib/route-table.js" check-cloud-stop --runner "${RUNNER:-}" --model "${MODEL:-}" --endpoint "$_cloud_ep" 2>&1 >/dev/null)" \
+  || die_precondition "${_cloud_stop_msg:-雲端停派：${RUNNER:-}:${MODEL:-}}"
+unset _cloud_stop_msg _cloud_ep
 # Sealed-sandbox review refusal (Fleet-Task 01MAVWRZDVHDMV6R850J3N5C6K): the seal packs
 # only HEAD's git dir (opencode_seal_git_setup) — no review base rides inside, so a
 # review seat cannot see the diff and would answer blind. Refuse HERE, before the

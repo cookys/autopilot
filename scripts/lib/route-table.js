@@ -142,6 +142,114 @@ function stopReason(engine, env) {
   }
 }
 
+// ---- Cloud stop (Fleet-Task 01MB8TSM4677F8WTG6DE4C4APH) -----------------------------------------------
+// The ONE stop judgment every dispatch rail calls on a RESOLVED runner+model+endpoint,
+// before any engine spawns or any network call: dispatch-hetero.sh (implement,
+// fallback re-invocations, exams), dispatch-review.sh, dispatch-author.sh
+// (consult / author). lookup()'s roster filter above stays for table picks;
+// this is the check that also catches a direct --runner/--model pin.
+//
+// Judgment is by DESTINATION, never by model name: a runner on the cloud-stop
+// list is stopped only when the dispatch would leave this machine. An endpoint
+// that is a registered local endpoint name, or that published-local proves to
+// be this host's own gateway, is local and passes — so cc-shim GLM over the
+// local gateway (glm_local / a private gateway address) dispatches, while
+// cc-shim MiniMax / cloud GLM, Kimi, opencode-go and Qoder do not.
+// Fail closed: a cloud-listed runner with no local-destination proof is stopped.
+const CLOUD_STOP_VENDORS = { kimi: 'Kimi', opencode: 'opencode-go', qoderclicn: 'Qoder', qoder: 'Qoder' };
+const CLOUD_STOP_RUNNERS = new Set([...Object.keys(CLOUD_STOP_VENDORS), 'cc-shim']);
+const CLOUD_STOP_FALLBACK_LOCAL = ['local:qwen4-a3b@qwen_local', 'local:glm@glm_local'];
+
+function isLocalDestination({ runner, model, endpoint, env }) {
+  let ep = String(endpoint || '').trim();
+  // cc-shim with no --endpoint sends to ANTHROPIC_BASE_URL: judge that
+  // actual destination here so every caller (incl. engineScope) agrees.
+  if (!ep && runner === 'cc-shim') ep = String((env || process.env).ANTHROPIC_BASE_URL || '').trim();
+  if (!ep) return false;
+  // Vendor CLIs (kimi / opencode / qoderclicn) do not route through the
+  // endpoint-routed local endpoints: an endpoint name never proves a vendor
+  // dispatch stays local, or --endpoint glm_local would spoof a cloud seat.
+  if (CLOUD_STOP_VENDORS[runner]) return false;
+  try {
+    const pl = require('./published-local');
+    const parsed = (url) => {
+      const p = typeof url === 'string' && url ? pl.parseBaseUrl(url) : null;
+      return Boolean(p && p.host && (pl.isPrivateHost(p.host) || pl.isLoopbackHost(p.host)));
+    };
+    if (/^https?:\/\//i.test(ep)) return parsed(ep);
+    // Endpoint name: a host override is the address the host ACTUALLY
+    // sends to, so it decides first — a public override must fail closed
+    // even over a local endpoint name.
+    const override = pl.hostOverrideUrl(ep, env || process.env);
+    if (override) return parsed(override.url);
+    if (pl.isInCodeLocalEndpoint(ep)) return true;
+    return parsed(pl.resolveEndpointAddress(ep, env || process.env));
+  } catch { /* unreadable local registry: no local proof */ }
+  return false;
+}
+
+// Local engines a refusal can point at: the published local pool, else the
+// two in-code local endpoints. Names carry the local: prefix on purpose.
+function localAlternatives(env) {
+  try {
+    const list = require('./model-pool').localEngines('', { env }).list || [];
+    const out = [];
+    for (const row of list) {
+      if (row && row.model && row.endpoint) out.push(`local:${row.model}@${row.endpoint}`);
+      if (out.length >= 4) break;
+    }
+    if (out.length) return out;
+  } catch { /* fall through to the in-code names */ }
+  return [...CLOUD_STOP_FALLBACK_LOCAL];
+}
+
+function cloudVendor(engine) {
+  if (CLOUD_STOP_VENDORS[engine.runner]) return CLOUD_STOP_VENDORS[engine.runner];
+  if (engine.runner === 'cc-shim') {
+    const ep = String(engine.endpoint || '').trim().toLowerCase();
+    if (ep === 'minimax') return 'MiniMax';
+    if (ep === 'glm') return 'GLM（雲端）';
+    return 'cc-shim 雲端';
+  }
+  return engine.runner;
+}
+
+// '' when the resolved engine may be dispatched, else the refusal line.
+// `engine` is { runner, model, endpoint? }.
+function cloudStopReason(engine, env) {
+  const e = env || process.env;
+  // Fail closed on a stop-listed runner even when the model is not yet
+  // resolved (empty at the pre-resolution check): an empty model must never
+  // open the gate.
+  if (!engine || !isStr(engine.runner)) return '';
+  const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
+  if (runner === 'local') return '';
+  if (!CLOUD_STOP_RUNNERS.has(runner)) return '';
+  if (isLocalDestination({ runner, model: engine.model, endpoint: engine.endpoint, env: e })) return '';
+  const dest = String(engine.endpoint || '').trim() || '預設雲端端點';
+  return `雲端停派：${runner}:${isStr(engine.model) || '?'}（${cloudVendor({ ...engine, runner })}）送往雲端端點 ${dest}，停派中；改用本機引擎：${localAlternatives(e).join('、')}`;
+}
+
+// cloud | local for a dispatch record, by destination (same judgment as the
+// stop check, minus the stop list): a local endpoint name or own-gateway
+// destination is local; any explicitly named destination without that proof
+// is cloud, whatever the runner. Null only when no destination was named
+// and the runner is not on the stop list.
+function engineScope(engine, env) {
+  if (!engine || !isStr(engine.runner)) return null;
+  const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
+  if (runner === 'local') return 'local';
+  const ep = String(engine.endpoint || '').trim();
+  const e = env || process.env;
+  // cc-shim with no --endpoint still has a destination (ANTHROPIC_BASE_URL);
+  // judge it through the same local-destination path as cloudStopReason.
+  if (ep || (runner === 'cc-shim' && String(e.ANTHROPIC_BASE_URL || '').trim())) {
+    return isLocalDestination({ runner, model: engine.model, endpoint: ep, env: e }) ? 'local' : 'cloud';
+  }
+  if (CLOUD_STOP_RUNNERS.has(runner)) return 'cloud';
+  return null;
+}
+
 // The injected whoami(env) must answer the "ns/courier" prefix (two segments), or '' on failure — the member
 // name comes from env and is appended by ownSeat.
 function defaultWhoami(env) {
@@ -274,14 +382,20 @@ function implRole(size) {
 }
 
 if (require.main === module) {
-  const [, , cmd, role] = process.argv;
-  if (cmd !== 'lookup' || !isStr(role)) {
-    process.stderr.write('usage: node scripts/lib/route-table.js lookup <role>\n');
+  const [, , cmd, ...rest] = process.argv;
+  if (cmd === 'check-cloud-stop') {
+    const take = (flag) => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] || '' : ''; };
+    const why = cloudStopReason({ runner: take('--runner'), model: take('--model'), endpoint: take('--endpoint') });
+    if (why) { process.stderr.write(`${why}\n`); process.exitCode = 1; }
+    return;
+  }
+  if (cmd !== 'lookup' || !isStr(rest[0])) {
+    process.stderr.write('usage: node scripts/lib/route-table.js lookup <role> | check-cloud-stop --runner <r> --model <m> [--endpoint <e>]\n');
     process.exitCode = 2;
   } else {
-    const r = lookup(role);
+    const r = lookup(rest[0]);
     process.stdout.write(`${JSON.stringify({ ...r, line: describe(r) })}\n`);
   }
 }
 
-module.exports = { cachePath, lookup, ownSeat, describe, implRole };
+module.exports = { cachePath, lookup, ownSeat, describe, implRole, cloudStopReason, localAlternatives, engineScope, CLOUD_STOP_RUNNERS };

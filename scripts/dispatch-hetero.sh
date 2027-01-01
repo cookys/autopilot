@@ -6528,15 +6528,11 @@ sandbox_setup() {
         *) continue ;;
       esac
       [ -d "$_mh_pd_real" ] || continue
-      # Already exposed by the WT / SANDBOX_TMP binds above: an ro-bind on top would
-      # degrade those writable binds.
-      case "$_mh_pd_real" in
-        "$_mh_wt_real" | "$_mh_wt_real"/* | "$_mh_st_real" | "$_mh_st_real"/*) continue ;;
-      esac
-      # Alias first, independently of canonical dedup: a PATH entry that is a
+      # Alias first, independently of every skip below: a PATH entry that is a
       # symlink under $HOME (~/tools -> ~/.local/bin) would otherwise vanish with
-      # the tmpfs — and a canonical entry seen earlier must not dedup this alias
-      # away. Dedup by the alias string itself.
+      # the tmpfs — including when its target is the worktree/scratch (already
+      # mounted at its real path) or a canonical entry was seen earlier.
+      # Dedup by the alias string itself.
       if [ "$_mh_pd" != "$_mh_pd_real" ]; then
         case "$_mh_pd" in
           "$_home_real"/*)
@@ -6551,6 +6547,11 @@ sandbox_setup() {
             ;;
         esac
       fi
+      # Already exposed by the WT / SANDBOX_TMP binds above: an ro-bind on top would
+      # degrade those writable binds.
+      case "$_mh_pd_real" in
+        "$_mh_wt_real" | "$_mh_wt_real"/* | "$_mh_st_real" | "$_mh_st_real"/*) continue ;;
+      esac
       _mh_pd_seen=0
       for _mh_rpd in "${_mh_rebound[@]+"${_mh_rebound[@]}"}"; do
         [ "$_mh_rpd" = "$_mh_pd_real" ] && { _mh_pd_seen=1; break; }
@@ -6578,11 +6579,17 @@ sandbox_setup() {
         _mh_gemini_copy="$SANDBOX_TMP/home/.gemini"
         if [ -d "$_mh_gemini_real" ]; then
           cp -a "$_mh_gemini_real" "$_mh_gemini_copy" || { printf 'agy: copy of $HOME/.gemini into the sandbox failed\n' >&2; return 1; }
-          # A symlink inside the copy would point back at a real host path the
-          # worker could read through the bind: fail closed instead of binding it.
-          if find "$_mh_gemini_copy" -type l -print -quit 2>/dev/null | grep -q .; then
-            printf 'agy: $HOME/.gemini contains a symlink; refusing to bind a copy that could escape $HOME\n' >&2; return 1
-          fi
+          # A symlink whose target leaves the copy would point back at a real
+          # host path the worker could read through the bind: fail closed. A
+          # symlink resolving inside the copy (relative, same dir) is safe.
+          _mh_bad_link=""
+          while IFS= read -r _mh_link; do
+            case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
+              "$_mh_gemini_copy"/*) ;;
+              *) _mh_bad_link="$_mh_link"; break ;;
+            esac
+          done < <(find "$_mh_gemini_copy" -type l -print 2>/dev/null)
+          [ -z "$_mh_bad_link" ] || { printf 'agy: $HOME/.gemini contains a symlink escaping the copy (%s); refusing\n' "$_mh_bad_link" >&2; return 1; }
         else
           mkdir -p "$_mh_gemini_copy" || return 1
         fi
@@ -6624,9 +6631,14 @@ sandbox_setup() {
         mkdir -p "$(dirname "$_mh_cursor_copy")" || return 1
         if [ -d "$_mh_cursor_real" ]; then
           cp -a "$_mh_cursor_real" "$_mh_cursor_copy" || { printf 'cursor: copy of $HOME/.config/cursor into the sandbox failed\n' >&2; return 1; }
-          if find "$_mh_cursor_copy" -type l -print -quit 2>/dev/null | grep -q .; then
-            printf 'cursor: $HOME/.config/cursor contains a symlink; refusing to bind a copy that could escape $HOME\n' >&2; return 1
-          fi
+          _mh_bad_link=""
+          while IFS= read -r _mh_link; do
+            case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
+              "$_mh_cursor_copy"/*) ;;
+              *) _mh_bad_link="$_mh_link"; break ;;
+            esac
+          done < <(find "$_mh_cursor_copy" -type l -print 2>/dev/null)
+          [ -z "$_mh_bad_link" ] || { printf 'cursor: $HOME/.config/cursor contains a symlink escaping the copy (%s); refusing\n' "$_mh_bad_link" >&2; return 1; }
         else
           mkdir -p "$_mh_cursor_copy" || return 1
         fi

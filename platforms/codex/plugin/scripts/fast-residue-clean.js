@@ -901,14 +901,22 @@ function checkInUse(cand) {
   // git status inside candidate A would otherwise keep A forever. Collect
   // shard pids first from their cmdlines, then skip them and their children.
   const shardPids = new Set();
-  for (const pid of pids) {
-    if (pid === process.pid || parentPids.has(pid)) continue;
-    const e0 = procEntry(pid);
-    const cmd0 = cachedRead(e0, 'cmdline', () => {
-      try { return { ok: fs.readFileSync(procFile(pid, 'cmdline')) }; }
-      catch (err) { return { err: err.code }; }
-    });
-    if (!cmd0.err && cmd0.ok.toString('utf8').includes('--evaluate-only')) shardPids.add(pid);
+  if (parentPids.size) {
+    // Verified children only: a pid whose parent is this run's parent
+    // process and whose cmdline is this script's shard mode. An arbitrary
+    // process that merely mentions --evaluate-only is never exempted.
+    for (const pid of pids) {
+      if (pid === process.pid || parentPids.has(pid)) continue;
+      const e0 = procEntry(pid);
+      const stat0 = cachedRead(e0, 'stat', () => readTextOrNull(procFile(pid, 'stat')));
+      const ppid0 = stat0 ? Number(stat0.slice(stat0.lastIndexOf(')') + 2).split(' ')[1]) : null;
+      if (ppid0 === null || !parentPids.has(ppid0)) continue;
+      const cmd0 = cachedRead(e0, 'cmdline', () => {
+        try { return { ok: fs.readFileSync(procFile(pid, 'cmdline')) }; }
+        catch (err) { return { err: err.code }; }
+      });
+      if (!cmd0.err && cmd0.ok.toString('utf8').includes('--evaluate-only')) shardPids.add(pid);
+    }
   }
   for (const pid of pids) {
     if (pid === process.pid || parentPids.has(pid) || shardPids.has(pid)) continue;

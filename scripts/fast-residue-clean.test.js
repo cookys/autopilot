@@ -1056,7 +1056,7 @@ test('dir with a regular-file objects entry is not probed for alternates', (t) =
 // single symlink and the directory inodes round to whole blocks on the local
 // filesystem, so the tolerance is 2 directory blocks (2 * 4096), stated here
 // rather than hidden.
-test('fastBytes matches du -s -B1 on a small fixture (±2 dir blocks)', (t) => {
+test('fastBytes matches du -s -B1 on a small fixture (±1 dir block)', (t) => {
   assert.equal(typeof fastBytes, 'function', 'fastBytes must be exported for verification');
   const dir = fs.mkdtempSync(path.join(tmpRoot(), 'frc-bytes-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1070,8 +1070,8 @@ test('fastBytes matches du -s -B1 on a small fixture (±2 dir blocks)', (t) => {
   const duVal = Number(du.stdout.trim().split(/\s+/)[0]);
   const fast = fastBytes(dir);
   assert.ok(Number.isFinite(fast) && fast > 0, `fastBytes must be a positive number, got ${fast}`);
-  assert.ok(Math.abs(fast - duVal) <= 2 * 4096,
-    `fastBytes ${fast} vs du -s -B1 ${duVal}: difference exceeds 2 dir blocks (8192 bytes)`);
+  assert.ok(Math.abs(fast - duVal) <= 4096,
+    `fastBytes ${fast} vs du -s -B1 ${duVal}: difference exceeds 1 dir block (4096 bytes)`);
   // A read error falls back to the du spawn (which fails for a missing path).
   assert.equal(fastBytes(path.join(dir, 'no-such-subdir')), null);
 });
@@ -1082,7 +1082,9 @@ test('fastBytes matches du -s -B1 on a small fixture (±2 dir blocks)', (t) => {
 // --delete never removes what it lists.
 test('--test-temp-out lists scratch dirs, excludes candidates, and --delete keeps them', (t) => {
   const base = makeBase(t);
-  const c = clone(base, 'clone1');
+  // A git candidate whose name matches the test-temp pattern: exclusion
+  // must come from candidacy, not from the name.
+  const c = clone(base, 'tmp.clone1');
   const scratchA = fs.mkdtempSync(path.join(base.scanRoot, 'tmp.')); // tmp.XXXXXXXX
   const scratchB = path.join(base.scanRoot, 'bats-run-20260101-102030');
   fs.mkdirSync(scratchB, { recursive: true });

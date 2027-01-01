@@ -697,8 +697,14 @@
 # and dispatch-status) carries "verify_verdict": { "kind": "tested"|"syntax_only"|
 # "not_verified", "cause", "count", "text" }, absent on a real failure. cause "not_run"
 # (tests were wanted and did not start: nested bwrap refused, isolation failed, missing
-# program) is the only one an offload ctl does not accept. A ctl gate pass carries no
+# program) is the only one an offload ctl does not accept. It covers a run where only
+# SOME tests did not start, even with rc 0 or a baseline-accepted red (the tool says so
+# itself, or a refused sandbox beside other tests with no failure and no skip reported);
+# the text then adds how many ran. A ctl gate pass carries no
 # verdict (the gate host returns only an rc).
+# Before any worker starts, one stderr line may say which repo default came along, or
+# that the flag/brief/default commands only read or parse text and a test command is
+# still wanted. A reminder only: nothing is added, changed or refused.
 # Result JSON, when this path runs:
 #   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
 #     "source": "flag"|"brief"|"repo_config",

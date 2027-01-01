@@ -1161,11 +1161,17 @@ impl_is_local_a3b() {
       return 1
       ;;
     *)
-      # 只在模型表讀不到時用
-      case "${impl_model:-}" in
-        qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
-        *) return 1 ;;
-      esac
+      # Builtin model names come from lib/model-params.js (BUILTIN_A3B_MODELS).
+      local _a3b _impl_lower _a3b_lower _a3b_found=0
+      _impl_lower="$(printf '%s' "${impl_model:-}" | tr '[:upper:]' '[:lower:]')"
+      while IFS= read -r _a3b; do
+        [ -n "$_a3b" ] || continue
+        _a3b_lower="$(printf '%s' "$_a3b" | tr '[:upper:]' '[:lower:]')"
+        if [ "$_impl_lower" = "$_a3b_lower" ]; then _a3b_found=1; break; fi
+      done <<EOF_A3B
+$(node "$SELF_DIR/lib/model-params.js" builtin-a3b 2>/dev/null || true)
+EOF_A3B
+      [ "$_a3b_found" -eq 1 ] || return 1
       ;;
   esac
   case "${impl_runner:-}" in

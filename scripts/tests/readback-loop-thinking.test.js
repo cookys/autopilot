@@ -195,11 +195,11 @@ test('qwen-local uses gateway-compatible effort and token budget', () => {
 test('negative control: old qwen-local parameters are rejected by the gateway', () => {
   const fx = makeFixture();
   const src = fs.readFileSync(LOOP, 'utf8');
-  const oldFallback = "const fallback = model === 'qwen-local' ? 8192 : DEFAULT_MAX_TOKENS;";
-  const oldConfig = "    ...(model === 'qwen-local' ? { output_config: { effort: 'medium' } } : {}),\n";
-  assert.ok(src.includes(oldFallback) && src.includes(oldConfig), 'N2 injection points missing');
-  const mutant = src.replace(oldFallback, 'const fallback = DEFAULT_MAX_TOKENS;').replace(oldConfig, '');
-  const mutLoop = path.join(fx.root, 'mutant.js');
+  assert.ok(src.includes('builtinParams(model)'), 'N2 injection point missing');
+  const mutant = src.split('builtinParams(model)').join('null');
+  assert.notEqual(mutant, src);
+  // Mutant sits beside the real lib modules so relative requires resolve.
+  const mutLoop = path.join(path.dirname(LOOP), `.mutant-${process.pid}.js`);
   fs.writeFileSync(mutLoop, mutant);
   const promptFile = path.join(fx.root, 'prompt.txt');
   fs.writeFileSync(promptFile, 'check');
@@ -214,7 +214,7 @@ test('negative control: old qwen-local parameters are rejected by the gateway', 
     assert.strictEqual(request.output_config, undefined);
     assert.notStrictEqual(r.status, 0);
     assert.match(r.stderr, /HTTP 400/);
-  } finally { stub.stop(); fs.rmSync(fx.root, { recursive: true, force: true }); }
+  } finally { stub.stop(); fs.rmSync(mutLoop, { force: true }); fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
 
 test('gateway errors include status and redacted first response line', () => {
@@ -412,10 +412,9 @@ test('negative control: reverting the truncation guard makes case (2) red (rc 0 
   const guardEnd = src.indexOf('      fs.writeFileSync(argFile(argv, \'out\'), text);');
   assert.ok(guardStart !== -1 && guardEnd !== -1 && guardEnd > guardStart, 'call-model guard injection point missing');
   const reverted = `${src.slice(0, guardStart)}      fs.writeFileSync(argFile(argv, 'out'), extractText(body));\n${src.slice(guardEnd + '      fs.writeFileSync(argFile(argv, \'out\'), text);'.length)}`;
-  assert.ok(!reverted.includes('reply_truncated_in_thinking'), 'the revert did not remove the guard');
-  const mutDir = path.join(fx.root, 'mutant-lib');
-  fs.mkdirSync(mutDir, { recursive: true });
-  const mutLoop = path.join(mutDir, 'readback-loop.js');
+  assert.ok(!reverted.includes("throw new Error(\n          `reply_truncated_in_thinking"), 'the revert did not remove the guard');
+  // Mutant sits beside the real lib modules so relative requires resolve.
+  const mutLoop = path.join(path.dirname(LOOP), `.mutant-guard-${process.pid}.js`);
   fs.writeFileSync(mutLoop, reverted);
 
   const stateFile = path.join(fx.root, 'state.json');
@@ -441,6 +440,7 @@ test('negative control: reverting the truncation guard makes case (2) red (rc 0 
     );
   } finally {
     stub.stop();
+    fs.rmSync(mutLoop, { force: true });
     fs.rmSync(fx.root, { recursive: true, force: true });
   }
 });

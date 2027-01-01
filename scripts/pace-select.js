@@ -906,15 +906,25 @@ function selectEngine({
     }
     // Rank: the size's local order first (local_first.size_model_order, env size), then
     // the published model-pool list order, then everything else by quota score.
-    const size = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim().toUpperCase();
-    const sizeModels = (
-      table
-      && table.local_first
-      && typeof table.local_first === 'object'
-      && table.local_first.enabled !== false
-      && table.local_first.size_model_order
-      && typeof table.local_first.size_model_order === 'object'
-    ) ? (table.local_first.size_model_order[size] || []) : [];
+    const rawSize = String(resolvedEnv.AUTOPILOT_DISPATCH_SIZE || resolvedEnv.AUTOPILOT_TASK_SIZE || '').trim();
+    const size = ['XS', 'S', 'M', 'L', 'XL', 'S_compile'].includes(rawSize) ? rawSize : rawSize.toUpperCase();
+    let poolDoc = null;
+    try { poolDoc = require('./lib/model-pool').loadModelPool({ env: resolvedEnv }).doc; } catch { poolDoc = null; }
+    let sizeModels = [];
+    try {
+      const ordered = require('./lib/dispatch-config').orderForSize({ size, env: resolvedEnv, poolDoc });
+      if (ordered && Array.isArray(ordered.order) && ordered.order.length) sizeModels = ordered.order;
+    } catch {}
+    if (!sizeModels.length) {
+      sizeModels = (
+        table
+        && table.local_first
+        && typeof table.local_first === 'object'
+        && table.local_first.enabled !== false
+        && table.local_first.size_model_order
+        && typeof table.local_first.size_model_order === 'object'
+      ) ? (table.local_first.size_model_order[size] || []) : [];
+    }
     const localRankOf = (key) => {
       const hit = localEntries.find(({ entry }) => (entry.key === key));
       if (!hit) return Infinity;
@@ -922,11 +932,7 @@ function selectEngine({
       const idx = sizeModels.indexOf(model);
       return idx >= 0 ? idx : sizeModels.length;
     };
-    let poolList = [];
-    try {
-      const doc = require('./lib/model-pool').loadModelPool({ env: resolvedEnv });
-      poolList = Array.isArray(doc && doc.local_engines) ? doc.local_engines : [];
-    } catch { poolList = []; }
+    let poolList = Array.isArray(poolDoc && poolDoc.local_engines) ? poolDoc.local_engines : [];
     const modelRankOf = (key) => {
       const hit = localEntries.find(({ entry }) => entry.key === key);
       const model = hit ? hit.entry.model : null;

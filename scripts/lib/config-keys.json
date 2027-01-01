@@ -14518,6 +14518,19 @@
       "doc": null,
       "relates": [],
       "note": "Test-only override for the showcase-handin script spawned by waiting-on-remind; not a user knob."
+    },
+    {
+      "name": "AUTOPILOT_WT_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "/fast/seats-twgame/autopilot-wt",
+      "readers": [
+        "scripts/open-worktree.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Root directory under which open-worktree.sh creates <task>-<slug> worktrees; must be an absolute path."
     }
   ]
 }

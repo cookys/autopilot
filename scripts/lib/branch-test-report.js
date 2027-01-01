@@ -243,19 +243,22 @@ function context(a) {
     const dir = path.join(branch.box, 'target', 'wt-tree');
     const say = (line) => fs.appendFileSync(a.log, `${line}\n`);
     const keep = (why) => say(`branch compile dir kept: ${why}`);
-    let st;
-    try { st = fs.lstatSync(dir); } catch { return; } // nothing was compiled there
     const file = `${a.log}.branch.json`;
     try {
       fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sha: a.sha, ...result })}\n`);
       fs.renameSync(`${file}.tmp`, file);
     } catch (e) { return keep(`the branch's result could not be written (${e.code})`); }
     try {
+      let st;
+      try { st = fs.lstatSync(dir); } catch (e) {
+        if (e.code === 'ENOENT') return; // nothing was compiled there
+        throw e;
+      }
       if (!st.isDirectory()) return keep('not a real directory');
       const real = fs.realpathSync(dir);
       if (real !== path.join(fs.realpathSync(scratch), 'branch', 'target', 'wt-tree')) return keep('not inside this run\'s own tree');
       const slotRoots = [process.env.SANDBOX_CARGO_SLOT_ROOT, `/fast/${user}/cargo-slots`].filter((r) => r && path.isAbsolute(r) && fs.existsSync(r));
-      if (fs.existsSync(path.join(real, '.fleet-slot-owner')) || slotRoots.some((r) => real.startsWith(`${fs.realpathSync(r)}${path.sep}`))) return keep('a shared cargo slot');
+      if (fs.existsSync(path.join(real, '.fleet-slot-owner')) || slotRoots.some((r) => `${real}${path.sep}`.startsWith(`${fs.realpathSync(r)}${path.sep}`))) return keep('a shared cargo slot');
       spawnSync('chmod', ['-R', 'u+rwX', real], { stdio: 'ignore' });
       fs.rmSync(real, { recursive: true, force: true });
       say('removed the branch compile dir before the base run');

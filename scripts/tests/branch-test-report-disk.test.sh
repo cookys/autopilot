@@ -123,6 +123,17 @@ SANDBOX_CARGO_SLOT_ROOT="$T/slots" report slotroot
 SCRATCH=
 has 'slot root: kept' 'BRANCH_TARGET=present' "$LOG"
 
+# no compile dir at all: the branch's result is still kept before the base runs
+make_repo nodir 'old_red\nnew_red' 'rm -r "${CARGO_TARGET_DIR:?}"'
+report nodir
+has 'no compile dir: branch result written' '"bin::new_red"' "$LOG.branch.json"
+
+# the compile dir is itself the slot root: kept (the fixed scratch name is not known in advance,
+# so the branch run points a link that stands for the slot root at it)
+make_repo isroot 'old_red\nnew_red' "ln -s \"\${CARGO_TARGET_DIR:?}\" '$T/rootlink'"
+SANDBOX_CARGO_SLOT_ROOT="$T/rootlink" report isroot
+has 'dir is the slot root: kept' 'BRANCH_TARGET=present' "$LOG"
+
 # four reports at once: with three turns held the fourth still starts
 make_repo turns '' ''
 mkdir -p "$T/logs"

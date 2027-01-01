@@ -354,6 +354,90 @@ function compactTriggerOf(input) {
   return t === 'auto' || t === 'manual' ? t : 'unknown';
 }
 
+// Local-engine compaction instruction (Fleet-Task 01MB7NKCTNZN7T3Q8DSC1YJ1GW). The hooks docs
+// (code.claude.com/docs/en/hooks): a PreCompact hook's PLAIN-TEXT stdout on an "auto" matcher is
+// merged into the compaction instructions; JSON output is not. Local seats (the routing-table.json
+// implementer_engines rows with local: true, matched by row name / key / alias — the same set
+// hooks/subagent-budget.js builds) do not converge on long auto-compactions; a capped, focused
+// summary does. The note is emitted ONLY for an auto trigger whose last assistant message is a
+// resolvable local model, as the LAST stdout section; cloud and unresolvable seats keep
+// byte-identical stdout. Every miss and every error is "no instruction", and nothing here can
+// touch the checkpoint write.
+const LOCAL_COMPACT_INSTRUCTION =
+  '\nLocal engine in this session: keep the compaction summary at most 3000 words. ' +
+  'Keep only the in-flight ticket numbers, the next step for each ticket, and decisions not yet written into their tickets.\n';
+
+// The model field of the LAST assistant record in the transcript, or null when there is none or it
+// is missing. One synchronous streaming pass (same 1 MiB-buffer strategy as readTranscript): the
+// transcript can outgrow available memory and the model is at the tail. Line splitting is by the
+// newline BYTE, which cannot occur inside a multi-byte UTF-8 sequence, so a character split across
+// a chunk boundary stays intact. A last assistant record without a model is "unresolvable" (no
+// instruction), not a reason to walk further back.
+function lastAssistantModel(transcriptPath) {
+  try {
+    if (typeof transcriptPath !== 'string' || !transcriptPath || !fs.existsSync(transcriptPath)) return null;
+    const fd = fs.openSync(transcriptPath, 'r');
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      let rest = Buffer.alloc(0);
+      let model = null;
+      const consider = (line) => {
+        const t = line.trim();
+        if (!t) return;
+        let rec;
+        try { rec = JSON.parse(t); } catch { return; }
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+        const msg = rec.message;
+        if (!msg || typeof msg !== 'object') return;
+        if (rec.type !== 'assistant' && msg.role !== 'assistant') return;
+        model = typeof msg.model === 'string' && msg.model.trim() ? msg.model.trim() : '';
+      };
+      for (;;) {
+        const n = fs.readSync(fd, buffer, 0, buffer.length);
+        if (n === 0) break;
+        const data = rest.length ? Buffer.concat([rest, Buffer.from(buffer, 0, n)]) : Buffer.from(buffer, 0, n);
+        let lastNl = -1;
+        for (let i = data.length - 1; i >= 0; i -= 1) {
+          if (data[i] === 10) { lastNl = i; break; }
+        }
+        if (lastNl < 0) { rest = data; continue; }
+        for (const line of data.toString('utf8', 0, lastNl).split('\n')) consider(line);
+        rest = data.slice(lastNl + 1);
+      }
+      if (rest.length) consider(rest.toString('utf8'));
+      return model || null;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// LOCAL_COMPACT_INSTRUCTION when the note must be printed, '' otherwise (see above).
+function localCompactInstruction(input, transcriptPath) {
+  try {
+    if (compactTriggerOf(input) !== 'auto') return '';
+    const model = lastAssistantModel(transcriptPath);
+    if (!model) return '';
+    let engines;
+    try {
+      engines = require('../scripts/lib/routing-table.js').load().implementer_engines;
+    } catch { return ''; } // unreadable table: cloud behavior
+    if (!engines || typeof engines !== 'object' || Array.isArray(engines)) return '';
+    for (const [rowName, row] of Object.entries(engines)) {
+      if (!row || row.local !== true) continue;
+      const names = [rowName, row.key, ...(Array.isArray(row.aliases) ? row.aliases : [])]
+        .filter((x) => typeof x === 'string' && x.trim())
+        .map((x) => x.trim());
+      if (names.includes(model)) return LOCAL_COMPACT_INSTRUCTION;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 // One log line per PreCompact seat handoff, reason codes only (never transcript or operator text), so a
 // compaction that left no handoff file can be told apart from one that did.
 function logSeatHandoff(input, seat, result, codes) {
@@ -591,6 +675,9 @@ function writeSeatHandoff(input) {
         ? `${snapLines.slice(0, STDOUT_KEEP_LINES).join('\n')}\n... ${snapLines.length - STDOUT_KEEP_LINES} more lines in ${stateName || 'the compaction checkpoint'}`
         : snap;
       process.stdout.write(`Preserve the following workflow state verbatim in the compaction summary (branch, stage, open tasks, dispatches, review state):\n${shown}\n`);
+      // The local-engine word-limit note goes LAST so it is the final thing the summarizer sees.
+      const localInstruction = localCompactInstruction(input, transcriptPath);
+      if (localInstruction) process.stdout.write(localInstruction);
     }
 
     // Final log entry

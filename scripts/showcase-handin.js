@@ -219,7 +219,7 @@ function main() {
       dir: workDir,
       result: { handin_text: effectiveText },
       attachments: images,
-      meta: { title, seat: address, updatedAt: new Date().toISOString() },
+      meta: { title, seat: address, updatedAt: new Date().toISOString(), repo: PACKAGE_ROOT },
     });
     if (!out || out.written !== true) {
       process.stdout.write(`skipped ${out && out.error ? String(out.error).slice(0, 200) : 'not_written'}\n`);

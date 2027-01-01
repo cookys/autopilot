@@ -94,6 +94,9 @@ case "$jobs_n" in ''|*[!0-9]*) echo "hookq-parity: --jobs wants a positive integ
 [ "$jobs_n" -ge 1 ] || jobs_n=1
 [ "$jobs_n" -le 8 ] || jobs_n=8
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$root/scripts/lib/fast-tmp.sh" ] && . "$root/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 work=
 trap '[ -z "$work" ] || rm -rf "$work"' EXIT
 # absolutize: the runner cd's into sandbox repos, so a relative mktemp result (relative TMPDIR) would break

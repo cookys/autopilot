@@ -254,6 +254,9 @@ done
 unset _osp_f _osp_msg
 [ -x "$AUTHOR_BIN" ] || { echo "dispatch-consult: --dispatch-author-bin not executable: $AUTHOR_BIN" >&2; exit 2; }
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$SCRIPT_DIR/lib/fast-tmp.sh" ] && . "$SCRIPT_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 # ── 0. One owned scratch dir for every temp file this run writes. The trap is installed
 # BEFORE the allocation and removes the dir on every exit path (normal, `emit`, error,
 # INT/TERM — the signal traps exit so the EXIT trap runs). `.autopilot-owner` records the

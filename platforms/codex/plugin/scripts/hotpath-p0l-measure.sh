@@ -53,6 +53,9 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 SB="$(mktemp -d "${TMPDIR:-/tmp}/bench-hotpath.XXXXXX")" || { echo "hotpath-p0l-measure: cannot create temp dir" >&2; exit 1; }
 trap 'rm -rf "$SB"' EXIT
 

@@ -2062,7 +2062,7 @@ lane_after_run_hook() {
   # reaped, never just the direct child (plan § timeout 終止並回收 hook process group).
   # stdin /dev/null: the hook never waits on the caller.
   setsid timeout -k 10s "${AFTER_RUN_TIMEOUT_SECS:-600}" \
-    env \
+    env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
     LANE_IMPL_JSON="$impl_json" \
     LANE_BRANCH="$branch" \
     LANE_TICKET="$ticket" \
@@ -3275,7 +3275,7 @@ fleet_relay_step() {
     [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
     [ -z "${HETERO_ORIG_STDERR:-}" ] || { exec {HETERO_ORIG_STDERR}>&-; } 2>/dev/null || true
     unset FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS \
-      CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID \
+      CLAUDE_PID CLAUDECODE CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID \
       AUTOPILOT_CHILD_SESSION_ID CHILD_SESSION_ID
     # The relay seam ends up spawning fleet (production seam wraps the CLI): close this
     # process's lifecycle-lock descriptors in the child's copy so the detached relay can

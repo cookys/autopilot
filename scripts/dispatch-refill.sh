@@ -2154,7 +2154,7 @@ if [ -n "$TARGET" ]; then
       # to the show row) when that fetch fails or omits the task.
       _cid_mark="$(printf '%s\n' "$target_marks" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
       AUTOPILOT_REFILL_MARK="${cid:+$cid:}$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
-        setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
+        setsid nohup env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID bash "$0" --seat "$SEAT" --task "$cid" --foreground \
         --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
       target_started_pid=$!
       disown 2>/dev/null || true
@@ -2967,7 +2967,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-    setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    setsid env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -2987,7 +2987,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
       rm -f "$out_file"
       AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
         AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-        setsid ${sup_retry[@]+"${sup_retry[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+        setsid env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID ${sup_retry[@]+"${sup_retry[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
         ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -3022,7 +3022,7 @@ wrapper_file="$(mktemp "$SCRATCH_ROOT/dispatch-refill-wrap-XXXXXX.sh")" || { rm 
 # baked as a literal into the generated wrapper, child-scoped — never exported here.
 bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {
-  printf '#!/usr/bin/env bash\nset -u\n'
+  printf '#!/usr/bin/env bash\nset -u\nunset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID\n'
   # rc defaults to FAILURE before the trap is armed: the EXIT trap reads rc on every exit path,
   # including a signal that kills the wrapper mid-run (rc would be unset under set -u, and an
   # interrupted run must never be recorded as a success). The worker and renewal-loop pids are

@@ -881,7 +881,7 @@ wrapper_file="$(mktemp -t dispatch-ticket-wrap-XXXXXX.sh)" || { echo "dispatch-t
 # quoting: the runner path round-trips as one word.)
 wrapper_rc=0
 {
-  printf '#!/usr/bin/env bash\nset -u\n'
+  printf '#!/usr/bin/env bash\nset -u\nunset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID\n'
   printf 'export REFILL_CLAIM_TOKEN=%q\n' "$claim_token"
   printf 'export AUTOPILOT_TICKET_VERSION=%q\n' "$claim_ver"
   # NOT exec: the wrapper must outlive ticket-run so the dispatch log stays complete for the

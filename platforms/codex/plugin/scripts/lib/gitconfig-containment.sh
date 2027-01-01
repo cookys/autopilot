@@ -64,7 +64,7 @@ _gc_lower() {
 _gc_mask_creds() {
   sed -E \
     -e 's#://[^/[:space:]]*@#://***@#g' \
-    -e 's,([?&])(token|password|passwd|pwd|secret|access_token|api_key|apikey|auth|key|signature|X-Amz-[A-Za-z-]+)=[^&#[:space:]]*,\1\2=***,Ig'
+    -e 's,([?&])(token|password|passwd|pwd|secret|access_token|api_key|apikey|auth|key|signature|X-Amz-[A-Za-z-]+|client_secret|client_id)=[^&#[:space:]]*,\1\2=***,Ig'
 }
 
 gitconfig_key_on_denylist() {

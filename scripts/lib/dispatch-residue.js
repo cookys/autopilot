@@ -1196,6 +1196,11 @@ function applyCloseout(repo, input) {
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');
+        } else if (!statusIgnoredClean(worktree).clean) {
+          // Ignored content (e.g. a locally created .env) is invisible to dirtyTree but
+          // `git worktree remove` deletes it with the tree. Keep the worktree.
+          worktreeKept = true;
+          reasons.push('ignored_content');
         } else {
           // The decision wants this worktree gone and every safety leg above cleared, so remove it
           // here (the closeout owns the removal; a later reaper would never run before the receipt

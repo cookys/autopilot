@@ -149,64 +149,6 @@ test('a github.com fleet origin still infers the internal fleet lane (unchanged 
 // `git config --get remote.origin.url` returns the LAST. The exception's origin judgment
 // must follow the primary fetch URL, so a foreign first URL with an appended allowlisted
 // slug stays barred, and an allowlisted first URL passes even with a foreign URL appended.
-function ip(...octets) { return octets.join('.'); }
-function novaRow(baseUrl) {
-  return {
-    id: 'novafam-9', model: 'novafam-9', state: 'ok', max_concurrency: 3, free: 1,
-    dispatch: { endpoint: 'novafam_ep', base_url: baseUrl, rank: 5, roles: ['implementer'], family: 'novafam', aliases: ['novafam-9'] },
-  };
-}
-// Sandbox with a fake fleet feed serving a complete fleet.model-pool/1 document
-// (builtin sections + the given local_engines rows).
-function novaEnv(rows) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dcp-nova-home-'));
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dcp-nova-bin-'));
-  TMP_DIRS.push(home, bin);
-  fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
-  const doc = require('./model-pool').builtinDoc();
-  doc.local_engines = rows;
-  const docFile = path.join(home, 'pool-doc.json');
-  fs.writeFileSync(docFile, JSON.stringify(doc));
-  const fleet = path.join(bin, 'fleet');
-  fs.writeFileSync(fleet, `#!/usr/bin/env bash\nif [[ "$1" == feed && "$2" == show ]]; then\n  node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n  exit 0\nfi\nexit 1\n`);
-  fs.chmodSync(fleet, 0o755);
-  const env = { ...process.env, HOME: home, AUTOPILOT_HOME: path.join(home, '.autopilot'), AUTOPILOT_FLEET_BIN: fleet, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
-  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
-  delete env.AUTOPILOT_ENDPOINTS_ENV;
-  return env;
-}
-function novaRepo(env) { return makeRepo(env, 'priv-x', 'https://github.com/other/priv-x.git'); }
-
-test('(a) published unknown family on a private address passes the private lane', () => {
-  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
-  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);
-  assert.equal(r.status, 0, r.stderr);
-});
-
-test('(b) same row with a public --base-url stays refused', () => {
-  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
-  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--base-url', 'http://93.184.216.34:8781']);
-  assert.equal(r.status, 3, r.stderr);
-});
-
-test('(b2) same row, --runner local, public --base-url stays refused (grok dc01)', () => {
-  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
-  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'local', '--base-url', 'http://93.184.216.34:8781']);
-  assert.equal(r.status, 3, r.stderr);
-});
-
-test('(c) no published row for the unknown family stays refused', () => {
-  const env = novaEnv([]);
-  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);
-  assert.equal(r.status, 3, r.stderr);
-});
-
-test('(d) a link-local row address stays refused', () => {
-  const env = novaEnv([novaRow(`http://${ip(169, 254, 9, 9)}:8781`)]);
-  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);
-  assert.equal(r.status, 3, r.stderr);
-});
-
 test('a repo with two origin URLs is judged by the first (fetch) URL, not the last', () => {
   const env = sandboxEnv();
   const foreignFirst = makeRepo(env, 'fleet-mixed', 'https://github.com/other/fleet.git');

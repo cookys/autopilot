@@ -243,3 +243,119 @@ test('a repo with two origin URLs is judged by the first (fetch) URL, not the la
   const allowed = checkLane(env, allowFirst, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);
   assert.equal(allowed.status, 0, allowed.stderr);
 });
+
+// Fleet-Task 01MAPPK3N64MCG3QXHD20XP34X — the missing publishedEp definition.
+// checkLaneStrict referenced publishedEp (the "fam === 'unknown' && publishedEp &&
+// ..." line in the private-lane names loop) without ever defining it, so an
+// unknown-family model on a private lane threw ReferenceError instead of returning
+// a verdict. The fix restores the one-line definition (Boolean(endpoint) &&
+// publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env, model: names }));
+// these 13 in-process cases mirror the PM probe (probe-data-class.js): a stubbed
+// model-pool localEngines row (novafam-9 on endpoint novafam_ep, base_url
+// on a private RFC1918 address) and checkLane({ lane: 'hangar', engine: 'novafam-9',
+// model: 'novafam-9', dataClass: 'code', ...case }, policy, {}).
+//
+// Expected (PM ruling — follow the existing behavior, do not tighten the gate):
+// released for probe 1 ('local' with the published endpoint, no public url),
+// probe 7 ('cc-shim' given the local endpoint novafam_ep) and probe 9 (the 'local'
+// runner without an endpoint — see the note above probe 8/13); the other 10 are
+// refused. Before the publishedEp fix the no-endpoint cases are red (they die in
+// the ReferenceError). The in-process stub only affects these tests; the CLI
+// subprocess tests above are untouched.
+const dcp = require('./data-class-policy');
+const poolMod = require('./model-pool');
+
+// Flattened localEngines row shape (what publishedPrivateModelOk and
+// published-local publishedRows consume): endpoint/base_url are top-level.
+const NOVA_ROW = {
+  id: 'novafam-9', model: 'novafam-9', endpoint: 'novafam_ep', base_url: `http://${ip(10, 7, 3, 9)}:8781`,
+  rank: 5, roles: ['implementer'], family: 'novafam', aliases: ['novafam-9'],
+  context_cap: null, autocompact_window: null, max_tokens: null, effort: null,
+  timeout_ms: null, max_concurrency: 3, state: 'ok', free: 1,
+};
+
+// One probe case, in-process, with the stubbed pool row and a deterministic
+// environment; everything is saved and restored in finally so no other test
+// (or module state) sees the stub. The namespace URL gives the shared published
+// judgment (published-local isPublishedLocalEndpoint) a private address source
+// without touching the real HOME; the isolated HOME keeps any endpoints.env out
+// (same 'dcp-home-' prefix as sandboxEnv, cleaned via TMP_DIRS on exit).
+function runProbeCase(caseObj, wantOk, label) {
+  const KEYS = ['HOME', 'AUTOPILOT_ENDPOINT_NOVAFAM_EP_URL', 'AUTOPILOT_ENDPOINT_NOVAFAM_EP_TOKEN', 'AUTOPILOT_ENDPOINTS_ENV', 'ANTHROPIC_COMPATIBLE_BASE_URL', 'ANTHROPIC_COMPATIBLE_AUTH_TOKEN', 'AUTOPILOT_DATA_CLASS_LANE_MODE'];
+  const saved = {};
+  for (const k of KEYS) saved[k] = process.env[k];
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dcp-home-'));
+  TMP_DIRS.push(home);
+  process.env.HOME = home;
+  process.env.AUTOPILOT_ENDPOINT_NOVAFAM_EP_URL = `http://${ip(10, 7, 3, 9)}:8781`;
+  for (const k of ['AUTOPILOT_ENDPOINT_NOVAFAM_EP_TOKEN', 'AUTOPILOT_ENDPOINTS_ENV', 'ANTHROPIC_COMPATIBLE_BASE_URL', 'ANTHROPIC_COMPATIBLE_AUTH_TOKEN']) delete process.env[k];
+  process.env.AUTOPILOT_DATA_CLASS_LANE_MODE = 'enforce';
+  const origLocalEngines = poolMod.localEngines;
+  poolMod.localEngines = () => ({ source: 'stub', version: 1, list: [NOVA_ROW], skipped: [] });
+  try {
+    const policy = dcp.loadPolicy();
+    const r = dcp.checkLane({ lane: 'hangar', engine: 'novafam-9', model: 'novafam-9', dataClass: 'code', ...caseObj }, policy, {});
+    assert.equal(r.ok, wantOk, `${label}: wanted ok=${wantOk}, got ${JSON.stringify(r)}`);
+  } finally {
+    poolMod.localEngines = origLocalEngines;
+    for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+}
+
+test('probe 1/13: local runner with the published endpoint (no public url) is released', () => {
+  runProbeCase({ runner: 'local', endpoint: 'novafam_ep' }, true, 'probe 1/13');
+});
+
+test('probe 2/13: blank runner with the endpoint stays refused', () => {
+  runProbeCase({ runner: '', endpoint: 'novafam_ep' }, false, 'probe 2/13');
+});
+
+test('probe 3/13: opencode without an endpoint stays refused (ReferenceError before the fix)', () => {
+  runProbeCase({ runner: 'opencode' }, false, 'probe 3/13');
+});
+
+test('probe 4/13: codex without an endpoint stays refused', () => {
+  runProbeCase({ runner: 'codex' }, false, 'probe 4/13');
+});
+
+test('probe 5/13: grok without an endpoint stays refused', () => {
+  runProbeCase({ runner: 'grok' }, false, 'probe 5/13');
+});
+
+test('probe 6/13: opencode with the endpoint stays refused', () => {
+  runProbeCase({ runner: 'opencode', endpoint: 'novafam_ep' }, false, 'probe 6/13');
+});
+
+test('probe 7/13: cc-shim given the local endpoint novafam_ep is released', () => {
+  runProbeCase({ runner: 'cc-shim', endpoint: 'novafam_ep' }, true, 'probe 7/13');
+});
+
+// probe 8/13 and 9/13 — PM ruling: both follow the existing behavior, the gate is
+// NOT tightened. A 'local' runner without an endpoint already runs the model on
+// its own machine, so publishedPrivateModelOk releases the name by model name
+// against the row's private base_url (verified vs ede31a265e27 — released there
+// too, not a new hole); probe 9/13 expects released. Probe 8/13 takes the real
+// path, cc-shim with endpoint=cc-shim, which the PM ran and is refused.
+test('probe 8/13: cc-shim with endpoint=cc-shim stays refused', () => {
+  runProbeCase({ runner: 'cc-shim', endpoint: 'cc-shim' }, false, 'probe 8/13');
+});
+
+test('probe 9/13: local runner without an endpoint is released', () => {
+  runProbeCase({ runner: 'local' }, true, 'probe 9/13');
+});
+
+test('probe 10/13: local runner with the endpoint and a public base-url stays refused', () => {
+  runProbeCase({ runner: 'local', endpoint: 'novafam_ep', url: `http://${ip(93, 184, 216, 34)}:8781` }, false, 'probe 10/13');
+});
+
+test('probe 11/13: kimi without an endpoint stays refused', () => {
+  runProbeCase({ runner: 'kimi' }, false, 'probe 11/13');
+});
+
+test('probe 12/13: agy with the endpoint stays refused', () => {
+  runProbeCase({ runner: 'agy', endpoint: 'novafam_ep' }, false, 'probe 12/13');
+});
+
+test('probe 13/13: cursor with the endpoint stays refused', () => {
+  runProbeCase({ runner: 'cursor', endpoint: 'novafam_ep' }, false, 'probe 13/13');
+});

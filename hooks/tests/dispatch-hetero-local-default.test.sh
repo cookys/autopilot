@@ -769,7 +769,7 @@ assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0" || printf 'local-defa
 # so identity restoration and the result row finish first): stdout carries the engine_unavailable
 # row first, then the actual_engine line, then the cloud result. Only the pre-probe path (h)
 # retreats before any emit and leads with actual_engine.
-case "$OUT" in *'"status": "engine_unavailable"'*) ;; *) fail "j: run-time busy death keeps its engine_unavailable row: $(printf '%s' "$OUT" | head -n 1)" ;; esac
+case "$OUT" in *'"status":"engine_unavailable"'*) ;; *) fail "j: run-time busy death keeps its engine_unavailable row: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 case "$OUT" in *'actual_engine: grok/grok-4.7'*) ;; *) fail "j: opt-in redispatch prints the actual_engine line" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "j: busy-at-run retry uses grok"
 FB_J="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")"

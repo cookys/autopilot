@@ -2960,6 +2960,20 @@ remove_own_worktree_after_release() {
     printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$wt_early" "${WT_GITFILE_ERROR:-tampered_gitfile}" >&"${HETERO_ORIG_STDERR:-2}"
     return 1
   fi
+  # The residue closeout already judged this tree kept (e.g. scope_violation with an
+  # uncommitted edit, or a busy-at-run attempt whose cloud retry reuses the tree):
+  # archiving and force-removing it here would destroy the kept evidence / the retry's
+  # worktree and contradict closeout.worktree.kept=true. Stand down and let the
+  # collapse step keep its not_committed / committed handling.
+  case "${OUTCOME_STATUS:-}" in
+    scope_violation|engine_unavailable|dirty|secret_in_diff|failure|failed|boundary_rejected|interrupted|question_suspected|target_precommit_failed)
+      if [ -n "${CLOSEOUT_EMIT_JSON:-}" ] && printf '%s' "$CLOSEOUT_EMIT_JSON" | node -e 'try{const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.exit(o.worktree&&o.worktree.kept===true?0:1)}catch{process.exit(1)}' 2>/dev/null; then
+        WORKTREE_COLLAPSE_REASON="closeout_kept"
+        _dispatch_drop_inflight
+        return 1
+      fi
+      ;;
+  esac
   [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || keep=1
   [ "${WORKTREE_REUSED:-0}" != 1 ] || [ "${AUTOPILOT_DISPATCH_RESUME_OWNS_WT:-0}" = 1 ] || keep=1
   [ -z "${AFTER_RUN_CMD:-}${AFTER_RUN_TICKET_RUN:-}${RETENTION_OWNER:-}${LANE_PIPE_CONFIG:-}" ] || keep=1
@@ -13435,6 +13449,7 @@ _verify_slot_acquire() {
   local deadline=$(( SECONDS + ${AUTOPILOT_VERIFY_SLOT_WAIT:-3600} ))
   i=$(( RANDOM % limit ))
   while :; do
+    [ "$SECONDS" -lt "$deadline" ] || return 0
     # A slot file that cannot be opened would make this loop spin without waiting: run without a slot instead.
     exec {fd}>>"$dir/slot.$i" 2>/dev/null || return 0
     if flock -w 1 "$fd" 2>/dev/null; then _VERIFY_SLOT_FD="$fd"; return 0; fi

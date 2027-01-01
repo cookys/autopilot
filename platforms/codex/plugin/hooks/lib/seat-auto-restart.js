@@ -539,9 +539,15 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
         // The seat refused the clear as handoff_stale: the note it would clear is older than the seat's current
         // conversation. Nothing was sent and it is NOT a failure: no cooldown stamp, no backoff stamp, no failure
         // count, no gave-up. The fire stays open — the gate prompts the seat (once per session) to rewrite the
-        // handoff and the next Stop re-sends (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+        // handoff and the next Stop re-sends (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6). Bounded like the unknown
+        // resend: at most one resend per fire, then final — an unrewritten note must not cost a pause/clear/resume
+        // trip on every Stop for the life of the session.
         if (reply.kind === 'stale') {
-          if (state && typeof state === 'object') delete state.clearUnknown;
+          if (state && typeof state === 'object') {
+            const prev = state.handoffStale && state.handoffStale.fireAt === (fire.at || 0) ? state.handoffStale : null;
+            state.handoffStale = { at: Date.now(), fireAt: fire.at || 0, count: (prev ? prev.count : 0) + 1 };
+            if (state.handoffStale.count >= 2) out.final = true;
+          }
           return out;
         }
         if (state && typeof state === 'object') {

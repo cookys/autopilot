@@ -979,7 +979,8 @@ test('courier refused:handoff_stale: fire stays open, 太舊 prompt once per ses
     assert.strictEqual(r2.status, 0);
     assert.ok(!/太舊/.test(r2.stderr || ''), 'prompted once per session, not again');
     assert.strictEqual(clears(t), 2, 'the next Stop re-sends the clear');
-    assert.notStrictEqual(t.read('stale').landFire.t2.done, true, 'still open after the second stale');
+    assert.strictEqual(t.read('stale').landFire.t2.done, true, 'the second stale is final: at most one resend per fire');
+    assert.strictEqual(t.read('stale').autoRestart.final, true);
   } finally { rm(t.sb); }
 });
 

@@ -4507,12 +4507,20 @@ if [ "$TESTS_RC" -ne 0 ]; then
     NO_GATE_HINT='no test gate configured: set TICKET_RUN_TEST_GATE_CMD (e.g. bash deploy/gate-select.sh) for this repo; empty selection is not a pass'
     echo "$NO_GATE_HINT" >&2
   fi
+  # The tests step saw a checkout it could not read (borrowed objects hidden from the test
+  # isolation): name it as unverified. Label only — the run stays red and nothing merges.
+  ENV_UNVERIFIED=""
+  if grep -q 'unable to normalize alternate object path' "$TESTS_LOG" 2>/dev/null; then
+    ENV_UNVERIFIED='沒驗到：測試環境看不到借用的物件庫（unable to normalize alternate object path），相關紅題不能判定是改動造成；仍不放行'
+    echo "$ENV_UNVERIFIED" >&2
+  fi
   finish "red" "$GATE_EXIT" "$(node -e '
-    const [rc,log,spent,cap,hint] = process.argv.slice(1);
+    const [rc,log,spent,cap,hint,unverified] = process.argv.slice(1);
     const detail={tests_rc:Number(rc),tests_log:log,fix_class:"regate",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)};
     if (hint) detail.no_test_gate=hint;
+    if (unverified) detail.unverified=unverified;
     process.stdout.write(JSON.stringify({detail}));
-  ' "$TESTS_RC" "$TESTS_LOG" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP" "$NO_GATE_HINT")"
+  ' "$TESTS_RC" "$TESTS_LOG" "${FIXCAP_REGATE_SPENT:-}" "$FIX_ROUND_CAP" "$NO_GATE_HINT" "$ENV_UNVERIFIED")"
 fi
 # Unit 3: the gate receipt — the suites log IS the evidence the gate certified this sha.
 if [ "$COMPLETION_ENABLED" -eq 1 ]; then

@@ -100,7 +100,8 @@ test('no matching start: end id and post_context_tokens are null', () => {
   const end = b.events().find((e) => e.event === 'end');
   assert.ok(end);
   assert.equal(end.id, null);
-  assert.equal(end.post_context_tokens, null);
+  assert.equal(end.unpaired, true);
+  assert.equal(end.post_context_tokens, 9999);
 });
 
 test('write failure (events path is a directory): both hooks exit 0, PreCompact stdout unchanged', () => {
@@ -154,4 +155,57 @@ test('subagent PreCompact writes no start; no data prints [] under --json', () =
   assert.equal(b.events().length, 0);
   const r = spawnSync(process.execPath, [COST, '--events', b.eventsPath, '--json'], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(r.stdout), []);
+});
+
+// Numbers observed in real compact_boundary records (Claude Code 2.1.358).
+function boundaryLine(b, meta, ts = new Date().toISOString()) {
+  fs.appendFileSync(b.tp, JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: ts, compactMetadata: { trigger: 'auto', cumulativeDroppedTokens: 285674, ...meta } }) + '\n');
+}
+
+for (const durationMs of [27, 886904]) {
+  test(`unpaired end keeps the boundary record values, marked as such (durationMs ${durationMs})`, () => {
+    const b = box();
+    boundaryLine(b, { preTokens: 318566, postTokens: 32892, durationMs });
+    assert.equal(b.runStart().status, 0);
+    const end = b.events()[0];
+    assert.equal(end.unpaired, true);
+    assert.equal(end.post_context_tokens, 32892);
+    assert.equal(end.boundary_pre_tokens, 318566);
+    assert.equal(end.boundary_duration_ms, durationMs);
+    const json = spawnSync(process.execPath, [COST, '--events', b.eventsPath, '--json'], { encoding: 'utf8' });
+    const row = JSON.parse(json.stdout)[0];
+    assert.equal(row.unpaired, true);
+    assert.equal(row.minutes, null, 'hook-measured minutes need a pair');
+    assert.equal(row.boundary_pre_tokens, 318566);
+    assert.equal(row.boundary_duration_ms, durationMs);
+    const text = spawnSync(process.execPath, [COST, '--events', b.eventsPath], { encoding: 'utf8' });
+    const [head, line] = text.stdout.trim().split('\n').map((l) => l.split('\t'));
+    assert.equal(line[head.indexOf('unpaired')], 'true');
+    assert.equal(line[head.indexOf('boundary_pre_tokens')], '318566');
+    assert.equal(line[head.indexOf('boundary_duration_ms')], String(durationMs));
+    assert.equal(line[head.indexOf('minutes')], '-');
+  });
+}
+
+test('unpaired end ignores a boundary left over from an earlier compaction', () => {
+  const b = box();
+  boundaryLine(b, { preTokens: 318566, postTokens: 32892, durationMs: 27 }, new Date(Date.now() - 3600 * 1000).toISOString());
+  assert.equal(b.runStart().status, 0);
+  const end = b.events()[0];
+  assert.equal(end.unpaired, true);
+  assert.equal(end.post_context_tokens, null);
+  assert.equal(end.boundary_pre_tokens, null);
+  assert.equal(end.boundary_duration_ms, null);
+});
+
+test('paired rows are not marked unpaired; a start with no end is', () => {
+  const b = box();
+  assert.equal(b.runPre({ trigger: 'auto' }).status, 0);
+  const rows = () => JSON.parse(spawnSync(process.execPath, [COST, '--events', b.eventsPath, '--json'], { encoding: 'utf8' }).stdout);
+  assert.equal(rows()[0].unpaired, true);
+  boundaryLine(b, { preTokens: 318566, postTokens: 32892, durationMs: 27 });
+  assert.equal(b.runStart().status, 0);
+  assert.equal(rows()[0].unpaired, false);
+  assert.equal(rows()[0].post_context_tokens, 32892);
+  assert.ok(!('unpaired' in b.events()[1]));
 });

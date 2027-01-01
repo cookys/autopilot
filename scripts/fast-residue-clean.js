@@ -27,15 +27,20 @@
 // errors, times out, is unreadable, or has an unexpected format keeps the
 // item with reason `unknown:<check-name>`. Node built-ins only, no deps.
 //
-// Deletion is only allowed when ALL of: path safety, denylist, no nested
-// repo, not locked, no in-progress state, no dangerous config, clean tree,
-// no untracked credential-named files, all tips present on a live-checked
-// remote, no process using the path, no external borrower/reference, and
-// idle past --min-idle-min. See the checks in order in evaluate().
+// Deletion is only allowed when ALL of: protected list, path safety,
+// denylist, no nested repo, not locked, no in-progress state, no dangerous
+// config, clean tree, no untracked credential-named files, all tips present
+// on a live-checked remote, no process using the path, no external
+// borrower/reference, and idle past --min-idle-min. See the checks in order
+// in evaluate().
 // A bare repo (test-local remote: HEAD + objects/ + refs/, no work tree)
-// runs the same chain; two checks have no referent for it and are skipped:
-// clean tree (no work tree or index — git status refuses to run) and remote
-// containment (a leaf remote has no origin of its own). A worktree
+// runs the same chain; one check has no referent for it (clean tree: no
+// work tree or index — git status refuses to run) and its remote containment
+// is the per-ref check (checkBareContainment): every ref, reflog tip, and
+// FETCH_HEAD/ORIG_HEAD tip must be present on, and reachable from, its
+// origin when that is a readable local main repo, else on the resolved
+// remote — a bare whose ref points at a commit nowhere else is unpushed and
+// is kept. A worktree
 // registered in it (worktrees/), state files, dangerous config,
 // credential-named files, a using process, a borrower/reference, or a young
 // mtime still keep it.
@@ -55,10 +60,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawnSync, spawn } = require('node:child_process');
+const { loadProtectedList, protectedHit, containsProtected } = require('./lib/protected-paths');
 
 const GIT_TIMEOUT = 20000;
 const LS_REMOTE_TIMEOUT = 30000;
-const DENY_RE = /revival3d|revival\.3d|rev3d|alfred|peace|formosa|redline|nexus-rift|mnemos|phone-lab|seats-olddisk/i;
 const CRED_RE = /^(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519).*|.*(credential|secret|token).*\.(json|txt|ya?ml|env)|auth\.json|\.netrc)$/i;
 const SKIP_DIRS = new Set(['node_modules', '.codex', '.gemini', '.ssh', '.git']);
 const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock', 'shallow', 'info/grafts'];
@@ -602,6 +607,135 @@ function checkRemoteContainment(cand, remote) {
   return { ok: true };
 }
 
+// ---------- bare-repo containment (01MB8ZEW) ----------
+// A bare repo IS a remote, so the usual "my tips are on my origin" check has
+// no referent. Instead every ref it carries is confirmed to exist elsewhere,
+// one at a time, before it may be deleted: HEAD, every commit-valued ref,
+// every reflog tip, and every FETCH_HEAD/ORIG_HEAD tip must be present in
+// (and reachable from) a repository we can actually read, and every
+// non-commit ref value (annotated tag objects, ...) must be a ref value of
+// that repository. Any step that cannot be judged keeps the repo
+// (unknown:<step>); a step that is judged and not covered keeps it as
+// unpushed. The ok result carries the refs audit trail and where the
+// commits were found.
+function readHeadFileTips(gitDir, name) {
+  // Leading 40-hex of each line (FETCH_HEAD / ORIG_HEAD format). Missing file
+  // is skipped; any other read failure is an error for the caller to keep on.
+  let txt;
+  try { txt = fs.readFileSync(path.join(gitDir, name), 'utf8'); }
+  catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true, shas: [] };
+    return { ok: false };
+  }
+  const shas = [];
+  for (const line of txt.split('\n')) {
+    const m = line.match(/^([0-9a-f]{40})/);
+    if (m) shas.push(m[1]);
+  }
+  return { ok: true, shas };
+}
+function checkBareContainment(cand, remoteDirs) {
+  // Returns { ok: true, remote, refs, foundIn } | { ok: false, reason }
+  const head = headSha(cand);
+  if (!head) return { ok: false, reason: 'unknown:head' };
+  // All refs, same format as forEachRef — but a corrupt ref file can leave
+  // the exit code 0 with a warning on stderr, so stderr is checked too.
+  const r = runGit(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)'], cand.path);
+  if (!r.ok || r.stderr.trim() !== '') return { ok: false, reason: 'unknown:refs' };
+  const refs = [];
+  for (const line of r.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const [refname, objectname, type] = line.split('\0');
+    if (refname && HEX40.test(objectname || '')) refs.push({ refname, sha: objectname, type });
+  }
+  const refAudit = [{ ref: 'HEAD', sha: head }, ...refs.map((x) => ({ ref: x.refname, sha: x.sha }))];
+  const tips = new Set([head]);
+  const objects = new Set();
+  for (const x of refs) {
+    if (x.type === 'commit') tips.add(x.sha); else objects.add(x.sha);
+  }
+  const logShas = collectLogShas(cand.gitDir);
+  if (logShas === null) return { ok: false, reason: 'unknown:reflog' };
+  for (const s of logShas) tips.add(s);
+  for (const name of ['FETCH_HEAD', 'ORIG_HEAD']) {
+    const fh = readHeadFileTips(cand.gitDir, name);
+    if (!fh.ok) return { ok: false, reason: 'unknown:refs' };
+    for (const s of fh.shas) tips.add(s);
+  }
+  // A tip that names a tag object (FETCH_HEAD, ORIG_HEAD, a reflog) must be
+  // found as that object: reachability alone peels it to its commit.
+  const typed = runGit(['cat-file', '--batch-check'], cand.path, GIT_TIMEOUT, [...tips].join('\n') + '\n');
+  if (!typed.ok) return { ok: false, reason: 'unknown:object-existence' };
+  for (const line of typed.stdout.split('\n')) {
+    const [sha, type] = line.trim().split(/\s+/);
+    if (HEX40.test(sha || '') && type !== 'commit' && type !== 'missing') objects.add(sha);
+  }
+  const origin = getOriginUrl(cand);
+  if (!origin.ok) return { ok: false, reason: 'no-origin' };
+  // A local origin is the "main repo" to prove the bare's refs against, and
+  // it is tried BEFORE resolveRemote (under --remote-dir the same path would
+  // otherwise be taken as the live remote).
+  let mainChecked = false;
+  if (isLocalUrl(origin.url)) {
+    let local;
+    try { local = origin.url.startsWith('file://') ? new URL(origin.url).pathname : path.resolve(cand.path, origin.url); }
+    catch { return { ok: false, reason: 'unknown:remote-resolution' }; }
+    let mainReal;
+    try { mainReal = fs.realpathSync(local); }
+    catch { return { ok: false, reason: 'unknown:remote-resolution' }; }
+    if (inside(cand.path, mainReal)) return { ok: false, reason: 'no-origin' };
+    mainChecked = true;
+    const mainRefs = forEachRef({ path: mainReal }, []);
+    if (mainRefs === null) return { ok: false, reason: 'unknown:main-refs' };
+    const mainShas = new Set(mainRefs.map((x) => x.sha));
+    const existing = localExistingShas({ path: mainReal }, tips);
+    if (!existing.ok) return { ok: false, reason: 'unknown:object-existence' };
+    // A tip the main repo does not even have is a judged miss (fall through),
+    // not an unknown: only run reachability over the tips it does have.
+    const covered = [...tips].every((s) => existing.set.has(s))
+      && [...objects].every((s) => mainShas.has(s));
+    if (covered) {
+      const check = revListCountZero({ path: mainReal }, [...tips], [...mainShas]);
+      if (!check.ok) return { ok: false, reason: 'unknown:reachability' };
+      if (check.zero) return { ok: true, remote: mainReal, refs: refAudit, foundIn: 'main:' + mainReal };
+    }
+  }
+  const resolved = resolveRemote(cand, remoteDirs);
+  if (resolved.kind !== 'ok') {
+    if (mainChecked) return { ok: false, reason: 'unpushed' };
+    if (resolved.kind === 'no-network-remote') return { ok: false, reason: 'no-network-remote' };
+    if (resolved.kind === 'unknown') return { ok: false, reason: 'unknown:' + resolved.check };
+    return { ok: false, reason: resolved.kind };
+  }
+  const remote = resolved.url;
+  const remoteInfo = lsRemote(remote);
+  if (!remoteInfo.ok) return { ok: false, reason: 'unknown:ls-remote' };
+  const existing = localExistingShas(cand, remoteInfo.shas);
+  if (!existing.ok) return { ok: false, reason: 'unknown:object-existence' };
+  const check = revListCountZero(cand, [...tips], [...existing.set]);
+  if (!check.ok) return { ok: false, reason: 'unknown:reachability' };
+  if (!check.zero) return { ok: false, reason: 'unpushed' };
+  for (const s of objects) if (!remoteInfo.shas.has(s)) return { ok: false, reason: 'unpushed' };
+  return { ok: true, remote, refs: refAudit, foundIn: 'remote:' + remote };
+}
+// The refs audit trail for a deletion: every ref the repository carries.
+function cloneRefAudit(cand, head) {
+  const out = [{ ref: 'HEAD', sha: head }];
+  const all = forEachRef(cand, []);
+  if (all) for (const x of all) out.push({ ref: x.refname, sha: x.sha });
+  return out;
+}
+function worktreeRefAudit(cand, head) {
+  const out = [{ ref: 'HEAD', sha: head }];
+  const r = runGit(['symbolic-ref', 'HEAD'], cand.path);
+  if (r.ok && r.stdout.trim()) out.push({ ref: r.stdout.trim(), sha: head });
+  return out;
+}
+// user:pass@ inside a remote url never reaches an audit file or list-out.
+function stripCred(s) {
+  return s ? String(s).replace(/(:\/\/)[^\/@\s]*@/, '$1') : s;
+}
+
 function parseConfigZ(stdout) {
   const entries = [];
   for (const chunk of stdout.split('\0')) {
@@ -728,11 +862,12 @@ function checkPathSafety(cand) {
   } catch { return { ok: false, reason: 'unknown:path' }; }
   return { ok: true };
 }
-function checkDenylist(cand) {
-  if (DENY_RE.test(cand.path) || path.basename(cand.path) === 'fleet-co') return { ok: false, reason: 'denylist' };
-  if (cand.mainRepo && DENY_RE.test(cand.mainRepo)) return { ok: false, reason: 'denylist' };
+function checkDenylist(cand, list) {
+  const nameHit = (s) => list.names.some((re) => re.test(s));
+  if (nameHit(cand.path) || path.basename(cand.path) === 'fleet-co') return { ok: false, reason: 'denylist' };
+  if (cand.mainRepo && nameHit(cand.mainRepo)) return { ok: false, reason: 'denylist' };
   const origin = getOriginUrl(cand);
-  if (origin.ok && DENY_RE.test(origin.url)) return { ok: false, reason: 'denylist' };
+  if (origin.ok && nameHit(origin.url)) return { ok: false, reason: 'denylist' };
   return { ok: true };
 }
 
@@ -1212,9 +1347,29 @@ function checkBorrowed(cand, borrowScan) {
 }
 
 // ---------- evaluate one candidate ----------
+// The protected-list judgement (01MB8ZEW), as one gate: path-entry hits on the
+// candidate or its main repo, then a protected directory inside the candidate.
+// Name hits are not here — they stay denylist keeps (checkDenylist).
+function protectedKeep(cand, list) {
+  const hit = protectedHit(cand.path, list);
+  if (hit !== null && hit !== 'name') return { verdict: 'keep', reason: 'protected:' + hit, head: null, remote: null };
+  if (cand.mainRepo) {
+    const mhit = protectedHit(cand.mainRepo, list);
+    if (mhit !== null && mhit !== 'name') return { verdict: 'keep', reason: 'protected:' + mhit, head: null, remote: null };
+  }
+  const insideProt = containsProtected(cand.path, list);
+  if (insideProt !== null) return { verdict: 'keep', reason: 'protected-inside:' + insideProt, head: null, remote: null };
+  return null;
+}
+
 function evaluate(cand, ctx) {
   const keep = (reason) => ({ verdict: 'keep', reason });
   if (cand.type === 'other') return { ...keep(cand.reason || 'unrecognized'), head: null, remote: null };
+  // Judged BEFORE path safety, so a symlinked root that resolves into a
+  // protected directory is still blocked (path safety would call it a
+  // symlink-path) and a protected-looking link name is blocked too.
+  const prot = protectedKeep(cand, ctx.list);
+  if (prot) return prot;
   // A bare repo nested inside another candidate is kept: the outer candidate
   // is what is being judged and the inner bare is part of it (salvaged data),
   // so it must not be removed while the outer stays.
@@ -1224,7 +1379,7 @@ function evaluate(cand, ctx) {
   }
   let r;
   r = checkPathSafety(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
-  r = checkDenylist(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
+  r = checkDenylist(cand, ctx.list); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   try { if (hasNestedRepo(cand)) return { ...keep('nested-repo'), head: null, remote: null }; }
   catch (e) { return { ...keep('unknown:nested-scan'), head: null, remote: null }; }
   r = checkLocked(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
@@ -1232,11 +1387,12 @@ function evaluate(cand, ctx) {
   r = checkConfig(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   r = checkClean(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   r = checkCredentials(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
-  // remote (9): a bare repo is the remote itself (a test-local origin) — it
-  // has no origin of its own and nothing external to prove its tips against,
-  // so remote containment does not apply to it. Every other check still must
-  // pass (worktree-registered, in-use, borrowed, idle, ...).
+  // remote (9): a bare repo proves its refs individually (checkBareContainment)
+  // — it is a remote itself, but the commits it holds must still be shown to
+  // exist elsewhere before it may be deleted.
   let remote = null;
+  let refs = null;
+  let foundIn = null;
   if (cand.type !== 'bare') {
     const resolved = resolveRemote(cand, ctx.remoteDirs);
     if (resolved.kind === 'no-origin') return { ...keep('no-origin'), head: headSha(cand), remote: null };
@@ -1245,11 +1401,22 @@ function evaluate(cand, ctx) {
     r = checkRemoteContainment(cand, resolved.url);
     if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
     remote = resolved.url;
+    refs = cand.type === 'clone' ? cloneRefAudit(cand, headSha(cand)) : worktreeRefAudit(cand, headSha(cand));
+    foundIn = 'remote:' + remote;
+  } else {
+    const bare = checkBareContainment(cand, ctx.remoteDirs);
+    if (!bare.ok) return { ...keep(bare.reason), head: headSha(cand), remote: null };
+    remote = bare.remote;
+    refs = bare.refs;
+    foundIn = bare.foundIn;
   }
   r = checkInUse(cand); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
   r = checkBorrowed(cand, ctx.borrowScan); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
   r = checkIdle(cand, ctx.minIdleMin); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
-  return { verdict: 'delete', reason: 'eligible', head: headSha(cand), remote };
+  return {
+    verdict: 'delete', reason: 'eligible', head: headSha(cand), remote, refs, foundIn,
+    why: `all ${refs.length} ref(s) reachable from ${stripCred(foundIn)}; no protected path, no process, no borrower, idle >= ${ctx.minIdleMin} min`,
+  };
 }
 
 function appendJsonl(file, obj) {
@@ -1265,9 +1432,16 @@ function appendJsonl(file, obj) {
 // non-zero or writes no output fails the whole run before anything is
 // deleted (the delete phase re-evaluates sequentially anyway).
 function evaluateOnly(candFile, borrowFile, outFile) {
+  // A shard is still a deleter's mouth: without the list it must fail the
+  // whole run, not evaluate unprotected.
+  const protList = loadProtectedList();
+  if (!protList.ok) {
+    process.stderr.write('fast-residue-clean: protected list unreadable, nothing deleted: ' + protList.error + '\n');
+    process.exit(1);
+  }
   const cands = JSON.parse(fs.readFileSync(candFile, 'utf8'));
   const borrowScan = JSON.parse(fs.readFileSync(borrowFile, 'utf8'));
-  const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan };
+  const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan, list: protList };
   // minIdleMin/remoteDirs travel inside the candidate file's envelope.
   if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; if (Array.isArray(cands.envelope.skipUnder)) foreignProcs.under = cands.envelope.skipUnder; if (Number.isInteger(cands.envelope.parentPid)) parentPids.add(cands.envelope.parentPid); }
   const list = cands.list || cands;
@@ -1340,6 +1514,13 @@ function runShards(cands, ctx, jobs) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.evaluateOnly) { evaluateOnly(...opts.evaluateOnly); return; }
+  // Fail closed before anything else: without the do-not-touch list nothing
+  // may be judged deletable, so this precedes the lock and the scan.
+  const protList = loadProtectedList();
+  if (!protList.ok) {
+    process.stderr.write('fast-residue-clean: protected list unreadable, nothing deleted: ' + protList.error + '\n');
+    process.exit(1);
+  }
   let releaseLock = () => {};
   try { releaseLock = acquireLock(opts.audit); }
   catch (e) { process.stderr.write(`fast-residue-clean: cannot acquire lock: ${e.message}\n`); process.exit(1); }
@@ -1384,7 +1565,7 @@ async function main() {
   };
   const candidates = incremental ? found.filter((c) => inWindow(c.path)) : found;
 
-  const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null, candidates: found };
+  const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null, candidates: found, list: protList };
   let borrowScan;
   if (incremental) {
     // Borrower scan is minutes long; incremental mode never runs it.
@@ -1399,6 +1580,15 @@ async function main() {
   const toEvaluate = [];
   const preKept = new Map();
   for (const cand of candidates) {
+    // The protected gate outranks scan degradation: a protected path is never
+    // deleted, even when the scan could not fully see the tree (for example a
+    // symlinked root, which the borrow scan records as a global error).
+    if (cand.type !== 'other') {
+      const prot = protectedKeep(cand, ctx.list);
+      // An unreadable subtree is left to scan-error (it names the blocker);
+      // evaluate() still keeps it if the scan did not see it.
+      if (prot && prot.reason !== 'protected-inside:unreadable') { preKept.set(cand.path, prot); continue; }
+    }
     const err = cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
     if (err) preKept.set(cand.path, { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null });
     else toEvaluate.push(cand);
@@ -1445,7 +1635,7 @@ async function main() {
     try {
       const lines = results.map((r) => JSON.stringify({
         path: r.path, type: r.type, verdict: r.verdict, reason: r.reason,
-        head: r.head ?? null, remote: r.remote ?? null, bytes: r.bytes,
+        head: r.head ?? null, remote: stripCred(r.remote ?? null), bytes: r.bytes,
         ...(r.blockedBy ? { blockedBy: r.blockedBy } : {}),
       }));
       fs.writeFileSync(opts.listOut, lines.length ? lines.join('\n') + '\n' : '');
@@ -1504,9 +1694,11 @@ async function main() {
       if (bytes === null) { failed++; continue; }
       // Audit first: the per-item record must actually be appended before
       // anything is removed. A failed append keeps the item untouched.
+      // refs/found_in/why come from THIS re-judgement (again): the audit row
+      // must describe the state the deletion actually passed.
       if (opts.audit) {
         try {
-          appendJsonl(opts.audit, { ts: new Date().toISOString(), path: res.path, type: res.type, head: res.head, remote: res.remote, bytes });
+          appendJsonl(opts.audit, { ts: new Date().toISOString(), path: res.path, type: res.type, head: res.head, remote: stripCred(res.remote), bytes, why: again.why ?? null, refs: again.refs ?? null, found_in: stripCred(again.foundIn ?? null) });
         } catch { auditBlocked = true; failed++; break; }
       }
       try {

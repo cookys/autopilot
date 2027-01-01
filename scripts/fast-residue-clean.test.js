@@ -15,7 +15,9 @@ const { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, f
 
 function tmpRoot() {
   const scratch = path.join(__dirname, '..', '.scratch');
-  try {
+  // A checkout that itself sits in a protected directory (a dispatch lane) would make
+  // every fixture protected; such a run uses the system temp directory instead.
+  if (!/\/tmp\/(ap-lane|lanewt)\//.test(scratch)) try {
     fs.mkdirSync(scratch, { recursive: true });
     const probe = fs.mkdtempSync(path.join(scratch, 'frc-probe-'));
     fs.rmSync(probe, { recursive: true, force: true });
@@ -725,6 +727,9 @@ function makeStaleBare(base, name) {
   // bare is a candidate.
   git(['remote', 'add', 'testorigin', bare], base.seed);
   git(['push', 'testorigin', 'main'], base.seed);
+  // A bare repo is deletable only when every ref is proven present elsewhere,
+  // so the fixture points back at the remote that already holds its commit.
+  git(['--git-dir', bare, 'remote', 'add', 'origin', base.remote], base.base);
   return bare;
 }
 
@@ -745,6 +750,8 @@ test('bare repo with a registered worktree is kept', (t) => {
   const bare = makeStaleBare(base, 'test-origin.git');
   const wt = path.join(base.scanRoot, 'test-wt');
   git(['--git-dir', bare, 'worktree', 'add', '-q', wt, 'main'], base.base);
+  // Without an origin the linked worktree itself stays ineligible, as this case assumes.
+  git(['--git-dir', bare, 'remote', 'remove', 'origin'], base.base);
   const { list } = runCleanDelete(base, [], {}, t);
   const entry = list.find((e) => e.path === bare);
   assert.equal(entry.verdict, 'keep', JSON.stringify(entry));
@@ -1201,4 +1208,216 @@ test('procEntry invalidates a vanished pid immediately and rebuilds after clearL
     if (prev === undefined) delete process.env.FRC_PROC_ROOT; else process.env.FRC_PROC_ROOT = prev;
     clearLiveCaches();
   }
+});
+
+// --- protected paths and bare containment (01MB8ZEW5W0N2PQ6699VC4N3CH) ---
+
+function auditRows(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.path);
+}
+
+function cloneAt(base, rel) {
+  const dest = path.join(base.scanRoot, rel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  git(['clone', base.remote, dest], base.base);
+  return dest;
+}
+
+test('protected: a fully eligible clone inside a protected directory survives --delete', (t) => {
+  const base = makeBase(t);
+  const kept = cloneAt(base, 'residue-preserve-1/clone');
+  const control = cloneAt(base, 'plain/clone');
+  const { list } = runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(control), false, 'control outside the protected dir is deleted');
+  assert.equal(fs.existsSync(kept), true);
+  assert.match(list.find((e) => e.path === kept).reason, /^protected:/);
+});
+
+test('protected: every depth below a protected directory is blocked (clone and bare)', (t) => {
+  const base = makeBase(t);
+  const a = cloneAt(base, 'tmp/ap-lane/x/clone');
+  const b = cloneAt(base, 'tmp/lanewt/x/y/z/clone');
+  const c = makeStaleBare(base, 'hg-syncgc-1224-origin.git');
+  const d = path.join(base.scanRoot, 'seat-tmp', 'some-seat', 'claude-1002', 'p', 'q', 'origin.git');
+  fs.mkdirSync(path.dirname(d), { recursive: true });
+  git(['clone', '--bare', base.remote, d], base.base);
+  const { list } = runCleanDelete(base, [], {}, t);
+  for (const p of [a, b, c, d]) {
+    assert.equal(fs.existsSync(p), true, `${p} must survive`);
+    assert.match(list.find((e) => e.path === p).reason, /^protected:/, p);
+  }
+});
+
+// The accident itself: otherwise-deletable bare repositories at any depth under a protected directory.
+test('protected: bare repositories at any depth under a protected directory survive --delete', (t) => {
+  const base = makeBase(t);
+  const rels = ['tmp/ap-lane/one.git', 'tmp/lanewt/a/two.git', 'residue-preserve-9/a/b/c/d/e/deep.git',
+    'footgun-drop-x/a/b/three.git', 'pm-clean-1230/salvage.git', 'tmp-dh/a/b/c/four.git'];
+  const bares = rels.map((rel) => {
+    const dest = path.join(base.scanRoot, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    git(['clone', '--bare', base.remote, dest], base.base);
+    return dest;
+  });
+  const control = bareClone(base, 'plain-control.git');
+  runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(control), false, 'control outside the protected dirs is deleted');
+  assert.deepEqual(rels.filter((rel, i) => !fs.existsSync(bares[i])), [], 'deleted although protected');
+});
+
+test('protected: reaching a protected directory through a symlink is blocked', (t) => {
+  const base = makeBase(t);
+  const real = cloneAt(base, 'residue-preserve-2/clone');
+  // A harmless-looking root that resolves into the protected directory.
+  const link = path.join(base.base, 'harmless');
+  fs.symlinkSync(path.dirname(real), link);
+  const via = runCleanDelete({ ...base, scanRoot: link }, [], {}, t);
+  assert.equal(fs.existsSync(real), true);
+  assert.match(via.list[0].reason, /^protected:/);
+  // A protected-looking name that is only a symlink to somewhere else.
+  const other = path.join(base.base, 'elsewhere');
+  fs.mkdirSync(other);
+  git(['clone', base.remote, path.join(other, 'clone')], base.base);
+  const named = path.join(base.base, 'residue-preserve-link');
+  fs.symlinkSync(other, named);
+  const through = runCleanDelete({ ...base, scanRoot: named }, [], {}, t);
+  assert.equal(fs.existsSync(path.join(other, 'clone')), true);
+  assert.match(through.list[0].reason, /^protected:/);
+});
+
+test('protected: a candidate that contains a protected directory is kept', (t) => {
+  const base = makeBase(t);
+  fs.mkdirSync(path.join(base.seed, 'sub', 'residue-preserve-3'), { recursive: true });
+  commitFile(base.seed, path.join('sub', 'residue-preserve-3', 'f.txt'), 'x\n', 'holds protected');
+  git(['push', 'origin', 'main'], base.seed);
+  const c = clone(base, 'holder');
+  const { list } = runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(c), true);
+  assert.match(list.find((e) => e.path === c).reason, /^protected-inside:/);
+});
+
+test('protected list unreadable: nothing is deleted and the run fails', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const bare = makeStaleBare(base, 'test-origin.git');
+  for (const content of [null, 'not json', '{"schema":"protected-paths/1","name_patterns":[],"paths":[]}']) {
+    const copy = fs.mkdtempSync(path.join(base.base, 'copy-'));
+    fs.copyFileSync(SCRIPT, path.join(copy, 'fast-residue-clean.js'));
+    fs.cpSync(path.join(__dirname, 'lib'), path.join(copy, 'lib'), { recursive: true });
+    const listFile = path.join(copy, 'lib', 'protected-paths.json');
+    fs.rmSync(listFile, { force: true });
+    if (content !== null) fs.writeFileSync(listFile, content);
+    const r = spawnSync(process.execPath, [path.join(copy, 'fast-residue-clean.js'), '--root', base.scanRoot,
+      '--remote-dir', base.remoteDir, '--min-idle-min', '0', '--delete', '--audit', path.join(copy, 'audit.jsonl')],
+    { encoding: 'utf8', timeout: 120000, env: { ...process.env, FRC_PROC_ROOT: emptyProcRoot(t), FRC_PROC_UIDS: '{}' } });
+    assert.notEqual(r.status, 0, `run must fail for ${content}: ${r.stdout}`);
+    assert.match(r.stderr, /protected list/i);
+    assert.equal(fs.existsSync(c), true);
+    assert.equal(fs.existsSync(bare), true);
+  }
+});
+
+function bareClone(base, name) {
+  const bare = path.join(base.scanRoot, name);
+  git(['clone', '--bare', base.remote, bare], base.base);
+  return bare;
+}
+
+// Put one commit into the bare that no other repository has.
+function addUniqueCommit(base, bare, ref) {
+  const tree = git(['--git-dir', bare, 'rev-parse', 'main^{tree}'], base.base);
+  const sha = git(['--git-dir', bare, 'commit-tree', tree, '-p', 'main', '-m', `only here ${ref}`], base.base);
+  git(['--git-dir', bare, 'update-ref', ref, sha], base.base);
+  return sha;
+}
+
+test('bare: one ref with a commit nowhere else keeps the bare', (t) => {
+  const base = makeBase(t);
+  const branch = bareClone(base, 'with-branch.git');
+  addUniqueCommit(base, branch, 'refs/heads/side');
+  const stash = bareClone(base, 'with-odd-ref.git');
+  addUniqueCommit(base, stash, 'refs/keep/x');
+  const tag = bareClone(base, 'with-tag.git');
+  git(['--git-dir', tag, 'tag', '-a', '-m', 'only here', 'v-only', 'main'], base.base);
+  const fetched = bareClone(base, 'with-fetch-head.git');
+  const sha = addUniqueCommit(base, fetched, 'refs/tmp/x');
+  git(['--git-dir', fetched, 'update-ref', '-d', 'refs/tmp/x'], base.base);
+  fs.writeFileSync(path.join(fetched, 'FETCH_HEAD'), `${sha}\t\tbranch 'x' of somewhere\n`);
+  const { list, summary } = runCleanDelete(base, [], {}, t);
+  for (const p of [branch, stash, tag, fetched]) {
+    assert.equal(fs.existsSync(p), true, `${p} must survive`);
+    assert.equal(list.find((e) => e.path === p).reason, 'unpushed', p);
+  }
+  assert.equal(summary.deleted, 0);
+});
+
+test('bare: no origin, no HEAD commit, or broken refs keeps the bare', (t) => {
+  const base = makeBase(t);
+  const noOrigin = bareClone(base, 'no-origin.git');
+  git(['--git-dir', noOrigin, 'remote', 'remove', 'origin'], base.base);
+  const empty = path.join(base.scanRoot, 'empty.git');
+  git(['init', '--bare', '-b', 'main', empty], base.base);
+  git(['--git-dir', empty, 'remote', 'add', 'origin', base.remote], base.base);
+  const broken = bareClone(base, 'broken.git');
+  fs.mkdirSync(path.join(broken, 'refs', 'heads'), { recursive: true });
+  fs.writeFileSync(path.join(broken, 'refs', 'heads', 'junk'), 'not a sha\n');
+  const gone = bareClone(base, 'gone-origin.git');
+  git(['--git-dir', gone, 'remote', 'set-url', 'origin', path.join(base.base, 'no-such.git')], base.base);
+  const { list, summary } = runCleanDelete(base, [], {}, t);
+  const reason = (p) => list.find((e) => e.path === p).reason;
+  assert.equal(reason(noOrigin), 'no-origin');
+  assert.equal(reason(empty), 'unknown:head');
+  assert.equal(reason(broken), 'unknown:refs');
+  assert.match(reason(gone), /^unknown:/);
+  for (const p of [noOrigin, empty, broken, gone]) assert.equal(fs.existsSync(p), true);
+  assert.equal(summary.deleted, 0);
+});
+
+test('bare: a tag object only FETCH_HEAD or ORIG_HEAD names keeps the bare', (t) => {
+  const base = makeBase(t);
+  const bares = ['FETCH_HEAD', 'ORIG_HEAD'].map((name) => {
+    const bare = bareClone(base, `tag-in-${name.toLowerCase()}.git`);
+    git(['--git-dir', bare, 'tag', '-a', '-m', `only here ${name}`, 'tmp-tag', 'main'], base.base);
+    const sha = git(['--git-dir', bare, 'rev-parse', 'refs/tags/tmp-tag'], base.base);
+    git(['--git-dir', bare, 'update-ref', '-d', 'refs/tags/tmp-tag'], base.base);
+    fs.writeFileSync(path.join(bare, name), `${sha}\n`);
+    return bare;
+  });
+  runCleanDelete(base, [], {}, t);
+  for (const bare of bares) assert.equal(fs.existsSync(bare), true, `${bare} must survive`);
+});
+
+test('audit: url credentials never reach the audit file', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'cred-clone');
+  const url = 'https://someone:not-a-real-pw@h.invalid/r.git';
+  git(['remote', 'set-url', 'origin', url], c);
+  // Resolve the made-up url to the local remote, so the run stays offline.
+  const env = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${base.remote}.insteadOf`, GIT_CONFIG_VALUE_0: url };
+  const { audit } = runCleanDelete(base, [], env, t);
+  const text = fs.readFileSync(audit, 'utf8');
+  assert.ok(auditRows(audit).some((r) => r.path === c), 'the clone must be deleted and audited');
+  assert.equal(text.includes('not-a-real-pw'), false, text);
+});
+
+test('audit: a deletion records every ref, the reason, and where the commits were found', (t) => {
+  const base = makeBase(t);
+  git(['push', 'origin', 'main:refs/heads/second'], base.seed);
+  const bare = bareClone(base, 'covered.git');
+  const c = clone(base, 'covered-clone');
+  const { audit } = runCleanDelete(base, [], {}, t);
+  const rows = auditRows(audit);
+  const b = rows.find((r) => r.path === bare);
+  assert.ok(b, 'bare audit row');
+  const refs = b.refs.map((r) => r.ref).sort();
+  assert.deepEqual(refs, ['HEAD', 'refs/heads/main', 'refs/heads/second']);
+  assert.ok(b.refs.every((r) => /^[0-9a-f]{40}$/.test(r.sha)));
+  assert.equal(b.found_in, `main:${base.remote}`);
+  assert.equal(typeof b.why, 'string');
+  assert.ok(b.why.length > 0);
+  const k = rows.find((r) => r.path === c);
+  assert.ok(k.refs.some((r) => r.ref === 'refs/heads/main'));
+  assert.equal(k.found_in, `remote:${base.remote}`);
+  assert.ok(k.why.length > 0);
 });

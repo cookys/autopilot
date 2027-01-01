@@ -1,0 +1,19 @@
+{
+  "schema": "protected-paths/1",
+  "name_patterns": [
+    "revival3d|revival\\.3d|rev3d|alfred|peace|formosa|redline|nexus-rift|mnemos|phone-lab|seats-olddisk|llm-playground"
+  ],
+  "paths": [
+    "tmp/ap-lane",
+    "tmp/lanewt",
+    "residue-preserve-*",
+    "footgun-drop-*",
+    "hg-syncgc-*",
+    "tmp-dh",
+    "pm-clean-*/salvage.git",
+    "seat-tmp/*/claude-*",
+    "seat-tmp/autopilot--claude/tpfix11",
+    "seat-tmp/autopilot--claude/z2kh",
+    "seat-tmp/autopilot--claude/pm4"
+  ]
+}

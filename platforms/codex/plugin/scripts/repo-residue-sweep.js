@@ -368,7 +368,13 @@ const SIZE_BUDGET_MS = 60 * 1000;
 // branch created ahead of its worktree both start integrated (tip == base).
 const MIN_INTEGRATED_BRANCH_IDLE_S = 3600;
 const orphanDirs = require('./lib/orphan-worktree-dirs');
-const safeDelete = require('./lib/safe-delete');
+const protectedPaths = require('./lib/protected-paths');
+// Every deletion goes through the protected-list guard: an unreadable list
+// refuses all four deletions, a hit on path/repo refuses the single item.
+// One exception: `reap --worktree <path>` names the caller's own tree, so with
+// a readable list it uses the unguarded rules (see removeManualWorktree).
+const rawSafeDelete = require('./lib/safe-delete');
+const safeDelete = protectedPaths.guardSafeDelete(rawSafeDelete);
 const dispatchCopyGate = require('./lib/dispatch-copy-gate');
 const tmpResidue = require('./lib/tmp-residue');
 const orphanBackup = require('./lib/orphan-backup');
@@ -3741,6 +3747,10 @@ function runTmp(o) {
   }
   const removed = []; const failures = [];
   if (o.apply) {
+    // The tmp phase deletes with plain fs.rmSync (not safeDelete), so it gets
+    // its own protected gate: unreadable list keeps every item, a hit on the
+    // item — or a protected directory inside it — keeps that item.
+    const protList = protectedPaths.loadProtectedList();
     const remaining = [];
     for (const item of buckets.deletable) {
       let st = null; try { st = fs.lstatSync(item.path); } catch { /* gone: recheck fails */ }
@@ -3750,6 +3760,10 @@ function runTmp(o) {
         && tmpResidue.AGE_DELETABLE.includes(item.kind)
         && (Date.now() - st.mtimeMs) / 86400000 >= o.olderThanDays;
       if (!stillOk) { buckets.human.push({ ...item, reason: 'recheck_failed' }); continue; }
+      if (!protList.ok) { buckets.human.push({ ...item, reason: 'protected_list_unreadable' }); continue; }
+      const protHit = protectedPaths.protectedHit(item.path, protList)
+        ?? (st !== null && st.isDirectory() ? protectedPaths.containsProtected(item.path, protList) : null);
+      if (protHit !== null) { buckets.human.push({ ...item, reason: 'protected' }); continue; }
       try { fs.rmSync(item.path, { recursive: true, force: false }); removed.push(item); remaining.push(item); }
       catch (e) { failures.push({ ...item, reason: 'delete_failed', error: e.message }); remaining.push(item); }
     }
@@ -4549,9 +4563,12 @@ function main() {
   const actions = { worktrees_removed: [], worktrees_kept: [], branches_deleted: [], branches_kept: [], branch_filter: { only: o.deleteBranchesOnly, keep: o.keepBranches }, final_panel_seats_removed: [], final_panel_seats_kept: [], anchors: null };
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
+  // The list protects trees from sweeping, not from their owner naming them.
+  // An unreadable list still refuses.
+  const remover = onlyWt.length > 0 && protectedPaths.loadProtectedList().ok ? rawSafeDelete : safeDelete;
   const removeManualWorktree = (w) => {
     if (w.class === 'missing-dir') {
-      const r = safeDelete.pruneMissingWorktree({ repo: mainPath, path: w.path, ctx: { procRoot: procRootDir() } });
+      const r = remover.pruneMissingWorktree({ repo: mainPath, path: w.path, ctx: { procRoot: procRootDir() } });
       if (r.removed) return { ok: true, lock: 'unavailable', outcome: 'removed', err: '' };
       const why = (r.reasons && r.reasons.length ? r.reasons[0] : 'status_unknown');
       return { ok: false, lock: 'unavailable', outcome: 'failed', why, err: `pruneMissingWorktree kept the registration: ${why}` };
@@ -4575,7 +4592,7 @@ function main() {
     // residued10-1224: the shared rule adopts the verdict only when the repo
     // provably has no origin; with an origin the remote trunk decides.
     const expect = w.head ? { head: w.head } : undefined;
-    const r = safeDelete.deleteWorktree({
+    const r = remover.deleteWorktree({
       path: w.path,
       repo: mainPath,
       ctx: { procRoot: procRootDir() },
@@ -4669,7 +4686,7 @@ function main() {
     const manualDecision = appendManualRemovalDecision(mainPath, w);
     if (!manualDecision) { actions.worktrees_kept.push({ path: w.path, class: w.class, why: 'removal_log_write_failed' }); continue; }
     const r = removeManualWorktree(w);
-    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'git_lock_unavailable' || r.why === 'process_cwd_inside')) {
+    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'git_lock_unavailable' || r.why === 'process_cwd_inside' || r.why === 'protected_path' || r.why === 'protected_list_unreadable')) {
       const extra = { path: w.path, class: w.class, why: r.why };
       if (r.member) extra.member = r.member;
       if (r.proc_error) extra.proc_error = r.proc_error;

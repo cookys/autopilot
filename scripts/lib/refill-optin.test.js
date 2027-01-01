@@ -380,3 +380,24 @@ test('unmarked scope: an unresolved seat, nested markers, prose progress and a p
     assert.equal(nonAutoDispatchKind({ title: 'ok', size: 'S', body }, null, u('fleet')), null, body)
   }
 })
+
+// ---- test_ticket_title: a title that explicitly says 測試單不用做 refuses; a mere mention never does ----
+// The title alone decides (outer and nested task): body / progress / done_when are never consulted.
+test('humanOnlyKind: an explicit test-ticket title refuses as test_ticket_title', () => {
+  assert.equal(humanOnlyKind({ title: '[title: 讀回測試：排隊中改派（測試單，不用做）]' }), 'test_ticket_title')
+  assert.equal(humanOnlyKind({ title: '【測試單 不用做】讀回用' }), 'test_ticket_title')
+  assert.equal(humanOnlyKind({ title: '測試單，不用做' }), 'test_ticket_title')
+  assert.equal(humanOnlyKind({ title: '某某讀回 (測試票, 不要做)' }), 'test_ticket_title')
+  assert.equal(humanOnlyKind({ task: { title: '（測試單，不用做）x' } }), 'test_ticket_title')
+})
+
+test('humanOnlyKind: a title that only mentions testing stays pickable', () => {
+  assert.equal(humanOnlyKind({ title: '補測試' }), null)
+  assert.equal(humanOnlyKind({ title: '測試暫存改放' }), null)
+  assert.equal(humanOnlyKind({ title: '[測試] 修 refill 單元測試' }), null)
+  assert.equal(humanOnlyKind({ title: '補位缺陷：標題寫測試單不用做的要跳過' }), null)
+  assert.equal(humanOnlyKind({ title: '測試單，不用做的要跳過，其他照派' }), null)
+  assert.equal(humanOnlyKind({ title: '讀回測試：排隊中改派' }), null)
+  assert.equal(humanOnlyKind({ title: '這張不用做測試' }), null)
+  assert.equal(humanOnlyKind({ title: '補測試', body: '（測試單，不用做）' }), null, 'the body is never consulted')
+})

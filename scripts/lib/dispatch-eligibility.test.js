@@ -711,3 +711,31 @@ test('waitIdle: idle states are named, working states are not; assignee falls ba
   assert.deepEqual(waitIdle(row({ waiting_on: `task:${WAIT_OTHER_ID}` }), { optin: { show: () => ({ state: 'queued', assignee: 'ns/box/gamma' }) } }),
     { task: WAIT_OTHER_ID, state: 'queued', assignee: 'ns/box/gamma' })
 })
+
+// ---- snoozed + test_ticket_title: the two new automatic-pick skips ----
+// CTX carries manual: true (a manual pick bypasses both); the non-manual verdicts below pass
+// manual: false with the same opt-in evidence shape the existing non-manual tests use.
+const SNOOZE_CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: CTX.nowMs, manual: false,
+  optin: { list: new Map(), show: () => ({ body: 'ok' }) }, approvals: () => ({ status: 'ok', approvals: [] }) }
+
+test('snoozed: a non-manual pick skips a row whose snooze has not expired', () => {
+  assert.deepEqual(eligibilityVerdict(row({ snoozed_until_ms: CTX.nowMs + 60000 }), SNOOZE_CTX), { ok: false, reason: 'snoozed' })
+  // The mark never decides this: an opted-in row is snooze-held the same way.
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, snoozed_until_ms: CTX.nowMs + 60000 }), SNOOZE_CTX).reason, 'snoozed')
+})
+
+test('snoozed: an expired or absent snooze leaves the non-manual verdict untouched', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, snoozed_until_ms: CTX.nowMs - 60000 }), SNOOZE_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, snoozed_until_ms: null }), SNOOZE_CTX).ok, true)
+})
+
+test('snoozed: a manual pick is never snooze-held', () => {
+  const v = eligibilityVerdict(row({ snoozed_until_ms: CTX.nowMs + 60000 }), { ...CTX, manual: true })
+  assert.equal(v.ok, true)
+  assert.notEqual(v.reason, 'snoozed')
+})
+
+test('human_only: a test-ticket title names itself on detail (test_ticket_title)', () => {
+  const v = eligibilityVerdict(row({ refill_ok: true, title: '（測試單，不用做）x' }), SNOOZE_CTX)
+  assert.deepEqual(v, { ok: false, reason: 'human_only', detail: 'test_ticket_title' })
+})

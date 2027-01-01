@@ -286,9 +286,9 @@ function printEvents(args) {
     return;
   }
   const dash = (v) => (v === null || v === undefined ? '-' : String(v));
-  console.log('start\tend\tminutes\tseat\ttrigger\tcap\tpost_context_tokens\tid');
+  console.log('start\tend\tminutes\tseat\ttrigger\tcap\tpost_context_tokens\tunpaired\tboundary_pre_tokens\tboundary_duration_ms\tid');
   for (const r of rows) {
-    console.log([dash(r.start), dash(r.end), dash(r.minutes), dash(r.seat), dash(r.trigger), dash(r.cap_attached), dash(r.post_context_tokens), dash(r.id)].join('\t'));
+    console.log([dash(r.start), dash(r.end), dash(r.minutes), dash(r.seat), dash(r.trigger), dash(r.cap_attached), dash(r.post_context_tokens), dash(r.unpaired), dash(r.boundary_pre_tokens), dash(r.boundary_duration_ms), dash(r.id)].join('\t'));
   }
 }
 

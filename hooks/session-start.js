@@ -1263,15 +1263,19 @@ function run() {
       if (!payload.agent_id && payload.session_id) {
         try {
           let postTokens;
+          let preTokens;
+          let durationMs;
           let boundaryTs;
           try {
             const boundary = require('../scripts/lib/compaction-handoff.js').lastCompactBoundary(payload.transcript_path);
             if (boundary) {
               postTokens = boundary.compactMetadata && boundary.compactMetadata.postTokens;
+              preTokens = boundary.compactMetadata && boundary.compactMetadata.preTokens;
+              durationMs = boundary.compactMetadata && boundary.compactMetadata.durationMs;
               boundaryTs = boundary.timestamp;
             }
           } catch { /* no transcript / unreadable: tokens stay null */ }
-          require('../scripts/lib/compaction-events.js').appendEnd({ sessionId: payload.session_id, postTokens, boundaryTs });
+          require('../scripts/lib/compaction-events.js').appendEnd({ sessionId: payload.session_id, postTokens, preTokens, durationMs, boundaryTs });
         } catch { /* recording never affects startup */ }
       }
     }

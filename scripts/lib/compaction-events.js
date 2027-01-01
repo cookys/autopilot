@@ -11,6 +11,9 @@ const os = require('os');
 const path = require('path');
 
 const ROTATE_BYTES = 1 * 1024 * 1024;
+// With no start to compare against, a boundary record this old belongs to an earlier compaction
+// (same window as recordCompactionPoint in compaction-handoff.js).
+const UNPAIRED_BOUNDARY_MAX_AGE_MS = 10 * 60 * 1000;
 
 function eventsFile(home) {
   return path.join(home || os.homedir(), '.autopilot', 'compaction-events.jsonl');
@@ -63,7 +66,7 @@ function appendStart({ sessionId, seat, capAttached, trigger, now } = {}) {
   }
 }
 
-function appendEnd({ sessionId, postTokens, boundaryTs, now } = {}) {
+function appendEnd({ sessionId, postTokens, preTokens, durationMs, boundaryTs, now } = {}) {
   try {
     const file = eventsFile();
     const events = readEvents(file);
@@ -81,17 +84,25 @@ function appendEnd({ sessionId, postTokens, boundaryTs, now } = {}) {
         break;
       }
     }
-    let tokens = null;
-    // Only a finite postTokens whose boundary is not more than 2000 ms before the
-    // matched start counts; anything else stays null (never estimated).
+    // The boundary record must not be older than the matched start (minus 2000 ms) or, with no
+    // start, than UNPAIRED_BOUNDARY_MAX_AGE_MS; anything else stays null (never estimated).
+    const unpaired = matchedId === null;
     const boundaryMs = typeof boundaryTs === 'string' ? Date.parse(boundaryTs) : NaN;
-    if (matchedId !== null && Number.isFinite(postTokens) && boundaryMs >= matchedStartMs - 2000) tokens = postTokens;
+    const notBeforeMs = unpaired ? toMs(now) - UNPAIRED_BOUNDARY_MAX_AGE_MS : matchedStartMs - 2000;
+    const fresh = boundaryMs >= notBeforeMs;
+    const fromBoundary = (v) => (fresh ? finiteOrNull(v) : null);
+    // No start: the row says so, and carries the boundary record's own before-size and duration
+    // under boundary_* names (Claude Code's numbers, not a hook measurement).
+    const extra = unpaired
+      ? { unpaired: true, boundary_pre_tokens: fromBoundary(preTokens), boundary_duration_ms: fromBoundary(durationMs) }
+      : {};
     writeLine(file, {
       event: 'end',
       id: matchedId,
       ts: toIso(now),
       session_id: sessionId || null,
-      post_context_tokens: tokens,
+      post_context_tokens: fromBoundary(postTokens),
+      ...extra,
     });
   } catch (err) {
     reportWriteFailure(err);
@@ -148,6 +159,9 @@ function pairEvents(events) {
       end: matched ? (matched.ts || null) : null,
       minutes: Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.round(((endMs - startMs) / 60000) * 100) / 100 : null,
       post_context_tokens: matched ? finiteOrNull(matched.post_context_tokens) : null,
+      unpaired: !matched,
+      boundary_pre_tokens: null,
+      boundary_duration_ms: null,
     });
   }
   for (const e of ends) {
@@ -162,6 +176,9 @@ function pairEvents(events) {
       end: e.ts || null,
       minutes: null,
       post_context_tokens: finiteOrNull(e.post_context_tokens),
+      unpaired: true,
+      boundary_pre_tokens: finiteOrNull(e.boundary_pre_tokens),
+      boundary_duration_ms: finiteOrNull(e.boundary_duration_ms),
     });
   }
   const key = (r) => {

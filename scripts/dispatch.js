@@ -13,7 +13,7 @@ const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const usage = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 // The error message keeps only the two-line usage; the brief requirements below go to --help alone.
-const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
+const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n注意：一般情況下 --check 會在本機真的執行 Acceptance 的指令（拋棄式工作樹，bwrap 沙箱：檔案系統唯讀、沒網路、合計 20 秒；沒有 bwrap 就不跑）；不加 --check 的派工開工前也跑同一次。唯一例外是設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時的 --check：只做語法和必填檢查、不執行，驗收指令會在轉送目標跑；正式派工（不加 --check）仍會在本機試跑\n沒有選項可以關掉它：不想在這台跑，就到別台下這個指令，也別把重的或有副作用的指令寫進 Acceptance\n設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時，引擎在那台跑，開工會印一行\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -407,9 +407,45 @@ function chainReview(o, repo, base, usedBranch, briefPath, last) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   const command = reviewCommand(o, repo, base, usedBranch, briefPath);
   if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
-  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000 });
-  if (p.error) return { status: 'failed', exit: null, command };
-  return { status: p.status === 0 ? 'ok' : 'failed', exit: p.status, command };
+  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
+  if (p.error) return { status: 'failed', exit: null, command, reason: p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message) };
+  if (p.status === 0) return { status: 'ok', exit: 0, command };
+  // ticket-run prints its state JSON last when it got far enough to reach a verdict.
+  let stopped = '';
+  const start = String(p.stdout || '').search(/^\{/m);
+  try { stopped = String(JSON.parse(p.stdout.slice(start)).terminal || ''); } catch {}
+  return { status: 'failed', exit: p.status, command, ...(stopped ? { terminal: stopped } : {}), reason: oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出') };
+}
+// Where this host forwards a run to. The rail makes the decision; this only says it up front.
+function forwardTarget() {
+  try { return require('./lib/offload-target').resolveTarget(); } catch { return { target: null, source: null }; }
+}
+// One printable line out of another program's output: no control characters, no URL userinfo.
+const oneLine = s => String(s || '').trim().split('\n').at(-1).replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\/\/[^\/\s]*@/g, '//').slice(0, 300);
+// A forwarded run leaves the commit only at refs/remotes/origin/<branch>; review and the reader
+// both go by the branch name, so give it a local branch. Never moves a branch that exists.
+function localBranchForForwarded(repo, branch, result) {
+  const sha = String(result?.commit || '');
+  if (!result?.offload || !/^[0-9a-f]{40}$/.test(sha)) return;
+  if (git(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).status === 0) return;
+  const p = git(repo, 'branch', '--no-track', branch, sha);
+  if (p.status !== 0) console.log(`警告：本機分支 ${branch} 建不起來：${oneLine(p.stderr)}`);
+}
+// Where the delivered commit is and whether origin has it, asked of origin itself.
+function whereLines(repo, branch, result) {
+  const sha = String(result?.commit || '');
+  if (!/^[0-9a-f]{40}$/.test(sha)) return;
+  const at = ref => git(repo, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`).stdout?.trim() === sha;
+  const ref = at(`refs/heads/${branch}`) ? branch : at(`refs/remotes/origin/${branch}`) ? `origin/${branch}` : '';
+  const ran = result.offload?.target ? `在 ${result.offload.target} 跑，結果已取回本機` : '在本機跑';
+  console.log(`分支位置：主機 ${os.hostname()}，庫 ${repo}，分支 ${branch}，提交 ${sha}（${ran}）`);
+  if (!ref) { console.log(`警告：這個庫裡沒有指到該提交的分支；工作樹：${result.worktree || '（不明）'}`); return; }
+  const take = `取用：git -C ${shellQuote(repo)} log ${shellQuote(ref)}`;
+  if (git(repo, 'remote', 'get-url', 'origin').status !== 0) { console.log(`推送：沒推，這個庫沒有 origin，只在本機。${take}`); return; }
+  const remote = run('git', ['-C', repo, 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { timeout: 10000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  if (remote.status !== 0) console.log(`推送：遠端查不到，推了沒有沒驗到。${take}`);
+  else if (remote.stdout.startsWith(sha)) console.log(`推送：已推到 origin 的 ${branch}`);
+  else console.log(`推送：沒推。${ref.startsWith('origin/') ? `${ref} 是本機參照，遠端沒有` : '這是本機分支，遠端沒有這個提交'}。${take}；要給別台先 git -C ${shellQuote(repo)} push origin ${shellQuote(`${ref}:refs/heads/${branch}`)}`);
 }
 function reviewNextLine(o, repo, base, usedBranch, briefPath, last) {
   console.log(`下一步（審查）：${reviewCommand(o, repo, base, usedBranch, briefPath)}`);
@@ -516,6 +552,8 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   // path keeps status=committed, so the summary line alone would hide it).
   const publishUnpublished = last.result?.publish_unpublished === true;
   if (publishUnpublished) console.log(`警告：有提交未推（分支 ${usedBranch}）— 見單上留言`);
+  localBranchForForwarded(repo, usedBranch, last.result);
+  whereLines(repo, usedBranch, last.result);
   let review;
   if (last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
     review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
@@ -531,7 +569,15 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   const rt = require('./lib/route-table');
   let modelSource = rt.describe(rtRes || {});
   if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
+  console.log(`紀錄：${logDir}（在本機 ${os.hostname()}${last.result.offload?.target ? `；引擎自己的紀錄在 ${last.result.offload.target} 那台` : ''}）`);
+  // Last thing a person reads before the JSON line: delivered, but nobody has reviewed it.
+  if (review?.status === 'failed') {
+    console.log(`已交件，自動審查${review.terminal ? '沒走完' : '沒跑成'}：${review.reason}${review.exit === null ? '' : `（rc=${review.exit}）`}`);
+    console.log(`補跑：${review.command}`);
+  }
+  const unreviewedForwarded = Boolean(last.result?.offload && last.result?.commit && review?.status !== 'ok');
+  if (unreviewedForwarded) console.log(`沒審過、不可併：轉派回來的提交 ${last.result.commit} 沒有審查收據`);
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}), ...(last.result?.offload ? (review?.status === 'ok' ? { reviewed: true } : (last.result?.commit ? { reviewed: false, mergeable: false } : {})) : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
@@ -546,6 +592,8 @@ async function main() {
   if (git(repo, 'rev-parse', '--verify', `${base}^{commit}`).status !== 0) problems.push(`在 ${repo} 找不到提交 ${base} — 用 --repo 指到含它的 repo，或改 --base`);
   else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
+  const forward = forwardTarget();
+  if (forward.target) console.log(`這次引擎在 ${forward.target} 跑，不在本機：這台設了轉送目標（${forward.source === 'env' ? '環境變數 FLEET_TRAIN_BUILD_HOST' : '設定鍵 dispatch.train_build_host'}）；${o.check ? 'log 仍在本機' : '驗收試跑和 log 仍在本機'} ${os.hostname()}`);
   if (o.size === undefined) o.size = fillSize(o.id, text);
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
@@ -581,12 +629,19 @@ async function main() {
     // --engine is still handed to the rail, which refuses it with its own reason — but only as
     // the first attempt: further down the chain it would be an automatic switch target.
     let named = ''; if (o.engine) { const e = resolveEngine(o.engine); named = `${e.runner}:${e.model}`; }
-    const usable = (e, i) => { const reason = cloudStop(e); if (!reason) return true; console.log(`警告：${e.name} ${reason}`); return i === 0 && `${e.runner}:${e.model}` === named; };
+    // Only an engine the caller named gets the full reason; the rest are counted in one line.
+    let skipped = 0;
+    const usable = (e, i) => { const reason = cloudStop(e); if (!reason) return true; if (`${e.runner}:${e.model}` !== named) { skipped++; return false; } console.log(`警告：${e.name} ${reason}`); return i === 0; };
     // Table engines still pass the same data-class filter and availability probe as the chain.
-    engines = distinct(resolved).filter(usable).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
+    const open = distinct(resolved).filter(usable);
+    if (skipped) console.log(`警告：${skipped} 個雲端引擎停派，已略過（清單見 --help）`);
+    engines = open.filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
   } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
-  if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
+  if (o.check && forward.target) {
+    for (const cmd of commands) if (run('bash', ['-n', '-c', cmd]).status !== 0) problems.push('驗收指令語法錯誤 — 修正命令');
+    if (commands.length) console.log(`驗收指令沒有在這台跑，會在 ${forward.target} 跑`);
+  } else if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);
   if (problems.length) return 2;
   if (o.check) { console.log('開工前檢查通過'); return 0; }

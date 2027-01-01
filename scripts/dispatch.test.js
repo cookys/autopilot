@@ -654,3 +654,15 @@ for (const [name, header, ticket, want] of [
     assert.equal(/記為 unknown/.test(r.stdout), want === null, r.stdout);
   });
 }
+// --help explains what a task book must carry, and the engine list repeats no name
+// (deduped, with table-disabled and cloud-stop engines out).
+test('--help names the brief requirements and lists each engine once', t => {
+  const r = spawnSync(process.execPath, [entry, '--help'], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /任務書要有/);
+  assert.match(r.stdout, /引擎不用指定/);
+  const line = r.stdout.split('\n').find(l => l.startsWith('可用引擎：'));
+  assert.ok(line, r.stdout);
+  const names = line.slice('可用引擎：'.length).split('、');
+  assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
+});

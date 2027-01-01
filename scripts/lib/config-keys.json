@@ -2334,7 +2334,7 @@
         "AUTOPILOT_RESIDUE_AUTO_REAP",
         "hooks.<stem>"
       ],
-      "summary": "Opt-in automatic reaping of finished dispatch worktrees, including dispatch-hetero.sh's end-sweep child (default false; set true to enable). Does not delete branches (see residue.delete_branches).",
+      "summary": "Opt-in removal of dead test-run temp directories by scripts/affected-suites.js (default false; set true to enable). There is no automatic worktree reaper.",
       "type": "boolean"
     },
     {

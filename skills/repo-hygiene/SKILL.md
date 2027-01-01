@@ -25,13 +25,9 @@ node scripts/repo-residue-sweep.js scan --repo <dir> --sizes     # needs_human_b
 # 2. preserve — verified patches + untracked archive for dirty worktrees you must not lose
 node scripts/repo-residue-sweep.js preserve --repo <dir> --out <dir>
 
-# 3. reap — remove only what is provable: missing-dir and clean-integrated worktrees;
-#    branches only with --delete-branches (they are archived to refs/archive/<date>/ first)
-node scripts/repo-residue-sweep.js reap --repo <dir> --yes
-node scripts/repo-residue-sweep.js reap --repo <dir> --yes --delete-branches
-
-# the automatic reaper (what the SessionStart hook runs, once per repo per 24 h)
-node scripts/repo-residue-sweep.js reap --auto --yes --repo <main worktree>
+# 3. reap — remove only the worktrees you name, and only when provable (missing-dir or
+#    clean-integrated). There is no whole-repo reap and no automatic reaper.
+node scripts/repo-residue-sweep.js reap --repo <dir> --yes --worktree <path>
 ```
 
 Classes the scan reports and what reap does with them:
@@ -42,14 +38,13 @@ Classes the scan reports and what reap does with them:
 | worktree `clean-integrated` | clean and its HEAD is integrated into the integration ref | removed |
 | worktree `dirty` | any `git status --porcelain` line | kept unless a verified preserve manifest names it |
 | worktree `live` / `busy` | a rail lock is held, or a process uses it | never touched |
-| branch `integrated` | merged (ancestor or patch-equivalent) and not checked out | deleted only with `--delete-branches`, after `refs/archive/<date>/` |
+| branch `integrated` | merged (ancestor or patch-equivalent) and not checked out | not touched by reap; `close-session` deletes the session's own |
 | branch `unintegrated` / `checked-out` | work that exists nowhere else | listed in `needs_human`, never deleted |
 
 `needs_human` is the list the owner must decide on (branch name + tip, byte
-size with `scan --sizes`); the automatic path still never deletes branches
-without `--delete-branches` / `residue.delete_branches`.
+size with `scan --sizes`).
 
-沒合併分支的處置和封存標籤照 `~/.config/fleet-rules/shared-rules.md`「分支和 worktree」。`--delete-branches` 目前會先寫 `refs/archive/`；改好前不要用它。
+沒合併分支的處置和封存標籤照 `~/.config/fleet-rules/shared-rules.md`「分支和 worktree」。`close-session --delete-branches` 目前會先寫 `refs/archive/`；改好前不要用它。
 
 ## Sub-modes (doc pointers, code stays where it is)
 

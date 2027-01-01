@@ -24174,7 +24174,7 @@ classify_outcome() {
   fi
   _emit_question_waiting_event || true
   # R1 retention record: every path that leaves the worktree on disk stamps its marker with
-  # why and until when (residue.lease_hours, default 72 h) — repo-residue-sweep.js reap --auto
+  # why and until when (residue.lease_hours, default 72 h) — repo-residue-sweep.js scan
   # is the reaper that reads it. Still inside the lifetime flock (the lock fd is held for the
   # whole dispatch). An explicit --keep-worktree lease keeps its own expiry (helper no-ops).
   # Fail-soft: a failed stamp must never change the outcome.

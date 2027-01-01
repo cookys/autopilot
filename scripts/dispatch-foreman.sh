@@ -924,7 +924,7 @@ if [ "$STATUS" = completed ] && [ "$KEEP" -eq 0 ]; then
   fi
 elif [ -n "${WT:-}" ] && [ -d "$WT" ]; then
   # R1 retention record: the worktree stays, so its marker says why and until when
-  # (residue.lease_hours, default 72 h; repo-residue-sweep.js reap --auto reads it). The
+  # (residue.lease_hours, default 72 h; repo-residue-sweep.js scan reports it). The
   # lifetime flock is still held (WT_LOCK_FD). Fail-soft: never changes the verdict.
   if [ "$STATUS" = completed ]; then _ret_reason="keep_requested"; else _ret_reason="$STATUS"; fi
   _wt_record_retention "$WT" "$_ret_reason" || true

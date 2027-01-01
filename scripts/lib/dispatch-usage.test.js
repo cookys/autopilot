@@ -9,9 +9,10 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const U = require('./dispatch-usage.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const FAKE_TOKEN = 'FAKE-sk-ant-oat01-NOTAREALTOKEN';
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dusage-'));
+const mk = () => mkTestTmp('dusage-');
 const ctx = (extra) => Object.assign({ role: 'implementer', run_id: 'run-1', ended_at: 1793000000, wall_secs: 20, courier: 'ns/cour', provider_session_id: null }, extra || {});
 const rowOf = (result, c) => U.normalizeRow(U.rowFromResult(result, ctx(c)));
 

@@ -10,7 +10,7 @@ rm -f "$AUTOPILOT_REFILL_OK_FILE"
 
 pin_case() { # <title> <state> [queue-state]
   setup_fleet
-  printf '[\n{"task_id":"%s","state":"%s","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s"}\n]\n' "$ID_B" "${3:-$2}" "$1" > "$FLEET_MODE_DIR/queue"
+  printf '[\n{"task_id":"%s","state":"%s","size":"S","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s"}\n]\n' "$ID_B" "${3:-$2}" "$1" > "$FLEET_MODE_DIR/queue"
   printf '{"title":"%s","body":"do the thing","state":"%s","waiting_on":null}\n' "$1" "$2" > "$FLEET_MODE_DIR/show_body"
   out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
 }

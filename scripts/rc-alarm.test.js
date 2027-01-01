@@ -5,10 +5,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 
 const SCRIPT = path.join(__dirname, 'rc-alarm.js');
 const LEAD = 'team/lead--claude';
 const OWNER = 'team/owner--claude';
+const PEER = 'team/peer--codex';
+// Mirrors the production state-file key so tests can name lane files. An owner address holds
+// '/', so the key hashes it behind a separator outside the label alphabet.
+const laneKey = (label, owner = OWNER) => (owner ? `${label}~${createHash('sha256').update(owner, 'utf8').digest('hex').slice(0, 16)}` : label);
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-alarm-test-'));
@@ -66,10 +71,45 @@ test('reset prints counts zero through three, clears blocked markers, and does n
   }
 });
 
+test('a lane that never failed is not blocked by another owner sharing the label', t => {
+  const f = fixture(t), marker = path.join(f.root, 'ran');
+  for (let i = 0; i < 3; i++) assert.equal(wrap(f, ['bash', '-c', 'exit 7'], 'lanes', ['--lead', LEAD, '--owner', OWNER]).status, 7);
+  const peerCheck = f.run(['check', '--label', 'lanes', '--state-dir', f.state, '--owner', PEER]);
+  assert.equal(peerCheck.status, 0, `lane B never failed but check returned ${peerCheck.status}`);
+  assert.equal(wrap(f, ['touch', marker], 'lanes', ['--lead', LEAD, '--owner', PEER]).status, 0);
+  assert.equal(fs.existsSync(marker), true);
+  assert.equal(f.run(['check', '--label', 'lanes', '--state-dir', f.state, '--owner', OWNER]).status, 75);
+  assert.match(f.run(['check', '--label', 'lanes', '--state-dir', f.state, '--owner', OWNER]).stderr, /--reset --label lanes --owner team\/owner--claude/);
+});
+
+test('unowned reset clears every owner lane of the label and reports the worst count', t => {
+  const f = fixture(t), marker = path.join(f.root, 'ran');
+  for (let i = 0; i < 3; i++) wrap(f, ['false'], 'sweep', ['--lead', LEAD, '--owner', OWNER]);
+  wrap(f, ['false'], 'sweep', ['--lead', LEAD, '--owner', PEER]);
+  assert.equal(f.run(['check', '--label', 'sweep', '--state-dir', f.state, '--owner', OWNER]).status, 75);
+  assert.equal(f.run(['--reset', '--label', 'sweep', '--state-dir', f.state]).stdout, '3\n');
+  for (const owner of [OWNER, PEER]) {
+    assert.equal(f.run(['check', '--label', 'sweep', '--state-dir', f.state, '--owner', owner]).status, 0, `${owner} still blocked after unowned reset`);
+    assert.equal(fs.existsSync(path.join(f.state, `${laneKey('sweep', owner)}.blocked`)), false);
+  }
+  assert.equal(wrap(f, ['touch', marker], 'sweep', ['--lead', LEAD, '--owner', OWNER]).status, 0);
+  assert.equal(fs.existsSync(marker), true);
+});
+
+test('owner lane first seen after a legacy plain-label block inherits the legacy count', t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.state, { recursive: true });
+  fs.writeFileSync(path.join(f.state, 'legacy.count'), '3\n');
+  assert.equal(f.run(['check', '--label', 'legacy', '--state-dir', f.state, '--owner', OWNER]).status, 75);
+  const marker = path.join(f.root, 'ran');
+  assert.equal(wrap(f, ['touch', marker], 'legacy', ['--lead', LEAD, '--owner', OWNER]).status, 75);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('record and check update/read blocked state', t => {
   const f = fixture(t);
   for (let i = 1; i <= 3; i++) assert.equal(f.run(['record', '--label', 'recorded', '--lead', LEAD, '--owner', OWNER, '--rc', '9', '--last-line', 'error', '--state-dir', f.state]).status, 0);
-  const blocked = f.run(['check', '--label', 'recorded', '--state-dir', f.state]);
+  const blocked = f.run(['check', '--label', 'recorded', '--state-dir', f.state, '--owner', OWNER]);
   assert.equal(blocked.status, 75); assert.match(blocked.stderr, /已連續失敗 3 次/);
   assertPair(f.messages().slice(0, 2), '連續 2 次 rc=9:error');
   assertPair(f.messages().slice(2, 4), '第 3 次失敗');
@@ -99,16 +139,16 @@ test('recovery notifies once and clears count; unrelated labels stay independent
   wrap(f, ['false'], 'recover', ['--lead', LEAD, '--owner', OWNER]);
   assert.equal(wrap(f, ['true'], 'recover', ['--lead', LEAD, '--owner', OWNER]).status, 0);
   assertPair(f.messages().slice(2), 'recovered rc=0');
-  assert.equal(fs.readFileSync(path.join(f.state, 'recover.count'), 'utf8').trim(), '0');
+  assert.equal(fs.readFileSync(path.join(f.state, `${laneKey('recover')}.count`), 'utf8').trim(), '0');
   wrap(f, ['false'], 'other', ['--lead', LEAD, '--owner', OWNER]);
-  assert.equal(fs.readFileSync(path.join(f.state, 'other.count'), 'utf8').trim(), '1');
+  assert.equal(fs.readFileSync(path.join(f.state, `${laneKey('other')}.count`), 'utf8').trim(), '1');
 });
 
 test('success after one failure rearms without a recovery notice', t => {
   const f = fixture(t);
   wrap(f, ['false'], 'one', ['--lead', LEAD, '--owner', OWNER]);
   assert.equal(wrap(f, ['true'], 'one', ['--lead', LEAD, '--owner', OWNER]).status, 0);
-  assert.equal(fs.readFileSync(path.join(f.state, 'one.count'), 'utf8').trim(), '0');
+  assert.equal(fs.readFileSync(path.join(f.state, `${laneKey('one')}.count`), 'utf8').trim(), '0');
   assert.deepEqual(f.messages(), []);
 });
 
@@ -161,10 +201,10 @@ test('reset rejects a supplied command with usage exit 2', t => {
 
 test('a stored count above three blocks before executing the command', t => {
   const f = fixture(t), marker = path.join(f.root, 'must-not-run');
-  fs.mkdirSync(f.state, { recursive: true }); fs.writeFileSync(path.join(f.state, 'large.count'), '12\n');
+  fs.mkdirSync(f.state, { recursive: true }); fs.writeFileSync(path.join(f.state, `${laneKey('large')}.count`), '12\n');
   const result = wrap(f, ['touch', marker], 'large', ['--lead', LEAD, '--owner', OWNER]);
   assert.equal(result.status, 75); assert.equal(fs.existsSync(marker), false);
-  assert.match(result.stderr, /已連續失敗 12 次/); assert.equal(fs.readFileSync(path.join(f.state, 'large.count'), 'utf8'), '12\n');
+  assert.match(result.stderr, /已連續失敗 12 次/); assert.equal(fs.readFileSync(path.join(f.state, `${laneKey('large')}.count`), 'utf8'), '12\n');
 });
 
 test('invalid usage exits 2 and lock contention serializes same-label updates', async t => {
@@ -175,7 +215,7 @@ test('invalid usage exits 2 and lock contention serializes same-label updates', 
   const a = start(), pa = new Promise(resolve => a.on('exit', resolve));
   const b = start(), pb = new Promise(resolve => b.on('exit', resolve));
   assert.equal(await pa, 1); assert.equal(await pb, 1);
-  assert.equal(fs.readFileSync(path.join(f.state, 'locked.count'), 'utf8').trim(), '2');
+  assert.equal(fs.readFileSync(path.join(f.state, `${laneKey('locked')}.count`), 'utf8').trim(), '2');
 });
 
 test('XDG runtime directory selects the documented default state path', t => {
@@ -183,7 +223,7 @@ test('XDG runtime directory selects the documented default state path', t => {
   fs.mkdirSync(runtime);
   const result = f.run(['--label', 'default-dir', '--owner', OWNER, '--', 'false'], { env: { XDG_RUNTIME_DIR: runtime } });
   assert.equal(result.status, 1);
-  assert.equal(fs.readFileSync(path.join(runtime, 'autopilot', 'rc-alarm', 'default-dir.count'), 'utf8'), '1\n');
+  assert.equal(fs.readFileSync(path.join(runtime, 'autopilot', 'rc-alarm', `${laneKey('default-dir')}.count`), 'utf8'), '1\n');
 });
 
 test('check with unusable /proc state dir exits non-zero in under 1s', t => {

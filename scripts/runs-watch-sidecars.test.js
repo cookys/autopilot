@@ -25,6 +25,7 @@ const { createWatcher } = require('../src/status/runs-watch');
 const { scopeFromCwd } = require('../src/status/project-key');
 const { buildDecisionsSidecar, createDecisionsPublisher } = require('../src/status/decisions-sidecar');
 const { buildForemanActivity } = require('../src/status/foreman-activity');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const VALIDATE = path.join(REPO_ROOT, 'scripts', 'validate-json-schema.js');
@@ -32,8 +33,8 @@ const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 
 function mk() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rws-'));
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'autopilot-test-rws-'));
+  const base = mkTestTmp('rws-');
+  const live = mkTestTmp('autopilot-test-rws-', '/dev/shm');
   fs.chmodSync(live, 0o700);
   const repo = path.join(base, 'repo');
   fs.mkdirSync(repo);
@@ -130,7 +131,7 @@ test('D9 a watcher whose cwd repo does not match --project still publishes (fall
 
 test('D10 a publisher with no resolvable repo logs instead of failing silently (01M8V347W)', () => {
   const lines = [];
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rws-d10-')), 'runs');
+  const out = path.join(mkTestTmp('rws-d10-'), 'runs');
   fs.mkdirSync(out, { recursive: true });
   const p = createDecisionsPublisher({
     runsDir: out, key: '0123456789abcdef', getIdentity: () => null, getFallbackIdentity: () => null,

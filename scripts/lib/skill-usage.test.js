@@ -8,8 +8,9 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const S = require('./skill-usage.js');
+const { mkTestTmp } = require('./test-tmp');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'skillusage-'));
+const mk = () => mkTestTmp('skillusage-');
 const TASK = '01M9BD3C4R8MSM7APD6ZWPYW6W';
 const payload = (over) => Object.assign({ hook_event_name: 'PostToolUse', tool_name: 'Skill', tool_input: { skill: 'autopilot:dev-flow' }, session_id: 'sess-1' }, over || {});
 const NOW = Date.UTC(2026, 11, 9, 8, 30, 0);

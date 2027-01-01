@@ -2,6 +2,7 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 // BL-0372 Task 2: the measurement instrument. Every test runs with ZERO real claude calls: `run` goes through the claude shim only.
+require('./lib/test-tmp').isolateTmp('mse-');
 const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');

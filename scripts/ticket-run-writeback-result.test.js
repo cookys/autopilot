@@ -33,6 +33,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPTS = __dirname;
 const TICKET_RUN = path.join(SCRIPTS, 'ticket-run.sh');
@@ -80,7 +81,7 @@ function gitFile(cwd, args) {
 }
 
 function makeWorld(prefix, opts = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `ticket-run-wbr-${prefix}-`));
+  const root = mkTestTmp(`ticket-run-wbr-${prefix}-`);
   process.env.__CG_HOME = path.join(root, 'home');
   fs.mkdirSync(process.env.__CG_HOME, { recursive: true });
   const repo = path.join(root, 'repo');
@@ -530,7 +531,7 @@ test('negative control: without the review-stop gate the stale finding wins agai
   assert.ok(src.includes(selfLine), 'SELF_DIR anchor drifted');
   // The mutant runs from a temp dir, so SELF_DIR is pinned back to the real scripts dir:
   // every lib/ and default rail the writeback pass requires resolves as in the real run.
-  const mutant = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-run-wbr-mut-')), 'ticket-run.sh');
+  const mutant = path.join(mkTestTmp('ticket-run-wbr-mut-'), 'ticket-run.sh');
   fs.writeFileSync(mutant, src.replace(gate, 'const reviewStopped = true;').replace(selfLine, `SELF_DIR="${SCRIPTS}"`));
   fs.chmodSync(mutant, 0o755);
   const findings = `${FIRST_FINDING}\\nFOLLOW-UP: strengthen the negative control`;
@@ -571,7 +572,7 @@ test('negative control: without the budget-stop review_exhausted marks, (h) is r
   // Exactly the TWO repair-budget escalations carry the mark (the rounds-exhausted
   // escalation spells its own reason and must not match).
   assert.equal(src.split(mark).length - 1, 2, 'exactly the two budget-exhausted escalations carry the mark');
-  const mutant = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-run-wbr-mut2-')), 'ticket-run.sh');
+  const mutant = path.join(mkTestTmp('ticket-run-wbr-mut2-'), 'ticket-run.sh');
   fs.writeFileSync(mutant, src.split(mark).join('verdict:verdict||null,reason:"repair budget exhausted').replace(selfLine, `SELF_DIR="${SCRIPTS}"`));
   fs.chmodSync(mutant, 0o755);
 

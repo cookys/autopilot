@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./test-tmp');
 
 const SRC = path.join(__dirname, 'runtime-paths.js');
 const UNIT = path.join(__dirname, 'runtime-paths.test.js');
@@ -105,7 +106,7 @@ test('the unmutated copy passes (the controls start from green)', () => {
 
 for (const c of CASES) {
   test(`negative control: ${c.name} turns "${c.red}" red`, () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtp-neg-'));
+    const dir = mkTestTmp('rtp-neg-');
     const copy = path.join(dir, 'runtime-paths.js');
     fs.writeFileSync(copy, mutate(c));
     const r = run(copy);

@@ -2125,7 +2125,7 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
 # Stream 2 is empty only for a queue this could not read; the caller turns that into the
 # queue_unreadable reason rather than reporting a seat with no tickets.
 seat_queue_rows() {
-  local queue_file="" reasons_err="" rows_rc=0
+  local queue_file="" reasons_err="" rows_rc=0 seat_repo="${3:-}"
   queue_file="$(refill_json_spill seat-queue "$1")" || return 1
   refill_json_ensure || return 1
   reasons_err="$REFILL_JSON_DIR/seat-queue-reasons"
@@ -2138,7 +2138,9 @@ seat_queue_rows() {
       // Both dispatch-refill.sh entries read the same module, so one snapshot cannot be
       // startable here and skipped there. node -e argv: [node, ...args], so argv[1] is the
       // queue JSON file, argv[2] the failures ledger, argv[3] the eligibility module,
-      // argv[4] the refill seat, argv[5] the refill defaults JSON.
+      // argv[4] the refill seat, argv[5] the refill defaults JSON. argv[10] is the seat repo
+      // root ("" when the seat has no usable repo — the unmarked scope then refuses; it
+      // never falls back to the sweep checkout).
       const { eligibilityVerdict } = require(process.argv[3]);
       // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): node reads the list file
       // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
@@ -2199,7 +2201,7 @@ seat_queue_rows() {
         try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
         catch { return { status: "unreadable" }; }
       };
-      const optinCtx = { optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+      const optinCtx = { optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id), repoRoot: process.argv[10] || "" };
       const refillSeat = process.argv[4] || "";
       let selfOpenedSkipMinutes = NaN;
       try {
@@ -2266,7 +2268,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REFILL_TASK_SHOW_DIR" "$REFILL_SWEEP_LIVE_FILE" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REFILL_TASK_SHOW_DIR" "$REFILL_SWEEP_LIVE_FILE" "$seat_repo" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"
@@ -2807,7 +2809,11 @@ sweep_seat() { # <member>
   running_scan_worktrees "$REPO_ROOT"
   if [ "$queue_ok" -eq 1 ]; then
     local rows_rc=0 state_rc=0
-    queue_rows="$(seat_queue_rows "$queue_json" "$member")" || rows_rc=$?
+    # The seat's OWN repo root for the unmarked scope — an empty seat (notes set)
+    # never borrows this sweep's own checkout: its unmarked tickets refuse.
+    local seat_repo=""
+    [ -z "$notes" ] && seat_repo="$REPO_ROOT"
+    queue_rows="$(seat_queue_rows "$queue_json" "$member" "$seat_repo")" || rows_rc=$?
     if [ "$rows_rc" -ne 0 ]; then
       refill_record_node_fail seat "node seat_queue_rows" "$rows_rc"
       queue_ok=0
@@ -2992,7 +2998,11 @@ sweep_seat() { # <member>
   else
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     local report_rows_rc=0 reason_file="" pin_rc=0
-    seat_queue_rows "$queue_json" "$member" >/dev/null || report_rows_rc=$?
+    # Same seat-repo rule as the fill pass above: a noted seat (a cap, an
+    # unreadable gateway) never borrows this sweep's checkout for its scope.
+    local report_seat_repo=""
+    [ -z "$notes" ] && report_seat_repo="$REPO_ROOT"
+    seat_queue_rows "$queue_json" "$member" "$report_seat_repo" >/dev/null || report_rows_rc=$?
     if [ "$report_rows_rc" -ne 0 ]; then
       refill_record_node_fail seat "node seat_queue_rows" "$report_rows_rc"
       queue_ok=0

@@ -27,7 +27,7 @@ function makeRepo(agentFiles) {
 }
 const LOCAL = { ANTHROPIC_MODEL: 'qwen4-a3b' };
 
-test('local seat: explicit Claude model is rewritten to inherit, other fields verbatim', () => {
+test('local seat: explicit Claude model drops the model field, other fields verbatim', () => {
   const { state, env } = baseEnv(LOCAL);
   try {
     const toolInput = { model: 'sonnet', subagent_type: 'general-purpose', prompt: 'Engine: sonnet\nDo work.' };
@@ -35,29 +35,31 @@ test('local seat: explicit Claude model is rewritten to inherit, other fields ve
     assert.equal(res.status, 0, res.stderr);
     const out = res.json.hookSpecificOutput;
     assert.notEqual(out.permissionDecision, 'deny');
-    assert.deepEqual(out.updatedInput, { ...toolInput, model: 'inherit' });
+    const { model: _m, ...rest } = toolInput;
+    assert.deepEqual(out.updatedInput, rest);
   } finally { fs.rmSync(state, { recursive: true, force: true }); }
 });
 
-test('local seat: agent frontmatter Claude model is rewritten to inherit', () => {
+test('local seat: agent frontmatter Claude model drops the model field', () => {
   const cwd = makeRepo({ 'haiku-worker': '---\nname: haiku-worker\nmodel: haiku\n---\nBody\n' });
   const { state, env } = baseEnv(LOCAL);
   try {
     const toolInput = { subagent_type: 'haiku-worker', prompt: 'Do work.' };
     const res = runGuard({ tool_name: 'Agent', cwd, tool_input: toolInput }, env);
     assert.equal(res.status, 0, res.stderr);
-    assert.deepEqual(res.json.hookSpecificOutput.updatedInput, { ...toolInput, model: 'inherit' });
+    assert.ok(!('model' in res.json.hookSpecificOutput.updatedInput));
+    assert.deepEqual(res.json.hookSpecificOutput.updatedInput, { subagent_type: 'haiku-worker', prompt: 'Do work.' });
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); }
 });
 
-test('local seat: opus without Model-Reason becomes inherit, not sonnet', () => {
+test('local seat: opus without Model-Reason drops model, not sonnet', () => {
   const { state, env } = baseEnv(LOCAL);
   try {
     const toolInput = { model: 'opus', subagent_type: 'general-purpose', prompt: 'Engine: opus\nDo work.' };
     const res = runGuard({ tool_name: 'Agent', cwd: state, tool_input: toolInput }, env);
     assert.equal(res.status, 0, res.stderr);
     assert.notEqual(res.json.hookSpecificOutput.permissionDecision, 'deny');
-    assert.equal(res.json.hookSpecificOutput.updatedInput.model, 'inherit');
+    assert.ok(!('model' in res.json.hookSpecificOutput.updatedInput));
   } finally { fs.rmSync(state, { recursive: true, force: true }); }
 });
 

@@ -6,6 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
+// Scripts under test keep their log directories under TMPDIR; give them one that goes away with this file.
+process.env.TMPDIR = mkTestTmp('dispatch-test-tmp-');
 const entry = path.join(__dirname, 'dispatch.js');
 const id = '01MAZ2KH0M8PA7RWEECFH80R8E';
 function redFileFor(f, commands) {
@@ -28,7 +31,7 @@ else
 fi
 `;
 function fixture(t, statuses = ['committed']) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
+  const root = mkTestTmp('entry-test-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (...args) => { const p = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); };
   git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
@@ -152,13 +155,13 @@ test('after the rail moves to another candidate the entry watches that worktree'
   const f = quietRail(t, `${trees}w one; w two; at one\nsleep 0.5; at two\nbusy two; done_ok`, 2000);
   assert.equal(f.calls().length, 1);
 });
-test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
+test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /沙箱須知/); assert.match(prompt, /git fetch/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
 test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });
 test('target pre-commit failure retries', t => { const f = fixture(t, ['target_precommit_failed', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
 test('--repo works when started from an unrelated directory', t => {
   const f = fixture(t);
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-elsewhere-'));
+  const elsewhere = mkTestTmp('entry-elsewhere-');
   t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
   const r = spawnSync(process.execPath, [entry, id, path.relative(elsewhere, f.brief), 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: elsewhere, env: f.env, encoding: 'utf8', timeout: 15000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -166,8 +169,23 @@ test('--repo works when started from an unrelated directory', t => {
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
 test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });
+// The swap tests assert WHICH engine is left after two reds, so they bring their own roster: one local engine family
+// plus one cloud seat. The live S chain (routing table, and the hub's model-pool dispatch_defaults) also holds other
+// local families (the llmgw gateway), which the swap rule rightly treats as different engines.
+function pinRoster(f) {
+  const table = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'routing-table.json'), 'utf8'));
+  table.local_first.switch_order = { S: ['qwen4_35b_local'] };
+  table.local_first.size_model_order = { S: ['qwen4-a3b'] };
+  table.implementer_order.tiers = [{ seats: [{ key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  f.env.AUTOPILOT_ROUTING_TABLE_PATH = path.join(f.root, 'routing-table.json');
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  // No model-pool feed or cache: its dispatch_defaults outrank the routing table.
+  f.env.AUTOPILOT_HOME = path.join(f.root, '.autopilot');
+  f.env.AUTOPILOT_FLEET_BIN = path.join(f.root, 'no-fleet');
+}
 test('two reds: third run swaps engine and brief carries both previous outputs', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed', 'verify_failed']);
+  pinRoster(f);
   fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, tailRail);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
@@ -218,6 +236,7 @@ test('different acceptance commands count separately', t => {
 });
 test('two reds with every candidate used exits 2 without dispatching', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed']);
+  pinRoster(f);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'codex:gpt-6.1-terra').status, 1);
   const r3 = f.run('--engine', 'local:qwen4-a3b');
@@ -591,3 +610,24 @@ test('logs that cannot be copied out stay in the scratch directory, and log_dir 
   assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), 'the only attempt log was deleted');
   assert.match(r.stderr, /紀錄搬不出去/);
 });
+
+// Fleet-Task 01MASSMV6GZ231ZP3GB69SF3RZ: the size may be left out — task book, then the
+// ticket, else "unknown" with one line; never a reason not to dispatch.
+for (const [name, header, ticket, want] of [
+  ['the task book header', 'Engine: x | Size: m\n', 'exit 1', 'M'],
+  ['the ticket', '', `printf '{\\n  "size": "L"\\n}\\n'`, 'L'],
+  ['nothing', '', 'exit 1', null],
+]) {
+  test(`size left out is filled from ${name}`, t => {
+    const f = fixture(t);
+    fs.writeFileSync(f.brief, header + fs.readFileSync(f.brief, 'utf8'));
+    const bin = path.join(f.root, 'fleet');
+    fs.writeFileSync(bin, `#!/bin/bash\n${ticket}\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [entry, id, f.brief, '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, FLEET_BIN: bin }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(f.calls().length, 1);
+    if (want) assert.match(f.calls()[0], new RegExp(`--size ${want} `));
+    else assert.doesNotMatch(f.calls()[0], /--size/);
+    assert.equal(/記為 unknown/.test(r.stdout), want === null, r.stdout);
+  });
+}

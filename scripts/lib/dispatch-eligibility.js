@@ -32,9 +32,13 @@
 // `extra` carries exactly what the callers' output formats need: `state` for
 // state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
 // `detail` for no_refill_optin (the WHY: refill_ok_unmarked / refill_ok_false /
-// refill_ok_non_boolean / refill_optin_unavailable), `detail` for human_only (WHICH of the
-// three human-only classes matched: display_or_clock / branch_or_worktree_delete /
-// hetero_offload_title — Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174), and
+// refill_ok_non_boolean / refill_optin_unavailable, plus the unmarked-only scope's
+// unmarked_size / unmarked_repo / unmarked_seat_progress refusals — Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C),
+// `detail` for human_only (WHICH class matched: the three human-only classes
+// display_or_clock / branch_or_worktree_delete / hetero_offload_title —
+// Fleet-Task 01MB427QRVKEHJ0GDN8M23Z174 — plus, on UNMARKED rows only, the five
+// unmarked-only categories guard_change / operator_or_pm_ruling /
+// permission_or_consent / token_or_login / data_delete), and
 // `skip` (the raw refillPickSkip object) for formatters that render from it.
 // The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
 // through for the self-opened window. The module also hosts readFleetApprovals() at the
@@ -119,6 +123,25 @@ function waitIdle(row, c) {
 }
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
 const { nonAutoDispatchKind, refillMark, isAutoOpenDenied, shownRefillOkDenied, normalizeShowRow } = require(path.join(libDir, 'refill-optin.js'))
+
+// The seat repo name for the unmarked-only auto-open scope (Fleet-Task
+// 01MATKAC9X5G9PBB9PMWDXQ44C): the caller's repo root resolved through
+// dispatch-config's resolveRepo with an EMPTY env object, so an AUTOPILOT_REPO
+// in the process environment cannot ride in. Empty string when the root is
+// absent or the resolution fails — an unmarked ticket on a seat with no
+// resolvable repo refuses (repo_not_open), it never widens the scope.
+const seatRepoCache = new Map() // one git read per root per process, not per queue row
+function unmarkedSeatRepo(repoRoot) {
+  if (!repoRoot) return ''
+  const root = String(repoRoot)
+  if (!seatRepoCache.has(root)) {
+    try {
+      const { resolveRepo } = require(path.join(libDir, 'dispatch-config.js'))
+      seatRepoCache.set(root, String(resolveRepo({}, root) || ''))
+    } catch { return '' }
+  }
+  return seatRepoCache.get(root)
+}
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -242,11 +265,18 @@ function eligibilityVerdict(row, ctx) {
       try { c.approvals(effRow) } catch {}
     }
     // THE one non-auto-dispatch judgment (refill-optin.js nonAutoDispatchKind): the
-    // live_service keywords and the three human-only classes (display card / processor
+    // live_service keywords and the human-only classes (display card / processor
     // clock, branch / worktree delete, `hetero offload` title) come out of the SAME call —
     // no second check. The kind rides on `detail` so the operator sees which one refused.
-    const refusalKind = nonAutoDispatchKind(row, shown)
+    // An UNMARKED row also carries the unmarked-only scope as the third argument
+    // (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): after the existing checks pass, the five
+    // unmarked categories, then seat-written progress, size and repo; a marked ('in') row never enters it.
+    const unmarkedScope = mark === 'unmarked' ? { seatRepo: unmarkedSeatRepo(c.repoRoot) } : null
+    const refusalKind = nonAutoDispatchKind(row, shown, unmarkedScope)
     if (refusalKind === 'live_service') return { ok: false, reason: 'live_service' }
+    if (refusalKind === 'seat_progress') return { ok: false, reason: 'no_refill_optin', detail: 'unmarked_seat_progress' }
+    if (refusalKind === 'size_not_small') return { ok: false, reason: 'no_refill_optin', detail: 'unmarked_size' }
+    if (refusalKind === 'repo_not_open') return { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' }
     if (refusalKind) return { ok: false, reason: 'human_only', detail: refusalKind }
   }
   return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }

@@ -693,6 +693,12 @@
 # When the base worktree cannot be created, or the base run does not exit
 # normally, baseline is still recorded with base_rc null, base_reds [],
 # new_reds equal to tip_reds, accepted false, and a short error string.
+# "Not verified" versus tested: beside tip_verify the result JSON (and the run manifest,
+# and dispatch-status) carries "verify_verdict": { "kind": "tested"|"syntax_only"|
+# "not_verified", "cause", "count", "text" }, absent on a real failure. cause "not_run"
+# (tests were wanted and did not start: nested bwrap refused, isolation failed, missing
+# program) is the only one an offload ctl does not accept. A ctl gate pass carries no
+# verdict (the gate host returns only an rc).
 # Result JSON, when this path runs:
 #   "tip_verify": { "status": "pass"|"fail"|"timeout", "commit": "<sha>",
 #     "source": "flag"|"brief"|"repo_config",

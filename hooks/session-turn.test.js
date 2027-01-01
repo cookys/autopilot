@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 const ROOT = process.env.TURN_HOOKS_ROOT || path.join(__dirname, '..');
 const ATTN = path.join(ROOT, 'hooks', 'awaiting-owner.js');
@@ -22,9 +23,9 @@ const SID = 'turn-sid-0001';
 
 function mkEnv(extra = {}) {
   const base = fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir();
-  const live = fs.mkdtempSync(path.join(base, 'turn-live-'));
+  const live = mkTestTmp('turn-live-', base);
   fs.chmodSync(live, 0o700);
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-home-'));
+  const home = mkTestTmp('turn-home-');
   return {
     live,
     home,

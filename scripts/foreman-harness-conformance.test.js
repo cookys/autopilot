@@ -4,6 +4,7 @@
 'use strict';
 
 // Never touch the real ~/.autopilot: the durable evidence log goes to a temp dir.
+require('./lib/test-tmp').isolateTmp('fhc-');
 const fs = require('fs');
 const os = require('os');
 process.env.AUTOPILOT_FOREMAN_EVIDENCE_DIR = fs.mkdtempSync(require('path').join(os.tmpdir(), 'foreman-evidence-test-'));

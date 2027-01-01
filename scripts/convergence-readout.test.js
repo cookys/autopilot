@@ -5,13 +5,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'convergence-readout.js');
 
 // A temp dir per test: HOME sandbox (the default state path lives under $HOME/.autopilot),
 // TMPDIR for the fleet stdout temp file, and the state file passed explicitly.
 function sandbox(label) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `conv-${label}-`));
+  const dir = mkTestTmp(`conv-${label}-`);
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   return { dir, home, state: path.join(home, 'state', 'convergence-readout.json'), tmp: dir };

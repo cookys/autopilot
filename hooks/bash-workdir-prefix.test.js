@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('bwp-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

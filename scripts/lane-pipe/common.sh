@@ -14,7 +14,23 @@ AP=${AP:-$(cd "$BIN/../.." && pwd -P)}
 SESSION=${SESSION:-${FLEET_SESSION:-${AUTOPILOT_SESSION:-}}}
 BASE=${BASE:-origin/develop}
 LANE_TARGET=${LANE_TARGET:-16}
-MODEL=${MODEL:-qwen4-a3b}
+# MODEL from the environment or the config file stands as-is. Otherwise the default local
+# seat comes from the model table (model-pool.js local-seat); the literal below is ONLY used
+# when the table is unreadable (builtin). A readable table with no local seat leaves MODEL
+# empty, and launch.sh / install.sh refuse to dispatch without a model.
+# Called by the entry points that need MODEL, never at load: a model-table read asks fleet.
+lane_pipe_default_model() {
+  if [ -z "${MODEL:-}" ]; then
+    _lane_model_seat="$(node "$AP/scripts/lib/model-pool.js" local-seat 2>/dev/null)" || _lane_model_seat="builtin"
+    case "$_lane_model_seat" in
+      none) MODEL="" ;;
+      table*) MODEL="$(printf '%s' "$_lane_model_seat" | awk -F'\t' '{print $2}')" ;;
+      *) MODEL="qwen4-a3b" ;; # 只在模型表讀不到時用
+    esac
+    unset _lane_model_seat
+  fi
+  export MODEL
+}
 TERRA_MODEL=${TERRA_MODEL:-gpt-6.1-terra}
 REVIEWERS=${REVIEWERS:-codex:$TERRA_MODEL,agy:gemini-4-neon-high}
 LIVE_PIN=${LIVE_PIN:-$HOME/.local/share/fleet/current}

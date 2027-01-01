@@ -15,6 +15,7 @@
 // deliberately UNSEEDED (a fixed 16-case enumeration), unlike consult's
 // seeded corpus, so the mock candidate needs no seed at all to regenerate
 // it — it just requires the same generator module directly.
+require('./lib/test-tmp').isolateTmp('eqd-');
 
 const assert = require('assert');
 const crypto = require('crypto');

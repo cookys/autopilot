@@ -7,6 +7,7 @@
 //     hooks/lib/rolling-input.js (the cap constant).
 //   - 1200-B model cap: a mutated scripts/lib/compaction-handoff.js (INJECT_NOTE_CAP_BYTES).
 //   - fitCompactBytes: a neutered copy of hooks/session-start.js.
+require('../../scripts/lib/test-tmp').isolateTmp('ssic-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

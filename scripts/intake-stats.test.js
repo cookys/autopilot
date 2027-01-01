@@ -29,6 +29,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'intake-stats.js');
 const TASK_A = '01M9QPJQM1JGF05B7GGF2VV2PF'; // passed first round, handed in
@@ -41,7 +42,7 @@ const TASK_G = '01M9QPJQM1JGF05B7GGF2VV2Q5'; // only untimed lines: excluded fro
 const TODAY = new Date().toISOString().slice(0, 10);
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'intake-stats-test-'));
+  return mkTestTmp('intake-stats-test-');
 }
 
 function testEnv(dir) {

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # scripts/cap-output.test.sh — cap-output.sh: truncation, full file, grep, exit.
 set -uo pipefail
+
+# Everything this file allocates goes under one scratch root that is removed on exit.
+SCRATCH_ROOT="$(mktemp -d)" || exit 1
+RM_BIN="$(command -v rm)"  # resolved now: a case below may narrow PATH
+trap '"$RM_BIN" -rf "$SCRATCH_ROOT"' EXIT
+export TMPDIR="$SCRATCH_ROOT"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CAP="$REPO_ROOT/scripts/cap-output.sh"
 export TMPDIR="${TMPDIR:-/tmp}"

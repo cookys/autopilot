@@ -1,6 +1,7 @@
 'use strict';
 // F8 (r8 loop g1): a breaker probe cut at its 500 ms cap must reopen the breaker soft, not hard: a slow but alive hub
 // (answers in ~800 ms) would otherwise be locked out for good by decision-recall / fleet-task-ref probes.
+require('./test-tmp').isolateTmp('pcs-');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

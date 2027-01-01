@@ -266,6 +266,7 @@ const pushControl = ${JSON.stringify(pushControl)};
 const legacyIntake = ${JSON.stringify(legacyIntake)};
 const digestLock = ${JSON.stringify(opts.digestLock === true)};
 const keptDoc = ${JSON.stringify(opts.keptDoc || null)};
+const verdictDoc = ${JSON.stringify(opts.verdict || null)};
 const resultError = ${JSON.stringify(resultError)};
 const resultErrorNull = ${JSON.stringify(resultErrorNull)};
 const resultErrorMissing = ${JSON.stringify(resultErrorMissing)};
@@ -501,6 +502,7 @@ if (args[0] === 'dispatch') {
       });
     }
     if (refused && resultError) doc.error = resultError;
+    if (verdictDoc) doc.verify_verdict = verdictDoc;
     if (resultErrorNull) doc.error = null;
     if (resultErrorMissing) delete doc.error;
     // Bundle modes: the executor ships the candidate as a fleet bundle instead of
@@ -4794,3 +4796,36 @@ test('intake: run on a task that is not an offload, it refuses and leaves that t
   assert.strictEqual(state, 'running');
   assert.match(comments.map((c) => c.text).join('\n'), /^offload-intake declined: .*\n\[dispatch:offload-intake\] - declined sha=- log=-$/);
 });
+
+// Verification that never ran is not collected; every other outcome is, as before
+// (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E). `oldintake` cases send no verify_verdict.
+const HELD_TICKET = '01M0FF40ADTESTTASK0000000R';
+for (const c of [
+  { name: 'not-run', status: 'verify_env_error', held: true,
+    verdict: { kind: 'not_verified', cause: 'not_run', text: '沒驗到：bwrap: refused' }, error: '沒驗到：bwrap: refused; kept',
+    want: /沒驗到：bwrap: refused，要人補跑/ },
+  { name: 'oldintake-env', status: 'verify_env_error', held: true, error: 'env problem: bwrap refused; kept',
+    want: /沒驗到：env problem: bwrap refused，要人補跑/ },
+  { name: 'failed', status: 'verify_failed', held: false, error: 'tip verification failed' },
+  { name: 'inconclusive', status: 'verify_inconclusive', held: false, error: 'base red',
+    verdict: { kind: 'not_verified', cause: 'inconclusive', text: '沒驗到：base red' } },
+  { name: 'syntax-only', status: 'committed', held: false,
+    verdict: { kind: 'syntax_only', cause: null, text: '只查了語法' }, want: /reason=只查了語法/ },
+]) {
+  test(`offload verify verdict ${c.name}: ${c.held ? 'child left for a person' : 'child collected'}`, { timeout: 90000 }, () => {
+    const dir = mk(`offload-vv-${c.name}-`);
+    const fx = setupFixture(dir, {
+      target: 'ns/build/courier', pollInterval: 1, receiptStatus: c.status, verdict: c.verdict || null,
+      executor: c.status === 'committed' ? 'ok' : 'refused', resultError: c.error || null,
+    });
+    fx.env.AUTOPILOT_TICKET_LOCK_DIR = path.join(dir, 'ticket-locks');
+    const { res, parsed } = dispatch(fx.cloneRepo, fx.env, `feat/offload-vv-${c.name}`, { fleetTask: HELD_TICKET });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.ok(parsed && parsed.status === c.status, combined);
+    assert.strictEqual(res.status, c.status === 'committed' ? 0 : 1, combined);
+    const calls = fs.readFileSync(fx.w.calls, 'utf8');
+    assert.strictEqual(/^task accept /m.test(calls), !c.held, calls);
+    assert.strictEqual(calls.includes('要人補跑（子單'), c.held, calls);
+    if (c.want) assert.match(calls, c.want, calls);
+  });
+}

@@ -11,6 +11,7 @@ isolateTmp('xp-');
 
 const CLI = path.resolve(__dirname, '../tools/release/export-public.js');
 const { classify } = require(CLI);
+const { mkTestTmp } = require('../scripts/lib/test-tmp');
 
 function run(args) {
   const r = spawnSync('node', [CLI, ...args], { encoding: 'utf8' });
@@ -26,7 +27,7 @@ function walk(dir, base = dir, acc = []) {
 }
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xp-fix-'));
+  const root = mkTestTmp('xp-fix-');
   const repo = path.join(root, 'repo');
   const files = {
     'README.md': 'r', 'LICENSE': 'l', 'plugin.json': '{}', 'CHANGELOG.md': 'c',

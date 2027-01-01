@@ -6,13 +6,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { mkTestTmp } = require('./test-tmp');
 
 const LIB = path.join(__dirname, 'fleet-hub-breaker.js');
 const CACHE = path.join(__dirname, 'fleet-read-cache.js');
 const TASK = path.join(__dirname, 'fleet-task.js');
 
 function sandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-'));
+  const root = mkTestTmp('hub-breaker-');
   const live = path.join(root, 'live');
   const calls = path.join(root, 'calls.log');
   const mode = path.join(root, 'mode');
@@ -193,7 +194,7 @@ process.stdout.write(JSON.stringify(cachedFleetRead(['tasks','--all','--json'], 
 
 // Review 01M95135PP 🟡: the shared-tmpdir fallback must refuse a directory another uid could have planted.
 test('tmpdir fallback refuses a group/other-writable state dir', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-base-'));
+  const root = mkTestTmp('hub-breaker-base-');
   const env = { PATH: process.env.PATH, TMPDIR: root };
   const code = `const os=require('os');process.env.TMPDIR=${JSON.stringify(root)};const {stateBase}=require(${JSON.stringify(LIB)});try{process.stdout.write(stateBase({}))}catch(e){process.stdout.write('THROW')}`;
   const ok = spawnSync(process.execPath, ['-e', code], { env, encoding: 'utf8' }).stdout;
@@ -218,7 +219,7 @@ test('identity invalidate(sid) clears an entry cached under a different bin path
 // Review 01M95135PP 🟡: with the default bare `fleet`, the probe cache must key on the resolved binary so a fleet
 // upgrade (new mtime/size) is re-probed instead of serving the old verdict for 10 min.
 test('fleet-decision probe cache re-probes after the bare-name fleet binary changes', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-dec-'));
+  const root = mkTestTmp('hub-breaker-dec-');
   const binDir = path.join(root, 'bin'); fs.mkdirSync(binDir);
   const fleet = path.join(binDir, 'fleet');
   fs.writeFileSync(fleet, '#!/bin/sh\nprintf "usage:\\n  fleet send\\n"\n', { mode: 0o755 });
@@ -232,7 +233,7 @@ test('fleet-decision probe cache re-probes after the bare-name fleet binary chan
 });
 
 test('release() unlinks the probe lock only for a probe guard', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-breaker-rel-'));
+  const root = mkTestTmp('hub-breaker-rel-');
   const env = { ...process.env, AUTOPILOT_LIVE_DIR: root };
   delete env.AUTOPILOT_HUB_BREAKER;
   const b = require(LIB);

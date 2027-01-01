@@ -370,7 +370,7 @@ run_case tvc-missing \
   --verify-cmd "'/opt/no such dir/bin/spaced'"
 assert_eq "$EXIT" "0" "missing programs: exits 0"
 assert_eq "$(jget "$J" status)" "verify_env_error" "missing programs: verify_env_error"
-assert_contains "$(jget "$J" error)" "環境問題，測試沒跑起來：找不到程式：batsx" "missing programs: the error names the first command's missing program"
+assert_contains "$(jget "$J" error)" "沒驗到：找不到程式：batsx" "missing programs: the error names the first command's missing program"
 assert_eq "$(jget "$J" tip_verify.commands.1.baseline.missing_program)" "no-such-prog-batsx" "a single missing program is listed alone"
 assert_eq "$(jget "$J" tip_verify.commands.3.baseline.missing_program)" "ignored-probe、/opt/no-such-dir/bin/after-bare" "an ignored probe and the path after it are both listed"
 assert_eq "$(jget "$J" tip_verify.commands.4.baseline.missing_program)" "missing-runner、./reports/result.xml" "the runner stays listed next to a missing redirection target"

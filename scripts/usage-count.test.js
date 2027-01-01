@@ -7,9 +7,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const CLI = path.join(__dirname, 'usage-count.js');
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'usagecount-'));
+const mk = () => mkTestTmp('usagecount-');
 const NOW = Date.UTC(2026, 11, 9, 12, 0, 0);
 const iso = (daysAgo) => new Date(NOW - daysAgo * 86400000).toISOString();
 const sec = (daysAgo) => Math.floor((NOW - daysAgo * 86400000) / 1000);

@@ -1,6 +1,7 @@
 'use strict';
 // PM 01MB05PFWH: the MiniMax/Kimi limit holds on every dispatch path, not only dispatch.js;
 // an engine that could not start does not use up one of the three attempts.
+require('../lib/test-tmp').isolateTmp('iclp-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

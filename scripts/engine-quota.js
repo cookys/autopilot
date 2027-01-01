@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { manifestDir } = require('./dispatch-status');
+const { engineReadings } = require('./lib/quota-table');
 
 // Team-wide parallel cap for each local implementer engine. PM ruling 01M9D5B5.
 const LOCAL_CAP = 14;
@@ -210,6 +211,20 @@ function entryFor(data, engine) {
   return null;
 }
 
+// A live table carries one `kind: "harness"` row per courier and account; take the reading
+// lib/quota-table.js takes, not whichever row happens to come first. Null when the table has no
+// such row for the engine (seat rows or the object form: entryFor/quotaFromEntry answer).
+function quotaFromReading(reading) {
+  if (!reading) return null;
+  return {
+    used_7d: reading.used_pct,
+    used_5h: reading.five_hour ? reading.five_hour.used_pct : null,
+    reset_at: isoFromMs(reading.reset_ms),
+    observed_at: isoFromMs(reading.last_read_ms),
+    stale: reading.stale,
+  };
+}
+
 function readFleet(opts) {
   if (opts.fleetJson) {
     try {
@@ -259,9 +274,10 @@ function blank(engine) {
 }
 
 function buildRows(opts) {
-  const dir = opts.dir || manifestDir(process.env);
+  const dir = opts.dir || manifestDir();
   const counted = countRunning(dir);
   const fleet = readFleet(opts);
+  const readings = fleet.ok && Array.isArray(fleet.data) ? engineReadings(fleet.data) : new Map();
   const rows = ENGINES.map((engine) => {
     const row = blank(engine);
     if (counted.counts) row.running = counted.counts[engine];
@@ -274,12 +290,14 @@ function buildRows(opts) {
     } else if (!fleet.ok) {
       row.note = fleet.error;
     } else {
-      const q = quotaFromEntry(entryFor(fleet.data, engine));
+      const q = quotaFromReading(readings.get(engine)) || quotaFromEntry(entryFor(fleet.data, engine));
       row.used_7d = q.used_7d;
       row.used_5h = q.used_5h;
       row.reset_at = q.reset_at;
       row.observed_at = q.observed_at;
       row.source = FLEET_SOURCE;
+      if (q.stale) row.note = 'stale reading';
+      else if (q.used_7d === null && q.used_5h === null) row.note = 'no reading in the fleet table';
     }
     if (counted.error && (engine === 'glm_local' || engine === 'qwen_local' || engine === 'minimax')) {
       row.note = `ledger unreadable: ${counted.error}`;

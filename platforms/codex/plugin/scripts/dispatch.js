@@ -11,7 +11,7 @@ const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
-const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
+const help = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -29,8 +29,20 @@ function parse(args) {
     } else if (a.startsWith('-')) throw Error(`未知參數 ${a}`);
     else positional.push(a);
   }
-  if (positional.length !== 3) throw Error('需要三個位置參數');
+  if (positional.length < 2 || positional.length > 3) throw Error('需要單號、任務書，大小可省');
   return { id: positional[0], brief: positional[1], size: positional[2], ...options };
+}
+// No size given: the task book's header line ("Size: M", alone or in a "a | b" header),
+// then the task ticket, else "unknown" with one line — never a reason not to dispatch.
+function fillSize(id, text) {
+  const head = text.split(/\r?\n/).slice(0, 8).join('\n');
+  const named = head.match(/(?:^|\|)[ \t]*Size[ \t]*:[ \t]*(XS|S_compile|S|M|L|XL)[ \t]*(?:\||$)/im)?.[1].toUpperCase().replace('S_COMPILE', 'S_compile');
+  if (named) return named;
+  const r = run(process.execPath, [path.join(__dirname, 'lib', 'dispatch-task-size.js'), id], { timeout: 8000 });
+  const ticket = r.status === 0 ? String(r.stdout || '').trim() : '';
+  if (sizes.includes(ticket)) return ticket;
+  console.log('提醒：任務書和任務單都沒寫大小，記為 unknown（選引擎當 S）');
+  return 'unknown';
 }
 function acceptance(text) {
   const section = text.match(/^##\s+Acceptance\s*\r?\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im);
@@ -175,12 +187,18 @@ function engineNames(o, repo) {
   const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
   const ctx = { seat, repo: repoName, poolDoc };
   const get = key => config.effectiveItem(key, ctx)?.value;
-  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`);
-  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(o.size, routing.load());
+  const size = o.size === 'unknown' ? 'S' : o.size;
+  let names = get(`engine_by_repo.${repoName}.${size}`) || get(`engine_by_size.${size}`);
+  if (!names || !names.length) names = require('./lib/local-impl-slot').switchChainForSize(size, routing.load());
   names = Array.isArray(names) ? [...names] : [names];
   names.push(...require('./lib/implementer-order').orderedSeats().map(s => `${s.runner}:${s.model}`));
-  // --engine picks who goes first; the table still backs it up when it is down.
-  return o.engine ? [o.engine, ...names] : names;
+  // main orders this chain against the route table (routeChoice) and --engine.
+  return names;
+}
+// The hub engine-reroute table's choice for this size: { engines, source: 'override'|'default'|'fallback', … }.
+function routeChoice(o) {
+  const rt = require('./lib/route-table');
+  return rt.lookup(rt.implRole(o.size), { env: process.env });
 }
 // Two names can resolve to one engine; retrying it again is not a fallback.
 function distinct(list) { return [...new Map(list.map(e => [`${e.runner}:${e.model}`, e])).values()]; }
@@ -295,7 +313,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   if (engine.local) args.push('--sandbox', 'bwrap');
   if (engine.endpoint) args.push('--endpoint', engine.endpoint);
   if (engine.effort) args.push('--effort', engine.effort);
-  args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
+  args.push('--model', engine.model, '--fleet-task', o.id, ...(o.size === 'unknown' ? [] : ['--size', o.size]), '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
   fleet('start', engine, o, childName);
   // Private to this attempt (the log directory is a 0700 mkdtemp). Only the rail learns the path and
   // writes there which manifest is current and what the local worktree cannot show: the run was
@@ -398,7 +416,7 @@ function startAutoReview(o, repo, base, usedBranch, last) {
     }
   } catch {}
 }
-async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
+async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes) {
   const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
   const branch = `lane/${name}`;
@@ -430,7 +448,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
   // One prompt file per attempt (01MB34Q1 item 1): when the previous attempt failed
   // with a retryable status, the next engine's question carries the previous reason
   // verbatim, so the redispatch is not blind.
-  const basePrompt = text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n';
+  const basePrompt = text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄唯讀、不能 git add / git commit 是正常的：改好檔就好，外面會代你提交。不要因此停下，分段提交的要求也一樣。\n- 任務書要求 git fetch、git pull 或其他要連網的更新，沙箱裡做不到就跳過：以工作樹目前的 HEAD 為底版照樣改、照樣交件，不要因此停下或回 NO_OP。\n- /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n';
   const attempts = [];
   const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON', 'precondition_failed', 'boundary_rejected'];
   const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
@@ -487,14 +505,19 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath) {
     reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
     startAutoReview(o, repo, base, usedBranch, last);
   }
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
+  // The ledger line: what the table said, except when the table pointed elsewhere and the run
+  // landed on an engine the table never listed.
+  const rt = require('./lib/route-table');
+  let modelSource = rt.describe(rtRes || {});
+  if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
   let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${help}`); return 2; }
   const problems = [];
   if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(o.id)) problems.push('單號格式錯誤 — 使用 26 碼 ULID');
-  if (!sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
+  if (o.size !== undefined && !sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
   let text = ''; try { text = fs.readFileSync(path.resolve(o.brief), 'utf8'); } catch { problems.push('任務書讀不到 — 提供可讀檔案'); }
   const repo = path.resolve(o.repo || git(process.cwd(), 'rev-parse', '--show-toplevel').stdout?.trim() || process.cwd());
   if (git(repo, 'remote', 'get-url', 'origin').status === 0 && run('git', ['-C', repo, 'fetch', '-q', 'origin'], { timeout: 10000 }).status !== 0) console.log('警告：無法 fetch origin');
@@ -502,10 +525,40 @@ async function main() {
   if (git(repo, 'rev-parse', '--verify', `${base}^{commit}`).status !== 0) problems.push(`在 ${repo} 找不到提交 ${base} — 用 --repo 指到含它的 repo，或改 --base`);
   else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
+  if (o.size === undefined) o.size = fillSize(o.id, text);
   const commands = acceptance(text);
   let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
-  let engines = []; try { engines = distinct(engineNames(o, repo).map(resolveEngine)).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  const rt = require('./lib/route-table');
+  const rtRes = routeChoice(o);
+  (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
+  let engines = [];
+  try {
+    const tableNames = rtRes.engines.map(e => `${e.runner}:${e.model}`);
+    const isTable = new Set(tableNames);
+    const chain = engineNames(o, repo);
+    let names;
+    if (rtRes.source === 'fallback') names = o.engine ? [o.engine, ...chain] : [...chain];
+    else if (rtRes.source === 'default') names = [...(o.engine ? [o.engine] : []), ...tableNames, ...chain];
+    else if (!o.engine) names = [...tableNames, ...chain];
+    else {
+      // A brief that argues for the chosen engine (Engine-Reason line) keeps --engine first;
+      // otherwise the table wins and --engine backs it up.
+      const line = text.split(/\r?\n/).find(l => /^Engine-Reason:\s*\S/.test(l));
+      if (line) { console.log(`改派被 --engine 蓋過：${line}`); names = [o.engine, ...tableNames, ...chain]; }
+      else names = [...tableNames, o.engine, ...chain];
+    }
+    // A table name that does not resolve (e.g. local:<model> without an endpoint) is skipped
+    // with a warning and the run goes on; every other name keeps the fail-closed throw.
+    const resolved = [], resolvedNames = [];
+    for (const n of names) {
+      try { resolved.push(resolveEngine(n)); resolvedNames.push(n); }
+      catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
+    }
+    rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
+    // Table engines still pass the same data-class filter and availability probe as the chain.
+    engines = distinct(resolved).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
+  } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
   for (const p of problems) console.log(p);
@@ -536,6 +589,6 @@ async function main() {
     console.log(`主 checkout 有未提交變更（${dirtyPaths} 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工`);
     if (process.env.AUTOPILOT_CLONE_POOL_CONFIG && process.env.AUTOPILOT_CLONE_POOL_NAME) console.log('clone-pool 已啟用（AUTOPILOT_CLONE_POOL_CONFIG＋AUTOPILOT_CLONE_POOL_NAME 皆設定）：派工借用固定副本');
   }
-  return dispatch(o, repo, base, text, engines, redFile, path.resolve(o.brief));
+  return dispatch(o, repo, base, text, engines, redFile, path.resolve(o.brief), rtRes);
 }
 main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

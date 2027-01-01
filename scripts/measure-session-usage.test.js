@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'measure-session-usage.js');
 const SENTINEL = 'SECRET-SENTINEL-9f27-do-not-print';
@@ -28,7 +29,7 @@ function run(args) {
 }
 
 test('first usage call after the last compact_boundary, deduped by message id, content never printed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, [
     assistant('m0', 'old-model', '2026-12-29T00:00:00Z', 999, 999, 999),
@@ -54,7 +55,7 @@ test('first usage call after the last compact_boundary, deduped by message id, c
 });
 
 test('a later boundary resets the search', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, [
     boundary('2026-12-29T00:01:00Z'),
@@ -71,7 +72,7 @@ test('a later boundary resets the search', () => {
 });
 
 test('directory argument picks the newest top-level jsonl', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const old = path.join(dir, 'old.jsonl');
   const fresh = path.join(dir, 'fresh.jsonl');
   fs.writeFileSync(old, [boundary('t'), assistant('o', 'old', 't', 1, 2, 3), ''].join('\n'));
@@ -85,7 +86,7 @@ test('directory argument picks the newest top-level jsonl', () => {
 });
 
 test('no compact_boundary takes the first assistant call with usage', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 'fresh.jsonl');
   fs.writeFileSync(file, [
     assistant('m1', 'early-model', '2026-12-30T00:01:00Z', 4, 5, 6),
@@ -107,7 +108,7 @@ test('no compact_boundary takes the first assistant call with usage', () => {
 });
 
 test('no boundary with usage exits 0; no usage, boundary-without-call, flags and missing input exit 2 without printing content', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const noBoundary = path.join(dir, 'nb.jsonl');
   fs.writeFileSync(noBoundary, [
     assistant('a', 'first-model', '2026-12-30T00:01:00Z', 2, 3, 4),
@@ -141,7 +142,7 @@ test('no boundary with usage exits 0; no usage, boundary-without-call, flags and
 test('a multi-byte character straddling the 1 MiB chunk boundary is decoded intact', () => {
   const CHUNK = 1024 * 1024;
   for (const firstByteOffset of [CHUNK - 1, CHUNK - 2]) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+    const dir = mkTestTmp('measure-usage-');
     const file = path.join(dir, 's.jsonl');
     const firstLine = boundary('2026-12-29T00:01:00Z');
     const hit = assistant('m1', '邊界模型', '2026-12-29T00:02:00Z', 10, 20, 30);
@@ -161,7 +162,7 @@ test('a multi-byte character straddling the 1 MiB chunk boundary is decoded inta
 });
 
 test('a last line without a trailing newline is still processed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, boundary('2026-12-29T00:01:00Z') + '\n' + assistant('m1', 'tail-model', '2026-12-29T00:02:00Z', 10, 20, 30));
   const r = run([file]);
@@ -173,7 +174,7 @@ test('a last line without a trailing newline is still processed', () => {
 });
 
 test('the file is read in chunks, never with fs.readFileSync', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, [
     boundary('2026-12-30T00:01:00Z'),
@@ -203,7 +204,7 @@ test('the file is read in chunks, never with fs.readFileSync', () => {
 });
 
 test('a missing file keeps the original error message and exit code', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const missing = path.join(dir, 'missing.jsonl');
   const r = run([missing]);
   assert.equal(r.status, 2);
@@ -212,7 +213,7 @@ test('a missing file keeps the original error message and exit code', () => {
 });
 
 test('a read error after a successful open exits 2 with "cannot read", not a crash', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-usage-'));
+  const dir = mkTestTmp('measure-usage-');
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, `${assistant('m1', 'x-model', '2026-12-30T00:02:00Z', 1, 2, 3)}\n`);
   const preload = path.join(dir, 'eio-readsync.js');

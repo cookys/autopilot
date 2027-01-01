@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const BIN = path.join(__dirname, '..', 'bin', 'autopilot.js');
-function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'when-test-')); }
+function tmp() { return mkTestTmp('when-test-'); }
 function run(args, opts = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, 'when', ...args], {

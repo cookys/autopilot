@@ -2,6 +2,7 @@
 // codex-login-renew.test.js — all clocks, sleeps and codex runs are fakes;
 // the real codex is never invoked. JWT fixtures are built at runtime with
 // obviously fake values.
+require('./test-tmp').isolateTmp('clr-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

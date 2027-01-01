@@ -1,5 +1,6 @@
 'use strict';
 // R8 code loop g1 (Fleet-Task 01M950229DH5GA5E02NDRJ44C9): breaker probe handling and Stop pre-whoami.
+require('../scripts/lib/test-tmp').isolateTmp('rlg-');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

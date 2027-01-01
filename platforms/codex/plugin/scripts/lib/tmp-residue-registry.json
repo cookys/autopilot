@@ -10,6 +10,13 @@
    "reason": "fixture roots for the next-evidence-due rail test; removed by test.after (age-sweep fallback only)."
   },
   {
+   "pattern": "seat-repo-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/dispatch-eligibility.test.js",
+   "retention_days": 1,
+   "reason": "mkdtemp seat-repo fixtures for the unmarked auto-open scope test; removed by the test's after hook (age-sweep fallback only)."
+  },
+  {
    "pattern": "dispatch-hetero-digest-err-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

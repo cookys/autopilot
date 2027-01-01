@@ -4,7 +4,9 @@
 //  (2) those branches save the pre-existing TERM/INT/HUP traps and restore them
 //      after `wait`, instead of `trap -` resetting them to default;
 //  (3) claude-account.js installs signal forwarding BEFORE spawning the child, so
-//      a signal landing in the spawn->handler window still reaches the child.
+//      a signal landing in the spawn->handler window still reaches the child;
+//  (4) a TERM-ignoring engine child is SIGKILLed by _dr_stop_child's grace
+//      escalation and reports 137 (128+SIGKILL) to the caller's wait.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -69,4 +71,26 @@ test('claude-account.js installs signal forwarding before spawning the child', (
     const fwdAt = ACCOUNT.indexOf('installSignalForwarding(', start);
     assert.ok(fwdAt !== -1 && fwdAt < spawnAt, `${fn}: forwarding must be installed before spawn`);
   }
+});
+
+test('a TERM-ignoring engine child is SIGKILLed by the grace escalation (exit 137)', () => {
+  // _dr_stop_child (pulled from the script, not a copy) must KILL an engine that ignores
+  // TERM: TERM first, ~2 s grace, then the group KILL. wait reports 137 = 128+SIGKILL.
+  // setsid makes the stub a group leader, as every forwarded child is in the real branches.
+  const start = REVIEW.indexOf('_dr_stop_child() {');
+  assert.notStrictEqual(start, -1, 'helper missing: _dr_stop_child');
+  const end = REVIEW.indexOf('\n}', start);
+  assert.notStrictEqual(end, -1, 'helper end missing');
+  const helper = REVIEW.slice(start, end + 2);
+  const probe = spawnSync('bash', ['-c', `
+    ${helper}
+    setsid bash -c 'trap "" TERM; sleep 300' &
+    pid=$!
+    sleep 0.5   # let the stub arm its TERM-ignore: a real signal lands mid-run, not at spawn
+    _dr_stop_child "$pid"
+    wait "$pid"
+    echo "RC=$?"
+  `], { encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(probe.status, 0, `probe failed: status=${probe.status} signal=${probe.signal} ${probe.stderr}`);
+  assert.match(probe.stdout, /RC=137/, `TERM-ignoring stub must die by SIGKILL (137), got: ${probe.stdout}`);
 });

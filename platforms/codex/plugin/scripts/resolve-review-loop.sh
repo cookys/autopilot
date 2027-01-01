@@ -1067,6 +1067,37 @@ case "$REV_RUNNER" in
     ;;
 esac
 case "$REV_EFFORT" in default|low|medium|high|xhigh|max) ;; *) echo "resolve-review-loop: invalid reviewer_effort (must be default|low|medium|high|xhigh|max): ${REV_EFFORT:-<empty>}" >&2; exit 3 ;; esac
+# Hub route table (scripts/lib/route-table.js, via review-route-apply.js): the
+# reviewer role may be rerouted by an override/default row. Runs after every
+# REV_* format check and after the local-implementer exclusion above (which may
+# rewrite REV_*), before any seat/qualification decision below. An override row
+# beats the config and any repo `- override: reviewer` group (already merged
+# into CONFIG by roster-overlay); a default row applies only with no such
+# group. The helper never fails this script: any error keeps the seat as-is.
+MODEL_SOURCE=""
+if [[ -f "$SCRIPT_DIR/lib/review-route-apply.js" ]]; then
+  _rt_has_reviewer_override=0
+  [[ "$ROSTER_OVERRIDES_JSON" == *'"group":"reviewer"'* ]] && _rt_has_reviewer_override=1
+  _rt_out="$(node "$SCRIPT_DIR/lib/review-route-apply.js" --impl-engine "$IMPL_ENGINE" --impl-runner "$IMPL_RUNNER" --impl-endpoint "$IMPL_ENDPOINT" --orig-engine "$REV_ENGINE" --orig-runner "$REV_RUNNER" --orig-endpoint "$REV_ENDPOINT" --has-reviewer-override "$_rt_has_reviewer_override" --cn-models "$CN_MODELS" --unqualified "$UNQUALIFIED_RUNNERS" 2>/dev/null || true)"
+  if [[ -n "$_rt_out" ]]; then
+    _rt_applied="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(j.applied?"1":"")' 2>/dev/null || true)"
+    _rt_line="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.line||""))' 2>/dev/null || true)"
+    [[ -n "$_rt_line" ]] && printf '%s\n' "$_rt_line" >&2
+    if [[ "$_rt_applied" == "1" ]]; then
+      REV_ENGINE="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.engine||""))' 2>/dev/null || true)"
+      REV_RUNNER="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.runner||""))' 2>/dev/null || true)"
+      REV_ENDPOINT="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.endpoint||""))' 2>/dev/null || true)"
+      if [[ -n "$REV_ENGINE" && -n "$REV_RUNNER" ]]; then
+        REV_ENGINE="$(normalize_agy_alias "$REV_ENGINE")"
+        REV_ENGINE_CFG="$REV_ENGINE"
+        REV_ENGINE_LOW_RISK=""
+        REV_EFFORT_LOW_RISK=""
+        MODEL_SOURCE="$_rt_line"
+      fi
+    fi
+  fi
+  unset _rt_has_reviewer_override _rt_out _rt_applied _rt_line
+fi
 case "$IMPL_EFFORT" in default|low|medium|high|xhigh|max) ;; *) echo "resolve-review-loop: invalid implementer_effort (must be default|low|medium|high|xhigh|max): ${IMPL_EFFORT:-<empty>}" >&2; exit 3 ;; esac
 case "$IMPL_RUNNER" in
   auto|codex|agy|grok|cc-shim|pi|claude-native|cursor|opencode|kimi|qoderclicn) ;;
@@ -3599,6 +3630,11 @@ fi
 if [[ -n "$CLOUD_FALLBACK_RUNG_JSON" ]]; then
   FMT_SUFFIX=", \"cloud_fallback_rung\": %s${FMT_SUFFIX}"
   ARGS_SUFFIX=("$CLOUD_FALLBACK_RUNG_JSON" "${ARGS_SUFFIX[@]}")
+fi
+
+if [[ -n "$MODEL_SOURCE" ]]; then
+  FMT_SUFFIX=", \"model_source\": \"%s\"${FMT_SUFFIX}"
+  ARGS_SUFFIX=("$(json_escape "$MODEL_SOURCE")" "${ARGS_SUFFIX[@]}")
 fi
 
 if [[ "$CHECK_SCORECARD" == "1" ]]; then

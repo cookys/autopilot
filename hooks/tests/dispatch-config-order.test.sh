@@ -4,6 +4,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 export TMPDIR="${TMPDIR:-$ROOT/.scratch}"; mkdir -p "$TMPDIR"
 export AUTOPILOT_HOME="$(mktemp -d "$TMPDIR/dc-home.XXXXXX")"
+trap 'rm -rf "$AUTOPILOT_HOME"' EXIT
 export AUTOPILOT_FLEET_ADDRESS="seat-a"
 fail=0
 node - "$ROOT" <<'JS' || fail=1

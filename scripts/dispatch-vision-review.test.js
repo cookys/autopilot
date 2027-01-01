@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 // Fixture repos never read the real global git config.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -15,7 +16,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0
 const TOKEN = 'vision-rail-test-token-do-not-leak';
 
 function gitRepo(prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = mkTestTmp(prefix);
   spawnSync('git', ['init', '-q'], { cwd: dir });
   return dir;
 }
@@ -36,7 +37,7 @@ function listen(handler) {
 }
 
 function run(cwd, extraEnv, args) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vis-home-'));
+  const home = mkTestTmp('vis-home-');
   const env = {
     PATH: process.env.PATH,
     HOME: home,

@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const JS = path.join(__dirname, 'guard-deny-replay.js');
 const DENY = '這個操作會讀到真正的 Claude 預設設定目錄（/x）。 [claude-home-read-guard]（規則 bashDecision）';
@@ -28,7 +29,7 @@ function pair(id, command, ts, extra = {}) {
 const nowIso = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString();
 
 function setup(t) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-test-'));
+  const d = mkTestTmp('replay-test-');
   const oldG = path.join(d, 'old.js'); fs.writeFileSync(oldG, guardScript(['stillbad', 'fixedbad', 'oldonly']));
   const newG = path.join(d, 'new.js'); fs.writeFileSync(newG, guardScript(['stillbad', 'newbad']));
   return { d, oldG, newG };
@@ -102,7 +103,7 @@ test('samples file is 0600, redacted, and recorded commands are not executed', (
 });
 
 test('timeout is counted', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-timeout-'));
+  const d = mkTestTmp('replay-timeout-');
   const oldG = path.join(d, 'old.js'); fs.writeFileSync(oldG, guardScript(['slowbad']));
   const newG = path.join(d, 'new.js');
   fs.writeFileSync(newG, "'use strict';Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,12000);process.stdout.write('{}');\n");

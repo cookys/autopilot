@@ -54,10 +54,11 @@
 //   { schema, run_id, role, runner, model, phase: "running"|"exited"|"unknown",
 //     alive: bool|null, liveness: {lock, pid, scope}, log: {path, exists, bytes,
 //     mtime_age_s}, last_event_age_s, events, tool_calls, last_action,
-//     files_touched, tokens, usage_source, final_status, tip_verify, tip_verify_source,
+//     files_touched, tokens, usage_source, final_status, tip_verify, verify_verdict, tip_verify_source,
 //     stall, outcome_mismatch, manifest }
 //   outcome_mismatch is ended_no_commit | commit_marked_failed | commit_unverified | null.
 //   tip_verify is pass|fail|timeout|no_source|skipped_by_flag or null.
+//   verify_verdict is {kind: tested|syntax_only|not_verified, cause, count, text} or null.
 //   tip_verify_source is flag|brief|repo_config or null, and only when tip_verify
 //   is pass, fail, or timeout. A missing or unknown token is null.
 //   --list row keys are unchanged.
@@ -797,6 +798,9 @@ function buildStatus(manifest, manifestPath, logOverride, stallSecs, formatOverr
     usage_source: parsed.usage_source,
     final_status: manifest ? manifest.final_status || null : null,
     tip_verify: manifest && TIP_VERIFY_VALUES.has(manifest.tip_verify) ? manifest.tip_verify : null,
+    // tested | syntax_only | not_verified, with the sentence a person reads; null on older manifests.
+    verify_verdict: manifest && manifest.verify_verdict && typeof manifest.verify_verdict.text === 'string'
+      ? manifest.verify_verdict : null,
     tip_verify_source: manifest && TIP_VERIFY_OBJECT.has(manifest.tip_verify) && TIP_VERIFY_SOURCES.has(manifest.tip_verify_source)
       ? manifest.tip_verify_source : null,
     stall,

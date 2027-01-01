@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('asr-');
 // Parity and cache checks for native/ap-scan against repo-residue-sweep.js scan --json.
 // Time fields may differ by a hundredth of a day; everything else is compared as text.
 const test = require('node:test');

@@ -5,6 +5,7 @@
 // Candidate surface (spec A1, A4, A8, section 2, section 6). Every claim here is
 // checked against the real fixture: a fresh network-off bwrap, a real git repo,
 // and host records read back from git and the filesystem.
+require('./lib/test-tmp').isolateTmp('fes-');
 
 const assert = require('assert');
 const fs = require('fs');

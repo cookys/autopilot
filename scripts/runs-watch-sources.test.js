@@ -10,6 +10,7 @@
  * Isolation: everything under mkdtemp dirs; the real ~/.autopilot is never read or written.
  */
 'use strict';
+require('./lib/test-tmp').isolateTmp('rws-');
 
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');

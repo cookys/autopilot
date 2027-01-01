@@ -7,7 +7,27 @@
 // a parked marked ticket not_dispatchable, not state_waiting).
 const assert = require('node:assert')
 const test = require('node:test')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const { eligibilityVerdict, formatSkipLine } = require('./dispatch-eligibility.js')
+
+// The unmarked auto-open scope resolves the seat repo from ctx.repoRoot through
+// dispatch-config's resolveRepo: a directory whose name is the repo (no origin remote,
+// no AUTOPILOT_REPO in the empty env object) resolves to its basename — no git, no network.
+const seatRepoDirs = new Map()
+const seatRepoRoots = new Set()
+const seatRepoDir = (name) => {
+  if (!seatRepoDirs.has(name)) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-repo-'))
+    seatRepoRoots.add(root)
+    fs.mkdirSync(path.join(root, name))
+    seatRepoDirs.set(name, path.join(root, name))
+  }
+  return seatRepoDirs.get(name)
+}
+const { after } = require('node:test')
+after(() => { for (const root of seatRepoRoots) fs.rmSync(root, { recursive: true, force: true }) })
 
 const CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z'), manual: true } // manual: legacy rows predate refill_ok
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', priority: 'P2', title: 'plain', created_at: '2026-12-20T00:00:00Z', requester: 'someone--else', ...over })
@@ -115,11 +135,12 @@ test('opt-in: a row missing the field is unmarked even when task show carries tr
   let approvals = 0
   const ctx = {
     ...OPTIN_CTX,
+    repoRoot: seatRepoDir('autopilot'),
     optin: { list: new Map(), show: () => { shows++; return { ...row({}), refill_ok: true } } },
     approvals: () => { approvals++; return { status: 'ok', approvals: [] } },
   }
   // Default-on: show carrying true is not a mark, but unmarked passes.
-  assert.equal(eligibilityVerdict(row({}), ctx).ok, true)
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), ctx).ok, true)
   assert.equal(shows, 1, 'unmarked row reads show once')
   assert.equal(approvals, 1)
   // A marked row still reads its body through show for the live_service check.
@@ -230,8 +251,11 @@ test('manual bypasses opt-in, approvals and live_service', () => {
 
 // ---- unmarked default (PM 2026-12-28) ------------------------------------------------
 const CMD_SHOW = { body: 'ok', done_when_items: [{ text: 'cmd git log -1 --format=%s =~ feature' }] }
+// The ctx carries the production repo root: the seat this verdict ran on, so an UNMARKED
+// row's auto-open scope can resolve a seat repo (see the seatRepoDir helper above).
 const defCtx = (show, extra = {}) => ({
   ...OPTIN_CTX,
+  repoRoot: seatRepoDir('autopilot'),
   optin: { list: new Map(), listStatus: 'missing', show: () => show },
   approvals: () => ({ status: 'ok', approvals: [] }),
   ...extra,
@@ -250,15 +274,15 @@ test('default 2: explicit true / list yes still pass without a cmd done_when', (
 })
 
 test('default 3 (default-on): unmarked passes without cmd done_when; only explicit 不要自動開 refuses', () => {
-  assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).ok, true)
-  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '不要自動開' })).reason, 'no_refill_optin')
-  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '重啟線上服務' })).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx(CMD_SHOW)).ok, true)
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).ok, true)
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx({ ...CMD_SHOW, body: '不要自動開' })).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx({ ...CMD_SHOW, body: '重啟線上服務' })).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ state: 'blocked' }), defCtx(CMD_SHOW)).reason, 'state_not_pickable')
 })
 
 test('successful verdict carries the queue-row mark for the final gate', () => {
-  assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).mark, 'unmarked')
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx(CMD_SHOW)).mark, 'unmarked')
   assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx(CMD_SHOW)).mark, 'in')
 })
 
@@ -293,6 +317,93 @@ test('no_refill_optin carries the diagnosis on detail (01MATKAC9X5G9PBB9PMWDXQ44
   assert.equal(eligibilityVerdict(row({}), { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z') }).detail, 'refill_optin_unavailable')
   // the reason name is unchanged — the sweep reasons list relies on it
   assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).reason, 'no_refill_optin')
+})
+
+// ---- the unmarked-only auto-open scope (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C) ------------------
+// A mark ('in') never enters the scope; an UNMARKED row does, judged after every class above:
+// the five unmarked categories ride the existing human_only (detail = the kind), the size and
+// repo refusals ride no_refill_optin with their own detail.
+
+test('unmarked scope: size M or a missing size refuses as unmarked_size', () => {
+  const ctx = defCtx({ body: 'ok' })
+  assert.deepEqual(eligibilityVerdict(row({ size: 'M' }), ctx), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_size' })
+  assert.deepEqual(eligibilityVerdict(row({ title: '分支衛生：逐項合併、接手或封存' }), ctx), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_size' })
+  assert.equal(eligibilityVerdict(row({ size: 'XS' }), ctx).ok, true)
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), ctx).ok, true)
+})
+
+test('unmarked scope: the five categories ride human_only with their kind', () => {
+  const ctx = defCtx({ body: 'ok' })
+  const cases = [
+    ['guard_change', { title: '加一道 read-guard 規則', size: 'S' }],
+    ['operator_or_pm_ruling', { title: 'ok', size: 'S', body: '要操作員判斷後才動' }],
+    ['permission_or_consent', { title: '持鎖席可同意准換信差', size: 'S' }],
+    ['token_or_login', { title: '信差自動換帳號：權杖登入的席要走重開流程', size: 'S' }],
+    ['data_delete', { title: 'ok', size: 'S', body: '附件列出的 23 件從待辦移除' }],
+  ]
+  for (const [kind, over] of cases) {
+    const v = eligibilityVerdict(row(over), ctx)
+    assert.equal(v.reason, 'human_only', kind)
+    assert.equal(v.detail, kind, kind)
+  }
+  // Mentions and text fixes are not requests: the can-open samples stay open.
+  for (const over of [
+    { title: '重開席位：能不能開要在停舊行程之前查完', size: 'S', body: '登記不符、帳號不對、額度等\nrestart、switch-pool、revive 都走同一套檢查' },
+    { title: 'hook 召回期限那題在忙的主機會假紅', size: 'S', body: 'PM 裁定第 1 項\n把產品的期限那行拿掉會紅\n正式 hook 沒有證據會卡' },
+    { title: '修守門文件的錯字', size: 'S' },
+    { title: '補測試守門題的文案', size: 'S' },
+  ]) {
+    assert.equal(eligibilityVerdict(row(over), ctx).ok, true, over.title)
+  }
+})
+
+test('unmarked scope: the ticket repo markers win over the seat repo, and all must be open', () => {
+  // own markers: project / repo field, whole-line `repo: <name>`, [repo:<name>] tag
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S', repo: 'hangar' }), defCtx({ body: 'ok' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S', project: 'hangar' }), defCtx({ body: 'ok' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S', body: 'repo: hangar' }), defCtx({ body: 'ok' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S', title: '[repo:hangar] 收尾' }), defCtx({ body: 'ok' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S', body: '做 [repo:hangar] 的檢查' }), defCtx({ body: 'ok' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  // an open own marker passes even on a closed seat
+  assert.equal(eligibilityVerdict(row({ size: 'S', title: '[repo:fleet] 收尾' }), defCtx({ body: 'ok' })).ok, true)
+  assert.equal(eligibilityVerdict(row({ size: 'S', project: 'fleet' }), defCtx({ body: 'ok' })).ok, true)
+  // no marker at all: the seat repo decides — hangar refuses, fleet opens, empty refuses
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S' }), defCtx({ body: 'ok' }, { repoRoot: seatRepoDir('hangar') })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+  assert.equal(eligibilityVerdict(row({ size: 'S' }), defCtx({ body: 'ok' }, { repoRoot: seatRepoDir('fleet') })).ok, true)
+  assert.deepEqual(eligibilityVerdict(row({ size: 'S' }), defCtx({ body: 'ok' }, { repoRoot: '' })), { ok: false, reason: 'no_refill_optin', detail: 'unmarked_repo' })
+})
+
+test('unmarked scope: progress the seat wrote means the work is under way', () => {
+  const ctx = defCtx({ body: 'ok' })
+  const refused = { ok: false, reason: 'no_refill_optin', detail: 'unmarked_seat_progress' }
+  for (const progress of [
+    '兩件已補完，提交 abc1234 已驗，送審中\n[stage:explore/auto]',
+    '[stage:build] 第一版已寫完',
+    '[live_by: 2027-01-07] 改寫中',
+  ]) {
+    assert.deepEqual(eligibilityVerdict(row({ size: 'S', progress }), ctx), refused, progress)
+    assert.deepEqual(eligibilityVerdict(row({ size: 'S' }), defCtx({ body: 'ok', progress })), refused, `show: ${progress}`)
+    assert.equal(eligibilityVerdict(row({ size: 'S', refill_ok: true, progress }), ctx).ok, true, `marked: ${progress}`)
+  }
+  for (const progress of [
+    null,
+    '',
+    '[auto] merged abc1234 into origin/develop\nrepo: fleet\nref: refs/remotes/origin/develop\ncommitted: 1798729200',
+    '[waiting] waiting_on: task:01AAAAAAAAAAAAAAAAAAAAAAAA\n[stage:explore/auto]',
+    '[waiting_on cleared: task:01AAAAAAAAAAAAAAAAAAAAAAAA done]',
+    '[requeue] [running-truth] No live child or watch and no progress in 360 minutes',
+    '[dispatch:implementer] run-1 committed sha=abc1234\n[stage:explore/auto]',
+    'acknowledged',
+  ]) {
+    assert.equal(eligibilityVerdict(row({ size: 'S', progress }), ctx).ok, true, String(progress))
+  }
+})
+
+test('unmarked scope: a marked (in) ticket never enters the scope', () => {
+  const ctx = defCtx({ body: 'ok' }, { repoRoot: seatRepoDir('hangar') })
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, size: 'M' }), ctx).ok, true, 'the same M ticket with refill_ok true opens as before')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '附件列出的 23 件從待辦移除' }), ctx).ok, true, 'a marked data_delete-text ticket opens as before')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, repo: 'hangar' }), ctx).ok, true, 'a marked ticket keeps its own repo marker inert')
 })
 
 test('show details refuse explicit denials and invalid task shells for every mark', () => {
@@ -356,11 +467,11 @@ test('pinnedEligibility gives the queue verdict for the same ticket', () => {
 test('pinnedEligibility judges the live state and wait from show, the mark from the queue row', () => {
   assert.equal(pinnedEligibility(shownRow({ state: 'result_reported' }), row({}), pinCtx({})).reason, 'state_not_pickable')
   assert.equal(pinnedEligibility(shownRow({ waiting_on: 'task:x' }), row({}), pinCtx({})).reason, 'waiting_on')
-  assert.equal(pinnedEligibility(shownRow({ state: 'running' }), row({ state: 'open' }), pinCtx({})).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'running', size: 'S' }), row({ state: 'open', size: 'S' }), pinCtx({ repoRoot: seatRepoDir('autopilot') })).ok, true)
   assert.equal(pinnedEligibility(shownRow({ refill_ok: true }), row({ refill_ok: false }), pinCtx({})).reason, 'no_refill_optin')
   // no queue row: the show row is the row and the mark source
   assert.equal(pinnedEligibility(shownRow({ refill_ok: false }), null, pinCtx({})).reason, 'no_refill_optin')
-  assert.equal(pinnedEligibility(shownRow({}), null, pinCtx({})).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ size: 'S' }), null, pinCtx({ repoRoot: seatRepoDir('autopilot') })).ok, true)
 })
 
 test('pinnedEligibility fails closed on unreadable show or queue; manual skips opt-in only', () => {
@@ -376,7 +487,7 @@ test('pinnedEligibility applies the repeat-failure history (not for manual)', ()
   const history = ['x', 'x']
   const v = pinnedEligibility(shownRow({}), row({}), pinCtx({ history }))
   assert.deepEqual([v.reason, v.detail], ['stuck_repeat_failure', 'x'])
-  assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history: ['x', 'y'] })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ size: 'S' }), row({ size: 'S' }), pinCtx({ history: ['x', 'y'], repoRoot: seatRepoDir('autopilot') })).ok, true)
   assert.equal(pinnedEligibility(shownRow({}), row({}), pinCtx({ history, manual: true })).ok, true)
 })
 
@@ -410,8 +521,8 @@ test('pinned: a queue wait survives a show row without waiting_on', () => {
 })
 
 test('pinned: a stale queue title cannot hide a restriction on the show row', () => {
-  assert.equal(pinnedEligibility(shownRow({ title: 'x 不可派' }), row({}), pinCtx({})).reason, 'not_dispatchable')
-  assert.equal(pinnedEligibility(shownRow({ title: 'Escalation: x' }), row({}), pinCtx({})).reason, 'escalation_template')
+  assert.equal(pinnedEligibility(shownRow({ title: 'x 不可派' }), row({ size: 'S' }), pinCtx({ repoRoot: seatRepoDir('autopilot') })).reason, 'not_dispatchable')
+  assert.equal(pinnedEligibility(shownRow({ title: 'Escalation: x' }), row({ size: 'S' }), pinCtx({ repoRoot: seatRepoDir('autopilot') })).reason, 'escalation_template')
 })
 
 test('parity report: a held-state gap not explained by ownHeld is a difference', () => {
@@ -428,7 +539,7 @@ test('parity report: a held-state gap not explained by ownHeld is a difference',
 })
 
 test('pinned: the show row assignment holds even when the queue row is stale', () => {
-  const v = pinnedEligibility(shownRow({ state: 'running', assignee: 'ns/box/beta' }), row({ state: 'running', assignee: 'ns/box/alpha' }), pinCtx({}))
+  const v = pinnedEligibility(shownRow({ state: 'running', assignee: 'ns/box/beta', size: 'S' }), row({ state: 'running', assignee: 'ns/box/alpha', size: 'S' }), pinCtx({ repoRoot: seatRepoDir('autopilot') }))
   assert.equal(v.reason, 'pinned_to_other_seat')
 })
 
@@ -532,7 +643,7 @@ test('pinnedEligibility: a waiting row whose waited task is done is pickable wit
   const shown = shownRow({ task_id: WAIT_OTHER_ID, state: 'done' })
   const ctx = pinCtx({ waitShow: () => shown })
   const q = row({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, refill_ok: true })
-  assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({ waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }) })).ok, true)
+  assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}`, size: 'S' }), null, pinCtx({ waitShow: () => ({ task_id: WAIT_OTHER_ID, state: 'done' }), repoRoot: seatRepoDir('autopilot') })).ok, true)
   assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), q, ctx).ok, true)
   assert.equal(pinnedEligibility(shownRow({ state: 'waiting', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'state_waiting')
   assert.equal(pinnedEligibility(shownRow({ state: 'open', waiting_on: `task:${WAIT_OTHER_ID}` }), null, pinCtx({})).reason, 'waiting_on')

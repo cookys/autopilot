@@ -4,6 +4,7 @@
  * Tests for scripts/lib/pace-reading.js, scripts/lib/routing-table.json#pace, and scripts/pace-select.js.
  * Run: node --test scripts/pace-select.test.js
  */
+require('./lib/test-tmp').isolateTmp('ps-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

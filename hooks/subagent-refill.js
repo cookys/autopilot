@@ -14,6 +14,7 @@
 //    persistently with ~/.autopilot/config.json `{"hooks":{"subagent-refill-hint":false}}` (`0`/`"off"`/`"no"` work
 //    too). `1|true|on|yes` forces them on regardless of the config file; an empty, unset or unrecognised env value
 //    defers to the config file, and an absent or unreadable config means on.
+//    When the stop has no fresh console cache or no cached address it defers: see deferRefill below.
 //  - The Stop / UserPromptSubmit / PostToolUse code paths below are kept for a harness that still sends those events;
 //    on Stop every former `decision: block` is a hint in the advisory queue (reminder class, docs/dev/hook-gate-classes.md).
 // Former description (delivery now happens as stated above):
@@ -201,14 +202,14 @@ function rememberSeatViewRejected(bin) {
 
 // scope: `--seat-view` answers for the calling seat and seats of one account share a uid, so its cache entry is keyed
 // on this seat (address, else session id); the plain full console is the same for every caller and stays unscoped.
-function runConsole(bin, scope) {
+function runConsole(bin, scope, timeoutMs = 4000) {
   // Fallback branch below: remove it, and the reject marker, once fleet ships 7af5e28e everywhere.
-  if (seatViewRejected(bin)) return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
-  const res = runFleetCached(bin, ['console', '--json', '--seat-view'], 4000, CONSOLE_MAX_BUFFER, undefined, scope);
+  if (seatViewRejected(bin)) return runFleetCached(bin, ['console', '--json'], timeoutMs, CONSOLE_MAX_BUFFER);
+  const res = runFleetCached(bin, ['console', '--json', '--seat-view'], timeoutMs, CONSOLE_MAX_BUFFER, undefined, scope);
   const fastReject = !res.error && !res.signal && typeof res.status === 'number' && res.status !== 0 && FLAG_REJECTION.test(res.stderr || '');
   if (!fastReject) return res;
   rememberSeatViewRejected(bin);
-  return runFleetCached(bin, ['console', '--json'], 4000, CONSOLE_MAX_BUFFER);
+  return runFleetCached(bin, ['console', '--json'], timeoutMs, CONSOLE_MAX_BUFFER);
 }
 
 // Local-cache-only console read for SubagentStop (hook-slim): never spawns a fleet process.
@@ -326,7 +327,9 @@ function audit(sessionId, line) {
     const sid = typeof sessionId === 'string' && sessionId ? sessionId : 'unknown';
     const file = path.join(refillDir(sid), 'audit.jsonl');
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(file, `${line}\n`);
+    // A plain-text note is wrapped with its time, so occurrences can be counted per release.
+    const row = line.startsWith('{') ? line : JSON.stringify({ ts: new Date().toISOString(), note: line });
+    fs.appendFileSync(file, `${row}\n`);
   } catch {
     /* fail open */
   }
@@ -460,6 +463,8 @@ function claimStopGeneration(dir) {
   const claimed = withStopLock(dir, () => {
     fs.writeFileSync(generationFile(dir), token);
     deletePending(dir);
+    // This newer stop supersedes a refill an earlier one is still waiting to compute.
+    try { fs.unlinkSync(dueFile(dir)); } catch { /* none waiting */ }
   });
   return claimed ? token : null;
 }
@@ -716,21 +721,28 @@ function onSubagentStop(payload) {
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
-  const started = consumeAgentStartRecord(sessionId, agentId);
   // Background-alive outranks the address cache: a stop with own work still running must wake the parent
   // 0 times, and the address skip below would otherwise fall through to main()'s deliver / pressure-stop.
   if (ownBackgroundAlive(payload, agentId)) {
     const now = Date.now();
-    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive' });
+    // The start record stays: this agent stops again when its background work ends, and that stop is the real one.
+    auditDecision(sessionId, now, { alive: null, candidates: null, deficit: null, decision: 'skip', reason: 'background_alive', agent_id: agentId });
     require('./lib/wake-digest.js').logWake({ session: sessionId, hook: 'subagent-refill', kind: 'subagent_stop_background_alive', why: 'background_alive' });
     // Mark so main() skips the deliver / pressure-stop that follow onSubagentStop.
     payload.__background_alive = true;
     return;
   }
+  const started = consumeAgentStartRecord(sessionId, agentId);
   const address = cachedOwnerAddress(sessionId);
   const needsAction = firstLineNeedsAction(payload);
   if (!address && !needsAction) {
     audit(sessionId, 'subagent-stop skipped address not cached');
+    // The background refresh can look the address up; the refill is computed there.
+    if (started && refillHintEnabled()) {
+      const dir = refillDir(sessionId);
+      const gen = claimStopGeneration(dir);
+      if (gen) deferRefill(payload, gen, Date.now());
+    }
     return;
   }
 
@@ -790,7 +802,7 @@ function onSubagentStop(payload) {
   }
   if (!refillHintEnabled()) return;
   if (!started) {
-    audit(sessionId, 'refill hint skipped no SubagentStart record');
+    audit(sessionId, `refill hint skipped no SubagentStart record agent=${agentId}`);
     return;
   }
 
@@ -806,12 +818,17 @@ function onSubagentStop(payload) {
   const consoleRun = readCachedConsole(fleetBin(), address || sessionId);
   if (!consoleRun.ok) {
     audit(sessionId, `console ${consoleRun.why || 'cache_miss'}`);
+    deferRefill(payload, gen, now);
     return;
   }
+  computeRefill({ payload, sessionId, agentId, dir, gen, address, stdout: consoleRun.stdout, now, extra: {} });
+}
 
+// Decide what to suggest from one console read and publish it as pending.json. `extra` is merged into the record.
+function computeRefill({ payload, sessionId, agentId, dir, gen, address, stdout, now, extra }) {
   let doc;
   try {
-    doc = JSON.parse(consoleRun.stdout || '');
+    doc = JSON.parse(stdout || '');
   } catch (err) {
     audit(sessionId, `console unparseable ${err.message}`);
     return;
@@ -989,6 +1006,7 @@ function onSubagentStop(payload) {
           p0_task_ids: [],
           p0_titles: [],
           at_ms: now,
+          ...extra,
         }, keep);
         auditDecision(sessionId, now, {
           alive: running.length,
@@ -1021,11 +1039,113 @@ function onSubagentStop(payload) {
       at_ms: now,
       ...(fillIds ? { kind: 'fill', fill_ids: fillIds.map((row) => row.task_id), fill_titles: fillIds.map((row) => row.title) } : {}),
       ...(!fillIds && pick.kind ? { kind: pick.kind } : {}),
+      ...extra,
     }, keep);
     decision = published ? 'refill' : 'skip';
     reason = published ? 'picked' : 'superseded';
   }
   auditDecision(sessionId, now, { alive: running.length, candidates: candidates.length, deficit, decision, reason });
+}
+
+// A stop that cannot compute (no fresh console cache, or no cached address) leaves refill-due.json and starts one
+// detached refresh; the stop itself never waits on fleet. The refresh computes and publishes pending.json marked
+// `deferred`, which the next PreToolUse(Agent|Task) or UserPromptSubmit (advisory-relay) hands over once. A marker
+// that is still there at such an opportunity (refresh failed) restarts the refresh, until it is ten minutes old.
+const REFRESH_RETRY_MS = 10 * 1000;
+
+function dueFile(dir) {
+  return path.join(dir, 'refill-due.json');
+}
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+// Every write and claim of the marker happens under the stop lock, next to the generation it belongs to.
+function deferRefill(payload, gen, now) {
+  const sessionId = payload.session_id;
+  try {
+    const dir = refillDir(sessionId);
+    let written = false;
+    withStopLock(dir, () => {
+      // A newer stop already claimed the generation: its marker or result must not be overwritten.
+      if (fs.readFileSync(generationFile(dir), 'utf8') !== gen) return;
+      const tmp = `${dueFile(dir)}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify({ at_ms: now, gen, agent_id: payload.agent_id, transcript_path: payload.transcript_path, cwd: payload.cwd })}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, dueFile(dir));
+      written = true;
+    });
+    if (written) spawnRefresh(sessionId);
+  } catch (err) {
+    audit(sessionId, `refill defer failed ${err.message}`);
+  }
+}
+
+// Takes the marker only while it still belongs to `gen`, the one the console read was started for. A newer marker
+// stays for the refresh its own stop started.
+function claimDue(dir, gen) {
+  let due = null;
+  withStopLock(dir, () => {
+    const cur = readJson(dueFile(dir));
+    if (!cur || cur.gen !== gen) return;
+    fs.unlinkSync(dueFile(dir));
+    due = cur;
+  });
+  return due;
+}
+
+function spawnRefresh(sessionId) {
+  fs.writeFileSync(path.join(refillDir(sessionId), 'refresh.mark'), '');
+  const { spawn } = require('child_process');
+  const child = spawn(process.execPath, [__filename, '--refill-refresh', sessionId], { detached: true, stdio: 'ignore' }); // environment inherited
+  child.on('error', () => { /* the next delivery opportunity retries */ });
+  child.unref();
+}
+
+function retryDeferred(sessionId) {
+  const dir = refillDir(sessionId);
+  const due = readJson(dueFile(dir));
+  if (!due) return;
+  if (!(Date.now() - due.at_ms < TEN_MIN_MS)) {
+    claimDue(dir, due.gen);
+    return;
+  }
+  try { if (Date.now() - fs.statSync(path.join(dir, 'refresh.mark')).mtimeMs < REFRESH_RETRY_MS) return; } catch { /* none yet */ }
+  spawnRefresh(sessionId);
+}
+
+function refillRefreshMain(sessionId) {
+  if (!sessionId || disabled() || !refillHintEnabled()) return;
+  const dir = refillDir(sessionId);
+  // Read before the console: the result may only be used for the stop that was waiting when the read began.
+  const waiting = readJson(dueFile(dir));
+  if (!waiting) return;
+  let address = cachedOwnerAddress(sessionId);
+  if (!address) {
+    const r = require('../scripts/lib/fleet-task.js').whoamiSession(sessionId, { binPath: fleetBin(), timeoutMs: 10000 });
+    address = r.ok ? r.address : null;
+  }
+  if (!address) { audit(sessionId, 'refill refresh skipped address unresolved'); return; }
+  const res = runConsole(fleetBin(), address, 15000);
+  if (res.error || res.status !== 0) { audit(sessionId, `refill refresh console failed ${res.error ? res.error.code : `rc ${res.status}`}`); return; }
+  const due = claimDue(dir, waiting.gen);
+  const now = Date.now();
+  if (!due || !(now - due.at_ms < TEN_MIN_MS)) return;
+  const payload = { session_id: sessionId, agent_id: due.agent_id, transcript_path: due.transcript_path, cwd: due.cwd };
+  computeRefill({ payload, sessionId, agentId: due.agent_id, dir, gen: due.gen, address, stdout: res.stdout, now, extra: { deferred: true } });
+  emitQueuedPressureStop(sessionId, 'SubagentStop');
+}
+
+// UserPromptSubmit, called in-process by advisory-relay before it drains the queue. Only a deferred record is
+// handled here; a record a SubagentStop computed itself was queued by that stop.
+function relayDeferredRefill(payload) {
+  const sessionId = payload && payload.session_id;
+  if (typeof sessionId !== 'string' || !sessionId || payload.agent_id) return;
+  if (disabled() || !refillHintEnabled()) return;
+  retryDeferred(sessionId);
+  let pending = null;
+  try { pending = JSON.parse(fs.readFileSync(path.join(refillDir(sessionId), 'pending.json'), 'utf8')); } catch { return; }
+  if (pending && pending.deferred === true) deliver(payload, 'UserPromptSubmit');
 }
 
 function fillFromTranscript(transcriptPath, now) {
@@ -2258,6 +2378,7 @@ function main(payloadArg) {
         // Moved here from PostToolUse (C3): a pending refill left by SubagentStop and a queued pressure stop reach
         // the parent when it is about to launch the next subagent (sub-stem `subagent-refill-hint`, default-on).
         if (refillHintEnabled() && !payload.agent_id && (payload.tool_name === 'Agent' || payload.tool_name === 'Task')) {
+          try { retryDeferred(payload.session_id); } catch (err) { audit(payload.session_id, `refill retry ${err.message}`); }
           try { deliver(payload, 'PreToolUse'); } catch (err) { audit(payload.session_id, `deliver ${err.message}`); }
           try { emitQueuedPressureStop(payload.session_id, 'PreToolUse'); } catch (err) { audit(payload.session_id, `pressure-stop ${err.message}`); }
           flushContext();
@@ -2316,11 +2437,13 @@ function runHook(stdin) {
   return 0;
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost, runHook }; // tests
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost, runHook, relayDeferredRefill, deferRefill }; // tests, advisory-relay
 
 if (require.main === module) {
   try {
-    if (process.argv[2] === '--hub-retry') hubRetryMain(); else main();
+    if (process.argv[2] === '--hub-retry') hubRetryMain();
+    else if (process.argv[2] === '--refill-refresh') refillRefreshMain(process.argv[3]);
+    else main();
   } catch {
     /* fail open */
   }

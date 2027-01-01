@@ -38,6 +38,7 @@
 // and asserts the solver throws / the case can no longer be answered --
 // proving this validator would have caught the original bug, unlike the
 // reference-echoing stub which cannot fail this way by construction.
+require('../../../scripts/lib/test-tmp').isolateTmp('hcdse-');
 
 const assert = require('assert');
 const path = require('path');

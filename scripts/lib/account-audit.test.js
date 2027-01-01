@@ -10,10 +10,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const A = require('./account-audit.js');
+const { mkTestTmp } = require('./test-tmp');
 
 const TOKEN = 'FAKE-oat01-ABCDEFGHIJKLMNOP';
 const NOW = Date.UTC(2026, 10, 3, 4, 5, 6, 7);
-function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'acct-audit-')); }
+function tmp() { return mkTestTmp('acct-audit-'); }
 function ok(over) { return { alias: 'spare', purpose: 'dispatch-review', attempt: 2, outcome: 'rate_limited', ...over }; }
 function rejects(input, tokens) {
   const dir = tmp();

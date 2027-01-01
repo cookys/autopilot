@@ -10639,12 +10639,42 @@ fi
 # names one, the record says "unknown" with one stderr line — the dispatch itself is never
 # blocked. Where a size only routes (local slot choice) or the hub requires one (offload
 # send), "unknown" is read as S.
-if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
-  DISPATCH_SIZE_VALUE="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
+# dispatch_size_from_ticket  prints the size from the bound task ticket, else
+# empty. A first empty lookup is retried once after 1s (a transient
+# `fleet task show` failure must not fall through to "unknown"); a second empty
+# result is still "no size" — never a guessed value. No bound ticket means no
+# lookup at all. The retry lives here, not in dispatch_task_size, which the
+# author rail shares.
+dispatch_size_from_ticket() {
+  [ -n "${HETERO_FLEET_TASK_ID:-}" ] || return 0
+  declare -F dispatch_task_size >/dev/null 2>&1 || return 0
+  local _size
+  _size="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
+  if [ -z "${_size:-}" ]; then
+    sleep 1
+    _size="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
+  fi
+  printf '%s' "${_size:-}"
+  return 0
+}
+
+# dispatch_size_unknown_reason <fleet-task-id>  one stderr line naming why the
+# record falls back to size=unknown: no ticket to look up, or a bound ticket
+# that named no size. Only the task id and source names are printed.
+dispatch_size_unknown_reason() {
+  if [ -z "${1:-}" ]; then
+    printf '%s\n' "dispatch-hetero: no fleet task bound and no size from --size or the task book; recording size=unknown (no ticket to look up)" >&2
+  else
+    printf '%s\n' "dispatch-hetero: fleet task $1 named no size and no size from --size or the task book; recording size=unknown" >&2
+  fi
+}
+
+if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
+  DISPATCH_SIZE_VALUE="$(dispatch_size_from_ticket)"
 fi
 if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
   DISPATCH_SIZE_VALUE="unknown"
-  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; recording size=unknown" >&2
+  dispatch_size_unknown_reason "${HETERO_FLEET_TASK_ID:-}"
 fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"

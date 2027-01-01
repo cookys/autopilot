@@ -136,6 +136,87 @@ test('--root: recent descendant keeps dir idle-false; live/unknown proc keeps st
   const e5 = scanTmpRoot({ root: root4, now, procRoot: emptyProc }).entries.find((e) => e.path === p5);
   assert.equal(e5.verdict, 'kept'); assert.equal(e5.readings.age.value, null); assert.ok(e5.blockers.includes('age_unknown'), JSON.stringify(e5));
 });
+function makeStaleOriginDevelop(repo) {
+  // Local remote-tracking ref only, plus a dead origin so fetch fails fast
+  // without any network. The ref points at HEAD, so a stale read would
+  // wrongly report ancestor=true.
+  git(repo, ['remote', 'add', 'origin', path.join(SANDBOX, 'no-such-origin-' + Math.random().toString(36).slice(2))]);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+}
+const emptyProc = () => { const p = path.join(SANDBOX, 'empty-proc-' + Math.random().toString(36).slice(2)); fs.mkdirSync(p, { recursive: true }); return p; };
+
+test('fetch failure keeps worktree: ancestor unknown, fetch_failed blocker', () => {
+  const repo = setupRepo(); makeStaleOriginDevelop(repo);
+  const wt = path.join(SANDBOX, 'wt-fetchfail'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const e = scanWorktrees({ repo, integrationRef: 'origin/develop', fetch: true, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.ok(e.blockers.includes('fetch_failed'), JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+});
+
+test('--no-fetch with remote-tracking ref: ancestor unknown, kept', () => {
+  const repo = setupRepo(); makeStaleOriginDevelop(repo);
+  const wt = path.join(SANDBOX, 'wt-nofetch-remote'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const e = scanWorktrees({ repo, integrationRef: 'origin/develop', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+  assert.match(e.readings.ancestor.evidence, /fetch skipped/);
+  assert.ok(e.blockers.includes('not_ancestor'), JSON.stringify(e));
+});
+
+test('--no-fetch default resolution to stale origin/develop: ancestor unknown, kept', () => {
+  const repo = setupRepo(); makeStaleOriginDevelop(repo);
+  const wt = path.join(SANDBOX, 'wt-nofetch-default'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const r = scanWorktrees({ repo, fetch: false, procRoot: emptyProc() });
+  assert.equal(r.integration_ref, 'origin/develop');
+  const e = r.entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+});
+
+test('--no-fetch with remotes/ prefix or bare remote name: ancestor unknown, kept', () => {
+  const repo = setupRepo(); makeStaleOriginDevelop(repo);
+  git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop']);
+  const wt = path.join(SANDBOX, 'wt-nofetch-remotes-prefix'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  let e = scanWorktrees({ repo, integrationRef: 'remotes/origin/develop', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+  e = scanWorktrees({ repo, integrationRef: 'origin', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+});
+
+test('--no-fetch with rev-expression or unfetched remote ref: ancestor unknown, kept', () => {
+  const repo = setupRepo(); makeStaleOriginDevelop(repo); // only refs/remotes/origin/develop exists
+  const wt = path.join(SANDBOX, 'wt-nofetch-revexpr'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  let e = scanWorktrees({ repo, integrationRef: 'origin/develop~1', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+  e = scanWorktrees({ repo, integrationRef: 'origin/main', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+});
+
+test('--no-fetch with slash-containing remote name (rev-expression / unfetched): ancestor unknown, kept', () => {
+  const repo = setupRepo();
+  git(repo, ['remote', 'add', 'corp/origin', path.join(SANDBOX, 'no-such-origin-slash-' + Math.random().toString(36).slice(2))]);
+  git(repo, ['update-ref', 'refs/remotes/corp/origin/develop', 'HEAD']);
+  const wt = path.join(SANDBOX, 'wt-nofetch-slash-remote'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  let e = scanWorktrees({ repo, integrationRef: 'corp/origin/develop~1', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+  e = scanWorktrees({ repo, integrationRef: 'corp/origin/main', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.verdict, 'kept', JSON.stringify(e));
+  assert.equal(e.readings.ancestor.value, null); assert.equal(e.readings.ancestor.error, true);
+});
+
+test('--no-fetch with local branch ref still judges ancestor', () => {
+  const repo = setupRepo();
+  const wt = path.join(SANDBOX, 'wt-nofetch-local'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
+  const e = scanWorktrees({ repo, integrationRef: 'develop', fetch: false, procRoot: emptyProc() }).entries.find((x) => x.path === wt);
+  assert.equal(e.readings.ancestor.value, true, JSON.stringify(e));
+  assert.equal(e.verdict, 'deletable_candidate', JSON.stringify(e));
+});
 test('main checkout always kept; unreadable proc root is fail-closed unknown', () => {
   const repo = setupRepo();
   const e = scan(repo).entries[0];

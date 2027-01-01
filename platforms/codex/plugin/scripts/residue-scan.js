@@ -165,8 +165,8 @@ function parseArgs(argv) {
 
 if (require.main === module) {
   let o;
-  try { o = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`residue-scan: ${e.message}\n`); process.exit(2); }
-  if (o.cmd !== 'scan' || (!o.repo && !o.root)) { process.stderr.write('Usage: node scripts/residue-scan.js scan --repo <dir> [--json] | scan --root <dir> [--json]\n'); process.exit(2); }
+  try { o = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`residue-scan: ${e.message}\n`); process.exitCode = 2; return; }
+  if (o.cmd !== 'scan' || (!o.repo && !o.root)) { process.stderr.write('Usage: node scripts/residue-scan.js scan --repo <dir> [--json] | scan --root <dir> [--json]\n'); process.exitCode = 2; return; }
   const report = o.repo ? scanWorktrees(o) : scanTmpRoot(o);
   if (o.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   else for (const e of report.entries) process.stdout.write(`${e.verdict}\t${e.path}\t${(e.blockers || []).join(',')}\n`);

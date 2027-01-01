@@ -41,8 +41,8 @@
   },
   {
     "file": "context-land-gate.js",
-    "sites": 1,
-    "reason": "Stop chain: resolveFleetSeat (identity-cached whoami); block ladders removed by ctxb-once (prompt-only, exit 0)"
+    "sites": 2,
+    "reason": "Stop chain: resolveFleetSeat (identity-cached whoami); block ladders removed by ctxb-once (prompt-only, exit 0) +1 (01MAPPK3): second resolveFleetSeat (identity-cached whoami, short-circuited when the local seat name is already 'pm--claude') on the Stop-only machine-handoff path; not a PreToolUse/tool path"
   },
   {
     "file": "cost-tracker.js",
@@ -96,8 +96,8 @@
   },
   {
     "file": "lib/seat-auto-restart.js",
-    "sites": 2,
-    "reason": "context-land-gate landed only (opt-in auto_restart, 10-min per-seat stamp): ownerAddress (identity-cached whoami) + one `seat restart --mode fresh --source hook` (4s timeout)"
+    "sites": 3,
+    "reason": "context-land-gate landed only (opt-in auto_restart, 10-min per-seat stamp): ownerAddress (identity-cached whoami) + one `seat restart --mode fresh --source hook` (4s timeout) +1 (01MAPPK3): clearsPastBackground ownerAddress (identity-cached whoami) on the Stop-only context-land-gate path, only when context_budget.clear_with_background_include is non-empty and autoRestart is on; not a PreToolUse/tool path, and the address is already resolved by dispatch() before any restart"
   },
   {
     "file": "past-reference-recall.js",

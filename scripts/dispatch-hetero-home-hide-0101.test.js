@@ -36,10 +36,10 @@ const SET_RUNNER_FN = extract('set_runner_flags');
 
 const sq = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-function runBash(script) {
+function runBash(script, extraEnv = {}) {
   return cp.spawnSync('bash', ['-c', script], {
     encoding: 'utf8', timeout: 120000,
-    env: { PATH: process.env.PATH, TMPDIR: SCRATCH },
+    env: { PATH: process.env.PATH, TMPDIR: SCRATCH, ...extraEnv },
   });
 }
 
@@ -390,7 +390,7 @@ test('live: masked home hides probes, login copies and PATH dir work, real login
 mapfile -d '' -t A < ${sq(c.argvFile)}
 "\${A[@]}" sh -c ${sq(probeCmd.join('\n'))}
 `;
-    const r = runBash(script);
+    const r = runBash(script, { WT: c.wt, HOME: c.home });
     assert.equal(r.status, 0, `${runner}: live probe failed: ${r.stderr}`);
     const marks = (/MARKS:(.*)/.exec(r.stdout) || [, ''])[1];
     for (const m of p.must) assert.ok(marks.includes(m), `${runner}: missing ${m} (marks:${marks})`);

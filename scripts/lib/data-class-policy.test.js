@@ -177,10 +177,34 @@ function novaEnv(rows) {
 }
 function novaRepo(env) { return makeRepo(env, 'priv-x', 'https://github.com/other/priv-x.git'); }
 
-test('(a) published unknown family on a private address passes the private lane', () => {
+test('(a) published unknown family on a private address passes the private lane (local runner)', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'local']);
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('(e) cloud runner opencode with the same published row stays refused', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'opencode']);
+  assert.equal(r.status, 3, r.stderr);
+});
+
+test('(f) cloud runner codex with the same published row stays refused', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'codex']);
+  assert.equal(r.status, 3, r.stderr);
+});
+
+test('(g) cloud runner grok with the same published row stays refused', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'grok']);
+  assert.equal(r.status, 3, r.stderr);
+});
+
+test('(h) blank runner with the same published row stays refused', () => {
   const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
   const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 3, r.stderr);
 });
 
 test('(b) same row with a public --base-url stays refused', () => {

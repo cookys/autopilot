@@ -500,7 +500,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, url = '', dataClass, r
       const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
         || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()))
         || (repoCodeOk && laneFams.includes(epFam))
-        || (epFam === 'unknown' && publishedPrivateModelOk(endpoint, { endpoint, url, env: process.env }));
+        || (epFam === 'unknown' && publishedLocal.isLocalRunner(runner) && publishedPrivateModelOk(endpoint, { endpoint, url, env: process.env }));
       if (!epOk) {
         return {
           ok: false,
@@ -523,7 +523,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, url = '', dataClass, r
       // a cloud runner (codex, grok) on a local endpoint name stays refused.
       // A published model of an unknown family on a private address is local
       // self-hosted hardware; known families never take this path.
-      if (fam === 'unknown' && publishedPrivateModelOk(n, { endpoint, url, env: process.env })) continue;
+      if (fam === 'unknown' && publishedLocal.isLocalRunner(runner) && publishedPrivateModelOk(n, { endpoint, url, env: process.env })) continue;
       if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner) && callerUrlPrivate(url)) continue;
       // A model published on an in-code endpoint (llmgw + kestrel-2) is the
       // same local-hardware release, same local-runner condition.

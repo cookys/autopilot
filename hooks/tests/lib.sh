@@ -1006,6 +1006,9 @@ assert_exit_code() {
   fi
 }
 
+# JSON-parsing assertions (json_field / assert_json / assert_not_json).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/json-assert.sh"
+
 assert_retention_record() {
   # assert_retention_record <worktree> <reason> <lease-hours> <msg>
   # R1: a rail that KEEPS a worktree stamps its schema-2 marker with why + until when, and the

@@ -284,11 +284,16 @@ make_agy_stub_versioned "$STUB_OK"
 
 OUT="$(cd "$SBX" && "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/obs-e2e --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "0" "e2e: committed exit 0"
-assert_contains "$OUT" '"status": "committed"' "e2e: committed status"
-assert_contains "$OUT" '"run_id": "hetero-' "e2e: final JSON carries generated run_id"
-assert_contains "$OUT" '"usage": {"total_tokens":21,"input_tokens":11,"output_tokens":5,"cache_read_tokens":3,"source":"agy-json"}' "e2e: authoritative envelope usage wins over response-authored fake usage"
-assert_contains "$OUT" '"wall_secs": ' "e2e: wall_secs present"
-E2E_RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p')"
+assert_json "$OUT" status '"committed"' "e2e: committed status"
+# The generated run_id must START with hetero- (prefix, not substring-anywhere).
+E2E_RUN_ID="$(json_field "$OUT" run_id)"
+case "$E2E_RUN_ID" in
+  hetero-*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "e2e: final JSON carries generated run_id (want hetero- prefix, got '$E2E_RUN_ID')" ;;
+esac
+assert_json "$OUT" usage '{"total_tokens":21,"input_tokens":11,"output_tokens":5,"cache_read_tokens":3,"source":"agy-json"}' "e2e: authoritative envelope usage wins over response-authored fake usage"
+assert_neq "$(json_field "$OUT" wall_secs)" "" "e2e: wall_secs present"
+E2E_RUN_ID="$(json_field "$OUT" run_id)"
 assert_file_exists "$RUNS_DIR/$E2E_RUN_ID.manifest.json" "e2e: manifest written under runs dir"
 MOUT="$(cat "$RUNS_DIR/$E2E_RUN_ID.manifest.json")"
 # write_manifest's printf is spaced, but every run stamps an evidence field (tip_verify
@@ -375,20 +380,24 @@ DIFF="$TEST_TMP/d.diff"; printf 'diff --git a/x b/x\n+hi\n' > "$DIFF"
 RV_OUT="$("$REVIEW" --runner agy --model gemini-3.7-flash-high --diff-file "$DIFF" --bin /nonexistent-agy 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "review: precondition exit 2 unchanged"
 assert_not_contains "$RV_OUT" 'run_id' "review: run_id remains manifest-only"
-assert_contains "$RV_OUT" '"usage": null' "review: required usage is null on precondition failure"
-RV_MANIFEST="$(grep -l '"run_id": "review-' "$RUNS_DIR"/*.manifest.json 2>/dev/null | head -1)"
+assert_json "$RV_OUT" usage 'null' "review: required usage is null on precondition failure"
+RV_MANIFEST=""
+for __mf in "$RUNS_DIR"/*.manifest.json; do
+  [ -f "$__mf" ] || continue
+  case "$(json_field "$(cat "$__mf")" run_id)" in review-*) RV_MANIFEST="$__mf"; break ;; esac
+done
 assert_neq "$RV_MANIFEST" "" "review: manifest written"
 if [ -n "$RV_MANIFEST" ]; then
   RVM="$(cat "$RV_MANIFEST")"
-  assert_contains "$RVM" '"runner": "agy"' "review manifest: runner recorded"
-  assert_not_contains "$RVM" '"ended_at": null' "review manifest: finalized (ended_at stamped) on exit"
-  assert_contains "$RVM" '"final_status": "precondition_failed"' "review manifest: final_status mapped from the exit code (2 → precondition_failed)"
+  assert_json "$RVM" runner '"agy"' "review manifest: runner recorded"
+  assert_not_json "$RVM" ended_at 'null' "review manifest: finalized (ended_at stamped) on exit"
+  assert_json "$RVM" final_status '"precondition_failed"' "review manifest: final_status mapped from the exit code (2 → precondition_failed)"
 fi
 
 # ---------- 8. AUTOPILOT_DISPATCH_MANIFEST=0 escape hatch ----------
 RUNS_DIR2="$TEST_TMP/runs2"; mkdir -p "$RUNS_DIR2"
 OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR2" AUTOPILOT_DISPATCH_MANIFEST=0 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/obs-off --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"
-assert_contains "$OUT" '"status": "committed"' "manifest-off: dispatch unaffected"
+assert_json "$OUT" status '"committed"' "manifest-off: dispatch unaffected"
 assert_eq "$(find "$RUNS_DIR2" -name "*.manifest.json" 2>/dev/null | wc -l | tr -d ' ')" "0" "manifest-off: no manifest written"
 git -C "$SBX" branch -D t/obs-off >/dev/null 2>&1
 

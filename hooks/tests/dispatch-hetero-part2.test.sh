@@ -29,7 +29,7 @@ chmod +x "$STUB_ANCHOR"
 make_agy_stub_versioned "$STUB_ANCHOR"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/anchor --prompt-file "$PROMPT" --agy-bin "$STUB_ANCHOR" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anchor stub committed → exit 0"
-assert_contains "$OUT" '"status": "committed"' "anchor flow committed"
+assert_json "$OUT" status '"committed"' "anchor flow committed"
 assert_file_exists "$ANCHOR_OUT" "anchor capture file written"
 assert_eq "ANCHOR_OK" "$(cat "$ANCHOR_OUT" 2>/dev/null)" "agy directive injects absolute worktree anchor (Your ABSOLUTE working directory is: <wt>)"
 
@@ -55,7 +55,7 @@ rm -rf "$CAP_TEST_DIR"
 # passive_capture still records the quota event.
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --branch feat/quota-fail --prompt-file "$PROMPT" --agy-bin "$STUB_QUOTA_FAIL" --model "gpt-5.5" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "quota failure exit code remains 1"
-assert_contains "$OUT" '"status": "engine_unavailable"' "quota failure status is engine_unavailable"
+assert_json "$OUT" status '"engine_unavailable"' "quota failure status is engine_unavailable"
 assert_contains "$OUT" "engine unavailable (quota_exhausted)" "quota failure error names the classification"
 
 # Verify that the event was recorded in the capability store against the exact
@@ -83,16 +83,16 @@ chmod +x "$STUB_GROK_402"
 make_agy_stub_versioned "$STUB_GROK_402"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --branch feat/grok-402 --prompt-file "$PROMPT" --agy-bin "$STUB_GROK_402" --model "gpt-5.5" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "grok 402 fixture exit code is 1"
-assert_contains "$OUT" '"status": "engine_unavailable"' "grok 402 fixture status is engine_unavailable"
+assert_json "$OUT" status '"engine_unavailable"' "grok 402 fixture status is engine_unavailable"
 assert_contains "$OUT" "engine unavailable (quota_exhausted)" "grok 402 error names quota_exhausted"
-G402_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
+G402_WT="$(json_field "$OUT" worktree)"
 git -C "$SBX" worktree remove --force "$G402_WT" >/dev/null 2>&1 || true
 
 # 11. Omission of --skill-mode defaults to off
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-default --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "default skill mode exit code"
-assert_contains "$OUT" '"skill_mode_effective": "off"' "provenance shows off"
-assert_contains "$OUT" '"skills_injected": []' "provenance shows empty skills injected"
+assert_json "$OUT" skill_mode_effective '"off"' "provenance shows off"
+assert_json "$OUT" skills_injected '[]' "provenance shows empty skills injected"
 
 # 12. --skill-mode prompt with repeatable --skill prepends skill contents.
 # NOTE: the capture path is BAKED into the stub (unquoted heredoc expands $TEST_TMP at
@@ -124,8 +124,8 @@ make_agy_stub_versioned "$STUB_CAPTURE_PROMPT"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-prompt --prompt-file "$PROMPT" --agy-bin "$STUB_CAPTURE_PROMPT" --skill-mode prompt --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "skill prompt mode exit code"
-assert_contains "$OUT" '"skill_mode_effective": "prompt"' "effective skill mode is prompt"
-assert_contains "$OUT" '"skills_injected": ["autopilot:dev-flow"]' "skills injected array matches"
+assert_json "$OUT" skill_mode_effective '"prompt"' "effective skill mode is prompt"
+assert_json "$OUT" skills_injected '["autopilot:dev-flow"]' "skills injected array matches"
 assert_file_exists "$TEST_TMP/captured_prompt.txt" "captured prompt file exists"
 assert_contains "$(cat "$TEST_TMP/captured_prompt.txt")" "=== SKILL: autopilot:dev-flow ===" "prompt contains skill delimiter"
 assert_contains "$(cat "$TEST_TMP/captured_prompt.txt")" "# Development Flow" "prompt contains skill content (SKILL.md heading)"
@@ -356,7 +356,7 @@ rm -f "$SBX/.claude/owner-kernel-governance.json"
 # 13. --skill-mode prompt with non-existent skill fails with exit 2
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-nonexistent --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill autopilot:nonexistent 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "nonexistent skill exit code"
-assert_contains "$OUT" '"status": "precondition_failed"' "nonexistent skill returns precondition_failed"
+assert_json "$OUT" status '"precondition_failed"' "nonexistent skill returns precondition_failed"
 
 # 14. --skill-mode native fails when capability state says unknown/unsupported
 CAP_NATIVE_DIR="$TEST_TMP/cap-store-native"
@@ -364,7 +364,7 @@ rm -rf "$CAP_NATIVE_DIR"
 export ENGINE_CAPABILITY_DIR="$CAP_NATIVE_DIR"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-native-fail --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "unsupported native skill exit code"
-assert_contains "$OUT" '"status": "precondition_failed"' "unsupported native skill returns precondition_failed"
+assert_json "$OUT" status '"precondition_failed"' "unsupported native skill returns precondition_failed"
 
 # 15. --skill-mode native succeeds when capability state says native is supported
 NATIVE_EVENT_JSON='{"schema_version":1,"observed_at":"2026-07-02T00:00:00Z","runner":"agy","model":"gpt-5.5","role":"implementer","runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"evidence":"test"},"skill_transport":{"native":"supported","prompt_pack":"supported"}}}'
@@ -372,7 +372,7 @@ echo "$NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-state.js"
 
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-native-pass --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "supported native skill exit code"
-assert_contains "$OUT" '"skill_mode_effective": "native"' "provenance shows native skill transport"
+assert_json "$OUT" skill_mode_effective '"native"' "provenance shows native skill transport"
 
 # 16. --skill-mode auto resolves to native when supported and fresh
 FRESH_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
@@ -381,7 +381,7 @@ echo "$FRESH_NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-sta
 
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-fresh --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto fresh exit code"
-assert_contains "$OUT" '"skill_mode_effective": "native"' "auto resolves to native when fresh"
+assert_json "$OUT" skill_mode_effective '"native"' "auto resolves to native when fresh"
 
 # 17. --skill-mode auto falls back to prompt when native is stale
 STALE_DATE="$(node -e 'const d = new Date(); d.setDate(d.getDate() - 2); console.log(d.toISOString())')"
@@ -391,12 +391,12 @@ echo "$STALE_NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-sta
 
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-stale --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto stale exit code"
-assert_contains "$OUT" '"skill_mode_effective": "prompt"' "auto falls back to prompt when native is stale"
+assert_json "$OUT" skill_mode_effective '"prompt"' "auto falls back to prompt when native is stale"
 
 # 18. --skill-mode auto resolves to off when native is stale and no skills given
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-stale-noskill --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto stale noskill exit code"
-assert_contains "$OUT" '"skill_mode_effective": "off"' "auto resolves to off when stale and no skills given"
+assert_json "$OUT" skill_mode_effective '"off"' "auto resolves to off when stale and no skills given"
 
 # 19. (P6 F4) auto must judge native freshness on the native event's OWN observed_at, not the
 #     aggregate: a STALE native event followed by a FRESH quota-only event must resolve to
@@ -409,7 +409,7 @@ echo "{\"schema_version\":1,\"observed_at\":\"$F4_STALE\",\"runner\":\"agy\",\"m
 echo "{\"schema_version\":1,\"observed_at\":\"$F4_FRESH\",\"runner\":\"agy\",\"model\":\"gpt-5.5\",\"role\":\"implementer\",\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"evidence\":\"t\"}}}" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-f4 --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto F4 exit code"
-assert_contains "$OUT" '"skill_mode_effective": "prompt"' "auto reads native_observed_at: a fresh quota-only event does not make a stale native signal look fresh"
+assert_json "$OUT" skill_mode_effective '"prompt"' "auto reads native_observed_at: a fresh quota-only event does not make a stale native signal look fresh"
 
 # 20. (P6 F3) reject skill names that are bare path segments (. / ..): '/' is blocked but the
 #     charset permits '.', so 'skills/..' would escape the skills/<name>/ boundary to repo root.
@@ -439,7 +439,7 @@ OUT="$(cd "$SBX" && PATH="$SETSIDLESS_BIN:$PATH" "$SCRIPT" --no-verify-tip --no-
   --agy-bin "$STUB_OK" --ledger "$LEDGER_NOSET" --run-id rn --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (no setsid): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "missing setsid support falls back to inline dispatch"
-assert_contains "$OUT" '"status": "committed"' "setsid-unavailable fallback still returns committed outcome"
+assert_json "$OUT" status '"committed"' "setsid-unavailable fallback still returns committed outcome"
 HB_COUNT="$(grep -c '\"kind\":\"heartbeat\"' "$LEDGER_NOSET" 2>/dev/null)"; HB_COUNT="${HB_COUNT:-0}"
 assert_eq "0" "$HB_COUNT" "setsid-unavailable fallback bypasses detach-side heartbeats"
 assert_file_absent "${LEDGER_NOSET}.results/rn.implement.result.json" "setsid-unavailable fallback does not emit detached durable result"
@@ -479,7 +479,7 @@ OUT="$(cd "$SBX" && env GROK_EFFORT_CAPTURE="$GROK_EFFORT_CAPTURE" DISPATCH_QUIE
   --run-id grok-detached-effort --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (detached Grok): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "detached Grok effort path exit code"
-assert_contains "$OUT" '"status": "committed"' "detached Grok effort path commits"
+assert_json "$OUT" status '"committed"' "detached Grok effort path commits"
 assert_file_exists "$GROK_EFFORT_CAPTURE" "detached Grok stub received reasoning effort"
 assert_eq "high" "$(cat "$GROK_EFFORT_CAPTURE" 2>/dev/null)" \
   "detached Grok receives the clamped high effort"

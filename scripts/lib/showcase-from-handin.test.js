@@ -43,6 +43,14 @@ test('address-shaped seat is written as the project name, never the full address
   assert.strictEqual(plain.seat, 'autopilot');
   assert.strictEqual(projectNameForRepo(''), null);
   assert.strictEqual(projectNameForRepo(path.join(path.sep, 'srv', 'fleet')), 'fleet');
+  // A worktree's top-level basename is the worktree directory; the remote
+  // repo name still wins.
+  const repoDir = mkTestTmp('showcase-project-name-');
+  const sub = path.join(repoDir, 'wt-weird-name');
+  fs.mkdirSync(sub, { recursive: true });
+  spawnSync('git', ['init', '-q', sub], { encoding: 'utf8' });
+  spawnSync('git', ['-C', sub, 'remote', 'add', 'origin', 'git@example.com:cookys/autopilot.git'], { encoding: 'utf8' });
+  assert.strictEqual(projectNameForRepo(sub), 'autopilot');
 });
 test('no operator line -> null, so no description is shown', () => {
   assert.strictEqual(showcaseMetaFromHandin('讀回全數通過\nUsed: n/a', ['shot.png']), null);

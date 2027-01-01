@@ -504,7 +504,7 @@ function applyRow(fleetBin, row, opts) {
           dir: opts.showcaseDir,
           result,
           attachments: opts.showcaseAttachments,
-          meta: { title: opts.showcaseTitle || '交件成果', seat: opts.seat, updatedAt: new Date().toISOString() },
+          meta: { title: opts.showcaseTitle || '交件成果', seat: opts.seat, updatedAt: new Date().toISOString(), repo: row.repo },
         });
         // A failed clear leaves the stale description in the file: do not
         // publish it. The hand-in itself already succeeded.

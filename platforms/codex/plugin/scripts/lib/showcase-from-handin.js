@@ -57,9 +57,28 @@ function showcaseMetaFromHandin(text, attachments) {
   return { log, images };
 }
 
-function buildShowcaseSpec({ title, seat, updatedAt, handinText, attachments, entry } = {}) {
+// The project name for a repo path: the git top-level basename, falling back
+// to the path basename when the path is not a git checkout. Null for no path.
+// SHOWCASE.json's `seat` is a display label, not an address: a full seat
+// address (ns/courier/member) is refused downstream as a hostname, so the
+// generator writes the project name instead. Never write an address here.
+function projectNameForRepo(repoPath) {
+  if (!repoPath || typeof repoPath !== 'string') return null;
+  try {
+    const r = spawnSync('git', ['-C', repoPath, 'rev-parse', '--show-toplevel'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+    const top = r && r.status === 0 ? String(r.stdout || '').trim() : '';
+    if (top) return path.basename(top);
+  } catch { /* fall through to the path basename */ }
+  return path.basename(repoPath) || null;
+}
+
+function buildShowcaseSpec({ title, seat, updatedAt, handinText, attachments, entry, repo } = {}) {
   const meta = showcaseMetaFromHandin(handinText, attachments);
   if (meta === null) return null;
+  // An address-shaped seat (contains '/') is replaced by the project name;
+  // a plain label without '/' is already a display name and passes through.
+  if (typeof seat === 'string' && seat.includes('/')) seat = projectNameForRepo(repo) || '';
   const spec = {
     seat,
     title,
@@ -216,4 +235,4 @@ function publishShowcaseDir(dir, env = process.env) {
   }
 }
 
-module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, refreshShowcaseFromHandin, publishShowcaseDir };
+module.exports = { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, refreshShowcaseFromHandin, publishShowcaseDir, projectNameForRepo };

@@ -13,7 +13,7 @@ const path = require('path');
 const { mkTestTmp } = require('./test-tmp');
 const { spawnSync } = require('child_process');
 
-const { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec } = require('./showcase-from-handin');
+const { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec, projectNameForRepo } = require('./showcase-from-handin');
 
 const HANDIN = '讀回全數通過\n給操作員看：合併已上線，現在可以正常使用。\nUsed: 已在線上確認';
 
@@ -25,6 +25,25 @@ test('hand-in with operator line + attachments -> log[0] is the sentence, images
   assert.ok(meta.log.length >= 3 && meta.log.length <= 5, `log length ${meta.log.length}`);
 });
 
+test('address-shaped seat is written as the project name, never the full address', () => {
+  const withRepo = buildShowcaseSpec({
+    title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00',
+    handinText: HANDIN, attachments: [], repo: path.join(path.sep, 'srv', 'autopilot'),
+  });
+  assert.strictEqual(withRepo.seat, 'autopilot');
+  const noRepo = buildShowcaseSpec({
+    title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00',
+    handinText: HANDIN, attachments: [],
+  });
+  assert.strictEqual(noRepo.seat, '');
+  const plain = buildShowcaseSpec({
+    title: 't', seat: 'autopilot', updatedAt: '2026-12-30T23:45:00+08:00',
+    handinText: HANDIN, attachments: [],
+  });
+  assert.strictEqual(plain.seat, 'autopilot');
+  assert.strictEqual(projectNameForRepo(''), null);
+  assert.strictEqual(projectNameForRepo(path.join(path.sep, 'srv', 'fleet')), 'fleet');
+});
 test('no operator line -> null, so no description is shown', () => {
   assert.strictEqual(showcaseMetaFromHandin('讀回全數通過\nUsed: n/a', ['shot.png']), null);
   assert.strictEqual(showcaseMetaFromHandin(`給操作員看：單 01MB2ZD8DQSEMD3KMD8AR3V1C6 已合併\nUsed: n/a`, ['shot.png']), null);

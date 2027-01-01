@@ -6515,6 +6515,7 @@ sandbox_setup() {
     local _mh_wt_real _mh_st_real _mh_pd _mh_pd_real _mh_pd_seen _mh_rpd
     local -a _mh_path_dirs=()
     local -a _mh_rebound=()
+    local -a _mh_alias_rebound=()
     _mh_wt_real="$(readlink -m -- "$WT" 2>/dev/null || printf '%s' "$WT")"
     _mh_st_real="$(readlink -m -- "$SANDBOX_TMP" 2>/dev/null || printf '%s' "$SANDBOX_TMP")"
     IFS=: read -r -a _mh_path_dirs <<< "${PATH:-}"
@@ -6532,6 +6533,24 @@ sandbox_setup() {
       case "$_mh_pd_real" in
         "$_mh_wt_real" | "$_mh_wt_real"/* | "$_mh_st_real" | "$_mh_st_real"/*) continue ;;
       esac
+      # Alias first, independently of canonical dedup: a PATH entry that is a
+      # symlink under $HOME (~/tools -> ~/.local/bin) would otherwise vanish with
+      # the tmpfs — and a canonical entry seen earlier must not dedup this alias
+      # away. Dedup by the alias string itself.
+      if [ "$_mh_pd" != "$_mh_pd_real" ]; then
+        case "$_mh_pd" in
+          "$_home_real"/*)
+            _mh_pd_seen=0
+            for _mh_rpd in "${_mh_alias_rebound[@]+"${_mh_alias_rebound[@]}"}"; do
+              [ "$_mh_rpd" = "$_mh_pd" ] && { _mh_pd_seen=1; break; }
+            done
+            if [ "$_mh_pd_seen" -eq 0 ]; then
+              _mh_alias_rebound+=("$_mh_pd")
+              SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd")
+            fi
+            ;;
+        esac
+      fi
       _mh_pd_seen=0
       for _mh_rpd in "${_mh_rebound[@]+"${_mh_rebound[@]}"}"; do
         [ "$_mh_rpd" = "$_mh_pd_real" ] && { _mh_pd_seen=1; break; }
@@ -6539,13 +6558,6 @@ sandbox_setup() {
       [ "$_mh_pd_seen" -eq 0 ] || continue
       _mh_rebound+=("$_mh_pd_real")
       SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd_real")
-      # A PATH entry that is a symlink under $HOME (~/tools -> ~/.local/bin) would
-      # otherwise vanish with the tmpfs: also bind the resolved dir at the alias.
-      if [ "$_mh_pd" != "$_mh_pd_real" ]; then
-        case "$_mh_pd" in
-          "$_home_real"/*) SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd") ;;
-        esac
-      fi
     done
     mkdir -p "$SANDBOX_TMP/home" || return 1
     case "$(current_runner_name)" in
@@ -6579,6 +6591,10 @@ sandbox_setup() {
       grok)
         local _mh_grok_copy="$SANDBOX_TMP/home/.grok" _mh_gf
         mkdir -p "$_mh_grok_copy" || return 1
+        # A symlinked .grok parent would make the named-path checks follow out of
+        # $HOME: only copy when the parent itself is a plain dir under $HOME.
+        if [ -d "$_home_real/.grok" ] && [ ! -L "$_home_real/.grok" ] \
+          && [ "$(readlink -m -- "$_home_real/.grok" 2>/dev/null || true)" = "$_home_real/.grok" ]; then
         for _mh_gf in auth.json config.toml models_cache.json; do
           # Named path only, and never a symlink: resolving first could pull an
           # unrelated private file (e.g. ~/.ssh/id_rsa) into the worker-visible copy.
@@ -6586,6 +6602,7 @@ sandbox_setup() {
           cp -- "$_home_real/.grok/$_mh_gf" "$_mh_grok_copy/$_mh_gf" || { printf 'grok: copy of .grok/%s failed\n' "$_mh_gf" >&2; return 1; }
           chmod 600 "$_mh_grok_copy/$_mh_gf" || return 1
         done
+        fi
         SANDBOX_ARGV+=(--bind "$_mh_grok_copy" "$_home_real/.grok")
         # The grok CLI's binary location stays visible read-only, on top of the copy.
         if [ -d "$_home_real/.grok/bin" ] && [ ! -L "$_home_real/.grok/bin" ]; then

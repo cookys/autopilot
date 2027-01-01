@@ -314,6 +314,52 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   assert.ok(ro.some(p => p.src === path.join(home, 'bin-probe') && p.dst === alias), 'alias path re-bound to the resolved dir');
 });
 
+test('PATH alias still bound when the canonical dir appears first in PATH', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-path-alias2-'));
+  const home = fakeHome(root, 'agy');
+  const alias = path.join(home, 'tools');
+  fs.symlinkSync(path.join(home, 'bin-probe'), alias);
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:${sq(alias)}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+  assert.ok(pairs(argv, '--ro-bind').some(p => p.src === path.join(home, 'bin-probe') && p.dst === alias), 'alias re-bound even after canonical dedup');
+});
+
+test('grok .grok parent symlink: no named files copied from outside $HOME', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-grok-parent-'));
+  const home = fakeHome(root, 'grok');
+  const outside = path.join(root, 'outside-grok');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'auth.json'), '{"outside":true}\n');
+  fs.rmSync(path.join(home, '.grok'), { recursive: true });
+  fs.symlinkSync(outside, path.join(home, '.grok'));
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1 IS_GROK=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+printf 'SANDBOX_TMP=%s\\n' "$SANDBOX_TMP"
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const st = /^SANDBOX_TMP=(.+)$/m.exec(r.stdout)[1].trim();
+  assert.ok(!fs.existsSync(path.join(st, 'home', '.grok', 'auth.json')), 'parent-symlink files never copied');
+});
+
 // ---------------------------------------------------------------------------
 // 2. masks skipped under HOME masking; the trailing unsetenvs stay
 // ---------------------------------------------------------------------------

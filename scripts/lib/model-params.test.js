@@ -87,6 +87,22 @@ test('a row without the new fields yields an empty params object', () => {
   assert.deepEqual(paramsFor(box, 'no-such-model'), { readable: true, params: {} });
 });
 
+test('a readable qwen-local row without effort/timeout_ms falls back per key to the builtin', () => {
+  const box = sandbox();
+  const qwenRow = {
+    id: 'qwen-local', model: 'qwen-local', state: 'ok', max_concurrency: 3, free: 1,
+    dispatch: {
+      endpoint: 'qwen_local', base_url: url(ip(192, 168, 9, 11), 8781), rank: 5,
+      roles: ['implementer'], family: 'meta', aliases: ['Qwen-Local'], max_tokens: 4096,
+    },
+  };
+  writeFleetStub(box, writeDoc(box, docWith([qwenRow])));
+  assert.deepEqual(paramsFor(box, 'qwen-local'), {
+    readable: true, params: { max_tokens: 4096, effort: 'medium', timeout_ms: 300000 },
+  });
+  assert.equal(cli(box, ['effort', '--model', 'qwen-local']).stdout.trim(), 'medium');
+});
+
 test('an unreadable table reports readable false', () => {
   const box = sandbox();
   writeFleetStub(box, null);

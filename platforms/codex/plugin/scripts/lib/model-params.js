@@ -58,8 +58,15 @@ function paramsFor(name, opts = {}) {
     const { list } = localEngines('', opts);
     const hit = list.find((row) => rowMatches(row, name, opts.endpoint));
     if (!hit) return { readable: true, params: {} };
+    // A readable row that omits a key falls back to the builtin for that key
+    // only: the table is authoritative when it sets a value, never a blank.
+    const builtin = builtinParams(name)
+      || (opts.endpoint === 'qwen_local' ? builtinParams('qwen-local') : null);
     const params = {};
-    for (const key of PARAM_KEYS) if (hit[key] != null) params[key] = hit[key];
+    for (const key of PARAM_KEYS) {
+      if (hit[key] != null) params[key] = hit[key];
+      else if (builtin && builtin[key] != null) params[key] = builtin[key];
+    }
     return { readable: true, params };
   } catch {
     return { readable: false, params: {} };

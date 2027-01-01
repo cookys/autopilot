@@ -1117,6 +1117,31 @@ test('--test-temp-out lists scratch dirs, excludes candidates, and --delete keep
   assert.equal(fs.existsSync(c), false, 'the clean clone is still deleted normally');
 });
 
+test('--test-temp-out excludes residue-preserve-, ap-lane and lanewt path segments', (t) => {
+  const base = makeBase(t);
+  const mk = (parent) => {
+    const dir = path.join(base.scanRoot, parent);
+    fs.mkdirSync(dir, { recursive: true });
+    const child = path.join(dir, 'tmp.excluded123');
+    fs.mkdirSync(child, { recursive: true });
+    return child;
+  };
+  const preserved = mk('residue-preserve-1797715555');
+  const apLane = mk('ap-lane-abc');
+  const laneWt = mk('lanewt');
+  const controlDir = path.join(base.scanRoot, 'plain-parent');
+  fs.mkdirSync(controlDir, { recursive: true });
+  const control = path.join(controlDir, 'tmp.control123');
+  fs.mkdirSync(control, { recursive: true });
+  const out = path.join(base.base, 'test-temp.jsonl');
+  runClean(base, ['--test-temp-out', out], {}, t);
+  const paths = readList(out).map((e) => e.path);
+  assert.ok(!paths.includes(preserved), `residue-preserve- dir must not be listed, got ${JSON.stringify(paths)}`);
+  assert.ok(!paths.includes(apLane), `ap-lane dir must not be listed, got ${JSON.stringify(paths)}`);
+  assert.ok(!paths.includes(laneWt), `lanewt dir must not be listed, got ${JSON.stringify(paths)}`);
+  assert.ok(paths.includes(control), `control tmp. dir must be listed, got ${JSON.stringify(paths)}`);
+});
+
 test('without --test-temp-out nothing is written and the summary reports testTemp 0', (t) => {
   const base = makeBase(t);
   const scratchA = fs.mkdtempSync(path.join(base.scanRoot, 'tmp.'));

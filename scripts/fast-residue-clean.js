@@ -324,6 +324,9 @@ function collectTestTemp(root, found, now) {
   const candPaths = new Set(found.map((c) => c.path));
   const out = [];
   const consider = (p, name) => {
+    // Fixed preserve list (PM ruling): any path segment with one of these
+    // prefixes is never reported as deletable test-temp residue.
+    if (p.split(path.sep).some((seg) => seg.startsWith('residue-preserve-') || seg.startsWith('ap-lane') || seg.startsWith('lanewt'))) return;
     if (!TEST_TEMP_RE.test(name)) return;
     if (candPaths.has(p)) return;
     if (found.some((c) => c.path !== p && inside(c.path, p))) return;

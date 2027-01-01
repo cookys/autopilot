@@ -313,7 +313,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // One set check for every sandboxed seat (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K):
   // the local implementer seat plus the four remote engines. The rail's host-root
   // bwrap arm masks $HOME for codex/grok/agy/cursor; cc-shim seats carry their own.
-  if (['local', 'codex', 'grok', 'agy', 'cursor'].includes(engine.runner)) args.push('--sandbox', 'bwrap');
+  if (engine.local || ['codex', 'grok', 'agy', 'cursor'].includes(engine.runner)) args.push('--sandbox', 'bwrap');
   if (engine.endpoint) args.push('--endpoint', engine.endpoint);
   if (engine.effort) args.push('--effort', engine.effort);
   args.push('--model', engine.model, '--fleet-task', o.id, ...(o.size === 'unknown' ? [] : ['--size', o.size]), '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');

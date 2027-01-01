@@ -85,7 +85,7 @@ test('an autopilot-origin repo passes the same families (pinned origin and an un
 test('a linked worktree of a fleet repo passes (the worktree shares the repo origin)', () => {
   const env = sandboxEnv();
   const repo = makeRepo(env, 'fleet', 'github-autopilot:cookys/fleet.git');
-  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.name=Data Class Test', '-c', 'user.email=data-class-policy@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repo });
   const wt = path.join(path.dirname(repo), 'fleet-wt');
   execFileSync('git', ['worktree', 'add', '-q', wt, '-b', 'wt-cn-gate'], { cwd: repo });
   const r = checkLane(env, wt, ['--engine', 'minimax-m4', '--runner', 'local', '--endpoint', 'minimax']);

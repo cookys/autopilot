@@ -354,6 +354,8 @@ p3_seed_hooks() {
   printf '%s\n' "process.exit(0);" > "$dest/scripts/leak-guard.js"   # same: this fixture only exercises the identity gate
   printf '%s\n' "process.exit(0);" > "$dest/scripts/check-backlog-single-writer.js"   # same
   printf '%s\n' '#!/bin/bash' 'exit 0' > "$dest/scripts/validate.sh"
+  # pre-push also runs the public-push gate (fail-closed when the checker is absent); this fixture only exercises the identity gate.
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$dest/scripts/check-public-push.sh"
 }
 
 p3_init_repo() {

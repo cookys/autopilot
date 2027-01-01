@@ -908,3 +908,45 @@ test('reverse control: without the gate call the blocked fixture merges', (t) =>
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a forwarded commit without a review receipt is not merged', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const before = git(['rev-parse', 'HEAD'], work);
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const body = path.join(dir, 'body.txt');
+    fs.writeFileSync(body, 'land the reviewed branch\n');
+    const xdg = path.join(home, 'xdg');
+    fs.mkdirSync(xdg, { recursive: true });
+    const env = {
+      ...gitEnv(),
+      HOME: home,
+      FLEET_BIN: fleet.bin,
+      AUTOPILOT_FLEET_BIN: fleet.bin,
+      AUTOPILOT_STATE_DIR: stateDir,
+      LAND_BRANCH_CHECK_CMDS: '[]',
+      LAND_BRANCH_SUITES_CMD: '["true"]',
+      AUTOPILOT_SESSION_MODE_DIR: path.join(home, 'session-mode'),
+      XDG_RUNTIME_DIR: xdg,
+      AUTOPILOT_TASK_FAIL_WRITE: '0',
+      PATH: `${fleet.binDir}:${process.env.PATH || ''}`,
+    };
+    const common = ['--branch', 'feat/land', '--fleet-task', TASK_ID, '--body-file', body, '--review-generation', '1', '--base-ref', 'origin/develop', '--suites', 'none', '--push'];
+    // (a) No --review-json at all: usage refusal, exit 2, base unchanged.
+    const noReceipt = spawnSync('node', [LAND_BRANCH, ...common], { cwd: work, encoding: 'utf8', env, timeout: 120000 });
+    assert.strictEqual(noReceipt.status, 2, `expected exit 2 without --review-json, got ${noReceipt.status}: ${noReceipt.stdout} ${noReceipt.stderr}`);
+    assert.strictEqual(git(['rev-parse', 'HEAD'], work), before, 'missing receipt must not move the base');
+    // (b) A JSON carrying only head_sha, no verdict: review_not_ship, base unchanged.
+    const review = path.join(dir, 'review.json');
+    fs.writeFileSync(review, JSON.stringify({ head_sha: git(['rev-parse', 'refs/heads/feat/land^{commit}'], work) }));
+    const noVerdict = spawnSync('node', [LAND_BRANCH, '--review-json', review, ...common], { cwd: work, encoding: 'utf8', env, timeout: 120000 });
+    assert.strictEqual(JSON.parse(noVerdict.stdout).status, 'review_not_ship', `expected review_not_ship, got ${noVerdict.status}: ${noVerdict.stdout} ${noVerdict.stderr}`);
+    assert.strictEqual(git(['rev-parse', 'HEAD'], work), before, 'a receipt without a verdict must not move the base');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

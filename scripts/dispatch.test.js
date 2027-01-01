@@ -690,7 +690,8 @@ test('a cloud-stopped engine is marked in the list and is never an automatic cho
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(f.calls().length, 2, r.stdout);
   assert.ok(!f.calls().some(c => /--runner opencode/.test(c)), f.calls().join('\n'));
-  assert.match(r.stdout, /雲端停派：opencode/);
+  assert.match(r.stdout, /警告：1 個雲端引擎停派，已略過（清單見 --help）/);
+  assert.doesNotMatch(r.stdout, /雲端停派：opencode/);
 });
 // Naming a stopped engine with --engine hands it to the rail only as the first attempt; behind
 // another engine it would be an automatic switch target, so it is dropped.
@@ -712,4 +713,121 @@ test('a stopped engine named with --engine is never a switch target behind the t
   assert.equal(f.calls().length, 2, r.stdout + r.stderr);
   assert.ok(!f.calls().some(c => /--runner opencode/.test(c)), f.calls().join('\n'));
   assert.match(f.calls()[0], /--model gpt-5\.2-codex /);
+});
+
+// A forwarded run leaves its commit only at refs/remotes/origin/<branch> (no such ref on origin).
+function forwardedFixture(t) {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  const bare = path.join(f.root, 'origin.git');
+  spawnSync('git', ['init', '-q', '--bare', bare]);
+  git('remote', 'add', 'origin', bare);
+  const rail = path.join(f.root, 'forwarded-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash
+echo "$*" >> "$CALLS"
+while [ "$#" -gt 0 ]; do case "$1" in --branch) b="$2" ;; --repo-root) r="$2" ;; esac; shift; done
+sha=$(git -C "$r" commit-tree -m forwarded -p HEAD 'HEAD^{tree}')
+git -C "$r" update-ref "refs/remotes/origin/$b" "$sha"
+printf '{"status":"committed","commit":"%s","tip_verify":{"status":"pass"},"offload":{"target":"ns/build/seat"}}\\n' "$sha"
+`);
+  f.env.DISPATCH_ENTRY_RAIL = rail;
+  f.env.FLEET_TRAIN_BUILD_HOST = 'ns/build/seat';
+  delete f.env.DISPATCH_ENTRY_CHAIN_REVIEW;
+  return { ...f, git };
+}
+test('a forwarded delivery says where it ran, gets a local branch and says origin lacks it', t => {
+  const f = forwardedFixture(t);
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.match(r.stdout, /這次引擎在 ns\/build\/seat 跑，不在本機：這台設了轉送目標（環境變數 FLEET_TRAIN_BUILD_HOST）/);
+  assert.equal(f.git('rev-parse', 'refs/heads/lane/case').stdout.trim(), summary.commit);
+  assert.match(r.stdout, new RegExp(`分支位置：主機 .*，庫 .*，分支 lane/case，提交 ${summary.commit}（在 ns/build/seat 跑`));
+  assert.match(r.stdout, /推送：沒推。這是本機分支，遠端沒有這個提交。取用：git -C /);
+  assert.match(r.stdout, /紀錄：.*（在本機 .*；引擎自己的紀錄在 ns\/build\/seat 那台）/);
+});
+test('a failed review is spelled out just above the result line, with the reason and the rerun command', t => {
+  const f = fixture(t, ['committed']);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\necho "ticket-run: boom https://u:p@example.invalid/x" >&2\nexit 2\n');
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.equal(lines.at(-3), '已交件，自動審查沒跑成：ticket-run: boom https://example.invalid/x（rc=2）', r.stdout);
+  assert.match(lines.at(-2), /^補跑：bash .*--from-branch 'lane\/case'/);
+  assert.equal(JSON.parse(lines.at(-1)).status, 'committed');
+});
+test('a review that stopped at a verdict is not reported as never run', t => {
+  const f = fixture(t, ['committed']);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\nprintf \'{\\n  "terminal": "needs_fix"\\n}\\n\'\nexit 1\n');
+  const r = f.run('--name', 'case');
+  assert.match(r.stdout, /已交件，自動審查沒走完：ticket-run 停在 needs_fix（rc=1）/);
+});
+test('--help says --check runs the acceptance commands on this host', t => {
+  const r = spawnSync(process.execPath, [entry, '--help'], { env: fixture(t).env, encoding: 'utf8', timeout: 15000 });
+  assert.match(r.stdout, /--check 會在本機真的執行 Acceptance 的指令/);
+});
+test('forwarded delivery without a review receipt is marked not mergeable', t => {
+  const f = forwardedFixture(t);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\nexit 2\n');
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.match(lines.at(-2), /^沒審過、不可併/);
+  const summary = JSON.parse(lines.at(-1));
+  assert.equal(summary.reviewed, false);
+  assert.equal(summary.mergeable, false);
+});
+// A fake bwrap records every acceptance trial, whatever the real sandbox on this host allows.
+function trialSpy(f) {
+  const log = path.join(f.root, 'trials');
+  fs.mkdirSync(path.join(f.root, 'bin'));
+  fs.writeFileSync(path.join(f.root, 'bin', 'bwrap'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  f.env.PATH = `${path.join(f.root, 'bin')}:${process.env.PATH}`;
+  return () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+}
+for (const mode of [['--check'], ['--name', 'case']]) test(`a forwarded dispatch (${mode[0]}) runs no acceptance command on this host`, t => {
+  const f = forwardedFixture(t); const trials = trialSpy(f);
+  const r = f.run(...mode);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(trials(), '');
+  assert.match(r.stdout, /驗收指令沒有在這台跑，會在 ns\/build\/seat 跑/);
+});
+test('the host that takes the run has no forward target and still trials the acceptance command', t => {
+  const f = fixture(t); const trials = trialSpy(f);
+  delete f.env.FLEET_TRAIN_BUILD_HOST;
+  const r = f.run('--check');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(trials(), /bash -c true/);
+});
+test('a malformed forward target stops before any acceptance command runs', t => {
+  const f = fixture(t); const trials = trialSpy(f);
+  f.env.FLEET_TRAIN_BUILD_HOST = 'not-a-seat';
+  const r = f.run();
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(trials(), '');
+  assert.equal(f.calls().length, 0);
+});
+for (const stale of [false, true]) test(`a forwarded delivery is reviewed by sha and never chained to ticket-run here (stale local branch: ${stale})`, async t => {
+  const f = forwardedFixture(t); const seen = path.join(f.root, 'auto-review-args');
+  f.env.TICKET_RUN_AUTO_REVIEW = path.join(f.root, 'auto-review.js');
+  fs.writeFileSync(f.env.TICKET_RUN_AUTO_REVIEW, `require('fs').writeFileSync(${JSON.stringify(seen)}, process.argv.slice(2).join(' '))`);
+  delete f.env.AUTOPILOT_AUTO_REVIEW;
+  if (stale) f.git('branch', 'lane/case');
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(f.reviewCalls().length, 0, r.stdout);
+  assert.equal(summary.reviewed, false);
+  for (let i = 0; i < 100 && !fs.existsSync(seen); i++) await new Promise(res => setTimeout(res, 50));
+  assert.match(fs.readFileSync(seen, 'utf8'), new RegExp(`--head ${summary.commit} `));
+  assert.equal(f.git('rev-parse', 'lane/case').stdout.trim() === summary.commit, !stale);
+  assert.equal(/警告：本機分支 lane\/case 不是這次交回的提交/.test(r.stdout), stale, r.stdout);
+});
+test('forwarded --check still refuses a syntax error in acceptance', t => {
+  const f = fixture(t);
+  fs.writeFileSync(f.brief, '修改 file.txt\n## Acceptance\n```bash\nif then\n```\n');
+  f.env.FLEET_TRAIN_BUILD_HOST = 'ns/build/seat';
+  const r = f.run('--check');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /驗收指令語法錯誤/);
 });

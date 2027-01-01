@@ -3720,7 +3720,7 @@ emit() { # status commit files ins del worktree error
         # Names have no placeholder list; only a name that is just the placeholder address's
         # local part (t <t@t>) counts as a placeholder. Any other pre-run name is restored.
         local pre_local="${IDENTITY_PRE_EMAIL%@*}"
-        [ "${IDENTITY_PRE_NAME,,}" = "${pre_local,,}" ] && keep_name=1
+        [ "$IDENTITY_PRE_NAME" = "$pre_local" ] && keep_name=1
         echo "WARNING: identity drift detected — the pre-run email was a placeholder; left the current email in place" >&2
       fi
       # Explicit if/else — never fall through to --unset when a non-empty set fails.

@@ -219,6 +219,22 @@ test('(b2) same row, --runner local, public --base-url stays refused (grok dc01)
   assert.equal(r.status, 3, r.stderr);
 });
 
+// Fleet-Task 01MAPPK3N64MCG3QXHD20XP34X: a caller --base-url that is a hostname
+// (qwen4-host.local), not an IP literal, never rides on the row's private base_url:
+// published-local classifyHost rejects every hostname (DNS can point anywhere — the
+// transport policy's stance), so the local-runner release stays refused exactly like
+// the public-IP (b2) case, while the private IP-literal caller url is released ((a)).
+// The brief's literal shape (qwen4-a3b on the registered qwen4_35b_local endpoint)
+// is released by the endpoint-NAME path in checkLaneStrict (data-class-policy.js:518),
+// which never consults --base-url (verified rc=0 for every base-url spelling); the
+// brief forbids touching that judgment, so the hostname-vs-IP-literal contract is
+// pinned here on the published-row caller-URL path that enforces it.
+test('(b3) same row, --runner local, a hostname (not an IP literal) --base-url stays refused', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'local', '--base-url', 'http://qwen4-host.local:8781']);
+  assert.equal(r.status, 3, r.stderr);
+});
+
 test('(c) no published row for the unknown family stays refused', () => {
   const env = novaEnv([]);
   const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);

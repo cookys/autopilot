@@ -40,9 +40,19 @@ function sizeFromDoc(doc) {
   return '';
 }
 
-// The whole stdout as JSON, else its last line, else null.
+// The task object as JSON, else null. `fleet task show --json` pretty-prints the
+// payload over many lines AND may print courierd warning lines on stdout before
+// or after it (fleet-task-show-json-warnings), so neither the whole text nor
+// its last line is reliable: cut from the first `{` to the last `}` and parse
+// that span first, then fall back to the whole text / last line.
 function parsePayload(stdout) {
-  const text = stdout.trim();
+  const text = String(stdout == null ? '' : stdout).trim();
+  if (!text) return null;
+  const open = text.indexOf('{');
+  const close = text.lastIndexOf('}');
+  if (open >= 0 && close > open) {
+    try { return JSON.parse(text.slice(open, close + 1)); } catch { /* next shape */ }
+  }
   for (const candidate of [text, text.split(/\r?\n/).pop()]) {
     try {
       return JSON.parse(candidate);
@@ -58,7 +68,7 @@ function main(argv) {
   const bin = binFlag >= 0 && argv[binFlag + 1] ? argv[binFlag + 1] : (process.env.FLEET_BIN || 'fleet');
   const r = spawnSync(bin, ['task', 'show', id, '--json'], {
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 10000,
     killSignal: 'SIGKILL',
     maxBuffer: 8 * 1024 * 1024,
   });
@@ -70,5 +80,5 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { main, sizeFromDoc };
+module.exports = { main, sizeFromDoc, parsePayload };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

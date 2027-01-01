@@ -10266,7 +10266,11 @@ declare -F dispatch_brief_title >/dev/null 2>&1 && DISPATCH_BRIEF_TITLE="$(dispa
 DISPATCH_SIZE_VALUE=""
 if [ "${SIZE_ARG_SUPPLIED:-0}" -eq 1 ]; then
   case "${SIZE_ARG:-}" in XS|S|S_compile|M|L|XL) DISPATCH_SIZE_VALUE="$SIZE_ARG" ;; esac
-elif declare -F dispatch_size_value >/dev/null 2>&1; then
+  # An invalid --size (e.g. "unknown") names no size: fall through to the brief
+  # and the task ticket instead of recording null/unknown with no fallback.
+  [ -n "${DISPATCH_SIZE_VALUE:-}" ] || SIZE_ARG_SUPPLIED=0
+fi
+if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && declare -F dispatch_size_value >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_size_value "$PROMPT_FILE" "${DISPATCH_BRIEF_HEADER_JSON:-}")"
 fi
 # Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): --size wins, then the

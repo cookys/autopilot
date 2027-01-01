@@ -235,6 +235,42 @@ function context(a) {
     if (cloned.status !== 0) return null;
     return git(['checkout', '--quiet', '--detach', rev], dir).status === 0 ? { box, dir } : null;
   };
+  // The branch's compile dir (the CARGO_TARGET_DIR c.sh gave it) goes before the base builds, so one
+  // report never holds two full builds. The branch's code could write its box, so: only once its
+  // result is on disk, only a real directory exactly where this run made it (no link anywhere on the
+  // way), never a shared cargo slot. Anything else is kept, said in the log, and the run goes on.
+  c.dropBranchTarget = (branch, result) => {
+    const dir = path.join(branch.box, 'target', 'wt-tree');
+    // Never throws: a line the log cannot take goes to stderr, and the caller learns of it.
+    const say = (line) => {
+      try { fs.appendFileSync(a.log, `${line}\n`); return true; } catch {
+        try { process.stderr.write(`${line}\n`); } catch { /* nowhere left to say it */ }
+        return false;
+      }
+    };
+    const keep = (why) => say(`branch compile dir kept: ${why}`);
+    const file = `${a.log}.branch.json`;
+    try {
+      fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sha: a.sha, ...result })}\n`);
+      fs.renameSync(`${file}.tmp`, file);
+    } catch (e) { return keep(`the branch's result could not be written (${e.code})`); }
+    if (!say(`branch result kept in ${file}`)) return keep('the log cannot be written, so the result is not safely kept');
+    try {
+      let st;
+      try { st = fs.lstatSync(dir); } catch (e) {
+        if (e.code === 'ENOENT') return; // nothing was compiled there
+        throw e;
+      }
+      if (!st.isDirectory()) return keep('not a real directory');
+      const real = fs.realpathSync(dir);
+      if (real !== path.join(fs.realpathSync(scratch), 'branch', 'target', 'wt-tree')) return keep('not inside this run\'s own tree');
+      const slotRoots = [process.env.SANDBOX_CARGO_SLOT_ROOT, `/fast/${user}/cargo-slots`].filter((r) => r && path.isAbsolute(r) && fs.existsSync(r));
+      if (fs.existsSync(path.join(real, '.fleet-slot-owner')) || slotRoots.some((r) => `${real}${path.sep}`.startsWith(`${fs.realpathSync(r)}${path.sep}`))) return keep('a shared cargo slot');
+      spawnSync('chmod', ['-R', 'u+rwX', real], { stdio: 'ignore' });
+      fs.rmSync(real, { recursive: true, force: true });
+      say('removed the branch compile dir before the base run');
+    } catch (e) { keep(`removal failed (${e.code})`); }
+  };
   // Run one command on a tree. Output goes to the log; the returned text is this command's slice.
   // The command gets whatever the shared deadline still has (capped per call via `cap`); an
   // exhausted budget never spawns — it answers rc 124 (timeout) with no output.
@@ -331,7 +367,7 @@ function fleet(c, { changed, mergeBase }) {
   const run = (t) => c.sh(t, ['bash', 'deploy/courier-test.sh', '--scope', 'affected', ...packages], {
     CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8',
     RUST_TEST_THREADS: process.env.RUST_TEST_THREADS || '8',
-    GATE_FAST_POOL: process.env.GATE_FAST_POOL || '4',
+    GATE_FAST_POOL: process.env.GATE_FAST_POOL || '8',
   });
   const why = (r, p) => (timedOut(r.rc) ? '逾時' : p.buildFailed ? '編不起來' : `courier-test 沒跑完 (rc=${r.rc})`);
   const first = run(branch);
@@ -345,6 +381,7 @@ function fleet(c, { changed, mergeBase }) {
   let base = { why: c.left() <= 0 ? '逾時' : '副本開不出來' };
   let baseComparable = true;
   if (baseTree) {
+    c.dropBranchTarget(branch, { ran: got.ran, red: got.red });
     const second = run(baseTree);
     const was = parseCourier(second.out);
     // Only a base run that fully finished and is recognizable — no timeout, no build failure,
@@ -399,6 +436,7 @@ function hangar(c, { changed, mergeBase }) {
     const there = [...new Set(baseTree ? selected.filter((f) => fs.existsSync(path.join(baseTree.dir, f))) : [])];
     if (baseTree && !there.length) base = { red: [] };
     if (baseTree && there.length) {
+      c.dropBranchTarget(branch, { ran: t.passed + t.red.length, red: t.red });
       const second = c.sh(baseTree, ['bash', 'bin/run-tests.sh', '--only', ...there], inside, tools);
       const was = parseTap(second.out);
       // A complete base = no timeout, not rc 4 (hangar's not-finished), EVERY requested file
@@ -475,6 +513,7 @@ function suites(c, { changed, mergeBase }) {
       if (!requested.length) {
         base = { red: [] };
       } else {
+        c.dropBranchTarget(branch, { ran: s.ran, red: s.red });
         // The runner's own per-suite caps already stay under 600 s; the call itself may spend
         // no more of the shared deadline than that. A base that cannot finish answers {why} —
         // never a 新增紅 built from a partial base: no timeout (a timed-out suite is
@@ -503,7 +542,7 @@ function suites(c, { changed, mergeBase }) {
 }
 
 // At most QUEUE_WIDTH reports build at once on this account; the lock drops with the process.
-const QUEUE_WIDTH = 2;
+const QUEUE_WIDTH = 4;
 function takeTurn(a) {
   const dir = path.dirname(path.resolve(a.log));
   const fds = Array.from({ length: QUEUE_WIDTH }, (_, i) => fs.openSync(path.join(dir, `turn-${i}.lock`), 'a'));

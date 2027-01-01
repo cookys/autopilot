@@ -241,13 +241,20 @@ function context(a) {
   // way), never a shared cargo slot. Anything else is kept, said in the log, and the run goes on.
   c.dropBranchTarget = (branch, result) => {
     const dir = path.join(branch.box, 'target', 'wt-tree');
-    const say = (line) => fs.appendFileSync(a.log, `${line}\n`);
+    // Never throws: a line the log cannot take goes to stderr, and the caller learns of it.
+    const say = (line) => {
+      try { fs.appendFileSync(a.log, `${line}\n`); return true; } catch {
+        try { process.stderr.write(`${line}\n`); } catch { /* nowhere left to say it */ }
+        return false;
+      }
+    };
     const keep = (why) => say(`branch compile dir kept: ${why}`);
     const file = `${a.log}.branch.json`;
     try {
       fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sha: a.sha, ...result })}\n`);
       fs.renameSync(`${file}.tmp`, file);
     } catch (e) { return keep(`the branch's result could not be written (${e.code})`); }
+    if (!say(`branch result kept in ${file}`)) return keep('the log cannot be written, so the result is not safely kept');
     try {
       let st;
       try { st = fs.lstatSync(dir); } catch (e) {

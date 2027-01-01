@@ -134,6 +134,21 @@ make_repo isroot 'old_red\nnew_red' "ln -s \"\${CARGO_TARGET_DIR:?}\" '$T/rootli
 SANDBOX_CARGO_SLOT_ROOT="$T/rootlink" report isroot
 has 'dir is the slot root: kept' 'BRANCH_TARGET=present' "$LOG"
 
+# the log cannot take the cleanup's lines: nothing throws, the result does not count as kept,
+# the compile dir stays and the base still runs (the preload fails exactly those appends)
+printf '%s\n' \
+  "const fs = require('fs');" \
+  "const real = fs.appendFileSync;" \
+  "fs.appendFileSync = (f, d, ...r) => {" \
+  "  if (/^(branch |removed )/.test(String(d))) throw Object.assign(new Error('full'), { code: 'ENOSPC' });" \
+  "  return real(f, d, ...r);" \
+  "};" > "$T/fail-append.js"
+make_repo nolog 'old_red\nnew_red' ''
+NODE_OPTIONS="--require $T/fail-append.js" report nolog 2> "$T/nolog.err"
+has 'log unwritable: compile dir kept' 'BRANCH_TARGET=present' "$LOG"
+has 'log unwritable: said on stderr' 'branch compile dir kept' "$T/nolog.err"
+has 'log unwritable: verdict unchanged' '"new_red":["bin::new_red"]' "$OUT"
+
 # four reports at once: with three turns held the fourth still starts
 make_repo turns '' ''
 mkdir -p "$T/logs"

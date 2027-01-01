@@ -6626,8 +6626,16 @@ sandbox_setup() {
         fi
         SANDBOX_ARGV+=(--bind "$_mh_grok_copy" "$_home_real/.grok")
         # The grok CLI's binary location stays visible read-only, on top of the copy.
-        if [ -d "$_home_real/.grok/bin" ] && [ ! -L "$_home_real/.grok/bin" ]; then
-          SANDBOX_ARGV+=(--ro-bind "$_home_real/.grok/bin" "$_home_real/.grok/bin")
+        # A symlinked ~/.grok/bin (e.g. -> /opt/grok/bin) is re-bound at its
+        # resolved target, with the same HOME/ancestor guard as PATH aliases.
+        if [ -d "$_home_real/.grok/bin" ]; then
+          _mh_gbin_real="$(readlink -m -- "$_home_real/.grok/bin" 2>/dev/null || true)"
+          _mh_bin_ok=1
+          case "$_home_real" in "$_mh_gbin_real"/*) _mh_bin_ok=0 ;; esac
+          if [ "$_mh_bin_ok" -eq 1 ] && [ -n "$_mh_gbin_real" ] && [ -d "$_mh_gbin_real" ] \
+            && [ "$_mh_gbin_real" != "/" ] && [ "$_mh_gbin_real" != "$_home_real" ]; then
+            SANDBOX_ARGV+=(--ro-bind "$_mh_gbin_real" "$_home_real/.grok/bin")
+          fi
         fi
         ;;
       cursor)

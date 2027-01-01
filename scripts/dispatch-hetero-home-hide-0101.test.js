@@ -470,6 +470,29 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   }
 });
 
+test('grok .grok/bin symlink to an outside dir is re-bound at its target', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-grok-binlink-'));
+  const home = fakeHome(root, 'grok');
+  const outside = path.join(root, 'opt-grok-bin'); fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'probe-bin'), '#!/bin/sh\necho probe-bin-ran\n', { mode: 0o755 });
+  fs.rmSync(path.join(home, '.grok', 'bin'), { recursive: true });
+  fs.symlinkSync(outside, path.join(home, '.grok', 'bin'));
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1 IS_GROK=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+  assert.ok(pairs(argv, '--ro-bind').some(p => p.src === outside && p.dst === path.join(home, '.grok', 'bin')), 'symlinked .grok/bin re-bound at resolved target');
+});
+
 test('grok .grok parent symlink: no named files copied from outside $HOME', () => {
   const root = fs.realpathSync(mkTestTmp('home-hide-grok-parent-'));
   const home = fakeHome(root, 'grok');

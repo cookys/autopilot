@@ -16590,7 +16590,7 @@ if [ -z "$_kl_reason" ]; then
   # The temp is registered for the trap reap before the attach window (same as before
   # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
-  knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+  knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE" "${VISION_PROMPT_FILE:-}"
   unset _kl_engine_allowed
   [ -n "$KL_RESULT_JSON" ] && KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"
   # Attached text must not leave via the engine's web search or web fetch.

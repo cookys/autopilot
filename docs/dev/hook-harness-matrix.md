@@ -25,7 +25,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `dispatch-model-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `failure-escalation` | PostToolUse<br>未驗證 | — | — | — |
 | `fleet-task-now` | PreToolUse<br>未驗證 | — | — | — |
-| `knowledge-start` | SubagentStart<br>未驗證 | — | — | — |
+| `knowledge-start` | PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
 | `native-msg-flush` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |

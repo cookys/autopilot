@@ -103,14 +103,19 @@ finish_ok() {
   if [[ $# -ge 3 ]]; then ep="$3"; else ep="$ENDPOINT"; fi
   check_data_class "$model" "$ep" || exit $?
   # Role pools from fleet.model-pool: builtin leaves the table unchanged; a feed/cache
-  # document refuses a model the role pool does not list.
-  local pool_runner=""
+  # document refuses a model the role pool does not list. A route-table override is
+  # decided by the hub route-table (dispatch.js likewise only probes it; lookup
+  # already applies the stop-list), so route-override skips this consult too.
+  local pool_runner="" pool_source=""
   pool_runner="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.runner||""))}catch{process.stdout.write("")}' "$json")"
+  pool_source="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.source||""))}catch{process.stdout.write("")}' "$json")"
+  if [[ "$pool_source" != "route-override" ]]; then
   local -a consult=(consult --role "$ROLE" --model "$model")
   [[ -n "$pool_runner" ]] && consult+=(--runner "$pool_runner")
   if ! node "$SCRIPT_DIR/model-pool.js" "${consult[@]}" >/dev/null; then
     printf 'model-pool: role %s does not list %s\n' "$ROLE" "$model" >&2
     exit 3
+  fi
   fi
   if [[ "$EMIT_COMMAND" -eq 1 ]]; then
     node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
@@ -304,8 +309,10 @@ fi
 # Mapped roles only: implementer (by --size), reviewer, foreman, debugger,
 # planner, consult. source=override beats every other path below; source=default
 # ranks after a valid project override row for this role. Each table engine must
-# still pass seat_excluded, private-model-ok, the data-class gate, the role-pool
-# consult and quota-skip, in order; the first passing engine wins via finish_ok.
+# still pass seat_excluded, private-model-ok, the data-class gate and quota-skip,
+# in order; the first passing engine wins via finish_ok. An override additionally
+# skips the role-pool consult (the hub route-table decides it, as in dispatch.js);
+# a default engine still needs the consult.
 # Any helper/node failure, or no passing engine, falls through to the logic
 # below with stdout untouched and one 模型來源=備援 line on stderr.
 _rt_role=""
@@ -358,7 +365,7 @@ if [[ -n "$_rt_role" ]]; then
               _rt_why="private lane 拒絕"
             elif ! check_data_class "$_rt_model" "$_rt_ep"; then
               _rt_why="資料類別不允許"
-            elif ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$_rt_model" --runner "$_rt_runner" >/dev/null 2>&1; then
+            elif [[ "$_rt_source" != "override" ]] && ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$_rt_model" --runner "$_rt_runner" >/dev/null 2>&1; then
               _rt_why="不在角色池"
             elif _rt_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_rt_runner" --model "$_rt_model" 2>/dev/null)"; then
               _rt_why="$_rt_quota"

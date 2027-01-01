@@ -96,6 +96,42 @@ test('no file: stdout equals a table naming only another role', () => {
   assert.notEqual(lastJson(a.stdout).source, 'route-override');
 });
 
+// Published (cache-sourced) pool that lists only a codex implementer seat, so
+// agy/gemini-4-neon-high fails `model-pool consult` for implementer.
+function publishPoolExcludingAgy(d) {
+  const home = path.join(d, 'ap');
+  fs.mkdirSync(home, { recursive: true });
+  const pool = require('./lib/model-pool');
+  const doc = pool.builtinDoc();
+  doc.role_pools = { implementer: { cloud: [{ runner: 'codex', model: 'gpt-6.1-terra', hint: 't' }], local: [] } };
+  fs.writeFileSync(pool.cachePath({ AUTOPILOT_HOME: home }), JSON.stringify(doc));
+  return home;
+}
+
+test('override engine not in the role pool still wins (consult skipped)', () => {
+  const d = stateHome();
+  writeTable(d, table({}, [row({ id: 'ov-not-in-pool', role: 'impl-S' })]));
+  const home = publishPoolExcludingAgy(d);
+  const r = run(['--role', 'implementer'], d, { AUTOPILOT_HOME: home });
+  assert.equal(r.rc, 0, r.stderr);
+  const j = lastJson(r.stdout);
+  assert.equal(j.model, 'gemini-4-neon-high');
+  assert.equal(j.runner, 'agy');
+  assert.equal(j.source, 'route-override');
+  assert.match(r.stderr, /模型來源=表（暫時改派 ov-not-in-pool/);
+});
+
+test('default engine not in the role pool is still blocked', () => {
+  const d = stateHome();
+  writeTable(d, table({ 'impl-S': [{ runner: 'agy', model: 'gemini-4-neon-high', class: 'K' }] }));
+  const home = publishPoolExcludingAgy(d);
+  const r = run(['--role', 'implementer'], d, { AUTOPILOT_HOME: home });
+  assert.match(r.stderr, /不在角色池/);
+  const j = lastJson(r.stdout);
+  assert.notEqual(j && j.source, 'route-default');
+  assert.notEqual(j && j.model, 'gemini-4-neon-high');
+});
+
 test('expired override falls back to current logic', () => {
   const d = stateHome();
   writeTable(d, table({}, [row({ id: 'ov-old', role: 'foreman', until: now - 1000 })]));

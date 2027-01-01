@@ -11,7 +11,9 @@ const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
-const help = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
+const usage = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
+// The error message keeps only the two-line usage; the brief requirements below go to --help alone.
+const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token`;
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -168,7 +170,23 @@ function hasFile(text, repo, base) {
   }
   return false;
 }
-function engineList() { return `${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`; }
+// The stop list and the local-destination judgment live in lib/route-table; this only asks it.
+const cloudStop = e => require('./lib/route-table').cloudStopReason(e);
+function engineList() {
+  // One entry per name; a row switched off in the table is refused by resolveEngine, so it is not listed.
+  // A cloud-stopped one stays listed, marked and last, so that nobody picks it without seeing why not.
+  const engines = routing.implementerEngines();
+  const off = new Set();
+  for (const [name, row] of Object.entries(engines)) {
+    if (routing.engineSelectable(row)) continue;
+    off.add(name);
+    for (const alias of row.aliases || []) off.add(alias);
+  }
+  const names = new Set([...Object.keys(engines), ...Object.values(endpoints).flatMap(e => [...(e.models || []), ...(e.aliases || [])])].filter(name => !off.has(name)));
+  const stopped = name => { try { return Boolean(cloudStop(resolveEngine(name))); } catch { return false; } };
+  const listed = [...names].filter(name => !stopped(name)), last = [...names].filter(stopped).map(name => `${name}（停派中）`);
+  return [...listed, 'gpt-*', 'runner:model', ...last].join('、');
+}
 function resolveEngine(name) {
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const listed = routing.findImplementerEngine(name);
@@ -517,7 +535,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
-  let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${help}`); return 2; }
+  let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${usage}`); return 2; }
   const problems = [];
   if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(o.id)) problems.push('單號格式錯誤 — 使用 26 碼 ULID');
   if (o.size !== undefined && !sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
@@ -559,8 +577,13 @@ async function main() {
       catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
     }
     rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
+    // A cloud-stopped engine is never a default or a switch target. One the caller named with
+    // --engine is still handed to the rail, which refuses it with its own reason — but only as
+    // the first attempt: further down the chain it would be an automatic switch target.
+    let named = ''; if (o.engine) { const e = resolveEngine(o.engine); named = `${e.runner}:${e.model}`; }
+    const usable = (e, i) => { const reason = cloudStop(e); if (!reason) return true; console.log(`警告：${e.name} ${reason}`); return i === 0 && `${e.runner}:${e.model}` === named; };
     // Table engines still pass the same data-class filter and availability probe as the chain.
-    engines = distinct(resolved).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
+    engines = distinct(resolved).filter(usable).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
   } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');

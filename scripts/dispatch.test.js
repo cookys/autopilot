@@ -654,3 +654,54 @@ for (const [name, header, ticket, want] of [
     assert.equal(/記為 unknown/.test(r.stdout), want === null, r.stdout);
   });
 }
+// --help explains what a task book must carry, and the engine list repeats no name
+// (deduped, with table-disabled engines out).
+test('--help names the brief requirements and lists each engine once', t => {
+  const r = spawnSync(process.execPath, [entry, '--help'], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /任務書要有/);
+  assert.match(r.stdout, /引擎不用指定/);
+  const line = r.stdout.split('\n').find(l => l.startsWith('可用引擎：'));
+  assert.ok(line, r.stdout);
+  const names = line.slice('可用引擎：'.length).split('、');
+  assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
+});
+// A cloud-stopped engine stays in the list (marked, last) and the entry never switches to it by itself.
+test('a cloud-stopped engine is marked in the list and is never an automatic choice', t => {
+  const f = fixture(t, ['engine_unavailable', 'committed']);
+  pinRoster(f);
+  const table = JSON.parse(fs.readFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, 'utf8'));
+  table.implementer_order.tiers = [{ seats: [{ key: '[REDACTED]', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }, { key: '[REDACTED]', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  const help = spawnSync(process.execPath, [entry, '--help'], { env: f.env, encoding: 'utf8', timeout: 15000 });
+  const names = help.stdout.split('\n').find(l => l.startsWith('可用引擎：')).slice('可用引擎：'.length).split('、');
+  const marked = names.filter(n => n.endsWith('（停派中）'));
+  assert.ok(marked.includes('opencode-deepseek-v4.1-flash（停派中）'), help.stdout);
+  assert.deepEqual(names.slice(-marked.length), marked, 'stopped engines come last');
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.calls().length, 2, r.stdout);
+  assert.ok(!f.calls().some(c => /--runner opencode/.test(c)), f.calls().join('\n'));
+  assert.match(r.stdout, /雲端停派：opencode/);
+});
+// Naming a stopped engine with --engine hands it to the rail only as the first attempt; behind
+// another engine it would be an automatic switch target, so it is dropped.
+test('a stopped engine named with --engine is never a switch target behind the table choice', t => {
+  const f = fixture(t, ['engine_unavailable', 'committed']);
+  pinRoster(f);
+  const table = JSON.parse(fs.readFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, 'utf8'));
+  table.implementer_order.tiers = [{ seats: [{ key: '[REDACTED]', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  const script = `
+    const rt = require(${JSON.stringify(path.join(__dirname, 'lib', 'route-table'))});
+    rt.lookup = () => ({ source: 'override', engines: [{ runner: 'codex', model: 'gpt-5.2-codex' }] });
+    rt.describe = () => 'test override';
+    process.argv = [process.execPath, ${JSON.stringify(entry)}, ...process.argv.slice(1)];
+    require('node:module').runMain();
+  `;
+  const r = spawnSync(process.execPath, ['-e', script, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD', '--engine', 'opencode:opencode-go/some-model'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.calls().length, 2, r.stdout + r.stderr);
+  assert.ok(!f.calls().some(c => /--runner opencode/.test(c)), f.calls().join('\n'));
+  assert.match(f.calls()[0], /--model gpt-5\.2-codex /);
+});

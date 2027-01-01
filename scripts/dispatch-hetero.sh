@@ -24789,9 +24789,9 @@ dispatch_detached_run() {
   local _bo_handover="${SANDBOX_BUILD_OUT_DIR:-}"
   SANDBOX_BUILD_OUT_DIR=""
   if [ -n "${WT_LOCK_FD:-}" ]; then
-    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c 'unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID; [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
-    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c 'unset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID; [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
   fi
   local child=$!
   # Record the child's process identity for the abort path (01MAF5TRCK0CETR6Q0D2DNC9CF):

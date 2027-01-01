@@ -206,4 +206,138 @@ KEPT_WT_NEG="$(json_get "$OUT" worktree)"
 [ -n "$KEPT_WT_NEG" ] && [ -d "$KEPT_WT_NEG" ] && git -C "$SBX" worktree remove --force "$KEPT_WT_NEG" >/dev/null 2>&1 || true
 
 git -C "$SBX" worktree remove --force "$WT_CALLER" >/dev/null 2>&1 || true
+
+# Fixtures for the cases below. Their codex stubs write marker files under TEST_TMP, which the
+# Claude-home deny sandbox does not allow.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+PROMPT_CLEAN="$TEST_TMP/prompt_clean.txt"
+echo "do clean work" > "$PROMPT_CLEAN"
+
+setup_mini_repo() {
+    git init -qb main "$1"
+    (
+        cd "$1" || exit 9
+        git config user.name "Real Owner"
+        git config user.email "owner@example.com"
+        git commit -q --allow-empty -m base
+    )
+}
+
+write_stub_bin() {  # <path>
+    cat > "$1" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
+  *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+EOF
+    chmod +x "$1"
+}
+
+# --- stale placeholder must not be written back (Fleet-Task 01MB98YR1055Y7N6EG092RJZF0) ---
+# A run that STARTS on a placeholder identity must not undo a real address that someone else
+# set while it ran (a run used to re-write the placeholder at close-out).
+FIXED_EMAIL="u76fe0940@users.noreply.github.com"
+PLACEHOLDER_EMAIL="owner@localhost"
+
+write_wait_stub() {  # <path> <ready-file> <go-file>
+    write_stub_bin "$1"
+    cat >> "$1" <<EOF
+: > "$2"
+for _i in \$(seq 1 3000); do [ -f "$3" ] && break; sleep 0.1; done
+echo hi > done.txt
+git add done.txt
+git -c user.email=t@t -c user.name=t commit -qm w
+exit 0
+EOF
+}
+
+run_hetero() {  # <repo> <tmpdir> <branch> <stub> <out> <fleet-task: one per run, or the ticket lock serializes them>
+    mkdir -p "$2"
+    (
+        cd "$1" || exit 9
+        DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_MANIFEST=0 \
+        AUTOPILOT_SESSION_MODE_DIR="$2/sess" TMPDIR="$2" \
+        "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
+            --branch "$3" --base main --prompt-file "$PROMPT_CLEAN" \
+            --runner codex --model gpt-5.3-codex-spark --codex-bin "$4" --fleet-task "$6"
+    ) > "$5" 2>&1
+}
+
+wait_for() { local i; for i in $(seq 1 3000); do [ -f "$1" ] && return 0; sleep 0.1; done; return 1; }
+
+# CASE 4: two overlapping runs start on the placeholder; it is corrected while both run.
+STALE_REPO="$TEST_TMP/stale_repo"
+setup_mini_repo "$STALE_REPO"
+git -C "$STALE_REPO" config user.email "$PLACEHOLDER_EMAIL"
+write_wait_stub "$TEST_TMP/codex-wait-a" "$TEST_TMP/ready-a" "$TEST_TMP/go-a"
+write_wait_stub "$TEST_TMP/codex-wait-b" "$TEST_TMP/ready-b" "$TEST_TMP/go-b"
+run_hetero "$STALE_REPO" "$TEST_TMP/stale_a" stale-a-001 "$TEST_TMP/codex-wait-a" "$TEST_TMP/stale_a.out" 01ARZ3NDEKTSV4RRFFQ69G5FAA & pid_a=$!
+run_hetero "$STALE_REPO" "$TEST_TMP/stale_b" stale-b-001 "$TEST_TMP/codex-wait-b" "$TEST_TMP/stale_b.out" 01ARZ3NDEKTSV4RRFFQ69G5FAB & pid_b=$!
+wait_for "$TEST_TMP/ready-a" || fail "stale run A never reached its worker: $(grep -v "hard pin" "$TEST_TMP/stale_a.out" | tail -8)"
+wait_for "$TEST_TMP/ready-b" || fail "stale run B never reached its worker: $(tail -5 "$TEST_TMP/stale_b.out")"
+git -C "$STALE_REPO" config user.email "$FIXED_EMAIL"
+: > "$TEST_TMP/go-a"; wait "$pid_a"
+assert_eq "$(git -C "$STALE_REPO" config user.email)" "$FIXED_EMAIL" "stale_first_run_keeps_corrected_email"
+: > "$TEST_TMP/go-b"; wait "$pid_b"
+assert_eq "$(git -C "$STALE_REPO" config user.email)" "$FIXED_EMAIL" "stale_second_run_keeps_corrected_email"
+assert_contains "$(cat "$TEST_TMP/stale_a.out")" "left the current email" "stale_kept_warning_present"
+
+# CASE 5: same rule on the authoring rail (--repo-root).
+AUTHOR_REPO="$TEST_TMP/author_repo"
+setup_mini_repo "$AUTHOR_REPO"
+export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
+run_author() {  # <pre-email> <worker-writes-email> <tag>
+    git -C "$AUTHOR_REPO" config user.email "$1"
+    write_stub_bin "$TEST_TMP/codex-author-$3"
+    printf 'git -C "%s" config user.email "%s"\n: > "%s"\necho body\nexit 0\n' "$AUTHOR_REPO" "$2" "$TEST_TMP/author_ran_$3" >> "$TEST_TMP/codex-author-$3"
+    mkdir -p "$TEST_TMP/author_$3"
+    DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_MANIFEST=0 AUTOPILOT_DISPATCH_USAGE=off \
+    AUTOPILOT_EMPTY_GRACE_MS=500 AUTOPILOT_STABLE_POLLS=2 \
+    AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/author_$3/sess" TMPDIR="$TEST_TMP/author_$3" \
+    "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 \
+        --bin "$TEST_TMP/codex-author-$3" --prompt-file "$PROMPT_CLEAN" \
+        --repo-root "$AUTHOR_REPO" > "$TEST_TMP/author_$3.out" 2>&1
+    # Without this an argument error would leave the config untouched and pass the restore case.
+    assert_file_exists "$TEST_TMP/author_ran_$3" "author_worker_ran_$3"
+}
+run_author "$PLACEHOLDER_EMAIL" "$FIXED_EMAIL" keep
+assert_eq "$(git -C "$AUTHOR_REPO" config user.email)" "$FIXED_EMAIL" "author_keeps_corrected_email"
+run_author "$FIXED_EMAIL" "worker@example.com" restore
+assert_eq "$(git -C "$AUTHOR_REPO" config user.email)" "$FIXED_EMAIL" "author_restores_worker_drift"
+
+# CASE 6: email and name are judged separately.
+run_author_split() {  # <pre-name> <worker-name> <worker-email> <tag>; an empty worker value = unset
+    git -C "$AUTHOR_REPO" config user.name "$1"
+    git -C "$AUTHOR_REPO" config user.email "$PLACEHOLDER_EMAIL"
+    write_stub_bin "$TEST_TMP/codex-author-$4"
+    {
+        if [ -n "$2" ]; then printf 'git -C "%s" config user.name "%s"\n' "$AUTHOR_REPO" "$2"
+        else printf 'git -C "%s" config --unset user.name\n' "$AUTHOR_REPO"; fi
+        if [ -n "$3" ]; then printf 'git -C "%s" config user.email "%s"\n' "$AUTHOR_REPO" "$3"
+        else printf 'git -C "%s" config --unset user.email\n' "$AUTHOR_REPO"; fi
+        printf ': > "%s"\necho body\nexit 0\n' "$TEST_TMP/author_ran_$4"
+    } >> "$TEST_TMP/codex-author-$4"
+    mkdir -p "$TEST_TMP/author_$4"
+    HOME="$TEST_TMP/author_home" GIT_CONFIG_GLOBAL="$TEST_TMP/author_home/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+    DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_MANIFEST=0 AUTOPILOT_DISPATCH_USAGE=off \
+    AUTOPILOT_EMPTY_GRACE_MS=500 AUTOPILOT_STABLE_POLLS=2 \
+    AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/author_$4/sess" TMPDIR="$TEST_TMP/author_$4" \
+    "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-5.5 \
+        --bin "$TEST_TMP/codex-author-$4" --prompt-file "$PROMPT_CLEAN" \
+        --repo-root "$AUTHOR_REPO" > "$TEST_TMP/author_$4.out" 2>&1
+    assert_file_exists "$TEST_TMP/author_ran_$4" "author_worker_ran_$4"
+}
+mkdir -p "$TEST_TMP/author_home"
+git config --file "$TEST_TMP/author_home/gitconfig" user.email "$FIXED_EMAIL"
+run_author_split "Alice" "Bob" "$FIXED_EMAIL" realname
+assert_eq "Alice" "$(git -C "$AUTHOR_REPO" config user.name)" "author_restores_real_name_beside_kept_email"
+assert_eq "$FIXED_EMAIL" "$(git -C "$AUTHOR_REPO" config user.email)" "author_keeps_email_while_restoring_name"
+run_author_split "owner" "Real Person" "$FIXED_EMAIL" fakename
+assert_eq "Real Person" "$(git -C "$AUTHOR_REPO" config user.name)" "author_keeps_name_over_placeholder_name"
+run_author_split "Alice" "Alice" "" unset
+assert_eq "" "$(git -C "$AUTHOR_REPO" config --local user.email 2>/dev/null || true)" "author_keeps_unset_local_email"
+run_author_split "owner" "" "" unsetboth
+assert_eq "" "$(git -C "$AUTHOR_REPO" config --local user.name 2>/dev/null || true)" "author_keeps_unset_local_placeholder_name"
+
 finalize_test

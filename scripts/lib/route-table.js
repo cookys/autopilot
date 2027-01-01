@@ -240,7 +240,12 @@ function engineScope(engine, env) {
   const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
   if (runner === 'local') return 'local';
   const ep = String(engine.endpoint || '').trim();
-  if (ep) return isLocalDestination({ runner, model: engine.model, endpoint: ep, env: env || process.env }) ? 'local' : 'cloud';
+  const e = env || process.env;
+  // cc-shim with no --endpoint still has a destination (ANTHROPIC_BASE_URL);
+  // judge it through the same local-destination path as cloudStopReason.
+  if (ep || (runner === 'cc-shim' && String(e.ANTHROPIC_BASE_URL || '').trim())) {
+    return isLocalDestination({ runner, model: engine.model, endpoint: ep, env: e }) ? 'local' : 'cloud';
+  }
   if (CLOUD_STOP_RUNNERS.has(runner)) return 'cloud';
   return null;
 }

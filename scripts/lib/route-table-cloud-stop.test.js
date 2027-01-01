@@ -32,3 +32,19 @@ test('refusal lists local alternatives', () => {
   assert.ok(localAlternatives(ENV).length >= 1);
   assert.ok(localAlternatives(ENV).every((a) => a.startsWith('local:')));
 });
+
+test('empty model never opens the gate; vendor endpoint names never prove local', () => {
+  assert.match(cloudStopReason({ runner: 'kimi', model: '', endpoint: '' }, ENV), /雲端停派/);
+  assert.match(cloudStopReason({ runner: 'kimi', model: 'k2', endpoint: 'glm_local' }, ENV), /雲端停派/);
+  assert.match(cloudStopReason({ runner: 'opencode', model: 'beam', endpoint: 'qwen_local' }, ENV), /雲端停派/);
+});
+
+test('cc-shim own-gateway URL passes, public URL is stopped', () => {
+  assert.equal(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'http://127.0.0.1:8080/v1' }, ENV), '');
+  assert.match(cloudStopReason({ runner: 'cc-shim', model: 'glm-5.1', endpoint: 'https://api.z.ai/v1' }, ENV), /雲端停派/);
+});
+
+test('engineScope records an explicit remote destination as cloud for any runner', () => {
+  assert.equal(engineScope({ runner: 'codex', model: 'gpt-5', endpoint: 'https://api.openai.com/v1' }, ENV), 'cloud');
+  assert.equal(engineScope({ runner: 'codex', model: 'gpt-5', endpoint: 'http://127.0.0.1:8080/v1' }, ENV), 'local');
+});

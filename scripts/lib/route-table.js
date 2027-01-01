@@ -163,10 +163,23 @@ const CLOUD_STOP_FALLBACK_LOCAL = ['local:qwen4-a3b@qwen_local', 'local:glm@glm_
 function isLocalDestination({ runner, model, endpoint, env }) {
   const ep = String(endpoint || '').trim();
   if (!ep) return false;
+  // Vendor CLIs (kimi / opencode / qoderclicn) do not route through the
+  // endpoint-routed local endpoints: an endpoint name never proves a vendor
+  // dispatch stays local, or --endpoint glm_local would spoof a cloud seat.
+  if (CLOUD_STOP_VENDORS[runner]) return false;
   try {
     const pl = require('./published-local');
     if (pl.isInCodeLocalEndpoint(ep)) return true;
-    if (pl.isOwnGatewayDestination({ endpoint: ep, runner, model, env })) return true;
+    const parsed = (url) => {
+      const p = typeof url === 'string' && url ? pl.parseBaseUrl(url) : null;
+      return Boolean(p && p.host && (pl.isPrivateHost(p.host) || pl.isLoopbackHost(p.host)));
+    };
+    if (/^https?:\/\//i.test(ep)) return parsed(ep);
+    // Endpoint name: judge the address it actually resolves to (resolver /
+    // host override), never the name alone.
+    if (parsed(pl.resolveEndpointAddress(ep, env || process.env))) return true;
+    const override = pl.hostOverrideUrl(ep, env || process.env);
+    if (override && parsed(override.url)) return true;
   } catch { /* unreadable local registry: no local proof */ }
   return false;
 }
@@ -201,24 +214,29 @@ function cloudVendor(engine) {
 // `engine` is { runner, model, endpoint? }.
 function cloudStopReason(engine, env) {
   const e = env || process.env;
-  if (!engine || !isStr(engine.runner) || !isStr(engine.model)) return '';
+  // Fail closed on a stop-listed runner even when the model is not yet
+  // resolved (empty at the pre-resolution check): an empty model must never
+  // open the gate.
+  if (!engine || !isStr(engine.runner)) return '';
   const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
   if (runner === 'local') return '';
   if (!CLOUD_STOP_RUNNERS.has(runner)) return '';
   if (isLocalDestination({ runner, model: engine.model, endpoint: engine.endpoint, env: e })) return '';
   const dest = String(engine.endpoint || '').trim() || '預設雲端端點';
-  return `雲端停派：${runner}:${engine.model}（${cloudVendor({ ...engine, runner })}）送往雲端端點 ${dest}，停派中；改用本機引擎：${localAlternatives(e).join('、')}`;
+  return `雲端停派：${runner}:${isStr(engine.model) || '?'}（${cloudVendor({ ...engine, runner })}）送往雲端端點 ${dest}，停派中；改用本機引擎：${localAlternatives(e).join('、')}`;
 }
 
 // cloud | local for a dispatch record, by destination (same judgment as the
 // stop check, minus the stop list): a local endpoint name or own-gateway
-// destination is local; a cloud-listed runner without that proof is cloud.
-// Other runners without an endpoint keep null (no destination was named).
+// destination is local; any explicitly named destination without that proof
+// is cloud, whatever the runner. Null only when no destination was named
+// and the runner is not on the stop list.
 function engineScope(engine, env) {
   if (!engine || !isStr(engine.runner)) return null;
   const runner = RUNNER_ALIAS[engine.runner] || engine.runner;
   if (runner === 'local') return 'local';
-  if (String(engine.endpoint || '').trim() && isLocalDestination({ runner, model: engine.model, endpoint: engine.endpoint, env: env || process.env })) return 'local';
+  const ep = String(engine.endpoint || '').trim();
+  if (ep) return isLocalDestination({ runner, model: engine.model, endpoint: ep, env: env || process.env }) ? 'local' : 'cloud';
   if (CLOUD_STOP_RUNNERS.has(runner)) return 'cloud';
   return null;
 }

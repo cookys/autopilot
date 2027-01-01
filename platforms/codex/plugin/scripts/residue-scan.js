@@ -13,33 +13,41 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const BUILD_PATH = /(^|\/)(node_modules|dist|build|target|\.cache|coverage|\.next|__pycache__|\.pytest_cache|vendor)(\/|$)/;
-const BUILD_FILE = /\.(log|pyc|pyo|tmp|bak)$/i;
-
 function git(repo, args, opts = {}) {
   const r = spawnSync('git', ['-c', 'protocol.file.allow=always', '-C', repo, ...args],
     { encoding: 'utf8', timeout: opts.timeout || 30000 });
   return { ok: r.status === 0, status: r.status, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
 }
-function isAllowlisted(p) { return BUILD_PATH.test(p) || BUILD_FILE.test(path.basename(p)); }
-
 // Actual-use check: /proc cwd + fd targets inside `target`. Never trusts a
-// recorded pid/marker, so pid reuse and reboot cannot fool it.
+// recorded pid/marker, so pid reuse and reboot cannot fool it. Any incomplete
+// scan (unreadable proc root, EACCES on cwd/fd, fd list over the 256 cap)
+// returns value:null (unknown), never a false "unused"; only a vanished
+// process (ENOENT) is skipped.
 function liveProcessUse(target, procRoot = '/proc') {
   const real = (() => { try { return fs.realpathSync(target); } catch { return path.resolve(target); } })();
-  const inside = (p) => { try { const r = fs.realpathSync(p); return r === real || r.startsWith(real + path.sep); } catch { return false; } };
+  const insideLink = (link) => {
+    const clean = String(link).replace(/ \(deleted\)$/, '');
+    try { const r = fs.realpathSync(clean); return r === real || r.startsWith(real + path.sep); }
+    catch { const r = path.resolve(clean); return r === real || r.startsWith(real + path.sep); }
+  };
   let entries;
   try { entries = fs.readdirSync(procRoot); } catch { return { value: null, evidence: `proc root unreadable: ${procRoot}`, error: true }; }
+  let incomplete = null;
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     const base = path.join(procRoot, e);
-    try { if (inside(fs.readlinkSync(path.join(base, 'cwd')))) return { value: true, evidence: `pid ${e} cwd inside`, pid: Number(e) }; } catch { /* gone / no perm */ }
-    let fds = [];
-    try { fds = fs.readdirSync(path.join(base, 'fd')); } catch { continue; }
-    for (const fd of fds.slice(0, 256)) {
-      try { if (inside(fs.readlinkSync(path.join(base, 'fd', fd)))) return { value: true, evidence: `pid ${e} fd ${fd} inside`, pid: Number(e) }; } catch { /* gone */ }
+    try { if (insideLink(fs.readlinkSync(path.join(base, 'cwd')))) return { value: true, evidence: `pid ${e} cwd inside`, pid: Number(e) }; }
+    catch (err) { if (err && err.code !== 'ENOENT') { incomplete = incomplete || `pid ${e} cwd unreadable: ${err.code}`; continue; } }
+    let fds;
+    try { fds = fs.readdirSync(path.join(base, 'fd')); }
+    catch (err) { if (err && err.code !== 'ENOENT') incomplete = incomplete || `pid ${e} fd unreadable: ${err.code}`; continue; }
+    if (fds.length > 256) { incomplete = incomplete || `pid ${e} fd list over 256 cap (${fds.length})`; continue; }
+    for (const fd of fds) {
+      try { if (insideLink(fs.readlinkSync(path.join(base, 'fd', fd)))) return { value: true, evidence: `pid ${e} fd ${fd} inside`, pid: Number(e) }; }
+      catch (err) { if (err && err.code !== 'ENOENT') incomplete = incomplete || `pid ${e} fd ${fd} unreadable: ${err.code}`; }
     }
   }
+  if (incomplete) return { value: null, evidence: `proc scan incomplete: ${incomplete}`, error: true };
   return { value: false, evidence: 'no cwd/fd inside (proc scan)' };
 }
 
@@ -68,7 +76,7 @@ function scanWorktrees({ repo, integrationRef, procRoot = '/proc', fetch = true,
   const entries = [];
   blocks.forEach((b, idx) => {
     const wt = b.worktree;
-    if (idx === 0) { entries.push({ path: wt, kind: 'main_checkout', verdict: 'kept', blockers: ['main_checkout'], readings: {} }); return; }
+    if (idx === 0) { entries.push({ path: wt, kind: 'main_checkout', verdict: 'kept', blockers: ['main_checkout'], readings: {}, route_to: null }); return; }
     const head = git(wt, ['rev-parse', 'HEAD']);
     const headSha = head.ok ? head.stdout : null;
     const ancestor = ref && headSha && fetchOk
@@ -78,12 +86,14 @@ function scanWorktrees({ repo, integrationRef, procRoot = '/proc', fetch = true,
     let clean;
     if (!status.ok) clean = { value: null, evidence: `git status failed: ${status.stderr}`, error: true };
     else {
-      const bad = status.stdout.split('\n').filter(Boolean).map((l) => l.slice(3)).filter((p) => !isAllowlisted(p));
-      clean = bad.length ? { value: false, evidence: `${bad.length} non-allowlisted change(s): ${bad.slice(0, 5).join(', ')}` }
-                         : { value: true, evidence: 'clean incl. ignored/untracked, build paths exempted' };
+      // Any non-empty porcelain output is dirty: no path/suffix allowlist,
+      // no trimming that would shift records.
+      const bad = status.stdout.split('\n').filter(Boolean);
+      clean = bad.length ? { value: false, evidence: `${bad.length} change(s): ${bad.slice(0, 5).join(', ')}` }
+                         : { value: true, evidence: 'clean incl. ignored/untracked' };
     }
     const live = liveProcessUse(wt, procRoot);
-    const liveReading = { value: live.value === true, evidence: live.evidence, ...(live.pid ? { pid: live.pid } : {}) };
+    const liveReading = { value: live.value, evidence: live.evidence, ...(live.pid ? { pid: live.pid } : {}) };
     if (live.value === null) liveReading.error = true;
     const blockers = [];
     if (!fetchOk) blockers.push('fetch_failed');
@@ -100,20 +110,40 @@ function scanWorktrees({ repo, integrationRef, procRoot = '/proc', fetch = true,
   return { repo, scanned_at: new Date(now).toISOString(), integration_ref: ref, fetch: { ok: fetchOk, evidence: fetchEvidence }, entries };
 }
 
-function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now() }) {
+function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/proc' }) {
   let names;
   try { names = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { return { root, scanned_at: new Date(now).toISOString(), entries: [], error: String(e.message || e) }; }
+  const latestDescendantMtime = (dir, latest) => {
+    let kids;
+    try { kids = fs.readdirSync(dir, { withFileTypes: true }); } catch { return latest; }
+    for (const k of kids) {
+      const p = path.join(dir, k.name);
+      try { const st = fs.lstatSync(p); if (st.mtimeMs > latest) latest = st.mtimeMs; } catch { continue; }
+      if (k.isDirectory()) latest = latestDescendantMtime(p, latest);
+    }
+    return latest;
+  };
   const entries = names.filter((d) => d.isDirectory()).map((d) => {
     const p = path.join(root, d.name); let st;
     try { st = fs.lstatSync(p); } catch { return null; }
-    const ageMin = Math.floor((now - st.mtimeMs) / 60000);
+    const latest = latestDescendantMtime(p, st.mtimeMs);
+    const ageMin = Math.floor((now - latest) / 60000);
     const hasGit = fs.existsSync(path.join(p, '.git'));
+    const live = liveProcessUse(p, procRoot);
+    const idle = ageMin >= minIdleMin;
+    const verdict = (!hasGit && idle && !st.isSymbolicLink() && live.value === false) ? 'stale_candidate' : 'kept';
+    const blockers = [];
+    if (hasGit) blockers.push('contains_git');
+    if (!idle) blockers.push('not_idle');
+    if (st.isSymbolicLink()) blockers.push('symlink');
+    if (live.value === true) blockers.push('in_use');
+    else if (live.value === null) blockers.push('use_unknown');
     return { path: p, kind: 'tmp_root', is_symlink: st.isSymbolicLink(), has_git: hasGit,
-      readings: { age: { value: ageMin >= minIdleMin, evidence: `${ageMin} min idle (min ${minIdleMin})` },
+      readings: { age: { value: idle, evidence: `${ageMin} min idle incl. descendants (min ${minIdleMin})` },
                   symlink: { value: !st.isSymbolicLink(), evidence: st.isSymbolicLink() ? 'symlink' : 'real dir' },
-                  contains_git: { value: !hasGit, evidence: hasGit ? 'contains .git; use --repo scan' : 'no .git' } },
-      verdict: (!hasGit && ageMin >= minIdleMin && !st.isSymbolicLink()) ? 'stale_candidate' : 'kept',
-      blockers: hasGit ? ['contains_git'] : (ageMin < minIdleMin ? ['not_idle'] : (st.isSymbolicLink() ? ['symlink'] : [])), route_to: 'pm' };
+                  contains_git: { value: !hasGit, evidence: hasGit ? 'contains .git; use --repo scan' : 'no .git' },
+                  live: { value: live.value, evidence: live.evidence, ...(live.pid ? { pid: live.pid } : {}), ...(live.error ? { error: true } : {}) } },
+      verdict, blockers, route_to: 'pm' };
   }).filter(Boolean);
   return { root, scanned_at: new Date(now).toISOString(), entries };
 }
@@ -140,6 +170,6 @@ if (require.main === module) {
   const report = o.repo ? scanWorktrees(o) : scanTmpRoot(o);
   if (o.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   else for (const e of report.entries) process.stdout.write(`${e.verdict}\t${e.path}\t${(e.blockers || []).join(',')}\n`);
-  process.exit(report.error ? 3 : 0);
+  process.exitCode = report.error ? 3 : 0;
 }
-module.exports = { scanWorktrees, scanTmpRoot, liveProcessUse, isAllowlisted, parseArgs };
+module.exports = { scanWorktrees, scanTmpRoot, liveProcessUse, parseArgs };

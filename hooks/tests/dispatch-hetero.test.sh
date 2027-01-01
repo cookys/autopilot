@@ -509,7 +509,7 @@ OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-score
   --retain-reason integration-test --retain-until "$RETAIN_UNTIL" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "keep-worktree exit code"
 assert_json "$OUT" status '"committed"' "keep-worktree committed status"
-assert_contains "$(json_field "$OUT" retention_lease)" '"owner":"test-campaign"' "keep-worktree result exposes its bounded lease owner"
+assert_json "$OUT" retention_lease.owner '"test-campaign"' "keep-worktree result exposes its bounded lease owner"
 KEEP_WT="$(json_field "$OUT" worktree)"
 assert_file_exists "$KEEP_WT/ok.txt" "kept worktree present on success"
 assert_contains "$(cat "$KEEP_WT/.autopilot-worktree")" 'retention=lease' \

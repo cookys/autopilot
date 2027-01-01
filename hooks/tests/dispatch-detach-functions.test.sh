@@ -105,7 +105,9 @@ LEAKED_WTS=()
 reap_wt() { # <json> → extract "worktree" and remove it
   local wt
   wt="$(json_field "$1" worktree)"
-  [ -n "$wt" ] && [ "$wt" != "null" ] && LEAKED_WTS+=("$wt")
+  # json_field prints the EMPTY string for a null worktree (lib/json-assert.sh),
+  # so a non-empty value is exactly the kept-worktree case to collect.
+  [ -n "$wt" ] && LEAKED_WTS+=("$wt")
   return 0
 }
 

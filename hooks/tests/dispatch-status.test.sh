@@ -285,7 +285,12 @@ make_agy_stub_versioned "$STUB_OK"
 OUT="$(cd "$SBX" && "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/obs-e2e --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; RC=$?
 assert_eq "$RC" "0" "e2e: committed exit 0"
 assert_json "$OUT" status '"committed"' "e2e: committed status"
-assert_contains "$(json_field "$OUT" run_id)" 'hetero-' "e2e: final JSON carries generated run_id"
+# The generated run_id must START with hetero- (prefix, not substring-anywhere).
+E2E_RUN_ID="$(json_field "$OUT" run_id)"
+case "$E2E_RUN_ID" in
+  hetero-*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "e2e: final JSON carries generated run_id (want hetero- prefix, got '$E2E_RUN_ID')" ;;
+esac
 assert_json "$OUT" usage '{"total_tokens":21,"input_tokens":11,"output_tokens":5,"cache_read_tokens":3,"source":"agy-json"}' "e2e: authoritative envelope usage wins over response-authored fake usage"
 assert_neq "$(json_field "$OUT" wall_secs)" "" "e2e: wall_secs present"
 E2E_RUN_ID="$(json_field "$OUT" run_id)"

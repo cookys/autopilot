@@ -2054,7 +2054,7 @@ test('(seat-fallback e) codex never appears as a retreat target in reviewer or i
     }));
     const rev = reviewerFallbackChain({ rolesPath: customRoles, implementerFamily: 'unknown' });
     assert.deepEqual(rev.map((r) => r.runner), ['agy']);
-    const imp = implementerFallbackChain({ rolesPath: customRoles });
+    const imp = implementerFallbackChain({ rolesPath: customRoles, cwd: suiteRepoDir });
     assert.deepEqual(imp.map((r) => r.key), ['agy', 'glm']);
     assert.equal(formatRung(imp[0]), 'gemini-4-hydrogen-high/high@agy');
     assert.equal(normalizeFamily('agyclaude'), 'anthropic');
@@ -3772,8 +3772,31 @@ test('fresh failed grok probe cache -> fake bin is not run again', () => {
 });
 
 test('WARN_ahead demotion: missing pace file -> unchanged pace_unknown pick', () => {
+  // Hermetic local rescue: the per-test live dir doubles as HOME (its .autopilot/endpoints.env
+  // names a loopback llmgw, the only endpoint the gate lets reach the probe) and as cwd (a
+  // non-git dir: every allowlisted CN family fails closed at the origin gate, so only the
+  // unrestricted local seat can rescue). The fleet bin is dead — no published local_engines
+  // row can win over the env — and the host's pace/roles/pool/size overrides are dropped, so
+  // the rescue is judged by the code, not by the host's ambient state.
+  const home = testLiveDir;
+  fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, '.autopilot', 'endpoints.env'),
+    'AUTOPILOT_ENDPOINT_LLMGW_URL=http://127.0.0.1:9\n',
+    { mode: 0o600 },
+  );
+  const spawnEnv = { ...process.env, HOME: home, AUTOPILOT_HOME: path.join(home, '.autopilot') };
+  for (const k of [
+    'AUTOPILOT_PACE_FILE', 'AUTOPILOT_NONCQ_POOLS', 'AUTOPILOT_PACE_ROLES', 'AUTOPILOT_ROUTING_TABLE_PATH',
+    'AUTOPILOT_PACE_ROUTE_LEGACY', 'AUTOPILOT_DISPATCH_SIZE', 'AUTOPILOT_TASK_SIZE', 'AUTOPILOT_TEST_CN_GATE_OFF',
+    'AUTOPILOT_ENDPOINTS_ENV', 'AUTOPILOT_ENDPOINT_LLMGW_URL', 'AUTOPILOT_ENDPOINT_LLMGW_TOKEN',
+    'AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT',
+  ]) delete spawnEnv[k];
+  spawnEnv.AUTOPILOT_FLEET_BIN = path.join(home, 'no-such-fleet');
   const res = spawnSync('node', [CLI, '--role', 'implementer', '--pace', MISSING_PACE, '--json'], {
     encoding: 'utf8',
+    cwd: home,
+    env: spawnEnv,
   });
   assert.equal(res.status, 0);
   const parsed = JSON.parse(res.stdout);

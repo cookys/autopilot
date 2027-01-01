@@ -1098,6 +1098,11 @@
    "file": "scripts/lib/codex-login-renew.js",
    "match": "cwd: os.tmpdir(),",
    "reason": "os.tmpdir() is only the working directory for the default codex renewal run (outside any repo, so --skip-git-repo-check holds); it allocates nothing."
+  },
+  {
+   "file": "scripts/fast-residue-clean.js",
+   "match": "TEST_TEMP_RE = /(",
+   "reason": "Name-matching regex for the --test-temp-out report; it matches existing directory names as text (the literal 'mktemp' is a pattern alternative) and allocates no temp dir."
   }
  ]
 }

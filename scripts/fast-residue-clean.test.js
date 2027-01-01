@@ -11,7 +11,7 @@ const { spawnSync, spawn } = require('node:child_process');
 
 const SCRIPT = path.join(__dirname, 'fast-residue-clean.js');
 // Unit-level seams of the script (see the require.main guard at its bottom).
-const { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted } = require(SCRIPT);
+const { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes } = require(SCRIPT);
 
 function tmpRoot() {
   const scratch = path.join(__dirname, '..', '.scratch');
@@ -1000,4 +1000,137 @@ test('--max-depth without --since-stamp is a usage error', (t) => {
   const r = runRawClean(base, ['--max-depth', '2'], {}, t);
   assert.notEqual(r.status, 0);
   assert.equal(fs.existsSync(c), true);
+});
+
+// --- perf round: borrow gating, caches, fastBytes, --test-temp-out (01MB2KGMFGYM697YT6RDBG1SCQ) ---
+// Behavior pins: none of the performance changes may change a verdict, a
+// reason, or the fail-closed turn of any gate.
+
+// (a) The alternates probe is gated on the visited dir actually holding an
+// `objects` (bare) or `.git` (clone) entry. A plain non-git dir that carries
+// its own objects/info/alternates must still be seen as a borrower.
+test('plain dir with objects/info/alternates still borrows (gated probe)', (t) => {
+  const base = makeBase(t);
+  const victim = clone(base, 'victim');
+  const borrower = path.join(base.scanRoot, 'plain-borrower');
+  fs.mkdirSync(path.join(borrower, 'objects', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(borrower, 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\n');
+  const { summary, list } = runCleanDelete(base, [], {}, t);
+  assert.equal(list.find((e) => e.path === victim).reason, 'borrowed');
+  assert.equal(fs.existsSync(victim), true, 'borrowed victim must survive');
+  assert.equal(summary.deleted, 0);
+});
+
+// A dir whose `objects` entry is a plain file cannot hold
+// objects/info/alternates: same skip the old unconditional lstat produced,
+// but without the lstat. Pinned so the gate never starts reading through a
+// non-directory `objects`.
+test('dir with a regular-file objects entry is not probed for alternates', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const junk = path.join(base.scanRoot, 'junk-objects');
+  fs.mkdirSync(junk, { recursive: true });
+  fs.writeFileSync(path.join(junk, 'objects'), 'not a dir\n');
+  const { summary } = runCleanDelete(base, [], {}, t);
+  assert.equal(fs.existsSync(c), false, 'clean clone is deleted; junk dir has no alternates to honor');
+  assert.equal(summary.deleted, 1);
+  assert.equal(summary.scanErrorCount, 0);
+});
+
+// (b) fastBytes must agree with `du -s -B1` on a small fixture. Both count
+// inode usage, not apparent size; the only expected difference is how the
+// single symlink and the directory inodes round to whole blocks on the local
+// filesystem, so the tolerance is 2 directory blocks (2 * 4096), stated here
+// rather than hidden.
+test('fastBytes matches du -s -B1 on a small fixture (±2 dir blocks)', (t) => {
+  assert.equal(typeof fastBytes, 'function', 'fastBytes must be exported for verification');
+  const dir = fs.mkdtempSync(path.join(tmpRoot(), 'frc-bytes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'one.txt'), 'x'.repeat(1000));
+  fs.writeFileSync(path.join(dir, 'a', 'two.txt'), 'y'.repeat(50000));
+  fs.writeFileSync(path.join(dir, 'a', 'b', 'three.txt'), 'z\n');
+  fs.symlinkSync('one.txt', path.join(dir, 'link.txt'));
+  const du = spawnSync('du', ['-s', '-B1', dir], { encoding: 'utf8' });
+  assert.equal(du.status, 0, `du failed: ${du.stderr}`);
+  const duVal = Number(du.stdout.trim().split(/\s+/)[0]);
+  const fast = fastBytes(dir);
+  assert.ok(Number.isFinite(fast) && fast > 0, `fastBytes must be a positive number, got ${fast}`);
+  assert.ok(Math.abs(fast - duVal) <= 2 * 4096,
+    `fastBytes ${fast} vs du -s -B1 ${duVal}: difference exceeds 2 dir blocks (8192 bytes)`);
+  // A read error falls back to the du spawn (which fails for a missing path).
+  assert.equal(fastBytes(path.join(dir, 'no-such-subdir')), null);
+});
+
+// (c) --test-temp-out: list-only JSONL of test scratch dirs. It lists the
+// name-matching, depth-<=2, non-candidate dirs; it never lists git
+// candidates, plain dirs, dirs inside a candidate, or depth-3 dirs; and
+// --delete never removes what it lists.
+test('--test-temp-out lists scratch dirs, excludes candidates, and --delete keeps them', (t) => {
+  const base = makeBase(t);
+  const c = clone(base, 'clone1');
+  const scratchA = fs.mkdtempSync(path.join(base.scanRoot, 'tmp.')); // tmp.XXXXXXXX
+  const scratchB = path.join(base.scanRoot, 'bats-run-20260101-102030');
+  fs.mkdirSync(scratchB, { recursive: true });
+  const plain = path.join(base.scanRoot, 'plain-dir');
+  fs.mkdirSync(plain, { recursive: true });
+  const insideCand = path.join(c, 'tmp.inside'); // inside a candidate: excluded
+  fs.mkdirSync(insideCand, { recursive: true });
+  const deep = path.join(scratchB, 'deeper', 'tmp.deep'); // depth 3: excluded
+  fs.mkdirSync(deep, { recursive: true });
+  const out = path.join(base.base, 'test-temp.jsonl');
+  runCleanDelete(base, ['--test-temp-out', out], {}, t);
+  const entries = readList(out);
+  const paths = entries.map((e) => e.path);
+  assert.ok(paths.includes(scratchA), `tmp.* scratch dir must be listed, got ${JSON.stringify(paths)}`);
+  assert.ok(paths.includes(scratchB), `bats-run-* scratch dir must be listed, got ${JSON.stringify(paths)}`);
+  assert.ok(!paths.includes(c), 'a git candidate must never be listed');
+  assert.ok(!paths.includes(plain), 'a plain dir must never be listed');
+  assert.ok(!paths.includes(insideCand), 'a scratch dir inside a candidate must not be listed');
+  assert.ok(!paths.includes(deep), 'a depth-3 dir must not be listed');
+  assert.equal(entries.length, 2, `exactly the two scratch dirs, got ${JSON.stringify(paths)}`);
+  for (const e of entries) {
+    assert.equal(typeof e.mtimeMs, 'number', 'mtimeMs field');
+    assert.equal(typeof e.idleMin, 'number', 'idleMin field');
+    assert.ok(e.idleMin >= 0 && e.idleMin < 1, `fresh dir idleMin ~0, got ${e.idleMin}`);
+    assert.equal(typeof e.bytes, 'number', 'bytes field');
+    assert.ok(e.bytes >= 0, 'bytes non-negative');
+  }
+  assert.equal(fs.existsSync(scratchA), true, 'listed test-temp dirs are never deleted');
+  assert.equal(fs.existsSync(scratchB), true, 'listed test-temp dirs are never deleted');
+  assert.equal(fs.existsSync(c), false, 'the clean clone is still deleted normally');
+});
+
+test('without --test-temp-out nothing is written and the summary reports testTemp 0', (t) => {
+  const base = makeBase(t);
+  const scratchA = fs.mkdtempSync(path.join(base.scanRoot, 'tmp.'));
+  const { summary } = runClean(base, [], {}, t);
+  assert.equal(summary.testTemp, 0, 'testTemp is 0 when the flag is absent');
+  assert.equal(fs.existsSync(path.join(base.scanRoot, 'tmp.test-temp.jsonl')), false);
+  assert.equal(fs.existsSync(scratchA), true, 'scratch dirs are never touched without the flag');
+});
+
+// (d) The new caches must not change verdicts: two clones of the same origin
+// get identical results, and a same-origin clone with an unpushed commit
+// keeps its own distinct verdict (the cache is keyed per candidate, not per
+// origin).
+test('origin/remote/head caches keep same-origin candidates consistent', (t) => {
+  const base = makeBase(t);
+  const a = clone(base, 'clone-a');
+  const b = clone(base, 'clone-b');
+  const dirty = clone(base, 'clone-dirty');
+  commitFile(dirty, 'b.txt', 'local only\n', 'unpushed');
+  const out = path.join(base.base, 'list.jsonl');
+  runClean(base, ['--list-out', out], {}, t);
+  const list = readList(out);
+  const ea = list.find((e) => e.path === a);
+  const eb = list.find((e) => e.path === b);
+  const ed = list.find((e) => e.path === dirty);
+  assert.deepEqual([ea.verdict, ea.reason], ['delete', 'eligible']);
+  assert.deepEqual([eb.verdict, eb.reason], ['delete', 'eligible'], 'same origin: identical verdicts');
+  assert.equal(ea.head, eb.head, 'same origin: identical head');
+  assert.equal(ea.remote, eb.remote, 'same origin: identical resolved remote');
+  assert.match(ea.head, /^[0-9a-f]{40}$/);
+  assert.deepEqual([ed.verdict, ed.reason], ['keep', 'unpushed'], 'per-candidate state must not leak across the cache');
+  assert.equal(fs.existsSync(a), true, 'list-only deletes nothing');
 });

@@ -1456,10 +1456,13 @@ dispatch_residue_closeout() {
   [ -n "${RESUME_SESSION_ID:-}" ] && extra+=(--resume 1)
   # A busy-at-run redispatch reuses this attempt's worktree (--reuse-worktree, redispatch_cloud_default_busy).
   # Closeout runs BEFORE the re-exec, so without this the no-commit engine_unavailable outcome would
-  # drop the empty worktree here and the retry could never reuse it (suite case j).
+  # drop the empty worktree here and the retry could never reuse it (suite case j). The busy class set
+  # must mirror maybe_redispatch_cloud_busy (endpoint_busy OR the 503 its proxy reports as overloaded);
+  # a 503 that classifies as overloaded is the same "seat shedding load" hand-off, so it keeps too.
   if [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = 1 ] && [ "${LOCAL_BUSY_REDISPATCH:-}" != "1" ] \
      && [ "${RUNNER_SUPPLIED:-0}" = "0" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" = "1" ] \
-     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] && [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] \
+     && [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] \
+     && { [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] || [ "${CLASSIFIED_ERROR:-}" = "overloaded" ]; } \
      && [ -d "${WT:-}" ]; then
     extra+=(--reuse 1)
   fi
@@ -1591,6 +1594,12 @@ target_release_step() {
   if [ -n "$main_chk" ] && [ "$wt_real" = "$main_chk" ]; then
     _target_release_record kept is_main_checkout "$wt_real"; return 0
   fi
+  # gitfile guard: a worker that repointed $WT/.git at a hostile gitdir must not get this
+  # sweep's `git -C $wt show` run against it (it would follow the repoint and execute a
+  # planted core.fsmonitor / core.hooksPath command). This sweep also runs from the EXIT
+  # cleanup, so the guard belongs here, not only in the post-worker phase. Refuse the sweep,
+  # keep the tree; the rail classifies boundary_rejected (gitfile_repointed) elsewhere.
+  wt_gitfile_check keep_scratch || { _target_release_record kept gitfile_repointed "$wt_real"; return 0; }
   tool="$wt_real/deploy/target-release.sh"
   [ -f "$tool" ] || { _target_release_record kept tool_missing "$wt_real"; return 0; }
   tool_real="$(realpath "$tool" 2>/dev/null)" || { _target_release_record kept realpath_failed "$wt_real"; return 0; }
@@ -2907,6 +2916,10 @@ clean_worktree_artifacts() {
   local wt="${OUTCOME_WT:-${WT:-}}"
   # A worktree removed entirely by the closeout has nothing left to clean.
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # gitfile guard: a worker that repointed $WT/.git at a hostile gitdir must not get the
+  # cleaner's `git -C $wt` run against it (it would follow the repoint and execute a planted
+  # core.fsmonitor command). Refuse the clean; the tree is kept, not swept.
+  wt_gitfile_check keep_scratch || return 0
   # The run record the module's gate checks against: this run's manifest (the START-time
   # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
   # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
@@ -8652,7 +8665,11 @@ write_manifest() {
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
   if [ -n "${BASE_PREFLIGHT_JSON:-}" ]; then
-    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.base_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$BASE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+    # Compact: the manifest must never carry a command list (the result JSON keeps the
+    # per-command rows); a "commands" key here would trip the tip-verify manifest
+    # compactness check (assert_manifest_tip die 8). Keep the scalar verdict, drop the
+    # rows (a scalar count when any ran).
+    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));const{commands,...rest}=v;if(Array.isArray(commands)&&commands.length)rest.command_count=commands.length;j.base_preflight=rest;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$BASE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
   if [ -n "${MODEL_SUBSTITUTED_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.model_substituted=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MODEL_SUBSTITUTED_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -25506,6 +25523,28 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
   trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 fi
 run_agent
+# gitfile fail-closed guard (post-worker, before ANY post-worker git): a worker that repointed
+# $WT/.git at a hostile gitdir (core.fsmonitor / core.hooksPath naming commands) must not get a
+# single git run against it — every plain `git -C "$WT"` in the classify/closeout tail (and the
+# target-release sweep in the EXIT cleanup) would follow the repoint and execute the planted
+# command. Classify boundary_rejected (the error carries the gitfile_repointed reason), keep the
+# worktree (closeout refuses a repointed tree), and go straight to the result without touching
+# the tree again. Independent of --sandbox: the rail-side half of the gitfile guard.
+if [ -n "${WT:-}" ] && ! wt_gitfile_check; then
+  OUTCOME_STATUS="boundary_rejected"
+  OUTCOME_COMMIT=""
+  OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
+  OUTCOME_ERR="boundary_rejected: ${WT_GITFILE_ERROR:-gitfile_repointed}"
+  OUTCOME_EXIT=1
+  HANDS_BOUNDARY_CODE="${WT_GITFILE_ERROR%%:*}"
+  # Collapse is the only closeout step that runs for this status and is guarded against a
+  # repointed tree (remove_own_worktree_after_release refuses it); the target-release /
+  # artifacts sweeps are skipped here on purpose (they run plain `git -C "$WT"`).
+  collapse_worktree_after_release || true
+  emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
+  manifest_stamp_usage "$OUTCOME_STATUS"
+  exit "$OUTCOME_EXIT"
+fi
 capture_scratch_files || { AGENT_EXIT=1; }
 # The prompt temps (PACKED_PROMPT_TEMP / CAMPAIGN_PROMPT_FILE / the knowledge-attach temp)
 # are deliberately NOT reaped here: readers between the engine and the closeout (the

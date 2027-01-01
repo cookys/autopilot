@@ -969,7 +969,7 @@ function checkInUse(cand) {
     if (st && uidOf(pid, st) !== uid) {
       // null = carry on (--skip-unreadable-foreign-procs-under), otherwise fail closed.
       const unknownForeign = () => {
-        if (lenient === null) lenient = foreignProcs.under.some((d) => d !== cand.path && inside(d, cand.path)) && checkIdle(cand, foreignProcs.minIdleMin).ok;
+        if (lenient === null) lenient = foreignSkipEligible(cand, foreignProcs.under, foreignProcs.minIdleMin);
         if (!lenient) return { ok: false, reason: 'unknown:in-use-proc' };
         foreignProcs.skipped.add(pid);
         return null;
@@ -1100,6 +1100,12 @@ function checkIdle(cand, minIdleMin) {
   if (bad) return { ok: false, reason: 'unknown:idle' };
   if (Date.now() - maxMtime < minIdleMin * 60000) return { ok: false, reason: 'not-idle' };
   return { ok: true };
+}
+
+// The 01MB2KGM scope rule, shared with residue-scan.js: the candidate sits
+// strictly under one of the dirs and nobody wrote it for minIdleMin.
+function foreignSkipEligible(cand, under, minIdleMin) {
+  return under.some((d) => d !== cand.path && inside(d, cand.path)) && checkIdle(cand, minIdleMin).ok;
 }
 
 // ---------- borrow / referenced scan (global, one pass over roots) ----------
@@ -1544,4 +1550,4 @@ async function main() {
 // Running the script directly is unchanged: main() runs. Requiring it as a
 // module (node --test) exposes the helpers below without starting a run.
 if (require.main === module) main().catch((e) => { process.stderr.write(`fast-residue-clean: ${e && e.message ? e.message : e}\n`); process.exit(1); });
-module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches };
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches, foreignSkipEligible, containsPathFollowed };

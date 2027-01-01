@@ -349,3 +349,348 @@ test('liveProcessUse: host pid 1 EACCES ignored while another pid cwd inside tar
     assert.equal(liveProcessUse(target, fake).value, true);
   });
 });
+
+// -- v2 narrow EACCES exceptions (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K) --
+// Two new exceptions join the host-systemd one, both gated on the host's
+// initial namespaces: kernel threads by the PF_KTHREAD flag in stat, and
+// another account's processes only for a worktree under
+// skipForeignUnder that is 24h idle and unmentioned by everything readable.
+
+// Write the meta files read by isKernelThread / isForeignProc / foreignProbe
+// under <fake>/<pid>/; null = not created.
+function writeProcMeta(fake, pid, { stat = null, status = null, cmdline = null }) {
+  const base = path.join(fake, pid);
+  fs.mkdirSync(base, { recursive: true });
+  if (stat !== null) fs.writeFileSync(path.join(base, 'stat'), stat);
+  if (status !== null) fs.writeFileSync(path.join(base, 'status'), status);
+  if (cmdline !== null) fs.writeFileSync(path.join(base, 'cmdline'), cmdline);
+}
+const KTHREAD_STAT = '2 (kthreadd) S 0 0 0 0 -1 2129984 0 0\n';
+const PROC_STAT = '500 (x) S 1 1 1 0 -1 4194304 0 0\n';
+// Must differ from the runner's own uid, including when the suite runs as root.
+const OTHER = process.getuid() + 1;
+const FOREIGN_UID = `Uid:\t${OTHER}\t${OTHER}\t${OTHER}\t${OTHER}\n`;
+const OWN_UID = `Uid:\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\n`;
+
+// Scope dir with a tree (plus one file) strictly under it, and a separate
+// gitDir dir. Content first, then tree/file/gitDir mtimes set to hoursAgo.
+function oldForeignTree(name, { fileAgeHours = null } = {}) {
+  const scope = path.join(SANDBOX, 'scope-' + name);
+  fs.mkdirSync(scope, { recursive: true });
+  const tree = path.join(scope, 'tree-' + name);
+  fs.mkdirSync(tree, { recursive: true });
+  const f = path.join(tree, 'w.txt');
+  fs.writeFileSync(f, 'old\n');
+  const gitDir = path.join(SANDBOX, 'gitdir-' + name);
+  fs.mkdirSync(gitDir, { recursive: true });
+  const old = new Date(Date.now() - 25 * 3600000);
+  for (const p of [tree, f, gitDir]) fs.utimesSync(p, old, old);
+  if (fileAgeHours !== null) {
+    const fAge = new Date(Date.now() - fileAgeHours * 3600000);
+    fs.utimesSync(f, fAge, fAge);
+  }
+  return { scope, tree, gitDir };
+}
+
+test('liveProcessUse: kernel thread (PF_KTHREAD in stat) with EACCES cwd/fd is expected, not unknown', () => {
+  const target = freshTarget('kth-flag-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '2': { cwd: null } } }));
+  writeProcMeta(fake, '2', { stat: KTHREAD_STAT });
+  withProcDenials(fake, { '2': 'EACCES' }, { '2': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, false);
+  });
+});
+
+test('liveProcessUse: empty cmdline without PF_KTHREAD flag is not a kernel thread (null)', () => {
+  const target = freshTarget('kth-noflag-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '500': { cwd: null } } }));
+  writeProcMeta(fake, '500', { stat: PROC_STAT, cmdline: '' });
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: kernel thread seen from a non-initial user or pid namespace stays null', () => {
+  for (const over of [{ userNs: 'user:[4026539797]' }, { pidNs: 'pid:[4026539797]' }]) {
+    const target = freshTarget(`kth-ns-${over.userNs ? 'user' : 'pid'}-target`);
+    const fake = makeFakeProc(hostOpts({ ...over, pids: { '2': { cwd: null } } }));
+    writeProcMeta(fake, '2', { stat: KTHREAD_STAT });
+    withProcDenials(fake, { '2': 'EACCES' }, { '2': 'EACCES' }, () => {
+      assert.equal(liveProcessUse(target, fake).value, null, JSON.stringify(over));
+    });
+  }
+});
+
+test('liveProcessUse: unreadable kthread stat is not a kernel thread (null)', () => {
+  const target = freshTarget('kth-nostat-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '2': { cwd: null } } }));
+  // No <pid>/stat file: isKernelThread's read throws, the flag is unknown.
+  withProcDenials(fake, { '2': 'EACCES' }, { '2': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: foreign proc (EACCES cwd/fd) in scope, 25h idle, unrelated cmdline is false', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f1');
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, false);
+  });
+});
+
+test('liveProcessUse: foreign proc cmdline mentioning the tree is inuse (true)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f2');
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: `${tree} --flag` });
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    const r = liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] });
+    assert.equal(r.value, true, JSON.stringify(r));
+    assert.equal(r.pid, 500);
+  });
+});
+
+test('liveProcessUse: foreign proc exe link pointing into the tree is inuse (true)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f3');
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  fs.symlinkSync(path.join(tree, 'w.txt'), path.join(fake, '500', 'exe'));
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    const r = liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] });
+    assert.equal(r.value, true, JSON.stringify(r));
+    assert.equal(r.pid, 500);
+  });
+});
+
+test('liveProcessUse: foreign proc maps content mentioning the tree is inuse (true)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f4');
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  fs.writeFileSync(path.join(fake, '500', 'maps'), `${tree}/w.txt r--p 00000000 00:00 0\n`);
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    const r = liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] });
+    assert.equal(r.value, true, JSON.stringify(r));
+    assert.equal(r.pid, 500);
+  });
+});
+
+test('liveProcessUse: tree file written 23h ago is not 24h idle (null)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f5', { fileAgeHours: 23 });
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null);
+  });
+});
+
+test('liveProcessUse: foreign exemption needs strict under-scope and the flag (three nulls)', () => {
+  // Tree NOT under the scope dir, 25h idle: out of scope -> null.
+  const scope = path.join(SANDBOX, 'scope-f6'); fs.mkdirSync(scope, { recursive: true });
+  const tree = path.join(SANDBOX, 'tree-f6-out'); fs.mkdirSync(tree);
+  const f = path.join(tree, 'w.txt'); fs.writeFileSync(f, 'old\n');
+  const gitDir = path.join(SANDBOX, 'gitdir-f6'); fs.mkdirSync(gitDir);
+  const old = new Date(Date.now() - 25 * 3600000);
+  for (const p of [tree, f, gitDir]) fs.utimesSync(p, old, old);
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null, 'tree outside every scope dir');
+    assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [tree] }).value, null, 'scope equals the tree itself (not strictly under)');
+    assert.equal(liveProcessUse(tree, fake, { gitDir }).value, null, 'no skipForeignUnder given');
+  });
+});
+
+test('liveProcessUse: a process of our own account (any Uid column ours) is not foreign (null)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f7');
+  const u = process.getuid();
+  for (const status of [
+    `Uid:\t${u}\t0\t0\t0\n`,
+    `Uid:\t0\t${u}\t0\t0\n`,
+    `Uid:\t0\t0\t${u}\t0\n`,
+    `Uid:\t0\t0\t0\t${u}\n`,
+  ]) {
+    const fake = makeFakeProc(hostOpts());
+    writeProcMeta(fake, '500', { stat: PROC_STAT, status, cmdline: '/bin/irrelevant' });
+    withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null, status);
+    });
+  }
+  assert.notEqual(OWN_UID, FOREIGN_UID); // sanity: the fixtures actually differ
+});
+
+test('liveProcessUse: the foreign exemption never fires outside the host initial namespaces (null)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f8');
+  for (const over of [{ userNs: 'user:[4026539797]' }, { pidNs: 'pid:[4026539797]' }]) {
+    const fake = makeFakeProc(hostOpts({ ...over }));
+    writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+    withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null, JSON.stringify(over));
+    });
+  }
+});
+
+test('liveProcessUse: foreign probe cmdline read EIO is unknown, so EACCES is not excused (null)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('f9');
+  const fake = makeFakeProc(hostOpts());
+  writeProcMeta(fake, '500', { stat: PROC_STAT, status: FOREIGN_UID, cmdline: '/bin/irrelevant' });
+  const cmdlinePath = path.join(fake, '500', 'cmdline');
+  const origRead = fs.readFileSync;
+  fs.readFileSync = function (p, ...rest) {
+    if (String(p) === cmdlinePath) { const e = new Error('io error'); e.code = 'EIO'; throw e; }
+    return origRead.call(this, p, ...rest);
+  };
+  try {
+    withProcDenials(fake, { '500': 'EACCES' }, { '500': 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null);
+    });
+  } finally { fs.readFileSync = origRead; }
+});
+
+test('scanWorktrees: skipForeignUnder adds foreign_skip_scope in/out; a dirty tree stays kept with not_clean', () => {
+  const repo = setupRepo();
+  const scope = path.join(SANDBOX, 'scope-s1'); fs.mkdirSync(scope, { recursive: true });
+  const wtIn = path.join(scope, 'wt-s1-in'); git(repo, ['worktree', 'add', '-q', wtIn, 'HEAD']);
+  const wtOut = path.join(SANDBOX, 'wt-s1-out'); git(repo, ['worktree', 'add', '-q', wtOut, 'HEAD']);
+  fs.writeFileSync(path.join(wtIn, 'stray.txt'), 'x\n'); // untracked -> not clean
+  const r = scanWorktrees({ repo, integrationRef: 'HEAD', fetch: false, procRoot: emptyProc(), skipForeignUnder: [scope] });
+  const eIn = r.entries.find((x) => x.path === wtIn);
+  assert.equal(eIn.foreign_skip_scope, 'in_scope', JSON.stringify(eIn));
+  assert.equal(eIn.verdict, 'kept', JSON.stringify(eIn));
+  assert.equal(eIn.readings.clean.value, false);
+  assert.ok(eIn.blockers.includes('not_clean'), JSON.stringify(eIn));
+  const eOut = r.entries.find((x) => x.path === wtOut);
+  assert.equal(eOut.foreign_skip_scope, 'out_of_scope', JSON.stringify(eOut));
+  const r2 = scanWorktrees({ repo, integrationRef: 'HEAD', fetch: false, procRoot: emptyProc() });
+  assert.equal(r2.entries.find((x) => x.path === wtIn).foreign_skip_scope, undefined, 'field absent without the flag');
+});
+
+// -- v2 own-account zombies and residents (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K) --
+// Two more EACCES exceptions, host view only: an own-account zombie holding
+// nothing (stat state Z and no other thread left under task/) is excused even
+// without skipForeignUnder; an own-account resident (systemd --user, (sd-pam),
+// ssh-agent, each matched by full argv[0] plus parent under our own
+// `systemd --user`) needs the same scope rules as foreign procs.
+
+const ZOMBIE_STAT = '60 (bash) Z 1 1 1 0 -1 4228364 0 0\n';
+// Our own `systemd --user` under the host's pid 1; itself readable (cwd points
+// outside any target, empty fd) so it can serve as the residents' parent.
+const SYSTEMD_USER = { ppid: '1', comm: 'systemd', cmdline: '/usr/lib/systemd/systemd\0--user\0', cwd: os.tmpdir() };
+const RESIDENTS = [
+  ['50', SYSTEMD_USER],
+  ['51', { ppid: '50', comm: '(sd-pam)', cmdline: '(sd-pam)\0' }],
+  ['52', { ppid: '50', comm: 'ssh-agent', cmdline: '/usr/bin/ssh-agent\0' }],
+];
+// Write a full own-account process entry: status (Name + PPid line + four-column
+// Uid), comm, NUL-separated and NUL-terminated cmdline, and optionally stat,
+// task/<tid> dirs, a cwd symlink (null = absent), and an empty fd dir.
+function writeOwnProc(fake, pid, { ppid, comm, cmdline, stat = null, taskTids = null, cwd = null }) {
+  const base = path.join(fake, pid);
+  fs.mkdirSync(base, { recursive: true });
+  fs.writeFileSync(path.join(base, 'status'), `Name:\t${comm}\nPPid:\t${ppid}\n${OWN_UID}`);
+  fs.writeFileSync(path.join(base, 'comm'), `${comm}\n`);
+  fs.writeFileSync(path.join(base, 'cmdline'), cmdline);
+  if (stat !== null) fs.writeFileSync(path.join(base, 'stat'), stat);
+  if (taskTids !== null) for (const tid of taskTids) fs.mkdirSync(path.join(base, 'task', tid), { recursive: true });
+  if (cwd !== null) fs.symlinkSync(cwd, path.join(base, 'cwd'));
+  fs.mkdirSync(path.join(base, 'fd'), { recursive: true });
+}
+// Fake with the host markers (pid 1 comm 'systemd\n'), the readable 50 parent,
+// and the resident under test; pid === '50' tests the parent itself.
+function residentFake(pid) {
+  const fake = makeFakeProc(hostOpts());
+  writeOwnProc(fake, '50', SYSTEMD_USER);
+  const spec = RESIDENTS.find(([p]) => p === pid);
+  if (spec && pid !== '50') writeOwnProc(fake, pid, spec[1]);
+  return fake;
+}
+const zombieSpec = (taskTids) => ({ ppid: '1', comm: 'bash', cmdline: '', stat: ZOMBIE_STAT, taskTids });
+
+test('liveProcessUse: own-account zombie left with only its own tid, EACCES cwd/fd, no skipForeignUnder is expected (false)', () => {
+  const target = freshTarget('zom-1-target');
+  const fake = makeFakeProc(hostOpts());
+  writeOwnProc(fake, '60', zombieSpec(['60']));
+  withProcDenials(fake, { '60': 'EACCES' }, { '60': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, false);
+  });
+});
+
+test('liveProcessUse: zombie with a surviving thread (second tid under task) stays unknown (null)', () => {
+  const target = freshTarget('zom-2-target');
+  const fake = makeFakeProc(hostOpts());
+  writeOwnProc(fake, '60', zombieSpec(['60', '61']));
+  withProcDenials(fake, { '60': 'EACCES' }, { '60': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: zombie without a task dir cannot be proven empty (null)', () => {
+  const target = freshTarget('zom-3-target');
+  const fake = makeFakeProc(hostOpts());
+  writeOwnProc(fake, '60', zombieSpec(null));
+  withProcDenials(fake, { '60': 'EACCES' }, { '60': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: own-account residents (systemd --user, (sd-pam), ssh-agent) EACCES cwd/fd are expected, not unknown (false)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('res-1');
+  for (const [pid] of RESIDENTS) {
+    const fake = residentFake(pid);
+    withProcDenials(fake, { [pid]: 'EACCES' }, { [pid]: 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, false, pid);
+    });
+  }
+});
+
+test('liveProcessUse: resident with the wrong parent is not known (three nulls)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('res-2');
+  const cases = [
+    ['51', { ppid: '1', comm: '(sd-pam)', cmdline: '(sd-pam)\0' }],
+    ['52', { ppid: '1', comm: 'ssh-agent', cmdline: '/usr/bin/ssh-agent\0' }],
+    ['50', { ppid: '2', comm: 'systemd', cmdline: '/usr/lib/systemd/systemd\0--user\0', cwd: os.tmpdir() }],
+  ];
+  for (const [pid, spec] of cases) {
+    const fake = makeFakeProc(hostOpts());
+    if (pid !== '50') writeOwnProc(fake, '50', SYSTEMD_USER);
+    writeOwnProc(fake, pid, spec);
+    withProcDenials(fake, { [pid]: 'EACCES' }, { [pid]: 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null, pid);
+    });
+  }
+});
+
+test('liveProcessUse: own-account residents outside the skipForeignUnder scope stay unknown (three nulls)', () => {
+  // 25h idle tree NOT under the scope dir: scope rules fail, names do not count.
+  const scope = path.join(SANDBOX, 'scope-res-3'); fs.mkdirSync(scope, { recursive: true });
+  const tree = path.join(SANDBOX, 'tree-res-3-out'); fs.mkdirSync(tree);
+  const f = path.join(tree, 'w.txt'); fs.writeFileSync(f, 'old\n');
+  const gitDir = path.join(SANDBOX, 'gitdir-res-3'); fs.mkdirSync(gitDir);
+  const old = new Date(Date.now() - 25 * 3600000);
+  for (const p of [tree, f, gitDir]) fs.utimesSync(p, old, old);
+  for (const [pid] of RESIDENTS) {
+    const fake = residentFake(pid);
+    withProcDenials(fake, { [pid]: 'EACCES' }, { [pid]: 'EACCES' }, () => {
+      assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null, pid);
+    });
+  }
+});
+
+test('liveProcessUse: ssh-agent whose cmdline mentions the tree is inuse (true)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('res-4');
+  const fake = residentFake('52');
+  fs.writeFileSync(path.join(fake, '52', 'cmdline'), `/usr/bin/ssh-agent\0${tree}\0`);
+  withProcDenials(fake, { '52': 'EACCES' }, { '52': 'EACCES' }, () => {
+    const r = liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] });
+    assert.equal(r.value, true, JSON.stringify(r));
+    assert.equal(r.pid, 52);
+  });
+});
+
+test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {
+  const { scope, tree, gitDir } = oldForeignTree('res-5');
+  const fake = residentFake('53');
+  writeOwnProc(fake, '53', { ppid: '50', comm: 'sleep', cmdline: '/bin/sleep\0' + '30\0' });
+  withProcDenials(fake, { '53': 'EACCES' }, { '53': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null);
+  });
+});

@@ -81,8 +81,10 @@ test('a lone -r2 branch is its own trip and counts when committed', t => {
   assert.match(p.stdout, /first-try=yes/);
 });
 
+const justStarted = () => Math.floor(Date.now() / 1000) - 60;
+
 test('a trip without ended_epoch (still running) does not count', t => {
-  const dir = setup(t, { 'a.manifest.json': baseRecord({ ended_epoch: null }) });
+  const dir = setup(t, { 'a.manifest.json': baseRecord({ started_epoch: justStarted(), ended_epoch: null }) });
   const p = run(['first-try', '--runs', dir]);
   assert.equal(p.status, 0, p.stdout + p.stderr);
   assert.match(p.stdout, /第一次就交件 0\/0/);
@@ -91,11 +93,18 @@ test('a trip without ended_epoch (still running) does not count', t => {
 test('one record still running drops the whole trip even if an earlier record ended', t => {
   const dir = setup(t, {
     'a.manifest.json': baseRecord({ started_epoch: 1_000, final_status: 'failure' }),
-    'b.manifest.json': baseRecord({ started_epoch: 2_000, ended_epoch: null }),
+    'b.manifest.json': baseRecord({ started_epoch: justStarted(), ended_epoch: null }),
   });
   const p = run(['first-try', '--runs', dir]);
   assert.equal(p.status, 0, p.stdout + p.stderr);
   assert.match(p.stdout, /第一次就交件 0\/0/);
+});
+
+test('an old record that never got ended_epoch was killed: counted as not delivered', t => {
+  const dir = setup(t, { 'a.manifest.json': baseRecord({ ended_epoch: null, final_status: null }) });
+  const p = run(['first-try', '--runs', dir]);
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.match(p.stdout, /第一次就交件 0\/1/);
 });
 
 test('--limit keeps the newest trips only', t => {

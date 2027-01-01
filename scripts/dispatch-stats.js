@@ -7,7 +7,9 @@
 //              第一次就交件 when it holds exactly ONE record and that record's final_status is
 //              "committed"; two or more records (engine switch, re-dispatch, ... — judged by each
 //              record's runner+model, never the branch name) never count. A trip with ANY record
-//              missing ended_epoch is still running and drops out entirely.
+//              missing ended_epoch that started less than 4h ago is still
+//              running and drops out entirely; an older one without ended_epoch was killed and
+//              counts as not delivered.
 //   verify     One row per kept record that has both commit and ended_epoch, classified in order:
 //              1  跑到測試        verify_verdict.kind "tested", or tip_verify "fail" with no
 //                                 verify_verdict.kind "not_verified"
@@ -60,6 +62,8 @@ const path = require('path');
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ENTRY_PREFIX = 'dispatch entry:';
 const FIRST_LIMIT = 10;
+// Past the rail's 3h hard timeout a record without ended_epoch can no longer be running.
+const RUNNING_WINDOW_S = 4 * 3600;
 const VERIFY_LIMIT = 20;
 const VERIFY_CLASSES = ['跑到測試', '只查語法', '想跑沒跑到', '沒有驗證來源', '沒驗到（其他）', '紀錄沒寫分類'];
 // O_RDONLY plus O_NONBLOCK where the platform defines it: a FIFO swapped in at the path between
@@ -213,7 +217,8 @@ function runFirstTry(args, records, skipped) {
   for (const recs of trips.values()) {
     recs.sort((a, b) => a.started - b.started);
     const first = recs[0];
-    if (recs.some((x) => x.ended === null)) continue; // still running: the whole trip drops
+    const now = Date.now() / 1000;
+    if (recs.some((x) => x.ended === null && now - x.started < RUNNING_WINDOW_S)) continue; // still running
     if (args.entryOnly && !String(first.r.pin_reason ?? '').startsWith(ENTRY_PREFIX)) continue;
     const startMs = first.started * 1000;
     if (args.since !== null && startMs < args.since) continue;
@@ -231,7 +236,7 @@ function runFirstTry(args, records, skipped) {
         started_epoch: x.started,
         ended_epoch: x.ended,
       })),
-      firstTry: recs.length === 1 && first.r.final_status === 'committed',
+      firstTry: recs.length === 1 && first.ended !== null && first.r.final_status === 'committed',
     });
   }
   kept.sort((a, b) => b.started_epoch - a.started_epoch);

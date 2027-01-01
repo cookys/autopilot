@@ -655,7 +655,7 @@ for (const [name, header, ticket, want] of [
   });
 }
 // --help explains what a task book must carry, and the engine list repeats no name
-// (deduped, with table-disabled and cloud-stop engines out).
+// (deduped, with table-disabled engines out).
 test('--help names the brief requirements and lists each engine once', t => {
   const r = spawnSync(process.execPath, [entry, '--help'], { encoding: 'utf8', timeout: 15000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);

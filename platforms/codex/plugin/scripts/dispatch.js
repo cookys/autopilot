@@ -171,9 +171,7 @@ function hasFile(text, repo, base) {
   return false;
 }
 function engineList() {
-  // A row switched off in the table is refused by resolveEngine, so it is not listed;
-  // neither is an engine the cloud-stop judgment (lib/route-table's cloudStopReason, the
-  // one check every rail uses) refuses. Whatever the judgment cannot decide is listed as-is.
+  // One entry per name; a row switched off in the table is refused by resolveEngine, so it is not listed.
   const engines = routing.implementerEngines();
   const off = new Set();
   for (const [name, row] of Object.entries(engines)) {
@@ -181,13 +179,7 @@ function engineList() {
     off.add(name);
     for (const alias of row.aliases || []) off.add(alias);
   }
-  let stop = () => '';
-  try { stop = require('./lib/route-table').cloudStopReason; } catch {}
-  const names = new Set();
-  const add = (name, engine) => { if (name && !off.has(name) && !stop(engine)) names.add(name); };
-  for (const [name, row] of Object.entries(engines)) add(name, row);
-  for (const [endpoint, row] of Object.entries(endpoints))
-    for (const name of [...(row.models || []), ...(row.aliases || [])]) add(name, { runner: 'local', model: name, endpoint });
+  const names = new Set([...Object.keys(engines), ...Object.values(endpoints).flatMap(e => [...(e.models || []), ...(e.aliases || [])])].filter(name => !off.has(name)));
   return `${[...names].join('、')}、gpt-*、runner:model`;
 }
 function resolveEngine(name) {

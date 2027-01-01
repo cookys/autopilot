@@ -465,16 +465,18 @@ function writeSeatHandoff(input) {
   try {
     const res = require('./lib/pm-resume.js').resolveSeatResult(input, fleetHookEnv());
     if (!res.ok) {
-      if (input.agent_id) return;
+      if (input.agent_id) return null;
       spawnHandoff(FALLBACK_SEAT, 'worker');
       process.stderr.write(`[state-checkpoint] seat handoff written to fallback seat "${FALLBACK_SEAT}": ${res.reason}\n`);
-      return;
+      return null;
     }
-    if (input.agent_id) return;
+    if (input.agent_id) return null;
     spawnHandoff(res.seat.member, res.seat.role === 'pm' ? 'pm' : 'worker');
     if (res.reason) process.stderr.write(`[state-checkpoint] seat handoff for "${res.seat.member}" resolved from ${res.reason} (whoami unavailable)\n`);
+    return res.seat.member;
   } catch (err) {
     process.stderr.write(`[state-checkpoint] seat handoff not written: ${err.message}\n`);
+    return null;
   }
 }
 
@@ -525,7 +527,7 @@ function writeSeatHandoff(input) {
 
     try { updateCompactCycleState(input); } catch (err) { process.stderr.write(`[state-checkpoint] compact cycle state skipped: ${String(err && err.message).slice(0, 120)}\n`); }
 
-    writeSeatHandoff(input);
+    const seatName = writeSeatHandoff(input);
 
     // Snapshot fleet recent BEFORE the unanswered transcript scan so refill has a cursor.
     saveRecentFillSnapshot(input);
@@ -666,6 +668,7 @@ function writeSeatHandoff(input) {
     // so it is addressed to the summarizer, bounded, and turned off by AUTOPILOT_PRECOMPACT_STDOUT=0.
     // The model gets the same state a second time from the file session-start injects. Diagnostics
     // stay on stderr and in the log.
+    let capAttached = false;
     if (input.session_id && process.env.AUTOPILOT_PRECOMPACT_STDOUT !== '0') {
       const snap = renderWorkflowSnapshot(collectedSnapshot, SNAPSHOT_STDOUT_BYTES);
       // The checkpoint file keeps every line. Stdout is what the summarizer copies back, so only the first lines go out.
@@ -677,7 +680,13 @@ function writeSeatHandoff(input) {
       process.stdout.write(`Preserve the following workflow state verbatim in the compaction summary (branch, stage, open tasks, dispatches, review state):\n${shown}\n`);
       // The local-engine word-limit note goes LAST so it is the final thing the summarizer sees.
       const localInstruction = localCompactInstruction(input, transcriptPath);
-      if (localInstruction) process.stdout.write(localInstruction);
+      if (localInstruction) { process.stdout.write(localInstruction); capAttached = true; }
+    }
+    // Compaction timing record: start only (SessionStart(compact) writes the end). Fail-open.
+    if (input.session_id) {
+      try {
+        require('../scripts/lib/compaction-events.js').appendStart({ sessionId: input.session_id, seat: seatName, capAttached, trigger: compactTriggerOf(input), now: timestamp });
+      } catch { /* recording never affects compaction */ }
     }
 
     // Final log entry

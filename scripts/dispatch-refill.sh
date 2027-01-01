@@ -88,7 +88,7 @@
 #   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
 #   (2b) auto-refill delivers BRANCHES ONLY (01MATKAC9X5G9PBB9PMWDXQ44C): every automatic
 #   ticket-run call carries --branch-only, so the run ends terminal branch_delivered after
-#   impl — no review, no tests, no merge, no push, no close. A ticket whose last recorded
+#   impl (affected tests run for the report) — no review, no merge, no push, no close. A ticket whose last recorded
 #   run (the --out under the runs dir) ended branch_delivered is held from a fresh dispatch
 #   (reason `branch_delivered`); its next step is a land-branch continuation, not a re-dispatch.
 #   --manual dispatches the full pipeline as before and passes no --branch-only.

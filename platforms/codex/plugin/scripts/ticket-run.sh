@@ -46,7 +46,8 @@
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
 #              --branch-only (auto-refill entry, 01MATKAC9X5G9PBB9PMWDXQ44C): after an
 #              impl step that succeeded WITH a commit on the branch, the run ends there —
-#              no review, no tests, no merge, no push, no delivery receipt, no close.
+#              the affected tests run for the report only (the comment says how many ran and
+#              were red, or 沒驗到); no review, no merge, no push, no receipt, no close.
 #              The terminal state is "branch_delivered" carrying the branch and the
 #              commit sha, exit 0, and one [auto-refill] comment names the delivered
 #              branch on the task. An impl step that did not succeed behaves exactly
@@ -222,6 +223,7 @@
 # force-push, no stash, no --no-verify. Every external command carries a timeout
 # (impl 3600s, review 1800s, tests 300s, git 120s).
 #
+# TICKET_RUN_BRANCH_TEST_TIMEOUT (seconds, default 2400) bounds the detached --branch-only test report.
 # TEST SEAMS (script paths, for hooks/tests/ticket-run.test.sh):
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
@@ -407,7 +409,9 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
   --branch-only    auto-refill entry: after an impl step that succeeded with a commit on
-                   the branch, end the run there — no review, no tests, no merge, no push,
+                   the branch, run the affected tests for the report only (the [auto-refill]
+                   result comes as its own comment: 測試過（N 題） / 只查了語法 / 沒驗到; a red never
+                   changes the terminal), then end the run — no review, no merge, no push,
                    no delivery receipt, no close. Terminal "branch_delivered" (branch +
                    commit sha in --out), exit 0, one [auto-refill] comment on the task.
                    Refused with --from-branch (a from-branch run has no impl to stop after).
@@ -1486,7 +1490,7 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
 # stopped after impl on purpose. Same best-effort rule as the [intake] comments: a failed
 # write is one stderr line and never changes the terminal. AUTOPILOT_TICKET_RUN_NO_COMMENT=1
 # suppresses it, exactly as it suppresses intake_comment.
-branch_delivered_comment() { # <branch> <sha7>
+branch_delivered_comment() { # <branch> <sha7> <what the affected tests did>
   [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
   AUTOPILOT_HUB_BREAKER=0 node -e '
     const res = require(process.argv[1]).seatWrite({
@@ -1494,7 +1498,7 @@ branch_delivered_comment() { # <branch> <sha7>
       purpose: "branch_delivered",
     });
     if (!res.ok) process.stderr.write(`ticket-run: branch_delivered comment failed (${res.error || res.status})\n`);
-  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併" >/dev/null || \
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併；${3:-沒驗到：回報工具沒有回應}" >/dev/null || \
     echo "ticket-run: branch_delivered comment call failed" >&2
   return 0
 }
@@ -2436,6 +2440,85 @@ trigger_auto_review_after_terminal() {
   return 0
 }
 
+# Affected tests of a --branch-only delivery (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): report
+# only, detached like auto-review, so the slot is free at once. The code under test is
+# unreviewed: lib/branch-test-report.js runs it inside isolated-run.sh and posts one comment.
+# A TICKET_RUN_SUITES override (tests) runs that selector as given.
+# TICKET_RUN_BRANCH_TEST_WAIT=1 (tests) waits for it.
+#
+# The ticket must not promise a result comment it cannot deliver: before launch the state dir
+# and the result file's directory must be writable (the caller pre-checks); after the report
+# process exits, a missing or empty result (crash before the first line) is patched with one
+# 沒驗到 comment in the same shape. Best effort: the wrapper never changes the terminal.
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
+trigger_branch_tests() {
+  local _bt_args=(
+    "$SELF_DIR/lib/branch-test-report.js" --repo "$REPO_ROOT" --sha "$COMMIT" --base "$BASE"
+    --log "$TESTS_LOG" --suites "$SUITES_SCRIPT" --isolate "$SELF_DIR/isolated-run.sh"
+    --timeout "${TICKET_RUN_BRANCH_TEST_TIMEOUT:-2400}" --branch "${BRANCH:-}"
+  )
+  [ -z "${TICKET_RUN_SUITES:-}" ] || _bt_args+=(--bare-suites)
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] || _bt_args+=(--post "$FLEET_TASK")
+  if [ "${TICKET_RUN_BRANCH_TEST_WAIT:-0}" = "1" ]; then
+    AUTOPILOT_HUB_BREAKER=0 node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+    _bt_ensure_result
+    return 0
+  fi
+  # The WHOLE wrapper — the node run and the post-exit result check — runs in its own
+  # session under nohup, not just node: a wrapper subshell here would die with this run's
+  # process group before _bt_ensure_result could patch a missing result. The child shell has
+  # none of this run's functions or variables, so the wrapper is a one-shot script next to
+  # the log (state dir, pre-checked writable) carrying both helpers, and every value it uses
+  # crosses the launch as an env word — nohup/setsid are external and would treat a bare
+  # VAR=word as the command name — carrying AUTOPILOT_HUB_BREAKER=0 like the WAIT=1 leg. The
+  # wrapper's own stdin/stdout/stderr are redirected at the launch, so the detached tree
+  # holds none of this run's pipes open after it exits.
+  local _bt_wrapper="${TESTS_LOG}.wrapper.sh"
+  if ! cat > "$_bt_wrapper" <<'BT_WRAPPER'
+#!/usr/bin/env bash
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
+AUTOPILOT_HUB_BREAKER=0 node "$@" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+_bt_ensure_result
+BT_WRAPPER
+  then
+    _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "無法寫入測試包裝腳本"
+    return 0
+  fi
+  TESTS_LOG="$TESTS_LOG" BRANCH="${BRANCH:-}" COMMIT="${COMMIT:-}" FLEET_TASK="${FLEET_TASK:-}" \
+    SEAT_WRITE_JS="${SEAT_WRITE_JS:-}" AUTOPILOT_TICKET_RUN_NO_COMMENT="${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" \
+    setsid nohup bash "$_bt_wrapper" "${_bt_args[@]}" </dev/null >/dev/null 2>>"$TESTS_LOG.err" &
+  disown 2>/dev/null || true
+  return 0
+}
+
 dry_finish() {
   write_state "dry_run"
   cat "$STATE_TMP"
@@ -2512,7 +2595,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$BRANCH_ONLY" -eq 1 ]; then
     {
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
-      echo "[dry-run] branch-only: impl 成功即終結 — 不審、不併、不推（terminal branch_delivered，exit 0）"
+      echo "[dry-run] branch-only: impl 成功即終結 — 跑受影響測試只回報；不審、不併、不推（terminal branch_delivered，exit 0）"
     } >&2
     dry_finish
   fi
@@ -3151,20 +3234,38 @@ fi
 
 # ---- --branch-only terminal: impl 成功（分支上有提交）即交分支結束 ----
 # 自動補位的約定（01MATKAC9X5G9PBB9PMWDXQ44C）：refill 自動入口只交分支 — 不審、不併、
-# 不推，不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
+# 不推（受影響測試在背景跑，結果另貼一則，見 lib/branch-test-report.js），不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
 # exit 0；單上留一則 [auto-refill] 註記。impl 沒成功（或成功但分支上沒有提交——no_op
 # already_equivalent 沒有新 commit）時不走這裡：終結與不加旗標時完全相同。
 if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
   TERMINAL_NOW="branch_delivered"
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  # 只交分支也要跑受影響的測試並回報（report only：紅或沒驗到都照樣交分支、exit 0、不併）。
+  # The tests run DETACHED (trigger_branch_tests): this run holds the dispatch slot, a cold build
+  # does not belong inside it. So the step is "skipped" here and the result is its own comment.
+  # Pre-check the state dir and a write in it first: if the report cannot even start, the ticket
+  # would wait forever for a result comment — say 啟動不了 now, synchronously, instead of
+  # promising 結果下一則 that never arrives.
+  _bt_dir="${AUTOPILOT_BRANCH_TEST_STATE_DIR:-$HOME/.local/state/autopilot/branch-tests}"
+  if mkdir -p "$_bt_dir" 2>/dev/null && : >"$_bt_dir/.write-check" 2>/dev/null; then
+    rm -f "$_bt_dir/.write-check" 2>/dev/null
+    TESTS_LOG="$_bt_dir/${FLEET_TASK:-run}-${COMMIT:0:12}.log"
+    record_step "tests" "skipped" "$COMMIT" "$TESTS_LOG" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試另行在跑，結果下一則"
+  else
+    TESTS_LOG=""
+    record_step "tests" "skipped" "$COMMIT" "" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試回報啟動不了（狀態目錄不可寫）"
+  fi
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}"
   write_state "branch_delivered" "$(node -e '
-    const [b, s] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s } }));
-  ' "$BRANCH" "$COMMIT")"
+    const [b, s, log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s }, branch_tests: { log, result: `${log}.result` } }));
+  ' "$BRANCH" "$COMMIT" "$TESTS_LOG")"
   cat "$STATE_TMP"
+  if [ -n "$TESTS_LOG" ]; then
+    trigger_branch_tests || true
+  fi
   # Auto-review the delivered branch detached (01MB4VD4YYQT2SYS22A3ZNQSYR): after the
   # terminal JSON is out, before the refill trigger; never changes this run's terminal.
   trigger_auto_review_after_terminal || true

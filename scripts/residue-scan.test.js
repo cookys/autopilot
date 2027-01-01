@@ -686,6 +686,93 @@ test('liveProcessUse: ssh-agent whose cmdline mentions the tree is inuse (true)'
   });
 });
 
+// ---------- list subcommand ----------
+function listRootRepo(root, name = 'repo') {
+  const repo = path.join(root, name); fs.mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'develop']);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  return repo;
+}
+function runList(root, extra = []) {
+  const out = path.join(SANDBOX, 'list-out-' + Math.random().toString(36).slice(2), 'latest.tsv');
+  const proc = emptyProc();
+  const r = spawnSync('node', ['scripts/residue-scan.js', 'list', '--root', root, '--out', out, '--proc-root', proc, ...extra], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = fs.readFileSync(out, 'utf8').trimEnd().split('\n');
+  const rows = lines.slice(0, -1).map((l) => { const f = l.split('\t'); return { fields: f, path: f[0], kind: f[1], verdict: f[2], reason: f[3], head: f[4], ticket: f[5], size_kib: f[6], borrowed: f[7] }; });
+  return { r, out, lines, rows };
+}
+function snapshot(root) {
+  const out = [];
+  const rec = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); out.push(p); if (e.isDirectory() && !e.isSymbolicLink()) rec(p); } };
+  rec(root); return out.sort();
+}
+
+test('list a: run leaves every scanned file in place', () => {
+  const root = path.join(SANDBOX, 'list-a-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  git(repo, ['worktree', 'add', '-q', path.join(root, 'wt'), 'HEAD']);
+  const before = snapshot(root);
+  runList(root);
+  assert.deepEqual(snapshot(root), before);
+});
+
+test('list b: 8 TAB fields, #end count matches, no temp file left', () => {
+  const root = path.join(SANDBOX, 'list-b-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  listRootRepo(root);
+  const { out, lines, rows } = runList(root);
+  for (const l of lines.slice(0, -1)) assert.equal(l.split('\t').length, 8, l);
+  assert.match(lines[lines.length - 1], /^#end \d+ \d{4}-\d{2}-\d{2}T/);
+  assert.equal(Number(lines[lines.length - 1].split(' ')[1]), rows.length);
+  assert.deepEqual(fs.readdirSync(path.dirname(out)), ['latest.tsv']);
+});
+
+test('list c: clone borrowed via alternates is keep with borrowed=yes', () => {
+  const root = path.join(SANDBOX, 'list-c-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const victim = listRootRepo(root, 'victim');
+  const borrower = path.join(root, 'borrower'); fs.mkdirSync(borrower);
+  git(borrower, ['init', '-q', '-b', 'develop']);
+  fs.writeFileSync(path.join(borrower, 'b.txt'), 'b\n'); git(borrower, ['add', '.']); git(borrower, ['commit', '-qm', 'borrower']);
+  fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(victim, '.git', 'objects') + '\n');
+  const row = runList(root).rows.find((x) => x.path === victim);
+  assert.equal(row.verdict, 'keep', JSON.stringify(row)); assert.equal(row.borrowed, 'yes');
+});
+
+test('list d: clone with a registered worktree is keep', () => {
+  const root = path.join(SANDBOX, 'list-d-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  git(repo, ['worktree', 'add', '-q', path.join(root, 'wt'), 'HEAD']);
+  const row = runList(root).rows.find((x) => x.path === repo);
+  assert.equal(row.verdict, 'keep', JSON.stringify(row));
+});
+
+test('list e: newline path is omitted and counted on stderr', () => {
+  const root = path.join(SANDBOX, 'list-e-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.join(root, 'bad\nname')); fs.writeFileSync(path.join(root, 'bad\nname', 'x.txt'), 'x\n');
+  const { r, rows } = runList(root);
+  assert.equal(rows.some((x) => x.path.includes('\n')), false);
+  assert.match(r.stderr, /skipped_unprintable_paths=1/);
+});
+
+test('list f: clean merged worktree delete; unmerged ask; .log only delete; .js ask', () => {
+  const root = path.join(SANDBOX, 'list-f-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const clean = path.join(root, 'wt-clean'); git(repo, ['worktree', 'add', '-q', clean, 'HEAD']);
+  const unmerged = path.join(root, 'wt-unmerged'); git(repo, ['worktree', 'add', '-q', unmerged, '-b', 'feat-x']);
+  fs.writeFileSync(path.join(unmerged, 'b.txt'), 'b\n'); git(unmerged, ['add', '.']); git(unmerged, ['commit', '-qm', 'unmerged']);
+  const logOnly = path.join(root, 'wt-log'); git(repo, ['worktree', 'add', '-q', logOnly, 'HEAD']);
+  fs.writeFileSync(path.join(logOnly, 'run.log'), 'log\n');
+  const jsOnly = path.join(root, 'wt-js'); git(repo, ['worktree', 'add', '-q', jsOnly, 'HEAD']);
+  fs.writeFileSync(path.join(jsOnly, 'new.js'), 'x\n');
+  const byPath = Object.fromEntries(runList(root).rows.map((x) => [x.path, x]));
+  assert.equal(byPath[clean].verdict, 'delete', JSON.stringify(byPath[clean]));
+  assert.equal(byPath[unmerged].verdict, 'ask', JSON.stringify(byPath[unmerged]));
+  assert.match(byPath[unmerged].reason, /1 unique commits/);
+  assert.equal(byPath[logOnly].verdict, 'delete', JSON.stringify(byPath[logOnly]));
+  assert.equal(byPath[jsOnly].verdict, 'ask', JSON.stringify(byPath[jsOnly]));
+});
+
 test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {
   const { scope, tree, gitDir } = oldForeignTree('res-5');
   const fake = residentFake('53');

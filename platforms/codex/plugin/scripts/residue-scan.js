@@ -13,7 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { foreignSkipEligible, containsPathFollowed } = require('./fast-residue-clean.js');
+const { foreignSkipEligible, containsPathFollowed } = require('./lib/residue-probe.js');
 
 function git(repo, args, opts = {}) {
   const r = spawnSync('git', ['-c', 'protocol.file.allow=always', '-C', repo, ...args],

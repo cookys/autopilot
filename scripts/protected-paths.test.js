@@ -1,5 +1,5 @@
 // Run: node --test scripts/protected-paths.test.js
-// The do-not-touch list shared by fast-residue-clean and repo-residue-sweep
+// The do-not-touch list shared by residue-scan and repo-residue-sweep
 // (01MB8ZEW5W0N2PQ6699VC4N3CH).
 'use strict';
 require('../hooks/tests/isolate-self.js');

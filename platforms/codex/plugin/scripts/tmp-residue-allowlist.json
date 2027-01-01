@@ -1045,26 +1045,6 @@
    "reason": "The review output directory is the result: its path is printed for the caller to read verdict JSON and logs, so it is kept on purpose."
   },
   {
-   "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "os.environ.get(\"TMPDIR\") and path.startswith",
-   "reason": "Read-only source classification of an existing worktree path; allocates nothing."
-  },
-  {
-   "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "protected: $TMPDIR/01MB2027",
-   "reason": "Keep-report reason string for the protected live-foreman prefix; allocates nothing."
-  },
-  {
-   "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "never delete main checkout, $TMPDIR/01MB2027/**",
-   "reason": "Docstring describing the protection rule; allocates nothing."
-  },
-  {
-   "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "filled with $TMPDIR/01MB2027",
-   "reason": "Comment describing the protection list; allocates nothing."
-  },
-  {
    "file": "scripts/lib/test-tmp.js",
    "match": "const dir = fs.mkdtempSync(path.join(base || tmpBase(), prefix));",
    "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT, SIGTERM and SIGHUP (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
@@ -1098,11 +1078,6 @@
    "file": "scripts/lib/codex-login-renew.js",
    "match": "cwd: os.tmpdir(),",
    "reason": "os.tmpdir() is only the working directory for the default codex renewal run (outside any repo, so --skip-git-repo-check holds); it allocates nothing."
-  },
-  {
-   "file": "scripts/fast-residue-clean.js",
-   "match": "TEST_TEMP_RE = /(",
-   "reason": "Name-matching regex for the --test-temp-out report; it matches existing directory names as text (the literal 'mktemp' is a pattern alternative) and allocates no temp dir."
   }
  ]
 }

@@ -692,26 +692,6 @@
    "reason": "CN gate test: an unrecognized git@ origin URL is the subject under test (private lane, exception-only pass)"
   },
   {
-   "path": "scripts/cleanup-orphan-worktrees.py",
-   "category": "email",
-   "reason": "docstring fixture: git@example.invalid is the RFC 2606 reserved-domain example for SCP-style remote exclusion"
-  },
-  {
-   "path": "scripts/cleanup-orphan-worktrees.test.py",
-   "category": "email",
-   "reason": "test fixture: git@example.invalid reserved-domain example for SCP-style remote exclusion"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/cleanup-orphan-worktrees.py",
-   "category": "email",
-   "reason": "codex mirror of scripts/cleanup-orphan-worktrees.py"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/cleanup-orphan-worktrees.test.py",
-   "category": "email",
-   "reason": "codex mirror of scripts/cleanup-orphan-worktrees.test.py"
-  },
-  {
    "path": "evals/agent-roles/foreman-slim-seat-table.md",
    "category": "host",
    "reason": "seat readiness table: fleet directory seat addresses (namespace prefixes) are the subject under test; no personal data, source blob 8e6a9eb1"

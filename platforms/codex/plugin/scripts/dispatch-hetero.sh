@@ -24893,7 +24893,7 @@ dispatch_detached_run() {
     # detached child owns the auto-push and the emit that reports it, and the state file is how
     # every other publish variable reaches that child.
     declare -p AUTO_PUBLISH_UNPUBLISHED 2>/dev/null || true
-    declare -f auto_publish_committed publish_candidate_branch publish_public_guard read_contract_array_lines 2>/dev/null || true
+    declare -f auto_publish_committed publish_candidate_branch publish_public_guard base_repo_git read_contract_array_lines 2>/dev/null || true
     declare -p GATE_HOST 2>/dev/null || true
     declare -p SCRATCH SCRATCH_DIR SCRATCH_WORK_DIR SCRATCH_REJECTED_FILE SCRATCH_FINAL_PROMPT SCRATCH_HOME SCRATCH_CONFIG_DIR SCRATCH_FILES WORKER_CWD 2>/dev/null || true
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null

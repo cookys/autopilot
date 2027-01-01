@@ -12,6 +12,10 @@ set -uo pipefail
 TEST_NAME="$(basename "$0")"
 SUP="$(cd "$(dirname "$0")/../.." && pwd)/scripts/refill-start-supervise.js"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+rss_root="$(cd "$(dirname "$0")/../.." && pwd)"
+[ -r "$rss_root/scripts/lib/fast-tmp.sh" ] && . "$rss_root/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-refill-start-supervise.XXXXXX")" || { echo "$TEST_NAME: mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"

@@ -74,6 +74,9 @@ LOOP_JS="$SELF_DIR/lib/readback-loop.js"
 # shellcheck source=/dev/null
 [ -r "$SELF_DIR/lib/local-sandbox-endpoint.sh" ] && . "$SELF_DIR/lib/local-sandbox-endpoint.sh" || true
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 TASK_ID=""; REPO_ROOT=""; ENGINE=""; IMPLEMENTER_FAMILY=""; MAX_TURNS=6; TIMEOUT="5m"; JSON_OUT=""
 CLOUD_CHECKER=0
 while [[ $# -gt 0 ]]; do

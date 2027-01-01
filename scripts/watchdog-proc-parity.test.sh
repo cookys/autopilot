@@ -30,6 +30,8 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DISPATCH="${REPO_ROOT}/scripts/dispatch-hetero.sh"
 
 # --- sandbox scratch (never inside the repo tree) --------------------------------
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$REPO_ROOT/scripts/lib/fast-tmp.sh" ] && . "$REPO_ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/wpp-$$.XXXXXX")"
 PIDS=""
 cleanup() {

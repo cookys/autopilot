@@ -12,6 +12,9 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scope-memory.sh
 . "$LIB_DIR/scope-memory.sh"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$LIB_DIR/fast-tmp.sh" ] && . "$LIB_DIR/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-test-scope-memory-default-XXXXXX")" || exit 2
 trap 'rm -rf "$TEST_TMP"' EXIT
 

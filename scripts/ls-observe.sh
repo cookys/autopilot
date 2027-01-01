@@ -83,6 +83,8 @@ START_AT="$(node -e '
 
 TMP=""
 trap '[ -n "$TMP" ] && rm -rf "$TMP"' EXIT
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$HERE/lib/fast-tmp.sh" ] && . "$HERE/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/ls-observe.XXXXXX")"
 
 run_fleet() {

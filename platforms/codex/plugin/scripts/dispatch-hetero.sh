@@ -1026,7 +1026,7 @@ _NO_REDIRECT_RELAY_URL=""       # loopback base URL handed to the worker only
 _NO_REDIRECT_RELAY_ACTIVE=0
 GATEWAY_REDIRECT_STATUS=""      # 3xx status from the relay state file, empty when none
 X_BACKEND=""                    # backend that ACTUALLY answered, from the relay's x-backend record; empty when none
-SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
+SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim, the four HOME-masked remote engines codex|grok|agy|cursor, or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
 SANDBOX_ROOT_SUPPLIED=0
@@ -6397,8 +6397,30 @@ sandbox_setup() {
   # PID 1 (2026-12-18: a sandboxed fake ps recursed and ~170k processes leaked to the
   # host, load 3187). --proc /proc stays: with pid unshared it mounts the NEW pid
   # namespace's proc, which is exactly what the worker should see.
+  # HOME masking for the four remote engines (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K):
+  # codex/grok/agy/cursor ride this host-root arm from the daily entry, and their $HOME
+  # (ssh keys, other repos under HOME, .claude*, lane tokens) must be unreadable to the
+  # worker. A tmpfs over the RESOLVED $HOME hides all of it; the worktree / scratch
+  # binds below land on top (the tmpfs is writable, so bwrap creates their mount points
+  # inside it), the runner's login dir re-enters as a COPY under $SANDBOX_TMP/home (the
+  # re-bind block after the WT binds), and PATH dirs under HOME stay visible read-only.
+  # Masking needs a real, absolute, non-/ HOME; anything else leaves the old behavior
+  # untouched. The deny-args merge and the Claude-home masks below skip their HOME-based
+  # targets in this mode — the tmpfs already covers them; the trailing TMUX unsetenvs
+  # still run unconditionally.
+  local _runner_home_mask=0 _home_real=""
+  case "$(current_runner_name)" in
+    codex | grok | agy | cursor)
+      if [ -n "${HOME:-}" ] && [ "${HOME#/}" != "$HOME" ] && [ "$HOME" != "/" ]; then
+        _home_real="$(readlink -m -- "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+        if [ -n "$_home_real" ] && [ "$_home_real" != "/" ]; then
+          _runner_home_mask=1
+        fi
+      fi ;;
+  esac
   SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
     --tmpfs /dev/shm --tmpfs /run/user)
+  [ "$_runner_home_mask" -eq 1 ] && SANDBOX_ARGV+=(--tmpfs "$_home_real")
   # Hide masks go FIRST, right after the read-only root bind, before the worktree /
   # scratch / login-dir binds below. A later bind on the same or a nested path wins,
   # so hiding an ancestor of the worktree still leaves the worktree writable, and
@@ -6475,6 +6497,109 @@ sandbox_setup() {
     done
   fi
   SANDBOX_ARGV+=(--bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
+  # HOME re-binds for the masked engines (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): ONLY
+  # what the worker must still see comes back through the $HOME tmpfs.
+  # (1) PATH dirs strictly under $HOME, read-only, deduped, existing only — the worker's
+  #     tools. $HOME itself is never re-bound (that would unmask the tmpfs), and dirs
+  #     inside WT / SANDBOX_TMP are skipped: the binds above already expose them and an
+  #     ro-bind on top would take their writes away.
+  # (2) The runner's login state as a COPY under $SANDBOX_TMP/home, bound writable at its
+  #     real path — the real login dir is NEVER bound (and never created). codex needs
+  #     nothing: its managed home already lives under $SANDBOX_TMP and rides as $CODEX_HOME.
+  #     agy (.gemini) and cursor (.config/cursor) copy with cp -a, fail closed (return 1)
+  #     when the source is a file or a symlink escaping $HOME, and get an empty copy dir
+  #     when the source is missing. grok copies only the three named regular files
+  #     (chmod 600 after copy) and ro-binds the real .grok/bin (binary location) on top
+  #     of the copy; every other .grok entry stays masked.
+  if [ "$_runner_home_mask" -eq 1 ]; then
+    local _mh_wt_real _mh_st_real _mh_pd _mh_pd_real _mh_pd_seen _mh_rpd
+    local -a _mh_path_dirs=()
+    local -a _mh_rebound=()
+    _mh_wt_real="$(readlink -m -- "$WT" 2>/dev/null || printf '%s' "$WT")"
+    _mh_st_real="$(readlink -m -- "$SANDBOX_TMP" 2>/dev/null || printf '%s' "$SANDBOX_TMP")"
+    IFS=: read -r -a _mh_path_dirs <<< "${PATH:-}"
+    for _mh_pd in "${_mh_path_dirs[@]+"${_mh_path_dirs[@]}"}"; do
+      [[ "$_mh_pd" == /* ]] || continue
+      _mh_pd_real="$(readlink -m -- "$_mh_pd" 2>/dev/null || printf '%s' "$_mh_pd")"
+      # Strictly under the resolved HOME: HOME itself never re-enters, nothing outside does.
+      case "$_mh_pd_real" in
+        "$_home_real"/*) ;;
+        *) continue ;;
+      esac
+      [ -d "$_mh_pd_real" ] || continue
+      # Already exposed by the WT / SANDBOX_TMP binds above: an ro-bind on top would
+      # degrade those writable binds.
+      case "$_mh_pd_real" in
+        "$_mh_wt_real" | "$_mh_wt_real"/* | "$_mh_st_real" | "$_mh_st_real"/*) continue ;;
+      esac
+      _mh_pd_seen=0
+      for _mh_rpd in "${_mh_rebound[@]+"${_mh_rebound[@]}"}"; do
+        [ "$_mh_rpd" = "$_mh_pd_real" ] && { _mh_pd_seen=1; break; }
+      done
+      [ "$_mh_pd_seen" -eq 0 ] || continue
+      _mh_rebound+=("$_mh_pd_real")
+      SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd_real")
+    done
+    mkdir -p "$SANDBOX_TMP/home" || return 1
+    case "$(current_runner_name)" in
+      codex)
+        : # nothing to re-bind: the managed codex home already lives under $SANDBOX_TMP
+        ;;
+      agy)
+        local _mh_gemini_real _mh_gemini_copy
+        _mh_gemini_real="$(readlink -m -- "$_home_real/.gemini" 2>/dev/null || true)"
+        case "$_mh_gemini_real" in
+          "$_home_real/.gemini") ;;
+          *) printf 'agy: $HOME/.gemini does not resolve to itself under $HOME: %s\n' "$_home_real/.gemini" >&2; return 1 ;;
+        esac
+        if [ -e "$_mh_gemini_real" ] && [ ! -d "$_mh_gemini_real" ]; then
+          printf 'agy: $HOME/.gemini is not a directory\n' >&2
+          return 1
+        fi
+        _mh_gemini_copy="$SANDBOX_TMP/home/.gemini"
+        if [ -d "$_mh_gemini_real" ]; then
+          cp -a "$_mh_gemini_real" "$_mh_gemini_copy" || { printf 'agy: copy of $HOME/.gemini into the sandbox failed\n' >&2; return 1; }
+        else
+          mkdir -p "$_mh_gemini_copy" || return 1
+        fi
+        SANDBOX_ARGV+=(--bind "$_mh_gemini_copy" "$_mh_gemini_real")
+        ;;
+      grok)
+        local _mh_grok_copy="$SANDBOX_TMP/home/.grok" _mh_gf _mh_gf_real _mh_gbin_real
+        mkdir -p "$_mh_grok_copy" || return 1
+        for _mh_gf in auth.json config.toml models_cache.json; do
+          _mh_gf_real="$(readlink -m -- "$_home_real/.grok/$_mh_gf" 2>/dev/null || true)"
+          [ -n "$_mh_gf_real" ] && [ -f "$_mh_gf_real" ] || continue
+          cp -- "$_mh_gf_real" "$_mh_grok_copy/$_mh_gf" || { printf 'grok: copy of .grok/%s failed\n' "$_mh_gf" >&2; return 1; }
+          chmod 600 "$_mh_grok_copy/$_mh_gf" || return 1
+        done
+        SANDBOX_ARGV+=(--bind "$_mh_grok_copy" "$_home_real/.grok")
+        # The grok CLI's binary location stays visible read-only, on top of the copy.
+        _mh_gbin_real="$(readlink -m -- "$_home_real/.grok/bin" 2>/dev/null || true)"
+        [ -n "$_mh_gbin_real" ] && [ -d "$_mh_gbin_real" ] && SANDBOX_ARGV+=(--ro-bind "$_mh_gbin_real" "$_home_real/.grok/bin")
+        ;;
+      cursor)
+        local _mh_cursor_real _mh_cursor_copy
+        _mh_cursor_real="$(readlink -m -- "$_home_real/.config/cursor" 2>/dev/null || true)"
+        case "$_mh_cursor_real" in
+          "$_home_real/.config/cursor") ;;
+          *) printf 'cursor: $HOME/.config/cursor does not resolve to itself under $HOME: %s\n' "$_home_real/.config/cursor" >&2; return 1 ;;
+        esac
+        if [ -e "$_mh_cursor_real" ] && [ ! -d "$_mh_cursor_real" ]; then
+          printf 'cursor: $HOME/.config/cursor is not a directory\n' >&2
+          return 1
+        fi
+        _mh_cursor_copy="$SANDBOX_TMP/home/.config/cursor"
+        mkdir -p "$(dirname "$_mh_cursor_copy")" || return 1
+        if [ -d "$_mh_cursor_real" ]; then
+          cp -a "$_mh_cursor_real" "$_mh_cursor_copy" || { printf 'cursor: copy of $HOME/.config/cursor into the sandbox failed\n' >&2; return 1; }
+        else
+          mkdir -p "$_mh_cursor_copy" || return 1
+        fi
+        SANDBOX_ARGV+=(--bind "$_mh_cursor_copy" "$_mh_cursor_real")
+        ;;
+    esac
+  fi
   # Read-only node_modules from the main repo, only when a lockfile at BASE
   # hashes identically to the working tree (exam-sandbox.js node-modules-args).
   # Appended AFTER the worktree bind so the ro-bind lands on top of it.
@@ -6524,7 +6649,13 @@ sandbox_setup() {
   fi
   # The gitfile stays read-only inside the sandbox: a writable pointer would let the worker aim the rail's own git at a hostile config.
   [ -f "$WT/.git" ] && SANDBOX_ARGV+=(--ro-bind "$WT/.git" "$WT/.git")
-  if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
+  # HOME masking covers every target these two blocks mount (~/.claude, ~/.claude.json,
+  # the deny-listed home paths): mounting an empty dir over a path the $HOME tmpfs
+  # already hides would only add a redundant mount, so both are skipped in mask mode.
+  # The trailing TMUX unsetenvs still run — they are not path mounts.
+  if [ "$_runner_home_mask" -eq 1 ]; then
+    :
+  elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
     SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
   else
     # Claude-home masks (Fleet-Task 01MAMFMJ6FAQAPX0EK9VZ8AKZS): each mask is added
@@ -6557,9 +6688,15 @@ sandbox_setup() {
   fi
   # Old whole-root mask list (kept, not deleted — Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
   # Since the remote cc-shim route with --sandbox bwrap moved to the sealed exam
-  # sandbox, exactly TWO seats still reach this mask list:
+  # sandbox, the seats that still reach this mask list are:
   #   1. a --fleet-readonly dispatch on a remote endpoint (host-root broker seat);
-  #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1).
+  #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1);
+  #   3. the four HOME-masked remote engines (codex/grok/agy/cursor) on the host root.
+  # The list still runs for them: its HOME-based entries are now redundant under the
+  # $HOME tmpfs (bwrap recreates the mount point inside the writable tmpfs and the
+  # empty-dir bind lands on top — harmless, and kept so the list is not a second
+  # source of truth), while its non-HOME entries (an external AUTOPILOT_ENDPOINTS_ENV,
+  # an AUTOPILOT_GATEWAY_TOKEN_DIR outside $HOME) still do real work.
   # Local --fleet-readonly dispatches run sealed (ccshim_exam_seal_setup broker).
   # Every other sandboxed dispatch is sealed (ccshim_exam_seal_setup) and never
   # binds the whole root, so these masks are its only remaining users.
@@ -6627,7 +6764,11 @@ sandbox_setup() {
     SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$_real")
   done
   # sandbox-hide-creds-end
-  if [ "$(current_runner_name)" = "agy" ]; then
+  # The two blocks below bind the runner's REAL login dir writable. In HOME-mask mode
+  # they must not run: the re-bind block above already put a COPY under $SANDBOX_TMP/home
+  # on the argv, and binding the real dir would undo the mask (agy also mkdir-ed the real
+  # dir when missing — the copy mode never creates anything under the real $HOME).
+  if [ "$_runner_home_mask" -ne 1 ] && [ "$(current_runner_name)" = "agy" ]; then
     # agy writes its own state under $HOME/.gemini (conversation cache, auth refresh).
     # Only bind $HOME/.gemini writable for the agy runner; keep $HOME/.claude masked/read-only.
     [ -n "${HOME:-}" ] || return 1
@@ -6644,7 +6785,7 @@ sandbox_setup() {
     mkdir -p "$_gemini_real" || return 1
     SANDBOX_ARGV+=(--bind "$_gemini_real" "$_gemini_real")
   fi
-  if [ "$(current_runner_name)" = "cursor" ]; then
+  if [ "$_runner_home_mask" -ne 1 ] && [ "$(current_runner_name)" = "cursor" ]; then
     # cursor writes its refreshed login token under $HOME/.config/cursor.
     # Only bind $HOME/.config/cursor writable for the cursor runner when it exists.
     [ -n "${HOME:-}" ] || return 1
@@ -9245,13 +9386,28 @@ set_runner_flags() {
         fi
         opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       # opencode uses the sealed key-proxy profile. cc-shim keeps the read-only-root profile.
-      # The one cloud fallback re-exec keeps the caller's bwrap. Any other runner still refuses it.
+      # The one cloud fallback re-exec keeps the caller's bwrap. The four remote engines
+      # codex|grok|agy|cursor also ride the host-root bwrap arm with $HOME masked
+      # (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K — see the masking block in sandbox_setup).
+      # Any other runner still refuses it.
       elif [ "$IS_OPENCODE" -eq 1 ]; then
         node "$SELF_DIR/lib/exam-sandbox.js" opencode-model-ok "$MODEL" >/dev/null 2>&1 \
           || die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})"
         opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       elif [ "$IS_CCSHIM" -ne 1 ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-}" != "1" ]; then
-        die_precondition "--sandbox bwrap applies only to --runner cc-shim (got runner: $RUNNER)"
+        # RUNNER_RESOLVED is still 0 here, so current_runner_name would answer
+        # "unresolved": the four are identified by their IS_* flags, and agy (the
+        # flagless default) by an explicit --runner agy or --runner auto whose model
+        # matched neither codex nor grok. Auto never resolves onto
+        # cursor/pi/kimi/qoderclicn/opencode/claude-native, and a listed endpoint
+        # already renamed RUNNER to cc-shim above.
+        if [ "$IS_CODEX" -eq 1 ] || [ "$IS_GROK" -eq 1 ] || [ "$IS_CURSOR" -eq 1 ] \
+          || [ "$RUNNER" = "agy" ] \
+          || { [ "$RUNNER" = "auto" ] && [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ]; }; then
+          sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
+        else
+          die_precondition "--sandbox bwrap applies only to --runner cc-shim or the HOME-masked remote engines codex|grok|agy|cursor (got runner: $RUNNER)"
+        fi
       else
         sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       fi

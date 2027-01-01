@@ -169,6 +169,29 @@ test('--repo works when started from an unrelated directory', t => {
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
 test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });
+// Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K: the daily entry gives the four remote engines
+// the same --sandbox bwrap the local seat carries; the rail's host-root arm then masks
+// $HOME for them (sandbox_setup). One set check in attempt() covers all five runners.
+test('the four remote engines ride --sandbox bwrap from the daily entry, local unchanged', t => {
+  for (const [engine, runner] of [['codex:gpt-5.2-codex', 'codex'], ['grok:grok-4.5', 'grok'], ['agy:gemini-3.7-flash-high', 'agy'], ['cursor:cursor-grok-4.5-high', 'cursor'], ['local:qwen4-a3b', 'local']]) {
+    const f = fixture(t);
+    const r = f.run('--engine', engine);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(f.calls().length, 1, engine);
+    const call = f.calls()[0];
+    assert.ok(call.includes(`--runner ${runner} `), `${engine}: ${call}`);
+    assert.ok(call.includes('--sandbox bwrap'), `${engine} must ride bwrap: ${call}`);
+  }
+});
+test('cc-shim and opencode engines get no --sandbox flag from the daily entry', t => {
+  for (const engine of ['cc-shim:some-model', 'opencode:opencode-go/some-model']) {
+    const f = fixture(t);
+    const r = f.run('--engine', engine);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(f.calls().length, 1, engine);
+    assert.ok(!f.calls()[0].includes('--sandbox'), `${engine} must not carry --sandbox: ${f.calls()[0]}`);
+  }
+});
 // The swap tests assert WHICH engine is left after two reds, so they bring their own roster: one local engine family
 // plus one cloud seat. The live S chain (routing table, and the hub's model-pool dispatch_defaults) also holds other
 // local families (the llmgw gateway), which the swap rule rightly treats as different engines.

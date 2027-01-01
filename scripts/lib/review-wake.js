@@ -216,10 +216,16 @@ function notifyInner(req, env) {
   const res = sendRow(to, body, env);
   if (res && res.ok) {
     // Best effort: what actually went out, so the claim file is evidence and not just a lock.
+    // `message_id` is written ONLY when the courier acked one — a send with no ack id leaves the
+    // key out entirely, so a reader can tell "went out, no id known" from "went out, id null".
+    // Either way the wake-up already went out and is reported as sent.
+    const messageId = typeof res.message_id === 'string' && res.message_id ? res.message_id : '';
     try {
       fs.writeFileSync(claim, JSON.stringify({
         task, head12, conclusion, verdict: oneLine(req.verdict), branch: oneLine(req.branch),
-        to, from, mode: res.mode || 'direct', message_id: res.message_id || null, sent_ms: Date.now(),
+        to, from, mode: res.mode || 'direct',
+        ...(messageId ? { message_id: messageId } : {}),
+        sent_ms: Date.now(),
       }));
     } catch { /* the claim already exists; recording the send is a nicety */ }
     return { sent: true, mode: res.mode || 'direct', to, from };

@@ -142,11 +142,24 @@ function seatWrite(row, opts = {}) {
   }
   if (res.signal) return { ok: false, status: null, error: `signal ${res.signal}` };
   if (res.status === 0) {
-    // Additive: surface the courier's message_id (stdout JSON) so callers can record
-    // evidence without a second lookup; absent/unparseable stdout stays plain success.
+    // Additive: surface the courier's message_id (the ack JSON) so callers can record evidence
+    // without a second lookup. `fleet send` does not promise the ack is the whole stdout — it
+    // may print a human line (「已送出 <id>」) first — so the whole-string JSON.parse used to
+    // throw on exactly the sends that carry an id. Parse line by line, keep the first object
+    // with a non-empty message_id string, and only then retry the trimmed whole stdout (an ack
+    // spanning lines). No regex over the human line: an id is taken from parsed JSON or not at
+    // all, and nothing parseable stays plain success (no invented id, no null field).
+    const stdout = String(res.stdout || '');
+    const ackId = (doc) => (doc && typeof doc === 'object' && typeof doc.message_id === 'string' && doc.message_id ? doc.message_id : '');
+    for (const line of stdout.split(/\r?\n/)) {
+      let doc = null;
+      try { doc = JSON.parse(line); } catch { continue; }
+      const id = ackId(doc);
+      if (id) return { ok: true, mode: 'direct', message_id: id };
+    }
     try {
-      const doc = JSON.parse(String(res.stdout || ''));
-      if (doc && typeof doc.message_id === 'string' && doc.message_id) return { ok: true, mode: 'direct', message_id: doc.message_id };
+      const id = ackId(JSON.parse(stdout.trim()));
+      if (id) return { ok: true, mode: 'direct', message_id: id };
     } catch { /* fall through to plain success */ }
     return { ok: true, mode: 'direct' };
   }

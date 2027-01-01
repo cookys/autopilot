@@ -948,6 +948,24 @@ test('list o: a worktree containing another git directory is keep', () => {
   assert.equal(w.reason, 'contains another git directory', JSON.stringify(w));
 });
 
+test('list p: content hidden from status (quoted staged path, tag-only commit, assume-unchanged, deep bare repo) is never delete', () => {
+  const root = path.join(SANDBOX, 'list-p-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const staged = listRootRepo(root, 'staged');
+  fs.writeFileSync(path.join(staged, '中文.js'), 'staged only\n'); git(staged, ['add', '.']); fs.rmSync(path.join(staged, '中文.js'));
+  const tagged = listRootRepo(root, 'tagged');
+  fs.writeFileSync(path.join(tagged, 't.js'), 'tag only\n'); git(tagged, ['add', '.']); git(tagged, ['commit', '-qm', 't']);
+  git(tagged, ['tag', 'keepme']); git(tagged, ['reset', '-q', '--hard', 'HEAD~1']);
+  const hidden = listRootRepo(root, 'hidden');
+  git(hidden, ['update-index', '--assume-unchanged', 'a.txt']); fs.writeFileSync(path.join(hidden, 'a.txt'), 'hidden edit\n');
+  const deep = path.join(root, 'plain', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'bare.git'); fs.mkdirSync(deep, { recursive: true });
+  git(deep, ['init', '-q', '--bare']);
+  const by = Object.fromEntries(runList(root).rows.map((x) => [x.path, x]));
+  assert.equal(by[staged].verdict, 'ask', JSON.stringify(by[staged]));
+  assert.equal(by[tagged].verdict, 'ask', JSON.stringify(by[tagged]));
+  assert.notEqual(by[hidden].reason, 'contents already in integration ref', JSON.stringify(by[hidden]));
+  assert.equal(by[path.join(root, 'plain')].verdict, 'keep', JSON.stringify(by[path.join(root, 'plain')]));
+});
+
 test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {
   const { scope, tree, gitDir } = oldForeignTree('res-5');
   const fake = residentFake('53');

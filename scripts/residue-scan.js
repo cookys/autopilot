@@ -479,9 +479,15 @@ function evaluateGitCandidate(cand, ctx) {
   const tips = [];
   if (head !== '-') tips.push(head);
   if (cand.kind === 'clone') {
-    const br = gitNLTrim(cand.path, ['for-each-ref', '--format=%(objectname)', 'refs/heads/']);
+    // Every local ref, not only branches: tags, refs/archive and other custom
+    // refs die with the clone too. Remote-tracking refs are copies of a remote.
+    const br = gitNLTrim(cand.path, ['for-each-ref', '--no-merged', ref, '--format=%(refname) %(objectname)']);
     if (!br.ok) return { verdict: 'keep', reason: 'local branches unreadable', head, ticket, gitDir, error: true };
-    for (const t of br.stdout.split('\n').filter(Boolean)) if (!tips.includes(t)) tips.push(t);
+    for (const line of br.stdout.split('\n').filter(Boolean)) {
+      const [name, t] = line.split(' ');
+      if (name.startsWith('refs/remotes/') || name === 'refs/stash') continue;
+      if (!tips.includes(t)) tips.push(t);
+    }
     // Every stash in the reflog (not just the tip), plus each stash's index
     // commit (^2) and untracked-files commit (^3, when it exists).
     const st = gitNLTrim(cand.path, ['rev-parse', '--verify', '--quiet', 'refs/stash']);
@@ -515,6 +521,7 @@ function evaluateGitCandidate(cand, ctx) {
   // a .git entry at any depth (a nested repo) keeps the whole row.
   const expand = (d) => {
     if (nestedGit || errBox) return;
+    if (classifyGitDir(d)) { nestedGit = true; return; } // includes bare repos
     let ents;
     try { ents = fs.readdirSync(d, { withFileTypes: true }); }
     catch { errBox = true; return; }
@@ -548,6 +555,19 @@ function evaluateGitCandidate(cand, ctx) {
     if (stt.isDirectory()) { expand(abs); continue; }
     if (stt.isFile()) toHash.push({ abs, size: stt.size });
   }
+  // assume-unchanged (lower-case tag) and skip-worktree (S) entries are
+  // invisible to status: compare whatever is on disk for them.
+  const flagged = gitNL(cand.path, ['ls-files', '-v', '-z']);
+  if (!flagged.ok) return { verdict: 'keep', reason: 'index flags unreadable', head, ticket, gitDir, error: true };
+  for (const rec of flagged.stdout.split('\0')) {
+    if (!/^(?:[a-z]|S) /.test(rec)) continue;
+    const abs = path.join(cand.path, rec.slice(2));
+    let stt;
+    try { stt = fs.lstatSync(abs); }
+    catch (e) { if (e && e.code === 'ENOENT') continue; errBox = true; break; }
+    if (stt.isFile()) toHash.push({ abs, size: stt.size });
+    else if (stt.isSymbolicLink()) uniqueCode++;
+  }
   if (nestedGit) return { verdict: 'keep', reason: 'nested git repo under uncommitted files', head, ticket, gitDir };
   if (errBox) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
   const hb = hashObjects(cand.path, toHash);
@@ -561,14 +581,18 @@ function evaluateGitCandidate(cand, ctx) {
   if (errBox) return { verdict: 'keep', reason: 'uncommitted files unreadable', head, ticket, gitDir, error: true };
   // index-only content: blobs staged against HEAD (git add then deleted or
   // reverted in the worktree) are invisible to the worktree reads above.
-  const cached = gitNL(cand.path, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', 'HEAD']);
+  const cached = gitNL(cand.path, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', 'HEAD']);
   if (!cached.ok) return { verdict: 'keep', reason: 'staged diff unreadable', head, ticket, gitDir, error: true };
-  for (const line of cached.stdout.split('\n')) {
-    const m = line.match(/^:(\d+) (\d+) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)\t(.*)$/);
-    if (!m) continue;
+  // -z: ':meta NUL path NUL'; without it non-ASCII paths are C-quoted and the
+  // extension test misses them.
+  const staged = cached.stdout.split('\0');
+  for (let i = 0; i + 1 < staged.length; i += 2) {
+    const m = staged[i].match(/^:(\d+) (\d+) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)$/);
+    if (!m) return { verdict: 'keep', reason: 'staged diff unreadable', head, ticket, gitDir, error: true };
+    if (m[5] === 'U') return { verdict: 'keep', reason: 'unmerged index', head, ticket, gitDir };
     if (m[4] === '0'.repeat(40)) continue; // deletion: no index blob
     if (reachable.has(m[4])) continue; // index blob already in the mainline
-    if (m[2] === '160000' || CODE_EXT_RE.test(m[6])) uniqueCode++; else recordOnly++;
+    if (m[2] === '160000' || CODE_EXT_RE.test(staged[i + 1])) uniqueCode++; else recordOnly++;
   }
   if (uniqueCommits > 0 || uniqueCode > 0) return { verdict: 'ask', reason: `${uniqueCommits} unique commits, ${uniqueCode} unique code files`, head, ticket, gitDir };
   return { verdict: 'delete', reason: recordOnly > 0 ? `only records remain (${recordOnly} files)` : 'contents already in integration ref', head, ticket, gitDir };
@@ -583,6 +607,7 @@ function evaluateDirCandidate(cand, ctx) {
   if (borrowed === 'unknown') return { verdict: 'keep', reason: 'borrow status unknown', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-', error: true };
   let maxMtime = 0; let bad = false; let codeCount = 0; let nestedGit = false;
   const walk = (dir) => {
+    if (classifyGitDir(dir)) { nestedGit = true; return; } // includes bare repos
     let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { bad = true; return; }
     for (const ent of entries) {
       if (ent.name === '.git') { nestedGit = true; return; } // nested repo at any depth

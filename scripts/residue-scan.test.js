@@ -367,7 +367,9 @@ function writeProcMeta(fake, pid, { stat = null, status = null, cmdline = null }
 }
 const KTHREAD_STAT = '2 (kthreadd) S 0 0 0 0 -1 2129984 0 0\n';
 const PROC_STAT = '500 (x) S 1 1 1 0 -1 4194304 0 0\n';
-const FOREIGN_UID = 'Uid:\t0\t0\t0\t0\n';
+// Must differ from the runner's own uid, including when the suite runs as root.
+const OTHER = process.getuid() + 1;
+const FOREIGN_UID = `Uid:\t${OTHER}\t${OTHER}\t${OTHER}\t${OTHER}\n`;
 const OWN_UID = `Uid:\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\n`;
 
 // Scope dir with a tree (plus one file) strictly under it, and a separate

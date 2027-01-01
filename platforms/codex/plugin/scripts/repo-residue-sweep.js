@@ -11,14 +11,13 @@
 //
 // dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours 24]
 //                 [--now <ISO>] [--task-states <json-file>] [--json]
-//                 [--apply --yes]
 // Scope is dispatch-produced clones only (autopilot-sbx hetero-lane-*/w-*
 // and seat-tmp clones with .git dir + origin); ~/projects depth-1 main
-// repos are never listed or judged. Dry run by default (no deletions);
-// --apply and --yes must be given together (never with --now or with
-// --min-age-hours below 24) and re-verify each deletable
-// clone (remote proof, cleanliness, use, task states) immediately before
-// removal. Never run --apply against real directories without PM approval.
+// repos are never listed or judged. Report-only (no deletion path in this
+// command): every run re-verifies each listed clone (remote proof,
+// cleanliness, use, task states) and marks the deletable ones; removing a
+// marked clone is a human decision off the report (the former --apply mode
+// was removed with the whole-repo sweep).
 // Task ids come only from merge-base..HEAD against origin/develop (then
 // main/master); states are fetched in one batch. Verdicts: 可收 (all four
 // conditions pass), 待看 (all pass but a task id has no readable state),
@@ -34,7 +33,7 @@
 //   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json] [--deadline-ms <ms>]
 //   repo-residue-sweep.js scan     --host-line [--json] [--deadline-ms <ms>]          (one JSON line per host: counts, bytes, unreadable)
 //   repo-residue-sweep.js scan     --root <dir> [--root <dir>]... [--json] [--deadline-ms <ms>]  (list-only: worktrees and orphan dirs under each root)
-//   DELETION POLICY: automatic removals run through the shared rule in
+//   DELETION POLICY: every removal in this script runs through the shared rule in
 //   scripts/lib/safe-delete.js (deleteWorktree / pruneMissingWorktree). The sweep's own
 //   release condition is only the FIRST gate: the shared rule makes the FINAL merge
 //   verdict at the removal (not_merged / merge_unknown keep the worktree); needs_human
@@ -56,19 +55,14 @@
 //     listed in the report only. A dir whose backup fails stays on disk and is reported in
 //     `failures` with the reason. preserve --root never deletes.
 //   repo-residue-sweep.js preserve --repo <dir> --out <dir> [--worktree <path>]... [--json]
-//   repo-residue-sweep.js reap     --repo <dir> --yes [--delete-branches] [--preserve-dir <dir>] [--older-than-days N]
-//                                  [--integration-ref <ref>] [--json]
-//   repo-residue-sweep.js reap     --repo <dir> --yes --worktree <path>...   (only those worktrees; no branch or seat phase)
-//   repo-residue-sweep.js reap     --repo <dir> --auto --yes [--delete-branches] [--integration-ref <ref>] [--tmpdir <dir>] [--dry-run] [--json]
-//   `reap --auto --dry-run` runs the FULL automatic judgement (the same verdicts, one origin fetch
-//   included) and lists what would be removed and kept with reasons — deleting nothing, touching no
-//   registration, writing no result file, pushing nothing; the ONLY write it performs is the origin
-//   fetch. It needs no --yes and runs even with residue.auto_reap off.
-//   scan/reap (non-auto) also take --orphan-root <dir> [--orphan-min-age-days N, default 3]: class orphan_worktree_dir =
+//   repo-residue-sweep.js reap     --repo <dir> --yes --worktree <path>... [--preserve-dir <dir>]
+//                                  [--older-than-days N] [--integration-ref <ref>] [--json]
+//   (only the named worktrees; no branch or seat phase — a reap WITHOUT --worktree is a usage
+//   error, the whole-repo sweep was removed)
+//   scan also takes --orphan-root <dir> [--orphan-min-age-days N, default 3]: class orphan_worktree_dir =
 //     a dir under <dir> whose .git FILE points at a deleted gitdir (parent repo gone). scan reports
 //     report.orphan_worktree_dirs {count,reapable,kept,items} with reapable always 0 and decision keep.
 //     Idle >= N days uses why orphan_listed_gitdir_missing_idle_<N>d; newer ones use recent_activity.
-//     reap never deletes these dirs: orphan_worktree_dirs_removed is [] and orphan_worktree_dirs_kept lists every one.
 //   repo-residue-sweep.js close-session --session <sid> [--yes] [--delete-branches] [--repo <dir>] [--integration-ref <ref>] [--json]
 //   repo-residue-sweep.js tmp      --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]
 //     $TMPDIR direct children only, classified through scripts/lib/tmp-residue.js + the registry.
@@ -99,135 +93,32 @@
 // the archive listed back. `preserved: true` only when every part verified; otherwise the
 // worktree stays and the manifest says which part failed.
 //
-// REAP (requires --yes):
-//   removes  missing-dir + clean-integrated worktrees only. A dirty worktree is NEVER removed
-//            and its content is never touched (no reset, no clean): it is listed only, and a
-//            verified manifest under --preserve-dir is reported on the kept row (preserve_record)
-//   deletes  integrated branches not checked out anywhere ONLY with --delete-branches
-//            (or residue.delete_branches). It prints `<branch> <tip>` first, then
-//            pin-evidence-anchors.js apply --exclude-ref <each>, then
-//            the shared rule's compare-and-swap delete (scripts/lib/safe-delete.js).
-//            Without the flag the branch stays in branches_kept (why delete_branches_off, plus tip).
-//            Repeatable --delete-branch <name> narrows the deletion to the named branches (an
-//            unnamed integrated candidate stays in branches_kept, why not_in_delete_branch_allowlist);
-//            repeatable --keep-branch <name> excludes a branch from deletion (why keep_branch_excluded)
-//            and wins over a same-named --delete-branch. Both names belong to reap only and NEVER
-//            open deletion by themselves: without --delete-branches (or residue.delete_branches)
-//            everything still stays under why delete_branches_off.
-//            main, master, develop, the integration ref, the main checkout's current branch,
-//            and any branch checked out in a live worktree are never deleted. That report is
-//            written when the branch is excluded, including when it is already checked out:
-//            one stderr line `reap: keep protected branch <b>` and a JSON entry
-//            { branch, skipped: "protected" }.
-//   never    live worktrees, unintegrated branches, dirty worktrees (listed only)
+// REAP (requires --yes AND at least one --worktree <path>, repeatable — the whole-repo sweep,
+// its branch phase and its final-panel seat phase were removed):
+//   acts on ONLY the named worktrees. It removes  missing-dir + clean-integrated worktrees among
+//            them. A dirty worktree is NEVER removed and its content is never touched (no reset,
+//            no clean): it is listed only, and a verified manifest under --preserve-dir is
+//            reported on the kept row (preserve_record)
+//   never    live worktrees, busy worktrees (a process uses the tree), tampered .git files,
+//            dirty worktrees (listed only), unexpired explicit leases, or any worktree not named
 //   --older-than-days narrows the candidate set (age from the marker's created_at, else the
 //   branch's last commit date, else the directory mtime); it never widens it.
+//   exit 1 when a named tree it was asked to remove still stands (a failed missing-dir prune, a
+//   failed clean-integrated delete, or a busy tree).
 //
-// AUTO MODE (`reap --auto --yes`) — THE CANONICAL AUTOMATIC REAPER (run by the SessionStart
-// the former SessionStart hook (removed 2026-12-23); the rail-local `dispatch-hetero.sh --gc` was removed at 3.0.0). It does not combine with --preserve-dir / --older-than-days.
-//
-// THE SHARED VERDICT (autoRemovalVerdict, 2026-12-22 incident): EVERY automatic deletion path —
-// marked, unmarked, superseded, ticket-released, missing-dir registration, branch deletion —
-// passes ONE verdict, judged once at scan time and once more with fresh data at the moment of
-// deletion. It answers can-delete / reason code / evidence (the matched mainline + its sha). All
-// conditions must hold:
-//   1. ORIGIN ANCESTRY: the round starts with ONE `git fetch` of origin (time-capped; writes only
-//      remote-tracking refs, never local branches); on success every candidate's HEAD must be an
-//      ANCESTOR of refs/remotes/origin/develop|main|master (whichever exist), by
-//      `merge-base --is-ancestor`. Patch-identical content, squash re-lands, archive refs,
-//      merge/ticket records and local branches containing the commit do NOT count. No origin,
-//      a failed fetch, no remote mainline, or a git answer that cannot be given: NOTHING in the
-//      repo is deleted (codes no_origin, fetch_failed, no_remote_mainline,
-//      origin_unverifiable / head_not_on_remote_mainline). --integration-ref never relaxes this.
-//   2. FULL CLEANLINESS (autoCleanStatus): `git status --porcelain=v1 --untracked-files=all
-//      --ignored=matching` lists untracked AND ignored entries. Exempt: only the two lifecycle
-//      files (.autopilot-worktree, .autopilot-worktree.lock) and an entire IGNORED top-level
-//      directory (path ends with `/`, stripped name exactly in AUTO_CLEAN_IGNORED_DIRS:
-//      node_modules, target, dist, build, .venv, __pycache__, .pytest_cache, .next, coverage).
-//      Everything else is dirt, including an individually ignored file inside build/ or a nested
-//      packages/x/node_modules/. A same-named UNTRACKED dir is dirty; a dirty submodule git lists
-//      is dirty; a git failure is dirty. The same autoCleanStatus is re-run inside the removal
-//      lock by the shell helper; a dirty status or any failure there keeps the tree.
-//   3. NO PROCESS USER: the existing busy legs (cwd, exe, maps, cmdline, fd, root; the registered
-//      process-group leg; the lifetime lock; the seat table; recent activity). Any part unreadable
-//      keeps the tree. Every pre-existing keep condition stays; the verdict only tightens.
-//   A missing-dir registration also clears ONLY when its HEAD passes condition 1, and the
-//   registration is removed TARGETED (the admin dir whose gitdir names that path) — never a
-//   whole-repo prune, which would drop other not-yet-qualified entries too.
-//   Branch deletion in auto (delete_branches on) likewise requires condition 1 on the tip; the
-//   archive-then-delete path is DISABLED in auto (no refs/archive, nothing pushed to a remote):
-//   unintegrated archive candidates are kept and listed (needs_human, auto_archive_disabled).
-//   Every removed item is recorded in the result file with path, branch, full HEAD sha, the
-//   matched remote mainline, that mainline's sha at judgement time and the removal time, AND a
-//   durable removal record is written to the EXISTING worktree-removals.jsonl (the shared
-//   writer scripts/lib/worktree-removal-log.js — no third log file; the manual reap logs through
-//   the same function) BEFORE the delete: a decision row (phase "decision", outcome "pending")
-//   naming who ran it (runner: seat name or pid + parent command), which program did it
-//   (program: script absolute path + that repo's commit), path, branch, full HEAD, the matched
-//   remote mainline and its sha at judgement, and the verdict basis. A failed write keeps the
-//   item, a delete refused AFTER its row was appended closes the row with a skip result, and a
-//   completed delete appends the result row (phase "result", outcome "removed"). Kept items
-//   carry their reason code. needs_human is unchanged.
-// It may remove ONLY:
-//   1. missing-dir worktrees (shared rule: pruneMissingWorktree);
-//   2. marker worktrees (schema-2 marker valid by the same grammar as _wt_read_schema2_marker
-//      in scripts/lib/worktree-reap.sh) that are not live (flock), have no process cwd inside
-//      (/proc/*/cwd; no /proc = treated as busy), are clean, whose HEAD is the tip of the local
-//      branch they have checked out (detached = skipped), that are clean-integrated OR
-//      lease-expired (retention_expires_at, else created_at + residue.lease_hours), that do not
-//      hold an unexpired explicit `retention=lease`, and that do not belong to an unresolved
-//      campaign or Mission (root_run_id; see CAMPAIGN SIGNAL). The branch always stays;
-//      Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): a marker worktree whose
-//      residue record (<common>/autopilot/residue/<run_id>.json) carries a valid `fleet_task`
-//      whose merge record exists is released on the ticket even when its lease has not expired
-//      (reason ticket_merged); no record / no merge record keeps it (fail closed). The merge
-//      record is pinned to ONE develop_sha from the repo's identity-verified remote
-//      (autopilot.identityRemote + autopilot.identityRemoteUrl; same judgement as
-//      scripts/lib/dispatch-residue.js) — never any other local branch's trailer reachability.
-//      This automatic release is OFF by default (deleter-before-retirement fix): opt in with
-//      AUTOPILOT_RESIDUE_TICKET_RECLAIM=1. Liveness also
-//      covers the process group: a live process sharing the PGID/SID the record registered at
-//      closeout (run_pgid/run_sid) keeps it even when the rail parent is dead (PM ruling g2 (a));
-//      a record WITHOUT a usable registration is never judged idle (unregistered_process_group),
-//      an unreadable /proc fails closed, and a missing lifetime lock is no registration
-//      (unregistered), never "free".
-//   2b. unmarked worktrees (no schema-2 marker) when ALL hold: (a) class clean-integrated
-//      (HEAD ancestor of --integration-ref, or the existing patch-id judge; unmerged_content
-//      must not fire), (b) porcelain-clean including untracked non-ignored files,
-//      (c) not live (no flock holder, no process cwd/exe/mapped file inside — the existing
-//      busy judge), (d) AUTOPILOT_RESIDUE_RECENT_HOURS=0 still leaves unmarked trees kept
-//      (the off switch, why no_marker). With the window on, a clean-integrated unmarked tree
-//      is removed regardless of recent activity: its HEAD is inside the integration ref and
-//      its tree is clean, so removing the worktree loses nothing (fleet-co 41×no_marker,
-//      Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK). Recent activity only keeps UNINTEGRATED
-//      unmarked trees — the class gate above (why no_marker), never the window.
-//      Detached HEAD is allowed. The shared rule pins HEAD under refs/archive first
-//      when it is not a local branch tip. The branch always stays.
-//      Reason: no_marker_integrated. Kept rows are not an --auto error: rc≠0 only on a real
-//      failure (git command failed, leftover remove/prune errors). Non --auto semantics unchanged.
-//   3. dispatch branches (^(hands|hetero|foreman)/ + residue.branch_prefixes) are NOT deleted
-//      and NOT archived unless --delete-branches or residue.delete_branches is set
-//      (env AUTOPILOT_RESIDUE_DELETE_BRANCHES=1). Without it, integrated ones idle >= 1 h and
-//      unintegrated ones the archive path would have taken are listed in needs_human with the
-//      branch name and tip (reason delete_branches_off). With it: the same selection; print
-//      `<branch> <tip>`, pin-evidence-anchors, create+verify refs/archive/<YYYY-MM-DD>/<branch>
-//      for the unintegrated path, then the shared rule's compare-and-swap delete. Restore an
-//      archived one with `git branch <name> refs/archive/<date>/<name>`. Worktrees and tmp
-//      are reaped either way.
-//   4. tmp phase: REMOVED. The sweep no longer prunes temp roots; the report keeps `tmp_prune` as
-//      {skipped: "removed", note: ...} ("deadline"/"dry_run" when those apply). residue.tmp_prune and
-//      AUTOPILOT_RESIDUE_TMP_PRUNE now only gate dispatch-author's author-log cap; setting them does
-//      nothing here, and the note in the report says so.
+// NEEDS-HUMAN + CONFIG:
 // Everything else is remind-only: `needs_human` (kind, path|branch, class, age_days, bytes,
 // reason, command) + needs_human_count / needs_human_bytes, emitted by `scan --json` too.
-// `bytes` (`du -sk`, 60 s total budget, null after it) exists only for `reap --auto` and
-// `scan --sizes`; a plain scan copies cached sizes from the auto result. The auto result is
-// written to <git-common-dir>/autopilot-residue-auto.json (schema autopilot.residue-auto/1).
-// Config: scripts/lib/residue-config.js (residue.auto_reap default false, residue.tmp_prune default
-// false (dispatch-author log cap only), residue.delete_branches default false, lease_hours, archive_branch_days, branch_prefixes). pin-evidence-anchors is run
-// before every branch deletion, archived or not, and only when deletion is opted in
-// (the archive ref would keep the tip reachable, but anchors may point at commits that are
-// not the tip's ancestors, so the integrated path's guard is reused unchanged).
+// `bytes` (`du -sk`, 60 s total budget, null after it) exists only for `scan --sizes`; a plain
+// scan copies cached sizes from a legacy <git-common-dir>/autopilot-residue-auto.json left by an
+// old auto run, when present.
+// Config: scripts/lib/residue-config.js (residue.auto_reap — a no-op in this script since the
+// auto mode was removed; residue.tmp_prune default false (dispatch-author log cap only),
+// residue.delete_branches default false, lease_hours, archive_branch_days, branch_prefixes).
+// delete_branches on now only steers the scan's needs_human listing (integrated dispatch
+// branches are listed with the archive command instead of being pruned); the one remaining
+// branch deletion (close-session --delete-branches) still runs pin-evidence-anchors first
+// (anchors may point at commits that are not the tip's ancestors, so the guard is unchanged).
 // SCAN DEADLINE (`--deadline-ms <ms>`, scan only; Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW): the runs
 // watcher spawns one scan per project on a 60 s throttle, and a repo whose git blocks (a wedged
 // NFS mount, a hung index lock) would otherwise burn a core for ever. A deadline bounds the run:
@@ -243,17 +134,17 @@
 // signal that governs final-panel seat reaping) or the Mission registry
 // <git-common-dir>/autopilot/mission/registry.json has an unresolved state whose root_run_id
 // (state.root_run_id, `mission-<adoptionKey[:24]>`; src/mission/runtime.js stateIsUnresolved)
-// equals it. If either source cannot be read, every marker worktree whose root_run_id differs
-// from its run_id is skipped and every archive is skipped ("campaign_signal_unavailable").
+// equals it. If either source cannot be read, close-session keeps every branch it would
+// otherwise delete ("campaign_signal_unavailable").
 //
 // FINAL-PANEL SEATS: `<git-common-dir>/autopilot/final-panel-seats/<campaign_id>/` (resume
 // artifacts, read only by a --resume). Class from the campaign journal, never from the
 // directory: terminal (last journaled event is terminal_ready|terminal_follow_up|terminal_stop)
 // | active (any other journaled event: parked or running, kept) | unknown (not journaled) |
-// unsafe-name (not a plain token; never touched) | unverifiable (journal unreadable). reap
-// removes terminal, and unknown ONLY while no linked worktree lock is held AND its newest
-// file is older than UNKNOWN_SEAT_MIN_AGE_DAYS (14; --older-than-days overrides, 0 allowed).
-// Every scan row carries decision keep|reap and a reason.
+// unsafe-name (not a plain token; never touched) | unverifiable (journal unreadable). The
+// reap seat phase was removed (with the whole-repo sweep): scan classifies each seat and every
+// row carries decision keep|reap and a reason for the report, but no path in this script
+// removes a seat directory.
 //
 // CLOSE-SESSION (`close-session --session S`; dry run without --yes, which prints the plan and exits 0;
 // with --yes it also prints one stderr line when the main checkout lags its upstream, silent otherwise):
@@ -274,7 +165,7 @@
 //   merge check, so a tip merged only into the local integration branch stays unintegrated with
 //   why not_merged until it is pushed; patch-id-only matches are attempted with
 //   kept if the shared rule refuses) are deleted by default on --yes. close-session does NOT
-//   read residue.delete_branches (that switch stays on reap / reap --auto only). No --delete-branches
+//   read residue.delete_branches (that switch now only steers the scan's needs_human listing). No --delete-branches
 //   is required for a merged local branch. Deletion goes through the shared rule (never -D, never
 //   a forced worktree removal) after the same ownership checks: this session's ledger row, tip unchanged,
 //   no upstream or upstream equal to the integration branch, not protected, not checked out.
@@ -292,8 +183,6 @@
 //   still exit 0) and kept=<N> is still printed.
 // Output {schema:"autopilot.close-session/1", session, dry_run, deleted:[{branch,tip,integrated:true|false}],
 // kept:[{branch,why}]} (no `archived` list). 2 = usage / ledger unreadable.
-// LEDGER COMPACTION: `reap --auto` drops ledger rows whose branch no longer exists (unparseable lines are
-// kept), rewriting atomically under the same flock the rails append under; failure is a note, never fatal.
 //
 // OUTPUT: one JSON object; `scan` is read-only. EXIT: 0 ok · 1 reap left something it was asked
 // to remove (named) · 2 usage / cannot run. A scan finding is not an error.
@@ -332,10 +221,8 @@ const {
   logWorktreeRemoval: _auditWorktreeRemoval,
   logWorktreeRemovalDurable: _auditWorktreeRemovalDurable,
 } = require('./lib/worktree-removal-log');
-// --dry-run writes NOTHING but the origin fetch: both audit writers are silenced for the run.
-let autoAuditQuiet = false;
-function logWorktreeRemoval(entry) { if (autoAuditQuiet) return; return _auditWorktreeRemoval(entry); }
-function logWorktreeRemovalDurable(entry) { if (autoAuditQuiet) return true; return _auditWorktreeRemovalDurable(entry); }
+function logWorktreeRemoval(entry) { return _auditWorktreeRemoval(entry); }
+function logWorktreeRemovalDurable(entry) { return _auditWorktreeRemovalDurable(entry); }
 // sweep-cwd-realpath fix: the sweep's cwd legs judge with the SAME canonicalisation
 // scripts/lib/dispatch-residue.js owns — every /proc/<pid>/cwd string gets a trailing
 // " (deleted)" stripped and a realpath before the prefix test. dispatch-residue lazily
@@ -379,16 +266,15 @@ const dispatchCopyGate = require('./lib/dispatch-copy-gate');
 const tmpResidue = require('./lib/tmp-residue');
 const orphanBackup = require('./lib/orphan-backup');
 const AUTO_RESULT_NAME = 'autopilot-residue-auto.json';
-const AUTO_DEADLINE_MS = 600000;
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json] [--apply --yes]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--delete-branch <name>]... [--keep-branch <name>]... [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json] [--host-line [--copies-root <dir>]...]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
+  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--delete-branches] [--sizes] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json] [--host-line [--copies-root <dir>]...]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
   process.exit(2);
 }
 
 function parseTmpArgs(argv) {
-  const out = { cmd: 'tmp', repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: 3, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
+  const out = { cmd: 'tmp', repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: 3, sizes: false, session: null, tmpdir: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, hostLine: false, roots: [], json: false, apply: false };
   for (let i = 1; i < argv.length; i += 1) {
     const k = argv[i];
     const need = () => { if (argv[i + 1] === undefined || argv[i + 1] === '') usage(`${k} needs a value`); i += 1; return argv[i]; };
@@ -407,7 +293,7 @@ function parseTmpArgs(argv) {
 
 function parseArgs(argv) {
   if (argv[0] === 'tmp') return parseTmpArgs(argv);
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deleteBranchesOnly: [], keepBranches: [], deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], copiesRoots: [], json: false, apply: false };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, sizes: false, session: null, deleteBranches: false, deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, hostLine: false, roots: [], copiesRoots: [], json: false, apply: false };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session|tmp (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -419,13 +305,8 @@ function parseArgs(argv) {
     else if (k === '--out') out.out = need();
     else if (k === '--worktree') out.worktrees.push(need());
     else if (k === '--session') out.session = need();
-    else if (k === '--tmpdir') out.tmpdir = need();
     else if (k === '--yes') out.yes = true;
-    else if (k === '--auto') out.auto = true;
-    else if (k === '--dry-run') out.dryRun = true;
     else if (k === '--delete-branches') out.deleteBranches = true;
-    else if (k === '--delete-branch') out.deleteBranchesOnly.push(need());
-    else if (k === '--keep-branch') out.keepBranches.push(need());
     else if (k === '--sizes') out.sizes = true;
     else if (k === '--preserve-dir') out.preserveDir = need();
     else if (k === '--older-than-days') { out.olderThanDays = Number(need()); if (!Number.isFinite(out.olderThanDays) || out.olderThanDays < 0) usage('--older-than-days must be a non-negative number'); }
@@ -450,34 +331,27 @@ function parseArgs(argv) {
     if (cmd === 'preserve') {
       if (out.hostLine) usage('--host-line belongs to scan');
       if (!out.out) usage('preserve --root requires --out <dir>');
-      if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.deleteBranchesOnly.length || out.keepBranches.length || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.tmpdir !== null || out.integrationRef) usage('preserve --root takes only --out and --json');
+      if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.yes || out.deleteBranches || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.integrationRef) usage('preserve --root takes only --out and --json');
       return out;
     }
-    if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.auto || out.yes || out.dryRun || out.deleteBranches || out.deleteBranchesOnly.length || out.keepBranches.length || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.tmpdir !== null || out.integrationRef) usage('--host-line/--root take only --json and --deadline-ms');
+    if (out.sizes || out.orphanRoot !== null || out.orphanMinAgeDays !== null || out.yes || out.deleteBranches || out.worktrees.length || out.session !== null || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.integrationRef) usage('--host-line/--root take only --json and --deadline-ms');
     return out;
   }
   if (!out.repo) usage('--repo is required');
   if (out.session !== null && cmd !== 'close-session') usage('--session belongs to close-session');
   if (cmd === 'close-session') {
     if (!out.session || !/^[A-Za-z0-9._-]+$/.test(out.session)) usage('close-session requires --session <sid> ([A-Za-z0-9._-]+)');
-    if (out.auto || out.sizes || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.worktrees.length || out.deleteBranchesOnly.length > 0 || out.keepBranches.length > 0) usage('close-session takes only --session --yes --delete-branches --repo --integration-ref --json');
+    if (out.sizes || out.preserveDir !== null || out.olderThanDays !== null || out.out || out.worktrees.length) usage('close-session takes only --session --yes --delete-branches --repo --integration-ref --json');
   }
-  if (out.deleteBranches && cmd !== 'reap' && cmd !== 'close-session') usage('--delete-branches belongs to reap and close-session');
-  // The narrowing/exclusion names belong to reap (manual and --auto) only: scan, preserve and
-  // close-session refuse them, and neither name opens deletion by itself (branchDeleteOn is unchanged).
-  if ((out.deleteBranchesOnly.length > 0 || out.keepBranches.length > 0) && cmd !== 'reap') usage('--delete-branch/--keep-branch belong to reap');
-  if (out.worktrees.length && cmd !== 'preserve' && !(cmd === 'reap' && !out.auto)) usage('--worktree belongs to preserve and to reap without --auto');
+  if (out.deleteBranches && cmd !== 'close-session') usage('--delete-branches belongs to close-session');
+  if (out.worktrees.length && cmd !== 'preserve' && cmd !== 'reap') usage('--worktree belongs to preserve and reap');
   if (cmd === 'preserve' && !out.out) usage('preserve requires --out <dir>');
-  if (cmd === 'reap' && !out.yes && !out.dryRun) usage('reap requires --yes (or --dry-run with --auto)');
-  if (out.dryRun && !(cmd === 'reap' && out.auto)) usage('--dry-run belongs to reap --auto');
-  if (out.dryRun && out.yes) usage('--dry-run does not combine with --yes');
-  if (out.auto && cmd !== 'reap') usage('--auto belongs to reap');
-  if (out.tmpdir !== null && !out.auto) usage('--tmpdir belongs to reap --auto');
-  if (out.auto && (out.preserveDir !== null || out.olderThanDays !== null)) usage('--auto does not combine with --preserve-dir or --older-than-days');
-  if ((out.orphanRoot !== null || out.orphanMinAgeDays !== null) && cmd !== 'scan' && !(cmd === 'reap' && !out.auto)) usage('--orphan-root/--orphan-min-age-days belong to scan and to reap without --auto');
+  if (cmd === 'reap' && !out.yes) usage('reap requires --yes');
+  if (cmd === 'reap' && out.worktrees.length === 0) usage('reap requires --worktree <path> (whole-repo sweep removed)');
+  if ((out.orphanRoot !== null || out.orphanMinAgeDays !== null) && cmd !== 'scan') usage('--orphan-root/--orphan-min-age-days belong to scan');
   if (out.orphanMinAgeDays !== null && out.orphanRoot === null) usage('--orphan-min-age-days needs --orphan-root');
   if (out.sizes && cmd !== 'scan') usage('--sizes belongs to scan');
-  if (out.deadlineMs !== null && !(cmd === 'scan' || (cmd === 'reap' && out.auto))) usage('--deadline-ms belongs to scan and reap --auto');
+  if (out.deadlineMs !== null && cmd !== 'scan') usage('--deadline-ms belongs to scan');
   return out;
 }
 
@@ -1086,7 +960,7 @@ function parseSchema2Marker(file) {
 
 // ------------------------------------------------------------------ liveness and campaign signals
 // worktreeInUse: THE single definition of "a process is using this worktree", shared by every path that can delete
-// one (scan classification, needs-human list, manual reap, auto reap, close-session). Signals read per process
+// one (scan classification, needs-human list, manual reap, close-session). Signals read per process
 // (scan table, class "a process depends on a directory"):
 //   cwd            /proc/<pid>/cwd       the process stands in it
 //   exe            /proc/<pid>/exe       the binary itself lives there
@@ -1187,7 +1061,7 @@ function worktreeInUse(procs, dir) {
 // a fresh look right before a deletion (the scan may be seconds old)
 function busyNow(dir) { return worktreeInUse(readProcUse(), dir); }
 
-// Once per run. blockOnSeatTable is set for reap --auto and close-session: an unreadable
+// Once per run. blockOnSeatTable is set for close-session: an unreadable
 // seat table then refuses every worktree-directory delete. Proc and git-lock are re-read
 // inside removalHold at the moment of the delete.
 let removalCtx = { seats: { ok: true, members: [] }, blockOnSeatTable: false };
@@ -1200,106 +1074,6 @@ function refuseHeld(dir, repo) {
   const hold = holdNow(dir, repo);
   if (!hold.hold) return null;
   return hold;
-}
-
-// Process-group / session leg of "no process uses the worktree" (PM ruling g2 (a), plan
-// project/plans/2026-12-17-worktree-lifecycle.md): a child dispatched from the worktree's rail
-// shares its PGID (and usually its SID). When the rail parent is dead but a child of the same
-// group/session still lives, a pid-cwd-only judgement reads "idle" and would delete work under
-// a running child. The identity guarded is the run family the marker's residue record
-// (<common>/autopilot/residue/<run_id>.json) REGISTERED at closeout (run_pgid / run_sid: closeout
-// runs inside the run's own family, and its pgid survives the leader's death) — never this
-// process's ancestry: the sweep runs from any family (the SessionStart hook, a rail), and an
-// ancestor walk would judge every marker "in use". Fail-closed rules (proc-unreadable-idle +
-// unregistered-cwd-idle fixes, Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): an unreadable /proc is
-// ALWAYS busy (registered ids or not); a record with NO usable registration is ALWAYS busy
-// (unregistered_process_group — "nothing inside, nothing registered" is exactly the defect the
-// plan refuses); /proc/<pid>/stat that cannot be read for a LIVE pid (listed in readdir) is
-// unreadable = busy; only a gone pid (ENOENT) is not a liveness signal. A kernel thread legally
-// carries pgrp=0/sid=0, so those are NOT parse failures. Processes whose cwd is inside the
-// directory never count here: the cwd leg already judged them.
-// Judged from a readProcSnapshot() taken once per run (the per-worktree /proc re-scan of ~33k
-// pids was pure cost on a busy host; the snapshot is one readdir + readlink + stat per pid).
-// `snapshot` opts in; without it the function reads /proc itself (the re-check call sites keep
-// their fresh read). Semantics are unchanged: same fail-closed rules, same verdicts.
-function processGroupBusy(dir, procRoot, registered, snapshot = null) {
-  const root = procRoot || '/proc';
-  const self = new Set([process.pid, process.ppid]);
-  // statOf returns: { pgid, sid } | 'gone' (ENOENT: the pid left the listing) | 'unreadable'.
-  // /proc/<pid>/stat fields after the comm field: [0] state, [1] ppid, [2] pgrp, [3] session.
-  const statOf = (pid) => {
-    let text = null;
-    if (snapshot) {
-      const ent = snapshot.get(pid);
-      if (!ent) return 'gone'; // not in the snapshot listing: the pid left between readdir and judgement
-      text = ent.stat;
-      if (text == null) {
-        // Same ENOENT-vs-unreadable split the fresh read below makes: a pid that vanished
-        // between the snapshot readdir and its stat read is NOT a liveness signal; any other
-        // error means the table was unreadable and we fail closed.
-        return ent.statErr === 'ENOENT' ? 'gone' : 'unreadable';
-      }
-    } else {
-      try {
-        text = fs.readFileSync(`${root}/${pid}/stat`, 'utf8');
-      } catch (e) {
-        return e && e.code === 'ENOENT' ? 'gone' : 'unreadable';
-      }
-    }
-    const close = text.lastIndexOf(')');
-    if (close < 0) return 'unreadable'; // malformed: cannot parse, but the pid exists
-    const fields = text.slice(close + 2).trim().split(/\s+/);
-    const pgid = Number(fields[2]);
-    const sid = Number(fields[3]);
-    if (!Number.isSafeInteger(pgid) || pgid < 0 || !Number.isSafeInteger(sid) || sid < 0) return 'unreadable';
-    return { pgid, sid };
-  };
-  let procReadable = true;
-  let pids = [];
-  if (snapshot) {
-    if (snapshot.procUnknown) return { busy: true, unknown: true, pids: [], why: 'proc_unavailable' };
-    // An EMPTY snapshot is ambiguous: /proc legitimately has zero process entries only when the
-    // read failed, and a failed read fails closed (finding 3). A non-empty snapshot is readable.
-    procReadable = snapshot.size > 0;
-    pids = [...snapshot.keys()].map(String);
-  } else {
-    try { pids = fs.readdirSync(root).filter((n) => /^[0-9]+$/.test(n)); } catch { procReadable = false; }
-  }
-  if (!procReadable) return { busy: true, unknown: true, pids: [] }; // cannot measure the group at all (finding 3)
-  // sweep-cwd-realpath fix: BOTH sides of the prefix test are canonical before comparison.
-  // The recorded worktree path may carry a symlink component (registered via a link path),
-  // while /proc/<pid>/cwd is kernel symlink-resolved: comparing the raw strings hides a
-  // live process standing in the canonical directory. " (deleted)" is stripped and both
-  // sides realpath'd through the shared procCwdReal (scripts/lib/dispatch-residue.js).
-  const real = (() => { try { return fs.realpathSync(dir); } catch { return dir; } })().replace(/\/+$/, '');
-  const inside = [];
-  for (const pid of pids) {
-    const numPid = Number(pid);
-    if (self.has(numPid)) continue;
-    try {
-      const cwdRaw = snapshot ? (snapshot.get(numPid) || {}).cwd : fs.readlinkSync(`${root}/${pid}/cwd`);
-      if (!cwdRaw) continue;
-      const cwd = procCwdReal(cwdRaw).replace(/\/+$/, '');
-      if (cwd === real || cwd.startsWith(`${real}/`)) inside.push(numPid);
-    } catch { /* gone or hidden */ }
-  }
-  // The identities to guard: the registered run family. No usable registration = busy, always
-  // (unregistered-cwd-idle fix): the leg can never fall back to "idle" on an unregistered record.
-  if (!registered || !Number.isSafeInteger(registered.pgid) || !Number.isSafeInteger(registered.sid)) {
-    return { busy: true, unknown: false, pids: [], why: 'unregistered_process_group' };
-  }
-  const ids = new Set([`pgid:${registered.pgid}`, `sid:${registered.sid}`]);
-  const live = [];
-  const insideSet = new Set(inside);
-  for (const pid of pids) {
-    const numPid = Number(pid);
-    if (self.has(numPid) || insideSet.has(numPid)) continue;
-    const st = statOf(numPid);
-    if (st === 'gone') continue; // the pid left the listing between readdir and stat: not evidence of liveness
-    if (st === 'unreadable') return { busy: true, unknown: true, pids: [], why: 'proc_unreadable' }; // finding 3: a LIVE pid whose stat cannot be read keeps the tree
-    if (ids.has(`pgid:${st.pgid}`) || ids.has(`sid:${st.sid}`)) live.push(numPid);
-  }
-  return { busy: live.length > 0, unknown: false, pids: live.sort((a, b) => a - b), why: live.length > 0 ? 'live_process_group' : '' };
 }
 
 function loadCampaignSignal(commonDir) {
@@ -1416,20 +1190,6 @@ function archiveRefLeaf(wtPath, head) {
   for (let prev = null; prev !== b;) { prev = b; b = b.replace(/\.lock$/, '').replace(/\.+$/, ''); }
   return `${b || 'wt'}-${String(head).slice(0, 12)}`;
 }
-// Branch deletion is off unless the CLI flag or residue.delete_branches says otherwise.
-function branchDeleteOn(o, cfg) {
-  return o.deleteBranches === true || cfg.delete_branches === true;
-}
-// The shared --delete-branch / --keep-branch rule (manual reap candidate loop and the auto
-// doomedIntegrated delete loop): an exclusion always wins over an allowlist entry of the same
-// name; with a non-empty allowlist, every unnamed branch keeps (not_in_delete_branch_allowlist).
-// The flags narrow or exclude only — they never open deletion (branchDeleteOn decides that),
-// and protected / checked-out / not-integrated keeps keep their own why codes (judged first).
-function branchFilterDecision(name, o) {
-  if (o.keepBranches.includes(name)) return 'keep_branch_excluded';
-  if (o.deleteBranchesOnly.length > 0 && !o.deleteBranchesOnly.includes(name)) return 'not_in_delete_branch_allowlist';
-  return 'allow';
-}
 // Exact short name only. refs/heads/develop and develop match; develop-x and feat/develop do not.
 const PROTECTED_BRANCH_NAMES = Object.freeze(['main', 'master', 'develop']);
 function shortBranchName(ref) {
@@ -1541,7 +1301,7 @@ function emitCloseKept(report) {
 function printBranchTips(branches) {
   for (const b of branches) process.stderr.write(`${b.branch} ${b.tip}\n`);
 }
-// Dispatch branches runAuto would delete when deletion is opted in. `kept` records the same why strings.
+// Dispatch branches scan's needs_human lists when deletion is off. `kept` records the same why strings.
 function partitionDispatchBranches(branches, { mainPath, cfg, nowMs, checkedOut, markerBranches, sig }) {
   const doomedIntegrated = [];
   const doomedArchive = [];
@@ -1598,14 +1358,14 @@ function computeNeedsHuman(rows, branches, ctx) {
     return safeDelete.suggestWorktreeRemovePinned(ctx.mainPath, w.path, ref, w.head);
   };
   // campaign-held: an unresolved campaign/Mission names this root; campaign-unknown: the signal is unreadable
-  // and the marker's root differs from its run (the auto mode keeps those too).
+  // and the marker's root differs from its run (scan lists them here; close-session keeps such branches).
   const heldClass = (m) => {
     if (!ctx.sig) return null;
     if (!ctx.sig.reliable) return m.root_run_id !== m.run_id ? 'campaign-unknown' : null;
     return ctx.sig.unresolved.has(m.root_run_id) ? 'campaign-held' : null;
   };
   // No one-line abort exists: `mission finalize-abort` needs a drained Mission state file. Point at the scan and the id.
-  const holdCommand = (root) => `node ${shq(path.join(__dirname, 'repo-residue-sweep.js'))} scan --json --repo ${shq(ctx.mainPath)}  # find root_run_id ${root}; close or abort that campaign/Mission (node bin/autopilot.js mission finalize-abort --state <mission state> --out <file>), then the next auto run reaps it`;
+  const holdCommand = (root) => `node ${shq(path.join(__dirname, 'repo-residue-sweep.js'))} scan --json --repo ${shq(ctx.mainPath)}  # find root_run_id ${root}; close or abort that campaign/Mission (node bin/autopilot.js mission finalize-abort --state <mission state> --out <file>), then reap it with: node repo-residue-sweep.js reap --repo <repo> --yes --worktree <path> (the auto reaper is gone)`;
   const markerBranches = new Map();
   for (const w of rows) if (w.marker_strict && w.marker_strict.valid && fs.existsSync(w.path)) markerBranches.set(w.marker_strict.branch, w);
   for (const w of rows) {
@@ -1629,10 +1389,10 @@ function computeNeedsHuman(rows, branches, ctx) {
       // here, but it must still reach the person once its lease has run out.
       const hold = w.cwd_busy === false && w.head_is_branch_tip === true && w.marker_strict.branch === w.branch ? heldClass(w.marker_strict) : null;
       if (hold) list.push(Object.assign(entry(holdCommand(w.marker_strict.root_run_id)), { class: hold, reason: `root_run_id=${w.marker_strict.root_run_id}` }));
-      // A busy MARKED rail worktree is never auto-reaped (the process legs keep it), so the
-      // "the next auto run reaps it" fall-through does not hold: its expired lease lists it.
+      // A busy MARKED rail worktree is never removed (the process legs keep it): its expired
+      // lease lists it here instead of counting on any later run.
       if (w.class === 'busy' && w.path.startsWith(wtRoot)) { list.push(entry(cmdRemoveSafe(w))); continue; }
-      continue; // otherwise: busy or about to be reaped by the next auto run
+      continue; // otherwise: clean and unheld — nothing in this script deletes it automatically; the owner reaps it with --worktree
     }
     if (needsInspect) list.push(entry(cmdInspect(w.path)));
     else if (w.class === 'clean-unintegrated' || w.class === 'clean-integrated') list.push(entry(cmdRemoveSafe(w)));
@@ -1839,199 +1599,6 @@ function attachNeedsHuman(report, rows, branches, ctx, sizeMode, cachedSizes, de
   return list;
 }
 
-// ------------------------------------------------------------------ auto reap
-// Porcelain cleanliness for an unmarked auto-reap candidate: the SAME autoCleanStatus rule as
-// the release condition (one copy, in safe-delete.js) — an ignored NON-exempt file (a gitignored
-// secret.env, a personal config) is dirt and keeps the tree; only the two lifecycle files and an
-// entire ignored top-level build-output directory are exempt. Distinct clean / dirty / error so
-// a git failure is not an ordinary dirty keep (status_unreadable = error, never clean).
-function noMarkerWorktreeClean(worktree) {
-  if (!worktree || !fs.existsSync(worktree)) return { state: 'error', why: 'git status failed: worktree absent' };
-  const st = autoCleanStatus(worktree);
-  if (st.why === 'status_unreadable') return { state: 'error', why: st.offenders.join(', ') };
-  return { state: st.clean ? 'clean' : 'dirty' };
-}
-// The recent-activity window no longer gates the unmarked path: a clean-integrated unmarked
-// tree is removed regardless of age (Fleet-Task 01MA85S0S7R3S4WZ4X9Q6R0EGK), and an unmarked
-// tree that is NOT clean-integrated never reaches the removal judgement (the class gate keeps
-// it with why no_marker). The knob's only remaining role is the rh==0 off switch, checked
-// inline in runAuto.
-// The kept row's why must name an unknown when something is unknowable: a sole
-// needs_root_query (only the root query cannot read the blocker) reads use_unknown;
-// the needs_root_query field and the blockers ride on the row verbatim.
-function keepWhyFromReasons(r) {
-  const reasons = (r && r.reasons) || [];
-  if (reasons.includes('needs_root_query')) return 'use_unknown';
-  // The shared rule's own merge keep reads the same why the release condition already
-  // uses: a not_merged keep reads unmerged_content; a merge_unknown keep keeps its name.
-  if (reasons.includes('not_merged')) return 'unmerged_content';
-  return reasons.length ? reasons[0] : 'status_unknown';
-}
-
-function removeNoMarkerWorktree(mainPath, w, nowMs) {
-  // The shared deletion rule owns use/cleanliness/lock and pins a detached / non-tip
-  // HEAD under refs/archive before removing; it also makes the FINAL merge verdict —
-  // not_merged / merge_unknown keep the tree even though the release condition above
-  // already judged the tip against the pinned remote mainline. A dirty tree is kept by
-  // the rule, never forced here.
-  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, lock: 'free', outcome: 'skipped', why: 'tampered' };
-  const r = safeDelete.deleteWorktree({ path: w.path, repo: mainPath, ctx: { procRoot: procRootDir() }, expect: w.head ? { head: w.head } : undefined });
-  // blockers ride on every keep verdict so the kept row can name the holder (pid, uid, category)
-  const withBlockers = (out) => {
-    if (r.blockers && r.blockers.length > 0) out.blockers = r.blockers;
-    if (r.blocker_total !== undefined && r.blocker_total !== null) out.blocker_total = r.blocker_total;
-    if (r.needs_root_query) out.needs_root_query = r.needs_root_query;
-    return out;
-  };
-  if (r.removed) return withBlockers({ ok: true, lock: 'held_by_us', outcome: 'removed' });
-  if (r.reasons && r.reasons.includes('head_changed')) return withBlockers({ ok: false, lock: 'held_by_us', outcome: 'skipped', why: 'head_changed' });
-  if (r.reasons && (r.reasons.includes('dirty') || r.reasons.includes('dirty_ignored'))) return withBlockers({ ok: false, lock: 'held_by_us', outcome: 'skipped', why: 'became dirty' });
-  if (r.reasons && (r.reasons.includes('in_use') || r.error === 'lock_held')) return withBlockers({ ok: false, lock: 'unavailable', outcome: 'skipped', why: 'lock held (live) at removal time' });
-  return withBlockers({ ok: false, lock: 'unavailable', outcome: 'failed', why: keepWhyFromReasons(r) });
-}
-
-function removeMarkerWorktree(mainPath, w) {
-  // The shared deletion rule owns use/cleanliness/lock under its lifetime lock and keeps
-  // a dirty tree instead of forcing it; it also makes the FINAL merge verdict —
-  // not_merged / merge_unknown keep the tree even though the release condition above
-  // already judged the tip against the pinned mainline.
-  if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
-  const r = safeDelete.deleteWorktree({ path: w.path, repo: mainPath, ctx: { procRoot: procRootDir() }, expect: w.head ? { head: w.head } : undefined });
-  const withBlockers = (out) => {
-    if (r.blockers && r.blockers.length > 0) out.blockers = r.blockers;
-    if (r.blocker_total !== undefined && r.blocker_total !== null) out.blocker_total = r.blocker_total;
-    if (r.needs_root_query) out.needs_root_query = r.needs_root_query;
-    return out;
-  };
-  if (r.removed) return withBlockers({ ok: true, lock: 'held_by_us', outcome: 'removed' });
-  if (r.reasons && r.reasons.includes('head_changed')) return withBlockers({ ok: false, lock: 'held_by_us', outcome: 'skipped', why: 'head_changed' });
-  if (r.reasons && (r.reasons.includes('dirty') || r.reasons.includes('dirty_ignored'))) return withBlockers({ ok: false, lock: 'held_by_us', outcome: 'skipped', why: 'became dirty before removal' });
-  if (r.reasons && (r.reasons.includes('in_use') || r.error === 'lock_held')) return withBlockers({ ok: false, lock: 'unavailable', outcome: 'skipped', why: 'lock held (live) at removal time' });
-  return withBlockers({ ok: false, lock: 'held_by_us', outcome: 'failed', why: keepWhyFromReasons(r) });
-}
-
-// Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ), repo-wide leg. The release condition
-// is "the worktree's fleet task already has a merge record AND no process uses the worktree" —
-// judged by the ticket id, never by commit containment or branch name: a continuation branch renamed
-// fx-/cf-/-c<nonce>, or a seat rebuild under a new branch, carries no shape that either can read.
-// The ticket id is the `fleet_task` field of the residue record <common>/autopilot/residue/<run_id>.json
-// that closeout writes for the marker's run_id (the marker grammar is NOT extended: the schema-2
-// parser parity with scripts/lib/worktree-reap.sh stays untouched). A record without a valid 26-char
-// fleet_task id never reaches this rule. Merge record = the worktree's fleet task has a merge
-// record PINNED TO ONE develop_sha drawn from the repo's identity-verified remote
-// (autopilot.identityRemote + autopilot.identityRemoteUrl; taskMergeEvidenceRepo, the same
-// judgement scripts/lib/dispatch-residue.js owns) — never "any local branch containing the
-// trailer": a sibling branch, a non-develop ref or a commit reverted at the tip no longer
-// authorizes anything. Only the worktree is released; no branch is ever deleted here.
-// The automatic ticket release is OFF by default (deleter-before-retirement fix): the repo-wide
-// sweep's automatic remove path never releases on the ticket unless the operator opts in with
-// AUTOPILOT_RESIDUE_TICKET_RECLAIM=1. The explicit one-ticket reclaim stays its own command
-// (`dispatch-residue.js reclaim`), gated there.
-const TICKET_TASK_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-function ticketReclaimEnabled() {
-  return process.env.AUTOPILOT_RESIDUE_TICKET_RECLAIM === '1';
-}
-function residueRecordFleetTask(common, runId) {
-  if (!ticketReclaimEnabled()) return '';
-  if (typeof runId !== 'string' || runId === '.' || runId === '..' || !/^[A-Za-z0-9._-]+$/.test(runId)) return '';
-  try {
-    const rec = JSON.parse(fs.readFileSync(path.join(common, 'autopilot', 'residue', `${runId}.json`), 'utf8'));
-    const task = typeof rec.fleet_task === 'string' ? rec.fleet_task.trim() : '';
-    return TICKET_TASK_RE.test(task) ? task : '';
-  } catch { return ''; }
-}
-// The run family identity the record registered at closeout (run_pgid / run_sid), read for the
-// process-group leg (PM ruling g2 (a)). Null when the record carries no usable registration: the
-// caller then reads the worktree IN USE (unregistered_process_group, finding 4: a record with no
-// external registration is never judged idle) — the leg must never fall back to "idle".
-function residueRecordRegisteredFamily(common, runId) {
-  if (typeof runId !== 'string' || runId === '.' || runId === '..' || !/^[A-Za-z0-9._-]+$/.test(runId)) return null;
-  try {
-    const rec = JSON.parse(fs.readFileSync(path.join(common, 'autopilot', 'residue', `${runId}.json`), 'utf8'));
-    const pgid = Number(rec.run_pgid);
-    const sid = Number(rec.run_sid);
-    if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(sid) || sid <= 0) return null;
-    return { pgid, sid };
-  } catch { return null; }
-}
-// The SAME pinned develop_sha scripts/lib/dispatch-residue.js owns, for the non-ticket release
-// paths (clean-integrated / lease-expired): null when no identity-verified pin can be drawn.
-// A non-ticket removal with no pin gets no verdict and is kept (develop_sha_unverifiable) —
-// the conservative direction. Lazy require for the same reason as taskMergeEvidenceRepo.
-function pinnedDevelopShaSweep(repo) {
-  try {
-    // eslint-disable-next-line global-require
-    const dr = require('./lib/dispatch-residue.js');
-    if (dr && typeof dr.pinnedDevelopSha === 'function') return dr.pinnedDevelopSha(repo) || null;
-  } catch { /* module unavailable: no pin */ }
-  return null;
-}
-// Merge evidence for the ticket-aware release (weak-merge-proof fix): the SAME pinned develop_sha
-// judgement scripts/lib/dispatch-residue.js owns (identity-verified remote -> ONE develop_sha ->
-// trailer commit bound to it: merge-commit ancestry or squash patch-id; revert-checked at the tip).
-// This module's git() is deliberately NOT protocol-sanitised the way dispatch-residue's gitEnv is,
-// so the evidence is drawn there, never here. { mergeRecorded, mergeSource, mergeSha, developSha };
-// mergeRecorded false = no verdict = never a release.
-function taskMergeEvidenceRepo(repo, task, candidateTip) {
-  try {
-    // eslint-disable-next-line global-require
-    const dr = require('./lib/dispatch-residue.js');
-    if (dr && typeof dr.taskMergeEvidence === 'function') return dr.taskMergeEvidence(repo, task, candidateTip || '');
-  } catch { /* module unavailable: no verdict */ }
-  return { mergeRecorded: false, mergeSource: '', mergeSha: null, developSha: null };
-}
-
-// Release-condition cleanliness for the auto path is autoCleanStatus above (2026-12-22 incident
-// rules): the untracked+ignored judgement with the lifecycle-file and whole ignored top-level
-// directory exemptions. It mirrors statusIgnoredClean in scripts/lib/dispatch-residue.js, tightened
-// the same way.
-// HEAD-outside-develop verdict (unmerged-auto-remove fix): 'none' (tip landed on developSha:
-// equal, ancestor, or empty range) | 'unlanded' (commits outside AND no merge-record binding) |
-// null (no tip, no pin, or git could not answer = unverifiable = keep). With ticketEvidence, the
-// binding is the landing proof (a squash re-land leaves the original commits outside develop).
-// Same judgement as headOutsideVerdict in scripts/lib/dispatch-residue.js.
-function headOutsideVerdictSweep(repo, tip, developSha, ev) {
-  if (!tip || !developSha) return null;
-  const verify = git(repo, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`]);
-  if (!verify.ok || !verify.out) return null;
-  const tipSha = verify.out.trim();
-  if (tipSha === developSha) return 'none';
-  const anc = git(repo, ['merge-base', '--is-ancestor', tipSha, developSha]);
-  if (anc.ok) return 'none'; // --is-ancestor exits 0 only when it is an ancestor (or equal)
-  const range = git(repo, ['rev-list', `${developSha}..${tipSha}`]);
-  if (!range.ok) return null;
-  const commits = range.out.split('\n').filter(Boolean);
-  if (commits.length === 0) return 'none';
-  // tipBindsCandidate (unbound-squash-tip fix): the patch binding only counts when the candidate
-  // tip's tree equals the trailer commit's tree — a later same-ticket commit on top must not let
-  // the self-matching patch-id release the worktree.
-  if (ev && ev.mergeRecorded && ev.mergeSource && ev.mergeSha && ev.tipBindsCandidate === true) return 'none';
-  return 'unlanded';
-}
-
-// ------------------------------------------------------------------ auto-removal verdict (2026-12-22 incident)
-// The incident: reap --auto deleted a worktree whose commits were NOT on the remote mainline — the
-// old judgement took the main checkout's LOCAL state or a patch-equivalence for "merged". Every
-// automatic deletion now passes ONE shared verdict (autoRemovalVerdict), judged once at scan time
-// and once more with fresh data at the moment of deletion, and every condition must hold.
-//
-// 1. ORIGIN ANCESTRY — the round fetched origin once (fetchOriginState); HEAD must be an ancestor
-//    of refs/remotes/origin/develop|main|master (whichever exist), by merge-base --is-ancestor.
-//    Patch-identical, squash re-lands, archive refs, merge/ticket records and local branches
-//    containing the commit do NOT count. No origin / failed fetch / no remote mainline / git
-//    cannot answer: NOTHING in the repo is deleted, each with its own reason code. --integration-ref
-//    never relaxes this.
-// 2. FULL CLEANLINESS (autoCleanStatus) — `git status --porcelain=v1 --untracked-files=all
-//    --ignored=matching`. Exempt: only the two lifecycle files (.autopilot-worktree,
-//    .autopilot-worktree.lock) and an entire IGNORED top-level directory whose stripped name
-//    (trailing `/` removed) is exactly in AUTO_CLEAN_IGNORED_DIRS. Everything else is dirt,
-//    including an individually ignored file inside build/ or a nested packages/x/node_modules/.
-//    A same-named UNTRACKED dir is dirty; a dirty submodule git lists is dirty; a git failure is
-//    dirty. The same autoCleanStatus is re-run inside the removal lock by the shell helper; a
-//    dirty status or any failure there keeps the tree.
-// 3. NO PROCESS USER — the existing busy legs (cwd/exe/maps/cmdline/fd/root, the process-group
-//    leg, locks, seat table). Any part unreadable → keep. Existing keep conditions all stay; the
-//    verdict only ever tightens.
 const ORIGIN_MAINLINES = ['develop', 'main', 'master'];
 
 // Full cleanliness for every automatic removal. Returns {clean, why, offenders}: only an entire
@@ -2043,36 +1610,6 @@ const ORIGIN_MAINLINES = ['develop', 'main', 'master'];
 function autoCleanStatus(worktree) {
   return safeDelete.autoCleanStatus(worktree);
 }
-
-// One origin fetch per round (time-capped; fetch writes only remote-tracking refs, never local
-// branches). {ok:true, mainlines:[{name, sha}]} when origin answered and at least one of
-// origin/develop|main|master exists; otherwise {ok:false, why, detail} and NOTHING is deleted.
-function fetchOriginState(mainPath, deadline) {
-  const remote = git(mainPath, ['remote', 'get-url', 'origin']);
-  if (remote.deadline || (remote.status !== 0 && remote.status !== 1 && remote.status !== null && !remote.ok && /not a git repository/.test(remote.err || ''))) {
-    return { ok: false, why: 'origin_unverifiable', detail: (remote.err || '').trim().slice(0, 200) };
-  }
-  if (!remote.ok) return { ok: false, why: 'no_origin', detail: (remote.err || '').trim().slice(0, 200) };
-  // The fetch child inherits the ambient env EXCEPT GIT_ALLOW_PROTOCOL: an ambient EMPTY value
-  // makes git refuse every scheme before protocol.file.allow is read (sandboxed seats ship one),
-  // and this fetch must judge only by the -c protocol.file.allow the git helper already passes.
-  const fetchEnv = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' };
-  delete fetchEnv.GIT_ALLOW_PROTOCOL;
-  const fetch = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=always', '-C', mainPath, 'fetch', '--no-tags', '--quiet', 'origin'], {
-    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60 * 1000, env: fetchEnv,
-  });
-  if (fetch.status !== 0) return { ok: false, why: 'fetch_failed', detail: ((fetch.stderr || '') || String(fetch.error || '')).trim().slice(0, 200) };
-  if (deadline && deadline.over()) return { ok: false, why: 'origin_unverifiable', detail: 'deadline reached after fetch' };
-  const mainlines = [];
-  for (const name of ORIGIN_MAINLINES) {
-    const r = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}^{commit}`]);
-    if (r.ok && r.out.trim()) mainlines.push({ name: `origin/${name}`, sha: r.out.trim() });
-    else if (r.status !== 0 && r.status !== 1) return { ok: false, why: 'origin_unverifiable', detail: `rev-parse origin/${name} failed: ${(r.err || '').trim().slice(0, 200)}` };
-  }
-  if (mainlines.length === 0) return { ok: false, why: 'no_remote_mainline', detail: 'none of origin/develop, origin/main, origin/master exists' };
-  return { ok: true, mainlines };
-}
-
 // The ancestry leg: the first remote mainline HEAD (or sha) is an ancestor of. null = not on any
 // mainline; { unverifiable: true } = git answered neither 0 nor 1 (fail closed, reason
 // origin_unverifiable).
@@ -2086,59 +1623,6 @@ function headOnMainline(repo, head, mainlines) {
     return { unverifiable: true }; // git answered neither yes nor no: unverifiable, fail closed
   }
   return null;
-}
-
-// THE shared judge for every automatic removal (marked, unmarked, superseded, ticket-released,
-// missing-dir registration). ctx = { origin, procs, registered, snapshot, fresh, missingDir }.
-// fresh=true re-reads liveness AND HEAD at the moment of deletion; fresh=false judges from the
-// scan-time snapshot. Returns {ok, code, offenders?, live_pids?, basis?} where basis carries the
-// matched remote mainline and its sha at judgement time.
-function autoRemovalVerdict(mainPath, row, ctx) {
-  const origin = ctx.origin;
-  if (!origin || !origin.ok) return { ok: false, code: origin && origin.why ? origin.why : 'origin_unverifiable', detail: origin && origin.detail };
-  let head = row.head || '';
-  if (ctx.fresh && !ctx.missingDir && row.path && fs.existsSync(row.path)) {
-    const nowHead = git(row.path, ['rev-parse', 'HEAD']);
-    if (!nowHead.ok) return { ok: false, code: 'head_unverifiable' };
-    head = nowHead.out.trim();
-    // HEAD moved since the scan: keep, even when the new HEAD is also on a remote mainline.
-    // The scan-time judgement (cleanliness, lease, pin) no longer describes this tree.
-    if (row.head && head !== row.head) return { ok: false, code: 'head_changed' };
-  }
-  if (!ctx.missingDir) {
-    // Condition 3: no process user. Fresh pass re-reads /proc; scan pass judges the snapshot.
-    // The finding-4 registered-process-group gate is a MARKED-worktree rule (only a marker carries
-    // a run_id to register a family with): an unmarked worktree has no family to look up, so the
-    // group leg is skipped there — the cwd/exe liveness legs below still apply in full.
-    if (ctx.fresh) {
-      const livePids = findLivePids(row.path, { procRoot: procRootDir() });
-      const busy = busyNow(row.path);
-      const group = ctx.registered ? processGroupBusy(row.path, procRootDir(), ctx.registered) : { busy: false, pids: [] };
-      if (livePids === null || busy.unknown || (group.busy && group.unknown)) return { ok: false, code: 'proc_unavailable' };
-      if (group.busy) return { ok: false, code: group.why || 'live_process_group', live_pids: group.pids || [] };
-      if (livePids.length > 0) return { ok: false, code: 'process_cwd_inside', live_pids: livePids };
-      if (busy.busy) return { ok: false, code: 'process_in_use', live_pids: typeof busy.pid === 'number' ? [busy.pid] : [] };
-    } else {
-      const use = worktreeInUse(ctx.procs, row.path);
-      if (use.busy) return { ok: false, code: use.unknown ? 'proc_unavailable' : (use.via === 'cwd' ? 'process_cwd_inside' : 'process_in_use'), live_pids: typeof use.pid === 'number' ? [use.pid] : [] };
-      const group = ctx.registered ? processGroupBusy(row.path, procRootDir(), ctx.registered, ctx.snapshot) : { busy: false, pids: [] };
-      if (group.busy) return { ok: false, code: group.why || 'live_process_group', live_pids: group.pids || [] };
-    }
-    // Condition 2: full cleanliness (untracked AND ignored; only the exempt shapes pass).
-    const clean = autoCleanStatus(row.path);
-    if (!clean.clean) return { ok: false, code: clean.why === 'dirty' ? 'unmerged_content' : clean.why, offenders: clean.offenders };
-  }
-  // Condition 1: origin ancestry (never relaxed by --integration-ref).
-  const m = headOnMainline(mainPath, head, origin.mainlines);
-  if (!m) return { ok: false, code: 'head_not_on_remote_mainline' };
-  if (m.unverifiable) return { ok: false, code: 'origin_unverifiable' };
-  return { ok: true, code: 'auto_verdict_ok', basis: { mainline: m.name, mainline_sha: m.sha, head } };
-}
-
-// Missing-dir registrations go through the shared rule, which re-verifies
-// absence, lock, and process use before dropping exactly this registration.
-function removeWorktreeRegistration(common, mainPath, wtPath) {
-  return safeDelete.pruneMissingWorktree({ repo: mainPath, path: wtPath, ctx: { procRoot: procRootDir() } }).removed === true;
 }
 
 // Durable pre-deletion record (PM 01MAEKBCP6): the EXISTING worktree-removals.jsonl through the
@@ -2167,21 +1651,6 @@ function removalIdentity() {
   }
   return removalIdentityCache;
 }
-function appendRemovalRecord(rec) {
-  return _auditWorktreeRemovalDurable({
-    remover: 'repo-residue-sweep.js',
-    path: typeof rec.path === 'string' ? rec.path : null,
-    branch: rec.branch || null,
-    tip: rec.head || null,
-    mainline: rec.mainline || null,
-    mainline_sha: rec.mainline_sha || null,
-    basis: rec.reason || null,
-    ...removalIdentity(),
-    lock: 'held_by_us', pids: [], decision: 'remove', phase: 'decision', outcome: 'pending',
-    reason: rec.reason || '',
-  });
-}
-
 // Shared provenance for EVERY durable phase "result" row: who ran it (runner), which program
 // (program), the full HEAD sha at judgement (tip), the matched remote mainline and its sha, and
 // the verdict basis. All result writers spread these fields instead of assembling them locally.
@@ -2196,33 +1665,6 @@ function resultProvenance(rec) {
     mainline_sha: r.mainline_sha || v.mainline_sha || null,
     basis: r.basis || r.reason || null,
   };
-}
-
-// The post-delete result line: closes the pending decision row with outcome "removed".
-function appendRemovalResult(rec) {
-  return _auditWorktreeRemovalDurable({
-    remover: 'repo-residue-sweep.js',
-    path: typeof rec.path === 'string' ? rec.path : null,
-    branch: rec.branch || null,
-    ...resultProvenance(rec),
-    lock: 'held_by_us', pids: [], decision: 'remove', phase: 'result', outcome: 'removed',
-    reason: rec.reason || '',
-  });
-}
-
-// A removal row was appended BEFORE the delete but the delete itself then held (a late keep):
-// the pending decision row is closed with a skip result row so the log never names a removal
-// that did not happen. The caller passes the verdict that cleared the decision row so the
-// result row carries the same provenance (tip/mainline/mainline_sha/basis) as the decision.
-function appendKeepCompensation(rec) {
-  return _auditWorktreeRemovalDurable({
-    remover: 'repo-residue-sweep.js',
-    path: typeof rec.path === 'string' ? rec.path : null,
-    branch: rec.branch || null,
-    ...resultProvenance(rec),
-    lock: 'held_by_us', pids: [], decision: 'skip', phase: 'result', outcome: 'skipped',
-    reason: rec.reason || '',
-  });
 }
 
 // Manual-reap removal record (Fleet-Task 01MAEJZPS12MXH8TMRRM0ZJSE2 item 5): the SAME durable
@@ -2284,863 +1726,10 @@ function removalFields(basis) {
   };
 }
 
-function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadline = null) {
-  const cfg = loadResidueConfig();
-  const nowMs = Date.now();
-  const resultPath = path.join(common, AUTO_RESULT_NAME);
-  const dryRun = o.dryRun === true;
-  // --dry-run is the same judgement with none of the writes: nothing deleted, no registration
-  // touched, no result file, no ledger compaction, no tmp prune, no audit rows, no archive —
-  // the ONLY write allowed is the origin fetch. It runs even with auto_reap off.
-  autoAuditQuiet = dryRun;
-  if (!cfg.auto_reap && !dryRun) {
-    const skipped = { schema: 'autopilot.residue-auto/1', skipped: 'auto_reap_disabled', config: cfg };
-    writeStdout(`${JSON.stringify(skipped)}\n`);
-    return 0;
-  }
-  // main() already loaded the seat table once per run; reuse it instead of spawning
-  // `fleet peers --json` a second time (review: duplicate-seat-table-load). Only force the
-  // blockOnSeatTable flag runAuto needs — a close-session run must not inherit it.
-  removalCtx = { seats: removalCtx.seats, blockOnSeatTable: true };
-  const procs = readProcUse();
-  // The identity-verified pin is ONE develop_sha for the whole run (weak-merge-proof fix): the
-  // remote tip is drawn once here, never per worktree — an ls-remote per candidate is pure cost
-  // (the suite's 300 s budget is subprocess-bound) and would let a mid-run remote move split the
-  // run into two pins. null = no usable pin = every non-ticket release keeps (unchanged).
-  const runDevelopSha = pinnedDevelopShaSweep(mainPath);
-  const sig = loadCampaignSignal(common);
-  const removed = []; const archived = []; const kept = []; const failedWorktrees = new Set(); const failedBranches = new Set();
-  const notes = [];
-  let stopRemoves = false; // finding 5 (audit-delete-anyway): a failed result write stops later removes
-  // ONE origin fetch per round (time-capped, remote-tracking refs only): every autoRemovalVerdict
-  // below judges HEAD against the mainlines it enumerates. When it fails, nothing in the repo is
-  // deleted — every verdict answers keep with the reason code (no_origin / fetch_failed /
-  // no_remote_mainline / origin_unverifiable).
-  const origin = fetchOriginState(mainPath, deadline);
-  if (!origin.ok) notes.push(`auto_reap_origin: ${origin.why}${origin.detail ? `: ${origin.detail}` : ''}`);
-  // Per-(fleet_task, tip) merge evidence, memoized for the run: the verdict depends on both, and
-  // the remote pin is fixed for the run, so re-drawing `git log --all` + the binding for a
-  // (ticket, tip) pair already judged is pure cost. A stored entry is always a completed judgement.
-  const ticketEvidenceMemo = new Map();
-  if (!sig.reliable) notes.push(`campaign_signal_unavailable: ${sig.why.join('; ')}`);
-  const heldByCampaign = (root) => sig.unresolved.has(root);
-
-  // Progress is an ordering hint only (path + HEAD sha + last checked time, kept in the existing
-  // auto result file): never a skip and never a deletion authorisation. A missing/corrupt record
-  // falls back to the original worktree-list order.
-  const readWorktreeProgress = () => {
-    try {
-      const j = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
-      const arr = j && Array.isArray(j.worktree_checks) ? j.worktree_checks : [];
-      const m = new Map();
-      for (const e of arr) {
-        if (!e || typeof e.path !== 'string' || typeof e.head !== 'string') continue;
-        let ms = NaN;
-        if (typeof e.checked_at === 'string') ms = Date.parse(e.checked_at);
-        if (!Number.isFinite(ms) && typeof e.checked_at_epoch === 'number' && Number.isFinite(e.checked_at_epoch)) ms = e.checked_at_epoch * 1000;
-        if (!Number.isFinite(ms)) continue;
-        m.set(e.path, { head: e.head, checked_at_ms: ms });
-      }
-      return m;
-    } catch { return new Map(); }
-  };
-  const prevProgress = readWorktreeProgress();
-
-  const rawWts = listWorktrees(mainPath).filter((w) => path.resolve(w.path) !== mainPath);
-  const orderedWts = rawWts.map((wt, idx) => {
-    const p = path.resolve(wt.path);
-    const prev = prevProgress.get(p);
-    const unchecked = !(prev && prev.head === (wt.head || ''));
-    return { wt, idx, p, prev, unchecked };
-  }).sort((a, b) => {
-    if (a.unchecked !== b.unchecked) return a.unchecked ? -1 : 1;
-    if (!a.unchecked && a.prev.checked_at_ms !== b.prev.checked_at_ms) return a.prev.checked_at_ms - b.prev.checked_at_ms;
-    return a.idx - b.idx;
-  });
-
-  // ONE /proc snapshot for the whole scan pass: every worktree's cwd leg (livePidsIn) and
-  // process-group leg (processGroupBusy) judge from it instead of re-reading all ~33k pids per
-  // worktree. The re-check pass keeps its own fresh reads (a process may have started since).
-  const scanSnapshot = readProcSnapshot(procRootDir());
-  const keptWorktreeRows = [];
-  const keptProgress = new Map();
-  const removedPaths = new Set();
-  const keepRow = (row, why, extra) => {
-    kept.push(Object.assign({ kind: 'worktree', path: row.path, class: row.class, why }, extra || {}));
-    keptWorktreeRows.push(row);
-    keptProgress.set(row.path, { head: row.head || '', checked_at_ms: Date.now() });
-  };
-
-  const processOneAutoWorktree = (wt) => {
-    const p = path.resolve(wt.path);
-    const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
-    if (!fs.existsSync(p)) {
-      row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent';
-      // A gone directory's registration clears only when its HEAD is on a remote mainline too
-      // (the shared verdict, missing-dir leg). Targeted removal of THIS registration only —
-      // The shared rule drops exactly this registration, never other not-yet-qualified ones.
-      const vGone = autoRemovalVerdict(mainPath, { path: p, head: wt.head }, { origin, missingDir: true });
-      if (!vGone.ok) {
-        keepRow(row, vGone.code);
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: vGone.code, lock: 'unavailable', live_pids: [], outcome: 'skipped' });
-        return;
-      }
-      // The durable jsonl record precedes the delete; a failed append keeps the registration.
-      if (!dryRun && !appendRemovalRecord({ kind: 'worktree', path: p, branch: row.branch || null, ...removalFields(vGone.basis), reason: 'missing_dir' })) {
-        keepRow(row, 'removal_log_write_failed');
-        failedWorktrees.add(p);
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'removal_log_write_failed', lock: 'unavailable', live_pids: [], outcome: 'failed' });
-        return;
-      }
-      if (!dryRun && !removeWorktreeRegistration(common, mainPath, p)) {
-        keepRow(row, 'pruneMissingWorktree did not drop the entry (locked?)');
-        failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vGone.basis, reason: 'registration_removal_failed' });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'missing_dir', lock: 'unavailable', live_pids: [], outcome: 'failed' });
-        return;
-      }
-      const still = new Set(listWorktrees(mainPath).map((x) => path.resolve(x.path)));
-      if (!dryRun && still.has(p)) {
-        keepRow(row, 'pruneMissingWorktree did not drop the entry (locked?)');
-        failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vGone.basis, reason: 'registration_removal_failed' });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'missing_dir', lock: 'unavailable', live_pids: [], outcome: 'failed' });
-      } else {
-        removedPaths.add(p);
-        removed.push({ kind: 'worktree', path: p, class: row.class, reason: 'missing_dir', branch: row.branch || null, ...removalFields(vGone.basis) });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'missing_dir', lock: 'unavailable', live_pids: [], outcome: 'removed' });
-        // closes the pending decision row — never in a dry run (no writes, not even the log)
-        if (!dryRun) appendRemovalResult({ kind: 'worktree', path: p, branch: row.branch || null, ...removalFields(vGone.basis), reason: 'missing_dir' });
-      }
-      return;
-    }
-    row.expected_gitdir = expectedGitdir(common, p);
-    if (!row.expected_gitdir || !gitfileIntact(p, row.expected_gitdir)) {
-      row.class = 'tampered'; row.reason = 'gitfile_repointed';
-      keepRow(row, 'tampered');
-      return;
-    }
-    row.marker = readMarker(p);
-    row.marker_strict = parseSchema2Marker(path.join(p, '.autopilot-worktree'));
-    row.lock_held = lockHeld(path.join(p, '.autopilot-worktree.lock'));
-    let ageMs = null;
-    if (row.marker && /^\d+$/.test(row.marker.created_at || '')) ageMs = nowMs - Number(row.marker.created_at) * 1000;
-    else { try { ageMs = nowMs - fs.statSync(p).mtimeMs; } catch { ageMs = null; } }
-    row.age_days = ageMs === null ? null : Math.round(ageMs / 864000) / 100;
-    if (row.lock_held === true) {
-      row.class = 'live'; row.reason = 'worktree lock is held by a running rail';
-      keepRow(row, 'live');
-      return;
-    }
-    // A lock file whose state cannot be measured (no flock binary) is not "not held": the
-    // worktree is unverifiable and reap never touches that class.
-    if (row.lock_held === null) {
-      row.class = 'unverifiable'; row.reason = 'lock file present but flock unavailable: liveness unknowable';
-      keepRow(row, 'unverifiable');
-      return;
-    }
-    annotateWorktrees([row], cfg, nowMs, procs, mainPath);
-    // Cheap integration/is-integrated judgement BEFORE any `git status` call (the expensive leg).
-    const verdict = row.head ? isIntegrated(mainPath, row.head, integrationSha) : null;
-    const successor = row.marker_strict && row.marker_strict.valid && row.marker_strict.superseded_by;
-    if (successor && successor !== row.branch) {
-      const ref = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${successor}^{commit}`]);
-      row.superseded_integrated = ref.ok && isAncestor(mainPath, ref.out, integrationSha) === true;
-    }
-    let classAssigned = false;
-    const ensureClass = () => {
-      if (classAssigned) return true;
-      classAssigned = true;
-      if (verdict === null) {
-        row.integrated = null;
-        row.class = 'unverifiable';
-        row.reason += (row.reason ? '; ' : '') + 'merge-base could not run';
-        return false;
-      }
-      // annotateWorktrees may have already demoted this row to 'busy' (a known or UNKNOWN process
-      // user); the clean class must never cover that demotion back.
-      assignIntegrated(row, verdict);
-      if (verdict.integrated) {
-        if (row.class !== 'busy') row.class = 'clean-integrated';
-        row.reason += (row.reason ? '; ' : '') + (row.integrated_by === 'patch_id' ? 'every commit matches the integration ref by patch-id' : 'HEAD is an ancestor of the integration ref');
-      } else {
-        if (row.class !== 'busy') row.class = 'clean-unintegrated';
-        row.reason += (row.reason ? '; ' : '') + 'clean, but HEAD is not integrated';
-      }
-      return true;
-    };
-    // The expensive `git status` leg: called ONLY once the cheap judgements did not already keep
-    // the worktree. Returns false when status decided a keep (unverifiable/dirty/recent live).
-    const statusAndClass = () => {
-      // The SAME full-cleanliness rule as the release condition (autoCleanStatus in safe-delete.js):
-      // an ignored NON-exempt file is dirt, the two lifecycle files and a whole ignored top-level
-      // build directory are exempt, an unreadable status is unverifiable (never clean).
-      const st = autoCleanStatus(p);
-      if (st.why === 'status_unreadable') {
-        row.class = 'unverifiable';
-        row.reason += (row.reason ? '; ' : '') + `git status failed: ${st.offenders.join(', ')}`;
-        keepRow(row, 'unverifiable');
-        return false;
-      }
-      row.dirty_lines = st.offenders.length;
-      if (st.offenders.length > 0) {
-        // The keep why keeps the release rule's vocabulary for this state: dirt that is ONLY
-        // ignored (non-exempt) files is not an uncommitted change — the in-lock rule and the
-        // removal verdict (line ~2111) both read that state as unmerged_content. Genuine
-        // uncommitted/untracked dirt keeps 'dirty', exactly as the pre-shared-rule scan did.
-        const why = st.offenders.every((s) => s.startsWith('!! ')) ? 'unmerged_content' : 'dirty';
-        row.class = 'dirty';
-        row.reason += `${st.offenders.length} uncommitted path(s)`;
-        keepRow(row, why);
-        return false;
-      }
-      if (!ensureClass()) { keepRow(row, 'unverifiable'); return false; }
-      const rh = recentActivityHours();
-      if (row.integrated !== null && row.integrated_by !== 'ancestor' && !row.superseded_integrated && rh > 0) {
-        const last = recentActivityMs(mainPath, p, wt.branch);
-        if (last !== null && nowMs - last < rh * 3600 * 1000) {
-          row.class = 'live';
-          row.reason += `; recent activity (under ${rh}h): in use, not a leftover`;
-          keepRow(row, 'live');
-          return false;
-        }
-      }
-      return true;
-    };
-    // Cheap hold legs that need no `git status`: seat table, seat cwd, git worktree lock. The
-    // removal functions re-check all of these at the moment of deletion.
-    const cheapRemovalHold = () => {
-      const seats = removalCtx.seats;
-      if (!seats || seats.ok !== true) return { why: 'seat_table_unavailable', member: null };
-      const hit = seatHit(p, seats.members);
-      if (hit) return { why: 'seat_cwd', member: hit.member };
-      if (wt.locked) return { why: 'git_locked', member: null };
-      return null;
-    };
-    const keepByCheapHold = (hold) => {
-      if (!hold) return false;
-      ensureClass();
-      const extra = hold.member ? { member: hold.member } : undefined;
-      keepRow(row, hold.why, extra);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: hold.why, lock: 'free', live_pids: [], outcome: 'skipped' });
-      return true;
-    };
-
-    if (verdict === null) {
-      ensureClass();
-      keepRow(row, 'unverifiable');
-      return;
-    }
-
-    if (row.marker_valid !== true) {
-      if (row.marker_valid === false) {
-        ensureClass();
-        keepRow(row, 'marker_invalid');
-        return;
-      }
-      // ---- unmarked worktree ----
-      if (row.cwd_busy !== false) {
-        const livePidsNmRaw = livePidsIn(p, scanSnapshot);
-        const livePidsNm = Array.isArray(livePidsNmRaw) ? livePidsNmRaw : [];
-        const why = (row.cwd_busy === null || livePidsNmRaw === null)
-          ? 'proc_unavailable'
-          : (livePidsNm.length > 0 ? 'process_cwd_inside' : (row.in_use && row.in_use.via && row.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside'));
-        const extraNm = {};
-        if (livePidsNm.length > 0) extraNm.live_pids = livePidsNm;
-        if (why === 'proc_unavailable' && lastProcMeta.proc_error) extraNm.proc_error = lastProcMeta.proc_error;
-        ensureClass();
-        row.class = 'busy';
-        keepRow(row, why, Object.keys(extraNm).length ? extraNm : undefined);
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: why === 'process_cwd_inside' ? 'live_process_cwd' : why, lock: row.lock_held === false ? 'free' : 'unavailable', live_pids: livePidsNm, outcome: 'skipped' });
-        return;
-      }
-      ensureClass();
-      if (verdict.integrated !== true) { keepRow(row, 'no_marker'); return; }
-      if (!(recentActivityHours() > 0)) { keepRow(row, 'no_marker'); return; }
-      if (keepByCheapHold(cheapRemovalHold())) return;
-      if (!statusAndClass()) return;
-      // unmarked removal decision (re-checks kept: integration, cleanliness, liveness)
-      const integNm = row.head ? isIntegrated(mainPath, row.head, integrationSha) : null;
-      if (integNm === null) { keepRow(row, 'no_marker'); return; }
-      if (integNm.integrated !== true) { keepRow(row, 'unmerged_content'); return; }
-      const cleanNm = noMarkerWorktreeClean(p);
-      if (cleanNm.state === 'error') { keepRow(row, cleanNm.why); failedWorktrees.add(p); return; }
-      if (cleanNm.state !== 'clean') { keepRow(row, 'dirty'); return; }
-      if (!(recentActivityHours() > 0)) { keepRow(row, 'no_marker'); return; }
-      const livePidsNowNm = findLivePids(p, { procRoot: procRootDir() });
-      const againNm = busyNow(p);
-      if (livePidsNowNm === null || livePidsNowNm.length > 0 || againNm.busy) {
-        const why = (livePidsNowNm === null || (livePidsNowNm.length === 0 && againNm.unknown))
-          ? 'proc_unavailable'
-          : (livePidsNowNm.length > 0 ? 'process_cwd_inside' : 'process_in_use');
-        keepRow(row, why, livePidsNowNm && livePidsNowNm.length > 0 ? { live_pids: livePidsNowNm } : undefined);
-        return;
-      }
-      // The shared verdict, scan pass and then fresh pass: origin ancestry + full cleanliness +
-      // no process user. Both must clear before the removal (2026-12-22 incident rules).
-      const vNm0 = autoRemovalVerdict(mainPath, row, { origin, procs, registered: null });
-      if (!vNm0.ok) { keepRow(row, vNm0.code, vNm0.offenders ? { offenders: vNm0.offenders.slice(0, 10) } : undefined); return; }
-      const vNm1 = autoRemovalVerdict(mainPath, row, { origin, registered: null, fresh: true });
-      if (!vNm1.ok) { keepRow(row, vNm1.code, vNm1.offenders ? { offenders: vNm1.offenders.slice(0, 10) } : undefined); return; }
-      // The durable jsonl record precedes the delete; a failed append keeps the worktree.
-      if (!dryRun && !appendRemovalRecord({ kind: 'worktree', path: p, branch: row.branch || null, ...removalFields(vNm1.basis), reason: 'no_marker_integrated' })) {
-        keepRow(row, 'removal_log_write_failed');
-        failedWorktrees.add(p);
-        return;
-      }
-      // Dry run: the verdict cleared both passes — record the would-remove, delete nothing.
-      if (dryRun) {
-        removed.push({ kind: 'worktree', path: p, class: row.class, reason: 'no_marker_integrated', branch: row.branch || null, ...removalFields(vNm1.basis) });
-        return;
-      }
-      const rNm = removeNoMarkerWorktree(mainPath, row, nowMs);
-      if (rNm.ok) {
-        removedPaths.add(p);
-        removed.push({ kind: 'worktree', path: p, class: row.class, reason: 'no_marker_integrated', branch: row.branch || null, ...removalFields(vNm1.basis) });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'no_marker_integrated', lock: rNm.lock || 'free', live_pids: [], outcome: 'removed' });
-        appendRemovalResult({ kind: 'worktree', path: p, branch: row.branch || null, ...removalFields(vNm1.basis), reason: 'no_marker_integrated' }); // closes the pending decision row
-      } else {
-        const extraFail = {};
-        if (rNm.member) extraFail.member = rNm.member;
-        if (rNm.proc_error) extraFail.proc_error = rNm.proc_error;
-        if (rNm.live_pids && rNm.live_pids.length) extraFail.live_pids = rNm.live_pids;
-        if (rNm.blockers) extraFail.blockers = rNm.blockers;
-        if (rNm.blocker_total !== undefined) extraFail.blocker_total = rNm.blocker_total;
-        if (rNm.needs_root_query) extraFail.needs_root_query = rNm.needs_root_query;
-        keepRow(row, rNm.why, Object.keys(extraFail).length ? extraFail : undefined);
-        if (rNm.outcome === 'failed') failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vNm1.basis, reason: rNm.why || 'no_marker_integrated' });
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: rNm.why || 'no_marker_integrated', lock: rNm.lock || 'unavailable', live_pids: [], outcome: rNm.outcome || 'failed' });
-      }
-      return;
-    }
-
-    // ---- marked worktree ----
-    const m = row.marker_strict;
-    const livePidsRaw = livePidsIn(p, scanSnapshot);
-    const livePids = Array.isArray(livePidsRaw) ? livePidsRaw : [];
-    const registered = residueRecordRegisteredFamily(common, m.run_id);
-    const group = processGroupBusy(p, procRootDir(), registered, scanSnapshot);
-    if (row.cwd_busy !== false || livePidsRaw === null || livePids.length > 0 || group.busy) {
-      const why = (row.cwd_busy === null || livePidsRaw === null)
-        ? 'proc_unavailable'
-        : (livePids.length > 0
-          ? 'process_cwd_inside'
-          : (group.busy
-            ? (group.why || 'live_process_group')
-            : (row.in_use && row.in_use.via && row.in_use.via !== 'cwd' ? 'process_in_use' : 'process_cwd_inside')));
-      const whyPids = livePids.length > 0 ? livePids : group.pids;
-      const extraMk = {};
-      if (whyPids.length > 0) extraMk.live_pids = whyPids;
-      if (why === 'proc_unavailable' && lastProcMeta.proc_error) extraMk.proc_error = lastProcMeta.proc_error;
-      ensureClass();
-      row.class = 'busy';
-      keepRow(row, why, Object.keys(extraMk).length ? extraMk : undefined);
-      logWorktreeRemoval({
-        remover: 'repo-residue-sweep.js',
-        path: p,
-        branch: row.branch,
-        reason: why === 'process_cwd_inside' ? 'live_process_cwd' : why,
-        lock: row.lock_held === false ? 'free' : 'unavailable',
-        live_pids: whyPids,
-        outcome: 'skipped',
-      });
-      return;
-    }
-    if (row.lease === 'lease' && !row.lease_expired) {
-      ensureClass();
-      keepRow(row, 'explicit_lease_unexpired');
-      return;
-    }
-    // A marker worktree always carries its lifetime lock (.autopilot-worktree.lock): its absence
-    // is no registration evidence (unregistered-cwd-idle fix, finding 4) — the removal is refused,
-    // never read "free". The lock_held === null case already classified the row 'unverifiable'.
-    if (row.lock_held === false) {
-      const lockPath = path.join(p, '.autopilot-worktree.lock');
-      let lockMissing = false;
-      try { fs.lstatSync(lockPath); } catch (e) { lockMissing = !!(e && e.code === 'ENOENT'); }
-      if (lockMissing) {
-        ensureClass();
-        keepRow(row, 'lock_missing');
-        logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'lock_missing', lock: 'unavailable', live_pids: [], outcome: 'skipped' });
-        return;
-      }
-    }
-    // Ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ): a clean, unlocked, process-free
-    // marker worktree whose residue record's fleet task already has a merge record pinned to the
-    // identity-verified develop_sha is released on the ticket, not on commit containment or branch
-    // name. Evaluated BEFORE the lease/expiry rule: the ticket rule is the task's release condition;
-    // the lease rules below stay as they are. The release needs the worktree's own tip, so a
-    // missing tip cannot be a release.
-    const ticketTask = row.marker_strict && row.marker_strict.valid ? residueRecordFleetTask(common, row.marker_strict.run_id) : '';
-    let ticketEvidence = null;
-    if (ticketTask && row.head) {
-      const memoKey = `${ticketTask}\u0000${row.head}`;
-      if (ticketEvidenceMemo.has(memoKey)) {
-        ticketEvidence = ticketEvidenceMemo.get(memoKey);
-      } else {
-        const ev = taskMergeEvidenceRepo(mainPath, ticketTask, row.head);
-        ticketEvidence = ev.mergeRecorded ? ev : null; // no verdict = no release
-        ticketEvidenceMemo.set(memoKey, ticketEvidence);
-      }
-    }
-    const ticketMerged = Boolean(ticketEvidence);
-    if (verdict.integrated !== true && !row.superseded_integrated && !row.lease_expired && !ticketMerged) {
-      ensureClass();
-      keepRow(row, 'lease_not_expired');
-      return;
-    }
-    if (row.detached || row.head_is_branch_tip !== true) {
-      ensureClass();
-      keepRow(row, 'detached_or_head_not_branch_tip');
-      return;
-    }
-    if (m.branch !== row.branch) {
-      ensureClass();
-      keepRow(row, 'marker_branch_mismatch');
-      return;
-    }
-    if (!sig.reliable && m.root_run_id !== m.run_id) {
-      ensureClass();
-      keepRow(row, 'campaign_signal_unavailable');
-      return;
-    }
-    if (sig.reliable && heldByCampaign(m.root_run_id)) {
-      ensureClass();
-      keepRow(row, 'unresolved_campaign');
-      return;
-    }
-    const livePidsNow = findLivePids(p, { procRoot: procRootDir() });
-    const again = busyNow(p); // a process may have started since the scan above
-    const groupNow = processGroupBusy(p, procRootDir(), registered); // PM ruling g2 (a): same re-check, group leg
-    if (livePidsNow === null || livePidsNow.length > 0 || again.busy || groupNow.busy) {
-      const why = livePidsNow === null ? 'proc_unavailable'
-        : (livePidsNow.length > 0 ? 'process_cwd_inside'
-        : (groupNow.busy ? (groupNow.why || 'live_process_group') : (again.unknown ? 'proc_unavailable' : 'process_in_use')));
-      const pids = livePidsNow && livePidsNow.length > 0 ? livePidsNow
-        : (groupNow.busy ? groupNow.pids : (typeof again.pid === 'number' ? [again.pid] : []));
-      ensureClass();
-      row.class = 'busy';
-      keepRow(row, why, pids.length > 0 ? { live_pids: pids } : undefined);
-      logWorktreeRemoval({
-        remover: 'repo-residue-sweep.js',
-        path: p,
-        branch: row.branch,
-        reason: livePidsNow && livePidsNow.length > 0 ? 'live_process_cwd' : why,
-        lock: 'free',
-        live_pids: pids,
-        outcome: 'skipped',
-      });
-      return;
-    }
-    if (keepByCheapHold(cheapRemovalHold())) return;
-    // The expensive `git status` classification leg: only candidates reaching here run it.
-    if (!statusAndClass()) return;
-    // The release condition (unmerged-auto-remove fix, finding 2): an automatic removal of a
-    // marker worktree is allowed only when BOTH hold —
-    //   (a) `git status --ignored` carries nothing outside the lifetime-file whitelist (the
-    //       untracked marker + lock the rail owns); any other untracked/ignored payload keeps it;
-    //   (b) HEAD carries no commit of its OWN outside the pinned develop_sha: with the ticket
-    //       evidence the binding is the landing proof (a squash re-land leaves the original
-    //       commits outside develop by design); without it (clean-integrated / lease-expired
-    //       path) the tip must be an ancestor of the pinned develop_sha, else the automatic
-    //       removal is refused — an unmerged control must fail closed, not merely skip.
-    // Both are re-read here (the scan may be seconds old); removeMarkerWorktree holds the
-    // lifetime lock across the delete itself (and re-checks status under it).
-    const reason0 = ticketMerged ? 'ticket_merged' : (row.class === 'clean-integrated' ? 'integrated' : 'lease_expired');
-    // Full cleanliness (untracked AND ignored; only the lifecycle files and ignored build-output
-    // dirs are exempt) — the shared judge's cleanliness leg, re-checked fresh below.
-    const ignored = autoCleanStatus(p);
-    if (!ignored.clean) {
-      keepRow(row, 'unmerged_content', { offenders: ignored.offenders.slice(0, 10) });
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'unmerged_content', lock: row.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
-      return;
-    }
-    const headOutside = headOutsideVerdictSweep(mainPath, row.head, ticketEvidence ? ticketEvidence.developSha : runDevelopSha, ticketEvidence);
-    if (headOutside === null) {
-      keepRow(row, 'develop_sha_unverifiable');
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'develop_sha_unverifiable', lock: row.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
-      return;
-    }
-    // Auto never archives (no refs/archive, no remote push, superseded or not): an unlanded HEAD
-    // is kept; only the shared verdict's origin-ancestry leg releases a HEAD, and then the
-    // commits are provably on the remote mainline, so no archive pin is needed.
-    if (headOutside === 'unlanded') {
-      keepRow(row, 'unmerged_content');
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'unmerged_content', lock: row.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
-      return;
-    }
-    // The durable proof row (finding 5): every field the row carries is non-null or the remove is
-    // refused. The row's meaning differs by path: the ticket release binds the landing proof
-    // (task/merge/develop all drawn); the non-ticket paths (integrated / lease_expired) carry the
-    // pinned develop_sha they were judged against — no pin drawn means no verdict means kept
-    // (develop_sha_unverifiable above), so a released non-ticket row always has a develop_sha.
-    const releaseDevelopSha = ticketEvidence ? ticketEvidence.developSha : runDevelopSha;
-    if (ticketMerged
-      ? !(row.head && ticketTask && ticketEvidence.mergeSource && ticketEvidence.mergeSha && releaseDevelopSha)
-      : !(row.head && releaseDevelopSha)) {
-      keepRow(row, 'proof_fields_missing');
-      failedWorktrees.add(p);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'proof_fields_missing', lock: 'unavailable', live_pids: [], outcome: 'failed' });
-      return;
-    }
-    // The shared verdict, scan pass (2026-12-22 incident rules): origin ancestry + full
-    // cleanliness + no process user, on the scan-time snapshot. Judged again fresh below.
-    const vMk0 = autoRemovalVerdict(mainPath, row, { origin, procs, registered, snapshot: scanSnapshot });
-    if (!vMk0.ok) {
-      keepRow(row, vMk0.code, vMk0.offenders ? { offenders: vMk0.offenders.slice(0, 10) } : undefined);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: vMk0.code, lock: row.lock_held === false ? 'free' : 'unavailable', live_pids: [], outcome: 'skipped' });
-      return;
-    }
-    const decisionLock = 'held_by_us'; // removeMarkerWorktree holds the lifetime lock for the delete
-    const preservation = `branch ${row.branch || '?'} kept at ${row.head || 'unknown tip'}`;
-    // THE pre-deletion record (PM 01MAEKBCP6): one durable decision row on the shared
-    // worktree-removals.jsonl, fsynced before anything else runs. It carries who ran the removal
-    // and which program did (runner/program), the scan-pass verdict basis with the matched
-    // remote mainline and its sha (basis/mainline/mainline_sha); the fresh-pass basis lands on
-    // the result row that closes it.
-    const decisionOk = !stopRemoves && logWorktreeRemovalDurable({
-      remover: 'repo-residue-sweep.js',
-      run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-      tip: row.head, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
-      merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
-      merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
-      develop_sha: releaseDevelopSha,
-      mainline: vMk0.basis && vMk0.basis.mainline ? vMk0.basis.mainline : null,
-      mainline_sha: vMk0.basis && vMk0.basis.mainline_sha ? vMk0.basis.mainline_sha : null,
-      basis: vMk0.code || reason0,
-      ...removalIdentity(),
-      lock: decisionLock, pids: [], decision: 'remove', phase: 'decision', outcome: 'pending',
-      reason: reason0, preservation,
-    });
-    if (!decisionOk) {
-      keepRow(row, 'audit_write_failed');
-      failedWorktrees.add(p);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'audit_write_failed', lock: 'unavailable', live_pids: [], outcome: 'failed' });
-      return;
-    }
-    // stale-pid-lease fix: the LAST re-read before removeMarkerWorktree (which takes the lifetime
-    // lock for the delete). The pids/group sample above, the lease flag from the scan, and the
-    // git-status/rev-list/fsync work between them are all stale by now: re-read live pids, the
-    // registered process group and the marker lease (fresh from disk) as the last step. Any busy
-    // leg or an unexpired freshly-read lease keeps the tree and closes the pending decision row.
-    const busyFinal = busyNow(p); // a process may have started since the re-check above
-    const registeredFinal = residueRecordRegisteredFamily(common, m.run_id); // the record can change
-    const groupFinal = processGroupBusy(p, procRootDir(), registeredFinal);
-    // lease-reread-fail-open fix: the marker re-read must fail CLOSED. parseSchema2Marker returning
-    // null means the file is ABSENT (its lstat failed) — the marker may legitimately have been
-    // removed between scan and re-read, and the removal proceeds as before. A THROWN parse or an
-    // INVALID marker object means the file EXISTS but could not be read (half-written JSON, a
-    // repointed file, an unexpected read error): the lease rule cannot be judged, so the tree is
-    // kept ('marker_reread_failed') and the pending decision row is closed — never deleted on an
-    // unreadable marker.
-    const markerFile = path.join(p, '.autopilot-worktree');
-    let markerFinal = null;
-    let markerRereadFailed = false;
-    try { markerFinal = parseSchema2Marker(markerFile); } catch { markerRereadFailed = true; }
-    if (!markerRereadFailed && markerFinal === null) {
-      // parseSchema2Marker returned null: the file is gone. Confirm before trusting it — the
-      // confirming lstat must only read ENOENT/ENOTDIR (the path components genuinely absent) as
-      // "absent"; ANY other error (EACCES, EIO, EPERM, ...) leaves the marker's state unknowable
-      // and its lease unjudged, so markerRereadFailed is set and the tree is KEPT (lstat-error-
-      // as-absent fix: before this, every error was read as absent and a live-lease marker under a
-      // failing lstat was deleted).
-      let markerStillThere = false;
-      try { fs.lstatSync(markerFile); markerStillThere = true; }
-      catch (e) {
-        if (!(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) markerRereadFailed = true;
-      }
-      if (markerStillThere) markerRereadFailed = true;
-    }
-    if (!markerRereadFailed && markerFinal && markerFinal.valid === false) markerRereadFailed = true;
-    let leaseFinalUnexpired = false;
-    if (!markerRereadFailed && markerFinal && markerFinal.valid) {
-      // stale-pid-lease fix: the marker lease is re-read as the last step before the remove. An
-      // EXPLICIT lease rewritten (or extended) after the scan keeps the tree; the default
-      // created_at + lease_hours window is the scan's expiry rule and is NOT re-judged here —
-      // a wall clock passing between scan and delete is not a lease rewrite.
-      if (markerFinal.lease && Number(markerFinal.retention_expires_at) > Date.now() / 1000) leaseFinalUnexpired = true;
-    }
-    if (markerRereadFailed || busyFinal.busy || groupFinal.busy || leaseFinalUnexpired) {
-      const why = markerRereadFailed ? 'marker_reread_failed'
-        : (groupFinal.busy ? (groupFinal.why || 'live_process_group')
-          : (leaseFinalUnexpired ? 'lease_unexpired_at_remove'
-            : (busyFinal.unknown ? 'proc_unavailable' : 'process_in_use')));
-      const pids = markerRereadFailed ? []
-        : (groupFinal.busy ? groupFinal.pids : (typeof busyFinal.pid === 'number' ? [busyFinal.pid] : []));
-      keepRow(row, why, pids.length > 0 ? { live_pids: pids } : undefined);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: why, lock: 'held_by_us', live_pids: pids, outcome: 'skipped' });
-      const closeOk = logWorktreeRemovalDurable({
-        remover: 'repo-residue-sweep.js',
-        run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
-        merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
-        merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
-        develop_sha: releaseDevelopSha,
-        ...resultProvenance({ tip: row.head, verdict: vMk0.basis, basis: vMk0.code || reason0 }),
-        lock: decisionLock, pids, decision: 'skip', phase: 'result', outcome: 'skipped',
-        reason: why, preservation,
-      });
-      if (!closeOk) stopRemoves = true; // the pending decision was never closed
-      return;
-    }
-    // The shared verdict, FRESH pass: judged again with new data at the moment of deletion —
-    // a HEAD that moved, dirt or a process that appeared since the scan keeps the tree here.
-    const vMk1 = autoRemovalVerdict(mainPath, row, { origin, registered, fresh: true });
-    if (!vMk1.ok) {
-      keepRow(row, vMk1.code, vMk1.offenders ? { offenders: vMk1.offenders.slice(0, 10) } : undefined);
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: vMk1.code, lock: 'held_by_us', live_pids: vMk1.live_pids || [], outcome: 'skipped' });
-      const closeOk = logWorktreeRemovalDurable({
-        remover: 'repo-residue-sweep.js',
-        run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
-        merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
-        merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
-        develop_sha: releaseDevelopSha,
-        ...resultProvenance({ tip: row.head, verdict: vMk0.basis, basis: vMk1.code }),
-        lock: decisionLock, pids: vMk1.live_pids || [], decision: 'skip', phase: 'result', outcome: 'skipped',
-        reason: vMk1.code, preservation,
-      });
-      if (!closeOk) stopRemoves = true;
-      return;
-    }
-    // The pre-deletion record is the durable decision row above (one row, one file): the fresh
-    // verdict has now cleared too, so the delete may proceed.
-    const reason = reason0;
-    // Dry run: the verdict cleared the fresh pass — record the would-remove, delete nothing.
-    if (dryRun) {
-      removed.push({ kind: 'worktree', path: p, class: row.class, reason, branch: row.branch, ...removalFields(vMk1.basis) });
-      return;
-    }
-    const r = removeMarkerWorktree(mainPath, row);
-    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'git_lock_unavailable' || r.why === 'process_cwd_inside' || r.why === 'head_changed' || r.why === 'became dirty before removal')) {
-      const extraR = {};
-      if (r.member) extraR.member = r.member;
-      if (r.proc_error) extraR.proc_error = r.proc_error;
-      if (r.live_pids && r.live_pids.length) extraR.live_pids = r.live_pids;
-      keepRow(row, r.why, Object.keys(extraR).length ? extraR : undefined);
-      appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vMk1.basis, reason: r.why });
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: r.why, lock: 'free', live_pids: r.live_pids || [], outcome: 'skipped' });
-      return;
-    }
-    if (r.ok) {
-      removedPaths.add(p);
-      removed.push({ kind: 'worktree', path: p, class: row.class, reason, branch: row.branch, ...removalFields(vMk1.basis) });
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason, lock: r.lock, live_pids: [], outcome: 'removed' });
-      const resultOk = logWorktreeRemovalDurable({
-        remover: 'repo-residue-sweep.js',
-        run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
-        merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
-        merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
-        develop_sha: ticketEvidence ? (ticketEvidence.developSha || null) : null,
-        ...resultProvenance({ tip: row.head, verdict: vMk1.basis, basis: vMk1.code || reason }),
-        lock: r.lock || decisionLock, pids: [], decision: 'remove', phase: 'result', outcome: 'removed',
-        reason, preservation,
-      });
-      if (!resultOk) stopRemoves = true; // finding 5: a failed result write stops later removes
-    } else {
-      const extraRm = {};
-      if (r.blockers) extraRm.blockers = r.blockers;
-      if (r.blocker_total !== undefined) extraRm.blocker_total = r.blocker_total;
-      if (r.needs_root_query) extraRm.needs_root_query = r.needs_root_query;
-      keepRow(row, r.why, Object.keys(extraRm).length ? extraRm : undefined);
-      failedWorktrees.add(p);
-      // Exactly ONE durable result row closes the pending decision row (the remove_failed row
-      // below). The legacy failed row mirrors it; writing a second durable compensation here
-      // would leave two result rows for one failure.
-      logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: r.why || reason, lock: r.lock || 'unavailable', live_pids: [], outcome: r.outcome || 'failed' });
-      const resultOk = logWorktreeRemovalDurable({
-        remover: 'repo-residue-sweep.js',
-        run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
-        merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
-        merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
-        develop_sha: ticketEvidence ? (ticketEvidence.developSha || null) : null,
-        ...resultProvenance({ tip: row.head, verdict: vMk1.basis, basis: vMk1.code || r.why || reason }),
-        lock: r.lock || decisionLock, pids: [], decision: 'remove', phase: 'result', outcome: 'remove_failed',
-        reason: r.why || reason, preservation,
-      });
-      if (!resultOk) stopRemoves = true;
-    }
-  };
-
-  let processed = 0;
-  let deferred = 0;
-  for (let i = 0; i < orderedWts.length; i += 1) {
-    if (deadline && deadline.over()) {
-      deferred = orderedWts.length - i;
-      deadline.hit('autoReapWorktrees');
-      break;
-    }
-    processOneAutoWorktree(orderedWts[i].wt);
-    processed += 1;
-  }
-
-  // 3. branches (re-read: removals above may free a branch) — unchanged position after worktrees.
-  let branches = [];
-  let deferredBranches = false;
-  let ledger = { error: null };
-  let anchors = null;
-  if (!(deadline && deadline.over())) {
-    const wtAfter = listWorktrees(mainPath);
-    const checkedOut = new Set(wtAfter.map((x) => x.branch).filter(Boolean));
-    // markers still on disk that name a branch: live/unexpired/campaign-held worktrees point at it
-    const markerBranches = new Map();
-    for (const w of keptWorktreeRows) if (w.marker_strict && w.marker_strict.valid && fs.existsSync(w.path)) markerBranches.set(w.marker_strict.branch, w);
-    branches = classifyBranches(mainPath, wtAfter.map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
-    const branchDelete = branchDeleteOn(o, cfg);
-    const part = partitionDispatchBranches(branches, { mainPath, cfg, nowMs, checkedOut, markerBranches, sig });
-    for (const k of part.kept) kept.push(k);
-    // The archive-then-delete path is DISABLED in auto mode (no refs/archive, no remote push):
-    // unintegrated archive candidates are kept and listed (needs_human carries the same set
-    // with why auto_archive_disabled below).
-    for (const b of part.doomedArchive) kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'auto_archive_disabled' });
-    // Off: no delete at all. With deletion on, an integrated dispatch branch goes only when its
-    // TIP is on a remote mainline (the shared condition 1, judged here on the tip).
-    if (branchDelete) {
-      if (!origin.ok) {
-        // No usable origin answer this round: delete NO branch; use the origin failure as the reason.
-        for (const b of part.doomedIntegrated) {
-          kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: origin.why || 'origin_unverifiable' });
-        }
-      } else {
-        const prepared = [];
-        for (const b of part.doomedIntegrated) {
-          const mainline = headOnMainline(mainPath, b.tip, origin.mainlines);
-          if (mainline && mainline.unverifiable) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'origin_unverifiable' }); continue; }
-          if (!mainline) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'head_not_on_remote_mainline' }); continue; }
-          prepared.push({ b, ref: null, mainline });
-        }
-        const ready = [];
-        const protectRefs = [integrationBranch, o.integrationRef];
-        for (const item of prepared) {
-          if (branchIsProtected(item.b.branch, protectedBranchNames(mainPath, protectRefs))) {
-            kept.push(protectedSkip(item.b.branch));
-            continue;
-          }
-          // The same shared rule as the manual reap candidate loop: exclusion wins over the
-          // allowlist; a protected branch keeps its protected why above, a branch that never
-          // qualified for deletion above keeps its original why.
-          const filter = branchFilterDecision(item.b.branch, o);
-          if (filter !== 'allow') { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: filter }); continue; }
-          const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
-          if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
-          if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
-          ready.push(item);
-        }
-        if (ready.length > 0) {
-          let anchoringOk = true;
-          if (dryRun) {
-            // --dry-run writes no anchor refs: pin-evidence-anchors apply is skipped.
-            anchors = { skipped: 'dry_run' };
-          } else {
-            const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
-            for (const { b } of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
-            const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-            anchors = { ok: r.status === 0, stderr: (r.stderr || '').slice(0, 1000) };
-            if (r.status !== 0) {
-              anchoringOk = false;
-              for (const { b } of ready) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'evidence_anchoring_failed' }); failedBranches.add(b.branch); }
-            }
-          }
-          if (anchoringOk) {
-            const final = [];
-            for (const item of ready) {
-              const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
-              if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
-              if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
-              final.push(item);
-            }
-            printBranchTips(final.map((item) => item.b));
-            for (const { b, mainline } of final) {
-              // --dry-run: the same selection, recorded as would-remove, nothing deleted.
-              if (dryRun) { removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) }); continue; }
-              // The durable jsonl record precedes the delete; a failed append keeps the branch.
-              if (!appendRemovalRecord({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' })) {
-                kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'removal_log_write_failed' });
-                failedBranches.add(b.branch);
-                continue;
-              }
-              const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);
-              if (d.protected) { kept.push(d.entry); appendKeepCompensation({ kind: 'branch', branch: b.branch, tip: b.tip, mainline: mainline.name, mainline_sha: mainline.sha, reason: 'protected' }); continue; }
-              if (!d.ok) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: d.err.trim().slice(0, 200) }); failedBranches.add(b.branch); appendKeepCompensation({ kind: 'branch', branch: b.branch, tip: b.tip, mainline: mainline.name, mainline_sha: mainline.sha, reason: d.err.trim().slice(0, 200) }); continue; }
-              removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) });
-              appendRemovalResult({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' }); // closes the pending decision row
-            }
-          }
-        }
-      }
-    }
-    // 3b. dispatch-branch ledger: drop rows whose branch is gone (atomic, under the rails' append lock; fail-open)
-    // --dry-run rewrites nothing: the ledger is left as it is.
-    ledger = dryRun ? { compacted: 0, skipped: 'dry_run' } : compactLedger(common, mainPath);
-    if (ledger.error) notes.push(ledger.error);
-  } else {
-    deferredBranches = true;
-  }
-
-  // 4. what remains for a person
-  const rows = keptWorktreeRows;
-  if (!(deadline && deadline.over())) {
-    branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha, integrationBranch);
-  } else {
-    branches = [];
-  }
-  const tmp_prune = deadline && deadline.over() ? { skipped: 'deadline' } : { skipped: dryRun ? 'dry_run' : 'removed' };
-  if (tmp_prune.skipped === 'removed') tmp_prune.note = 'the sweep no longer prunes temp roots; residue.tmp_prune only gates the dispatch-author log cap';
-  // Effective progress: kept rows get a fresh timestamp; deferred rows keep their previous record
-  // (or stay unchecked); removed/absent paths drop out.
-  const finalChecks = new Map();
-  for (const raw of rawWts) {
-    const p = path.resolve(raw.path);
-    if (removedPaths.has(p)) continue;
-    const upd = keptProgress.get(p);
-    if (upd) { finalChecks.set(p, upd); continue; }
-    const prev = prevProgress.get(p);
-    if (prev && prev.head === (raw.head || '')) finalChecks.set(p, prev);
-  }
-  const worktree_checks = [...finalChecks.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([pth, e]) => ({
-    path: pth,
-    head: e.head,
-    checked_at: new Date(e.checked_at_ms).toISOString(),
-    checked_at_epoch: Math.floor(e.checked_at_ms / 1000),
-  }));
-  const report = { schema: 'autopilot.residue-auto/1', ran_at: new Date(nowMs).toISOString(), ran_at_epoch: Math.floor(nowMs / 1000), removed, archived, kept, branch_filter: { only: o.deleteBranchesOnly, keep: o.keepBranches }, notes, anchors, ledger, tmp_prune, proc_unreadable_other_uid: lastProcMeta.proc_unreadable_other_uid || 0, proc_unreadable_system: lastProcMeta.proc_unreadable_system || 0, processed, deferred, worktree_checks };
-  if (dryRun) report.dry_run = true;
-  if (deferredBranches) report.deferred_branches = true;
-  const ctx = { mainPath, cfg, nowMs: Date.now(), sig, failedWorktrees, failedBranches, deleteBranches: branchDeleteOn(o, cfg), common };
-  if (deadline && deadline.over()) {
-    report.needs_human = [];
-    report.needs_human_count = 0;
-    report.needs_human_bytes = 0;
-  } else {
-    attachNeedsHuman(report, rows, branches, ctx, 'measure', null);
-  }
-  if (!dryRun) {
-    const tmp = `${resultPath}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ schema: report.schema, ran_at: report.ran_at, ran_at_epoch: report.ran_at_epoch, removed, archived, tmp_prune, needs_human: report.needs_human, needs_human_count: report.needs_human_count, needs_human_bytes: report.needs_human_bytes, processed, deferred, worktree_checks })}\n`);
-    fs.renameSync(tmp, resultPath);
-  }
-  writeStdout(`${JSON.stringify(report)}\n`);
-  if (dryRun) return 0; // a would-delete is never an error: --dry-run judged, wrote nothing
-  const pruneFailed = kept.some((k) => /^pruneMissingWorktree/.test(k.why || ''));
-  const protectiveSkipWhy = /^(lock held|became dirty|head_changed)/;
-  let recordedFailed = 0;
-  for (const p of failedWorktrees) {
-    const row = kept.find((k) => k.kind === 'worktree' && k.path === p);
-    if (row && protectiveSkipWhy.test(row.why || '')) continue;
-    recordedFailed += 1;
-  }
-  // Kept rows (no_marker, dirty, became dirty, lock held, unmerged_content, …) are not an --auto error.
-  // Recorded removal failures (lock lstat failed, remove helper failed, git/flock errors, …) and prune failures are.
-  return (recordedFailed > 0 || pruneFailed) ? 1 : 0;
-}
-
 // ------------------------------------------------------------------ dispatch-branch ledger + close-session
 // The rails (dispatch-hetero.sh, dispatch-foreman.sh via scripts/lib/dispatch-branch-ledger.sh) append one
 // row per branch they create to <git-common-dir>/autopilot/dispatch-branches.jsonl, under flock on
-// <ledger>.lock. close-session reads it; `reap --auto` compacts it under the same lock.
+// <ledger>.lock. close-session reads it (the former `reap --auto` compaction was removed with auto mode).
 const LEDGER_NAME = 'dispatch-branches.jsonl';
 const LEDGER_SCHEMA = 'autopilot.dispatch-branch/1';
 function ledgerPath(common) { return path.join(common, 'autopilot', LEDGER_NAME); }
@@ -3187,36 +1776,6 @@ function ownedBranches(rows, session) {
   const names = new Map(); // branch -> [its latest row], only when S owns that row
   for (const [branch, { r }] of latest) if (owned.has(r)) names.set(branch, [r]);
   return names;
-}
-
-// Drop ledger rows whose branch no longer exists. Runs as `node <this> _compact-ledger <common> <main>` under
-// `flock -x <ledger>.lock` so a rail appending at the same moment waits. Unparseable lines are kept verbatim.
-function compactLedgerLocked(common, mainPath) {
-  const p = ledgerPath(common);
-  let text; try { text = fs.readFileSync(p, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? 0 : -1; }
-  const heads = git(mainPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
-  if (!heads.ok) return -1;
-  const live = new Set(heads.out.split('\n').filter(Boolean));
-  const keep = []; let dropped = 0;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let r = null; try { r = JSON.parse(line); } catch { /* keep junk */ }
-    if (r && r.schema === LEDGER_SCHEMA && typeof r.branch === 'string' && !live.has(r.branch)) { dropped += 1; continue; }
-    keep.push(line);
-  }
-  if (dropped === 0) return 0;
-  const tmp = `${p}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, keep.length ? `${keep.join('\n')}\n` : '');
-  fs.renameSync(tmp, p);
-  return dropped;
-}
-function compactLedger(common, mainPath) {
-  const p = ledgerPath(common);
-  if (!fs.existsSync(p)) return { compacted: 0 };
-  const r = spawnSync('flock', ['-x', '-w', '10', `${p}.lock`, process.execPath, __filename, '_compact-ledger', common, mainPath], { encoding: 'utf8' });
-  if (r.error || r.status !== 0) return { compacted: 0, error: `ledger compaction failed (rc ${r.status}): ${(r.stderr || String(r.error || '')).trim().slice(0, 200)}` };
-  const n = Number((r.stdout || '').trim());
-  return { compacted: Number.isFinite(n) ? n : 0 };
 }
 
 // A rail appends its row seconds after it creates the branch, so the row describes the live ref only when the
@@ -3289,7 +1848,7 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
   }
 
   // Integrated locals are deleted by default. residue.delete_branches is not consulted
-  // (reap / reap --auto still honor that switch). --delete-branches only adds unintegrated.
+  // (scan's needs_human listing is steered by that switch). --delete-branches only adds unintegrated.
   const optInUnintegrated = o.deleteBranches === true;
   const integratedPlan = [];
   for (const b of planDelete) {
@@ -4296,12 +2855,10 @@ function judgeDispatchCopy(dir, {
 
 function runDispatchCopies(argv) {
   const roots = [], paths = [];
-  let minAgeHours = 24, nowMs = Date.now(), statesFile, json = false, apply = false, yes = false;
+  let minAgeHours = 24, nowMs = Date.now(), statesFile, json = false;
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--json') { json = true; continue; }
-    if (key === '--apply') { apply = true; continue; }
-    if (key === '--yes') { yes = true; continue; }
     if (!['--root', '--copy', '--min-age-hours', '--now', '--task-states'].includes(key)) usage(`dispatch-copies: unknown argument: ${key}`);
     const value = argv[++i];
     if (!value?.trim() || value.startsWith('--')) usage(`${key} needs a value`);
@@ -4311,10 +2868,6 @@ function runDispatchCopies(argv) {
     if (key === '--now') nowMs = Date.parse(value);
     if (key === '--task-states') statesFile = value;
   }
-  if (apply !== yes) usage('dispatch-copies: --apply and --yes must be given together');
-  // Deleting always uses the real clock and at least 24 hours of idle time.
-  if (apply && argv.includes('--now')) usage('dispatch-copies: --now is not allowed with --apply');
-  if (apply && !(minAgeHours >= 24)) usage('dispatch-copies: --min-age-hours must be at least 24 with --apply');
   if (!roots.length && !paths.length) usage('dispatch-copies needs --root or --copy');
   if (!Number.isFinite(minAgeHours) || minAgeHours < 0) usage('invalid --min-age-hours');
   if (!Number.isFinite(nowMs)) usage('invalid --now');
@@ -4334,36 +2887,9 @@ function runDispatchCopies(argv) {
   const ctx = safeDelete.createContext({ procRoot: procRootDir() });
   const deps = { nowMs, minAgeHours, taskState, inUse: dir => worktreeInUse(procs, dir), ctx, borrowed, remoteCache };
   const rows = copies.map(dir => judgeDispatchCopy(dir, deps));
-  if (apply) {
-    for (const row of rows) {
-      if (row.decision !== 'delete') continue;
-      const recheck = () => {
-        let freshStates, freshBatch;
-        if (statesFile) {
-          try { freshStates = JSON.parse(fs.readFileSync(statesFile, 'utf8')); } catch { freshStates = undefined; }
-        } else freshBatch = fetchTaskStatesBatch();
-        const freshProcs = readProcUse();
-        const freshCtx = safeDelete.createContext({ procRoot: procRootDir() });
-        return judgeDispatchCopy(row.path, {
-          nowMs, minAgeHours,
-          taskState: (taskId) => statesFile ? freshStates?.[taskId] : freshBatch?.get(taskId) ?? null,
-          inUse: (dir2) => worktreeInUse(freshProcs, dir2),
-          ctx: freshCtx, borrowed, remoteCache: new Map(),
-        }).reasons;
-      };
-      let result;
-      try {
-        result = safeDelete.removeDispatchClone(row.path, {
-          ctx: safeDelete.createContext({ procRoot: procRootDir() }), recheck,
-        });
-      } catch { result = { removed: false, reasons: ['recheck_failed'] }; }
-      row.removed = result.removed === true;
-      row.remove_reasons = result.reasons || [];
-    }
-  }
   const counts = { copies_total: rows.length, copies_deletable: 0, copies_review: 0, copies_keep: 0,
     copies_total_bytes: 0, copies_deletable_bytes: 0, copies_review_bytes: 0, copies_keep_bytes: 0,
-    copies_root_query_only: 0, copies_root_query_only_bytes: 0, copies_removed: 0, copies_removed_bytes: 0 };
+    copies_root_query_only: 0, copies_root_query_only_bytes: 0 };
   const label = { delete: '可收', review: '待看', keep: '必留' };
   for (const row of rows) {
     counts.copies_total_bytes += row.bytes ?? 0;
@@ -4371,21 +2897,15 @@ function runDispatchCopies(argv) {
     else if (row.decision === 'review') { counts.copies_review++; counts.copies_review_bytes += row.bytes ?? 0; }
     else { counts.copies_keep++; counts.copies_keep_bytes += row.bytes ?? 0; }
     if (row.reasons.length === 1 && row.reasons[0] === 'needs_root_query') { counts.copies_root_query_only++; counts.copies_root_query_only_bytes += row.bytes ?? 0; }
-    if (row.removed === true) { counts.copies_removed++; counts.copies_removed_bytes += row.bytes ?? 0; }
     if (!json) writeStdout(`${label[row.decision]} ${row.path} ${row.bytes ?? '?'}B ${row.last_modified ?? '?'} ${row.reasons.join(',') || '空跑通過'}\n`);
   }
-  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: !apply, min_age_hours: minAgeHours, copies: rows, excluded, counts }) + '\n');
+  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: true, min_age_hours: minAgeHours, copies: rows, excluded, counts }) + '\n');
   return 0;
 }
 
 function main() {
   if (process.argv[2] === 'dispatch-copies') return runDispatchCopies(process.argv.slice(3));
   if (process.argv[2] === 'tmp') { const o = parseArgs(process.argv.slice(2)); return runTmp(o); }
-  if (process.argv[2] === '_compact-ledger') { // internal: runs under flock, see compactLedger()
-    let n = -1; try { n = compactLedgerLocked(process.argv[3], process.argv[4]); } catch { n = -1; }
-    if (n < 0) return 1;
-    writeStdout(`${n}\n`); return 0;
-  }
   const o = parseArgs(process.argv.slice(2));
   // The scan deadline (scan only) bounds the WHOLE run: the clock and both guards are installed
   // BEFORE the first repository lookup below. Slow setup git calls (show-toplevel, the worktree
@@ -4393,17 +2913,12 @@ function main() {
   // begun on an expired deadline would break the one-in-flight bound even when a later loop checks
   // the clock before its own call. A setup call refused by the guard publishes the partial report
   // with empty defaults instead of dying: see the DeadlineExpiredError catch below.
-  const isAutoReap = o.cmd === 'reap' && o.auto === true;
-  const deadline = o.cmd === 'scan'
-    ? processDeadline(o.deadlineMs)
-    : (isAutoReap ? processDeadline(o.deadlineMs !== null ? o.deadlineMs : AUTO_DEADLINE_MS, 'auto reap') : null);
+  const deadline = o.cmd === 'scan' ? processDeadline(o.deadlineMs) : null;
   // Host/ directory scans need no repository setup and delete nothing; preserve --root backs up
   // orphan dirs and deletes nothing either.
   if (o.hostLine) return runHostLine(deadline, o.copiesRoots);
   if (o.roots.length > 0) return o.cmd === 'preserve' ? runPreserveRoots(o) : runScanRoots(o, deadline);
-  // The scan deadline bounds every git call process-wide. The auto reap deadline instead stops
-  // STARTING new worktree items: an item already started (including its removal) finishes, so the
-  // process-wide git guard stays scan-only.
+  // The scan deadline bounds every git call process-wide (scan is the only command with one).
   const guardDeadline = o.cmd === 'scan' ? deadline : null;
   activeDeadline = guardDeadline;
   // The integration library (merged-status) spawns git directly: install the same guard so its
@@ -4469,7 +2984,7 @@ function main() {
     return 0;
   }
   if (o.cmd === 'reap' || o.cmd === 'close-session') {
-    removalCtx = { seats: loadSeatTable(), blockOnSeatTable: o.cmd === 'close-session' || o.auto === true };
+    removalCtx = { seats: loadSeatTable(), blockOnSeatTable: o.cmd === 'close-session' };
   }
   if (o.cmd === 'close-session') {
     const rc = runCloseSession(o, mainPath, integrationSha.out, integrationBranch, common);
@@ -4478,14 +2993,12 @@ function main() {
     }
     return rc;
   }
-  if (o.cmd === 'reap' && o.auto) return runAuto(o, mainPath, integrationSha.out, integrationBranch, common, deadline);
-
   // The scan deadline (scan only) bounds the whole run: one clock from parse time (installed above,
   // before the first repository lookup), checked between rows by the classification and annotation
   // loops, by measureSizes and by attachNeedsHuman. It is also installed as the process-level guard
   // in git(): no git call STARTS on an expired deadline, so the bound is one call in flight even
   // when a row's continuation calls would otherwise run past it.
-  const namedReap = o.cmd === 'reap' && !o.auto && o.worktrees.length > 0;
+  const namedReap = o.cmd === 'reap';
   const namedPaths = namedReap ? new Set(o.worktrees.map((p) => path.resolve(p))) : null;
   const worktrees = [];
   try {
@@ -4560,7 +3073,7 @@ function main() {
 
   // reap
   const tooYoung = (ageDays) => o.olderThanDays !== null && (ageDays === null || ageDays < o.olderThanDays);
-  const actions = { worktrees_removed: [], worktrees_kept: [], branches_deleted: [], branches_kept: [], branch_filter: { only: o.deleteBranchesOnly, keep: o.keepBranches }, final_panel_seats_removed: [], final_panel_seats_kept: [], anchors: null };
+  const actions = { worktrees_removed: [], worktrees_kept: [], branches_deleted: [], branches_kept: [], final_panel_seats_removed: [], final_panel_seats_kept: [], anchors: null };
   // `reap --worktree <path>` (repeatable) narrows the run to those worktrees and skips the branch and seat phases; it never widens the candidate set
   const onlyWt = o.worktrees.map((p) => path.resolve(p));
   // The list protects trees from sweeping, not from their owner naming them.
@@ -4717,83 +3230,13 @@ function main() {
       appendManualRemovalResult(mainPath, w, manualDecision, 'remove_failed', r.err.trim());
     }
   }
-  // branches: only integrated + not checked out (re-read checkouts after the removals above)
-  const stillCheckedOut = new Set(listWorktrees(mainPath).map((x) => x.branch).filter(Boolean));
-  const protectRefs = [integrationBranch, o.integrationRef];
-  const protectedNames = protectedBranchNames(mainPath, protectRefs);
-  const candidates = onlyWt.length > 0 ? [] : branches.filter((b) => (b.class === 'integrated' || b.class === 'integration-ref') && !stillCheckedOut.has(b.branch) && !tooYoung(b.last_commit_unix ? (Date.now() / 1000 - b.last_commit_unix) / 86400 : null));
-  // Protected wins over the checked-out exclusion. A branch filtered out here never reaches the
-  // candidate predicate below, so record skipped:"protected" at this gate too. Checked-out branches
-  // stay out of candidates.
-  if (onlyWt.length === 0) for (const b of branches) {
-    if (candidates.includes(b)) continue;
-    if (branchIsProtected(b.branch, protectedNames)) { actions.branches_kept.push(protectedSkip(b.branch)); continue; }
-    if (b.class !== 'integration-ref') actions.branches_kept.push({ branch: b.branch, class: b.class, ahead: b.ahead });
-  }
-  const branchDelete = branchDeleteOn(o, loadResidueConfig());
-  if (candidates.length > 0 && !branchDelete) {
-    for (const b of candidates) actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'delete_branches_off', tip: b.tip });
-  } else if (candidates.length > 0) {
-    const ready = [];
-    for (const b of candidates) {
-      if (branchIsProtected(b.branch, protectedBranchNames(mainPath, protectRefs))) {
-        actions.branches_kept.push(protectedSkip(b.branch));
-        continue;
-      }
-      // The shared --delete-branch/--keep-branch rule (same helper as the auto doomedIntegrated
-      // loop): exclusion wins over the allowlist; a protected branch keeps its protected why
-      // above, a non-integrated / checked-out branch never reaches this loop (candidate filter).
-      const filter = branchFilterDecision(b.branch, o);
-      if (filter !== 'allow') { actions.branches_kept.push({ branch: b.branch, class: b.class, why: filter, tip: b.tip }); continue; }
-      const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]);
-      if (!nowTip.ok || nowTip.out.trim() !== b.tip) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'tip_changed' }); continue; }
-      if (listWorktrees(mainPath).some((w) => w.branch === b.branch)) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'checked_out_late' }); continue; }
-      ready.push(b);
-    }
-    if (ready.length > 0) {
-      const pin = path.join(__dirname, 'pin-evidence-anchors.js');
-      const args = [pin, 'apply', '--repo-root', mainPath, '--json'];
-      for (const b of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
-      const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      actions.anchors = { ok: r.status === 0, stdout: (r.stdout || '').slice(0, 4000), stderr: (r.stderr || '').slice(0, 2000) };
-      if (r.status !== 0) {
-        for (const b of ready) actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'evidence anchoring failed; branch phase aborted' });
-      } else {
-        printBranchTips(ready);
-        for (const b of ready) {
-          const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]);
-          if (!nowTip.ok || nowTip.out.trim() !== b.tip) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'tip_changed' }); continue; }
-          if (listWorktrees(mainPath).some((w) => w.branch === b.branch)) { actions.branches_kept.push({ branch: b.branch, class: b.class, why: 'checked_out_late' }); continue; }
-          // every candidate here was judged integrated against the run's integration ref;
-          // only a TRUE ancestry verdict carries the caller merge verdict — patch-id
-          // equivalence is not ancestry and stays under the shared rule's own
-          // remote-mainline leg (residued9-1224)
-          const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs, b.integrated_by === 'ancestor');
-          if (d.protected) { actions.branches_kept.push(d.entry); continue; }
-          if (d.ok) actions.branches_deleted.push({ branch: b.branch, tip: b.tip }); else actions.branches_kept.push({ branch: b.branch, class: b.class, why: d.err.trim() });
-        }
-      }
-    }
-  }
-  // final-panel seat subtrees: terminal always; unknown only with no live/unmeasurable lock
-  for (const r of onlyWt.length > 0 ? [] : seats.rows) {
-    const keep = (why) => actions.final_panel_seats_kept.push({ campaign_id: r.campaign_id, class: r.class, why });
-    if (r.decision !== 'reap') { keep(r.decision_reason); continue; }
-    const res = seatStore.reapCampaignSeats({ root: seats.root, campaignId: r.campaign_id });
-    if (res.status === 'removed') actions.final_panel_seats_removed.push({ campaign_id: r.campaign_id, class: r.class, path: res.path });
-    else keep(`reap ${res.status}: ${res.reason}`);
-  }
-  if (o.orphanRoot && onlyWt.length === 0) {
-    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
-    actions.orphan_worktree_dirs_removed = [];
-    actions.orphan_worktree_dirs_kept = osc.items.map((it) => ({ path: it.path, why: it.why }));
-  }
   report.actions = actions;
-  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out, null, onlyWt.length > 0 ? new Set(onlyWt) : null);
-  report.after = { worktrees: count(after, 'class'), final_panel_seats: onlyWt.length > 0 ? {} : count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: onlyWt.length > 0 ? {} : count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
+  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out, null, new Set(onlyWt));
+  report.after = { worktrees: count(after, 'class'), final_panel_seats: {}, branches: {} };
   writeStdout(`${JSON.stringify(report)}\n`);
-  const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated'].includes(k.class) || (onlyWt.length > 0 && k.class === 'busy'))
-    .concat(actions.final_panel_seats_kept.filter((k) => /^reap (failed|refused)/.test(k.why)));
+  // A named reap exits 1 when a tree it was asked to remove still stands: a failed missing-dir
+  // prune, a failed clean-integrated delete, or a tree a process turned out to be using.
+  const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated', 'busy'].includes(k.class));
   return leftover.length > 0 ? 1 : 0;
 }
 
@@ -4802,7 +3245,7 @@ module.exports = {
   captureDispatchCopySnapshot, verifyDispatchCopySnapshot, dispatchCopySnapshotRefsEqual,
   parseSchema2Marker, changePresentAtTip, autoCleanStatus,
 };
-// test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
+// test seam: parseSchema2Marker pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
 if (require.main === module) {
   // The repo-selecting GIT_* set is already cleared above, before the lib requires
   // (lib/merged-status freezes the environment at require time).

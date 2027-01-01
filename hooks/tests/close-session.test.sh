@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # close-session.test.sh — `repo-residue-sweep.js close-session` (session close-out) + the branch->session
-# ledger (scripts/lib/dispatch-branch-ledger.sh) + ledger compaction under `reap --auto`.
+# ledger (scripts/lib/dispatch-branch-ledger.sh).
 #
 # One fixture holds two sessions' branches: S1 merged / unintegrated / checked-out / campaign-held /
 # unexpired-lease-pointed, a foreman-owned hand branch (row belongs to S1 only through the foreman's run
@@ -13,10 +13,9 @@ LIB="$REPO_ROOT/scripts/lib/dispatch-branch-ledger.sh"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 # Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
 # ambient host value would send the close-out's records into the live runtime log. Clear it so the
-# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+# documented $HOME/.autopilot fallback applies.
 export XDG_RUNTIME_DIR=""
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_DELETE_BRANCHES AUTOPILOT_SESSION_ID
-export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 # The shared deletion rule judges merged against the remote trunk; a bare
 # origin gives it one (without it every verdict is merge_unknown -> keep).
 export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
@@ -249,26 +248,6 @@ mkdir -p "$TEST_TMP/repo4"; SBX="$TEST_TMP/repo4"; G init -q -b develop; G commi
 OUT="$(run_close --session S1 --yes)"; assert_eq "$?" "0" "no ledger: exit 0"
 assert_eq "$(sig "$OUT")" "deleted=;unint=;kept=" "no ledger: nothing to do"
 G rev-parse --verify -q refs/heads/lone >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "no ledger: branch untouched"
-
-# ---------------------------------------------------------------- compaction under reap --auto
-build_fixture "$TEST_TMP/repo5"
-printf 'this line is not json\n' >> "$SBX/.git/autopilot/dispatch-branches.jsonl"
-ledger_row gone-branch S1 r-g r-g
-BEFORE_N="$(grep -c . "$SBX/.git/autopilot/dispatch-branches.jsonl")"
-AUTO="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"; assert_eq "$?" "0" "reap --auto exit 0"
-L="$SBX/.git/autopilot/dispatch-branches.jsonl"
-assert_not_contains "$(cat "$L")" '"branch":"gone-branch"' "compaction drops a row whose branch is gone"
-assert_contains "$(cat "$L")" '"branch":"s1-unint"' "compaction keeps a row whose branch exists"
-assert_contains "$(cat "$L")" 'this line is not json' "compaction keeps an unparseable line verbatim"
-assert_eq "$(jx "$AUTO" 'j.ledger.compacted')" "1" "auto report counts the dropped row"
-assert_eq "$(( BEFORE_N - $(grep -c . "$L") ))" "1" "exactly one line removed"
-assert_eq "$(ls "$SBX/.git/autopilot" | grep -c 'dispatch-branches.jsonl.tmp')" "0" "no temp file left behind"
-# compaction waits for the append lock
-ledger_row gone-two S1 r-g2 r-g2
-( flock -x 8; sleep 2 ) 8>"$L.lock" & HOLD=$!
-sleep 0.4; T0=$(date +%s%N); node "$SCRIPT" reap --repo "$SBX" --auto --yes >/dev/null; T1=$(date +%s%N); wait "$HOLD"
-[ $(( (T1 - T0) / 1000000 )) -ge 1000 ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "compaction must wait for the append lock (waited $(( (T1 - T0) / 1000000 )) ms)"
-assert_not_contains "$(cat "$L")" '"branch":"gone-two"' "compaction after the lock released dropped the row"
 
 # ---------------------------------------------------------------- mutation proofs
 # A mutant copy of the sweep (everything else symlinked) must produce a different outcome.

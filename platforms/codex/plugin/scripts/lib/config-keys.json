@@ -13942,19 +13942,6 @@
       "note": "Test seam overriding the classifier command (and the runner of it) with a literal fixture script path, so the decision is the fixture's and never the environment's. Production leaves it empty."
     },
     {
-      "name": "AUTOPILOT_RESIDUE_TICKET_RECLAIM",
-      "kind": "env",
-      "audience": "internal",
-      "class": "experiment_flag",
-      "default": "0",
-      "readers": [
-        "scripts/repo-residue-sweep.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Set to 1 to let the automatic residue sweep also reclaim this run's own ticket once it has a merge record and nothing uses the worktree (the repo-wide ticket release reads the same opt-in); off by default — the automatic ticket remove stays off until asked for."
-    },
-    {
       "name": "AUTOPILOT_SH_EARLY_EXIT",
       "kind": "env",
       "audience": "internal",

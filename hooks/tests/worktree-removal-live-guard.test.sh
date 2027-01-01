@@ -12,7 +12,6 @@ unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection
 scrub_session_env
-export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 # 本沙箱核心不開 non-privileged user namespace，bwrap 探測必敗：dispatch-hetero 的
 # Claude-home deny 沙箱在此環境一律關掉（5a/5b 的 detached worker 才跑得起來）。
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
@@ -22,7 +21,7 @@ export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 # test's own temp dir, never the live runtime log.
 export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
 mkdir -p "$XDG_RUNTIME_DIR"
-# 行為真的變了：auto 路徑的 seat 表讀不到就全面保留（seat_table_unavailable）——
+# 行為真的變了：sweep 的 seat 表讀不到就全面保留（seat_table_unavailable）——
 # 用假 fleet 餵一張空的成員表，讓測試不依賴主機的 fleet daemon。
 FAKE_FLEET="$TEST_TMP/fake-fleet"
 cat > "$FAKE_FLEET" <<'SH'
@@ -172,10 +171,12 @@ NODE
 }
 
 # assert_audit_removal_rows <xdg_dir> <remover> <wt_path> <branch> <msg>
-# Finding 5 (audit-delete-anyway): an automatic removal writes THREE rows in order — a durable
+# Finding 5 (audit-delete-anyway): a named-reap removal writes THREE rows in order — a durable
 # pending decision row (fsynced BEFORE the delete), the legacy removed row, then the durable
 # result row. The durable rows carry the full proof key set, the legacy row the legacy set —
-# rmlog1-1225: every row (durable and legacy) also carries head + head_on_remote_trunk. This
+# rmlog1-1225: every row (durable and legacy) also carries head + head_on_remote_trunk. The
+# named basis is tip/mainline/mainline_sha (manualRemovalBasis); the removed auto basis
+# develop_sha/preservation must come back null. This
 # asserts the triple, in order, with the legacy row's legacy keys intact.
 assert_audit_removal_rows() {
   local xdg="$1" remover="$2" wt="$3" branch="$4" msg="$5"
@@ -196,8 +197,8 @@ const canonParent = (p) => {
 };
 // row 0: durable pending decision, remove, before the delete
 if (dec.phase !== 'decision' || dec.outcome !== 'pending' || dec.decision !== 'remove') { console.error(`row0 not a pending remove decision: ${JSON.stringify(dec)}`); process.exit(3); }
-if (!dec.develop_sha) { console.error('row0 decision carries no develop_sha'); process.exit(4); }
-if (!dec.tip || !dec.preservation) { console.error('row0 decision carries no tip/preservation'); process.exit(5); }
+if (!dec.tip || !dec.mainline || !dec.mainline_sha) { console.error(`row0 named decision missing tip/mainline/mainline_sha: ${JSON.stringify(dec)}`); process.exit(4); }
+if (dec.develop_sha !== null || dec.preservation !== null) { console.error(`row0 carries the removed auto basis develop_sha/preservation: ${JSON.stringify(dec)}`); process.exit(5); }
 // row 1: legacy removed row with the exact legacy key set
 const legacyKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome', 'head', 'head_on_remote_trunk'].sort();
 if (Object.keys(leg).sort().join(',') !== legacyKeys.join(',')) { console.error(`row1 not legacy keys: ${Object.keys(leg).join(',')}`); process.exit(6); }
@@ -229,9 +230,9 @@ git -C "$R1" worktree add -q -b feat/live-cwd "$WT1" develop
 start_live_sleep "$WT1"
 SLP1="$LIVE_SLEEP_PID"
 
-OUT1="$(XDG_RUNTIME_DIR="$XDG1" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null)"
+OUT1="$(XDG_RUNTIME_DIR="$XDG1" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json --worktree "$WT1" < /dev/null)"
 RC1=$?
-assert_eq "0" "$RC1" "case1: repo-residue-sweep reap exits 0 when skipping live worktree"
+assert_eq "1" "$RC1" "case1: named reap exits 1 while the busy worktree it was asked to remove still stands"
 assert_file_exists "$WT1/.git" "case1: worktree held by live sleep cwd survives reap"
 if ! printf '%s' "$OUT1" | node -e '
 const fs = require("fs");
@@ -251,7 +252,7 @@ stop_live_sleep "$SLP1"
 
 # residued2-1224 E：刪除那一跑讀良性假行程表（一列可讀、不指向任何工作樹），
 # 不依賴主機真 /proc 的內容。
-XDG_RUNTIME_DIR="$XDG1" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG1" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json --worktree "$WT1" < /dev/null > /dev/null
 assert_file_absent "$WT1" "case1: after killing sleep by PID, worktree is removed"
 # 行為真的變了：刪除現在寫三列（durable pending decision、legacy removed、durable result），
 # 加上第一次 reap 的 skipped 列共 4 列；legacy removed 在 idx 2。原斷言：2 列、removed 在 idx 1。
@@ -265,12 +266,12 @@ XDG1B_RM="$TEST_TMP/xdg1b-rm"
 git -C "$R1" worktree add -q -b feat/fake-cwd "$WT1B" develop
 FAKE_PROC="$TEST_TMP/proc-1b"; make_fake_proc
 fake_proc_add_row 4242 "$WT1B"
-XDG_RUNTIME_DIR="$XDG1B_SKIP" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG1B_SKIP" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json --worktree "$WT1B" < /dev/null > /dev/null
 assert_file_exists "$WT1B/.git" "1b: fake-row occupancy keeps the worktree"
 assert_audit_line "$XDG1B_SKIP" 1 0 "repo-residue-sweep.js" "$WT1B" "feat/fake-cwd" "skipped" 4242 \
   "1b: the skipped decision names the fake row's pid"
 rm -rf "$FAKE_PROC/4242" # removing the row = the process ended
-XDG_RUNTIME_DIR="$XDG1B_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG1B_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json --worktree "$WT1B" < /dev/null > /dev/null
 assert_file_absent "$WT1B" "1b: removing the fake row ends the occupancy; reap removes"
 # 手動 reap 的三列：durable decision（basis 欄位 mainline/mainline_sha，而非 auto 列的
 # develop_sha/preservation）、legacy removed、durable result。legacy removed 在 idx 1。
@@ -308,11 +309,11 @@ FAKE_PROC="$TEST_TMP/proc-mut"; make_fake_proc
 fake_proc_add_row 4242 "$WT_MUT"
 
 # green side: the real sweep sees the fake row's cwd and keeps the tree
-XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json --worktree "$WT_MUT" < /dev/null > /dev/null
 assert_file_exists "$WT_MUT/.git" "negative control fixture: the real sweep keeps a fake-row-occupied worktree"
 
 # red side: the mutant (readProcCwds disabled) removes it — the first test would go red
-XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$MUT_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$MUT_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json --worktree "$WT_MUT" < /dev/null > /dev/null
 if [ -d "$WT_MUT" ]; then
   fail "negative control: disabling readProcCwds did NOT allow removal (first test would not go red)"
 else
@@ -323,16 +324,18 @@ fi
 # 3. Every automatic remover skips on live cwd + writes one JSONL line per decision.
 # =========================================================================================
 
-# --- 3a. repo-residue-sweep.js reap --auto --yes ---
+# --- 3a. repo-residue-sweep.js named reap (--yes --worktree) ---
 R_AUTO="$TEST_TMP/rauto-repo"
 WT_AUTO="$TEST_TMP/rauto-wt"
 init_fixture_repo "$R_AUTO"
 BASE_AUTO="$(git -C "$R_AUTO" rev-parse HEAD)"
 git -C "$R_AUTO" worktree add -q -b hetero/auto-live "$WT_AUTO" develop
 write_schema2_marker "$WT_AUTO" "hetero/auto-live" "$BASE_AUTO" "auto-root" "auto-run" 1
-# The release condition (findings 2/4) only judges a marker worktree that carries an
-# identity-verified pin AND a residue record with a DEAD registered run family. Wire the judged
-# shape so this case still proves the automatic remover logs each removal it performs.
+# The schema=2 marker carries an EXPIRED retention (retention_expires_at=2000): the lease no
+# longer holds, so the named reap judges the tree by its integration state (clean, tip on
+# origin/develop). The identity + residue-record wiring dates from the removed auto release
+# condition; the named path ignores it, and the case proves the named remover logs each
+# removal it performs.
 git -C "$R_AUTO" config autopilot.identityRemote origin
 git -C "$R_AUTO" config autopilot.identityRemoteUrl "$(git -C "$R_AUTO" remote get-url origin)"
 mkdir -p "$R_AUTO/.git/autopilot/residue"
@@ -341,20 +344,20 @@ printf '{"run_id":"auto-run","branch":"hetero/auto-live","worktree":"%s","state"
 start_live_sleep "$WT_AUTO"
 SLP_AUTO="$LIVE_SLEEP_PID"
 XDG_AUTO_SKIP="$TEST_TMP/xdg-auto-skip"
-XDG_RUNTIME_DIR="$XDG_AUTO_SKIP" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --auto --yes < /dev/null > /dev/null
-assert_file_exists "$WT_AUTO/.git" "3a: reap --auto skips worktree with live sleep cwd"
+XDG_RUNTIME_DIR="$XDG_AUTO_SKIP" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --yes --worktree "$WT_AUTO" < /dev/null > /dev/null
+assert_file_exists "$WT_AUTO/.git" "3a: named reap skips worktree with live sleep cwd"
 assert_audit_line "$XDG_AUTO_SKIP" 1 0 "repo-residue-sweep.js" "$WT_AUTO" "hetero/auto-live" "skipped" "$SLP_AUTO" \
-  "3a: reap --auto writes 1 skipped JSONL line with live_pids"
+  "3a: named reap writes 1 skipped JSONL line with live_pids"
 stop_live_sleep "$SLP_AUTO"
 
 XDG_AUTO_RM="$TEST_TMP/xdg-auto-rm"
 # residued2-1224 E：刪除那一跑讀良性假行程表，不依賴主機真 /proc。
-XDG_RUNTIME_DIR="$XDG_AUTO_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --auto --yes < /dev/null > /dev/null
-assert_file_absent "$WT_AUTO" "3a: reap --auto removes dead expired-lease worktree"
-# Finding 5 (audit-delete-anyway): a released removal writes THREE rows — a durable pending
+XDG_RUNTIME_DIR="$XDG_AUTO_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --yes --worktree "$WT_AUTO" < /dev/null > /dev/null
+assert_file_absent "$WT_AUTO" "3a: named reap removes the expired-lease clean-integrated worktree"
+# Finding 5 (audit-delete-anyway): a named removal writes THREE rows — a durable pending
 # decision row FIRST (fsynced), then the legacy removed row, then the durable result row.
 assert_audit_removal_rows "$XDG_AUTO_RM" "repo-residue-sweep.js" "$WT_AUTO" "hetero/auto-live" \
-  "3a: reap --auto writes the pending-decision + removed + result row triple"
+  "3a: named reap writes the pending-decision + removed + result row triple"
 
 # --- 3b. scripts/reap-dispatch-worktrees.sh reap --yes ---
 R_RDW="$TEST_TMP/rrdw-repo"

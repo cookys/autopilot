@@ -248,6 +248,73 @@ test('PATH dirs under HOME are re-bound read-only, deduped; HOME itself is never
 });
 
 // ---------------------------------------------------------------------------
+// 2b. symlink escapes: login copies never follow a symlink out of $HOME
+// ---------------------------------------------------------------------------
+test('symlink escapes fail closed: grok named-file symlink, agy symlink inside .gemini', () => {
+  // grok: auth.json is a symlink to a file outside $HOME — it must be skipped,
+  // not copied (the resolved target must never enter the worker-visible copy).
+  const root = fs.realpathSync(mkTestTmp('home-hide-grok-link-'));
+  const home = fakeHome(root, 'grok');
+  const secret = path.join(root, 'secret.txt');
+  fs.writeFileSync(secret, 'secret\n');
+  fs.rmSync(path.join(home, '.grok', 'auth.json'));
+  fs.symlinkSync(secret, path.join(home, '.grok', 'auth.json'));
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1 IS_GROK=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+printf 'SANDBOX_TMP=%s\\n' "$SANDBOX_TMP"
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const st = /^SANDBOX_TMP=(.+)$/m.exec(r.stdout)[1].trim();
+  assert.ok(!fs.existsSync(path.join(st, 'home', '.grok', 'auth.json')), 'symlinked auth.json is skipped, not copied');
+  assert.ok(fs.existsSync(path.join(st, 'home', '.grok', 'config.toml')), 'regular named files still copy');
+  // agy: a symlink inside .gemini pointing outside $HOME fails setup closed.
+  const root2 = fs.realpathSync(mkTestTmp('home-hide-agy-link-'));
+  const home2 = fakeHome(root2, 'agy');
+  fs.symlinkSync(secret, path.join(home2, '.gemini', 'escape'));
+  const wt2 = path.join(root2, 'wt'); fs.mkdirSync(wt2);
+  const script2 = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home2)} WT=${sq(wt2)} RUNNER_RESOLVED=1
+export PATH=${sq(path.join(home2, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup
+`;
+  const r2 = runBash(script2);
+  assert.notEqual(r2.status, 0, 'agy copy containing a symlink must fail closed');
+  assert.match(r2.stderr, /symlink/);
+});
+
+test('PATH symlink alias under $HOME is re-bound at the alias, not only at the target', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-path-alias-'));
+  const home = fakeHome(root, 'agy');
+  const alias = path.join(home, 'tools');
+  fs.symlinkSync(path.join(home, 'bin-probe'), alias);
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(alias)}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+  const ro = pairs(argv, '--ro-bind');
+  assert.ok(ro.some(p => p.src === path.join(home, 'bin-probe') && p.dst === alias), 'alias path re-bound to the resolved dir');
+});
+
+// ---------------------------------------------------------------------------
 // 2. masks skipped under HOME masking; the trailing unsetenvs stay
 // ---------------------------------------------------------------------------
 test('HOME masking skips the .claude/.claude.json masks and the deny-args merge; TMUX unsetenvs stay', () => {

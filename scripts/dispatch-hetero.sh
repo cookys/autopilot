@@ -6539,6 +6539,13 @@ sandbox_setup() {
       [ "$_mh_pd_seen" -eq 0 ] || continue
       _mh_rebound+=("$_mh_pd_real")
       SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd_real")
+      # A PATH entry that is a symlink under $HOME (~/tools -> ~/.local/bin) would
+      # otherwise vanish with the tmpfs: also bind the resolved dir at the alias.
+      if [ "$_mh_pd" != "$_mh_pd_real" ]; then
+        case "$_mh_pd" in
+          "$_home_real"/*) SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd") ;;
+        esac
+      fi
     done
     mkdir -p "$SANDBOX_TMP/home" || return 1
     case "$(current_runner_name)" in
@@ -6559,24 +6566,31 @@ sandbox_setup() {
         _mh_gemini_copy="$SANDBOX_TMP/home/.gemini"
         if [ -d "$_mh_gemini_real" ]; then
           cp -a "$_mh_gemini_real" "$_mh_gemini_copy" || { printf 'agy: copy of $HOME/.gemini into the sandbox failed\n' >&2; return 1; }
+          # A symlink inside the copy would point back at a real host path the
+          # worker could read through the bind: fail closed instead of binding it.
+          if find "$_mh_gemini_copy" -type l -print -quit 2>/dev/null | grep -q .; then
+            printf 'agy: $HOME/.gemini contains a symlink; refusing to bind a copy that could escape $HOME\n' >&2; return 1
+          fi
         else
           mkdir -p "$_mh_gemini_copy" || return 1
         fi
         SANDBOX_ARGV+=(--bind "$_mh_gemini_copy" "$_mh_gemini_real")
         ;;
       grok)
-        local _mh_grok_copy="$SANDBOX_TMP/home/.grok" _mh_gf _mh_gf_real _mh_gbin_real
+        local _mh_grok_copy="$SANDBOX_TMP/home/.grok" _mh_gf
         mkdir -p "$_mh_grok_copy" || return 1
         for _mh_gf in auth.json config.toml models_cache.json; do
-          _mh_gf_real="$(readlink -m -- "$_home_real/.grok/$_mh_gf" 2>/dev/null || true)"
-          [ -n "$_mh_gf_real" ] && [ -f "$_mh_gf_real" ] || continue
-          cp -- "$_mh_gf_real" "$_mh_grok_copy/$_mh_gf" || { printf 'grok: copy of .grok/%s failed\n' "$_mh_gf" >&2; return 1; }
+          # Named path only, and never a symlink: resolving first could pull an
+          # unrelated private file (e.g. ~/.ssh/id_rsa) into the worker-visible copy.
+          [ -f "$_home_real/.grok/$_mh_gf" ] && [ ! -L "$_home_real/.grok/$_mh_gf" ] || continue
+          cp -- "$_home_real/.grok/$_mh_gf" "$_mh_grok_copy/$_mh_gf" || { printf 'grok: copy of .grok/%s failed\n' "$_mh_gf" >&2; return 1; }
           chmod 600 "$_mh_grok_copy/$_mh_gf" || return 1
         done
         SANDBOX_ARGV+=(--bind "$_mh_grok_copy" "$_home_real/.grok")
         # The grok CLI's binary location stays visible read-only, on top of the copy.
-        _mh_gbin_real="$(readlink -m -- "$_home_real/.grok/bin" 2>/dev/null || true)"
-        [ -n "$_mh_gbin_real" ] && [ -d "$_mh_gbin_real" ] && SANDBOX_ARGV+=(--ro-bind "$_mh_gbin_real" "$_home_real/.grok/bin")
+        if [ -d "$_home_real/.grok/bin" ] && [ ! -L "$_home_real/.grok/bin" ]; then
+          SANDBOX_ARGV+=(--ro-bind "$_home_real/.grok/bin" "$_home_real/.grok/bin")
+        fi
         ;;
       cursor)
         local _mh_cursor_real _mh_cursor_copy
@@ -6593,6 +6607,9 @@ sandbox_setup() {
         mkdir -p "$(dirname "$_mh_cursor_copy")" || return 1
         if [ -d "$_mh_cursor_real" ]; then
           cp -a "$_mh_cursor_real" "$_mh_cursor_copy" || { printf 'cursor: copy of $HOME/.config/cursor into the sandbox failed\n' >&2; return 1; }
+          if find "$_mh_cursor_copy" -type l -print -quit 2>/dev/null | grep -q .; then
+            printf 'cursor: $HOME/.config/cursor contains a symlink; refusing to bind a copy that could escape $HOME\n' >&2; return 1
+          fi
         else
           mkdir -p "$_mh_cursor_copy" || return 1
         fi

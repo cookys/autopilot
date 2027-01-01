@@ -39,7 +39,7 @@ const sq = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 function runBash(script, extraEnv = {}) {
   return cp.spawnSync('bash', ['-c', script], {
     encoding: 'utf8', timeout: 120000,
-    env: { PATH: process.env.PATH, TMPDIR: SCRATCH, ...extraEnv },
+    env: { PATH: process.env.PATH, TMPDIR: SCRATCH, AUTOPILOT_ACCOUNTS_DIR: '/nonexistent-accounts', ...extraEnv },
   });
 }
 

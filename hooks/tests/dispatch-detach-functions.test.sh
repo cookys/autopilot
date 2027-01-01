@@ -308,6 +308,12 @@ _gc_project_without|scripts/lib/gitconfig-containment.sh:195|emit re-sources the
 gitconfig_containment_restore|scripts/lib/gitconfig-containment.sh:206|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 _gc_values_keys|scripts/lib/gitconfig-containment.sh:261|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 agy_bind_target|scripts/lib/agy-timeout.sh:44|the dispatch-hetero.sh mention is the agy_bind_target lesson comment in sandbox_setup (6285); the real callers are dispatch-author.sh (2736-2739) and dispatch-review.sh (3891, 3912), outside this audit corpus
+offload_validate_publish_destination|scripts/dispatch-hetero.sh:15481|only real caller is the parent offload controller offload_run (15734, top level 16433); the carried publish_candidate_branch mention is a comment (24140)
+offload_urls_same_repo|scripts/dispatch-hetero.sh:15081|only real caller is offload_validate_publish_destination (15518), parent-only above
+offload_repo_identity|scripts/dispatch-hetero.sh:15043|only real callers are offload_urls_same_repo (15096-15097), parent-only above
+offload_url_host_lower|scripts/dispatch-hetero.sh:14968|only real callers are offload_urls_same_repo (15112) and offload_repo_identity (15047), parent-only above
+offload_remote_path_base|scripts/dispatch-hetero.sh:15027|only real caller is offload_repo_identity (15057), parent-only above
+offload_is_url_shaped|scripts/dispatch-hetero.sh:14944|only real callers are offload_repo_identity (15046), offload_urls_same_repo (15089-15090) and offload_validate_publish_destination; the carried publish_public_dest_host mention is a comment (15189)
 "
 audit_detach_functions() { # <dispatch-hetero.sh> → rc 0 when nothing non-exempt is missing
   local out rc

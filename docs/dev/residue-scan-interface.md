@@ -59,7 +59,7 @@ verdict 一律 `keep`，原因寫進 `reason`（`borrowed objects from outside` 
 
 1. **keep**：使用中或使用狀況未知（既有 `liveProcessUse`）；主 checkout（有登記 worktree 的 clone：clone 底下或別處還有它登記的工作樹、或目錄底下包含任何工作樹）；worktree 底下包含任何其他 git 目錄；目錄底下任何深度遇到 `.git`（超過 6 層發現限制的巢狀 repo 也照算）；被借（alternates，見上）或借用狀態未知（unknown 也可以是 ask，但絕不 delete）；任何掃描錯誤（含 lstat 非 ENOENT、git 指令失敗、du 失敗）。
 2. **git 目錄**：主線 = 該 repo 的 `origin/develop`、`origin/main`、`origin/master` 第一個存在者（既有 `resolveIntegrationRef`）；沒有主線 → `ask`。
-   - 提交：HEAD 是主線祖先 → 無獨有提交。否則看 `git rev-list <主線>..HEAD` 每個提交改到的 blob（`git log -m --first-parent --raw --no-abbrev --no-renames`）是否全部存在於主線可達物件（`git rev-list --objects <主線>`，依 git common dir + 主線 sha 快取，worktree 與主 checkout 共用）；有不在的 → 有獨有提交。clone 另外要看所有本地分支、tag 與其他本地 ref(refs/remotes 除外)、**整個 stash reflog**（不只 tip；每個 stash 的 `^2` 索引提交、`^3` untracked 提交也比對）。
+   - 提交：HEAD 是主線祖先 → 無獨有提交。否則看 `git rev-list <主線>..HEAD` 每個提交改到的 blob（`git log -m --first-parent --raw --no-abbrev --no-renames`）是否全部存在於主線可達物件（`git rev-list --objects <主線>`，依主線 sha 快取，同一庫的多個 clone 共用）；有不在的 → 有獨有提交。clone 另外要看所有本地分支、tag 與其他本地 ref(refs/remotes 除外)、**整個 stash reflog**（不只 tip；每個 stash 的 `^2` 索引提交、`^3` untracked 提交也比對）。
    - 未提交檔（`git status --porcelain -z --untracked-files=all --ignored=matching`）：目錄項（`?? dir/`、`!! dir/`）要展開比對底下每個檔；項目本身或底下名為 `node_modules` 的略過；展開遇到任何名為 `.git` 的項目（巢狀 repo）→ 整列 keep。檔案的 git blob sha（`git hash-object --stdin-paths` 批次、含換行路徑個別做，不寫入物件）在主線可達物件裡 → 不算獨有。否則副檔名符合程式副檔名清單、或大於 8MiB、或是符號連結 → 獨有程式；其他（紀錄、測試輸出）→ 只剩紀錄。
    - 另外比對 assume-unchanged／skip-worktree 檔的磁碟內容；暫存區有未解衝突 → keep；裸庫形狀的子目錄同巢狀 repo → keep。
    - 只在暫存區的內容（`git add` 後工作檔被刪掉或改回）：`git diff --cached --raw --no-abbrev --no-renames HEAD` 的新 blob 不在主線可達物件 → 算獨有（依副檔名分程式／紀錄）；指令失敗 → keep。
@@ -75,3 +75,10 @@ verdict 一律 `keep`，原因寫進 `reason`（`borrowed objects from outside` 
 
 - `scripts/systemd/residue-scan-list.service` — oneshot，跑一次 `list`（`--borrow-root %h/projects`，`TimeoutStartSec=3600`）。
 - `scripts/systemd/residue-scan-list.timer` — 每天 23:40 觸發上面的 service。
+
+## 清單的使用中檢查(PM 裁定 2027-01-02,只用在 `list`)
+
+- 本帳號讀不到 cwd/fd 的行程,只有 `sshd-session`、`systemd --user`、`(sd-pam)`、`ssh-agent`(名字與命令列都符合,表在 `OWN_UNREADABLE_OK`)視為沒在用;命令列提到候選路徑仍算在用。
+- 其他本帳號讀不到的:記下 pid 與起始時間,其餘掃完後每 5 秒回頭看一次、最多 90 秒:已結束(pid 不在或起始時間變了)不算在用,變成可讀照常看 cwd/fd;90 秒後仍活著且讀不到 → 全部列維持判不出(keep),stderr 列出行程名、pid、存活時間。
+- 別帳號(非 root)行程:候選的某一層上層目錄是本帳號的 0700 時不計。
+- root 行程照原規則:只有 `--skip-unreadable-foreign-procs-under` 範圍內、閒置 24 小時的 git 目錄可豁免;`kind=dir` 維持判不出。

@@ -327,62 +327,149 @@ function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/p
 function addWithAncestors(set, p) {
   for (let d = p; !set.has(d); d = path.dirname(d)) { set.add(d); if (d === path.dirname(d)) break; }
 }
-// One /proc pass, same rules as liveProcessUse. Returns (target, gitDir) ->
-// { value } like liveProcessUse.
-function buildLiveIndex(procRoot = '/proc', skipForeignUnder = []) {
+// Own-account processes whose cwd/fd we can never read and which do not work in
+// any tree (PM ruling 2027-01-02, list only). Comm AND command line must match;
+// a command line that mentions the candidate path still means in use.
+const OWN_UNREADABLE_OK = [
+  // Privilege-separated login session: root-started, so non-dumpable for life.
+  { comm: 'sshd-session', argv: (a) => a.length === 1 && /^sshd-session: [a-z_][a-z0-9_-]*@(notty|pts\/\d+)$/.test(a[0]) },
+  // The account's service manager: non-dumpable, sits in / or HOME.
+  { comm: 'systemd', argv: (a) => a.length === 2 && a[0] === '/usr/lib/systemd/systemd' && a[1] === '--user' },
+  // PAM helper of that manager: holds the session open, opens no files of ours.
+  { comm: '(sd-pam)', argv: (a) => a.length === 1 && a[0] === '(sd-pam)' },
+  // Key agent: non-dumpable on purpose.
+  { comm: 'ssh-agent', argv: (a) => a[0] === '/usr/bin/ssh-agent' },
+];
+function ownUnreadableOk(base) {
+  try {
+    if (!isOwnProc(base)) return false;
+    const argv = argvOf(base);
+    return OWN_UNREADABLE_OK.some((r) => commIs(base, r.comm) && r.argv(argv));
+  } catch { return false; }
+}
+function hasRootUid(base) {
+  try {
+    const m = fs.readFileSync(path.join(base, 'status'), 'utf8').match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m);
+    return !m || m.slice(1, 5).map(Number).includes(0);
+  } catch { return true; }
+}
+// A parent directory that is ours and mode 0700 shuts other (non-root) accounts out.
+function underPrivateDir(real) {
+  for (let d = path.dirname(real); d !== path.dirname(d); d = path.dirname(d)) {
+    try { const st = fs.lstatSync(d); if (st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o777) === 0o700) return true; }
+    catch { return false; }
+  }
+  return false;
+}
+function procLabel(base, pid) {
+  try { return `${pid} ${fs.readFileSync(path.join(base, 'comm'), 'utf8').trim()}`; } catch { return `${pid} ?`; }
+}
+// Start time in clock ticks since boot (stat field 22); null when unreadable.
+function procStart(base) {
+  try {
+    const stat = fs.readFileSync(path.join(base, 'stat'), 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || null;
+  } catch { return null; }
+}
+function procAge(procRoot, start) {
+  try { return `${Math.round(parseFloat(fs.readFileSync(path.join(procRoot, 'uptime'), 'utf8')) - Number(start ?? NaN) / 100)}s`; }
+  catch { return 'unknown'; }
+}
+// One /proc pass. Returns (target, gitDir) -> { value } like liveProcessUse,
+// with .blocked (unreadable, so every candidate is unknown) and .rootProcs
+// (unreadable root processes: excused only by the skipForeignUnder rule).
+function buildLiveIndex(procRoot = '/proc', skipForeignUnder = [], { retryMs = 5000, retries = 18 } = {}) {
   const cache = new Map();
   const realOr = (v) => { let r = cache.get(v); if (r === undefined) { r = realOrResolve(v); cache.set(v, r); } return r; };
+  const blocked = []; const rootProcs = [];
   let entries;
-  try { entries = fs.readdirSync(procRoot); } catch { return () => ({ value: null }); }
-  const used = new Set(); const foreignUsed = new Set(); const texts = [];
+  try { entries = fs.readdirSync(procRoot); }
+  catch { return Object.assign(() => ({ value: null }), { blocked: [`${procRoot} unreadable`], rootProcs }); }
+  const used = new Set(); const texts = [];
+  // [root, other account]: paths they hold, and whether a probe came back unknown.
+  const rootSeen = { any: false, unknown: false, used: new Set(), texts: [] };
+  const otherSeen = { any: false, unknown: false, used: new Set(), texts: [] };
   const addLink = (set, link) => {
     const v = String(link);
     addWithAncestors(set, realOr(v));
     if (v.endsWith(' (deleted)')) addWithAncestors(set, realOr(v.slice(0, -' (deleted)'.length)));
   };
-  let incomplete = false; let needsForeign = false; let foreignUnknown = false; let hostView = null;
+  let hostView = null;
   const isHost = () => (hostView === null ? (hostView = isHostView(procRoot)) : hostView);
-  for (const e of entries) {
-    if (!/^\d+$/.test(e)) continue;
+  // One process. Returns false when it stays unreadable for a reason that a retry might clear.
+  const readProc = (e) => {
     const base = path.join(procRoot, e);
-    let probed = false;
+    let done = false; let bad = false;
     const excused = (err) => {
       if (err.code !== 'EACCES' || !isHost()) return false;
       if (e === '1') return isSystemdComm(base);
       if (isKernelThread(base)) return true;
       if (isOwnProc(base) && isDeadZombie(base, e)) return true;
-      if (!skipForeignUnder.length || !(isForeignProc(base) || isOwnResident(procRoot, base))) return false;
-      needsForeign = true;
-      if (!probed) {
-        probed = true;
+      if (ownUnreadableOk(base)) {
+        if (!done) { done = true; try { texts.push(argvOf(base).join('\0')); } catch { return false; } }
+        return true;
+      }
+      if (!isForeignProc(base)) return false;
+      const root = hasRootUid(base);
+      if (root && !skipForeignUnder.length) { if (!done) { done = true; rootSeen.any = true; rootSeen.unknown = true; rootProcs.push(procLabel(base, e)); } return true; }
+      if (!done) {
+        done = true;
+        const seen = root ? rootSeen : otherSeen;
+        seen.any = true;
+        if (root) rootProcs.push(procLabel(base, e));
         // foreignProbe with no target collects everything readable.
-        const seen = foreignProbe(base, [], (link) => { addLink(foreignUsed, link); return false; }, texts);
-        if (seen === 'unknown') foreignUnknown = true;
+        if (foreignProbe(base, [], (link) => { addLink(seen.used, link); return false; }, seen.texts) === 'unknown') seen.unknown = true;
       }
       return true;
     };
-    try { addLink(used, fs.readlinkSync(path.join(base, 'cwd'))); }
-    catch (err) { if (err && err.code !== 'ENOENT' && !excused(err)) { incomplete = true; continue; } }
-    let fds;
-    try { fds = fs.readdirSync(path.join(base, 'fd')); }
-    catch (err) { if (err && err.code !== 'ENOENT' && !excused(err)) incomplete = true; continue; }
-    if (fds.length > 256) incomplete = true;
+    const fail = (err) => { if (err && err.code !== 'ENOENT' && !excused(err)) bad = true; };
+    try { addLink(used, fs.readlinkSync(path.join(base, 'cwd'))); } catch (err) { fail(err); }
+    let fds = [];
+    try { fds = fs.readdirSync(path.join(base, 'fd')); } catch (err) { fail(err); }
+    if (fds.length > 256) bad = true;
     for (const fd of fds) {
       try { addLink(used, fs.readlinkSync(path.join(base, 'fd', fd))); }
-      catch (err) { if (err && err.code !== 'ENOENT') incomplete = true; }
+      // systemd --user lists its fds but denies the links: same table, same mention check.
+      catch (err) { if (err && err.code !== 'ENOENT' && !(ownUnreadableOk(base) && excused(err))) bad = true; }
     }
-  }
-  const mentioned = texts.join('\n');
-  const under = skipForeignUnder.map(realOrResolve);
-  return (target, gitDir = null) => {
-    const real = realOrResolve(target);
-    if (used.has(real)) return { value: true };
-    if (incomplete) return { value: null };
-    if (!needsForeign) return { value: false };
-    if (!gitDir || !foreignSkipEligible({ path: real, gitDir }, under, FOREIGN_MIN_IDLE_MIN)) return { value: null };
-    if (foreignUsed.has(real) || containsPathFollowed(mentioned, real) || containsPathFollowed(mentioned, path.resolve(target))) return { value: true };
-    return { value: foreignUnknown ? null : false };
+    return !bad;
   };
+  // Read every process once; the ones still unreadable are looked at again
+  // afterwards, every 5s for up to 90s (PM ruling 2027-01-02). Gone, or the pid
+  // now belongs to a later process = it holds nothing.
+  let pending = [];
+  for (const e of entries) {
+    if (/^\d+$/.test(e) && !readProc(e)) pending.push({ pid: e, start: procStart(path.join(procRoot, e)) });
+  }
+  const stillThere = ({ pid, start }) => {
+    const base = path.join(procRoot, pid);
+    try { fs.lstatSync(base); } catch (err) { if (err.code === 'ENOENT') return false; }
+    const now = procStart(base);
+    return start === null || now === null || now === start;
+  };
+  for (let i = 0; i < retries && pending.length; i++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryMs);
+    pending = pending.filter((p) => stillThere(p) && !readProc(p.pid) && stillThere(p));
+  }
+  for (const p of pending) blocked.push(`${procLabel(path.join(procRoot, p.pid), p.pid)} alive ${procAge(procRoot, p.start)}`);
+  for (const s of [rootSeen, otherSeen]) s.text = s.texts.join('\n');
+  const ownText = texts.join('\n');
+  const under = skipForeignUnder.map(realOrResolve);
+  const live = (target, gitDir = null) => {
+    const real = realOrResolve(target);
+    const forms = [real, path.resolve(target)];
+    const mentions = (text) => forms.some((t) => containsPathFollowed(text, t));
+    if (used.has(real) || mentions(ownText)) return { value: true };
+    for (const s of [rootSeen, otherSeen]) if (s.used.has(real) || mentions(s.text)) return { value: true };
+    if (blocked.length) return { value: null };
+    const needed = [];
+    if (rootSeen.any) needed.push(rootSeen);
+    if (otherSeen.any && !underPrivateDir(real)) needed.push(otherSeen);
+    if (!needed.length) return { value: false };
+    if (!gitDir || !foreignSkipEligible({ path: real, gitDir }, under, FOREIGN_MIN_IDLE_MIN)) return { value: null };
+    return { value: needed.some((s) => s.unknown) ? null : false };
+  };
+  return Object.assign(live, { blocked, rootProcs });
 }
 // candidate path -> 'yes' | 'unknown' | 'no'
 function borrowedIndex(candidates, probe) {
@@ -481,15 +568,14 @@ function discoverList(roots) {
   return [...gitCands, ...dirCands].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-// The set of object shas reachable from the mainline. Cached by
-// (git common dir, mainline sha): worktrees share their main checkout's
-// object store, so one rev-list --objects serves all of them.
+// The set of object shas reachable from the mainline. Cached by mainline sha:
+// a commit reaches the same objects in every clone that holds it (a shallow
+// clone reaches fewer, which only makes a verdict more careful), so the many
+// clones of one repo share one rev-list --objects.
 function reachableObjects(ctx, repo, ref) {
-  const commonR = gitNLTrim(repo, ['rev-parse', '--git-common-dir']);
   const shaR = gitNLTrim(repo, ['rev-parse', '--verify', '--quiet', ref]);
-  if (!commonR.ok || !commonR.stdout || !shaR.ok || !/^[0-9a-f]{40}$/.test(shaR.stdout)) return null;
-  const commonDir = path.isAbsolute(commonR.stdout) ? commonR.stdout : path.resolve(repo, commonR.stdout);
-  const key = `${commonDir}@${shaR.stdout}`;
+  if (!shaR.ok || !/^[0-9a-f]{40}$/.test(shaR.stdout)) return null;
+  const key = shaR.stdout;
   const hit = ctx.reachableCache.get(key);
   if (hit) return hit;
   const r = gitNLTrim(repo, ['rev-list', '--objects', ref]);
@@ -753,6 +839,8 @@ function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeign
   const live = buildLiveIndex(procRoot, skipForeignUnder);
   const sizeOf = sizeIndex(roots || []);
   progress('indexes built');
+  if (live.blocked.length) progress(`unreadable after retries, every row stays unknown: ${live.blocked.join(', ')}`);
+  if (live.rootProcs.length) progress(`${live.rootProcs.length} unreadable root processes: ${[...new Set(live.rootProcs.map((p) => p.replace(/^\d+ /, '')))].join(', ')}`);
   const ctx = { live, holdsCand, borrowed, reachableCache: new Map() };
   const rows = []; let skipped = 0; let done = 0;
   for (const cand of candidates) {

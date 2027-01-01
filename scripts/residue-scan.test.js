@@ -970,12 +970,85 @@ test('buildLiveIndex: agrees with liveProcessUse for an idle tree and a used one
   const { scope, tree, gitDir } = oldForeignTree('res-6');
   const fake = residentFake('54');
   writeOwnProc(fake, '54', { ppid: '50', comm: 'sleep', cmdline: '/bin/sleep\0' + '30\0' });
-  const both = (skip) => [liveProcessUse(tree, fake, { gitDir, skipForeignUnder: skip }).value, buildLiveIndex(fake, skip)(tree, gitDir).value];
+  const both = (skip) => [liveProcessUse(tree, fake, { gitDir, skipForeignUnder: skip }).value, buildLiveIndex(fake, skip, { retryMs: 5 })(tree, gitDir).value];
   withProcDenials(fake, { '54': 'EACCES' }, { '54': 'EACCES' }, () => assert.deepEqual(both([scope]), [null, null]));
   assert.deepEqual(both([scope]), [false, false]);
   fs.rmSync(path.join(fake, '54', 'cwd'), { force: true });
   fs.symlinkSync(tree, path.join(fake, '54', 'cwd'));
   assert.deepEqual(both([scope]), [true, true]);
+});
+
+// Index tests (PM ruling 2027-01-02). `priv` makes the scope a 0700 parent.
+function indexValue(name, setup, { mode = 0o755, deny = true, mention = false } = {}) {
+  const { scope, tree } = oldForeignTree(name);
+  fs.chmodSync(scope, mode);
+  const fake = makeFakeProc(hostOpts());
+  setup(fake, mention ? tree : '');
+  const denied = deny ? { '70': 'EACCES' } : {};
+  let out;
+  // The sandbox and TMPDIR are 0700 themselves: show every parent but `scope` as 0755.
+  const orig = fs.lstatSync;
+  fs.lstatSync = function (p, ...rest) {
+    const st = orig.call(this, p, ...rest);
+    if (String(p) !== scope && st.isDirectory()) st.mode |= 0o055;
+    return st;
+  };
+  try { withProcDenials(fake, denied, denied, () => { out = buildLiveIndex(fake, [], { retryMs: 5 })(tree).value; }); }
+  finally { fs.lstatSync = orig; }
+  return out;
+}
+const ownProc = (comm, argv) => (fake, tree) => writeOwnProc(fake, '70', { ppid: '1', comm, cmdline: [...argv, ...(tree ? [tree] : [])].join('\0') + '\0' });
+
+test('index: the four own unreadable residents are not in use; a path on the command line is', () => {
+  const four = [['sshd-session', ['sshd-session: someone@notty']], ['systemd', ['/usr/lib/systemd/systemd', '--user']],
+    ['(sd-pam)', ['(sd-pam)']], ['ssh-agent', ['/usr/bin/ssh-agent', '-D']]];
+  four.forEach(([comm, argv], i) => assert.equal(indexValue('own-' + i, ownProc(comm, argv)), false, comm));
+  assert.equal(indexValue('own-mention', ownProc('ssh-agent', ['/usr/bin/ssh-agent', '-a']), { mention: true }), true);
+  assert.equal(indexValue('own-argv', ownProc('ssh-agent', ['/tmp/ssh-agent'])), null);
+});
+
+test('index: bash that stays unreadable keeps; one that clears on retry is read', () => {
+  assert.equal(indexValue('bash-1', ownProc('bash', ['bash'])), null);
+  const { tree } = oldForeignTree('bash-2');
+  const fake = makeFakeProc(hostOpts());
+  ownProc('bash', ['bash'])(fake, '');
+  const orig = fs.readdirSync; let n = 0;
+  fs.readdirSync = function (p, ...rest) {
+    if (String(p) === path.join(fake, '70', 'fd') && n++ === 0) { const e = new Error('denied'); e.code = 'EACCES'; throw e; }
+    return orig.call(this, p, ...rest);
+  };
+  try { assert.equal(buildLiveIndex(fake, [], { retryMs: 5 })(tree).value, false); } finally { fs.readdirSync = orig; }
+});
+
+test('index: an unreadable process is revisited: ended = not in use, readable = judged, else keep', () => {
+  const run = (name, after) => {
+    const { tree } = oldForeignTree(name);
+    const fake = makeFakeProc(hostOpts());
+    ownProc('bash', ['bash'])(fake, '');
+    const orig = fs.readdirSync; let n = 0;
+    fs.readdirSync = function (p, ...rest) {
+      if (String(p) === path.join(fake, '70', 'fd') && after(n++, fake, tree)) { const e = new Error('denied'); e.code = 'EACCES'; throw e; }
+      return orig.call(this, p, ...rest);
+    };
+    try { const live = buildLiveIndex(fake, [], { retryMs: 1 }); return [live(tree).value, live.blocked]; }
+    finally { fs.readdirSync = orig; }
+  };
+  assert.deepEqual(run('rv-end', (i, fake) => { fs.rmSync(path.join(fake, '70'), { recursive: true, force: true }); return true; })[0], false);
+  assert.deepEqual(run('rv-read', (i, fake, tree) => {
+    if (i < 5) return true;
+    if (i === 5) fs.symlinkSync(tree, path.join(fake, '70', 'fd', '3'));
+    return false;
+  })[0], true);
+  const [value, blocked] = run('rv-stuck', () => true);
+  assert.equal(value, null);
+  assert.match(blocked.join(), /^70 bash alive /);
+});
+
+test('index: another account is ignored only under our 0700 parent; root is not', () => {
+  const other = (uid) => (fake) => writeProcMeta(fake, '70', { stat: PROC_STAT, status: `Name:\tx\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`, cmdline: 'x\0' });
+  assert.equal(indexValue('oth-1', other(OTHER), { mode: 0o700 }), false);
+  assert.equal(indexValue('oth-2', other(OTHER), { mode: 0o755 }), null);
+  assert.equal(indexValue('oth-3', other(0), { mode: 0o700 }), null);
 });
 
 test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {

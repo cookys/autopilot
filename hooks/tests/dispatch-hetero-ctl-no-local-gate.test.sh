@@ -441,7 +441,9 @@ unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 export FAKE_FLEET_WHOAMI_COURIER="test-ctl"
 export FLEET_BIN="$FAKE_FLEET"
 export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
-run_case ctl-gate-whoami-ctl --gate-host "testns/build/lane--claude"
+# The lease progress emitter also asks whoami; with a session id it asks by --session, so only
+# the ctl-detection ask is left to count.
+CLAUDE_CODE_SESSION_ID=ctl-gate-test run_case ctl-gate-whoami-ctl --gate-host "testns/build/lane--claude"
 assert_eq "$EXIT" "0" "whoami -ctl courier exits 0"
 assert_eq "$(count_lines "$BATS_COUNT")" "0" "whoami -ctl: local bats count is 0"
 assert_eq "$(count_lines "$XARGS_COUNT")" "0" "whoami -ctl: local xargs count is 0"

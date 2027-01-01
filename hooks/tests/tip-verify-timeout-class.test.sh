@@ -282,7 +282,10 @@ git -C "$TR_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "s
 # The branch the fake rail "delivers": review reads the tip, tests check it out,
 # and merge merges it — so it must be a real ref on a real commit.
 git -C "$TR_REPO" -c user.email=t@t -c user.name=t checkout -q -b feat/tv
-git -C "$TR_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "delivered work"
+# ticket-run refuses to review an empty diff, so the delivered commit carries a file.
+echo delivered > "$TR_REPO/delivered.txt"
+git -C "$TR_REPO" add delivered.txt
+git -C "$TR_REPO" -c user.email=t@t -c user.name=t commit -q -m "delivered work"
 TR_TIP="$(git -C "$TR_REPO" rev-parse HEAD)"
 git -C "$TR_REPO" checkout -q develop
 TR_BASE="$(git -C "$TR_REPO" rev-parse develop)"
@@ -325,7 +328,8 @@ TR_STATE="$TEST_TMP/ticket-run-out.json"
 run_ticket() {
   rm -f "$TR_STATE"
   EXIT=0
-  OUT="$(TICKET_RUN_HETERO="$FAKE_RAIL" TICKET_RUN_REVIEW="$REVIEW_STUB" \
+  # lib.sh points FLEET_BIN at a missing binary; a given ticket version skips the task show ask.
+  OUT="$(AUTOPILOT_TICKET_VERSION=v1 TICKET_RUN_HETERO="$FAKE_RAIL" TICKET_RUN_REVIEW="$REVIEW_STUB" \
     TICKET_RUN_SUITES="$SUITES_STUB" FAKE_RAIL_JSON="$1" FAKE_RAIL_RC="${2:-0}" \
     bash "$REPO_ROOT/scripts/ticket-run.sh" --brief "$PROMPT_PLAIN" \
       --fleet-task 01ARZ3NDEKTSV4RRFFQ69G5FAV --branch feat/tv --base "$TR_BASE" \

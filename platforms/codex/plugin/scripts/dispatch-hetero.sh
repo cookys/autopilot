@@ -3704,20 +3704,44 @@ emit() { # status commit files ins del worktree error
     post_email="$(git -C "$IDENTITY_REPO_ROOT" config --local user.email 2>/dev/null || true)"
     if [ "$post_name" != "$IDENTITY_PRE_NAME" ] || [ "$post_email" != "$IDENTITY_PRE_EMAIL" ]; then
       IDENTITY_DRIFT=1
+      # A placeholder pre-run email that was corrected while the run was in flight must not be
+      # written back over the fix.
+      # shellcheck source=lib/test-identity.sh
+      [ -r "$SELF_DIR/lib/test-identity.sh" ] && . "$SELF_DIR/lib/test-identity.sh"
+      # Email and name are judged separately. "Effective" email: someone may fix a bogus local
+      # value by unsetting it, so the inherited real one counts as the correction.
+      local eff_email="$post_email" keep_email=0 keep_name=0
+      [ -n "$eff_email" ] || eff_email="$(git -C "$IDENTITY_REPO_ROOT" config user.email 2>/dev/null || true)"
+      if declare -F is_test_identity_email >/dev/null \
+         && [ -n "$IDENTITY_PRE_EMAIL" ] && [ -n "$eff_email" ] \
+         && is_test_identity_email "$IDENTITY_PRE_EMAIL" \
+         && ! is_test_identity_email "$eff_email"; then
+        keep_email=1
+        # Names have no placeholder list; only a name that is just the placeholder address's
+        # local part (t <t@t>) counts as a placeholder. Any other pre-run name is restored.
+        local pre_local="${IDENTITY_PRE_EMAIL%@*}"
+        [ "${IDENTITY_PRE_NAME,,}" = "${pre_local,,}" ] && keep_name=1
+        echo "WARNING: identity drift detected — the pre-run email was a placeholder; left the current email in place" >&2
+      fi
       # Explicit if/else — never fall through to --unset when a non-empty set fails.
-      if [ -n "$IDENTITY_PRE_NAME" ]; then
-        git -C "$IDENTITY_REPO_ROOT" config --local user.name "$IDENTITY_PRE_NAME" \
-          || echo "WARNING: identity restore failed — could not set local user.name" >&2
-      else
-        git -C "$IDENTITY_REPO_ROOT" config --local --unset user.name 2>/dev/null || true
+      if [ "$keep_name" = 0 ] && [ "$post_name" != "$IDENTITY_PRE_NAME" ]; then
+        if [ -n "$IDENTITY_PRE_NAME" ]; then
+          git -C "$IDENTITY_REPO_ROOT" config --local user.name "$IDENTITY_PRE_NAME" \
+            || echo "WARNING: identity restore failed — could not set local user.name" >&2
+        else
+          git -C "$IDENTITY_REPO_ROOT" config --local --unset user.name 2>/dev/null || true
+        fi
+        echo "WARNING: identity drift detected — worker changed the consuming repo's git identity; restored the original user.name" >&2
       fi
-      if [ -n "$IDENTITY_PRE_EMAIL" ]; then
-        git -C "$IDENTITY_REPO_ROOT" config --local user.email "$IDENTITY_PRE_EMAIL" \
-          || echo "WARNING: identity restore failed — could not set local user.email" >&2
-      else
-        git -C "$IDENTITY_REPO_ROOT" config --local --unset user.email 2>/dev/null || true
+      if [ "$keep_email" = 0 ] && [ "$post_email" != "$IDENTITY_PRE_EMAIL" ]; then
+        if [ -n "$IDENTITY_PRE_EMAIL" ]; then
+          git -C "$IDENTITY_REPO_ROOT" config --local user.email "$IDENTITY_PRE_EMAIL" \
+            || echo "WARNING: identity restore failed — could not set local user.email" >&2
+        else
+          git -C "$IDENTITY_REPO_ROOT" config --local --unset user.email 2>/dev/null || true
+        fi
+        echo "WARNING: identity drift detected — worker changed the consuming repo's git identity; restored the original user.email" >&2
       fi
-      echo "WARNING: identity drift detected — worker changed the consuming repo's git identity; restored the original values" >&2
     fi
     # Denylist rail (hooksPath, credential.*, remote urls, …). Same shared .git/config.
     # Re-source so a detached child, which serializes emit but not every helper, still has it.

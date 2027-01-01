@@ -170,8 +170,11 @@ function hasFile(text, repo, base) {
   }
   return false;
 }
+// The stop list and the local-destination judgment live in lib/route-table; this only asks it.
+const cloudStop = e => require('./lib/route-table').cloudStopReason(e);
 function engineList() {
   // One entry per name; a row switched off in the table is refused by resolveEngine, so it is not listed.
+  // A cloud-stopped one stays listed, marked and last, so that nobody picks it without seeing why not.
   const engines = routing.implementerEngines();
   const off = new Set();
   for (const [name, row] of Object.entries(engines)) {
@@ -180,7 +183,9 @@ function engineList() {
     for (const alias of row.aliases || []) off.add(alias);
   }
   const names = new Set([...Object.keys(engines), ...Object.values(endpoints).flatMap(e => [...(e.models || []), ...(e.aliases || [])])].filter(name => !off.has(name)));
-  return `${[...names].join('、')}、gpt-*、runner:model`;
+  const stopped = name => { try { return Boolean(cloudStop(resolveEngine(name))); } catch { return false; } };
+  const listed = [...names].filter(name => !stopped(name)), last = [...names].filter(stopped).map(name => `${name}（停派中）`);
+  return [...listed, 'gpt-*', 'runner:model', ...last].join('、');
 }
 function resolveEngine(name) {
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
@@ -572,8 +577,12 @@ async function main() {
       catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
     }
     rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
+    // A cloud-stopped engine is never a default or a switch target. One the caller named with
+    // --engine is still handed to the rail, which refuses it with its own reason.
+    let named = ''; if (o.engine) { const e = resolveEngine(o.engine); named = `${e.runner}:${e.model}`; }
+    const usable = e => { const reason = cloudStop(e); if (!reason) return true; console.log(`警告：${e.name} ${reason}`); return `${e.runner}:${e.model}` === named; };
     // Table engines still pass the same data-class filter and availability probe as the chain.
-    engines = distinct(resolved).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
+    engines = distinct(resolved).filter(usable).filter(e => { const reason = cnLimitReason(e, { cwd: repo, code: isCodeBrief(text) }); if (reason) { console.log(`警告：${e.name} 不派：${reason}`); return false; } return true; }).filter(probe);
   } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
   if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
   if (await sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');

@@ -666,3 +666,21 @@ test('--help names the brief requirements and lists each engine once', t => {
   const names = line.slice('可用引擎：'.length).split('、');
   assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
 });
+// A cloud-stopped engine stays in the list (marked, last) and the entry never switches to it by itself.
+test('a cloud-stopped engine is marked in the list and is never an automatic choice', t => {
+  const f = fixture(t, ['engine_unavailable', 'committed']);
+  pinRoster(f);
+  const table = JSON.parse(fs.readFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, 'utf8'));
+  table.implementer_order.tiers = [{ seats: [{ key: '[REDACTED]', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }, { key: '[REDACTED]', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  const help = spawnSync(process.execPath, [entry, '--help'], { env: f.env, encoding: 'utf8', timeout: 15000 });
+  const names = help.stdout.split('\n').find(l => l.startsWith('可用引擎：')).slice('可用引擎：'.length).split('、');
+  const marked = names.filter(n => n.endsWith('（停派中）'));
+  assert.ok(marked.includes('opencode-deepseek-v4.1-flash（停派中）'), help.stdout);
+  assert.deepEqual(names.slice(-marked.length), marked, 'stopped engines come last');
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.calls().length, 2, r.stdout);
+  assert.ok(!f.calls().some(c => /--runner opencode/.test(c)), f.calls().join('\n'));
+  assert.match(r.stdout, /雲端停派：opencode/);
+});

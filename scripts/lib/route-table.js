@@ -24,7 +24,7 @@
 //   2. default — defaults[role] non-empty (after engine validation), source 'default'.
 //   3. fallback — engines []; note begins with one fixed word: 讀不到 (file missing, over 256KB, bad JSON,
 //      schema not route.v1, any exception), 過期 (for this role and this seat only overrides whose until has
-//      passed), 沒設定 (anything else).
+//      passed; carries the most recently expired row's id/until/reason), 沒設定 (anything else).
 //
 // Engine validation (both override and default lists): { any: […] } flattens in order (nested any too); an engine
 // whose runner or model is not a non-empty string, holds a character outside [A-Za-z0-9._/:@-], or starts with "-"
@@ -225,7 +225,19 @@ function lookup(role, { env = process.env, now = Date.now(), seat, whoami } = {}
       return { engines, source: 'default', id: null, until: null, reason: null, note: null, skipped };
     }
     const allExpired = mine.length > 0 && mine.every((r) => Number.isFinite(r.until) && r.until <= now);
-    return { engines: [], source: 'fallback', id: null, until: null, reason: null, note: allExpired ? '過期' : '沒設定' };
+    if (allExpired) {
+      // The most recently expired row (largest until, then largest at) names the
+      // override that lapsed, so describe() can print the same id/until/reason
+      // shape as an in-window override instead of a bare 過期.
+      const latest = mine.reduce((best, r) => {
+        if (!best) return r;
+        const at = Number.isFinite(r.at) ? r.at : 0;
+        const bestAt = Number.isFinite(best.at) ? best.at : 0;
+        return r.until > best.until || (r.until === best.until && at > bestAt) ? r : best;
+      }, null);
+      return { engines: [], source: 'fallback', id: latest.id ?? null, until: latest.until ?? null, reason: latest.reason ?? null, note: '過期' };
+    }
+    return { engines: [], source: 'fallback', id: null, until: null, reason: null, note: '沒設定' };
   } catch {
     return { engines: [], source: 'fallback', id: null, until: null, reason: null, note: '讀不到' };
   }
@@ -248,6 +260,9 @@ function describe(result) {
     return `模型來源=表（暫時改派 ${id}，到 ${until}，${cleanReason(r.reason)}）${skip}`;
   }
   if (r.source === 'default') return `模型來源=表（預設）${skip}`;
+  if (r.note === '過期' && r.id != null && Number.isFinite(r.until)) {
+    return `模型來源=備援（改派 ${r.id} 已過期，到 ${new Date(r.until).toISOString()}，${cleanReason(r.reason)}）`;
+  }
   return `模型來源=備援（${isStr(r.note) || '沒設定'}）`;
 }
 

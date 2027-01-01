@@ -91,7 +91,13 @@ test('fallback: 沒設定 / 過期 / 讀不到', () => {
     writeTable(d, table({}, [row({ from: 0, until: 500 }), row({ id: 'future', from: 3000, until: 4000 })]));
     const env = envFor(d);
     assert.ok(R.lookup(ROLE, { env, now: 1000 }).note.startsWith('沒設定'));
-    assert.ok(R.lookup(ROLE, { env, now: 10000 }).note.startsWith('過期'));
+    const expired = R.lookup(ROLE, { env, now: 10000 });
+    assert.ok(expired.note.startsWith('過期'));
+    // All rows lapsed: the most recently expired row (largest until) names the lapse.
+    assert.strictEqual(expired.id, 'future');
+    assert.strictEqual(expired.until, 4000);
+    assert.strictEqual(expired.reason, 'r1');
+    assert.strictEqual(R.describe(expired), `模型來源=備援（改派 future 已過期，到 ${new Date(4000).toISOString()}，r1）`);
   }
   // 讀不到: no file
   {
@@ -195,6 +201,17 @@ test('seat from member name: whoami consulted only when the name is addressed', 
 test('describe lines', () => {
   assert.strictEqual(R.describe({ source: 'default' }), '模型來源=表（預設）');
   assert.strictEqual(R.describe({ source: 'fallback', note: '過期' }), '模型來源=備援（過期）');
+  assert.strictEqual(
+    R.describe({ source: 'fallback', note: '過期', id: 'ovOld', until: 2000, reason: '換了' }),
+    `模型來源=備援（改派 ovOld 已過期，到 ${new Date(2000).toISOString()}，換了）`);
+  // Tie on until: the larger at wins.
+  {
+    const d = stateHome();
+    writeTable(d, table({}, [row({ id: 'low-at', until: 500, at: 1 }), row({ id: 'high-at', until: 500, at: 9 })]));
+    const r = R.lookup(ROLE, { env: envFor(d), now: 1000 });
+    assert.strictEqual(r.id, 'high-at');
+    assert.strictEqual(r.until, 500);
+  }
   const d = stateHome();
   const reason = `a\nb\u0001c` + 'x'.repeat(200);
   writeTable(d, table({}, [row({ id: 'ovX', until: 2000, reason })]));

@@ -100,7 +100,7 @@ test('expired override: original seat, fallback note', t => {
   const field = f.run(['--field', 'reviewer_engine']);
   assert.equal(field.status, 0, field.stderr);
   assert.equal(field.stdout.trim(), 'gpt-5.5');
-  assert.match(field.stderr, /模型來源=備援（過期）/);
+  assert.match(field.stderr, /模型來源=備援（改派 rev-1 已過期，到 \S+，hub 要換）/);
 });
 
 test('a stopped engine (kimi) is never chosen; next eligible engine wins', t => {

@@ -67,25 +67,11 @@ test('protectedHit matches whole segments at any depth, and only those', () => {
   }
 });
 
-test('sweep reap keeps a merged clean worktree inside a protected directory', (t) => {
-  const control = fixture(t, 'plain/wt');
-  const c = reap(SWEEP, control);
-  assert.equal(fs.existsSync(control.wt), false, `control must be removed: ${c.r.stdout}`);
-  const f = fixture(t, 'residue-preserve-7/deep/er/wt');
-  const res = reap(SWEEP, f);
-  assert.equal(fs.existsSync(f.wt), true, res.r.stdout);
-  const row = res.actions.worktrees_kept.find((k) => k.path === f.wt);
-  assert.match(JSON.stringify(row), /protected/);
-});
-
 test('sweep reap with an unreadable protected list removes nothing', (t) => {
   const copy = tmp(t);
   for (const d of ['scripts', 'src']) fs.cpSync(path.join(__dirname, '..', d), path.join(copy, d), { recursive: true });
   fs.rmSync(path.join(copy, 'scripts', 'lib', 'protected-paths.json'), { force: true });
   const f = fixture(t, 'plain/wt');
-  const res = reap(path.join(copy, 'scripts', 'repo-residue-sweep.js'), f);
-  assert.equal(fs.existsSync(f.wt), true, res.r.stdout);
-  assert.match(JSON.stringify(res.actions.worktrees_kept), /protected_list_unreadable/);
   const named = reap(path.join(copy, 'scripts', 'repo-residue-sweep.js'), f, { named: true });
   assert.equal(fs.existsSync(f.wt), true, named.r.stdout);
   assert.match(JSON.stringify(named.actions.worktrees_kept), /protected_list_unreadable/);

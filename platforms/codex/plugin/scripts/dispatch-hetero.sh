@@ -1380,20 +1380,6 @@ codex_notes_copyback() {
   [ -n "$_dst" ] && export AUTOPILOT_EVIDENCE_NOTES="$_dst"
   return "$_rc"
 }
-# Which ref the end-of-run residue sweep measures integration against. `integ` arrives already
-# stripped of its origin/ or refs/heads/ prefix. A hetero clone's LOCAL integration branch can sit
-# behind origin/<integ>: a branch merged from another host only lands on origin/<integ>, so measuring
-# against the stale local tip calls already-merged worktrees unintegrated, and the 24 h recent-activity
-# guard then keeps every one of them (fleet's clone had 128). Prefer the fetched remote-tracking tip
-# when it exists; fall back to the bare branch name. No fetch is performed here.
-_end_sweep_integration_ref() {
-  local repo="$1" integ="$2"
-  if git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$integ" >/dev/null 2>&1; then
-    printf 'origin/%s' "$integ"
-  else
-    printf '%s' "$integ"
-  fi
-}
 # closeout() writes the per-run residue record and applies the outcome table.
 # The process that owns the worktree runs it (inline, or detached_main). A parent
 # that already transferred the worktree skips. A second call is a no-op.
@@ -1494,20 +1480,17 @@ dispatch_residue_closeout() {
   if [ -n "${WT_RUN_ID:-}" ]; then
     _wt_reg_closeout || true
   fi
-  # List-only residue sweep (sweeplist1): automatic time-points never delete.
-  # The shared helper runs `repo-residue-sweep.js reap --auto --dry-run --json`,
-  # throttles to once per repo per 10 minutes, and appends one line to the
-  # state dir's residue-would-remove.jsonl. No auto_reap gate (it deletes
-  # nothing) and no dispatch-residue reclaim child. Background, ticket fds
-  # closed, 120 s cap, exit code unaffected.
-  if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
-    local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
-    echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
+  # List-only residue listing (sweeplist1): automatic time-points never delete. Only this
+  # dispatch's own worktree is listed, into <state dir>/residue-dispatch-list.tsv (never the
+  # nightly latest.tsv). Background, ticket fds closed, 120 s cap, exit code unaffected.
+  local list_dir="${OUTCOME_WT:-${WT:-}}"
+  if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ] && [ -d "$list_dir" ]; then
     (
       [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
       [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-      exec setsid timeout 120 node "$SELF_DIR/residue-list-only.js" --repo "$repo" \
-        --integration-ref "$sweep_integ"
+      state="$(node -p 'require(process.argv[1]).stateDir()' "$SELF_DIR/lib/state-dir.js")" || exit 0
+      exec setsid timeout 120 node "$SELF_DIR/residue-scan.js" list --root "$list_dir" \
+        --out "$state/residue-dispatch-list.tsv"
     ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
     true
   fi
@@ -25074,7 +25057,7 @@ dispatch_detached_run() {
     # Same class for the local/cc-shim child (fleet 01M9P56FG0XV72KH8MPW7R43WS): the worker spawn,
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
-    declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
+    declare -f note_first_gateway_request _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
     # run_agent's own callees that only run inside the detached child (Fleet-Task
     # 01MAKQK7M6B8X0KF897WM3HM6Q): without codex_notes_copyback the codex arm's
     # `codex_notes_copyback || AGENT_EXIT=1` turns every clean background commit into

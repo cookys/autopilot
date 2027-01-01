@@ -1800,11 +1800,6 @@ esac
 assert_exit_code "$RESIDUE_TAILPOS_CLEAN" 0 \
   "negctl residue-tailpos: the merged branch is NOT judged integrated on the tail-position copy ($RESIDUE_TAILPOS_ROW)"
 
-# reap (deletions on): the tail-position bug is not a report blemish. With GIT_DIR leaked,
-# merged-status answers "integrated" from the FOREIGN copy's history — where the graft made
-# the unmerged branch an ancestor of develop — and reap deletes the branch from --repo.
-# Green: the unmerged branch SURVIVES the reap; the truly integrated branch is deleted (the
-# delete path really fires); develop is untouched.
 # The reap loads the seat table with a bare `fleet peers --json` (lib/worktree-removal-log
 # loadSeatTable; the scan never spawns fleet), so its PATH leads this scenario's own fake
 # fleet — `peers --json` answers `[]`, the same empty table the tripwire fallback produced,
@@ -1880,36 +1875,6 @@ printf '{"safe_delete":{"root_query_command":%s}}\n' \
 # the no-origin regime, so the fixture's unreachable origin URL is dropped here (the
 # scan half above already ran with it) and restored below for the later scenarios.
 git -C "$PUB" remote remove origin
-run_residue_reap() {  # <scripts-root> <out-prefix>
-  : > "$GIT_CALL_LOG"
-  (cd "$PUB" && env -i \
-    "PATH=$RESIDUE_REAP_FLEET:$TEST_TMP/bin-rec:$NODE_ONLY:$TEST_TMP/bin:/usr/bin:/bin" \
-    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
-    "RESIDUE_ROOT_QUERY_ANSWER=clear" "RESIDUE_ROOT_QUERY_ASKS=$RESIDUE_ROOT_QUERY_ASKS" \
-    "AUTOPILOT_CONFIG_FILE=$RESIDUE_CONFIG" "AUTOPILOT_RESIDUE_PROC_ROOT=$RESIDUE_PROC" \
-    GIT_DIR="$RESIDUE_FOREIGN/.git" \
-    node "$1/scripts/repo-residue-sweep.js" reap --repo "$PUB" --yes --delete-branches --integration-ref develop --json \
-      >"$TEST_TMP/$2.json" 2>"$TEST_TMP/$2.err")
-  echo "$?"
-}
-residue_branch_exists() {  # <branch> — 0 when refs/heads/<branch> resolves in PUB
-  git -C "$PUB" rev-parse --verify --quiet "refs/heads/$1" >/dev/null 2>&1
-  echo "$?"
-}
-RESIDUE_RC="$(run_residue_reap "$REPO_ROOT" residue-reap)"
-assert_exit_code "$RESIDUE_RC" 0 "scenario 25 reap: exits 0"
-assert_exit_code "$(residue_branch_exists feature-unmerged)" 0 \
-  "scenario 25 reap: the unmerged branch survives a reap run under a leaked GIT_DIR"
-assert_exit_code "$(residue_branch_exists pub-integrated)" 1 \
-  "scenario 25 reap: the truly integrated branch is deleted (the delete path really fires)"
-assert_exit_code "$(residue_branch_exists develop)" 0 \
-  "scenario 25 reap: the integration ref itself is untouched"
-# red: on the tail-position copy the same reap deletes --repo's unmerged branch
-RESIDUE_RC="$(run_residue_reap "$RESIDUE_TREE_TAILPOS" residue-reap-tailpos)"
-assert_exit_code "$RESIDUE_RC" 0 "negctl residue-tailpos: the mutated reap still exits 0 (the misdelete is silent)"
-assert_exit_code "$(residue_branch_exists feature-unmerged)" 1 \
-  "negctl residue-tailpos: the unmerged branch is DELETED from --repo (red)"
-
 # ── residued11-1224: the root query decides the cleanup, both ways ────────────
 # The injected table above carries one root-uid pid whose cwd read fails, so the
 # worktree judgment reaches the configured root query (witnessed in

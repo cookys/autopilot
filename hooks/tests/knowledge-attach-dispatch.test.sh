@@ -80,6 +80,8 @@
 # The sealed fixture repins TMPDIR before TEST_tmp allocation and provides the fake bwrap
 # the --runner local case needs (real bwrap cannot start inside this sandbox).
 . "$(dirname "$0")/lib/sealed-fixture.sh"
+# Never the real library (lib/knowledge-library.js runs `fleet library`).
+export FLEET_LIBRARY_STORE="${TMPDIR:-/tmp}/kl-no-library.$$.jsonl" FLEET_LIBRARY_NO_HUB=1
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels

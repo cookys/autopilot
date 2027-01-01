@@ -96,7 +96,7 @@ host_auth="$HOST_AUTH_PATH"
   echo "EXECUTED=1"
   echo "HOME=\$HOME"
   if [ -n "\$prompt" ]; then echo "PROMPT_OK=1"; else echo "PROMPT_OK=0"; fi
-  if printf '%s' "\$prompt" | grep -q -- "$HOST_PROMPT_MARKER"; then echo "PROMPT_HOST_MARKER=1"; else echo "PROMPT_HOST_MARKER=0"; fi
+  if grep -q -- "$HOST_PROMPT_MARKER" <<<"\$prompt"; then echo "PROMPT_HOST_MARKER=1"; else echo "PROMPT_HOST_MARKER=0"; fi
   if git -C "\${dir:-.}" status --short >/dev/null 2>&1; then echo "GIT_STATUS_OK=1"; else echo "GIT_STATUS_OK=0"; fi
   if git -C "\${dir:-.}" diff --stat >/dev/null 2>&1; then echo "GIT_DIFF_OK=1"; else echo "GIT_DIFF_OK=0"; fi
   echo "GIT_LOG_N=\$(git -C "\${dir:-.}" log --oneline 2>/dev/null | wc -l | tr -d ' ')"
@@ -596,7 +596,7 @@ run_rail_retain "$MUT3" "$TMPDIR_BRANCH" "$TMPDIR_MARK_STUB" "$TMPDIR_WT/.local/
   --base "$TMPDIR_WT_HEAD" --reuse-worktree "$TMPDIR_WT" --expected-worktree-instance "$TMPDIR_WT_INSTANCE"
 MUT3_REPORT="$TMPDIR_WT/.local/state/ocseal-tmpdir-report.txt"
 if [ -f "$MUT3_REPORT" ] && grep -q '^MARKER_FOUND=1$' "$MUT3_REPORT" 2>/dev/null \
-   && printf '%s' "$OUT" | grep -q 'opencode seal proxy failed'; then
+   && grep -q 'opencode seal proxy failed' <<<"$OUT"; then
   assert_eq "0" "0" "negative control 3 state dir under SANDBOX_TMP forges the fault marker (red)"
 else
   fail "negative control 3 did not go red (report $(cat "$MUT3_REPORT" 2>/dev/null | head -c 200); out $(printf '%s' "$OUT" | head -c 300))"
@@ -700,8 +700,8 @@ fi
 run_rail "$MUT4" feat/oc-mut4
 assert_eq "$RC" "0" "negative control 4 dispatcher exits 0 (error output: $(seal_error_tail))"
 MUT4_DIRS="$(seal_dir_residue)"
-if printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-state-' \
-   && printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-sock-'; then
+if grep -q '^dispatch-hetero-ocseal-state-' <<<"$MUT4_DIRS" \
+   && grep -q '^dispatch-hetero-ocseal-sock-' <<<"$MUT4_DIRS"; then
   assert_eq "0" "0" "negative control 4 disabled cleanup leaves socket/state dirs (red)"
 else
   fail "negative control 4 did not leave detectable dirs (dirs=$(printf '%s' "$MUT4_DIRS" | tr '\n' ' '))"

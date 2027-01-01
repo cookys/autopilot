@@ -32,6 +32,12 @@
 #            so a TMP copy dies on the missing lib instead of isolating the marker class. Each
 #            mutant run is asserted to have produced a row (exit 0 and nonempty output), so a
 #            broken mutant can never masquerade as a green control.
+#   round timing (Fleet-Task 01MB58K12S937TQMT7EEJVBPC7): the scan child prints exactly one
+#            `refill-sweep: round done total=… lists=… stale_locks=… recovery=… seats=… other=…
+#            started=…` line per round on stderr. A normal round carries all five segments and
+#            they add up to total; --dry-run reports it too; a failed list read still reports it
+#            and leaves the exit code alone; the process that only found the lock held runs no
+#            scan and prints nothing.
 # 流水線執行負對照。
 . "$(dirname "$0")/lib.sh"
 
@@ -118,7 +124,7 @@ const fs = require('fs');
 process.stdout.write(fs.readFileSync(process.env.FAKE_DIR + '/board', 'utf8'));
 BOARD
 export REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js"
-printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
+printf '%s\n' '{"gateway":{"ok":true,"total_in_use":0},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0},{"seat":"ns/box/beta","gw_in_flight":0}]}' > "$FAKE_DIR/board"
 cat > "$FAKE_DIR/check.js" <<'CHECK'
 process.exit(0);
 CHECK
@@ -352,8 +358,8 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$js
 #   gw-a: 20 free, 20 queued -> 20 start (beyond the retired default 8; RED on the base, where
 #         the cap is 8 and only 8 of the 20 start).
 #   gw-b: 0 free -> nothing starts; the row reports per_seat_cap 0.
-#   gw-c: unreadable gateway -> nothing starts (fail closed); the row and stderr name
-#         slots_unreadable and the row's per_seat_cap is null.
+#   gw-c: unreadable slot count -> the seat opens at its cap; the row flags the fallback and
+#         stderr names slots_unreadable.
 #   gw-d: env override — AUTOPILOT_REFILL_PER_SEAT=3 with 20 free -> exactly 3 start.
 unset AUTOPILOT_REFILL_PER_SEAT
 GW_TEST_JSON="$TEST_TMP/gw-test-slots.json"
@@ -387,16 +393,21 @@ assert_contains "$out" '"startable":3' 'gw-b: the three tickets are startable �
 assert_contains "$out" '"per_seat_cap":0' 'gw-b: the row reports the gateway-derived cap 0'
 assert_contains "$out" '"reason":"per_seat_cap"' 'gw-b: the row names per_seat_cap'
 assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-b: no dispatch'
-# gw-c: an unreadable gateway starts nothing and names itself (fail closed).
+# gw-c: an unreadable slot count no longer starts nothing (c6dc6f99a8, PM ruling
+# 01MB32HSAFDVT5KP5W6M9Y79KF (A)): the seat opens at its cap, the lease decides at dispatch
+# time, and the row and stderr name the unreadable read.
 : > "$FAKE_CALLS"
 export AUTOPILOT_LOCAL_SLOTS_CMD="false"
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --max-per-seat 20 2>"$TEST_TMP/stderr-gwc")"; rc=$?
 assert_eq "$rc" '0' 'gw-c: sweep exits 0 (an unreadable seat is a report, not a crash)'
-assert_contains "$out" '"started":0' 'gw-c: unreadable gateway starts nothing'
-assert_contains "$out" '"per_seat_cap":null' 'gw-c: the row carries no numeric cap (null)'
-assert_contains "$out" '"reason":"slots_unreadable"' 'gw-c: the row names slots_unreadable'
+assert_contains "$out" '"started":3' 'gw-c: unreadable slot count still starts the three queued tickets'
+assert_contains "$out" '"per_seat_cap":20' 'gw-c: the cap is capacity_live + the per-round seat bound'
+assert_contains "$out" '"slots_unreadable_fallback":true' 'gw-c: the row flags the fallback'
+assert_not_contains "$out" '"reason":"slots_unreadable"' 'gw-c: the fallback is a diagnostic, never a start gate'
 assert_contains "$(cat "$TEST_TMP/stderr-gwc" 2>/dev/null)" 'slots_unreadable' 'gw-c: stderr names the unreadable seat'
-assert_eq "$(count_lines "$FAKE_CALLS")" '0' 'gw-c: no dispatch'
+i=0
+while [ "$i" -lt 100 ] && [ "$(count_lines "$FAKE_CALLS")" -lt 3 ]; do i=$((i + 1)); sleep 0.05; done
+assert_eq "$(count_lines "$FAKE_CALLS")" '3' 'gw-c: exactly three dispatches'
 export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_TEST_JSON\""
 # gw-d: an explicitly set AUTOPILOT_REFILL_PER_SEAT still wins over the gateway answer.
 queue_tickets 3 D
@@ -473,5 +484,118 @@ floor_expected_calls=0 run_floor_case dry --dry-run
 assert_eq "$floor_rc" '0' 'dry: exits 0'
 assert_contains "$floor_out" '"reason":"seat_excluded"' 'dry: exclusion is reported'
 assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '0' 'dry: no census row written'
+
+# ---- round timing (Fleet-Task 01MB58K12S937TQMT7EEJVBPC7) ------------------------------------------------------
+# A round of this sweep runs ~3 minutes and the record said neither when it ended nor which part
+# ate the time, so the scan child prints that itself — exactly one stderr line per round:
+#   refill-sweep: round done total=<s> lists=<s> stale_locks=<s> recovery=<s> seats=<s> other=<s> started=<n>
+# Four cases: a normal round (one line, all five segments, they add up to total), --dry-run (the
+# line goes out there too), a list read that fails (the line still goes out and the exit code is
+# unchanged), and the process that only found the lock held (it ran no scan, so it prints
+# nothing). None of them depends on a ticket starting: the line is the round's own record.
+# round_done_count <file> — how many round-done lines a stderr capture holds.
+round_done_count() { local n; n="$(grep -c '^refill-sweep: round done ' "$1" 2>/dev/null)"; printf '%s' "${n:-0}"; }
+# round_segment_math <line> — "<total in tenths> <segment sum in tenths> <segment count>".
+# Tenths keep the comparison integer arithmetic instead of a float tolerance; `started=<n>`
+# carries no decimal point, so the same shape check skips it and the count lands on five.
+round_segment_math() {
+  printf '%s\n' "$1" | awk '
+    {
+      total = -1; sum = 0; n = 0
+      for (i = 1; i <= NF; i++) {
+        p = index($i, "="); if (p == 0) continue
+        k = substr($i, 1, p - 1); v = substr($i, p + 1)
+        if (v !~ /^[0-9]+\.[0-9]$/) continue
+        gsub(/\./, "", v); v = v + 0
+        if (k == "total") { total = v; continue }
+        sum += v; n++
+      }
+      printf "%d %d %d\n", total, sum, n
+    }'
+}
+# The floor section above exports TWO_SEATS=1 and nothing unsets it; left on, the fake directory
+# lists a second seat and the round writes one JSON row per seat. This section's seat map names
+# alpha only, so the switch goes back off here and the round stays single-seat.
+export TWO_SEATS=0
+export AUTOPILOT_STATE_DIR="$TEST_TMP/timing"
+mkdir -p "$AUTOPILOT_STATE_DIR"
+printf "alpha\t%s\n" "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+: > "$FAKE_DIR/locked"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep.lock"
+
+bash "$SCRIPT" --repo-root "$REPO_ROOT" --json > /dev/null 2>"$TEST_TMP/stderr-timing"
+rc_t=$?
+assert_eq "$rc_t" '0' 'timing: a normal round exits 0'
+assert_eq "$(round_done_count "$TEST_TMP/stderr-timing")" '1' 'timing: exactly one round-done line'
+line_t="$(grep -m1 '^refill-sweep: round done ' "$TEST_TMP/stderr-timing")"
+read -r t_total t_sum t_n <<< "$(round_segment_math "$line_t")"
+assert_eq "$t_n" '5' 'timing: the line carries all five segments'
+# The task's tolerance is 0.2 s. The implementation keeps the remainder in tenths, so the
+# difference is 0 here — asserted inside the tolerance, not at the implementation's precision.
+t_diff=$(( t_total > t_sum ? t_total - t_sum : t_sum - t_total ))
+if [ "$t_diff" -le 2 ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "timing: the five segments add up to total (off by ${t_diff} tenths): $line_t"
+fi
+if grep -qE 'started=[0-9]+$' <<<"$line_t"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "timing: the line ends with an integer started= count: $line_t"
+fi
+
+# --dry-run runs the same scan (it only skips the starts), so it reports the same line.
+bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --dry-run > /dev/null 2>"$TEST_TMP/stderr-timing-dry"
+assert_eq "$(round_done_count "$TEST_TMP/stderr-timing-dry")" '1' 'timing-dry: a dry run reports one line too'
+
+# A list read that fails: the round ends early on its own exit code and the line STILL goes out —
+# the record must not go missing exactly when the round went wrong.
+cat > "$FAKE_DIR/fleet-dirfail" <<'DIRFAIL'
+#!/usr/bin/env bash
+if [ "$1 $2" = "directory --local" ]; then echo "fake fleet: directory unreadable" >&2; exit 1; fi
+exec "$FAKE_DIR/fleet" "$@"
+DIRFAIL
+chmod +x "$FAKE_DIR/fleet-dirfail"
+AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet-dirfail" bash "$SCRIPT" --repo-root "$REPO_ROOT" --json > /dev/null 2>"$TEST_TMP/stderr-timing-fail"
+rc_tf=$?
+assert_eq "$rc_tf" '3' 'timing-fail: the exit code is unchanged by the timing line'
+assert_eq "$(round_done_count "$TEST_TMP/stderr-timing-fail")" '1' 'timing-fail: the early exit still reports one line'
+
+# The process that only found the lock held runs no scan, so it prints nothing: the line belongs
+# to the round that ran, not to the request that was turned away. The lock is held by a separate
+# process for the length of the run, and the turn-away is confirmed on stdout so a lock that was
+# never taken cannot pass this case by accident.
+rm -f "$TEST_TMP/lock-held"
+( exec 9>"$AUTOPILOT_STATE_DIR/refill-sweep.lock"; flock 9; printf 'held\n' > "$TEST_TMP/lock-held"; sleep 4 ) &
+timing_holder=$!
+i=0
+while [ "$i" -lt 60 ] && [ ! -f "$TEST_TMP/lock-held" ]; do i=$((i + 1)); sleep 0.05; done
+bash "$SCRIPT" --repo-root "$REPO_ROOT" --json --dry-run > "$TEST_TMP/timing-lock.stdout" 2>"$TEST_TMP/stderr-timing-lock"
+rc_tl=$?
+wait "$timing_holder" 2>/dev/null || true
+rm -f "$TEST_TMP/lock-held" "$AUTOPILOT_STATE_DIR/refill-sweep.lock"
+assert_eq "$rc_tl" '0' 'timing-lock: the turned-away request exits 0'
+assert_contains "$(cat "$TEST_TMP/timing-lock.stdout" 2>/dev/null)" 'already running' 'timing-lock: the lock really was held'
+assert_eq "$(round_done_count "$TEST_TMP/stderr-timing-lock")" '0' 'timing-lock: the process that ran no scan prints nothing'
+
+# Negative control: the clock is the only thing that makes the line appear, so a mutant that
+# never arms it reports nothing and the `exactly one line` assertions above go RED — proof they
+# read the script's own output rather than a fixture. Shown red before green. The mutant is also
+# asserted to have really run a round, so a copy that dies early cannot masquerade as a red
+# control; the failure message carries what the mutant actually emitted.
+MUTT="$SCRIPT_DIR/.refill-sweep-mutant-timing.$$.sh"
+sed_mutant "$SCRIPT" "$MUTT" 's/^SWEEP_T_ARMED=1$/SWEEP_T_ARMED=0/' \
+  || fail 'negative control: timing mutation anchor missed'
+bash "$MUTT" --repo-root "$REPO_ROOT" --json > "$TEST_TMP/timing-mut.stdout" 2>"$TEST_TMP/stderr-timing-mut"
+rc_mt=$?
+rm -f "$MUTT"
+if [ "$rc_mt" -eq 0 ] && [ -s "$TEST_TMP/timing-mut.stdout" ] \
+   && node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean); if(!l.length) process.exit(1); for (const x of l) JSON.parse(x);' "$TEST_TMP/timing-mut.stdout" 2>/dev/null; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "negative control: the mutant ran a round (rc=$rc_mt stdout='$(head -c 160 "$TEST_TMP/timing-mut.stdout" 2>/dev/null)' stderr='$(head -c 160 "$TEST_TMP/stderr-timing-mut" 2>/dev/null)')"
+fi
+assert_eq "$rc_mt" '0' 'negative control: the mutant still exits 0'
+assert_eq "$(round_done_count "$TEST_TMP/stderr-timing-mut")" '0' 'negative control: RED — an unarmed clock reports no line at all'
 
 finalize_test

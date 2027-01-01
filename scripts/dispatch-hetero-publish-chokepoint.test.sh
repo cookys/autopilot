@@ -10,6 +10,9 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${REPO_ROOT}/scripts/dispatch-hetero.sh"
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$REPO_ROOT/scripts/lib/fast-tmp.sh" ] && . "$REPO_ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
+
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-hetero-publish-chokepoint.XXXXXX")"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -35,7 +38,7 @@ bash -n "$GUARD_EXTRACT" && bash -n "$CHOK_E" || { echo "FAIL: extraction syntax
 bash -c 'source "$1"; for f in publish_public_dest_host publish_public_ssh_hostname publish_public_norm_host publish_public_dest_repo publish_public_guard; do declare -F "$f" >/dev/null || { echo "missing $f"; exit 1; }; done' _ "$GUARD_EXTRACT" || { echo "FAIL: guard extraction incomplete"; exit 1; }
 
 R="${TMP_ROOT}/repo"; git init -q "$R"
-git -C "$R" config user.name t; git -C "$R" config user.email t@t.t
+git -C "$R" config user.name t; git -C "$R" config user.email t@example.invalid
 printf 'x\n' > "$R/x"; git -C "$R" add x; git -C "$R" commit -qm init
 SHA="$(git -C "$R" rev-parse HEAD)"
 # Public destination: explicit github.com (hermetic — no ssh alias / home config).

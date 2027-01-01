@@ -11,15 +11,24 @@
 //
 // dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours 24]
 //                 [--now <ISO>] [--task-states <json-file>] [--json]
+//                 [--apply --yes]
 // Scope is dispatch-produced clones only (autopilot-sbx hetero-lane-*/w-*
 // and seat-tmp clones with .git dir + origin); ~/projects depth-1 main
-// repos are never listed or judged. Dry run only, no --yes, no deletions.
+// repos are never listed or judged. Dry run by default (no deletions);
+// --apply and --yes must be given together (never with --now or with
+// --min-age-hours below 24) and re-verify each deletable
+// clone (remote proof, cleanliness, use, task states) immediately before
+// removal. Never run --apply against real directories without PM approval.
 // Task ids come only from merge-base..HEAD against origin/develop (then
 // main/master); states are fetched in one batch. Verdicts: 可收 (all four
 // conditions pass), 待看 (all pass but a task id has no readable state),
 // 必留 (anything else). Recheck mainline/HEAD and cleanliness before 可收.
 // Scheduling design only: once daily, save stdout from dispatch-copies --root
 // <dir> --json as a report. No deletion. Do not install or enable before PM approval.
+// scan --host-line also takes repeatable --copies-root <dir> (host-line only):
+// the JSON line then carries copies_total / copies_deletable / copies_bytes /
+// copies_deletable_bytes judged with the same dispatch-copies rules, separate
+// from the worktree/branch counts.
 //
 // USAGE:
 //   repo-residue-sweep.js scan     --repo <dir> [--integration-ref <ref>] [--sizes] [--json] [--deadline-ms <ms>]
@@ -360,6 +369,7 @@ const SIZE_BUDGET_MS = 60 * 1000;
 const MIN_INTEGRATED_BRANCH_IDLE_S = 3600;
 const orphanDirs = require('./lib/orphan-worktree-dirs');
 const safeDelete = require('./lib/safe-delete');
+const dispatchCopyGate = require('./lib/dispatch-copy-gate');
 const tmpResidue = require('./lib/tmp-residue');
 const orphanBackup = require('./lib/orphan-backup');
 const AUTO_RESULT_NAME = 'autopilot-residue-auto.json';
@@ -367,7 +377,7 @@ const AUTO_DEADLINE_MS = 600000;
 
 function usage(msg) {
   if (msg) process.stderr.write(`repo-residue-sweep: ${msg}\n`);
-  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--delete-branch <name>]... [--keep-branch <name>]... [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
+  process.stderr.write('usage: repo-residue-sweep.js dispatch-copies --root <dir>... [--copy <path>...] [--min-age-hours N] [--now <ISO>] [--task-states <file>] [--json] [--apply --yes]  |  scan|preserve|reap|close-session --repo <dir> [--session <sid>] [--integration-ref <ref>] [--out <dir>] [--worktree <path>]... [--yes] [--auto] [--delete-branches] [--delete-branch <name>]... [--keep-branch <name>]... [--sizes] [--tmpdir <dir>] [--preserve-dir <dir>] [--older-than-days N] [--orphan-root <dir> [--orphan-min-age-days N]] [--json] [--host-line [--copies-root <dir>]...]  |  preserve --root <dir> --out <dir> (orphan-dir backup, deletes nothing)  |  tmp --tmpdir <dir> [--older-than-days N] [--sizes] [--json] [--apply] [--yes]\n');
   process.exit(2);
 }
 
@@ -391,7 +401,7 @@ function parseTmpArgs(argv) {
 
 function parseArgs(argv) {
   if (argv[0] === 'tmp') return parseTmpArgs(argv);
-  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deleteBranchesOnly: [], keepBranches: [], deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], json: false, apply: false };
+  const out = { cmd: null, repo: null, integrationRef: null, out: null, worktrees: [], yes: false, preserveDir: null, olderThanDays: null, auto: false, sizes: false, session: null, tmpdir: null, deleteBranches: false, deleteBranchesOnly: [], keepBranches: [], deadlineMs: null, orphanRoot: null, orphanMinAgeDays: null, dryRun: false, hostLine: false, roots: [], copiesRoots: [], json: false, apply: false };
   const cmd = argv[0];
   if (!['scan', 'preserve', 'reap', 'close-session'].includes(cmd)) usage(`command must be scan|preserve|reap|close-session|tmp (got: ${cmd || ''})`);
   out.cmd = cmd;
@@ -418,6 +428,7 @@ function parseArgs(argv) {
     else if (k === '--json') out.json = true;
     else if (k === '--host-line') out.hostLine = true;
     else if (k === '--root') out.roots.push(need());
+    else if (k === '--copies-root') out.copiesRoots.push(need());
     else if (k === '--deadline-ms') { out.deadlineMs = Number(need()); if (!Number.isFinite(out.deadlineMs) || out.deadlineMs <= 0) usage('--deadline-ms must be a positive number'); }
     else if (k === '-h' || k === '--help') { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => l.startsWith('//')).join('\n') + '\n'); process.exit(0); }
     else usage(`unknown argument: ${k}`);
@@ -425,6 +436,7 @@ function parseArgs(argv) {
   if (!out.repo && cmd === 'close-session') out.repo = process.cwd();
   // --host-line and --root are host/ directory scans: no --repo needed. For preserve, --root
   // switches to the orphan-dir backup flow (runPreserveRoots); only --out may accompany it.
+  if (out.copiesRoots.length && !out.hostLine) usage('--copies-root belongs to scan --host-line');
   if (out.hostLine || out.roots.length > 0) {
     if (cmd !== 'scan' && cmd !== 'preserve') usage('--host-line/--root belong to scan and preserve');
     if (out.repo) usage('--host-line/--root do not take --repo');
@@ -3347,7 +3359,7 @@ function runCloseSession(o, mainPath, integrationSha, integrationBranch, common)
 // a directory with a .git directory that rev-parse accepts as a work
 // tree). Worktrees and branches are judged with the shared rule only;
 // anything unreadable is reported, never skipped. Deletes nothing.
-function runHostLine(deadline) {
+function runHostLine(deadline, copiesRoots = []) {
   const home = process.env.HOME || os.homedir();
   const unreadable = [];
   const repos = [];
@@ -3400,7 +3412,8 @@ function runHostLine(deadline) {
   const seenBranches = new Set();
   let worktrees = 0;
   let branches = 0;
-  let deletable = 0;
+  let worktreesDeletable = 0;
+  let branchesDeletable = 0;
   let bytesTotal = 0;
   let bytesDeletable = 0;
   // One context per host run: the process snapshot and the remote-tip caches
@@ -3431,7 +3444,7 @@ function runHostLine(deadline) {
         continue;
       }
       judgedByKey.set(key, judged.deletable);
-      if (judged.deletable) deletable += 1;
+      if (judged.deletable) worktreesDeletable += 1;
     }
     // Measure the linked trees just listed (repo roots alone leave every
     // linked worktree unmeasured, so bytes_deletable stays 0 whenever
@@ -3459,10 +3472,33 @@ function runHostLine(deadline) {
         unreadable.push({ what: `${repo} ${name}`, reason: `judgeBranch failed: ${String(e.message || e).slice(0, 120)}` });
         continue;
       }
-      if (judged.deletable) deletable += 1;
+      if (judged.deletable) branchesDeletable += 1;
     }
   }
-  const line = { host: os.hostname(), repo: seenRepos.size, worktrees, branches, deletable, bytes_total: bytesTotal, bytes_deletable: bytesDeletable, unreadable };
+  const line = { host: os.hostname(), repo: seenRepos.size, worktrees, branches, deletable: worktreesDeletable + branchesDeletable, worktrees_deletable: worktreesDeletable, branches_deletable: branchesDeletable, bytes_total: bytesTotal, bytes_deletable: bytesDeletable, unreadable };
+  if (copiesRoots.length) {
+    try {
+      const { copies } = discoverDispatchCopies(copiesRoots, []);
+      const batch = fetchTaskStatesBatch();
+      const procs = readProcUse();
+      const borrowed = dispatchCopyGate.borrowedDirs(copies);
+      const remoteCache = new Map();
+      const copyCtx = safeDelete.createContext({ procRoot: procRootDir() });
+      const rows = copies.map((dir) => judgeDispatchCopy(dir, {
+        nowMs: Date.now(), minAgeHours: 24,
+        taskState: (taskId) => batch?.get(taskId) ?? null,
+        inUse: (dir2) => worktreeInUse(procs, dir2),
+        ctx: copyCtx, borrowed, remoteCache,
+      }));
+      line.copies_total = rows.length;
+      line.copies_deletable = rows.filter((r) => r.decision === 'delete').length;
+      line.copies_bytes = rows.reduce((sum, r) => sum + (r.bytes ?? 0), 0);
+      line.copies_deletable_bytes = rows.filter((r) => r.decision === 'delete').reduce((sum, r) => sum + (r.bytes ?? 0), 0);
+    } catch (e) {
+      unreadable.push({ what: copiesRoots.join(','), reason: `dispatch-copies failed: ${String(e.message || e).slice(0, 120)}` });
+      line.copies_total = 0; line.copies_deletable = 0; line.copies_bytes = 0; line.copies_deletable_bytes = 0;
+    }
+  }
   writeStdout(`${JSON.stringify(line)}\n`);
   return 0;
 }
@@ -3900,6 +3936,19 @@ function dispatchCopyAgeMs(dir, run) {
       stamps.push(n * 1000);
     }
   }
+  // Every ref counts toward age (tags, notes, other remotes, custom refs):
+  // a commit reachable only through one of them must still make the clone
+  // recent. --no-walk peels tags and skips non-commit refs.
+  const every = run(dir, ['log', '--no-walk', '--all', '--format=%ct']);
+  if (!every.ok) return null;
+  const taggers = run(dir, ['for-each-ref', '--format=%(taggerdate:unix)']);
+  if (!taggers.ok) return null;
+  for (const line of `${every.out}\n${taggers.out}`.split('\n')) {
+    if (!line.trim()) continue;
+    const n = Number(line.trim());
+    if (!Number.isFinite(n) || n <= 0) return null;
+    stamps.push(n * 1000);
+  }
   return stamps.length ? Math.max(...stamps) : null;
 }
 
@@ -4121,11 +4170,37 @@ function verifyDispatchCopySnapshot(dir, snapshot, run, {
 
 function judgeDispatchCopy(dir, {
   git: run = dispatchGit, taskState = () => null, inUse = busyNow, nowMs = Date.now(),
-  minAgeHours = 24, cleanStatus = autoCleanStatus,
+  minAgeHours = 24, cleanStatus, ctx, borrowed = new Set(), remoteCache = new Map(),
+  gate = dispatchCopyGate,
 } = {}) {
+  const resolvedCtx = ctx || safeDelete.createContext({ procRoot: procRootDir() });
+  const cleanVerdict = () => {
+    if (cleanStatus) {
+      const clean = cleanStatus(dir);
+      if (clean.clean) return 'ok';
+      return clean.why === 'status_unreadable' ? 'unreadable' : 'dirty';
+    }
+    try {
+      const res = safeDelete.checkClean(dir, resolvedCtx);
+      if (res.reasons.includes('status_unknown')) return 'unreadable';
+      if (res.reasons.length) return 'dirty';
+    } catch { return 'unreadable'; }
+    return 'ok';
+  };
   const reasons = new Set();
   const row = { path: dir, decision: 'keep', reasons: [], task_ids: [],
     bytes: measureSizes([dir]).get(dir), age_hours: null, last_modified: null };
+  try {
+    try {
+      const structure = gate.structureReason(dir);
+      if (structure) reasons.add(structure);
+    } catch { reasons.add('git_unreadable'); }
+    if (borrowed && borrowed.has(dir)) reasons.add('objects_borrowed');
+    try {
+      const unpushed = gate.unpushedReason(dir, { cache: remoteCache });
+      if (unpushed) reasons.add(unpushed);
+    } catch { reasons.add('git_unreadable'); }
+  } catch { reasons.add('git_unreadable'); }
   let first;
   try {
     first = dispatchMainline(dir, run);
@@ -4146,22 +4221,32 @@ function judgeDispatchCopy(dir, {
         }
       }
     }
-    const clean = cleanStatus(dir);
-    if (!clean.clean) reasons.add(clean.why === 'status_unreadable' ? 'git_unreadable' : 'dirty');
+    const verdict = cleanVerdict();
+    if (verdict === 'unreadable') reasons.add('git_unreadable');
+    else if (verdict === 'dirty') reasons.add('dirty');
   } catch { reasons.add('git_unreadable'); }
   let use;
   try { use = inUse(dir); } catch { /* unavailable */ }
   if (typeof use === 'boolean') use = { busy: use };
   if (use?.unknown || typeof use?.busy !== 'boolean') {
-    reasons.add('needs_root_query');
-    row.needs_root_query = [dir];
+    reasons.add('use_unknown');
   } else if (use.busy) reasons.add('in_use');
   try {
+    const cu = safeDelete.checkUse(dir, resolvedCtx);
+    for (const r of cu.reasons || []) {
+      if (['in_use', 'needs_root_query', 'use_unknown'].includes(r)) reasons.add(r);
+    }
+    if ((cu.reasons || []).includes('needs_root_query')) row.needs_root_query = cu.needs_root_query || [dir];
+  } catch { reasons.add('use_unknown'); }
+  try {
     const ageMs = dispatchCopyAgeMs(dir, run);
-    if (ageMs === null) reasons.add('age_unknown');
+    let activity = null;
+    try { activity = gate.activityMs(dir); } catch { activity = null; }
+    if (ageMs === null || activity === null) reasons.add('age_unknown');
     else {
-      row.last_modified = new Date(ageMs).toISOString();
-      row.age_hours = (nowMs - ageMs) / 3600000;
+      const newest = Math.max(ageMs, activity);
+      row.last_modified = new Date(newest).toISOString();
+      row.age_hours = (nowMs - newest) / 3600000;
       if (row.age_hours < minAgeHours) reasons.add('too_recent');
     }
   } catch { reasons.add('age_unknown'); }
@@ -4171,8 +4256,7 @@ function judgeDispatchCopy(dir, {
       // ancestry / age / task extraction / stash verification against that
       // snapshot, and only afterwards capture again. Refs moving at any
       // point — including during verification — fail closed.
-      const clean = cleanStatus(dir);
-      if (!clean.clean) reasons.add('recheck_failed');
+      if (cleanVerdict() !== 'ok') reasons.add('recheck_failed');
       else {
         const snapshot = captureDispatchCopySnapshot(dir, run);
         if (!snapshot) reasons.add('recheck_failed');
@@ -4198,10 +4282,12 @@ function judgeDispatchCopy(dir, {
 
 function runDispatchCopies(argv) {
   const roots = [], paths = [];
-  let minAgeHours = 24, nowMs = Date.now(), statesFile, json = false;
+  let minAgeHours = 24, nowMs = Date.now(), statesFile, json = false, apply = false, yes = false;
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--json') { json = true; continue; }
+    if (key === '--apply') { apply = true; continue; }
+    if (key === '--yes') { yes = true; continue; }
     if (!['--root', '--copy', '--min-age-hours', '--now', '--task-states'].includes(key)) usage(`dispatch-copies: unknown argument: ${key}`);
     const value = argv[++i];
     if (!value?.trim() || value.startsWith('--')) usage(`${key} needs a value`);
@@ -4211,6 +4297,10 @@ function runDispatchCopies(argv) {
     if (key === '--now') nowMs = Date.parse(value);
     if (key === '--task-states') statesFile = value;
   }
+  if (apply !== yes) usage('dispatch-copies: --apply and --yes must be given together');
+  // Deleting always uses the real clock and at least 24 hours of idle time.
+  if (apply && argv.includes('--now')) usage('dispatch-copies: --now is not allowed with --apply');
+  if (apply && !(minAgeHours >= 24)) usage('dispatch-copies: --min-age-hours must be at least 24 with --apply');
   if (!roots.length && !paths.length) usage('dispatch-copies needs --root or --copy');
   if (!Number.isFinite(minAgeHours) || minAgeHours < 0) usage('invalid --min-age-hours');
   if (!Number.isFinite(nowMs)) usage('invalid --now');
@@ -4224,20 +4314,53 @@ function runDispatchCopies(argv) {
     return batch?.get(id) ?? null;
   }
   const procs = readProcUse();
-  const deps = { nowMs, minAgeHours, taskState, inUse: dir => worktreeInUse(procs, dir) };
   const { copies, excluded } = discoverDispatchCopies(roots, paths);
+  const borrowed = dispatchCopyGate.borrowedDirs(copies);
+  const remoteCache = new Map();
+  const ctx = safeDelete.createContext({ procRoot: procRootDir() });
+  const deps = { nowMs, minAgeHours, taskState, inUse: dir => worktreeInUse(procs, dir), ctx, borrowed, remoteCache };
   const rows = copies.map(dir => judgeDispatchCopy(dir, deps));
+  if (apply) {
+    for (const row of rows) {
+      if (row.decision !== 'delete') continue;
+      const recheck = () => {
+        let freshStates, freshBatch;
+        if (statesFile) {
+          try { freshStates = JSON.parse(fs.readFileSync(statesFile, 'utf8')); } catch { freshStates = undefined; }
+        } else freshBatch = fetchTaskStatesBatch();
+        const freshProcs = readProcUse();
+        const freshCtx = safeDelete.createContext({ procRoot: procRootDir() });
+        return judgeDispatchCopy(row.path, {
+          nowMs, minAgeHours,
+          taskState: (taskId) => statesFile ? freshStates?.[taskId] : freshBatch?.get(taskId) ?? null,
+          inUse: (dir2) => worktreeInUse(freshProcs, dir2),
+          ctx: freshCtx, borrowed, remoteCache: new Map(),
+        }).reasons;
+      };
+      let result;
+      try {
+        result = safeDelete.removeDispatchClone(row.path, {
+          ctx: safeDelete.createContext({ procRoot: procRootDir() }), recheck,
+        });
+      } catch { result = { removed: false, reasons: ['recheck_failed'] }; }
+      row.removed = result.removed === true;
+      row.remove_reasons = result.reasons || [];
+    }
+  }
   const counts = { copies_total: rows.length, copies_deletable: 0, copies_review: 0, copies_keep: 0,
-    copies_total_bytes: 0, copies_deletable_bytes: 0, copies_review_bytes: 0, copies_keep_bytes: 0 };
+    copies_total_bytes: 0, copies_deletable_bytes: 0, copies_review_bytes: 0, copies_keep_bytes: 0,
+    copies_root_query_only: 0, copies_root_query_only_bytes: 0, copies_removed: 0, copies_removed_bytes: 0 };
   const label = { delete: '可收', review: '待看', keep: '必留' };
   for (const row of rows) {
     counts.copies_total_bytes += row.bytes ?? 0;
     if (row.decision === 'delete') { counts.copies_deletable++; counts.copies_deletable_bytes += row.bytes ?? 0; }
     else if (row.decision === 'review') { counts.copies_review++; counts.copies_review_bytes += row.bytes ?? 0; }
     else { counts.copies_keep++; counts.copies_keep_bytes += row.bytes ?? 0; }
+    if (row.reasons.length === 1 && row.reasons[0] === 'needs_root_query') { counts.copies_root_query_only++; counts.copies_root_query_only_bytes += row.bytes ?? 0; }
+    if (row.removed === true) { counts.copies_removed++; counts.copies_removed_bytes += row.bytes ?? 0; }
     if (!json) writeStdout(`${label[row.decision]} ${row.path} ${row.bytes ?? '?'}B ${row.last_modified ?? '?'} ${row.reasons.join(',') || '空跑通過'}\n`);
   }
-  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: true, min_age_hours: minAgeHours, copies: rows, excluded, counts }) + '\n');
+  if (json) writeStdout(JSON.stringify({ schema: 'autopilot.dispatch-copies/1', dry_run: !apply, min_age_hours: minAgeHours, copies: rows, excluded, counts }) + '\n');
   return 0;
 }
 
@@ -4262,7 +4385,7 @@ function main() {
     : (isAutoReap ? processDeadline(o.deadlineMs !== null ? o.deadlineMs : AUTO_DEADLINE_MS, 'auto reap') : null);
   // Host/ directory scans need no repository setup and delete nothing; preserve --root backs up
   // orphan dirs and deletes nothing either.
-  if (o.hostLine) return runHostLine(deadline);
+  if (o.hostLine) return runHostLine(deadline, o.copiesRoots);
   if (o.roots.length > 0) return o.cmd === 'preserve' ? runPreserveRoots(o) : runScanRoots(o, deadline);
   // The scan deadline bounds every git call process-wide. The auto reap deadline instead stops
   // STARTING new worktree items: an item already started (including its removal) finishes, so the

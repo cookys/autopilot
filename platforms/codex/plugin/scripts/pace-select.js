@@ -845,7 +845,7 @@ function selectEngine({
   // Same engine, three consecutive discards in the existing dispatch records: stop
   // dispatching it (task 01MASSMV6GZ231ZP3GB69SF3RZ). The records are read, never
   // written; telling anyone is somebody else's job.
-  const discardStops = require('./lib/quota-table').threeDiscardStops({ env: resolvedEnv, pools: mergedPools });
+  const discardStops = require('./lib/quota-table').threeDiscardStops({ env: resolvedEnv, pools: mergedPools, now: now instanceof Date ? now.getTime() : Date.now() });
   if (discardStops.size > 0) {
     const kept = [];
     for (const k of allowedKeys) {
@@ -881,6 +881,7 @@ function selectEngine({
       for (const [name, e] of Object.entries(table.implementer_engines)) {
         if (!e || typeof e !== 'object' || e.local !== true) continue;
         if (typeof e.key !== 'string' || !e.key) continue;
+        if (!require('./lib/routing-table').engineSelectable(e)) continue;
         localEntries.push({ name, entry: e });
       }
     }
@@ -1409,7 +1410,6 @@ function selectEngine({
     // Local engines are rescue-only (localHits): they never appear as candidates
     // while a cloud pick exists, keeping the candidates list quota-route-shaped.
     if (!legacyRoute && Object.values(mergedPools).some((e) => e && e.local === true && e.key === key)) continue;
-    if (blockedKeys.get(key) === 'cn_gate_scope') continue; // not applicable without --scope mechanical: not listed
     const behindFields = behindSignals.get(key)?.fields || {};
     if (blockedKeys.has(key)) {
       candidates.push({ engine: key, reason: blockedKeys.get(key), ...behindFields });

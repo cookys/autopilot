@@ -5,12 +5,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'check-hook-fleet-spawns.js');
 const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 
 function sandbox(files, allow) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-spawn-lint-'));
+  const dir = mkTestTmp('hook-spawn-lint-');
   const hooks = path.join(dir, 'hooks');
   fs.mkdirSync(hooks);
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(hooks, name), text);

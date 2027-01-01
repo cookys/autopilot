@@ -254,7 +254,9 @@ assert_contains "$OUT" "變動 1 個設定鍵" "multi-value: deleting one of two
 assert_contains "$OUT" "multi.probe" "multi-value: the key is named"
 git -C "$R" config --unset multi.probe
 
-# --- warning eligibility: only a working-tree-content delta (refs, head, cfg, hooks identical)
+# --- warning eligibility: config and hooks must be identical; head, sym and every ref line MAY
+# differ (fleet 01MAWK09CCK6Q6D5X9TJ4MPBHS: the ro-proof's protected set covers the git dirs, so a
+# worker behind it cannot write a ref either — someone else advancing the mainline is not a discard).
 eligible() { # <parts-b> <parts-a> [lib] → rc of main_checkout_ro_warning_eligible
   local b="$1" a="$2" lib="${3:-$LIBSRC}"
   (
@@ -301,9 +303,55 @@ P dirty d
 P idx i
 R refs/heads/develop=abc=
 D y'
+# HEAD moved under the round (another seat committed on the checkout's branch).
+AP_HEAD='P head 999
+P sym refs/heads/develop
+P cfg c
+P hooks h
+P walk w1
+P dirty d
+P idx i
+R refs/heads/develop=abc=
+D y'
+# The checkout switched branch (sym is the symbolic ref, not a ref line).
+AP_SYM='P head 000
+P sym refs/heads/other
+P cfg c
+P hooks h
+P walk w1
+P dirty d
+P idx i
+R refs/heads/develop=abc=
+D y'
+AP_HOOKS='P head 000
+P sym refs/heads/develop
+P cfg c
+P hooks h2
+P walk w1
+P dirty d
+P idx i
+R refs/heads/develop=abc=
+D y'
 eligible "$BP" "$AP_OK"; assert_eq "$?" "0" "eligible: a walk/dirty-only delta is warning-eligible"
-eligible "$BP" "$AP_TAG"; assert_eq "$?" "1" "eligible: any ref delta (a tag here) is never warning-eligible"
+eligible "$BP" "$AP_TAG"; assert_eq "$?" "0" "eligible: a ref delta (a tag added here) IS warning-eligible — the worker cannot write refs behind the ro-proof"
+eligible "$BP" "$AP_HEAD"; assert_eq "$?" "0" "eligible: a HEAD delta is warning-eligible (same reason)"
+eligible "$BP" "$AP_SYM"; assert_eq "$?" "0" "eligible: a symbolic-ref delta is warning-eligible (same reason)"
 eligible "$BP" "$AP_CFG"; assert_eq "$?" "1" "eligible: a cfg delta is never warning-eligible"
+eligible "$BP" "$AP_HOOKS"; assert_eq "$?" "1" "eligible: a hooks delta is never warning-eligible"
+# Negative control: restore the OLD strict body and the deltas above must flip to 1. Without this
+# the green cases would also pass on a lib that never consults the parts at all. Two halves are
+# needed — AP_HEAD/AP_SYM differ in the head/sym parts, AP_TAG differs only in an R line — and
+# lib.sh allows exactly one sed command per call, so they are chained (same shape as mut-step1).
+MUT_ELIG_REFS="$(cat <<'SED'
+s@  # component (head, sym, refs or working-tree content) actually moved.@  [ "$(sed -n 's/^R //p' <<<"$b")" = "$(sed -n 's/^R //p' <<<"$a")" ] || return 1@
+SED
+)"
+sed_mutant "$LIBSRC" "$D/mut-elig-headsym.sh" 's|for n in cfg hooks; do|for n in head sym cfg hooks; do|'
+sed_mutant "$D/mut-elig-headsym.sh" "$D/mut-elig-strict.sh" "$MUT_ELIG_REFS"
+eligible "$BP" "$AP_TAG" "$D/mut-elig-strict.sh"; assert_eq "$?" "1" "neg control (elig-strict): with the R-line comparison restored a ref delta is ineligible"
+eligible "$BP" "$AP_HEAD" "$D/mut-elig-strict.sh"; assert_eq "$?" "1" "neg control (elig-strict): with head compared again a HEAD delta is ineligible"
+eligible "$BP" "$AP_SYM" "$D/mut-elig-strict.sh"; assert_eq "$?" "1" "neg control (elig-strict): with sym compared again a symbolic-ref delta is ineligible"
+eligible "$BP" "$AP_OK" "$D/mut-elig-strict.sh"; assert_eq "$?" "0" "neg control (elig-strict): the content-only delta stays eligible under the mutant"
 
 # --- 7: proof shape conditions (unit: hand-built prefixes; no worker). Static conditions hold
 # without bwrap; cases that need the live probe run only where bwrap works.
@@ -379,7 +427,7 @@ assert_neq "" "$DETACH_FBLOCK" "declare-f: the detached declare -f block is foun
 # every identifier the block names (declare -f itself is not a function name)
 DETACH_FNAMES="$(printf '%s\n' "$DETACH_FBLOCK" | grep -oE '\b[A-Za-z_][A-Za-z0-9_]*\b' | grep -vx declare | sort -u)"
 for fn in $(grep -oE '^_fp_detail_[A-Za-z0-9_]*\(\)' "$LIBSRC" | sed 's/()$//'); do
-  if printf '%s\n' "$DETACH_FNAMES" | grep -qx "$fn"; then
+  if grep -qx "$fn" <<<"$DETACH_FNAMES"; then
     eq 0 0 "declare-f: $fn is serialized into the detached child"
   else
     fail "declare-f: $fn is defined in the boundary lib but missing from dispatch-hetero.sh's declare -f list"
@@ -392,7 +440,7 @@ MUT_FBLOCK="$(awk '
   /^[ \t]*declare -f / && /agy_print_timeout/ { in_block=1 }
   in_block { print; if ($0 ~ /2>\/dev\/null \|\| true$/) exit }
 ' "$D/dispatch-no-clean-path.sh")"
-if printf '%s\n' "$MUT_FBLOCK" | grep -q '_fp_detail_clean_path'; then
+if grep -q '_fp_detail_clean_path' <<<"$MUT_FBLOCK"; then
   fail "neg control (declare-f): the mutant still carries _fp_detail_clean_path"
 else
   eq 0 0 "neg control (declare-f): the mutant drops _fp_detail_clean_path from the declare -f list"

@@ -36,7 +36,9 @@
  *     --prefer k1,k2 [--input F]... [--needs-shell] [--wall 20m] [--expires 72h]
  *     [--diff F --spec F]   # required for review-seat1; refused otherwise
  *   scripts/noncq.js list [--state S] [--json]
- *   scripts/noncq.js drain --pace <pace.v1.json> [--dry-run] [--json]
+ *   scripts/noncq.js drain [--pace <pace.v1.json>] [--dry-run] [--json]
+ *     # default input: the live `fleet seats --quota --json` table (lib/quota-table.js,
+ *     # the same reader as pace-select). --pace / AUTOPILOT_PACE_FILE: replay and tests.
  *
  * Queue root: AUTOPILOT_NONCQ_DIR or ~/.autopilot/noncq (0700). Item dir
  * items/<id>/ with item.json (0600), brief.md, optional inputs/, diff.patch,
@@ -86,7 +88,7 @@ const PROMPT_MAX_BYTES = 150000;
 const EMPTY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 // A pace file generated over an hour ago is a stale snapshot, not a reading.
 const GENERATED_AT_MAX_AGE_MS = 3600 * 1000;
-const EMPTY_SOURCE_LINE = 'lane backlog items tagged `noncq-ok`';
+const EMPTY_SOURCE_LINE = 'lane backlog items that are ready and non-private';
 const DEFAULT_WALL_MIN = 20;
 const DEFAULT_EXPIRES_H = 72;
 const LANE_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
@@ -106,7 +108,7 @@ function usage(msg) {
     + '                [--diff F --spec F]\n'
     + '                (--brief first 8 lines must include Size:, Role:, Scope:, Task-Class:)\n'
     + '       noncq.js list [--state S] [--json]\n'
-    + '       noncq.js drain --pace <pace.v1.json> [--dry-run] [--json]\n',
+    + '       noncq.js drain [--pace <pace.v1.json>] [--dry-run] [--json]\n',
   );
   process.exit(2);
 }
@@ -1087,16 +1089,35 @@ function reportIdleUsable(root, engineKey, waste, pool, ticketId, atMs, dryRun, 
   writeJsonAtomic(emptyStampPath(root), stamps, 0o600);
 }
 
-function cmdDrain(flags, env = process.env, opts = {}) {
-  if (!flags.pace) usage('drain requires --pace <pace.v1.json>');
-  if (!fs.existsSync(flags.pace)) usage(`pace file not found: ${flags.pace}`);
-  let pace;
-  try {
-    pace = JSON.parse(fs.readFileSync(flags.pace, 'utf8'));
-  } catch (e) {
-    usage(`pace file is not JSON: ${e.message}`);
+/**
+ * The drain's pace input. --pace, else AUTOPILOT_PACE_FILE, pins a capacity.pace/1
+ * file (replay, tests). Otherwise the live quota table; unreadable means no rows, so
+ * nothing qualifies, and `why` names the reason.
+ */
+function loadDrainPace(flags, env, atMs) {
+  const pinned = flags.pace || String(env.AUTOPILOT_PACE_FILE || '').trim();
+  if (!pinned) {
+    const quota = require('./lib/quota-table.js').paceFromQuota({ env, now: new Date(atMs) });
+    return { pace: quota.pace, why: quota.ok ? '' : (quota.why || 'unreadable') };
   }
+  const file = expandTilde(pinned);
+  if (!fs.existsSync(file)) usage(`pace file not found: ${file}`);
+  try {
+    return { pace: JSON.parse(fs.readFileSync(file, 'utf8')), why: '' };
+  } catch (e) {
+    return usage(`pace file is not JSON: ${e.message}`);
+  }
+}
 
+/** A 5-hour window at 100% whose reset is still ahead (or unknown) takes no work. */
+function fiveHourFull(pace, key, atMs) {
+  const window = pace.five_hour && pace.five_hour[key];
+  if (!window || !(finiteNum(window.used_pct) >= 100)) return false;
+  const reset = finiteNum(window.resets_at_ms);
+  return reset === null || reset > atMs;
+}
+
+function cmdDrain(flags, env = process.env, opts = {}) {
   const dryRun = !!flags.dryRun || !!flags['dry-run'];
   const pools = loadPools(env.AUTOPILOT_NONCQ_POOLS || POOLS_PATH);
   const root = queueRoot(env);
@@ -1104,6 +1125,11 @@ function cmdDrain(flags, env = process.env, opts = {}) {
   if (!dryRun) ensureQueue(root);
   const atIso = nowIso(env);
   const atMs = nowMs(env);
+  // A failed read still reaps and expires below; it only dispatches nothing.
+  const { pace, why: quotaWhy } = loadDrainPace(flags, env, atMs);
+  if (quotaWhy) {
+    process.stderr.write(`noncq.js: quota table unreadable (${quotaWhy}): nothing dispatched this drain\n`);
+  }
 
   const actions = {
     expired: [],
@@ -1118,9 +1144,15 @@ function cmdDrain(flags, env = process.env, opts = {}) {
     empty_suppressed: [],
     qualifying: [],
   };
+  if (quotaWhy) actions.quota_error = quotaWhy;
 
   const requireHoursLt24 = opts.requireHoursLt24 !== false;
   const qualified = qualifyingEngines(pace, pools, { requireHoursLt24, env, now: atMs });
+  for (const key of [...qualified.keys()]) {
+    if (!fiveHourFull(pace, key, atMs)) continue;
+    process.stderr.write(`noncq.js: skip engine ${key}: five_hour_full\n`);
+    qualified.delete(key);
+  }
   actions.qualifying = [...qualified.keys()];
 
   const runBody = () => {

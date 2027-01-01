@@ -35,9 +35,22 @@ LIB="scripts/lib/worktree-reap.sh"
 [ -f "$SRC" ] || { echo "FAIL: $SRC missing"; exit 1; }
 [ -f "$LIB" ] || { echo "FAIL: $LIB missing"; exit 1; }
 
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+# Only the TMPDIR FALLBACK below benefits: /dev/shm stays the preferred base.
+[ -r scripts/lib/fast-tmp.sh ] && . scripts/lib/fast-tmp.sh && autopilot_fast_tmp_default || true
+
 # Writable scratch OUTSIDE the repo (never commit temp); host /tmp can be read-only.
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/hetro-signal-window-XXXXXX" 2>/dev/null)" \
-  || TMP="$(mktemp -d /dev/shm/hetro-signal-window-XXXXXX 2>/dev/null)" \
+# Prefer /dev/shm: a per-namespace PRIVATE tmpfs. When the host's /proc is visible
+# (root daemons, sibling sandboxes), a fixture on the shared host fs is kept by
+# safe-delete's namespace/mount conservatism: another namespace that mounts the same
+# device with a filesystem root at or above the target (e.g. an exam sandbox binding
+# the host home at /sandbox/home) cannot be ruled out as using the directory, and no
+# root-query config can clear that keep. On the private tmpfs the target's device
+# occurs in no other namespace's mountinfo, so the judgment can prove "unused".
+# (Fleet-Task 01MA7A9WVFYTBD6ZWYFHF02945: (a)/(d) red on host-visible /proc hosts.)
+# Fall back to TMPDIR (then /tmp) when /dev/shm is unusable.
+TMP="$(mktemp -d /dev/shm/hetro-signal-window-XXXXXX 2>/dev/null)" \
+  || TMP="$(mktemp -d "${TMPDIR:-/tmp}/hetro-signal-window-XXXXXX" 2>/dev/null)" \
   || { echo "FAIL: no writable scratch dir"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
@@ -137,7 +150,7 @@ declare -F _wt_finish_minimal_reap >/dev/null 2>&1 \
 git init -q --bare "$TMP/origin.git"
 git init -q "$TMP/repo"
 git -C "$TMP/repo" remote add origin "$TMP/origin.git"
-git -C "$TMP/repo" config user.email t@t.t
+git -C "$TMP/repo" config user.email t@example.invalid
 git -C "$TMP/repo" config user.name t
 git -C "$TMP/repo" checkout -qb main
 git -C "$TMP/repo" commit --allow-empty -q -m base

@@ -7,6 +7,7 @@
 // suite list are each proven to be READ from their owner (a table edited under the script moves
 // the plan; a seat with no suite stays `no_suite` and is never handed one it does not have).
 // Nothing here runs an exam, spends money, or reads a credential.
+require('./lib/test-tmp').isolateTmp('qep-');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

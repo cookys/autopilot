@@ -5,6 +5,7 @@
 // Spec Amendment 1 (b1 instruction gate) through the real runner, plus the
 // effect attribution record (spec section 6 tool record) and C's by-hand
 // restore (spec section 2 C). No model, no network.
+require('./lib/test-tmp').isolateTmp('fig-');
 
 const assert = require('assert');
 const crypto = require('crypto');

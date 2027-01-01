@@ -13,6 +13,9 @@
 # stops the chain (worktree kept); a private-repo data-class refusal still refuses every hop.
 # Stub claude / grok / cursor-agent / agy / slot probe only. No live CLI and no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
+# The MiniMax seat in a throwaway repo is refused by the CN repo allowlist (cn-limit.js); this
+# suite tests the chain, not that rule, so it uses the product's own test switch.
+export AUTOPILOT_TEST_CN_GATE_OFF=1
 pin_fake_build_host
 install_cli_sentinels
 LBN_FLEET="$TEST_TMP/lbn-fleet-open"
@@ -417,8 +420,13 @@ if(fb.from_runner!=="local"){console.error("DIAG: from="+fb.from_runner);process
 lbn_calls_count grok 1 'chain'
 lbn_calls_count cursor 1 'chain'
 lbn_calls_count claude 1 'chain'
+# The success tree is removed at closeout too (bcf78499e8): archived first, ref and branch keep it.
 LBN_WT_COUNT="$(git -C "$SBX" worktree list --porcelain | grep '^worktree' | grep -c 'hetero-feat-lbn-chain')"
-assert_eq "$LBN_WT_COUNT" 1 'chain: exactly the success worktree remains (each failed hop reaped)'
+assert_eq "$LBN_WT_COUNT" 0 'chain: no worktree remains (failed hops reaped, success tree closed out)'
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+if(o.worktree_removed!==true||o.worktree_archive_commit!==o.commit){console.error("DIAG: "+o.worktree_removed+" "+o.worktree_archive_commit);process.exit(1);}
+' "$CASE_JSON" || fail 'chain: the closed-out success tree is archived at the reported commit'
 LBN_BRANCH_COUNT="$(git -C "$SBX" branch --list 'feat/lbn-chain*' | wc -l)"
 assert_eq "$LBN_BRANCH_COUNT" 1 'chain: exactly the requested branch remains (failed hops reaped)'
 LBN_COMMIT_SHA="$("$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(process.argv[1]).commit||""))' "$CASE_JSON")"
@@ -466,9 +474,15 @@ if [ "$CASE_EXIT" = 0 ]; then fail 'dirty-hop: a dirty failed hop must not compl
 lbn_calls_count grok 1 'dirty-hop'
 lbn_calls_absent cursor 'dirty-hop'
 lbn_calls_absent claude 'dirty-hop'
-LBN_DIRTY_WT="$("$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(process.argv[1]).worktree||""))' "$CASE_JSON")"
-[ -n "$LBN_DIRTY_WT" ] && [ -d "$LBN_DIRTY_WT" ] || fail 'dirty-hop: the worktree with the changes is kept on disk'
-[ -f "$LBN_DIRTY_WT/grok-partial.txt" ] || fail 'dirty-hop: the half-done change survives for inspection'
+# The tree is removed at closeout (bcf78499e8); the changes must survive in its archive ref.
+lbn_dirty_survives() { # $1 = result JSON, $2 = case label
+  local ref
+  ref="$("$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(o.worktree_removed===true?String(o.worktree_archive_ref||""):"")' "$1")"
+  [ -n "$ref" ] || { fail "$2: the closed-out tree names its archive ref"; return 0; }
+  assert_eq "$(git -C "$SBX" show "$ref:grok-partial.txt" 2>/dev/null)" 'grok half-done work' \
+    "$2: the half-done change survives for inspection"
+}
+lbn_dirty_survives "$CASE_JSON" dirty-hop
 
 # (5) the next candidate is refused for a private repo: the per-hop data-class check still
 #     refuses — continuing the chain never bypasses the gate.
@@ -620,7 +634,7 @@ run_case env-clean
 grep -q -- '--runner codex' "$TEST_TMP/bin/cn-gate-env.log" || fail 'env-clean: the codex candidate was evaluated (CN gate env section missing)'
 LBN_CN_SEC="$(awk '/^=== /{insec=($0 ~ /--runner codex/); next} insec{print}' "$TEST_TMP/bin/cn-gate-env.log")"
 for _lbn_v in AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT; do
-  if printf '%s\n' "$LBN_CN_SEC" | grep -q "^${_lbn_v}="; then
+  if grep -q "^${_lbn_v}=" <<<"$LBN_CN_SEC"; then
     fail "env-clean: $_lbn_v leaked into a child process after the hop"
   fi
 done
@@ -770,6 +784,17 @@ const o=JSON.parse(process.argv[1]);
 const d=(o.done||[])[0]||{};
 if(!o.complete||d.exit_code!==0){console.error("DIAG: "+process.argv[1]);process.exit(1);}
 ' "$LBN_WDR" || fail 'bg-chain-a: wait-dispatch-results lands complete with exit_code 0'
+
+# (14b) background twin of (4): the first seat leaves changes, the detached child removes the
+#       tree — the parent must still stop there and never hand the branch to the next seat.
+lbn_fresh_quota_dir
+lbn_bg_paths bg-dirty-hop
+run_case bg-dirty-hop DISPATCH_DETACH=1 LBN_GROK_MODE=dirty
+if [ "$CASE_EXIT" = 0 ]; then fail 'bg-dirty-hop: a dirty failed hop must not complete the dispatch'; fi
+lbn_calls_count grok 1 'bg-dirty-hop'
+lbn_calls_absent claude 'bg-dirty-hop'
+assert_eq "$(cat "$LBN_BG_EXIT")" "$CASE_EXIT" 'bg-dirty-hop: the sidecar lands with the dispatch exit code'
+lbn_dirty_survives "$(cat "$LBN_BG_RESULT")" bg-dirty-hop
 
 # (15) bg b: every seat exhausted — the background result carries the SAME error and
 #      fell_back.skipped the foreground emit prints for the identical case; .exit non-zero.

@@ -6,6 +6,7 @@
 //   1 PATH holds no codex, HOME holds a fixture codex, knob unset -> not resolved
 //   2 knob explicitly "on" -> the fixture codex resolves
 // Negative control: hooks/tests/lib.sh sed_mutant drops the NODE_TEST_CONTEXT clause; case 1 goes red.
+require('./lib/test-tmp').isolateTmp('rhfnt-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

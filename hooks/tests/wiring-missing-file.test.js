@@ -23,7 +23,9 @@
  *                      operator-quote-source-guard.sh wrapper, because that guard is a
  *                      reminder-only advisory whose own contract is fail-open ("any error exits
  *                      0, no stdout"), so a missing advisory file letting the call through matches
- *                      the advisory's contract instead of silently disabling a gate.
+ *                      the advisory's contract instead of silently disabling a gate. The second
+ *                      member of that class is knowledge-start.sh (單 01MB001WDZ2GFREYMG8AYNV0H9).
+ *                      The members are listed by name in ADVISORY_WRAPPERS; there is no pattern.
  *
  * The check lives in the wiring command string itself (the wrapper file may be missing too, so no
  * helper script may host it). Hermetic: temp plugin root with no hooks dir, temp HOME, temp
@@ -135,15 +137,43 @@ for (const t of TARGETS) {
   });
 }
 
-test('PreToolUse guard wiring is untouched: no let-through marker in any PreToolUse command', () => {
-  const cmds = (HOOKS.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => String(h.command || '')));
-  assert.ok(cmds.length > 0, 'PreToolUse wiring expected');
+// Reminder-only PreToolUse wrappers, by exact name. Adding one is a ruling, not a convenience.
+//   operator-quote-source-guard.sh  reminder only, fail-open by its own contract
+//   knowledge-start.sh              只提醒、從不擋、缺檔會擋下所有工具: it only hands a sub-agent the
+//     notes matching its task, never denies, always exits 0; it is registered on `.*`, so a plain
+//     `sh` of a missing file would block every tool call.
+const ADVISORY_WRAPPERS = ['operator-quote-source-guard.sh', 'knowledge-start.sh'];
+
+function assertPreToolUseWiring(cmds) {
   for (const c of cmds) {
-    if (c.includes('hooks/operator-quote-source-guard.sh')) {
+    if (ADVISORY_WRAPPERS.some((n) => c.startsWith(`f=\${CLAUDE_PLUGIN_ROOT}/hooks/${n};`))) {
       assert.match(c, /已放行/, 'the advisory wrapper carries the deliberate let-through marker');
     } else {
       assert.doesNotMatch(c, /已放行/, `a missing gate file must not become a let-through: ${c.slice(0, 100)}`);
     }
+  }
+}
+
+const preToolUseCommands = () => (HOOKS.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => String(h.command || '')));
+
+test('PreToolUse guard wiring is untouched: no let-through marker in any PreToolUse command', () => {
+  const cmds = preToolUseCommands();
+  assert.ok(cmds.length > 0, 'PreToolUse wiring expected');
+  assertPreToolUseWiring(cmds);
+});
+
+test('negative control: a blocking guard rewired to let a missing file through still turns the check red', () => {
+  const cmds = preToolUseCommands();
+  const advisory = cmds.find((c) => c.includes('hooks/knowledge-start.sh'));
+  assert.ok(advisory, 'knowledge-start wrapper expected');
+  const gates = cmds.filter((c) => /hooks\/fleet-hook-run\.sh/.test(c));
+  assert.ok(gates.length > 0, 'a blocking PreToolUse guard expected');
+  for (const gate of gates) {
+    const file = gate.match(/hooks\/([A-Za-z0-9_.-]+\.(?:sh|js))/)[1];
+    const letThrough = advisory.split('knowledge-start.sh').join(file);
+    assert.throws(() => assertPreToolUseWiring([...cmds.filter((c) => c !== gate), letThrough]), /must not become a let-through/);
+    // Naming an advisory file in the arguments or the message does not buy the exception.
+    assert.throws(() => assertPreToolUseWiring([`${letThrough} # hooks/knowledge-start.sh`]), /must not become a let-through/);
   }
 });
 

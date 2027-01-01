@@ -221,7 +221,14 @@ function runCli(argv) {
   const rows = collect(configDir, session, isolated === 1, worktree, home);
   if (rows === null) return { error: 'no_transcript' };
   const body = rows.map((r) => JSON.stringify(r)).join('\n');
-  fs.writeFileSync(out, body ? body + '\n' : '');
+  // mode 只在新建時生效；檔案已存在時靠 fchmod 收緊，再寫內容。
+  const fd = fs.openSync(out, 'w', 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, body ? body + '\n' : '');
+  } finally {
+    fs.closeSync(fd);
+  }
   return { path: out, count: rows.length };
 }
 

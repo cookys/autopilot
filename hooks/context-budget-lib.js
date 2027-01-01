@@ -119,7 +119,8 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
     ? (Number.isFinite(acw) && acw > 0 ? Math.min(acw, window) : window) : null;
   const perSeatPct = (typeof seat === 'string' && seat !== '' && cfg.t2PctBySeat && typeof cfg.t2PctBySeat === 'object')
     ? cfg.t2PctBySeat[String(seat).toLowerCase()] : undefined;
-  const effectiveRatio = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100 ? perSeatPct / 100 : cfg.t2Ratio;
+  const seatPctSet = Number.isFinite(perSeatPct) && perSeatPct > 0 && perSeatPct <= 100;
+  const effectiveRatio = seatPctSet ? perSeatPct / 100 : cfg.t2Ratio;
   // A config-file t2 is superseded too (an absolute value was the bug: 177k on a 1M seat). No finite effectiveRatio
   // (foreman-guard's subagent check) keeps the absolute-t2 behaviour.
   const formulaT2 = !cfg.envT2 && point !== null && Number.isFinite(effectiveRatio);
@@ -136,9 +137,9 @@ function tiersForKnownWindow(cfg, window, seat, acw) {
       // which that seat reaches at startup. Above the 200k base, take the ratio of the room under the point.
       // Only a point at or below the base keeps that ratio; a point above it (250k seat) takes the gap cap.
       t2 = Number.isFinite(window) && window > BASE_WINDOW && point <= BASE_WINDOW ? Math.round(over * effectiveRatio) : cap;
-    } else if (cap > 0 && point > BASE_WINDOW && point < window) {
+    } else if (!seatPctSet && cap > 0 && point > BASE_WINDOW && point < window) {
       // A seat whose autoCompactWindow is above the 200k base and below its model window keeps a fixed margin of
-      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500).
+      // 33k + gap under that point, not the ratio (operator: 350k -> 300000, not 297500). A percentage set for this one seat wins over that margin.
       t2 = cap;
     }
   }
@@ -283,7 +284,7 @@ function landMessage(label, k, pct, threshold, handoffPath, seat) {
     '1. 本 session 有沒有還沒寫回 repo 的東西：文件、skill、SOP、討論結論、發現、知識、plan、決策紀錄、memory？\n' +
     '2. 有的話寫去哪：照 references/knowledge-routing.md 的去向表（先跑 scripts/resolve-knowledge-routing.sh 取本專案的實際路徑），用 learn / distill 落地。\n' +
     `3. 然後執行 /handoff（autopilot:handoff skill）${where}。\n` +
-    '這是提示，不會擋你；同門檻每個 session 只提示這一次。交接寫完就結束這一輪，清對話會自動送。';
+    '這是提示，不會擋你；同門檻每個 session 只提示這一次。交接寫完就結束這一輪，清對話會自動送。清完對話先收在途單，再補單。';
 }
 
 // Store seat name = member part of the fleet address (e.g. `pm--claude`); null when the session has no fleet seat.
@@ -504,7 +505,40 @@ function noteCovers(st, gate, fireAt, env) {
   return delta >= 0 && delta <= limit;
 }
 
+// A new compaction cycle starts when the context is compacted: the prompt counters of the finished cycle
+// (Stop gate `tierPrompted`, the machine-handoff attempt record, the land fires) are dropped so the seat is
+// asked for a handoff again on its next climb. Only prompt state is touched (Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6).
+function resetPromptCycle(st) {
+  if (!st || typeof st !== 'object') return false;
+  let changed = false;
+  for (const k of ['tierPrompted', 'machineHandoff', 'landFire']) {
+    if (Object.prototype.hasOwnProperty.call(st, k)) { delete st[k]; changed = true; }
+  }
+  return changed;
+}
+
+// The context size at which Claude Code really auto-compacted this session (st.observedCompactAt, recorded by
+// state-checkpoint on a PreCompact whose trigger is `auto`; a manual /compact never writes it). When it lies
+// clearly below the configured compaction point, the tiers are derived from the observed point instead, so the
+// reminder lands before the compaction that actually happens. No observation (or one within 5% of / above the
+// configured point) returns `acw` untouched.
+// Floor: the lowest compaction point Claude Code accepts (autoCompactWindow >= MIN_WINDOW) minus its buffer. A lower
+// reading cannot be a real auto compaction (a transcript misread), so it is ignored, not trusted.
+const OBSERVED_COMPACT_FLOOR = require('../scripts/lib/autocompact-window.js').MIN_WINDOW - require('../scripts/lib/autocompact-window.js').AUTOCOMPACT_BUFFER;
+function observedAcw(st, acw, window) {
+  const obs = st && Number.isFinite(st.observedCompactAt) ? st.observedCompactAt : null;
+  if (obs === null || obs < OBSERVED_COMPACT_FLOOR) return acw;
+  const { AUTOCOMPACT_BUFFER } = require('../scripts/lib/autocompact-window.js');
+  const observedPoint = obs + AUTOCOMPACT_BUFFER;
+  const configured = Number.isFinite(acw) && acw > 0 ? acw : (Number.isFinite(window) && window > 0 ? window : null);
+  if (configured === null) return acw;
+  return observedPoint < configured * 0.95 ? observedPoint : acw;
+}
+
 module.exports = {
+  OBSERVED_COMPACT_FLOOR,
+  resetPromptCycle,
+  observedAcw,
   lockStateFile,
   readContextTokens,
   readContextUsage,

@@ -1,6 +1,7 @@
 // past-reference-recall — UserPromptSubmit. Temp records + temp transcript only.
 // Run: node --test hooks/past-reference-recall.test.js < /dev/null
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('prr-');
 
 const { test } = require('node:test');
 const assert = require('node:assert');

@@ -23,6 +23,7 @@
 // lane report): drop --standalone / drop OPENCODE_DISABLE_PROJECT_CONFIG / allow-config / cwd inside a git
 // worktree / HOME = real home / auditEvents tolerating a completed tool event / an unknown major accepted.
 // Fixtures scripts/lib/fixtures/opencode-v2/*.ndjson are trimmed REAL v2.0.32 event streams (spike t6/t7/t13).
+require('./test-tmp').isolateTmp('oc-');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

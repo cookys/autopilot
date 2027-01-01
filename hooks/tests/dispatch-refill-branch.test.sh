@@ -138,7 +138,7 @@ assert_contains "$args" "--fleet-task $ID_D" "case2b: parent ticket picked"
 MUTANT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUTANT_DIR"
 cp "$SCRIPT" "$MUTANT_DIR/dispatch-refill.sh"
 cp -r "$REPO_ROOT/scripts/lib" "$MUTANT_DIR/lib"
-sed -i "s|if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }|if (false) return { ok: false, reason: 'waiting_on' }|" "$MUTANT_DIR/lib/dispatch-eligibility.js"
+sed -i "s|if (hasWait(row.waiting_on) \&\& (state !== 'queued' \|\| isReleaseWait(row.waiting_on))) {|if (false) {|" "$MUTANT_DIR/lib/dispatch-eligibility.js"
 if cmp -s "$SCRIPT" "$MUTANT_DIR/dispatch-refill.sh" && cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUTANT_DIR/lib/dispatch-eligibility.js"; then
   fail "case5: mutant identical to the real script (mutation anchor missed)"
 else

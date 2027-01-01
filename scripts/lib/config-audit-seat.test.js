@@ -1,5 +1,6 @@
 'use strict';
 // t2_gap_over_window under the window-derived T2 (PM ruling 2026-11-29): the formula T2 is never flagged; only an env t2 is.
+require('./test-tmp').isolateTmp('cas-');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

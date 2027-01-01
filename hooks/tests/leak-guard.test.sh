@@ -1281,6 +1281,46 @@ ec=0
 (cd "$BR" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
 assert_eq "$ec" "1" "smuggled extra personal line stays red"
 
+# ── whole-file blame (>500 findings in one file): each line is attributed to its OWN commit ──
+# The 501-line case above proves the allowance and that the whole-file blame branch runs. It cannot
+# prove the attribution: every flagged line there comes from the one revert commit, so a blame parse
+# that gave all lines the same commit would still pass. Here a plain commit (no trailer) puts a copy
+# of the first restored line at the top of the same file: identical text, another commit. Only the
+# revert's own copy may be allowed; the plain commit's copy stays red, and it is the line the report
+# names. (502 findings in src/many.txt, so this still takes the whole-file blame branch.)
+BA="$TEST_TMP/bigblame-attr"
+git init -q "$BA"
+git -C "$BA" config core.hooksPath /dev/null
+git -C "$BA" config commit.gpgsign false
+mkdir -p "$BA/src"
+echo "clean base" > "$BA/src/a.txt"
+git -C "$BA" add -A
+git -C "$BA" commit -q -m base
+awk -v p="$PERSONAL" 'BEGIN{for(i=1;i<=501;i++) printf "%s/n%d\n", p, i}' > "$BA/src/many.txt"
+git -C "$BA" add -A
+git -C "$BA" commit -q -m "add 501"
+awk 'BEGIN{for(i=1;i<=501;i++) print "clean"}' > "$BA/src/many.txt"
+git -C "$BA" commit -q -am "redact 501"
+BA_ANCHOR="$(git -C "$BA" rev-parse HEAD)"
+git -C "$BA" revert --no-edit "$BA_ANCHOR" >/dev/null 2>&1
+ec=0
+BA_OUT="$(cd "$BA" && node "$GUARD" --range "$BA_ANCHOR..HEAD" --registry "$REG" 2>&1)" || ec=$?
+assert_eq "$ec" "1" "501-line NC: a revert of the 501-line cleanup without a trailer is red"
+assert_contains "$BA_OUT" "leak-guard: 501 personal-data finding(s) in 1 file(s)" "501-line NC: every restored line is named"
+git -C "$BA" log -1 --format=%B | git -C "$BA" interpret-trailers --trailer "Leak-Guard-Allow-Revert: $BA_ANCHOR" | git -C "$BA" commit -q --amend -F -
+ec=0
+(cd "$BA" && node "$GUARD" --range "$BA_ANCHOR..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
+assert_eq "$ec" "0" "501-line twin: the same revert with a matching trailer is green"
+# the clean lines around the copy keep the insertion at the top of the file unambiguous for diff and blame
+{ printf 'clean a\n%s/n1\nclean b\n' "$PERSONAL"; cat "$BA/src/many.txt"; } > "$BA/src/many.new"; mv "$BA/src/many.new" "$BA/src/many.txt"
+git -C "$BA" commit -q -am "plain commit puts a copy of the first restored line at the top"
+ec=0
+BA_OUT="$(cd "$BA" && node "$GUARD" --range "$BA_ANCHOR..HEAD" --registry "$REG" 2>&1)" || ec=$?
+assert_eq "$ec" "1" "501-line attribution NC: the plain commit's copy of an allowed line is red"
+assert_contains "$BA_OUT" "leak-guard: 1 personal-data finding(s) in 1 file(s)" "501-line attribution NC: exactly one finding"
+assert_contains "$BA_OUT" "src/many.txt:2" "501-line attribution NC: names the plain commit's line (2)"
+assert_not_contains "$BA_OUT" "src/many.txt:4" "501-line attribution NC: the revert's identical line (4) stays allowed"
+
 # ── protected PATH: node-only dir + fake-fleet tripwire ───────────────────────
 # The host's real engine CLIs (fleet, claude, codex, grok, agy) can live in the same bin dir
 # as node, so no guarded PATH entry may be a whole bin dir. Every guarded run below uses

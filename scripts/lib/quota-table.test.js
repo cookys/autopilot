@@ -8,6 +8,7 @@
 // throwaway git inits with a known origin).
 //
 // Run: node --test scripts/lib/quota-table.test.js
+require('./test-tmp').isolateTmp('qt-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -580,6 +581,17 @@ test('size unfilled: the ticket fallback stays silent with exit 0 and the ledger
     rm(dir);
   }
 
+  // The real CLI pretty-prints the ticket over many lines (and nests a null size before
+  // the task's own): the ticket size must still be read.
+  const real = tempDir();
+  try {
+    const bin = fakeFleet(real, JSON.stringify({ waits: [{ size: null }], size: 'L', run: null }, null, 2));
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'dispatch-task-size.js'), '01ABC', '--bin', bin], { encoding: 'utf8' });
+    assert.equal(r.stdout, 'L\n');
+  } finally {
+    rm(real);
+  }
+
   // The record side: normalizeSize passes the literal "unknown" through (and nothing else).
   assert.equal(normalizeSize('unknown'), 'unknown');
   assert.equal(normalizeSize('M'), 'M');
@@ -644,6 +656,25 @@ test('three consecutive discarded dispatches stop the engine; the second success
   } finally {
     rm(dir);
   }
+});
+
+// 01MASSMWFWAHW21FTJZ7X6772T: three good reviews used to stop the reviewer for good.
+test('reviewed/authored runs carry no commit and are not discards; an old streak expires', () => {
+  const at = (h) => new Date(Date.parse('2026-12-27T10:00:00Z') + h * 3600000).toISOString();
+  const run = (statuses, now) => {
+    const dir = tempDir();
+    try {
+      statuses.forEach((s, i) => fs.writeFileSync(path.join(dir, `r${i}.manifest.json`),
+        JSON.stringify(manifest({ run_id: `r${i}`, final_status: s, commit: '', ended_at: at(i) }))));
+      return quotaTable.threeDiscardStops({ env: { AUTOPILOT_DISPATCH_RUNS_DIR: dir }, pools: { ...loadRoles().pools, ...pools }, now }).has('codex');
+    } finally { rm(dir); }
+  };
+  assert.equal(run(['reviewed', 'reviewed', 'reviewed'], new Date(at(3))), false);
+  assert.equal(run(['authored', 'authored', 'authored'], new Date(at(3))), false);
+  assert.equal(run(['failed', 'reviewed', 'failed'], new Date(at(3))), false, 'a review breaks the streak');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(3))), true, 'three real failures still stop');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(7.9))), true, 'still inside six hours');
+  assert.equal(run(['failed', 'no_verdict', 'timeout'], new Date(at(8.1))), false, 'expired after six hours');
 });
 
 // route6 point 5: the streak is chronological by COMPLETION — ended_at, falling back
@@ -890,7 +921,7 @@ test('route5b: a status column that is present and not 1 marks the reading untru
 
 test('route5b: used after the previous reading with an unchanged percentage is untrusted; completions are injected, never read live here', () => {
   const reset = NOW + 24 * 3600 * 1000;
-  const prev = NOW - 2 * 3600 * 1000;
+  const prev = NOW - 3 * 3600 * 1000;
   const rows = [
     harnessRow({ harness: 'minimax', alias: 'acc-a', seven_day_pct: 40, last_read_ms: prev, windows: [{ kind: 'seven_day', used_pct: 40, resets_at_ms: reset, seen_at_ms: prev }] }),
     harnessRow({ harness: 'minimax', alias: 'acc-a', seven_day_pct: 40, last_read_ms: NOW - 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 40, resets_at_ms: reset, seen_at_ms: NOW - 60 * 1000 }] }),
@@ -922,6 +953,68 @@ test('route5b: used after the previous reading with an unchanged percentage is u
     harnessRow({ harness: 'minimax', alias: 'acc-a', seven_day_pct: 40, last_read_ms: NOW - 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 40, resets_at_ms: reset + 7 * 24 * 3600 * 1000, seen_at_ms: NOW - 60 * 1000 }] }),
   ], completions);
   assert.equal(rolled.get('minimax').untrusted, false, 'the two readings sit in different windows');
+});
+
+// The 2026-12-31 live case: codex is one account observed by several couriers. Two equal
+// reads seconds apart are two observers, not a stuck gauge, and a dispatch that finished
+// after the newest observation cannot show in it.
+test('frozen gauge needs the number unchanged for FROZEN_GAUGE_SPAN_MS of observation time', () => {
+  const reset = NOW + 24 * 3600 * 1000;
+  const observer = (alias, pct, at) => harnessRow({ harness: 'codex', alias, seven_day_pct: pct, last_read_ms: at, windows: [{ kind: 'seven_day', used_pct: pct, resets_at_ms: reset, seen_at_ms: at }] });
+  const completions = new Map([['codex', [NOW - 4000]]]);
+  const close = quotaTable.engineReadings([observer('a', 73, NOW - 9000), observer('b', 73, NOW - 1000)], completions);
+  assert.equal(close.get('codex').untrusted, false, '8 seconds apart is no evidence');
+  assert.equal(quotaTable.paceRowsFromReadings(close, NOW)[0].used_pct, 73);
+
+  const after = quotaTable.engineReadings([observer('a', 73, NOW - 5 * 3600 * 1000), observer('b', 73, NOW - 3600 * 1000)], completions);
+  assert.equal(after.get('codex').untrusted, false, 'the only completion is newer than the newest observation');
+
+  const movedBetween = quotaTable.engineReadings(
+    [observer('a', 73, NOW - 5 * 3600 * 1000), observer('b', 72, NOW - 3600 * 1000), observer('c', 73, NOW - 1000)], completions);
+  assert.equal(movedBetween.get('codex').untrusted, false, 'the number differed in between');
+
+  const stuck = quotaTable.engineReadings([observer('a', 73, NOW - 3 * 3600 * 1000), observer('b', 73, NOW - 1000)], completions);
+  assert.equal(stuck.get('codex').untrusted, true, 'unchanged over 3 h with a completion inside');
+});
+
+test('an account the table marks used up is never picked, even when an older observer shows room', () => {
+  // Real clock: the reading picker judges "has this window reset" against Date.now().
+  const now = Date.now();
+  const reset = now + 24 * 3600 * 1000;
+  const row = (alias, pct, at, harness = 'codex') => harnessRow({ harness, alias, seven_day_pct: pct, five_hour_pct: null, last_read_ms: at, windows: [{ kind: 'seven_day', used_pct: pct, resets_at_ms: reset, seen_at_ms: at }] });
+  const home = tempDir();
+  const repo = repoWithOrigin('https://github.com/cookys/autopilot.git');
+  const pick = (rows) => selectEngine({
+    pace: quotaTable.paceFromQuota({ rows, now: new Date(now), env: { AUTOPILOT_DISPATCH_RUNS_DIR: path.join(home, 'runs') } }).pace,
+    pools,
+    roles: { ...roles, PACE_CEILING_PCT: 96 },
+    role: 'implementer',
+    checkEndpoint: allReady,
+    now: new Date(now),
+    exclude: 'agy,agyclaude,kimi,minimax,deepseek-flash,glm-go,glm,grok',
+    env: { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(home, 'runs'), AUTOPILOT_TEST_CN_GATE_OFF: '1' },
+    cwd: repo,
+  });
+  try {
+    assert.equal(pick([row('codex-a', 40, now - 1000)]).engine, 'codex', 'control: an account with room is picked');
+    assert.notEqual(pick([row('codex-a', 61, now - 3600 * 1000), row('codex-b', 100, now - 1000)]).engine, 'codex',
+      'the newest observer of the one codex account says used up');
+  } finally {
+    rm(repo);
+    rm(home);
+  }
+});
+
+test('the weekly reading is picked by observation time, not by when the row was read', () => {
+  const reset = NOW + 24 * 3600 * 1000;
+  const row = (alias, pct, readAt, seenAt) => harnessRow({ harness: 'codex', alias, seven_day_pct: pct, last_read_ms: readAt, windows: [{ kind: 'seven_day', used_pct: pct, resets_at_ms: reset, seen_at_ms: seenAt }] });
+  for (const alias of ['b', 'a']) { // another courier alias, and the same alias on two couriers
+    const reading = quotaTable.engineReadings([
+      row('a', 60, NOW - 10 * 1000, NOW - 2 * 3600 * 1000), // read last, cached number
+      row(alias, 100, NOW - 60 * 1000, NOW - 60 * 1000),
+    ]).get('codex');
+    assert.equal(reading.used_pct, 100, alias);
+  }
 });
 
 // --- 13. 5 小時讀數不被週用量列擠掉（單 01MASSMV6GZ231ZP3GB69SF3RZ）--------------------------------------------

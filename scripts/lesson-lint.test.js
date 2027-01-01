@@ -11,12 +11,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'lesson-lint.js');
 const NOW = '2026-11-15T00:00:00Z';
 const ULID = '01M7DMQ082CTRGZCTD2BGF5GNC';
 
-function mk() { return fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-lint-')); }
+function mk() { return mkTestTmp('lesson-lint-'); }
 // Fence: every spawned stop-hook inherits these, so no run touches the durable default log.
 const XDG = mk();
 process.env.XDG_STATE_HOME = XDG;

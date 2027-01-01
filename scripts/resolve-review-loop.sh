@@ -1067,6 +1067,37 @@ case "$REV_RUNNER" in
     ;;
 esac
 case "$REV_EFFORT" in default|low|medium|high|xhigh|max) ;; *) echo "resolve-review-loop: invalid reviewer_effort (must be default|low|medium|high|xhigh|max): ${REV_EFFORT:-<empty>}" >&2; exit 3 ;; esac
+# Hub route table (scripts/lib/route-table.js, via review-route-apply.js): the
+# reviewer role may be rerouted by an override/default row. Runs after every
+# REV_* format check and after the local-implementer exclusion above (which may
+# rewrite REV_*), before any seat/qualification decision below. An override row
+# beats the config and any repo `- override: reviewer` group (already merged
+# into CONFIG by roster-overlay); a default row applies only with no such
+# group. The helper never fails this script: any error keeps the seat as-is.
+MODEL_SOURCE=""
+if [[ -f "$SCRIPT_DIR/lib/review-route-apply.js" ]]; then
+  _rt_has_reviewer_override=0
+  [[ "$ROSTER_OVERRIDES_JSON" == *'"group":"reviewer"'* ]] && _rt_has_reviewer_override=1
+  _rt_out="$(node "$SCRIPT_DIR/lib/review-route-apply.js" --impl-engine "$IMPL_ENGINE" --impl-runner "$IMPL_RUNNER" --impl-endpoint "$IMPL_ENDPOINT" --orig-engine "$REV_ENGINE" --orig-runner "$REV_RUNNER" --orig-endpoint "$REV_ENDPOINT" --has-reviewer-override "$_rt_has_reviewer_override" --cn-models "$CN_MODELS" --unqualified "$UNQUALIFIED_RUNNERS" 2>/dev/null || true)"
+  if [[ -n "$_rt_out" ]]; then
+    _rt_applied="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(j.applied?"1":"")' 2>/dev/null || true)"
+    _rt_line="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.line||""))' 2>/dev/null || true)"
+    [[ -n "$_rt_line" ]] && printf '%s\n' "$_rt_line" >&2
+    if [[ "$_rt_applied" == "1" ]]; then
+      REV_ENGINE="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.engine||""))' 2>/dev/null || true)"
+      REV_RUNNER="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.runner||""))' 2>/dev/null || true)"
+      REV_ENDPOINT="$(printf '%s' "$_rt_out" | node -e 'let j;try{j=JSON.parse(require("fs").readFileSync(0,"utf8"))}catch{process.exit(0)}process.stdout.write(String(j.endpoint||""))' 2>/dev/null || true)"
+      if [[ -n "$REV_ENGINE" && -n "$REV_RUNNER" ]]; then
+        REV_ENGINE="$(normalize_agy_alias "$REV_ENGINE")"
+        REV_ENGINE_CFG="$REV_ENGINE"
+        REV_ENGINE_LOW_RISK=""
+        REV_EFFORT_LOW_RISK=""
+        MODEL_SOURCE="$_rt_line"
+      fi
+    fi
+  fi
+  unset _rt_has_reviewer_override _rt_out _rt_applied _rt_line
+fi
 case "$IMPL_EFFORT" in default|low|medium|high|xhigh|max) ;; *) echo "resolve-review-loop: invalid implementer_effort (must be default|low|medium|high|xhigh|max): ${IMPL_EFFORT:-<empty>}" >&2; exit 3 ;; esac
 case "$IMPL_RUNNER" in
   auto|codex|agy|grok|cc-shim|pi|claude-native|cursor|opencode|kimi|qoderclicn) ;;
@@ -1259,8 +1290,10 @@ fi
 # engine/effort@runner. An endpoint runner (cc-shim, anthropic-compatible) is allowed only as
 # engine/effort@runner#endpoint when that endpoint's HOST is a different public host: not the
 # down endpoint's host, and not loopback, private or link-local. transport_security=tls does
-# not make the host public. A name that cannot be resolved is refused. The implementer
-# cloud_fallback_rung allowlist
+# not make the host public. A name whose lookup returns no address is NOT a refusal: that one
+# rung is dropped for this resolve (reason on stderr) and the retreat continues on
+# reviewer_fallback_preference, then the picker walk. An explicit cloud-fallback policy with
+# no rung left still exits 3. The implementer cloud_fallback_rung allowlist
 # is unchanged. Always emitted (null rung when unset). An explicit policy uses the same set as
 # on_engine_unavailable (ask|solo-fallback|wait-reset|cloud-fallback) and is kept. Garbage is
 # coerced to empty and is NOT the carbon default: only a truly unset field becomes cloud-fallback.
@@ -1300,6 +1333,7 @@ if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE_CFG" == gemini-4-carbon-* ]]; then
 fi
 REVIEWER_CLOUD_FALLBACK_RUNG_JSON="null"
 _rcfe=""; _rcff=""; _rcfr=""; _rcfep=""
+_rcf_dropped=0
 if [[ -n "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
   if [[ ! "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" =~ ^([^@[:space:]]+)/([^/@[:space:]]+)@([^/@#[:space:]]+)(#([^[:space:]]+))?$ ]]; then
     echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung (expected engine/effort@runner or engine/effort@runner#endpoint): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
@@ -1405,8 +1439,11 @@ process.stdout.write(j && j.base_url ? String(j.base_url) : "");
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is private; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
         unresolved)
-          echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} cannot be resolved: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
-          exit 3 ;;
+          # A lookup that returns no address is a transient condition of this resolve, not a
+          # config refusal: the rung is dropped and the walk goes on. Nothing is dispatched to
+          # the unresolved host. The loopback / link-local / private arms above stay exit 3.
+          echo "resolve-review-loop: reviewer_cloud_fallback_rung: endpoint ${_rcfep} host ${_rcf_host} cannot be resolved; rung dropped for this resolve, the retreat continues on the next rung: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
+          _rcf_dropped=1 ;;
         *)
           echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung: endpoint ${_rcfep} is not a public tls endpoint; a local/loopback/private endpoint is refused as fallback: ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2
           exit 3 ;;
@@ -1443,14 +1480,24 @@ process.stdout.write(names.map(String).includes(process.argv[2]) ? "1" : "0");
       ;;
     *) echo "resolve-review-loop: invalid reviewer_cloud_fallback_rung runner (must be a cloud runner: codex|agy|grok|cursor|kimi; cc-shim, anthropic-compatible and other local-endpoint runners are refused): ${REVIEWER_CLOUD_FALLBACK_RUNGS_RAW}" >&2; exit 3 ;;
   esac
-  if [[ -n "$_rcfep" ]]; then
+  if [[ "$_rcf_dropped" -eq 1 ]]; then
+    : # dropped above; the rung stays null
+  elif [[ -n "$_rcfep" ]]; then
     REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\", \"endpoint\": \"$(json_escape "$_rcfep")\"}"
   else
     REVIEWER_CLOUD_FALLBACK_RUNG_JSON="{\"engine\": \"$(json_escape "$_rcfe")\", \"effort\": \"${_rcff}\", \"runner\": \"${_rcfr}\"}"
   fi
 fi
-if [[ "$REVIEWER_ON_ENGINE_UNAVAILABLE" == "cloud-fallback" && "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" == "null" ]]; then
-  echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner)" >&2
+# A rung dropped for an unresolvable host is not a missing rung: with preference rungs left,
+# the explicit policy resolves and the retreat walks them. With none left it still fails closed.
+_rcf_has_pref=0
+[[ "$_rcf_dropped" -eq 1 && "$REV_FB_PREF_JSON" != "[]" ]] && _rcf_has_pref=1
+if [[ "$REVIEWER_ON_ENGINE_UNAVAILABLE" == "cloud-fallback" && "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" == "null" && "$_rcf_has_pref" -eq 0 ]]; then
+  if [[ "$_rcf_dropped" -eq 1 ]]; then
+    echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner); endpoint ${_rcfep} host ${_rcf_host} cannot be resolved and no other reviewer fallback rung is left" >&2
+  else
+    echo "resolve-review-loop: reviewer_on_engine_unavailable: cloud-fallback requires reviewer_cloud_fallback_rung (engine/effort@runner)" >&2
+  fi
   exit 3
 fi
 
@@ -3583,6 +3630,11 @@ fi
 if [[ -n "$CLOUD_FALLBACK_RUNG_JSON" ]]; then
   FMT_SUFFIX=", \"cloud_fallback_rung\": %s${FMT_SUFFIX}"
   ARGS_SUFFIX=("$CLOUD_FALLBACK_RUNG_JSON" "${ARGS_SUFFIX[@]}")
+fi
+
+if [[ -n "$MODEL_SOURCE" ]]; then
+  FMT_SUFFIX=", \"model_source\": \"%s\"${FMT_SUFFIX}"
+  ARGS_SUFFIX=("$(json_escape "$MODEL_SOURCE")" "${ARGS_SUFFIX[@]}")
 fi
 
 if [[ "$CHECK_SCORECARD" == "1" ]]; then

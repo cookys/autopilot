@@ -5,6 +5,8 @@ set -euo pipefail
 SCRIPT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$SCRIPT_ROOT/scripts/run-ledger.sh"
 . "$SCRIPT_ROOT/scripts/lib/test-git-env.sh"
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$SCRIPT_ROOT/scripts/lib/fast-tmp.sh" ] && . "$SCRIPT_ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 TEST_TMP="$(mktemp -d -t "run-ledger-concurrency-test-XXXXXX")"
 
 cleanup_r6_workers() {

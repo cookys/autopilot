@@ -14,6 +14,8 @@ FAIL=0
 note() { printf '  %s\n' "$*"; }
 ok()   { printf 'ok   %s\n' "$*"; }
 bad()  { printf 'FAIL %s\n' "$*"; FAIL=1; }
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$HERE/lib/fast-tmp.sh" ] && . "$HERE/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-test-ladder-run-XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
 # Everything ladder-run.sh and its helpers mktemp lands under $TMP, not the real ${TMPDIR}.
 export TMPDIR="$TMP"

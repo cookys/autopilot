@@ -1,6 +1,7 @@
 'use strict';
 // compaction-handoff: modelNoteSection 的 store 模式行為（P5 前修復，PM 01M8QFYGTR）。
 // (1) store 模式下 seat 解析失敗不再靜默落回舊制手寫檔——那是 compaction 雙注入的來源。
+require('./test-tmp').isolateTmp('ch-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

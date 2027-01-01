@@ -124,8 +124,9 @@ if [ -z "$EFF_SIZE" ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
     EFF_SIZE="$(node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(n.size||""))' "$CONFIG" 2>/dev/null || true)"
   fi
   if [ "$_eng_runner" = "kimi" ] && [ -z "$EFF_SIZE" ]; then
-    EFF_SIZE="$(command -v fleet >/dev/null 2>&1 && timeout 30 fleet task show "$TASK" --json 2>/dev/null \
-      | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{const i=s.indexOf("{"),j=s.lastIndexOf("}");if(i<0||j<=i)return;try{const o=JSON.parse(s.slice(i,j+1));const z=String((o&&o.size)||"").toUpperCase();process.stdout.write(["XS","S","M","L","XL"].includes(z)?z:"")}catch{}})' 2>/dev/null || true)"
+    raw="$(command -v fleet >/dev/null 2>&1 && timeout 30 fleet task show "$TASK" --json 2>/dev/null || true)"
+    EFF_SIZE="$(printf '%s' "$raw" | node -e 'let s="";process.stdin.on("data",d=>{s+=d});process.stdin.on("end",()=>{const i=s.indexOf("{"),j=s.lastIndexOf("}");if(i<0||j<=i)return;try{const o=JSON.parse(s.slice(i,j+1));const z=String((o&&o.size)||"").toUpperCase();process.stdout.write(["XS","S","M","L","XL"].includes(z)?z:"")}catch{}})' 2>/dev/null || true)"
+    unset raw
     if [ -z "$EFF_SIZE" ]; then
       EFF_SIZE="S"
       printf 'lane-launch: fleet task size unreadable for %s; defaulting to S\n' "$TASK" >&2
@@ -875,6 +876,29 @@ write_run_receipt() {
     2>/dev/null || lane_log "receipt_write_failed $TASK"
 }
 
+# default_fallback_key <cur> — the next engine for a dead one when the seat configured no
+# `fallback`: its own codex engine if it has one, else a codex engine built from <cur>.
+default_fallback_key() {
+  node -e '
+    const fs = require("fs");
+    const [normFile, validateFile, cur, model] = process.argv.slice(1);
+    const n = JSON.parse(fs.readFileSync(normFile, "utf8"));
+    let key = Object.keys(n.engines).find((k) => k !== cur && n.engines[k].runner === "codex");
+    if (!key) {
+      key = "codex-default";
+      const entry = { ...n.engines[cur], runner: "codex", model, effort: "low", endpoint: null, sandbox: null,
+        binary: null, pin_reason: null, env: {}, fallback: [], fallback_set: true, model_by_size: null };
+      n.engines[key] = entry;
+      fs.writeFileSync(normFile, JSON.stringify(n));
+      const v = JSON.parse(fs.readFileSync(validateFile, "utf8"));
+      v.normalized.engines[key] = entry;
+      for (const p of Object.values(v.profiles || {})) if (p[cur]) p[key] = p[cur];
+      fs.writeFileSync(validateFile, JSON.stringify(v));
+    }
+    process.stdout.write(key);
+  ' "$CFG_NORM_FILE" "$VALIDATE_OUT_FILE" "$1" "${TERRA_MODEL:-gpt-6.1-terra}"
+}
+
 # --- the attempt loop ------------------------------------------------------------------------------------------
 attempt_loop() {
   # The caller disables errexit around this call and captures the return below. The loop
@@ -995,7 +1019,7 @@ attempt_loop() {
     # distinct and validated, and the hook is never directed at the clone by mistake
     # (repository-root-conflation). after-run.sh fetches the branch from the clone when it is
     # missing in the closing repo, so the closeout still verifies the candidate commit.
-    ( cd "$CFG_PATHS_HETERO" && exec env ${envargs[@]+"${envargs[@]}"} \
+    ( cd "$CFG_PATHS_HETERO" && exec env ${envargs[@]+"${envargs[@]}"} LANE_FALLBACK_OWNER=lane-launch \
       bash "$CFG_PATHS_DISPATCH" \
         --fleet-task "$TASK" \
         --prompt-file "$PREPARED_BRIEF" \
@@ -1176,7 +1200,22 @@ attempt_loop() {
         ;;
       retryable_no_commit)
         # Item 1: no candidate commit -> ordered redispatch. The old branch and
-        # receipt are kept; the fallback queue is the config's ordered list.
+        # receipt are kept; the fallback queue is the config's ordered list. A DEAD engine
+        # (result JSON engine_signal) on a seat with no `fallback` key gets one default
+        # swap to codex; a written list, [] included, is followed as written.
+        if [ -z "$fb" ] && [ -z "${DEFAULT_SWAPPED:-}" ] && [ "$ENG_RUNNER" != codex ] \
+           && [ "$(cfg engines "$ENGINE" fallback_set)" != true ] \
+           && grep -q '"engine_signal": *[0-9]' "$RESULT_JSON_FILE"; then
+          DEFAULT_SWAPPED=1
+          local next=""
+          next="$(default_fallback_key "$cur")" || next=""
+          if [ -n "$next" ]; then
+            queue+=("$next")
+            lane_log "engine-swap $SHORT $cur -> $next attempt=1"
+            cap_release
+            continue
+          fi
+        fi
         if [ -z "$fb" ]; then
           FINAL_STATUS="fallback_exhausted"
           cap_release

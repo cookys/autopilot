@@ -27,7 +27,10 @@
 #       (scripts/lib/local-sandbox-endpoint.sh, loaded before the call); when the function
 #       is absent here the local seat is treated as not listed — the attachment is
 #       refused, the dispatch continues.
-#   knowledge_attach_brief <repo-root> <brief-file> <lib-dir> <engine-allowed> <prompt-temp>
+#   knowledge_attach_brief <repo-root> <brief-file> <lib-dir> <engine-allowed> <prompt-temp> [<task-file>]
+#       <task-file>      the task text before any envelope: library terms come from it
+#                        (default: <brief-file>). The allowlisted engines are the ones that
+#                        may read fleet-only entries, so the audience passed is "fleet".
 #       <repo-root>      the target repo root (holds scripts/knowledge-lookup.py)
 #       <brief-file>     the brief to attach to (never modified)
 #       <lib-dir>        the directory containing knowledge-attach.js
@@ -104,7 +107,8 @@ knowledge_attach_brief() {
     echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
   else
     _kl_result_json="$(node "$_kl_libdir/knowledge-attach.js" \
-      --repo "$_kl_repo" --brief "$_kl_brief" --out "$_kl_out" --timeout-ms 2000 2>/dev/null)" \
+      --repo "$_kl_repo" --brief "$_kl_brief" --out "$_kl_out" --timeout-ms 2000 \
+      --audience fleet --terms-from "${6:-$_kl_brief}" 2>/dev/null)" \
       && _kl_rc=0 || _kl_rc=$?
   fi
   if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then

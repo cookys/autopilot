@@ -2,6 +2,7 @@
 // Per-seat outbox + seat-identity flush (outboxseat1224). Sandbox only: HOME / AUTOPILOT_STATE_DIR /
 // XDG_RUNTIME_DIR inside a registered tmp prefix (wo-seat-), fake fleet records argv + its parent pid.
 // Every box() registers its root and the first statement of each test cleans it up in try/finally.
+require('./test-tmp').isolateTmp('fos-');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -71,7 +71,8 @@ if [ "$N" -gt "$THRESH" ]; then
   [ -n "$SHOWCMD" ] || SHOWCMD="${FLEET_BIN:-fleet} task show"
   KEEP=
   while IFS= read -r id; do
-    st=$($SHOWCMD "$id" --json 2>/dev/null </dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(String(j.state||(j.task&&j.task.state)||""))}catch{console.log("")}})')
+    raw="$($SHOWCMD "$id" --json 2>/dev/null </dev/null || true)"
+    st=$(printf '%s' "$raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(String(j.state||(j.task&&j.task.state)||""))}catch{console.log("")}})')
     if [ -n "$st" ] && [ "$st" != "result_reported" ]; then DRIFT=$((DRIFT + 1)); else KEEP="$KEEP$id"$'\n'; fi
   done <<< "$IDS"
   IDS=$(printf '%s' "$KEEP" | grep . || true)

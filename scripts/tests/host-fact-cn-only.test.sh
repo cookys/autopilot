@@ -14,6 +14,8 @@ PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); printf 'ok %s\n' "$1"; }
 fail() { FAIL=$((FAIL+1)); printf 'not ok %s\n' "$1"; }
 assert_eq() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (expected [$1] got [$2])"; fi; }
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 T="$(mktemp -d "${TMPDIR:-/tmp}/hostfact-XXXXXX")"; trap 'rm -rf "$T"' EXIT
 T_FLAGS="$T/flags"; T_LOG="$T/log"
 

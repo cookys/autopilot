@@ -140,7 +140,7 @@ JSON_B="$(last_json "$OUT_B")"
 reap_wt "$JSON_B"
 assert_neq "0" "$RC_B" "codex background dispatch with stub exit 3 relays a nonzero exit"
 assert_eq "failure" "$(printf '%s' "$JSON_B" | jq -r '.status' 2>/dev/null)" "codex background dispatch: stub exit 3 is status failure"
-printf '%s' "$JSON_B" | grep -q "agent exit 3" || fail "codex background dispatch: failure error records the stub's agent exit 3"
+grep -q "agent exit 3" <<<"$JSON_B" || fail "codex background dispatch: failure error records the stub's agent exit 3"
 
 # =========================================================================================
 # (c) negative control: a mutated copy without codex_notes_copyback in the detach
@@ -170,7 +170,7 @@ JSON_C="$(last_json "$OUT_C")"
 reap_wt "$JSON_C"
 assert_neq "0" "$RC_C" "negative control: without codex_notes_copyback the relayed exit is nonzero"
 assert_eq "failure" "$(printf '%s' "$JSON_C" | jq -r '.status' 2>/dev/null)" "negative control: without codex_notes_copyback the clean commit degrades to failure"
-printf '%s' "$JSON_C" | grep -q "agent exit 1" || fail "negative control: failure is the copyback's command-not-found (agent exit 1), not an unrelated break"
+grep -q "agent exit 1" <<<"$JSON_C" || fail "negative control: failure is the copyback's command-not-found (agent exit 1), not an unrelated break"
 
 # =========================================================================================
 # (d) static audit: walk the child's call graph from its entry point (detached_main) and
@@ -318,7 +318,7 @@ audit_detach_functions() { # <dispatch-hetero.sh> → rc 0 when nothing non-exem
 run_static_audit() { # <dispatch-hetero.sh> → fails when a non-exempt function is missing
   local mfn
   for mfn in $(printf '%s\n' "$1" | sed -n 's/^MISSING \([A-Za-z_][A-Za-z0-9_]*\) .*/\1/p'); do
-    printf '%s\n' "$EXEMPT" | grep -q "^${mfn}|" \
+    grep -q "^${mfn}|" <<<"$EXEMPT" \
       || fail "static audit: function reachable from detached_main but not carried into the detached child:$mfn"
   done
 }
@@ -331,7 +331,7 @@ run_static_audit "$AUDIT_OUT"
 printf '%s\n' "$EXEMPT" | while IFS= read -r row; do
   [ -n "$row" ] || continue
   efn="$(printf '%s' "$row" | cut -d'|' -f1)"
-  printf '%s\n' "$AUDIT_OUT" | grep -q "^MISSING $efn " \
+  grep -q "^MISSING $efn " <<<"$AUDIT_OUT" \
     || printf 'static audit: exemption entry now stale (function is carried or gone), retire it: %s\n' "$efn" >&2
 done
 
@@ -352,7 +352,7 @@ grep -q 'cnative_account_state account_layer_state ' "$MUTANT2_SCRIPT" || fail "
 sed -i 's/cnative_account_state account_layer_state /cnative_account_state /' "$MUTANT2_SCRIPT"
 grep -qE '^    declare -f .* account_layer_state ' "$MUTANT2_SCRIPT" && fail "negative control setup: sed did not remove account_layer_state from the declare -f list"
 AUDIT_OUT="$(audit_detach_functions "$MUTANT2_SCRIPT" 2>&1)" && fail "static-audit negative control: dropping account_layer_state must turn the audit red"
-printf '%s\n' "$AUDIT_OUT" | grep -q '^MISSING account_layer_state ' || fail "static-audit negative control: red output must name account_layer_state, got: $AUDIT_OUT"
+grep -q '^MISSING account_layer_state ' <<<"$AUDIT_OUT" || fail "static-audit negative control: red output must name account_layer_state, got: $AUDIT_OUT"
 
 # =========================================================================================
 # (f) behavioral: claude-native background dispatch with a stub claude and a legacy account
@@ -440,7 +440,7 @@ sed -i 's/^    declare -f _scope_memory_resolve .*$/    declare -f 2>\/dev\/null
 grep -qE '^    declare -f _scope_memory_resolve ' "$MUTANT3_SCRIPT" && fail "negative control setup: sed did not drop the scope-memory helpers from the declare -f list"
 AUDIT_OUT="$(audit_detach_functions "$MUTANT3_SCRIPT" 2>&1)" && fail "static-audit negative control: dropping the scope-memory helpers must turn the audit red"
 for sfn in scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills; do
-  printf '%s\n' "$AUDIT_OUT" | grep -q "^MISSING $sfn " || fail "static-audit negative control: red output must name $sfn, got: $AUDIT_OUT"
+  grep -q "^MISSING $sfn " <<<"$AUDIT_OUT" || fail "static-audit negative control: red output must name $sfn, got: $AUDIT_OUT"
 done
 
 # --- reap the worktrees the detached runs kept ---

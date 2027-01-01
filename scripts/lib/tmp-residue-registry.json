@@ -3,6 +3,27 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "dned-test-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero-next-evidence-due.test.js",
+   "retention_days": 1,
+   "reason": "fixture roots for the next-evidence-due rail test; removed by test.after (age-sweep fallback only)."
+  },
+  {
+   "pattern": "seat-repo-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/dispatch-eligibility.test.js",
+   "retention_days": 1,
+   "reason": "mkdtemp seat-repo fixtures for the unmarked auto-open scope test; removed by the test's after hook (age-sweep fallback only)."
+  },
+  {
+   "pattern": "dispatch-hetero-digest-err-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "stderr of the lock list read at digest-lock release; removed right after the parse, survives only a kill in between."
+  },
+  {
    "pattern": "seat-reap.*",
    "kind": "scratch",
    "owner": "scripts/seat/seat-reap.sh",
@@ -78,6 +99,13 @@
    "owner": "scripts/fleet-read-count.sh",
    "retention_days": 1,
    "reason": "dir holding the logging fleet shim; `run` removes it on exit, `start` leaves it for the caller"
+  },
+  {
+   "pattern": "fleet-readonly-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "fleet-readonly broker dir (host-side broker socket plus the bin/fleet shim) allocated by fleet_readonly_broker_start under a caller parent (sandbox scratch dir or the short sock root); removed by reap_sandbox_config_dir on normal and abort paths, age-reaped if the dispatcher is SIGKILLed."
   },
   {
    "pattern": "hookq-parity.*",
@@ -1322,6 +1350,13 @@
    "reason": "Hot-path judgement log and verdict JSON of one ticket-run; the JSON is removed by the EXIT trap, the log path is stored in the state JSON and age-reaped."
   },
   {
+   "pattern": "branch-tests-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/branch-test-report.js",
+   "retention_days": 1,
+   "reason": "throwaway clones and private build caches of one branch-only test report; removed in a finally, swept by the next report after a hard kill."
+  },
+  {
    "pattern": "ticket-run-wt-*",
    "kind": "scratch",
    "owner": "scripts/ticket-run.sh",
@@ -1476,6 +1511,13 @@
    "reason": "Stderr capture of one seat-queue read; removed with rm -f right after the read."
   },
   {
+   "pattern": ".refill-sweep-pending.*",
+   "kind": "scratch",
+   "owner": "scripts/refill-sweep.sh",
+   "retention_days": null,
+   "reason": "Staging file for one pending request under $state_dir/refill-sweep.pending/; mv'd into place as the hash-named request file on success and rm -f'd on write failure. A file left by a kill between mktemp and mv is ignored by replay (dot-prefixed names are skipped) and superseded by the next request with the same argument list."
+  },
+  {
    "pattern": "rdgf-attr-*",
    "kind": "scratch",
    "owner": "scripts/lib/review-diff-generated-filter.js",
@@ -1509,6 +1551,13 @@
    "owner": "scripts/ticket-run.sh",
    "retention_days": 1,
    "reason": "Round-2 brief handed to the rail by one ticket-run; the path is handed off and the file is age-reaped."
+  },
+  {
+   "pattern": "auto-review-*",
+   "kind": "scratch",
+   "owner": "scripts/auto-review.js",
+   "retention_days": 1,
+   "reason": "Per-run mkdtemp dir holding the auto-review diff and spec file; removed by the script's finally (rmSync)."
   },
   {
    "pattern": "autopilot-tip-verify-changed-*",

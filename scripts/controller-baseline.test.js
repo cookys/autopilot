@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const SCRIPT = path.join(__dirname, 'controller-baseline.js');
 const T1 = 'AAAAAAAAAAAAAAAAAAAAAAAAAA'.replace(/A/g, '1'); // 26 chars, valid alphabet
@@ -20,7 +21,7 @@ const res = (id, isError) => ({ type: 'tool_result', tool_use_id: id, is_error: 
 const chan = (id, prio, kind, body) => `<channel source="fleet" message_id="${id}" priority="${prio}" kind="${kind}">${body}</channel>`;
 
 function run(lines, extra = []) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'));
+  const dir = mkTestTmp('cb-');
   fs.writeFileSync(path.join(dir, 's.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n'));
   const out = execFileSync('node', [SCRIPT, '--transcripts', dir, '--seat', 'pilot', '--json', ...extra], { encoding: 'utf8' });
   return { raw: out, json: JSON.parse(out) };
@@ -194,7 +195,7 @@ test('R2-3 channel after a newline or leading space still counts', () => {
 });
 
 function runFiles(files, extra = []) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'));
+  const dir = mkTestTmp('cb-');
   for (const [name, lines] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), lines.map((l) => JSON.stringify(l)).join('\n'));
   return JSON.parse(execFileSync('node', [SCRIPT, '--transcripts', dir, '--seat', 'pilot', '--json', ...extra], { encoding: 'utf8' }));
 }

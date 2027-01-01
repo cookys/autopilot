@@ -28,7 +28,10 @@
 #    closeout_ok once the adapter marker was gone. no_ticket is terminal manual
 #    handling: the adapter exits 1 so the dispatcher's receipt records
 #    closeout_failed, never a clean closeout.
-#    Exit 0 on a completed closeout (including a skipped receipt); non-zero on a
+#    ticket-run rc=5 (terminal hot_path: reviewed and tested, merge left for the
+#    train) is a DEFERRED closeout, not a failure: adapter receipt `deferred`
+#    with reason hot_path, exit 0, worktree kept.
+#    Exit 0 on a completed or deferred closeout (including a skipped receipt); non-zero on a
 #    failed closeout — the dispatcher records closeout_rc in its own receipt and
 #    the dispatcher's stdout JSON/exit are never rewritten.
 #
@@ -89,20 +92,28 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
   case "$class" in
     retryable_no_commit)
       # Engine death mid-dispatch (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): when the
-      # implementation engine died on a SIGNAL with no committed tip, the SAME
+      # implementation engine died on a SIGNAL with no committed tip (the dispatcher's
+      # engine_signal field, or its own signal rc), and no launcher owns the fallback, the SAME
       # pipeline swaps once to the next engine and relaunches — the timer is only
       # a backstop. The swap is a one-shot per lineage (LANE_ENGINE_SWAP_TRIED)
       # and only local -> codex exists (next_engine: codex -> none). Anything else
       # — already tried, no successor, or a non-signal death — keeps the old
       # behavior: a skipped receipt and exit 0 (the launcher owns the retry).
+      _engine_signal=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.engine_signal||""))}catch{}' "$impl" 2>/dev/null || true)
+      # The dispatcher itself dying on a signal leaves no result field; its rc says it.
       _dispatch_rc="${LANE_DISPATCH_RC:-}"
+      if [[ -z $_engine_signal && $_dispatch_rc =~ ^[0-9]+$ ]] && (( _dispatch_rc >= 129 && _dispatch_rc <= 160 )); then
+        _engine_signal=$(( _dispatch_rc - 128 ))
+      fi
       _cur_engine=local
       case "$branch" in
         impl/q4l-*) _cur_engine=codex ;;
       esac
       _next_engine="$(next_engine "$_cur_engine")"
-      if [[ ${LANE_ENGINE_SWAP_TRIED:-0} != 1 ]] && [[ "$_next_engine" == codex ]] \
-         && { [ "$_dispatch_rc" = 137 ] || { [[ "$_dispatch_rc" =~ ^[0-9]+$ ]] && (( _dispatch_rc >= 128 && _dispatch_rc <= 160 )); }; }
+      # lane-launch redispatches from its own fallback list: swapping here too would
+      # dispatch the same death twice.
+      if [[ ${LANE_FALLBACK_OWNER:-} != lane-launch && ${LANE_ENGINE_SWAP_TRIED:-0} != 1 ]] \
+         && [[ "$_next_engine" == codex && -n "$_engine_signal" ]]
       then
         case "$branch" in
           impl/q4l-*) _swap_short="${branch#impl/q4l-}" ;;
@@ -114,6 +125,8 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
         _swap_line="$(date -u +%FT%TZ) engine-swap $ticket $branch $_cur_engine -> codex attempt=1"
         echo "$_swap_line" >&2
         echo "$_swap_line" >> "$STATE/runs/lane.log" 2>/dev/null || true
+        # The relaunched pipeline is the LEGACY one: drop the hook marker.
+        unset LANE_IMPL_JSON
         LANE_ENGINE_SWAP_TRIED=1 exec "$BIN/launch.sh" codex "$ticket" "$_swap_short-swap1" "$prepared_brief" "${base:-$BASE}"
       fi
       write_receipt skipped
@@ -220,6 +233,15 @@ if [ -n "${LANE_IMPL_JSON:-}" ]; then
     write_receipt ok
     exit 0
   fi
+  # rc=5 is ticket-run's hot_path terminal: nothing failed, the merge waits for the
+  # train. A non-zero exit here would record closeout_failed, which makes
+  # lane-launch refuse every later dispatch of this task+branch. No residue
+  # closeout: the candidate is not merged yet, so the worktree stays.
+  if [ "$tr_rc" = 5 ]; then
+    echo "lane-pipe after-run: ticket-run exited 5 (hot_path) — merge deferred" >&2
+    write_receipt deferred ",\"reason\":\"hot_path\",\"ticket_run_rc\":5"
+    exit 0
+  fi
   # A non-zero ticket-run keeps its own --out terminal state; this adapter
   # reports the failure without re-dispatching (only the launcher redispatches,
   # and only on retryable_no_commit).
@@ -281,6 +303,18 @@ if [[ $status == boundary_rejected ]]; then
   } > "$retry"
   export LANE_READBACK_RETRY=1
   exec "$BIN/launch-terra.sh" "$task" "$short-br$PPID" "$retry" "$base"
+fi
+# A dead engine (signal, no commit) swaps the SAME pipeline once (local -> codex).
+# The first dispatcher has exited, so its ticket lock is gone; its child lease must be
+# closed too (the record is removed above only when `fleet child end` succeeded).
+if [[ $status != committed && -n $(field "$log" engine_signal) && ${LANE_ENGINE_SWAP_TRIED:-0} != 1 ]] \
+   && [[ $(next_engine "$([[ $runner == codex ]] && echo codex || echo local)") == codex ]]; then
+  if [[ -e $child_json ]]; then
+    echo "engine-swap skipped for $task $short: child record still open" >&2
+  else
+    echo "$(date -u +%FT%TZ) engine-swap $task $short local -> codex attempt=1" >> "$STATE/runs/lane.log"
+    LANE_ENGINE_SWAP_TRIED=1 exec "$BIN/launch.sh" codex "$task" "$short-swap1" "$brief" "$base"
+  fi
 fi
 case "$status" in
   committed) ;;

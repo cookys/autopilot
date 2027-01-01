@@ -300,6 +300,92 @@ if [[ -n "$ENGINE_SELECT" ]]; then
   finish_ok "$_sel_model" "${result%\}},\"source\":\"default\"}" "$_sel_endpoint"
 fi
 
+# ── Hub route-table (scripts/lib/route-table.js) ───────────────────────────
+# Mapped roles only: implementer (by --size), reviewer, foreman, debugger,
+# planner, consult. source=override beats every other path below; source=default
+# ranks after a valid project override row for this role. Each table engine must
+# still pass seat_excluded, private-model-ok, the data-class gate, the role-pool
+# consult and quota-skip, in order; the first passing engine wins via finish_ok.
+# Any helper/node failure, or no passing engine, falls through to the logic
+# below with stdout untouched and one 模型來源=備援 line on stderr.
+_rt_role=""
+case "$ROLE" in
+  implementer) _rt_role="$(node -e 'const {implRole}=require(process.argv[1]);process.stdout.write(implRole(process.argv[2]||""))' "$SCRIPT_DIR/lib/route-table.js" "$SIZE_VALUE" 2>/dev/null)" || _rt_role="" ;;
+  reviewer) _rt_role="review" ;;
+  foreman) _rt_role="foreman" ;;
+  debugger) _rt_role="rootcause" ;;
+  planner) _rt_role="design" ;;
+  consult) _rt_role="consult" ;;
+esac
+if [[ -n "$_rt_role" ]]; then
+  _rt_json="$(node "$SCRIPT_DIR/lib/route-table.js" lookup "$_rt_role" 2>/dev/null)" || _rt_json=""
+  if [[ -n "$_rt_json" ]]; then
+    _rt_source="$(node -p 'try{JSON.parse(process.argv[1]).source||""}catch{""}' "$_rt_json" 2>/dev/null)" || _rt_source=""
+    _rt_line="$(node -p 'try{JSON.parse(process.argv[1]).line||""}catch{""}' "$_rt_json" 2>/dev/null)" || _rt_line=""
+    _rt_id="$(node -p 'try{const v=JSON.parse(process.argv[1]).id;v==null?"":String(v)}catch{""}' "$_rt_json" 2>/dev/null)" || _rt_id=""
+    if [[ "$_rt_source" == "override" || "$_rt_source" == "default" ]]; then
+      _rt_skip_for_project=0
+      if [[ "$_rt_source" == "default" ]]; then
+        _rt_cfg="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
+        _rt_pattern="$ROLE"
+        [[ "$TREE_MODE" -eq 1 && "$ROLE" == "implementer" ]] && _rt_pattern="tree:$ROLE"
+        _rt_row="$(grep -iE "^\|[[:space:]]*(\*\*)?${_rt_pattern}(\*\*)?[[:space:]]*\|" "$_rt_cfg" 2>/dev/null | head -1 || true)"
+        if [[ -n "$_rt_row" && "$ROLE" != "implementer" ]]; then
+          _rt_row="$(printf '%s\n' "$_rt_row" | grep -ivE "^\|[[:space:]]*(\*\*)?tree:" | head -1 || true)"
+        fi
+        if [[ -n "$_rt_row" ]]; then
+          _rt_m="$(printf '%s' "$_rt_row" | awk -F'|' '{print $3}' | tr -d ' *')"
+          _rt_md="$(printf '%s' "$_rt_row" | awk -F'|' '{print $4}' | tr -d ' *')"
+          valid_token "$_rt_m" && valid_token "$_rt_md" && _rt_skip_for_project=1
+        fi
+      fi
+      if [[ "$_rt_skip_for_project" -eq 1 ]]; then
+        printf '模型來源=備援（專案 override 列優先於表預設）\n' >&2
+      else
+        _rt_reasons=()
+        while IFS=$'\t' read -r _rt_runner _rt_model; do
+          [[ -n "$_rt_runner" && -n "$_rt_model" ]] || continue
+          _rt_why=""
+          _rt_ep=""
+          if [[ "$_rt_runner" == "local" || "$_rt_runner" == "cc-shim" ]]; then
+            _rt_ep="$(node "$SCRIPT_DIR/lib/model-pool.js" pool-endpoint "$_rt_model" --field endpoint 2>/dev/null)" || _rt_ep=""
+            if [[ -z "$_rt_ep" ]]; then _rt_why="找不到端點"; fi
+          fi
+          if [[ -z "$_rt_why" ]]; then
+            if seat_excluded --json "{\"runner\":\"${_rt_runner}\",\"model\":\"${_rt_model}\"}"; then
+              _rt_why="在操作者排除清單上"
+            elif ! node "$SCRIPT_DIR/lib/pool-mech-route.js" private-model-ok --model "$_rt_model" ${_rt_ep:+--endpoint "$_rt_ep"} 2>/dev/null; then
+              _rt_why="private lane 拒絕"
+            elif ! check_data_class "$_rt_model" "$_rt_ep"; then
+              _rt_why="資料類別不允許"
+            elif ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$_rt_model" --runner "$_rt_runner" >/dev/null 2>&1; then
+              _rt_why="不在角色池"
+            elif _rt_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_rt_runner" --model "$_rt_model" 2>/dev/null)"; then
+              _rt_why="$_rt_quota"
+            fi
+          fi
+          if [[ -z "$_rt_why" ]]; then
+            _rt_src="route-default"; [[ "$_rt_source" == "override" ]] && _rt_src="route-override"
+            _rt_out="$(node -e 'const o={model:process.argv[1],runner:process.argv[2],mode:"default",agent:""};if(process.argv[3])o.endpoint=process.argv[3];o.source=process.argv[4];o.route_id=process.argv[5];console.log(JSON.stringify(o))' "$_rt_model" "$_rt_runner" "$_rt_ep" "$_rt_src" "$_rt_id")" || continue
+            [[ -n "$_rt_line" ]] && printf '%s\n' "$_rt_line" >&2
+            finish_ok "$_rt_model" "$_rt_out" "$_rt_ep"
+          fi
+          _rt_reasons+=("${_rt_runner}:${_rt_model} ${_rt_why}")
+        done < <(node -e 'try{for(const e of JSON.parse(process.argv[1]).engines||[])console.log(`${e.runner}\t${e.model}`)}catch{}' "$_rt_json" 2>/dev/null)
+        if [[ "${#_rt_reasons[@]}" -gt 0 ]]; then
+          _rt_joined=""
+          for _rt_r in "${_rt_reasons[@]}"; do _rt_joined+="${_rt_joined:+；}${_rt_r}"; done
+          printf '模型來源=備援（改派全被擋：%s）\n' "$_rt_joined" >&2
+        else
+          [[ -n "$_rt_line" ]] && printf '%s\n' "$_rt_line" >&2
+        fi
+      fi
+    elif [[ "$_rt_source" == "fallback" ]]; then
+      [[ -n "$_rt_line" ]] && printf '%s\n' "$_rt_line" >&2
+    fi
+  fi
+fi
+
 # Implementer default: project override, local capacity, then configured cloud tiers.
 if [[ "$ROLE" == "implementer" ]]; then
   config="${MODEL_ROUTING_CONFIG_OVERRIDE:-.claude/model-routing-config.md}"
@@ -325,7 +411,14 @@ if [[ "$ROLE" == "implementer" ]]; then
   # L/XL/S_compile name an engine the published list may not carry (GLM flash, 27B): take the
   # head of that size's chain while its gateway slot is free, before the published-list probe.
   if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 && "${SIZE_VALUE:-}" =~ ^(L|XL|S_compile)$ ]]; then
-    read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    head_model="" head_endpoint=""
+    if [[ "${SIZE_VALUE:-}" =~ ^(L|XL)$ ]]; then
+      head_line="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-head --size "$SIZE_VALUE" 2>/dev/null || true)"
+      if [[ -n "$head_line" ]]; then read -r head_model head_endpoint <<< "$head_line"; fi
+    fi
+    if [[ -z "${head_model:-}" ]]; then
+      read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+    fi
     switched="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-engine --model "$head_model" --endpoint "$head_endpoint" --size "$SIZE_VALUE")" || switched=""
     route="$(node -e 'try {const r=JSON.parse(process.argv[1]); const to=r.to||(r.detail==="named_free"?r.from:null); if(to) console.log(JSON.stringify({model:to.model,runner:"local",endpoint:to.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$switched")"
   fi

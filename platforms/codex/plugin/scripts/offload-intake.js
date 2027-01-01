@@ -26,7 +26,11 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      (`Fleet-Task: <26-char uppercase alnum id>`, optionally followed by
 //      ` (put this line as a git trailer on commits for this task)`): that exact line,
 //      at most one, is skipped before taking the payload line, and its id must equal
-//      the task being accepted. Unreadable task, no parseable payload
+//      the task being accepted. The task text is read ONLY from the hub's copy of the dispatch message
+//      (`fleet message verify <task> --json`, `.content`); this host's `body` is never
+//      parsed. A failed or truncated hub read is retried — at most 2 more reads, 5 s apart,
+//      OFFLOAD_INTAKE_RETRY_MS overriding the wait — and then declined with the reason.
+//      Unreadable task, no parseable payload
 //      line, `schema != 1`, an unknown `kind`, or a missing required field is a
 //      DECLINE: the reason is written on the task and exit is 2, and neither a rail
 //      nor a gate run is ever started. Two kinds share this envelope and the repo
@@ -36,11 +40,18 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      fields commit, repo, commands).
 //   2. Repo binding: the adapter runs in THIS host's clone of the payload's repo —
 //      the git root of the cwd (or OFFLOAD_INTAKE_REPO_ROOT). The payload's
-//      `base_sha` (or `base` ref when base_sha is absent) must resolve in that clone;
-//      one `git fetch --no-tags origin` is attempted when an origin remote exists and
-//      the sha is not there yet (a stale clone of the SAME repo), and the check is
-//      re-run. Still unresolvable → the payload's repo is not a known clone on this
-//      host → DECLINE (exit 2); the adapter never clones a repo by itself.
+//      `base_sha` (or `base` ref when base_sha is absent) must resolve in that clone.
+//      The sender posts the ticket and pushes the base seconds later, so an absent
+//      sha is usually a push that has not landed, not a wrong repo: `git fetch
+//      --no-tags origin` runs, then — while the clone could still receive the object,
+//      i.e. the payload carries no repo or its origin owner/name equals the payload's
+//      repo — 20 s and fetch again, at most 4 fetches (OFFLOAD_INTAKE_FETCH_RETRY_MS
+//      overrides the wait). A failed fetch counts as one attempt and is retried the
+//      same way; a clone whose origin is a DIFFERENT repo never gains the object, so
+//      it keeps the single fetch it always had and never waits. Still unresolvable →
+//      the reason says which of the three it is (not on origin after N fetches / git
+//      fetch origin failed, rc and first error line / no origin remote) → DECLINE
+//      (exit 2); the adapter never clones a repo by itself.
 //   3. The brief is written byte-for-byte to a scratch prompt file (the inline
 //      `brief` is the contract; when `brief_ref` carries it, `fleet fetch` retrieves
 //      the full artifact — a truncated body is never run).
@@ -116,10 +127,11 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      ref to resolve to exactly `commit` — any failure DECLINEs (no gate runs, no
 //      local fallback). The temp ref is deleted after the run, only that exact
 //      full ref name. Without bundle_ref (legacy), the commit must resolve in this
-//      host's clone — the same fetch-once rule as the dispatch kind (a stale clone
-//      of the SAME repo passes after the fetch; a clone of a DIFFERENT repo never
-//      gains the commit) — otherwise DECLINE (the payload's repo is not a known
-//      clone here; the adapter never clones).
+//      host's clone — the same fetch-until-present rule as the dispatch kind (a stale
+//      clone of the SAME repo passes after one of up to 4 fetches; a clone of a
+//      DIFFERENT repo never gains the commit and fetches only once) — otherwise
+//      DECLINE (the payload's repo is not a known clone here; the adapter never
+//      clones).
 //   3. `git worktree add --detach <scratch>/gate-wt <commit>` — a throwaway
 //      worktree of the host's OWN clone checked out at the payload's commit.
 //   4. payload.commands run IN ORDER in that worktree, each under
@@ -127,7 +139,10 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      construction as the local tip-verify). ONLY the payload's command array is
 //      executed — no other payload field is spliced into a command. Per-command
 //      deadline 1800 s (OFFLOAD_INTAKE_GATE_TIMEOUT overrides in seconds); the
-//      first non-zero rc stops the run and IS the verdict.
+//      first non-zero rc stops the run and IS the verdict. A command whose tests never
+//      started (notRunLine in lib/tip-verify-verdict.js) is named in a `[ctl-gate]
+//      not_run <line>` comment ahead of the verdict; if nothing else failed the verdict
+//      is rc=125, never 0. The ctl reports it as verify_env_error.
 //   5. Answer on the SAME task: the verdict comment `[ctl-gate] rc=<n>` is written
 //      FIRST (the ctl parses exactly that line), then the intake's own terminal
 //      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`,
@@ -139,10 +154,14 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 // Test seams (env):  AUTOPILOT_FLEET_BIN / FLEET_BIN (default `fleet`) ·
 //   OFFLOAD_INTAKE_DISPATCH_BIN (default <this dir>/dispatch-hetero.sh) ·
 //   OFFLOAD_INTAKE_REPO_ROOT (default: the git root of the cwd) ·
-//   OFFLOAD_INTAKE_GATE_TIMEOUT (per-command gate deadline, seconds; default 1800).
+//   OFFLOAD_INTAKE_GATE_TIMEOUT (per-command gate deadline, seconds; default 1800) ·
+//   OFFLOAD_INTAKE_RETRY_MS (hub re-read wait, ms; default 5000 — tests use 0) ·
+//   OFFLOAD_INTAKE_FETCH_RETRY_MS (base-not-here fetch wait, ms; default 20000 — tests
+//   use 0).
 // Test: scripts/offload-intake.test.sh (fake fleet + fake rail stubs; rail happy
 // path, wrong-kind decline, unknown-repo decline, gate pass / gate fail / gate
-// unknown-repo / gate non-hex-commit decline) and
+// unknown-repo / gate non-hex-commit decline, hub text / re-read, base-pushed-late
+// fetch retry) and
 // hooks/tests/dispatch-hetero-ctl-no-local-gate.test.sh (the
 // ctl side end-to-end: the fake fleet hands the payload to this real adapter).
 
@@ -156,6 +175,7 @@ const path = require('path');
 const { isLocalEndpointName } = require('./lib/data-class-policy');
 const { localEndpoints } = require('./lib/cn-model-dispatch-gate');
 const modelPool = require('./lib/model-pool');
+const { notRunLine } = require('./lib/tip-verify-verdict');
 
 const ROLE = 'offload-intake';
 const SCHEMA = 1;
@@ -242,6 +262,40 @@ function run(cmd, args, opts = {}) {
 function sigNo(sig) {
   const table = { SIGKILL: 9, SIGTERM: 15, SIGSEGV: 11, SIGABRT: 6, SIGHUP: 1, SIGINT: 2 };
   return table[sig] || 1;
+}
+
+// --- bounded waits (the two "it may just not have landed yet" retries) ---------------
+// This script is single-shot with no event loop to interleave, so the wait blocks the
+// thread on purpose: nothing else may run while a push we are waiting for lands.
+function sleepMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(Math.floor(n), 2147483647));
+}
+
+// git's error text can echo the remote's userinfo back, and a decline reason goes on
+// the task: `://user:pass@host` never leaves the host.
+function redactCredentials(s) {
+  return String(s === undefined || s === null ? '' : s).replace(/:\/\/[^/\s]*@/g, '://');
+}
+
+function retryMs(envName, raw, dflt, hi) {
+  if (raw !== undefined && raw !== '') {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 0 && n <= hi) return n;
+    process.stderr.write(`offload-intake: warn: ${envName}=${raw} is not an integer in 0..${hi}; using the ${dflt} ms default\n`);
+  }
+  return dflt;
+}
+
+// How long to wait before the next re-read of an empty task body.
+function bodyRetryMs() {
+  return retryMs('OFFLOAD_INTAKE_RETRY_MS', process.env.OFFLOAD_INTAKE_RETRY_MS, 5000, 600000);
+}
+
+// How long to wait before the next fetch of a base that is not here yet.
+function fetchRetryMs() {
+  return retryMs('OFFLOAD_INTAKE_FETCH_RETRY_MS', process.env.OFFLOAD_INTAKE_FETCH_RETRY_MS, 20000, 600000);
 }
 
 function fleet(args, timeoutMs) {
@@ -376,6 +430,29 @@ function parseRailResult(stdout) {
 
 function taskObject(doc) {
   return doc && typeof doc.task === 'object' && doc.task !== null ? doc.task : doc;
+}
+
+// BODY_REREADS: how often a failed hub read of the task text is retried. bodyMissing only
+// words the decline: it tells an empty local copy apart from a plain hub failure.
+const BODY_REREADS = 2;
+
+function bodyMissing(t) {
+  const landed = (v) => typeof v === 'string' && v.trim() !== '';
+  return !landed(t && t.body) && !landed(t && t.description);
+}
+
+// The task id is the dispatch message id, and the hub keeps that message after this
+// host's recent-message store has dropped it. A truncated or mismatched copy is not used.
+function textFromHub(taskId) {
+  const r = fleet(['message', 'verify', taskId, '--json'], 30000);
+  if (r.error || r.rc !== 0) {
+    return { text: null, why: `rc=${r.error ? 'spawn' : r.rc}: ${redactCredentials(firstLine(r.err || r.out))}` };
+  }
+  const doc = parseTaskShow(r.out);
+  if (!doc || typeof doc.content !== 'string' || !doc.content.trim()) return { text: null, why: 'no content' };
+  if (doc.truncated === true) return { text: null, why: 'content is truncated' };
+  if (doc.message_id !== taskId) return { text: null, why: 'answer is for another message' };
+  return { text: doc.content, why: '' };
 }
 
 // The payload JSON is the LAST non-empty line of the task text (title + body),
@@ -620,21 +697,63 @@ function repoHasRef(root, ref) {
   return git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], 15000).rc === 0;
 }
 
-// One fetch when origin exists and the object is not there yet: a stale clone of the
-// same repo passes after the fetch; a clone of a DIFFERENT repo never gains the sha.
+// The sender posts the ticket and pushes the base seconds later, so an object that is
+// not here YET is usually a push that has not landed, not a wrong repo. Fetch, and
+// while this clone could still receive the object, wait and fetch again — at most
+// FETCH_ATTEMPTS fetches, a failed fetch counting as one attempt and retried the same
+// way. Waiting only pays on a clone whose origin IS the payload's repo: a clone of a
+// DIFFERENT repo never gains the object, so it keeps the single fetch it always had
+// instead of wasting a minute on it. A payload with no repo gives nothing to compare
+// against, so it waits too.
+const FETCH_ATTEMPTS = 4;
+
+// probe: { desc, has: () => boolean, repo: string|null }.
+// Returns { ok: true }, or { ok: false, kind, attempts, lastRc?, lastErr? } where kind
+// is 'no-origin' | 'not-on-origin' | 'fetch-failed'.
+function fetchUntilPresent(root, probe) {
+  if (probe.has()) return { ok: true };
+  const origin = git(root, ['remote', 'get-url', 'origin'], 10000);
+  const originUrl = origin.rc === 0 ? String(origin.out || '').trim() : '';
+  if (!originUrl) return { ok: false, kind: 'no-origin', attempts: 0 };
+  const waits = !probe.repo || sameRepoByOwnerName(originUrl, probe.repo);
+  const attempts = waits ? FETCH_ATTEMPTS : 1;
+  const waitMs = waits ? fetchRetryMs() : 0;
+  let last = null;
+  for (let i = 1; i <= attempts; i += 1) {
+    last = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
+    if (last.rc !== 0) {
+      process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${last.rc}): ${redactCredentials(firstLine(last.err))}\n`);
+    }
+    if (probe.has()) return { ok: true };
+    if (i < attempts) sleepMs(waitMs);
+  }
+  return last.rc === 0
+    ? { ok: false, kind: 'not-on-origin', attempts }
+    : { ok: false, kind: 'fetch-failed', attempts, lastRc: last.rc, lastErr: redactCredentials(firstLine(last.err)) };
+}
+
+// The three ways an object stays absent, each saying what the adapter can and cannot
+// conclude. Every variant ends with the sentence the rest of the fleet compares
+// against, so a more useful reason never breaks a downstream match on it.
+function absentReason(desc, res, where) {
+  const tail = ` — the payload's repo is not a known clone on this host (the adapter never clones)`;
+  if (res.kind === 'fetch-failed') {
+    return `git fetch origin failed (rc=${res.lastRc}): ${res.lastErr}; cannot tell whether ${desc} was pushed${tail}`;
+  }
+  if (res.kind === 'not-on-origin') {
+    return `${desc} is not on origin (fetched ${res.attempts} times): the sender has not pushed it yet, or the payload names another repo${tail}`;
+  }
+  return `${desc} is not present in the local clone${where}${tail}`;
+}
+
+// Fetch-until-present against the payload's base (base_sha, else the base ref).
 function checkRepoKnown(root, f) {
   const probe = f.baseSha
     ? { desc: `payload base_sha ${f.baseSha}`, has: () => repoHasCommit(root, f.baseSha) }
     : { desc: `payload base ${f.base}`, has: () => repoHasRef(root, f.base) };
-  if (probe.has()) return { ok: true };
-  if (git(root, ['remote', 'get-url', 'origin'], 10000).rc === 0) {
-    const fetchR = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
-    if (fetchR.rc !== 0) {
-      process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${fetchR.rc}): ${firstLine(fetchR.err)}\n`);
-    }
-    if (probe.has()) return { ok: true };
-  }
-  return { ok: false, reason: `${probe.desc} is not present in the local clone — the payload's repo is not a known clone on this host (the adapter never clones)` };
+  const res = fetchUntilPresent(root, { desc: probe.desc, has: probe.has, repo: f.repo || null });
+  if (res.ok) return { ok: true };
+  return { ok: false, reason: absentReason(probe.desc, res, '') };
 }
 
 // --- payload.repo candidate-clone fallback (dispatch kind only) ------------------
@@ -1014,6 +1133,18 @@ function nonCommittedErrorLine(doc, f) {
   return `the remote rail reported status ${clean(doc.status) || 'unknown'} without an error field`;
 }
 
+// The rail's verify_verdict as one line; an older rail sends none, so its two "tests did not run"
+// statuses are worded from the error. '' when there is nothing to say.
+function verifySentence(doc) {
+  let v = doc.verify_verdict;
+  if (!v && (doc.status === 'verify_env_error' || doc.status === 'no_matching_test')) {
+    v = { cause: doc.status === 'verify_env_error' ? 'not_run' : 'no_matching_test', text: `沒驗到：${String(doc.error || doc.status).split('\n')[0].split(';')[0]}` };
+  }
+  if (!v || typeof v.text !== 'string' || !v.text.trim()) return '';
+  const text = v.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+  return v.cause === 'not_run' ? `${text}，要人補跑` : text;
+}
+
 // --- ctl gate kind (hetero_ctl_gate) ----------------------------------------------
 // The ctl never runs its tip-verify / suite gates locally: it ships repo, commit and
 // the command array and reads the `[ctl-gate] rc=<n>` comment back on the task. The
@@ -1054,21 +1185,17 @@ function validateGatePayload(p) {
   return { ok: true, f: { commit, repo: p.repo, commands, runId: cleanToken(p.run_id), bundleRef: cleanToken(p.bundle_ref) || null } };
 }
 
-// Same known-clone rule as the dispatch kind, probing the gate commit instead of the
-// base: present → ok; absent with an origin remote → one fetch, re-probe; still
-// absent → the payload's repo is not a known clone here (the adapter never clones).
+// The same fetch-until-present rule as the dispatch kind, probing the gate commit
+// instead of the base: present → ok; absent → fetch, and wait while this clone's
+// origin is the payload's repo (a different repo never gains the commit and fetches
+// once); still absent → which of the three kinds it was, with the payload's repo
+// named (the adapter never clones).
 function checkGateRepoKnown(root, f) {
   const probe = { desc: `payload commit ${f.commit}`, has: () => repoHasCommit(root, f.commit) };
-  if (probe.has()) return { ok: true };
-  if (git(root, ['remote', 'get-url', 'origin'], 10000).rc === 0) {
-    const fetchR = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
-    if (fetchR.rc !== 0) {
-      process.stderr.write(`offload-intake: warn: git fetch origin failed (rc=${fetchR.rc}): ${firstLine(fetchR.err)}\n`);
-    }
-    if (probe.has()) return { ok: true };
-  }
+  const res = fetchUntilPresent(root, { desc: probe.desc, has: probe.has, repo: f.repo || null });
+  if (res.ok) return { ok: true };
   const where = f.repo ? ` (${f.repo})` : '';
-  return { ok: false, reason: `${probe.desc} is not present in the local clone${where} — the payload's repo is not a known clone on this host (the adapter never clones)` };
+  return { ok: false, reason: absentReason(probe.desc, res, where) };
 }
 
 // Bundle import for a gate payload that carries bundle_ref: `fleet fetch` the
@@ -1164,8 +1291,11 @@ function gateEnv() {
 // the run and IS the verdict. ONLY the payload's command array is executed — no
 // other payload field is spliced into a command — and each line runs under the same
 // setsid/timeout group-kill construction the local tip-verify uses.
+// A command whose test run never started (nested bwrap refused) is reported as notRun: a
+// non-zero rc stands, and an rc 0 that came through a pipe does not count as a pass.
 function runGateCommands(wt, f) {
   const sec = gateCmdTimeoutSec();
+  let notRun = '';
   for (let i = 0; i < f.commands.length; i++) {
     const cmd = f.commands[i];
     process.stderr.write(`offload-intake: gate command ${i + 1}/${f.commands.length}: ${cmd}\n`);
@@ -1186,13 +1316,16 @@ function runGateCommands(wt, f) {
     else if (r.error && r.error.code === 'ENOENT') rc = 127;
     else if (r.error) rc = 1;
     else rc = r.rc;
+    const seen = r.error ? '' : notRunLine(`${r.out || ''}\n${r.err || ''}`);
+    notRun = rc !== 0 ? seen : notRun || seen;
     if (rc !== 0) {
       const tail = String(r.out || '').split('\n').map((x) => x.trimEnd()).filter(Boolean).slice(-5).join(' | ');
       process.stderr.write(`offload-intake: gate command ${i + 1} rc=${rc}${tail ? ` (tail: ${tail})` : ''}\n`);
-      return { rc, index: i };
+      return { rc, index: i, notRun };
     }
   }
-  return { rc: 0, index: -1 };
+  // 125: nothing failed and something never ran. An older ctl reads it as a failed gate.
+  return notRun ? { rc: 125, index: -1, notRun } : { rc: 0, index: -1 };
 }
 
 // Ship a committed candidate as a fleet bundle: bundle the commit (from the
@@ -1279,6 +1412,8 @@ function mainGate(taskId, p) {
 
   const g = runGateCommands(wt, f);
 
+  // Ahead of the verdict line, so a ctl that has read rc= already sees it.
+  if (g.notRun) post(taskId, `[ctl-gate] not_run ${g.notRun}`);
   // 1) the verdict line FIRST — the ctl parses exactly `[ctl-gate] rc=<n>` from this task
   const lost = post(taskId, `[ctl-gate] rc=${g.rc}`);
   if (lost) failPostRail(taskId, `[ctl-gate] line: ${lost}`);
@@ -1308,16 +1443,30 @@ function main() {
   if (args.length !== 1 || !cleanToken(args[0])) usage();
   const taskId = args[0];
 
-  // 1) read the task + payload
-  const show = fleet(['task', 'show', taskId, '--json'], 30000);
-  if (show.error || show.rc !== 0) {
-    decline(taskId, null, `fleet task show ${taskId} failed (rc=${show.error ? 'spawn' : show.rc}): ${firstLine(show.err || show.out)}`);
+  // 1) read the task + payload. The text comes ONLY from the hub's copy of the dispatch
+  // message (`fleet message verify`): this host's copy can be empty, cut or stale. A failed
+  // hub read is retried; after that it declines, never falling back to the local text.
+  let t = null;
+  let hub = { text: null, why: '' };
+  for (let read = 0; ; read += 1) {
+    const show = fleet(['task', 'show', taskId, '--json'], 30000);
+    if (show.error || show.rc !== 0) {
+      decline(taskId, null, `fleet task show ${taskId} failed (rc=${show.error ? 'spawn' : show.rc}): ${firstLine(show.err || show.out)}`);
+    }
+    const doc = parseTaskShow(show.out);
+    if (!doc) decline(taskId, null, `fleet task show ${taskId} returned no parseable JSON task document`);
+    t = taskObject(doc);
+    if (!t) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
+    hub = textFromHub(taskId);
+    if (hub.text || read >= BODY_REREADS) break;
+    process.stderr.write(`offload-intake: task ${taskId}: no text from the hub on read ${read + 1} (${hub.why}); retrying in ${bodyRetryMs()} ms\n`);
+    sleepMs(bodyRetryMs());
   }
-  const doc = parseTaskShow(show.out);
-  if (!doc) decline(taskId, null, `fleet task show ${taskId} returned no parseable JSON task document`);
-  const t = taskObject(doc);
-  if (!t) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
-  const got = payloadFromTask(t, taskId);
+  if (!hub.text) {
+    const local = bodyMissing(t) ? "task body is empty in this host's courier (this is not a truncated payload) and " : '';
+    decline(taskId, null, `${local}the original task text cannot be read from the hub (fleet message verify: ${hub.why})`);
+  }
+  const got = payloadFromTask({ body: hub.text }, taskId);
   if (!got.ok) decline(taskId, null, got.reason);
   const p = got.payload;
   // Identify OUR kind BEFORE any check can decline (MUST-FIX schema-decline-left-open):
@@ -1385,6 +1534,9 @@ function main() {
   // --fleet-task: the flag re-runs the already-merged refusal the sender has decided on already
   // (its --allow-merged does not travel).
   if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(f.task || '')) railEnv.AUTOPILOT_FLEET_TASK = f.task;
+  // Review belongs to the sending side: the rail must not auto-review a result it
+  // only executed for another host (child-process env only, not this process).
+  railEnv.AUTOPILOT_REVIEW_BY_CALLER = '1';
   const rail = run(DISPATCH_BIN, railArgs(f, promptFile), {
     cwd: repo.root,
     env: railEnv,
@@ -1424,6 +1576,10 @@ function main() {
   if (up.rc !== 0 || !/^[0-9a-f]{64}$/.test(ref)) {
     failPostRail(taskId, `fleet upload of the result JSON failed (rc=${up.rc}, ref=${ref || '<none>'})`);
   }
+  // The same sentence goes on the ticket and into the progress note. It never starts like a receipt
+  // or artifact line, so a ctl of either age reads past it; a lost comment does not fail the relay.
+  const said = verifySentence(publishDoc);
+  if (said) post(taskId, `[verify] ${said}`);
   const line = terminalLine(publishDoc, f.runId);
   let lost = postReceipt(taskId, line);
   if (lost) failPostRail(taskId, `terminal line: ${lost}`);
@@ -1433,7 +1589,7 @@ function main() {
   }
   if (FAILED) handInFailure(taskId);
   const published = result ? (result.status || 'failure') : 'failure';
-  reportTaskBack(taskId, `offload-intake: 已回報 ${published}`);
+  reportTaskBack(taskId, `offload-intake: 已回報 ${published}${said ? `；${said}` : ''}`);
   process.stdout.write(`offload-intake: task ${taskId} relayed status=${published} sha=see-receipt ref=${ref}\n`);
   cleanup();
   // A lane_busy result is a fully reported-back run (the receipt, the artifact and

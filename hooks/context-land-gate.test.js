@@ -679,17 +679,18 @@ test('a closed fire timeout cannot force background work when deferral fails ope
   } finally { rm(t.sb); }
 });
 
-test('running background shells and subagents no longer defer the landed clear', () => {
+test('a running background shell or subagent holds the landed clear, with no time limit', () => {
   for (const type of ['shell', 'bash', 'subagent']) {
-    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1, maxS: 600 });
     try {
-      t.state('bg-survives');
-      const r = t.stopAt('bg-survives', undefined, { background_tasks: [{ id: 'w1', type, status: 'running', description: `做 ${type} 的事` }] });
-      assert.strictEqual(r.status, 0);
-      assert.ok(t.argv().some((l) => /^seat clear /.test(l)), `${type}: the clear goes to the courier, got ${JSON.stringify(t.argv())}`);
-      assert.strictEqual(t.read('bg-survives').autoRestart.outcome, 'requested');
-      const list = JSON.parse(fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'BACKGROUND.json'), 'utf8'));
-      assert.deepStrictEqual(list.rows, [{ id: 'w1', type, description: `做 ${type} 的事` }]);
+      const rows = [{ id: 'w1', type, status: 'running', description: `做 ${type} 的事` }];
+      const old = Date.now() - 700000;
+      t.state('bg-holds', { clearDefer: { since: old, fireAt: 1000, tier: 't2', backgroundSince: old, backgroundPayload: { background_tasks: rows } } });
+      t.stopAt('bg-holds', undefined, { background_tasks: rows });
+      assert.strictEqual(t.argv().length, 0, `${type}: held past defer_max_s`);
+      assert.strictEqual(t.read('bg-holds').autoRestart.reason, 'background-work');
+      t.stopAt('bg-holds', undefined, { background_tasks: [{ ...rows[0], status: 'completed' }] });
+      assert.ok(t.argv().some((l) => /^seat clear /.test(l)), `${type}: clears once it is done`);
     } finally { rm(t.sb); }
   }
 });
@@ -697,12 +698,13 @@ test('running background shells and subagents no longer defer the landed clear',
 test('the handoff read after a clear carries the running background list, full and compact', () => {
   const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
   try {
-    t.state('bg-readback');
-    t.stopAt('bg-readback', undefined, { background_tasks: [
+    const { backgroundJsonItems } = require('./lib/seat-auto-restart.js');
+    const items = backgroundJsonItems({ background_tasks: [
       { id: 'bsh1', type: 'shell', status: 'running', description: '跑整套測試' },
       { id: 'ag1', type: 'subagent', status: 'running', description: '盤點 hook' },
       { id: 'old', type: 'shell', status: 'completed', description: '已結束的那件' },
     ] });
+    require('../scripts/lib/handoff-store.js').writeBackgroundJson(t.seat, t.env.FLEET_ADDRESS, { sessionId: 'bg-readback', items }, { ...t.sb.env, ...t.env });
     const hread = require('../scripts/lib/handoff-read.js');
     const env = { ...t.sb.env, ...t.env };
     const full = hread.readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
@@ -735,13 +737,14 @@ test('the list survives a deferral for human typing and reaches the handoff when
     const sid = 'bg-typing';
     fs.writeFileSync(path.join(t.sb.stateDir, `current-session-${t.seat}.json`), JSON.stringify({ sid, at: Date.now() }));
     t.state(sid);
-    t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh9', type: 'shell', status: 'running', description: '長指令' }] });
+    t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh9', type: 'monitor', status: 'running', description: '長指令' }] });
     assert.strictEqual(t.argv().length, 0, 'the human is typing: no clear yet');
     const file = path.join(t.sb.stateDir, `${sid}.json`);
     const st = t.read(sid);
     process.kill(st.clearDefer.pid);
     st.clearDefer.pid = null;
     st.clearDefer.since = Date.now() - 700000;
+    st.clearDefer.backgroundSince = Date.now() - 700000;
     fs.writeFileSync(file, JSON.stringify(st));
     spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir], { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
     assert.ok(t.argv().some((l) => /^seat clear /.test(l)));
@@ -781,7 +784,7 @@ test('soft tier with a waiting_on ticket: a written handoff is cleared', () => {
   try {
     t.waitingOn();
     t.state('soft-wait', softFire(1000));
-    t.stopAt('soft-wait', undefined, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] });
+    t.stopAt('soft-wait', undefined, { background_tasks: [] });
     assert.ok(t.argv().some((l) => /^seat clear /.test(l)), JSON.stringify(t.argv()));
     assert.strictEqual(t.read('soft-wait').autoRestart.outcome, 'requested');
   } finally { rm(t.sb); }
@@ -1374,3 +1377,177 @@ test('legacy machineHandoff ok:true without confirmed: re-checks bounded, exhaus
     assert.strictEqual(t.argv().length, 3, 'exhaustion takes the existing clear path');
   } finally { rm(t.sb); }
 });
+
+// ---- clear_with_background_include: the listed seats clear after a model handoff without waiting (01M9G8VW, PM 01MB6PF5) ----
+const BG_ROWS_RUNNING = [
+  { id: 'agwait1', type: 'subagent', status: 'running', description: '工頭甲' },
+  { id: 'agwait2', type: 'subagent', status: 'running', description: '工頭乙 01MB0000AB' },
+  { id: 'shwait1', type: 'shell', status: 'running', description: '整套測試', command: 'sleep 99' },
+];
+
+function pastSandbox({ include = ['worker--claude'], extra = {}, ...opts } = {}) {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1, ...opts });
+  const c = JSON.parse(fs.readFileSync(t.sb.configFile, 'utf8'));
+  Object.assign(c.context_budget, { clear_with_background_include: include }, extra);
+  fs.writeFileSync(t.sb.configFile, JSON.stringify(c));
+  const clears = () => t.argv().filter((l) => /^seat (clear|restart) /.test(l));
+  const courierSays = (result) => fs.writeFileSync(t.env.FLEET_BIN, `#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ${JSON.stringify(path.join(t.sb.work, 'calls.log'))}; [ "$2" = clear ] && echo "seat_clear seat=$3 result=${result}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
+  return { ...t, clears, courierSays };
+}
+
+test('switch on: the clear after a handoff goes while subagents and shells run, and the new conversation is told who, which ticket and what is awaited', () => {
+  const t = pastSandbox();
+  try {
+    const sid = '11111111-past';
+    const project = path.join(t.sb.work, 'projects', '-slug');
+    const agents = path.join(project, sid, 'subagents');
+    fs.mkdirSync(agents, { recursive: true });
+    fs.writeFileSync(path.join(agents, 'agent-agwait1.jsonl'), `${JSON.stringify({ type: 'user', message: { role: 'user', content: `Fleet-Task: ${RID2}\n做事` } })}\n`);
+    fs.writeFileSync(path.join(project, `${sid}.jsonl`), '');
+    const tmp = path.join(t.sb.work, 'cctmp');
+    const out = path.join(tmp, `claude-${process.getuid()}`, '-slug', sid, 'tasks', 'shwait1.output');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, '');
+    t.state(sid);
+    t.stopAt(sid, { CLAUDE_CODE_TMPDIR: tmp }, { background_tasks: BG_ROWS_RUNNING, transcript_path: path.join(project, `${sid}.jsonl`) });
+    assert.strictEqual(t.clears().length, 1, t.argv().join('\n'));
+    assert.match(t.clears()[0], /^seat clear /);
+    const env = { ...t.sb.env, ...t.env };
+    const text = require('../scripts/lib/handoff-read.js').readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+    for (const want of [`agwait1（subagent）工頭甲｜單 ${RID2}｜在等 完成通知（結果隨通知帶回）`, 'agwait2（subagent）工頭乙 01MB0000AB｜單 01MB0000AB', `shwait1（shell）整套測試｜單 未標｜在等 完成通知；輸出檔 ${out}`]) {
+      assert.ok(text.includes(want), `missing ${want}:\n${text}`);
+    }
+  } finally { rm(t.sb); }
+});
+
+test('switch off or another seat listed: the clear still waits for running work', () => {
+  for (const include of [[], ['someone-else--claude']]) {
+    const t = pastSandbox({ include });
+    try {
+      t.state('past-off');
+      t.stopAt('past-off', undefined, { background_tasks: BG_ROWS_RUNNING });
+      assert.deepStrictEqual(t.clears(), [], JSON.stringify(include));
+      assert.strictEqual(t.read('past-off').autoRestart.reason, 'background-work');
+    } finally { rm(t.sb); }
+  }
+});
+
+test('switch on: a restart still waits for running work, with no time limit', () => {
+  const t = pastSandbox({ extra: { auto_action: 'restart' } });
+  try {
+    const old = Date.now() - 700000;
+    t.state('past-restart', { clearDefer: { since: old, fireAt: 1000, tier: 't2', backgroundSince: old, backgroundPayload: { background_tasks: BG_ROWS_RUNNING } } });
+    for (const row of BG_ROWS_RUNNING) t.stopAt('past-restart', undefined, { background_tasks: [row] });
+    assert.deepStrictEqual(t.clears(), []);
+    assert.strictEqual(t.read('past-restart').autoRestart.reason, 'background-work');
+  } finally { rm(t.sb); }
+});
+
+test('switch on: a monitor still holds the clear, but the shells beside it no longer remove the time limit', () => {
+  const t = pastSandbox({ maxS: 600 });
+  try {
+    const rows = [...BG_ROWS_RUNNING, { id: 'mon1', type: 'monitor', status: 'running' }];
+    t.state('past-mon');
+    t.stopAt('past-mon', undefined, { background_tasks: rows });
+    assert.deepStrictEqual(t.clears(), []);
+    const file = path.join(t.sb.stateDir, 'past-mon.json');
+    const st = t.read('past-mon');
+    process.kill(st.clearDefer.pid);
+    st.clearDefer.pid = null;
+    st.clearDefer.backgroundSince = Date.now() - 700000;
+    fs.writeFileSync(file, JSON.stringify(st));
+    t.stopAt('past-mon', undefined, { background_tasks: rows });
+    assert.strictEqual(t.clears().length, 1);
+  } finally { rm(t.sb); }
+});
+
+test('switch on: no handoff, or one older than the trigger, clears nothing', () => {
+  for (const kind of ['none', 'stale']) {
+    const t = pastSandbox();
+    try {
+      if (kind === 'none') fs.rmSync(path.join(t.sb.work, 'hroot'), { recursive: true, force: true });
+      t.state('past-nonote', kind === 'stale' ? { landFire: { t2: { at: Date.now() + 3600000, thr: 150000, blocks: 0 } } } : {});
+      const r = t.stopAt('past-nonote', undefined, { background_tasks: BG_ROWS_RUNNING });
+      assert.strictEqual(prompts(r), 1, kind);
+      assert.deepStrictEqual(t.clears(), [], kind);
+    } finally { rm(t.sb); }
+  }
+});
+
+test('switch on: a machine handoff is not a model handoff, the clear waits', () => {
+  const t = pastSandbox();
+  try {
+    fs.rmSync(path.join(t.sb.work, 'hroot'), { recursive: true, force: true });
+    t.state('past-machine');
+    for (let i = 0; i < 4; i += 1) t.stopAt('past-machine', undefined, { background_tasks: BG_ROWS_RUNNING });
+    const st = t.read('past-machine');
+    assert.strictEqual(st.machineHandoff && st.machineHandoff.ok, true);
+    assert.strictEqual(st.autoRestart.reason, 'background-work');
+    assert.deepStrictEqual(t.clears(), []);
+  } finally { rm(t.sb); }
+});
+
+test('switch on: a permission box (courier skips) leaves the fire open, as before', () => {
+  const t = pastSandbox();
+  try {
+    t.courierSays('skipped:dialog');
+    t.state('past-dialog');
+    t.stopAt('past-dialog', undefined, { background_tasks: BG_ROWS_RUNNING });
+    assert.strictEqual(t.clears().length, 1, 'asked once; the courier refused');
+    const st = t.read('past-dialog');
+    assert.strictEqual(st.autoRestart.outcome, 'courier-skipped');
+    assert.notStrictEqual(st.landFire.t2.done, true);
+  } finally { rm(t.sb); }
+});
+
+test('switch on: the worker does not send while the main turn is working again', () => {
+  const t = pastSandbox();
+  try {
+    const sid = 'past-turn';
+    fs.writeFileSync(path.join(t.sb.stateDir, `current-session-${t.seat}.json`), JSON.stringify({ sid, at: Date.now() }));
+    t.state(sid, { calls: 7, clearDefer: { since: Date.now(), fireAt: 1000, tier: 't2', carry: { background_tasks: BG_ROWS_RUNNING }, afterStop: { at: Date.now() - 60000, calls: 3, tries: 0 } } });
+    const file = path.join(t.sb.stateDir, `${sid}.json`);
+    spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir], { env: { ...t.sb.env, ...t.env, AUTOPILOT_DEFER_POLL_MS: '100' }, timeout: 1500 });
+    assert.deepStrictEqual(t.clears(), []);
+    assert.strictEqual(t.read(sid).clearDefer.afterStop.calls, 7);
+  } finally { rm(t.sb); }
+});
+
+test('switch on: after the machine retries ran out, a newer model handoff still clears past running work', () => {
+  const t = pastSandbox();
+  try {
+    t.state('past-exhausted', { machineHandoff: { tier: 't2', at: new Date(Date.now() - 3600000).toISOString(), ok: false, confirmed: false, attempts: 3, exhausted: true } });
+    t.stopAt('past-exhausted', undefined, { background_tasks: BG_ROWS_RUNNING });
+    assert.strictEqual(t.clears().length, 1, t.argv().join('\n'));
+  } finally { rm(t.sb); }
+});
+
+test('switch on: more running jobs than the list shows are counted and pointed to', () => {
+  const t = pastSandbox();
+  try {
+    const rows = Array.from({ length: 13 }, (_, i) => ({ id: `job${i}`, type: 'subagent', status: 'running', description: 'w' }));
+    t.state('past-many');
+    t.stopAt('past-many', undefined, { background_tasks: rows });
+    assert.strictEqual(t.clears().length, 1);
+    const env = { ...t.sb.env, ...t.env };
+    const text = require('../scripts/lib/handoff-read.js').readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+    assert.match(text, /另有 3 件，見 .*background\.json/);
+  } finally { rm(t.sb); }
+});
+
+for (const [group, payload] of [
+  ['running rows without a ticket', null],
+  ['rows to restart', { session_crons: Array.from({ length: 12 }, (_, i) => ({ id: `cron${i}`, prompt: 'p' })) }],
+]) {
+  test(`the handoff counts what the list leaves out: ${group}`, () => {
+    const t = deferSandbox();
+    try {
+      const items = payload ? require('./lib/seat-auto-restart.js').backgroundJsonItems(payload)
+        : Array.from({ length: 12 }, (_, i) => ({ id: `job${i}`, kind: 'shell', summary: 'w', survives_clear: true }));
+      const env = { ...t.sb.env, ...t.env };
+      require('../scripts/lib/handoff-store.js').writeBackgroundJson(t.seat, t.env.FLEET_ADDRESS, { sessionId: 'bg-more', items }, env);
+      const text = require('../scripts/lib/handoff-read.js').readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+      assert.match(text, /另有 2 件，見 .*background\.json/);
+    } finally { rm(t.sb); }
+  });
+}

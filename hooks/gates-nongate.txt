@@ -17,6 +17,7 @@ design-quality
 dirty-protected-paths
 failure-escalation
 fleet-task-now
+knowledge-start
 lead-judge-prefilter
 lease-progress-emit
 native-msg-flush

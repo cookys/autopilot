@@ -252,23 +252,27 @@ const RUNNING = [
   { id: 'agent1', type: 'subagent', status: 'running' },
 ];
 
-test('a landed-handoff clear is not deferred by running shells or subagents, stamps included', () => {
+test('a landed-handoff clear waits for running shells and subagents, and a leftover stamp alone does not hold it', () => {
   const fleet = fakeFleet();
   try {
     const live = path.join(fleet.dir, 'live');
     fs.mkdirSync(path.join(live, 'agents', 'sid1'), { recursive: true });
     fs.writeFileSync(path.join(live, 'agents', 'sid1', 'agent1.json'), JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
     const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: RUNNING }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'hroot'), FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
-    assert.equal(r.out.outcome, 'requested');
+    assert.equal(r.out.outcome, 'deferred');
+    assert.equal(r.state.autoRestart.count, RUNNING.length);
+    assert.deepEqual(fleet.argv(), []);
+    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: RUNNING.map((x) => ({ ...x, status: 'completed' })) }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'hroot'), FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    assert.equal(done.out.outcome, 'requested');
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('a monitor beside shells still defers, and counts only the monitor', () => {
+test('a monitor beside shells defers, and every running row counts', () => {
   const fleet = fakeFleet();
   try {
     const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: [...RUNNING, { id: 'mon1', type: 'monitor', status: 'pending' }] } });
     assert.equal(r.out.outcome, 'deferred');
-    assert.equal(r.state.autoRestart.count, 1);
+    assert.equal(r.state.autoRestart.count, RUNNING.length + 1);
     assert.deepEqual(fleet.argv(), []);
     assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
@@ -309,6 +313,7 @@ test('a landed-handoff clear writes background.json (schema 1) beside the handof
     };
     const r = call(fleet, { autoRestart: true }, {
       payload,
+      forceBackground: true,
       env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_HANDOFF_ROOT: hroot },
     });
     assert.equal(r.out.outcome, 'requested');
@@ -1114,4 +1119,27 @@ test('hasRunningBackgroundWork: a running background task defers the clear; a co
   assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'running' }] }, null, {}), 1);
   assert.equal(hasRunningBackgroundWork({ background_tasks: [{ id: 'bg-1', type: 'shell', status: 'completed' }] }, null, {}), 0);
   assert.equal(hasRunningBackgroundWork({}, null, {}), 0);
+});
+
+test('clear_with_background_include: the boundary clear (no handoff) and restart still hold shells and subagents', () => {
+  const { requestAtBoundary, clearsPastBackground } = require('./seat-auto-restart.js');
+  const on = { autoRestart: true, autoRestartInclude: ['worker--claude'], clearWithBackgroundInclude: ['worker--claude'] };
+  const fleet = fakeFleet();
+  const prev = process.env.FLEET_ADDRESS;
+  try {
+    for (const row of RUNNING) {
+      assert.equal(call(fleet, { ...on, autoAction: 'restart' }, { payload: { background_tasks: [row] } }).out.outcome, 'deferred', row.type);
+      process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
+      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir: path.join(fleet.dir, 'state'), contextTokens: 150000, payload: { background_tasks: [row] }, config: on, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') } });
+      assert.equal(out.outcome, 'deferred', row.type);
+    }
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(clearsPastBackground(on, 'cookys/testhost/worker--claude'), true);
+    for (const cfg of [{ ...on, clearWithBackgroundInclude: [] }, { ...on, autoRestart: false }, { ...on, machineHandoff: true }]) {
+      assert.equal(clearsPastBackground(cfg, 'cookys/testhost/worker--claude'), false);
+    }
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
 });

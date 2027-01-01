@@ -20,7 +20,7 @@
 # USAGE:
 #   scripts/dispatch-consult.sh --question-file <path> --artifact <path> [--artifact <path> ...]
 #       [--repo-root <path>] [--timeout <dur>] [--dispatch-author-bin <path>]
-#       [--lane <name>] [--base-url <url>]
+#       [--lane <name>] [--base-url <url>] [--allow-cloud-fallback]
 #       [--ladder-receipt <ledger.jsonl> --ladder-terms a,b,c --ladder-unknown-type how|why|whether
 #        [--ladder-signals S1,S4] [--ladder-work-unit <id>] [--ladder-round <n>]]
 #
@@ -135,7 +135,7 @@ while [ $# -gt 0 ]; do
     --lane) { [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ]; } || { echo "dispatch-consult: --lane requires a non-empty value" >&2; exit 2; }; CONSULT_LANE="${2#"${2%%[![:space:]]*}"}"; CONSULT_LANE="${CONSULT_LANE%"${CONSULT_LANE##*[![:space:]]}"}"; shift 2 ;;
     --base-url) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_BASE_URL="$2"; shift 2 ;;
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
-    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     --ladder-receipt) [ $# -ge 2 ] || die_usage "missing value for --ladder-receipt"; LADDER_RECEIPT="$2"; shift 2 ;;
     --ladder-terms) [ $# -ge 2 ] || die_usage "missing value for --ladder-terms"; LADDER_TERMS="$2"; shift 2 ;;
     --ladder-unknown-type) [ $# -ge 2 ] || die_usage "missing value for --ladder-unknown-type"; LADDER_UNKNOWN_TYPE="$2"; shift 2 ;;
@@ -243,7 +243,19 @@ emit() {
 for _a in "${ARTIFACTS[@]+"${ARTIFACTS[@]}"}"; do
   [ -r "$_a" ] || { echo "dispatch-consult: --artifact not readable: $_a" >&2; exit 2; }
 done
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。問卷檔與每個 artifact 都是會組進派工內容的輸入檔；命中走既有前置失敗方式
+# （stderr 一行 + exit 2），錯誤字含路徑。
+for _osp_f in "${QUESTION_FILE:-}" "${ARTIFACTS[@]+"${ARTIFACTS[@]}"}"; do
+  [ -n "$_osp_f" ] || continue
+  _osp_msg="$(node "$SCRIPT_DIR/lib/outbound-secret-scan.js" --source-paths "$_osp_f" 2>&1 >/dev/null)" \
+    || { echo "dispatch-consult: ${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$_osp_f}" >&2; exit 2; }
+done
+unset _osp_f _osp_msg
 [ -x "$AUTHOR_BIN" ] || { echo "dispatch-consult: --dispatch-author-bin not executable: $AUTHOR_BIN" >&2; exit 2; }
+
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$SCRIPT_DIR/lib/fast-tmp.sh" ] && . "$SCRIPT_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 
 # ── 0. One owned scratch dir for every temp file this run writes. The trap is installed
 # BEFORE the allocation and removes the dir on every exit path (normal, `emit`, error,

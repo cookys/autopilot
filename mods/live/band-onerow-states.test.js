@@ -206,14 +206,17 @@ test('state 3: missing brief/quota renders 待決資料缺失 (never 無待決),
   assert.equal(idleLay.remind.clickable, false)
 })
 
-test('state 4: stale 6 min and 12 min both resolve to stale (> 5m threshold) and preserve ~ and ? at 195 and 75 cols', () => {
+test('state 4: age over threshold with no change stays normal; staleFlag alone marks stale and preserves ~ and ? at 195 and 75 cols', () => {
   assert.equal(B.dataStateOf(4 * 60_000, false), 'normal', '4m is fresh')
   assert.equal(B.dataStateOf(5 * 60_000, false), 'normal', 'exact 5m boundary is still normal')
-  assert.equal(B.dataStateOf(6 * 60_000, false), 'stale', '6m crosses 5m threshold -> stale')
-  assert.equal(B.dataStateOf(12 * 60_000, false), 'stale', '12m -> stale')
+  assert.equal(B.dataStateOf(6 * 60_000, false), 'normal', '6m with unchanged data stays normal')
+  assert.equal(B.dataStateOf(12 * 60_000, false), 'normal', '12m with unchanged data stays normal')
+  assert.equal(B.dataStateOf(12 * 60_000, false, true), 'stale', 'staleFlag=true still returns stale')
+  assert.equal(B.dataStateOf(null, true, true), 'missing', 'missing keeps precedence over staleFlag')
+  assert.equal(B.dataStateOf(12 * 60_000, true), 'missing', 'read failure still returns missing')
 
   for (const ageMin of [6, 12]) {
-    const st = B.dataStateOf(ageMin * 60_000, false)
+    const st = B.dataStateOf(ageMin * 60_000, false, true)
     assert.equal(st, 'stale')
     const inp = baseInput({
       reminder: { state: st },

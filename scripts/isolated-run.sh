@@ -29,7 +29,7 @@
 #     real and original paths. A workdir, --rw path, --ro path, cache or git
 #     dir whose normalized user path or resolved real path is at the root,
 #     a home/ancestor, a login dir, or a home tool/config path (.local/bin,
-#     .local/lib, .local/opt, .local/share/uv, .nvm, .cargo/bin, .rustup,
+#     .local/lib, .local/libexec/bats-core, .local/opt, .local/share/uv, .nvm, .cargo/bin, .rustup,
 #     .bun, .npm-global, .gitconfig, config dirs, or .cargo except
 #     registry/git) is refused exit 2; --ro still allows tool directories.
 #   - Homes ($HOME and account-db home) start empty; only tool paths and
@@ -38,6 +38,8 @@
 #     paths outside the workdir. /run is emptied (resolv.conf target under
 #     /run restored RO); TMUX_TMPDIR outside /tmp and
 #     AUTOPILOT_ISO_TEST_HIDE_CHANNELS dirs are covered.
+#   - Other seats' shared temp (a seat-tmp directory above TMPDIR or under /fast/*) and
+#     other accounts' reachable homes under /home are covered; an explicit --ro/--rw wins.
 #   - Private /tmp under $AUTOPILOT_ISO_TMP_PARENT, else $TMPDIR, else /tmp;
 #     removed on exit (only that exact dir). Bad relative//../TMPDIR refuses
 #     exit 2; TMPDIR inside /tmp is recreated there; outside TMPDIR gets an
@@ -327,7 +329,7 @@ _iso_refuse_homeish() {
 }
 # 0 when $1 is .cargo itself or any .cargo path other than registry/git, or
 # equals/contains/sits inside a home's tool directories (.local/bin,
-# .local/lib, .local/opt, .local/share/uv, .cargo/bin, .npm-global, .nvm,
+# .local/lib, .local/libexec/bats-core, .local/opt, .local/share/uv, .cargo/bin, .npm-global, .nvm,
 # .rustup, .bun, .gitconfig) or a config directory. Used to keep writable
 # binds away from them. With $2="allow_tools", tool directories (including
 # .cargo/bin) are allowed, for --ro as before.
@@ -352,7 +354,7 @@ _iso_is_sensitive_home_dir() {
         esac
         ;;
     esac
-    for _base in .local/bin .local/lib .local/opt .local/share/uv .cargo/bin .npm-global .nvm \
+    for _base in .local/bin .local/lib .local/libexec/bats-core .local/opt .local/share/uv .cargo/bin .npm-global .nvm \
       .rustup .bun .gitconfig tools/bats; do
       if _iso_under "$_p" "$_h/$_base" || _iso_under "$_h/$_base" "$_p"; then
         [ "$_mode" = "allow_tools" ] || return 0
@@ -577,6 +579,29 @@ if [ -n "${TMUX_TMPDIR:-}" ]; then
     esac
   fi
 fi
+# Other seats' and other accounts' files. A read-only bind of / would show the shared
+# seat-tmp directory of every seat, and any readable home of another account. Both are
+# covered here; the homes, workdir, TMPDIR, --rw and --ro are mounted again afterwards, so
+# unlike a service directory a cover may sit above one of the homes.
+_iso_add_cover_dir() {
+  local _r _have
+  _r="$(_iso_realpath "$1" 2>/dev/null || true)"
+  case "$_r" in ""|/|/tmp|/tmp/*) return 0 ;; esac
+  # Search permission alone is enough to reach a file whose name is known.
+  [ -d "$_r" ] && { [ -r "$_r" ] || [ -x "$_r" ]; } || return 0
+  for _have in "${_iso_homes[@]}" "${_iso_hide_channels[@]}"; do [ "$_have" = "$_r" ] && return 0; done
+  _iso_hide_channels+=("$_r")
+}
+if [ -n "${TMPDIR:-}" ]; then
+  case "$TMPDIR" in
+    */seat-tmp/*) _iso_add_cover_dir "${TMPDIR%%/seat-tmp/*}/seat-tmp" ;;
+  esac
+fi
+for _h in /fast/*/seat-tmp; do _iso_add_cover_dir "$_h"; done
+for _h in "${AUTOPILOT_ISO_TEST_HOMES_DIR:-/home}"/*; do
+  # A link under /home may name a system directory such as an SDK: only real directories are homes.
+  [ -L "$_h" ] || _iso_add_cover_dir "$_h"
+done
 # Fleet socket covers. /tmp is already a private tmpfs inside this namespace, so a
 # path under /tmp needs no extra mount (and must not be mounted onto the private tmp).
 # Elsewhere: the parent directory only when it is named tmux-<uid>; otherwise only the
@@ -691,7 +716,7 @@ fi
 
 # --- Tool paths to bind back read-only under each empty home ------------------
 _iso_tool_rel=(
-  .local/bin .local/lib .local/opt .local/share/uv .nvm .cargo/bin .rustup .bun
+  .local/bin .local/lib .local/libexec/bats-core .local/opt .local/share/uv .nvm .cargo/bin .rustup .bun
   .npm-global .gitconfig tools/bats
 )
 # Resolves a home-relative tool entry (a real path, or the real target of a

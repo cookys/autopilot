@@ -49,12 +49,14 @@ EOF
 chmod +x "$STUB_EFFORT_ARGV"
 make_agy_stub_versioned "$STUB_EFFORT_ARGV"
 
-# RED at base fe225ff5: gemini-flash-medium default effort reached the stub as --effort high
+# Pool-rename era (01MAPY2SXRVQSA1C3FJ4W1CZZQ): gemini-flash* is renamed to gemini-4-neon-high
+# before alias resolution, so the DEFAULT effort follows the renamed id (high). The historical
+# fe225ff5 pin (alias-suffix decides effort, i.e. medium) predates the rename gate.
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-medium --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-flash-medium --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero gemini-flash-medium default effort exit 0"
-assert_eq "medium" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
-  "hetero alias gemini-flash-medium default effort reaches stub as --effort medium"
+assert_eq "high" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
+  "hetero alias gemini-flash-medium default effort reaches stub as --effort high (pool rename)"
 
 # RED at base fe225ff5: gemini-flash-high --effort low reached stub as --effort high with no fold note
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-fold --prompt-file "$PROMPT" \
@@ -334,9 +336,9 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   --branch feat/local-runner --prompt-file "$PROMPT" 2>"$TEST_TMP/local-runner.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-runner.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --runner local exit 0"
-assert_contains "$OUT" '"runner": "local"' "hetero local result runner is local"
-assert_contains "$OUT" '"resolved_runner": "cc-shim"' "hetero local result resolved_runner is cc-shim"
-assert_contains "$OUT" '"endpoint": "qwen_local"' "hetero local result endpoint is qwen_local"
+assert_contains "$OUT" '"runner":"local"' "hetero local result runner is local"
+assert_contains "$OUT" '"resolved_runner":"cc-shim"' "hetero local result resolved_runner is cc-shim"
+assert_contains "$OUT" '"endpoint":"qwen_local"' "hetero local result endpoint is qwen_local"
 assert_contains "$OUT" '"mode":"bwrap"' "hetero local result sandbox is bwrap"
 PROBE_SHA="$(git -C "$SBX" rev-parse feat/local-runner)"
 LOCAL_ARGV="$(git -C "$SBX" show "${PROBE_SHA}:local-argv.txt" | tr '\n' ' ')"
@@ -393,7 +395,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   --branch feat/local-other --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero --runner local --endpoint other exits 0"
 assert_contains "$OUT" "NOTE — --endpoint other is not listed" "hetero local unlisted endpoint prints a NOTE"
-assert_contains "$OUT" '"endpoint": "other"' "hetero local unlisted endpoint is recorded"
+assert_contains "$OUT" '"endpoint":"other"' "hetero local unlisted endpoint is recorded"
 # (a) listed --endpoint glm_local is the endpoint recorded, and the child sees x-lane.
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
@@ -406,7 +408,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   --run-id local-glm --branch feat/local-glm --prompt-file "$PROMPT" 2>"$TEST_TMP/local-glm.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local glm): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-glm.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --runner local --endpoint glm_local exit 0"
-assert_contains "$OUT" '"endpoint": "glm_local"' "hetero local glm result endpoint is glm_local"
+assert_contains "$OUT" '"endpoint":"glm_local"' "hetero local glm result endpoint is glm_local"
 GLM_SHA="$(git -C "$SBX" rev-parse feat/local-glm)"
 assert_eq "x-lane: fleet-glm" "$(git -C "$SBX" show "${GLM_SHA}:local-lane.txt")" "hetero local glm child sees x-lane"
 GLM_MF="$TEST_TMP/local-runs/local-glm.manifest.json"
@@ -423,13 +425,19 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   --branch feat/local-glm-cloud --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero --runner local --endpoint glm_cloud exits 0"
 assert_contains "$OUT" "NOTE — --endpoint glm_cloud is not listed" "hetero local glm_cloud prints a NOTE"
-assert_contains "$OUT" '"endpoint": "glm_cloud"' "hetero local glm_cloud records the endpoint"
+assert_contains "$OUT" '"endpoint":"glm_cloud"' "hetero local glm_cloud records the endpoint"
 if ! git -C "$SBX" rev-parse --verify feat/local-glm-cloud >/dev/null 2>&1; then
   fail "hetero local glm_cloud did not dispatch"
 fi
 
 # Caller headers survive a local dispatch, and x-lane is appended after them.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
+# Seat-identity isolation (same unset list as dispatch-seat-header.test.sh:54, minus the
+# vars this case sets itself): when a seat resolves (seat-source env, or the session
+# whoami fallback behind fleet-task-header.js --seat), the product appends x-fleet-seat
+# after x-lane and the three-name literal below can never match on a fleet host. Unsetting
+# the sources makes --seat resolve '' (no seat line) deterministically on any host.
+OUT="$(cd "$SBX" && env -u FLEET_ADDRESS -u FLEET_SEAT -u AUTOPILOT_REQUESTER_MEMBER -u CLAUDE_CODE_SESSION_ID \
+  PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE=fleet-keep \
@@ -543,7 +551,7 @@ assert_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "auth:$GW_FAK
 assert_not_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "auth:$EP_TOKEN_HASH" "hetero local child bearer is not the endpoint credential"
 assert_not_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "$GW_SENTINEL" "hetero local child bearer is not the lane file token"
 assert_eq "base:http://127.0.0.1:41999" "$(git -C "$SBX" show "${GW_SHA}:local-base.txt")" "hetero local sealed child base URL is the proxy bridge"
-assert_contains "$OUT" '"gateway_token": "lane-file"' "hetero local result records gateway_token lane-file"
+assert_contains "$OUT" '"gateway_token":"lane-file"' "hetero local result records gateway_token lane-file"
 GW_MF="$TEST_TMP/local-runs/local-gw.manifest.json"
 assert_contains "$(cat "$GW_MF")" '"gateway_token":"lane-file"' "hetero local manifest records gateway_token lane-file"
 # The sentinel must not appear in the result, the manifest, the stderr log, the agent log,
@@ -583,7 +591,7 @@ assert_file_exists "$TEST_TMP/fake-key-gw-absent" "the absent-lane case's proxy 
 ABSENT_FAKE_HASH="$(printf '%s' "$(cat "$TEST_TMP/fake-key-gw-absent")" | sha256sum | awk '{print $1}')"
 assert_contains "$(git -C "$SBX" show "${ABSENT_SHA}:local-auth.txt")" "auth:$ABSENT_FAKE_HASH" "hetero local absent lane file still bears the proxy fake key"
 assert_not_contains "$(git -C "$SBX" show "${ABSENT_SHA}:local-auth.txt")" "auth:$EP_TOKEN_HASH" "hetero local absent lane file child never sees the endpoint token"
-assert_contains "$OUT" '"gateway_token": "endpoint"' "hetero local absent lane file records gateway_token endpoint"
+assert_contains "$OUT" '"gateway_token":"endpoint"' "hetero local absent lane file records gateway_token endpoint"
 assert_contains "$(cat "$TEST_TMP/local-runs/local-gw-absent.manifest.json")" '"gateway_token":"endpoint"' "hetero local absent manifest records gateway_token endpoint"
 # Non-local cc-shim with the same endpoint ignores a present lane token file
 # and does not forward an inherited ANTHROPIC_CUSTOM_HEADERS name.
@@ -632,8 +640,8 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   --run-id pace-codex-pick --branch feat/pace-codex-pick --prompt-file "$PROMPT" 2>"$TEST_TMP/pace-codex.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (--pace-role codex): out=%s err=%s\n' "$OUT" "$(cat "$TEST_TMP/pace-codex.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --pace-role implementer selects codex and exits 0"
-assert_contains "$OUT" '"runner": "codex"' "hetero --pace-role stdout reports chosen runner codex"
-assert_contains "$OUT" '"model": "gpt-6.1-terra"' "hetero --pace-role stdout reports chosen model gpt-6.1-terra"
+assert_contains "$OUT" '"runner":"codex"' "hetero --pace-role stdout reports chosen runner codex"
+assert_contains "$OUT" '"model":"gpt-6.1-terra"' "hetero --pace-role stdout reports chosen model gpt-6.1-terra"
 PACE_CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/pace-codex-pick:$CODEX_ARGV_FILE" 2>/dev/null || true)"
 assert_contains "$(printf '%s\n' "$PACE_CODEX_ARGV_TXT" | tr '\n' ' ')" "--model gpt-6.1-terra " "hetero --pace-role passes chosen model to codex"
 PACE_MF_CHECK="$(node -e '
@@ -690,6 +698,8 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$TEST_TMP/nonexistent-grok-bin" \
   --run-id pace-unknown-fail --branch feat/pace-unknown-fail --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero --pace-role with pace_unknown exits 2 (no silent default)"
+# die_precondition prints SPACED JSON directly (scripts/dispatch-hetero.sh:4925) — it never
+# goes through emit()'s node compaction, so this needle stays in the spaced form.
 assert_contains "$OUT" '"status": "precondition_failed"' "hetero --pace-role pace_unknown emits precondition_failed"
 assert_contains "$OUT" "pace_unknown" "hetero --pace-role failure message names pace_unknown"
 
@@ -745,7 +755,10 @@ exit 0
 EOF
 chmod +x "$HT_GROK_STUB"
 
-# (a) AUTOPILOT_FLEET_TASK writes start + end progress lines and exports to child env; never calls task done
+# (a) AUTOPILOT_FLEET_TASK writes the end progress line and exports to child env; never calls task done.
+# The START note was removed (Fleet-Task 01MADH1YJND6JC30JQXR4DP99G; contract pinned by
+# dispatch-hetero-fleet-start-note.test.sh): a committed run writes no `task comment` at all —
+# the run is located from the dispatch-usage ledger (`dispatch-usage.js list --task <id>`) instead.
 # AUTOPILOT_DISPATCH_USAGE=off suppresses dispatch-usage.js's unconditional `fleet whoami` probe.
 rm -f "$HT_FLEET_LOG" "$HT_ENV_LOG"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$HT_FLEET_STUB" AUTOPILOT_FLEET_TASK="$HT_TASK_ID" \
@@ -754,7 +767,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$HT_FLEET_STUB"
   --run-id ht-prog-1 --branch feat/ht-prog-1 --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-1.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero progress run exits 0"
 HT_ARGV="$(cat "$HT_FLEET_LOG" 2>/dev/null || true)"
-assert_contains "$HT_ARGV" "task comment $HT_TASK_ID [dispatch:worker-lane] run_id=ht-prog-1 engine=grok/grok-4.5 branch=feat/ht-prog-1 base=" "hetero writes start note as a task comment"
+assert_not_contains "$HT_ARGV" "task comment" "hetero writes no start-note task comment (removed 01MADH1YJND6JC30JQXR4DP99G; usage ledger locates the run)"
 assert_contains "$HT_ARGV" "task update $HT_TASK_ID [dispatch:worker-lane] ht-prog-1 committed sha=" "hetero writes end progress line"
 assert_contains "$HT_ARGV" " log=" "hetero end progress line carries sha= and log="
 assert_not_contains "$HT_ARGV" " sha=- " "hetero committed end progress line records real commit sha"
@@ -788,6 +801,6 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$HT_FLEET_EXIT3" AUTO
   "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-failsoft --branch feat/ht-prog-failsoft --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-fs.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero fail-soft preserves exit 0 when fleet progress writes fail"
-assert_contains "$OUT" '"run_id": "ht-prog-failsoft"' "hetero fail-soft preserves stdout JSON when fleet progress writes fail"
+assert_contains "$OUT" '"run_id":"ht-prog-failsoft"' "hetero fail-soft preserves stdout JSON when fleet progress writes fail"
 assert_real_strike_store_untouched
 finalize_test

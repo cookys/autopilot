@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('odh-');
 require('./lib/test-git-env.js');
 
 const assert = require('node:assert/strict');

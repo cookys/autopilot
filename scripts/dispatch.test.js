@@ -6,6 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
+// Scripts under test keep their log directories under TMPDIR; give them one that goes away with this file.
+process.env.TMPDIR = mkTestTmp('dispatch-test-tmp-');
 const entry = path.join(__dirname, 'dispatch.js');
 const id = '01MAZ2KH0M8PA7RWEECFH80R8E';
 function redFileFor(f, commands) {
@@ -28,7 +31,7 @@ else
 fi
 `;
 function fixture(t, statuses = ['committed']) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
+  const root = mkTestTmp('entry-test-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (...args) => { const p = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); };
   git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
@@ -46,7 +49,38 @@ function fixture(t, statuses = ['committed']) {
   const reviewCalls = () => fs.existsSync(env.REVIEW_CALLS) ? fs.readFileSync(env.REVIEW_CALLS, 'utf8').trim().split('\n') : [];
   return { root, brief, run, calls, reviewCalls, env };
 }
+test('an engine switched off in the table is refused by name, not sent through its endpoint', t => {
+  const f = fixture(t); const r = f.run('--engine', 'inkling2');
+  assert.match(r.stdout + r.stderr, /inkling2 已停用（long_term_off）/);
+  assert.ok(!f.calls().some(c => c.includes('inkling2')));
+});
 test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
+const REMOTE = "echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01REMOTE' >&2\n";
+function remoteRail(t, body) { // first call runs `body` after the relay line, later calls commit
+  const f = fixture(t); const rail = path.join(f.root, 'remote-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nif [ "$(wc -l < "$CALLS")" -gt 1 ]; then printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; exit 0; fi\necho offloaded >> "$AUTOPILOT_ENTRY_STATE_FILE"\n${REMOTE}${body}\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail; return f;
+}
+test('a relayed run past the idle limit is waited for, not redispatched', t => {
+  const f = remoteRail(t, `sleep 2\nprintf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'`);
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 1);
+});
+test('a relayed run that really failed still moves to the next engine', t => {
+  const f = remoteRail(t, `sleep 1\nprintf '{"status":"failure","error":"remote failed"}\\n'`);
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2);
+});
+test('a relay that lands just as the idle stop fires is not redispatched', t => {
+  const f = fixture(t); const rail = path.join(f.root, 'race-rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\ntrap 'echo offloaded >> "$AUTOPILOT_ENTRY_STATE_FILE"; ${REMOTE.trim().replace(/'/g, '"')}; echo "{\\"status\\":\\"failure\\"}"; exit 1' TERM\nsleep 5 &\nwait\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail; const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
+});
+for (const [what, body] of [['times out', `printf '{"status":"refused","reason":"offload_wait_timeout","error":"remote task 01REMOTE continues"}\\n'; exit 3`], ['leaves no result', 'exit 1']]) {
+  test(`a relayed run whose wait ${what} is not redispatched`, t => {
+    const f = remoteRail(t, body); const r = f.run();
+    assert.equal(r.status, 1, r.stdout + r.stderr); assert.equal(f.calls().length, 1); assert.match(r.stdout, /01REMOTE/);
+  });
+}
 test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
 test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
 test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run('--engine', 'codex:gpt-5.2-codex'); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
@@ -67,13 +101,67 @@ test('reason falls back to the status string when the result carries no error', 
 });
 test('dirty main checkout is reported and does not block dispatch', t => { const f = fixture(t, ['committed']); fs.writeFileSync(path.join(f.root, 'uncommitted.txt'), 'dirty\n'); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /主 checkout 有未提交變更（\d+ 個路徑），靠 sparse 重試或 clone-pool 固定副本處理，不擋派工/); assert.equal(f.calls().length, 1); });
 test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
-test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
+test('idle stop says so as the reason; cleanup notes are never the failure reason', t => {
+  // Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the rail's lock cleanup prints last on stderr, and that line was
+  // reported as why the attempt failed and handed to the next engine.
+  const note = 'digest-lock: could not verify holder of digest:X; leaving lock untouched (list query failed or the row is not ours)';
+  const run = (body) => {
+    const f = fixture(t, ['sleep', 'committed']);
+    const rail = path.join(f.root, 'rail-note.sh');
+    fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\n${body}\n`);
+    const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '1200' }, encoding: 'utf8', timeout: 15000 });
+    return { r, prompt: fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8') };
+  };
+  const ok = `printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'`;
+  const idle = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then trap 'echo "${note}" >&2; exit 143' TERM; sleep 8 & wait; fi\n${ok}`);
+  assert.equal(idle.r.status, 0, idle.r.stdout + idle.r.stderr);
+  assert.match(idle.prompt, /## 上次失敗原因（換引擎重派）\n0\.02 分鐘沒改動\n/);
+  assert.doesNotMatch(idle.prompt, /digest-lock/);
+  const died = run(`if [ "$(wc -l < "$CALLS")" = 1 ]; then echo 'engine exploded' >&2; echo '${note}' >&2; echo 'digest-lock: could not release digest:X; the TTL expires it' >&2; exit 1; fi\n${ok}`);
+  assert.match(died.prompt, /## 上次失敗原因（換引擎重派）\nengine exploded\n/);
+});
+// Fleet-Task 01MB575KFNR1GPFP6HVDW5PNJT: the idle stop judges a local worktree. A forwarded run has none here,
+// and a tip verify changes nothing in it, so neither may be stopped for being quiet.
+function quietRail(t, body, idleMs = 1200) {
+  const f = fixture(t, []);
+  const rail = path.join(f.root, 'rail-quiet.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\ndone_ok() { printf '{"status":"committed","tip_verify":{"status":"pass"}}\\n'; }\nif [ "$(wc -l < "$CALLS")" != 1 ]; then done_ok; exit 0; fi\nmark() { printf '%s\\n' "$1" > "$AUTOPILOT_ENTRY_STATE_FILE"; }\n${body}\n`);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: String(idleMs) }, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return f;
+}
+const stoppedAsIdle = f => { assert.equal(f.calls().length, 2); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /上次失敗原因（換引擎重派）\n0\.0\d 分鐘沒改動\n/); };
+test('a forwarded run is not stopped for having no local changes', t => {
+  const f = quietRail(t, `mark offloaded\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('a local run in its tip verify is not idle', t => {
+  const f = quietRail(t, `mark "verify_until=$(( $(date +%s) + 60 ))"\nsleep 3; done_ok`);
+  assert.equal(f.calls().length, 1);
+});
+test('an offload line on stderr does not exempt a quiet run', t => {
+  stoppedAsIdle(quietRail(t, `echo 'dispatch-hetero: offload: dispatched to ns/build/seat as task 01TASK' >&2\nsleep 8; done_ok`));
+});
+test('a verify mark that has expired does not exempt a quiet run', t => {
+  // the manifest stamp is what an engine or a mark nobody cleared could leave behind
+  stoppedAsIdle(quietRail(t, `mf="$PWD/.git/quiet.manifest.json"; printf '{"worktree":"%s","verify_started_epoch":1}\\n' "$PWD" > "$mf"; echo "dispatch-hetero: run_id=x manifest=$mf log=x" >&2\nmark verify_until=1\nsleep 8; done_ok`));
+});
+// two candidate worktrees, each with the manifest the rail would write for it
+const trees = `w() { git init -q "$PWD/$1"; printf '{"worktree":"%s"}\\n' "$PWD/$1" > "$PWD/$1.manifest.json"; }\nat() { mark "manifest=$PWD/$1.manifest.json"; }\nbusy() { for i in $(seq 16); do echo $i > "$1/f$i"; sleep 0.3; done; }\n`;
+test('a manifest line on stderr does not move the worktree the entry watches', t => {
+  stoppedAsIdle(quietRail(t, `${trees}w real; w fake; at real\necho "dispatch-hetero: run_id=x manifest=$PWD/fake.manifest.json log=x" >&2\nbusy fake; done_ok`, 2000));
+});
+test('after the rail moves to another candidate the entry watches that worktree', t => {
+  const f = quietRail(t, `${trees}w one; w two; at one\nsleep 0.5; at two\nbusy two; done_ok`, 2000);
+  assert.equal(f.calls().length, 1);
+});
+test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); const prompt = fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'); assert.match(prompt, /沙箱須知/); assert.match(prompt, /git fetch/); });
 test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
 test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });
 test('target pre-commit failure retries', t => { const f = fixture(t, ['target_precommit_failed', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
 test('--repo works when started from an unrelated directory', t => {
   const f = fixture(t);
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-elsewhere-'));
+  const elsewhere = mkTestTmp('entry-elsewhere-');
   t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
   const r = spawnSync(process.execPath, [entry, id, path.relative(elsewhere, f.brief), 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: elsewhere, env: f.env, encoding: 'utf8', timeout: 15000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -81,8 +169,23 @@ test('--repo works when started from an unrelated directory', t => {
 });
 test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
 test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });
+// The swap tests assert WHICH engine is left after two reds, so they bring their own roster: one local engine family
+// plus one cloud seat. The live S chain (routing table, and the hub's model-pool dispatch_defaults) also holds other
+// local families (the llmgw gateway), which the swap rule rightly treats as different engines.
+function pinRoster(f) {
+  const table = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'routing-table.json'), 'utf8'));
+  table.local_first.switch_order = { S: ['qwen4_35b_local'] };
+  table.local_first.size_model_order = { S: ['qwen4-a3b'] };
+  table.implementer_order.tiers = [{ seats: [{ key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
+  f.env.AUTOPILOT_ROUTING_TABLE_PATH = path.join(f.root, 'routing-table.json');
+  fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
+  // No model-pool feed or cache: its dispatch_defaults outrank the routing table.
+  f.env.AUTOPILOT_HOME = path.join(f.root, '.autopilot');
+  f.env.AUTOPILOT_FLEET_BIN = path.join(f.root, 'no-fleet');
+}
 test('two reds: third run swaps engine and brief carries both previous outputs', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed', 'verify_failed']);
+  pinRoster(f);
   fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, tailRail);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
@@ -133,6 +236,7 @@ test('different acceptance commands count separately', t => {
 });
 test('two reds with every candidate used exits 2 without dispatching', t => {
   const f = fixture(t, ['verify_failed', 'verify_failed']);
+  pinRoster(f);
   assert.equal(f.run('--engine', 'local:qwen4-a3b').status, 1);
   assert.equal(f.run('--engine', 'codex:gpt-6.1-terra').status, 1);
   const r3 = f.run('--engine', 'local:qwen4-a3b');
@@ -296,3 +400,234 @@ test('verify_failed does not chain review', t => {
   assert.equal(f.reviewCalls().length, 0);
 });
 });
+// Fleet-Task: dispatch-entry-auto-review — a committed-but-untested delivery still starts
+// auto-review.js detached; passing tip_verify keeps the chained review path unchanged.
+function autoReviewFixture(t) {
+  const f = fixture(t);
+  const untestedRail = path.join(f.root, 'rail-untested.sh');
+  fs.writeFileSync(untestedRail, '#!/bin/bash\necho "$*" >> "$CALLS"\nprintf \'{"status":"committed","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tip_verify":{"status":"no_matching_test"}}\\n\'\n');
+  const fakeAr = path.join(f.root, 'fake-auto-review.js');
+  const callsFile = path.join(f.root, 'auto-review-calls');
+  fs.writeFileSync(fakeAr, `require('node:fs').writeFileSync(${JSON.stringify(callsFile)}, process.argv.slice(2).join(' '));\n`);
+  // The caller's own switches must not leak in (a lane started with chaining off would turn this red).
+  delete f.env.DISPATCH_ENTRY_CHAIN_REVIEW; delete f.env.AUTOPILOT_AUTO_REVIEW;
+  f.env.TICKET_RUN_AUTO_REVIEW = fakeAr;
+  f.env.AUTOPILOT_AUTO_REVIEW_STATE_DIR = path.join(f.root, 'ar-state');
+  return { f, untestedRail, callsFile };
+}
+const waitForFile = async (file, ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fs.existsSync(file)) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return fs.existsSync(file);
+};
+test('committed with no_matching_test starts auto-review once with task, head and runner', async t => {
+  const { f, untestedRail, callsFile } = autoReviewFixture(t);
+  f.env.DISPATCH_ENTRY_RAIL = untestedRail;
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(await waitForFile(callsFile, 5000), true, 'auto-review was not called');
+  const args = fs.readFileSync(callsFile, 'utf8');
+  assert.match(args, new RegExp(`--task ${id}`));
+  assert.match(args, /--head a{40}/);
+  assert.match(args, /--impl-runner /);
+  assert.equal(f.reviewCalls().length, 0);
+});
+test('AUTOPILOT_AUTO_REVIEW=0 suppresses auto-review for an untested commit', async t => {
+  const { f, untestedRail, callsFile } = autoReviewFixture(t);
+  f.env.DISPATCH_ENTRY_RAIL = untestedRail;
+  f.env.AUTOPILOT_AUTO_REVIEW = '0';
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(fs.existsSync(callsFile), false, 'auto-review must not run when disabled');
+});
+test('committed with passing tip_verify chains review and never starts auto-review', async t => {
+  const { f, callsFile } = autoReviewFixture(t);
+  const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(f.reviewCalls().length, 1);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(fs.existsSync(callsFile), false, 'auto-review must not run when tip_verify passed');
+});
+// 01MB00GJ5G8D285VQTNG9QSSMZ: three unready local seats used up all three attempts, so no cloud seat ran.
+test('local seats whose endpoint cannot be made ready are dropped before the run; a cloud seat gets the work', t => {
+  const f = fixture(t); delete f.env.DISPATCH_ENTRY_PROBE;
+  for (const n of ['QWEN4_35B_LOCAL', 'LLMGW', 'GLM_LOCAL', 'QWEN_LOCAL']) f.env[`AUTOPILOT_ENDPOINT_${n}_URL`] = 'http://127.0.0.1:9';
+  const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr);
+  // Without a gateway token the resolver answers 'endpoint not ready'; with one it is ready and the probe
+  // itself is refused on port 9 ('unreachable'). Both drop the seat; the assertions below are the behaviour.
+  assert.match(r.stdout, /不可用：(endpoint not ready|unreachable)/);
+  assert.equal(f.calls().length, 1); assert.doesNotMatch(f.calls()[0], /--runner local|--endpoint \S*(local|llmgw)/);
+});
+// Scratch-residue tests: the entry allocates its scratch directory under lib/test-tmp's tmpBase(),
+// which honours TMPDIR, so pointing TMPDIR at a directory this test owns makes every leak visible.
+// The attempt logs must survive the scratch directory in the state tree, and an interrupt must not
+// leave the scratch directory behind either.
+const waitFor = async (fn, ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return fn();
+};
+function scratchFixture(t, statuses = ['committed']) {
+  const f = fixture(t, statuses);
+  const tmp = fs.mkdtempSync(path.join(f.root, 'scratch-'));
+  f.env.TMPDIR = tmp;
+  const leftovers = () => fs.readdirSync(tmp).filter(n => n.startsWith('dispatch-hetero-entry'));
+  return { ...f, tmp, leftovers };
+}
+const summaryOf = out => JSON.parse(out.trim().split('\n').at(-1));
+test('a finished dispatch leaves no scratch directory and keeps the attempt log', t => {
+  const f = scratchFixture(t);
+  // The attempt log is the rail's stderr, so give it something to say: an empty file would pass
+  // an existence check without proving the copy carried anything across.
+  const rail = path.join(f.root, 'rail-loud.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\necho "rail stderr line" >&2\nprintf \'{"status":"committed","tip_verify":{"status":"pass"}}\\n\'\n');
+  f.env.DISPATCH_ENTRY_RAIL = rail;
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived the run');
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.ok(logDir.startsWith(path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs')), `log_dir outside the state tree: ${logDir}`);
+  const kept = path.join(logDir, 'attempt-1.log');
+  assert.ok(fs.existsSync(kept), `attempt log not retained in ${logDir}`);
+  assert.match(fs.readFileSync(kept, 'utf8'), /rail stderr line/, 'retained attempt log lost its content');
+});
+test('a red dispatch and an all-engines-failed dispatch leave no scratch directory either', t => {
+  const red = scratchFixture(t, ['verify_failed']);
+  const rr = red.run();
+  assert.equal(rr.status, 1, rr.stdout + rr.stderr);
+  assert.deepEqual(red.leftovers(), [], 'scratch directory outlived a red run');
+  assert.ok(fs.existsSync(path.join(summaryOf(rr.stdout).log_dir, 'attempt-1.log')), 'red run kept no attempt log');
+  const dead = scratchFixture(t, ['no_op', 'no_op', 'no_op']);
+  const dr = dead.run('--engine', 'codex:gpt-5.2-codex');
+  assert.equal(dr.status, 1, dr.stdout + dr.stderr);
+  assert.deepEqual(dead.leftovers(), [], 'scratch directory outlived an all-engines-failed run');
+  const logDir = summaryOf(dr.stdout).log_dir;
+  for (const n of [1, 2, 3]) assert.ok(fs.existsSync(path.join(logDir, `attempt-${n}.log`)), `attempt-${n}.log not retained`);
+});
+test('the red-count write failure names the retained log directory, not the removed scratch one', t => {
+  const f = scratchFixture(t, ['verify_failed']);
+  const file = redFileFor(f, ['true']);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(file); // a directory on the count-file path: every write fails
+  const r = f.run();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived the fail-closed return');
+  const named = /log：(.+)）/.exec(r.stdout);
+  assert.ok(named, `no log path printed:\n${r.stdout}`);
+  assert.ok(fs.existsSync(path.join(named[1], 'attempt-1.log')), `printed log path has no retained log: ${named[1]}`);
+});
+test('an interrupt mid-run removes the scratch directory', async t => {
+  const f = scratchFixture(t, ['sleep']);
+  const rail = path.join(f.root, 'rail-slow.sh');
+  // Long enough to still be running when the signal lands; the idle stop is pushed out of the way.
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nsleep 30\nprintf \'{"status":"committed"}\\n\'\n');
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' } });
+  const exited = new Promise(resolve => child.on('close', resolve));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  // Wait until the engine is actually in flight, so the signal is not a no-op before dispatch starts.
+  const started = await waitFor(() => f.calls().length > 0 && f.leftovers().length > 0, 15000);
+  assert.equal(started, true, 'the dispatch never reached the engine');
+  child.kill('SIGTERM');
+  await exited;
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived an interrupted run');
+});
+test('a hangup mid-attempt exits 129 and removes the scratch directory', async t => {
+  const f = scratchFixture(t, ['sleep']);
+  const rail = path.join(f.root, 'rail-slow.sh');
+  fs.writeFileSync(rail, '#!/bin/bash\necho "$*" >> "$CALLS"\nsleep 30\nprintf \'{"status":"committed"}\\n\'\n');
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_IDLE_MS: '60000' } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  const started = await waitFor(() => f.calls().length > 0 && f.leftovers().length > 0, 15000);
+  assert.equal(started, true, 'the dispatch never reached the engine');
+  child.kill('SIGHUP');
+  const { code } = await exited;
+  assert.equal(code, 129, 'SIGHUP during an attempt must exit 129, not the SIGTERM code');
+  assert.deepEqual(f.leftovers(), [], 'scratch directory outlived a hangup');
+});
+test('a branch name with slashes keeps its logs as one direct child of the logs root', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  // Fifty newer runs plus an older hierarchical leftover under the same first segment: a nested
+  // log directory would sit under `a`, whose mtime the run never touches, and be pruned at once.
+  fs.mkdirSync(path.join(root, 'a', 'b', 'old'), { recursive: true });
+  const old = new Date(Date.now() - 3600 * 1000);
+  for (const p of ['a/b/old', 'a/b', 'a']) fs.utimesSync(path.join(root, p), old, old);
+  for (let i = 0; i < 50; i++) fs.mkdirSync(path.join(root, `newer-${i}`));
+  const r = f.run('--name', 'a/b/c');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), root, `log_dir not a direct child of the logs root: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), `retained log pruned away: ${logDir}`);
+  assert.ok(fs.readdirSync(root).length <= 50, 'pruning kept more than 50 directories');
+});
+test('an interrupt during the sandbox acceptance probe stops the run and removes its worktree', async t => {
+  const f = scratchFixture(t);
+  // A stand-in bwrap that marks it has started, then hangs: the signal lands while the probe runs.
+  const bin = path.join(f.root, 'bin');
+  fs.mkdirSync(bin);
+  const mark = path.join(f.root, 'probe-started');
+  fs.writeFileSync(path.join(bin, 'bwrap'), `#!/bin/bash\ntouch '${mark}'\nsleep 30\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, PATH: `${bin}:${f.env.PATH}` } });
+  const exited = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 20000);
+  t.after(() => { clearTimeout(guard); try { child.kill('SIGKILL'); } catch {} });
+  assert.equal(await waitFor(() => fs.existsSync(mark), 15000), true, 'the sandbox probe never started');
+  child.kill('SIGTERM');
+  const { signal } = await exited;
+  assert.equal(signal, 'SIGTERM', 'the entry must end on the signal, not carry on');
+  assert.equal(f.calls().length, 0, 'an engine was launched after the interrupt');
+  assert.deepEqual(f.leftovers(), [], 'sandbox scratch directory outlived the interrupt');
+  const trees = spawnSync('git', ['-C', f.root, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(trees, /dispatch-hetero-entry-check-/, 'sandbox worktree still registered');
+});
+test('retained attempt logs stay private to this user', t => {
+  const f = scratchFixture(t);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(fs.statSync(logDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(logDir, 'attempt-1.log')).mode & 0o777, 0o600);
+});
+test('logs that cannot be copied out stay in the scratch directory, and log_dir says so', t => {
+  const f = scratchFixture(t);
+  const root = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.writeFileSync(root, ''); // a file where the logs root belongs: mkdir fails
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const logDir = summaryOf(r.stdout).log_dir;
+  assert.equal(path.dirname(logDir), f.tmp, `log_dir is not the kept scratch directory: ${logDir}`);
+  assert.ok(fs.existsSync(path.join(logDir, 'attempt-1.log')), 'the only attempt log was deleted');
+  assert.match(r.stderr, /紀錄搬不出去/);
+});
+
+// Fleet-Task 01MASSMV6GZ231ZP3GB69SF3RZ: the size may be left out — task book, then the
+// ticket, else "unknown" with one line; never a reason not to dispatch.
+for (const [name, header, ticket, want] of [
+  ['the task book header', 'Engine: x | Size: m\n', 'exit 1', 'M'],
+  ['the ticket', '', `printf '{\\n  "size": "L"\\n}\\n'`, 'L'],
+  ['nothing', '', 'exit 1', null],
+]) {
+  test(`size left out is filled from ${name}`, t => {
+    const f = fixture(t);
+    fs.writeFileSync(f.brief, header + fs.readFileSync(f.brief, 'utf8'));
+    const bin = path.join(f.root, 'fleet');
+    fs.writeFileSync(bin, `#!/bin/bash\n${ticket}\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [entry, id, f.brief, '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: { ...f.env, FLEET_BIN: bin }, encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(f.calls().length, 1);
+    if (want) assert.match(f.calls()[0], new RegExp(`--size ${want} `));
+    else assert.doesNotMatch(f.calls()[0], /--size/);
+    assert.equal(/記為 unknown/.test(r.stdout), want === null, r.stdout);
+  });
+}

@@ -209,7 +209,7 @@ rm -f "$WRAP/flock" "$WRAP/git"
 cat > "$WRAP/git" <<EOF
 #!/usr/bin/env bash
 echo "\$@" >> "$TEST_TMP/git-argv.log"
-if printf '%s\n' "\$@" | grep -q 'worktree' && printf '%s\n' "\$@" | grep -q 'remove' && printf '%s\n' "\$@" | grep -q -- '--force'; then
+if grep -q 'worktree' <<<"\$@" && grep -q 'remove' <<<"\$@" && grep -q -- '--force' <<<"\$@"; then
   echo "unsafe forced removal" >&2
   exit 1
 fi
@@ -292,7 +292,7 @@ age_wt "$TEST_TMP/wt-mut-force" mut-force
 rm -f "$TEST_TMP/force-seen"
 cat > "$WRAP/git" <<EOF
 #!/usr/bin/env bash
-if printf '%s\n' "\$@" | grep -q 'worktree' && printf '%s\n' "\$@" | grep -q 'remove' && printf '%s\n' "\$@" | grep -q -- '--force'; then
+if grep -q 'worktree' <<<"\$@" && grep -q 'remove' <<<"\$@" && grep -q -- '--force' <<<"\$@"; then
   : > "$TEST_TMP/force-seen"
   echo "unsafe forced removal" >&2
   exit 1

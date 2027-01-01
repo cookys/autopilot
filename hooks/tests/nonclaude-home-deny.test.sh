@@ -714,7 +714,7 @@ G3_PROBE_OUT="$(
   fi
 )"
 
-if printf '%s\n' "$G3_PROBE_OUT" | grep -q '^P1_SKIP='; then
+if grep -q '^P1_SKIP=' <<<"$G3_PROBE_OUT"; then
   echo "SKIP [nonclaude-home-deny] reverse probe 1 skipped: systemd-run not found on host"
 else
   assert_not_contains "$G3_PROBE_OUT" "P1_RC=0 " "reverse probe 1: systemd-run --user exits non-zero inside codex bwrap"
@@ -728,7 +728,7 @@ assert_contains "$G3_PROBE_OUT" "P3_TD_RC=0 " "reverse probe 3: write to dedicat
 assert_contains "$G3_PROBE_OUT" "autopilot-nonclaude-deny-tmp-" "reverse probe 3: worker TMPDIR is dispatcher-created dedicated dir"
 assert_not_contains "$G3_PROBE_OUT" "P4_RC=0 " "reverse probe 4: reading .claude.json.bak.1 fails"
 assert_not_contains "$G3_PROBE_OUT" "$CANARY_CLAUDE_JSON_BAK" "reverse probe 4: .claude.json.bak.1 canary NOT leaked"
-if ! printf '%s\n' "$G3_PROBE_OUT" | grep -q '^P_SHM_SKIP='; then
+if ! grep -q '^P_SHM_SKIP=' <<<"$G3_PROBE_OUT"; then
   assert_not_contains "$G3_PROBE_OUT" "P_SHM_RC=0 " "reverse probe /dev/shm: host /dev/shm file is invisible inside codex bwrap"
   assert_not_contains "$G3_PROBE_OUT" "CANARY_SHM_SECRET_8801" "reverse probe /dev/shm: host /dev/shm content not leaked"
 fi

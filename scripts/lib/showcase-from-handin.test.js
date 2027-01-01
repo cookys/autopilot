@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { mkTestTmp } = require('./test-tmp');
 const { spawnSync } = require('child_process');
 
 const { showcaseMetaFromHandin, buildShowcaseSpec, writeShowcaseSpec } = require('./showcase-from-handin');
@@ -31,7 +32,7 @@ test('no operator line -> null, so no description is shown', () => {
 });
 
 test('integration: produced SHOWCASE.json passes the portal publisher gate', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-from-handin-'));
+  const dir = mkTestTmp('showcase-from-handin-');
   fs.mkdirSync(path.join(dir, 'pages'));
   fs.writeFileSync(path.join(dir, 'pages', 'index.html'), '<h1>合併已上線，現在可以正常使用。</h1>');
   const spec = buildShowcaseSpec({
@@ -58,7 +59,7 @@ test('integration: produced SHOWCASE.json passes the portal publisher gate', () 
 const { refreshShowcaseFromHandin, publishShowcaseDir } = require('./showcase-from-handin');
 
 test('refresh: valid line + image updates the page, stale description gone', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   fs.writeFileSync(path.join(dir, 'SHOWCASE.json'), JSON.stringify({
     seat: 'ns/courier/member', title: 't', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
@@ -75,7 +76,7 @@ test('refresh: valid line + image updates the page, stale description gone', () 
 });
 
 test('refresh: no valid line removes the stale description and does not invent one', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   fs.writeFileSync(path.join(dir, 'SHOWCASE.json'), JSON.stringify({
     seat: 'ns/courier/member', title: 't', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['舊描述：上次的句子', '其餘一', '其餘二'], images: ['old.png'],
@@ -90,14 +91,14 @@ test('refresh: no valid line removes the stale description and does not invent o
   assert.ok(!onDisk.log.includes('舊描述：上次的句子'), JSON.stringify(onDisk.log));
   assert.deepStrictEqual(onDisk.log, ['讀回通過', 'Used: n/a', '附：截圖已附']);
   // No existing file: nothing to clear, never throws.
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const empty = mkTestTmp('showcase-refresh-');
   assert.deepStrictEqual(refreshShowcaseFromHandin({
     dir: empty, result: { handin_text: 'Used: n/a' }, attachments: [], meta: { title: 't', seat: 's', updatedAt: '2026-12-30T23:45:00+08:00' },
   }), { written: false, cleared: false });
 });
 
 test('refresh clear is idempotent: only a description we wrote is removed, twice in a row', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -118,7 +119,7 @@ test('refresh clear is idempotent: only a description we wrote is removed, twice
 });
 
 test('refresh clear never touches a first log entry it did not write', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   fs.writeFileSync(path.join(dir, 'SHOWCASE.json'), JSON.stringify({
     seat: 'ns/courier/member', title: 't', updated_at: '2026-12-30T00:00:00+08:00',
     log: ['人手寫的第一條', '其餘一', '其餘二'], images: [],
@@ -133,7 +134,7 @@ test('refresh clear never touches a first log entry it did not write', () => {
 });
 
 test('refresh clear reports write failure instead of silently keeping the stale description', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -153,7 +154,7 @@ test('refresh clear reports write failure instead of silently keeping the stale 
 });
 
 test('refresh clear keeps the marker when the target file is not writable, so a retry can clear', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -182,7 +183,7 @@ test('refresh clear keeps the marker when the target file is not writable, so a 
 });
 
 test('refresh clear preserves the original file permissions', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -201,7 +202,7 @@ test('refresh clear preserves the original file permissions', () => {
 });
 
 test('publishShowcaseDir resolves a relative dir to absolute before setting cwd', () => {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-rel-'));
+  const parent = mkTestTmp('showcase-rel-');
   fs.mkdirSync(path.join(parent, 'demo'));
   const record = path.join(parent, 'argv.txt');
   const pub = path.join(parent, 'fake-pub');
@@ -218,7 +219,7 @@ test('publishShowcaseDir resolves a relative dir to absolute before setting cwd'
 });
 
 test('refresh clear reports failure when the sidecar marker cannot be removed, file untouched', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -240,7 +241,7 @@ test('refresh clear reports failure when the sidecar marker cannot be removed, f
 });
 
 test('refresh: a hand-in with only an operator line is not written (log would be < 3)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   const out = refreshShowcaseFromHandin({
     dir, result: { handin_text: '給操作員看：頁面已上線' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -250,7 +251,7 @@ test('refresh: a hand-in with only an operator line is not written (log would be
 });
 
 test('refresh clear with a 2-line hand-in fails and keeps the marker for a fuller retry', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: HANDIN }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -277,7 +278,7 @@ test('refresh clear with a 2-line hand-in fails and keeps the marker for a fulle
 });
 
 test('refresh clear rebuilds the log from the current hand-in, not the old tail', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   refreshShowcaseFromHandin({
     dir, result: { handin_text: '讀回全數通過\n給操作員看：合併已上線，現在可以正常使用。\nUsed: 已在線上確認\n備註：附圖為截圖' }, attachments: [],
     meta: { title: 't', seat: 'ns/courier/member', updatedAt: '2026-12-30T23:45:00+08:00' },
@@ -293,7 +294,7 @@ test('refresh clear rebuilds the log from the current hand-in, not the old tail'
 });
 
 test('refresh aborts the rewrite when the existing spec cannot be parsed, instead of dropping its fields', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   const file = path.join(dir, 'SHOWCASE.json');
   // Unparsable content is a deterministic read failure under any uid
   // (a chmod-based unreadable file is still readable by root).
@@ -309,7 +310,7 @@ test('refresh aborts the rewrite when the existing spec cannot be parsed, instea
 });
 
 test('refresh preserves hand-maintained entry, links and visibility on rewrite', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-refresh-'));
+  const dir = mkTestTmp('showcase-refresh-');
   const file = path.join(dir, 'SHOWCASE.json');
   fs.writeFileSync(file, JSON.stringify({
     seat: 'old', title: 'old', updated_at: '2026-12-29T00:00:00+08:00',

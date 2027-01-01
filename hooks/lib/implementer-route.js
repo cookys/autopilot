@@ -163,4 +163,4 @@ function implementerRoute(toolInput, { cwd = null, env = process.env } = {}) {
   }
 }
 
-module.exports = { implementerRoute, ROUTE_MARKER };
+module.exports = { implementerRoute, readLane, ROUTE_MARKER };

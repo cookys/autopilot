@@ -1690,6 +1690,12 @@ if [[ "$RUNNER" = "cursor" ]]; then
   cursor_is_family_alias "$MODEL" && die_precondition "--model for --runner cursor must be a full cursor-agent model id, not a family alias (got: $MODEL); see cursor-agent --list-models"
 fi
 [[ -n "$PROMPT_FILE" && -r "$PROMPT_FILE" ]] || die_precondition "--prompt-file is required and must be readable"
+# 來源檔在席位記憶目錄或對話紀錄底下（lib/outbound-secret-scan.js privateSourcePath）：不送
+# 外部引擎。路徑檢查在參數解析後、啟動引擎之前；命中走既有前置失敗（error 含路徑）。
+if [ -n "${PROMPT_FILE:-}" ]; then
+  _osp_msg="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --source-paths "$PROMPT_FILE" 2>&1 >/dev/null)" \
+    || die_precondition "${_osp_msg:-outbound-secret-scan: 來源檔在席位記憶目錄或對話紀錄底下，不送外部引擎：$PROMPT_FILE}"
+fi
 # PM Console Fleet-Task admission gate (pm-check): REMOVED on PM ruling 2026-12-19
 # (01MA7Q5280E081C83MCY7SBA7E) — pure cost per block stats. Ticket-id resolution below
 # (resolve-parent) is untouched.
@@ -2390,7 +2396,7 @@ if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
     # from its own runner state — a fallback engine never inherits an attachment it is not
     # allowed to carry.
     KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-author-knowledge-prompt-XX''XX''XX')"
-    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE" "${PROMPT_FILE_ORIG:-}"
     if [ -n "$KL_RESULT_JSON" ]; then KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"; fi
     # Attached text must not leave via the engine's web search or web fetch. 0 on every
     # other path, including a re-dispatch that judges again.
@@ -2700,11 +2706,12 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   [ -z "${LOCAL_LANE:-}" ] || _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
   # x-fleet-seat: the gateway also records which seat is in use. One shared lib
   # call, listed endpoints only (LOCAL_LANE is set exactly when x-lane above was
-  # sent); the lib prints the line or nothing and always exits 0. '' (unknown
-  # seat) -> the header stays byte-identical to the x-lane-only form. The seat
-  # name is not printed, like the lane.
+  # sent); the lib prints the line or nothing (unknown seat: one stderr warning line
+  # naming this entry point plus one record line in the state dir), and always exits
+  # 0. '' (unknown seat) -> the header stays byte-identical to the x-lane-only form.
+  # The seat name is not printed, like the lane.
   if [ -n "${LOCAL_LANE:-}" ]; then
-    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --seat)"
     if [ -n "$_author_lane_seat" ]; then
       _FT_HEADER="${_FT_HEADER}"$'\n'"$_author_lane_seat"
     fi

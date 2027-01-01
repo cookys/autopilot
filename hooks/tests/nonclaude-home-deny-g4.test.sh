@@ -104,7 +104,8 @@ LAUNCHER="$TEST_TMP/stub-launcher.sh"
 cat > "$LAUNCHER" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LAUNCH_LOG"
-if printf '%s\n' "$@" | grep -qx -- '--preflight'; then
+# argv arrives as several words; a here-string would join them into one line and -x would never match.
+if grep -qx -- '--preflight' < <(printf '%s\n' "$@"); then
   exit 0
 fi
 echo WORKER_STARTED >> "$LAUNCH_LOG"

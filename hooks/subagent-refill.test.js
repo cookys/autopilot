@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('sr-');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -177,7 +178,7 @@ test('all waiting: no candidates, no output', () => {
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('console cache miss: one audit line, no stdout, stale pending dropped, no fleet console spawned', () => {
+test('console cache miss: one audit line, no stdout, stale pending dropped, the read left to a background refresh', async () => {
   const sb = sandbox();
   const dir = path.dirname(pendingFile(sb, 'sess-5'));
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -188,13 +189,147 @@ test('console cache miss: one audit line, no stdout, stale pending dropped, no f
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   assert.equal(fs.existsSync(pendingFile(sb, 'sess-5')) || hints(sb, 'sess-5').length > 0, false);
-  assert.equal(fs.existsSync(sb.argvLog), false, 'cache miss must not spawn fleet console');
   const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
   assert.match(audit, /console cache_miss/);
+  // Let the detached refresh finish before the sandbox goes away.
+  await until(() => !fs.existsSync(path.join(dir, 'refill-due.json')));
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
 // (tests of the removed Stop / UserPromptSubmit / PostToolUse events were deleted here: hook-slim C3)
+
+async function until(check, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+// ---- deferred refill (Fleet-Task 01MB64DSXWPB92JF5WJY3G85Y9): no console cache at stop time ----
+const REAL_CACHE = { AUTOPILOT_FLEET_READ_CACHE: '1' };
+
+function hintedBy(r) {
+  return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '';
+}
+
+function relay(sb, sid, extra) {
+  return spawnSync(process.execPath, [path.join(__dirname, 'advisory-relay.js')], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sid, prompt: 'next' }),
+    encoding: 'utf8', timeout: 10000, env: envOf(sb, { AUTOPILOT_AWAITING_OWNER: 'off', AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', ...extra }),
+  });
+}
+
+function stopWithoutCache(sb, sid, extra = {}) {
+  fs.writeFileSync(sb.consoleFile, JSON.stringify(consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [], 0)));
+  markStarted(sb, sid, 'child-d');
+  return run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-d' }, { ...REAL_CACHE, ...extra });
+}
+
+const agentCall = (sid) => ({ hook_event_name: 'PreToolUse', session_id: sid, tool_name: 'Agent', tool_use_id: 'tu-next', tool_input: { prompt: 'x' } });
+const sidDir = (sb, sid) => path.dirname(pendingFile(sb, sid));
+
+test('deferred refill end to end: no cache -> stop returns without waiting -> background refresh -> next tool call is hinted exactly once', async () => {
+  const sb = sandbox();
+  const hold = path.join(sb.root, 'hold');
+  const r = stopWithoutCache(sb, 'sess-d1', { CONSOLE_HOLD: hold });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(await until(() => fs.existsSync(`${hold}.reached`)), true, 'the background refresh reads the console');
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-d1')), false, 'the stop returned while fleet was still answering');
+  fs.writeFileSync(`${hold}.release`, '');
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-d1'))), true, 'the refresh publishes the refill');
+  const first = run(sb, agentCall('sess-d1'), REAL_CACHE);
+  assert.match(hintedBy(first), new RegExp(TASK));
+  const second = run(sb, agentCall('sess-d1'), REAL_CACHE);
+  assert.equal(hintedBy(second).includes(TASK), false);
+  assert.equal(relay(sb, 'sess-d1').stdout.includes(TASK), false, 'the other delivery path does not repeat it');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: the next user prompt delivers it once through advisory-relay', async () => {
+  const sb = sandbox();
+  stopWithoutCache(sb, 'sess-d2');
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-d2'))), true);
+  assert.match(relay(sb, 'sess-d2').stdout, new RegExp(TASK));
+  assert.equal(relay(sb, 'sess-d2').stdout.includes(TASK), false);
+  assert.equal(hintedBy(run(sb, agentCall('sess-d2'), REAL_CACHE)).includes(TASK), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: a failed refresh is retried at the next delivery opportunity', async () => {
+  const sb = sandbox();
+  const audit = () => { try { return fs.readFileSync(path.join(sidDir(sb, 'sess-d3'), 'audit.jsonl'), 'utf8'); } catch { return ''; } };
+  stopWithoutCache(sb, 'sess-d3', { CONSOLE_FAIL: '1' });
+  assert.equal(await until(() => audit().includes('refill refresh console failed')), true);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(path.join(sidDir(sb, 'sess-d3'), 'refresh.mark'), old, old);
+  assert.equal(hintedBy(run(sb, agentCall('sess-d3'), REAL_CACHE)).includes(TASK), false);
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-d3'))), true);
+  assert.match(hintedBy(run(sb, agentCall('sess-d3'), REAL_CACHE)), new RegExp(TASK));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: hint turned off leaves no marker and starts no refresh', () => {
+  const sb = sandbox();
+  stopWithoutCache(sb, 'sess-d4', { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '0' });
+  assert.equal(fs.existsSync(path.join(sidDir(sb, 'sess-d4'), 'refill-due.json')), false);
+  assert.equal(fs.existsSync(path.join(sidDir(sb, 'sess-d4'), 'refresh.mark')), false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: an address missing at stop time is looked up in the background', async () => {
+  const sb = sandbox();
+  const stub = fs.readFileSync(sb.stub, 'utf8').replace('if [ "$1" = "console" ]; then', `if [ "$1" = "whoami" ]; then echo ${ADDRESS}; exit 0; fi\nif [ "$1" = "console" ]; then`);
+  fs.writeFileSync(sb.stub, stub);
+  stopWithoutCache(sb, 'sess-d5', { FLEET_ADDRESS: '' });
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-d5'))), true);
+  assert.match(hintedBy(run(sb, agentCall('sess-d5'), { ...REAL_CACHE, FLEET_ADDRESS: '' })), new RegExp(TASK));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('a stop with own background work keeps the start record, so the final stop still hints', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [], 0));
+  const transcript = path.join(sb.root, 'agent.jsonl');
+  fs.writeFileSync(transcript, 'Command running in background with ID: bkeep1234\n');
+  markStarted(sb, 'sess-k', 'child-k');
+  const stop = { hook_event_name: 'SubagentStop', session_id: 'sess-k', agent_id: 'child-k', agent_transcript_path: transcript };
+  run(sb, { ...stop, background_tasks: [{ id: 'bkeep1234', type: 'shell', status: 'running' }] });
+  assert.equal(hints(sb, 'sess-k').length, 0);
+  run(sb, { ...stop, background_tasks: [] });
+  assert.equal(hints(sb, 'sess-k').length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: a refresh never takes the marker of a stop newer than its console read', async () => {
+  const sb = sandbox();
+  const hold = path.join(sb.root, 'hold');
+  stopWithoutCache(sb, 'sess-g1', { CONSOLE_HOLD: hold });
+  assert.equal(await until(() => fs.existsSync(`${hold}.reached`)), true);
+  const dir = sidDir(sb, 'sess-g1');
+  const newer = `${JSON.stringify({ at_ms: Date.now(), gen: 'newer-gen', agent_id: 'child-new' })}\n`;
+  fs.writeFileSync(path.join(dir, 'stop-generation'), 'newer-gen');
+  fs.writeFileSync(path.join(dir, 'refill-due.json'), newer);
+  fs.writeFileSync(`${hold}.release`, '');
+  assert.equal(await until(() => fs.existsSync(pendingFile(sb, 'sess-g1')), 1500), false, 'the stale read publishes nothing');
+  assert.equal(fs.readFileSync(path.join(dir, 'refill-due.json'), 'utf8'), newer, 'the newer marker is left in place');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('deferred refill: a delayed older stop does not overwrite the newer marker', () => {
+  const sb = sandbox();
+  const dir = sidDir(sb, 'sess-g2');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'stop-generation'), 'newer-gen');
+  fs.writeFileSync(path.join(dir, 'refill-due.json'), 'newer marker');
+  const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(HOOK)}).deferRefill({ session_id: 'sess-g2', agent_id: 'old' }, 'older-gen', Date.now())`], { encoding: 'utf8', timeout: 10000, env: envOf(sb) });
+  assert.equal(r.status, 0);
+  assert.equal(fs.readFileSync(path.join(dir, 'refill-due.json'), 'utf8'), 'newer marker');
+  assert.equal(fs.existsSync(path.join(dir, 'refresh.mark')), false, 'no refresh is started for a superseded stop');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
 
 function writeDelivered(sb, sid, rec) {
   const dir = path.dirname(pendingFile(sb, sid));
@@ -253,7 +388,8 @@ test('child-start rc 64 exits 0 with empty stdout and one audit line', () => {
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   const audit = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8').trim().split('\n');
-  assert.deepEqual(audit, ['floor-event rc 64']);
+  assert.deepEqual(audit.map((l) => JSON.parse(l).note), ['floor-event rc 64']);
+  assert.ok(Number.isFinite(Date.parse(JSON.parse(audit[0]).ts)), 'a plain note carries its time');
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1093,7 +1229,7 @@ test('SubagentStop falls back to cached plain console --json when --seat-view ca
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('SubagentStop local --seat-view cache is isolated per seat and ignores expired (>60s) entries', () => {
+test('SubagentStop local --seat-view cache is isolated per seat and ignores expired (>60s) entries', async () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
   const quiet = { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
@@ -1109,7 +1245,10 @@ test('SubagentStop local --seat-view cache is isolated per seat and ignores expi
   assert.equal(stale.status, 0);
   assert.equal(hints(sb, 'sess-stale-cache').length, 0);
   assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-stale-cache')), 'audit.jsonl'), 'utf8'), /console cache_miss/);
-  assert.equal(fs.existsSync(sb.argvLog), false, 'neither miss starts a fleet process');
+  // Both misses are left to the background refresh, which only ever reads the console.
+  const due = (sid) => path.join(path.dirname(pendingFile(sb, sid)), 'refill-due.json');
+  assert.equal(await until(() => !fs.existsSync(due('sess-other-seat')) && !fs.existsSync(due('sess-stale-cache'))), true);
+  for (const line of fs.readFileSync(sb.argvLog, 'utf8').trim().split('\n')) assert.match(line, /^console /);
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
@@ -1477,7 +1616,7 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
+test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest leaves subagent-refill-hint out of opt_in_sub_stems', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const where = [];
   for (const [event, groups] of Object.entries(cfg)) {
@@ -1489,7 +1628,7 @@ test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreTo
   assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit']);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
-  assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');
+  assert.equal('subagent-refill-hint' in (manifest.opt_in_sub_stems || {}), false, 'subagent-refill-hint is default-on and no longer an opt-in sub-stem');
 });
 
 test('C3: Stop, UserPromptSubmit and PostToolUse are no-ops: no fleet process, no output, a pending file is left alone', () => {
@@ -1594,10 +1733,10 @@ test('C3: SubagentStart without a cached seat address spawns nothing (no whoami)
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
-test('subagent-refill-hint OFF (default): child start/end and Fleet-Task registration still run, but no refill hint or PreToolUse additionalContext is produced', () => {
+test('subagent-refill-hint OFF (explicit): child start/end and Fleet-Task registration still run, but no refill hint or PreToolUse additionalContext is produced', () => {
   const sb = sandbox();
   const sid = 'sess-hint-off';
-  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '0', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
   const dir = path.dirname(pendingFile(sb, sid));
   fs.mkdirSync(dir, { recursive: true });
   // Pre-seed leftover pending refill and pressure stop queue; PreToolUse must NOT deliver them while hint is off.
@@ -1628,6 +1767,38 @@ test('subagent-refill-hint OFF (default): child start/end and Fleet-Task registr
   assert.equal(fs.existsSync(pendingFile(sb, sid)), false, 'SubagentStop must not write pending.json when hint is off');
   assert.deepEqual(hints(sb, sid), [], 'SubagentStop must not queue any refill advisory hint when hint is off');
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent-refill-hint ON (default): an empty env value and no config file still deliver the refill hint; config hooks.subagent-refill-hint=false turns it off', () => {
+  const sb = sandbox();
+  const sid = 'sess-hint-default';
+  const dfltEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '預設開', state: 'open' }], [{ agent_id: 'child-dflt', state: 'running' }], 1));
+  markStarted(sb, sid, 'child-dflt');
+  const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-dflt' }, dfltEnv);
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout, '');
+  assert.deepEqual(outboxRows(sb).map((r) => r.argv.slice(0, 2).join(' ')), ['child end'], 'the child end still goes out on the default path');
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1, 'no config file and an empty env value means the refill hint is ON');
+  assert.match(got[0], new RegExp(`^\\[可開工提醒\\].*候選單 ${TASK}`));
+  fs.rmSync(sb.root, { recursive: true, force: true });
+
+  // The same sandbox shape with the config file writing false: SubagentStop keeps its bookkeeping and drops the hint.
+  const sb2 = sandbox();
+  const sid2 = 'sess-hint-cfg-off';
+  fs.mkdirSync(path.join(sb2.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(sb2.home, '.autopilot/config.json'), JSON.stringify({ hooks: { 'subagent-refill-hint': false } }));
+  writeConsole(sb2, consoleDoc([{ task_id: TASK, title: '設定關掉', state: 'open' }], [{ agent_id: 'child-cfg-off', state: 'running' }], 1));
+  markStarted(sb2, sid2, 'child-cfg-off');
+  const stop2 = run(sb2, { hook_event_name: 'SubagentStop', session_id: sid2, agent_id: 'child-cfg-off' }, dfltEnv);
+  assert.equal(stop2.status, 0);
+  assert.equal(stop2.stdout, '');
+  assert.deepEqual(outboxRows(sb2).map((r) => r.argv.slice(0, 2).join(' ')), ['child end'], 'config false only drops the hint, not the child end');
+  assert.equal(fs.existsSync(pendingFile(sb2, sid2)), false, 'SubagentStop must not write pending.json when the config turns the hint off');
+  assert.deepEqual(hints(sb2, sid2), [], 'config hooks.subagent-refill-hint=false suppresses the refill hint');
+  fs.rmSync(sb2.root, { recursive: true, force: true });
 });
 
 test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND delivers refill hint; PreToolUse delivers leftover hint', () => {
@@ -1755,7 +1926,7 @@ test('subagent-refill-hint off -> on: a 1-minute-old pending.json from while hin
   fs.mkdirSync(dir, { recursive: true });
   const preSwitchTask = '01REFILLTASK000000000000P1';
   const postSwitchTask = '01REFILLTASK000000000000P2';
-  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  const offEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '0', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
   const onEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
 
   // Step 1: Hook runs while subagent-refill-hint is OFF, recording enabled:false in hint-switch.json.

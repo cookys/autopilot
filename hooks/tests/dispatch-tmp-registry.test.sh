@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Temp-registry (tmp-owner.py) for external dispatch worktrees.
 # Fake fleet release layout + fake tmp-owner.py; never the real fleet/home.
+# Taken before the prelude repoints TMPDIR: the fallback root must not sit inside any repo tree.
+_ORIG_TMPDIR="${TMPDIR:-/var/tmp}"
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
 
 TASK="01MAKH45BHW3V48XM9N67PB209"
@@ -38,6 +40,10 @@ if os.environ.get("TMP_OWNER_CREATE_FOREIGN_THEN_FAIL") == "1":
 os.makedirs(outer, mode=0o700)
 with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
     json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
+if os.environ.get("TMP_OWNER_REAL_FORMAT") == "1":
+    # The shipped tmp-owner.py records no name/child, and pid is an int.
+    with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
+        json.dump({"v": 2, "task": opts.get("--task", ""), "pid": int(opts["--pid"])}, f)
 print(os.path.join(outer, child))
 if os.environ.get("TMP_OWNER_TRAILING_BLANK") == "1":
     print()
@@ -66,7 +72,9 @@ run_dispatch() { # script branch release-dir|"-" extra-env...
   cat "$_out_file"
   return "$_rc"
 }
-wt_of() { printf '%s' "$1" | grep -o '"worktree": "[^"]*"' | head -1 | cut -d'"' -f4; }
+# The result JSON may be spaced or compact; match either.
+assert_committed() { assert_contains "${1//\"status\":\"/\"status\": \"}" '"status": "committed"' "$2"; }
+wt_of() { printf '%s' "$1" | grep -o '"worktree": *"[^"]*"' | head -1 | cut -d'"' -f4; }
 drop_wt() { local wt; wt="$(wt_of "$1")"; [ -n "$wt" ] && [ -d "$wt" ] && git -C "$SBX" worktree remove --force "$wt" >/dev/null 2>&1 || true; git -C "$SBX" branch -D "$2" >/dev/null 2>&1 || true; }
 
 # --- a: tool present -> nested under registered outer, args correct ---
@@ -74,7 +82,7 @@ REL_A="$TEST_TMP/release-a"; make_release "$REL_A" ok
 export TMP_OWNER_LOG="$TEST_TMP/owner-a.log"; : > "$TMP_OWNER_LOG"
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-a "$REL_A")"; EXIT=$?
 assert_eq "$EXIT" "0" "a: dispatch succeeds with registry tool"
-assert_contains "$OUT" '"status": "committed"' "a: committed"
+assert_committed "$OUT" "a: committed"
 WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "a: worktree exists"
 assert_eq "$(realpath "$WTPARENT")" "$(dirname "$(dirname "$WT")")" "a: worktree nested one level under parent"
 assert_file_exists "$(dirname "$WT")/.tmp-owner.json" "a: outer holds .tmp-owner.json"
@@ -95,7 +103,7 @@ OUT="$(cd "$SBX" && AUTOPILOT_NONCLAUDE_HOME_DENY=0 PATH="$NOFLEET" "$REAL_SCRIP
   --branch feat/tmpreg-b --prompt-file "$PROMPT" --worktree-parent "$WTPARENT" \
   --keep-worktree --retain-owner tmpreg-test --retain-reason tmpreg --retain-until "$RETAIN_UNTIL" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "b: dispatch succeeds without fleet"
-assert_contains "$OUT" '"status": "committed"' "b: committed"
+assert_committed "$OUT" "b: committed"
 assert_contains "$OUT" 'dispatch-hetero: NOTE — temp registry not written:' "b: NOTE on stderr"
 WT="$(wt_of "$OUT")"; assert_eq "$(realpath "$WTPARENT")" "$(dirname "$WT")" "b: worktree directly under parent"
 drop_wt "$OUT" feat/tmpreg-b
@@ -105,7 +113,7 @@ REL_C="$TEST_TMP/release-c"; make_release "$REL_C" ok
 export TMP_OWNER_LOG="$TEST_TMP/owner-c.log"; : > "$TMP_OWNER_LOG"
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-c "$REL_C" TMP_OWNER_FAIL=1)"; EXIT=$?
 assert_eq "$EXIT" "0" "c: dispatch succeeds when tool fails"
-assert_contains "$OUT" '"status": "committed"' "c: committed"
+assert_committed "$OUT" "c: committed"
 assert_contains "$OUT" 'dispatch-hetero: NOTE — temp registry not written:' "c: NOTE on stderr"
 drop_wt "$OUT" feat/tmpreg-c
 
@@ -115,7 +123,7 @@ export TMP_OWNER_LOG="$TEST_TMP/owner-f.log"; : > "$TMP_OWNER_LOG"
 _REG_COUNT_BEFORE="$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')"
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-f "$REL_F" TMP_OWNER_CREATE_THEN_FAIL=1)"; EXIT=$?
 assert_eq "$EXIT" "0" "f: dispatch succeeds when tool creates outer then fails"
-assert_contains "$OUT" '"status": "committed"' "f: committed"
+assert_committed "$OUT" "f: committed"
 assert_contains "$OUT" 'dispatch-hetero: NOTE — temp registry not written:' "f: NOTE on stderr"
 WT="$(wt_of "$OUT")"; assert_eq "$(realpath "$WTPARENT")" "$(dirname "$WT")" "f: worktree directly under parent on fresh path"
 assert_eq "$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')" "$_REG_COUNT_BEFORE" "f: failed attempt outer not left"
@@ -145,7 +153,7 @@ export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"; mkdir -p "$XDG_RUNTIME_DIR"
 unset AUTOPILOT_WORKTREE_ROOT_RUN_ID
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-d "$REL_D")"; EXIT=$?
 assert_eq "$EXIT" "0" "d: nested dispatch succeeds"
-assert_contains "$OUT" '"status": "committed"' "d: committed"
+assert_committed "$OUT" "d: committed"
 WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "d: nested worktree exists before reap"
 ( cd "$SBX" && WT_TMP_OWNER_PID="$(cat "$TEST_TMP/last-dispatch.pid")" WT_TMP_OWNER_TASK="$TASK" reap_worktree "$WT" ) >/dev/null 2>&1
 assert_file_absent "$WT" "d: worktree removed by reap_worktree"
@@ -160,6 +168,17 @@ assert_file_exists "$(dirname "$WT")/.tmp-owner.json" "d: outer with extra file 
 assert_file_exists "$(dirname "$WT")/extra" "d: extra file untouched"
 rm -f -- "$(dirname "$WT")/.tmp-owner.json" "$(dirname "$WT")/extra"; rmdir "$(dirname "$WT")" 2>/dev/null || true
 git -C "$SBX" branch -D feat/tmpreg-d2 >/dev/null 2>&1 || true
+
+# --- h: success closeout removes its own tree AND the registry-only outer ---
+# remove_own_worktree_after_release (no --keep-worktree) is the path an ordinary dispatch takes.
+REL_H="$TEST_TMP/release-h"; make_release "$REL_H" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-h.log"; : > "$TMP_OWNER_LOG"
+OUT="$(RUN_KEEP=0 run_dispatch "$REAL_SCRIPT" feat/tmpreg-h "$REL_H" TMP_OWNER_REAL_FORMAT=1)"; EXIT=$?
+assert_eq "$EXIT" "0" "h: dispatch succeeds"
+WT="$(wt_of "$OUT")"; assert_neq "$WT" "" "h: result names the worktree"
+assert_file_absent "$WT" "h: own worktree removed at closeout"
+assert_file_absent "$(dirname "$WT")" "h: registry-only outer removed at closeout"
+git -C "$SBX" branch -D feat/tmpreg-h >/dev/null 2>&1 || true
 
 # --- g1: flat (no fleet) removal keeps the empty WORKTREE_PARENT ---
 # _wt_tmp_registry_cleanup_outer used to rmdir any empty outer, deleting the
@@ -198,7 +217,7 @@ export TMP_OWNER_LOG="$TEST_TMP/owner-g3.log"; : > "$TMP_OWNER_LOG"
 _REG_COUNT_BEFORE="$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')"
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-g3 "$REL_G3" TMP_OWNER_TRAILING_BLANK=1)"; EXIT=$?
 assert_eq "$EXIT" "0" "g3: dispatch succeeds when tool prints trailing blank line"
-assert_contains "$OUT" '"status": "committed"' "g3: committed"
+assert_committed "$OUT" "g3: committed"
 assert_contains "$OUT" 'tmp-owner.py printed multiple lines' "g3: trailing blank treated as multiple lines"
 WT="$(wt_of "$OUT")"; assert_eq "$(realpath "$WTPARENT")" "$(dirname "$WT")" "g3: worktree directly under parent on trailing blank"
 assert_eq "$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')" "$_REG_COUNT_BEFORE" "g3: no new outer left on trailing blank"
@@ -293,7 +312,7 @@ REL_I="$TEST_TMP/release-i"; make_release "$REL_I" ok
 export TMP_OWNER_LOG="$TEST_TMP/owner-i.log"; : > "$TMP_OWNER_LOG"
 OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-i "$REL_I" TMP_OWNER_CREATE_FOREIGN_THEN_FAIL=1)"; EXIT=$?
 assert_eq "$EXIT" "0" "i: dispatch succeeds when foreign outer appears then tool fails"
-assert_contains "$OUT" '"status": "committed"' "i: committed"
+assert_committed "$OUT" "i: committed"
 _FOREIGN_NAME="$(grep -o -- '--name [^ ]*' "$TMP_OWNER_LOG" | head -1 | awk '{print $2}')"
 assert_file_exists "$WTPARENT/$_FOREIGN_NAME/.tmp-owner.json" "i: foreign-pid outer not deleted by allocate retry"
 rm -f -- "$WTPARENT/$_FOREIGN_NAME/.tmp-owner.json"; rmdir "$WTPARENT/$_FOREIGN_NAME" 2>/dev/null || true
@@ -322,5 +341,69 @@ WT="$(wt_of "$OUT")"
 assert_eq "$NESTED" "0" "e: stripped copy does NOT nest (case a goes red without the call)"
 assert_file_absent "$(dirname "$WT")/.tmp-owner.json" "e: stripped copy writes no registry"
 drop_wt "$OUT" feat/tmpreg-e
+
+# --- j/k: a refusal or a disk move before `git worktree add` leaves no registry-only outer ---
+# Real marker format throughout. Each case has a reverse control: the same run with its cleanup line cut.
+leftovers() { find "$1" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' '; }
+GIB=1073741824
+JK_PARENT="$TEST_TMP/jk-parent"; mkdir -p "$JK_PARENT"
+JK_FB="$(mktemp -d "$_ORIG_TMPDIR/tmpreg-fb.XXXXXX")"
+printf '{"total_bytes":%s,"free_bytes":%s}\n' "$((1000*GIB))" "$GIB" > "$TEST_TMP/dg-full.json"
+# The original place for k is a small (<500 GiB) disk: only then does the guard look for a fallback root.
+printf '{"total_bytes":%s,"free_bytes":%s,"mounts":[{"root":"%s","total_bytes":%s,"free_bytes":%s}]}\n' \
+  "$((1000*GIB))" "$((900*GIB))" "$(realpath "$JK_PARENT")" "$((400*GIB))" "$GIB" > "$TEST_TMP/dg-move.json"
+REL_JK="$TEST_TMP/release-jk"; make_release "$REL_JK" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-jk.log"; : > "$TMP_OWNER_LOG"
+run_jk() { # script branch statfs-file
+  local _wtp="$WTPARENT" _rc=0
+  WTPARENT="$JK_PARENT"
+  run_dispatch "$1" "$2" "$REL_JK" TMP_OWNER_REAL_FORMAT=1 AUTOPILOT_DISK_GUARD_FAKE_STATFS="$3" \
+    AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS="$JK_FB" || _rc=$?
+  WTPARENT="$_wtp"
+  return "$_rc"
+}
+cut_line() { # out-file marker-comment
+  python3 -I - "$REAL_SCRIPT" "$1" "$2" <<'PYEOF'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+kept = [l for l in lines if sys.argv[3] not in l]
+assert len(lines) - len(kept) == 1, len(lines) - len(kept)
+open(sys.argv[2], "w").write("\n".join(kept))
+PYEOF
+  chmod +x "$1"
+}
+OUT="$(run_jk "$REAL_SCRIPT" feat/tmpreg-j "$TEST_TMP/dg-full.json")"; EXIT=$?
+assert_eq "$EXIT" "2" "j: disk refusal exits 2"
+assert_contains "$OUT" "disk-guard: refused" "j: refused by the disk guard"
+assert_contains "$(cat "$TMP_OWNER_LOG")" "$(realpath "$JK_PARENT")" "j: an outer was registered before the refusal"
+assert_eq "$(leftovers "$JK_PARENT")" "0" "j: no registry-only dir left after a refusal"
+OUT="$(run_jk "$REAL_SCRIPT" feat/tmpreg-k "$TEST_TMP/dg-move.json")"; EXIT=$?
+assert_eq "$EXIT" "0" "k: dispatch moved to the fallback root succeeds"
+assert_contains "$(wt_of "$OUT")" "$(realpath "$JK_FB")/" "k: worktree is on the fallback root"
+assert_eq "$(leftovers "$JK_PARENT")" "0" "k: no registry-only dir left at the original place"
+drop_wt "$OUT" feat/tmpreg-k
+for _case in j k; do
+  _CUT="$REPO_ROOT/scripts/dispatch-hetero-tmp-registry-cut-$_case.sh"
+  if [ "$_case" = j ]; then cut_line "$_CUT" '# tmp-outer:refusal'; _sf="$TEST_TMP/dg-full.json"
+  else cut_line "$_CUT" '# tmp-outer:move'; _sf="$TEST_TMP/dg-move.json"; fi
+  OUT="$(run_jk "$_CUT" "feat/tmpreg-$_case-neg" "$_sf")"
+  rm -f "$_CUT"
+  assert_eq "$(leftovers "$JK_PARENT")" "1" "$_case (reverse control): without the cleanup line the empty dir stays"
+  find "$JK_PARENT" -mindepth 2 -maxdepth 2 -name .tmp-owner.json -delete
+  find "$JK_PARENT" -mindepth 1 -maxdepth 1 -type d -empty -delete
+  drop_wt "$OUT" "feat/tmpreg-$_case-neg"
+done
+
+rm -rf -- "${JK_FB:?}"
+
+# --- l: real marker format (no name/child): only the expected pid may remove it ---
+_L="$TEST_TMP/l-outer/hetero-l"; mkdir -p "$_L"
+printf '{"v":2,"task":"T","pid":123}\n' > "$_L/.tmp-owner.json"
+_wt_tmp_registry_cleanup_outer "$_L/hetero-l" "999" "T" >/dev/null 2>&1
+assert_file_exists "$_L/.tmp-owner.json" "l: real marker with foreign pid kept"
+_wt_tmp_registry_cleanup_outer "$_L/hetero-l" "" "" >/dev/null 2>&1
+assert_file_exists "$_L/.tmp-owner.json" "l: real marker without expected pid kept"
+_wt_tmp_registry_cleanup_outer "$_L/hetero-l" "123" "T" >/dev/null 2>&1
+assert_file_absent "$_L" "l: real marker with matching pid removed"
 
 finalize_test

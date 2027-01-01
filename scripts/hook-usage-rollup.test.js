@@ -9,11 +9,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { isolateTmp } = require('./lib/test-tmp');
+isolateTmp('hur-');
 
 const rollup = require('./hook-usage-rollup.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 function sandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-usage-rollup-test-'));
+  const dir = mkTestTmp('hook-usage-rollup-test-');
   const auto = path.join(dir, 'xdg', 'autopilot');
   fs.mkdirSync(auto, { recursive: true });
   // Sanitized env: an outer AUTOPILOT_STATE_DIR / AUTOPILOT_GUARD_STATS / AUTOPILOT_GATE_EVENTS /
@@ -451,7 +454,7 @@ test('hours with proc rows take CPU from them; legacy hours keep the guard-row s
 function mutantRollup(from, to) {
   const src = fs.readFileSync(path.join(__dirname, 'hook-usage-rollup.js'), 'utf8');
   assert.equal(src.split(from).length, 2, `anchor: ${from}`);
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hook-usage-rollup-test-')), 'mutant.js');
+  const file = path.join(mkTestTmp('hook-usage-rollup-test-'), 'mutant.js');
   fs.writeFileSync(file, src.replace(from, to).replace(/require\('(\.[^']+)'\)/g, (m, p) => `require(${JSON.stringify(path.join(__dirname, p))})`));
   return require(file);
 }
@@ -846,7 +849,7 @@ test('proc-only hourly rows: runs 0 with proc_runs, the daily row counts them, t
   // The usage-report totals (合計): adding the proc-only rows changes no sum — their numbers are 0.
   const report = require('./hook-usage-report');
   const totals = (rows) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-usage-report-'));
+    const dir = mkTestTmp('hook-usage-report-');
     fs.writeFileSync(path.join(dir, 'hook-usage-pack.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
     const h = report.build(dir, 24, false, Date.now()).hosts[0];
     return [h.runs, h.blocked, h.timeouts, h.fail_open, h.cpu_s];

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { configPath } = require('./lib/config-path');
 const { mkdirp } = require('./lib/safe-mkdirp');
 
@@ -16,6 +17,16 @@ function usage() {
 }
 const warn = message => console.error(`[rc-alarm] warning: ${message}`);
 const validLabel = label => /^[A-Za-z0-9_.-]+$/.test(label) && label !== '.' && label !== '..';
+// Owner addresses contain '/', so an owner-scoped counter cannot name its file after the raw
+// address. '~' is outside the label alphabet above, so `<label>~<hash>` is unambiguous and the
+// plain label can never collide with an owner-scoped sibling.
+const OWNER_SEP = '~';
+const stateKey = o => o.label + (o.owner ? `${OWNER_SEP}${createHash('sha256').update(o.owner, 'utf8').digest('hex').slice(0, 16)}` : '');
+function ownerScopedFiles(dir, label) {
+  const prefix = `${label}${OWNER_SEP}`;
+  try { return fs.readdirSync(dir).filter(n => n.startsWith(prefix) && (n.endsWith('.count') || n.endsWith('.blocked'))); }
+  catch { return []; }
+}
 function defaultStateDir() {
   return process.env.XDG_RUNTIME_DIR
     ? path.join(process.env.XDG_RUNTIME_DIR, 'autopilot', 'rc-alarm')
@@ -89,7 +100,8 @@ function notify(o, message) {
 }
 function stamp() { return `host=${os.hostname()} time=${new Date().toISOString()}`; }
 function blocked(o, count, blockedFile) {
-  const message = `[rc-alarm] ${o.label} 已連續失敗 ${count} 次，停止重試，等 lead 判斷(rc-alarm.js --reset --label ${o.label})`;
+  const hint = o.owner ? ` --owner ${o.owner}` : '';
+  const message = `[rc-alarm] ${o.label} 已連續失敗 ${count} 次，停止重試，等 lead 判斷(rc-alarm.js --reset --label ${o.label}${hint})`;
   console.error(message);
   if (!fs.existsSync(blockedFile)) {
     try { fs.writeFileSync(blockedFile, '', { flag: 'wx' }); } catch (error) { if (error.code !== 'EEXIST') warn(`cannot persist blocked marker for ${o.label}`); }
@@ -107,6 +119,22 @@ function update(o, count, rc, lastLine, oldCount, blockedFile) {
     notify(o, `[rc-alarm] ${o.label} recovered rc=0 ${stamp()}`);
   }
   return next;
+}
+function resetLabel(o, countFile, blockedFile, count) {
+  fs.writeFileSync(countFile, '0\n');
+  try { fs.unlinkSync(blockedFile); } catch {}
+  // An owner-scoped reset touches only that lane. An unowned reset covers the whole label, so
+  // it clears every owner lane too and reports the worst count seen across them.
+  if (!o.owner) {
+    let highest = count;
+    for (const name of ownerScopedFiles(o.stateDir, o.label)) {
+      const file = path.join(o.stateDir, name);
+      if (name.endsWith('.count')) { const prior = readCount(file, o.label); if (prior > highest) highest = prior; }
+      try { fs.unlinkSync(file); } catch {}
+    }
+    count = highest;
+  }
+  console.log(count);
 }
 function lastNonEmpty(lines) { for (let i = lines.length - 1; i >= 0; i--) if (lines[i].trim()) return lines[i].trim(); return ''; }
 async function main() {
@@ -128,10 +156,17 @@ async function main() {
   try { release = await lock(o.label, o.stateDir); }
   catch (error) { warn(error.message); if (o.mode === 'wrap' && !o.reset) { const child = spawn(o.command[0], o.command.slice(1), { stdio: 'inherit' }); child.on('exit', code => process.exit(code ?? 1)); return; } process.exit(1); }
   try {
-    const countFile = path.join(o.stateDir, `${o.label}.count`), blockedFile = path.join(o.stateDir, `${o.label}.blocked`);
-    const count = readCount(countFile, o.label);
+    const key = stateKey(o);
+    const countFile = path.join(o.stateDir, `${key}.count`), blockedFile = path.join(o.stateDir, `${key}.blocked`);
+    let count = readCount(countFile, o.label);
+    // Upgrade path: an owner lane first seen after the plain-label counter existed must inherit
+    // the legacy count, or a label blocked under the old scheme would run again from zero.
+    if (o.owner && count === 0 && !fs.existsSync(countFile)) {
+      const legacy = readCount(path.join(o.stateDir, `${o.label}.count`), o.label);
+      if (legacy > 0) count = legacy;
+    }
     if (o.mode === 'check') { if (count >= 3) blocked(o, count, blockedFile); process.exitCode = count >= 3 ? 75 : 0; return; }
-    if (o.reset) { fs.writeFileSync(countFile, '0\n'); try { fs.unlinkSync(blockedFile); } catch {} console.log(count); return; }
+    if (o.reset) { resetLabel(o, countFile, blockedFile, count); return; }
     if (o.mode === 'wrap' && count >= 3) { blocked(o, count, blockedFile); process.exitCode = 75; return; }
     if (o.mode === 'record') { update(o, countFile, o.rc, o.lastLine, count, blockedFile); return; }
     const lines = [];

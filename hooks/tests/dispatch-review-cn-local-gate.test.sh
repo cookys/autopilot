@@ -78,4 +78,30 @@ assert_contains "$(cat "$TEST_TMP/cloud_t0.out")$(cat "$TEST_TMP/cloud_t0.err")"
   "declared-tier refusal identifies the private workdir"
 assert_file_absent "$TEST_TMP/cloud_t0.spawned" "declared-tier cloud GLM is refused before runner spawn"
 
+# When the operator gate lets a China model through, host facts in the diff still stop it.
+# The gate is switched off with the test knob; the runner is the stub, nothing leaves this box.
+# The sample address is built at runtime so this file carries no literal private IP.
+run_gate_open() {
+  local tag="$1" diff="$2"
+  (cd "$TEST_TMP/repo" && STUB_RUN_MARKER="$TEST_TMP/$tag.spawned" PATH="$BIN:$PATH" \
+    DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_CONTEXT_WINDOW_GATE=off \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/names.txt" \
+    "$REVIEW" --runner cc-shim --model GLM-5.3 --endpoint glm_cloud --diff-file "$diff" \
+      --timeout 5s --bin "$BIN/claude" >"$TEST_TMP/$tag.out" 2>"$TEST_TMP/$tag.err")
+}
+printf 'zz-fakebox7\n' > "$TEST_TMP/names.txt"
+printf '%s\n+server = %s%s\n' 'diff --git a/x b/x' '10.77.' '88.99' > "$TEST_TMP/hostip.txt"
+printf '%s\n' 'diff --git a/x b/x' '+deploy to zz-fakebox7' > "$TEST_TMP/hostname.txt"
+
+run_gate_open open_clean "$DIFF"; RC=$?
+assert_exit_code "$RC" "0" "gate open: a clean diff reaches the China model"
+assert_file_exists "$TEST_TMP/open_clean.spawned" "gate open: clean diff spawns the stub runner"
+for kind in hostip hostname; do
+  run_gate_open "open_$kind" "$TEST_TMP/$kind.txt"; RC=$?
+  assert_exit_code "$RC" "2" "gate open: $kind in the diff is refused"
+  assert_contains "$(cat "$TEST_TMP/open_$kind.out")$(cat "$TEST_TMP/open_$kind.err")" "host_fact" \
+    "gate open: $kind refusal names host_fact"
+  assert_file_absent "$TEST_TMP/open_$kind.spawned" "gate open: $kind never reaches the runner"
+done
+
 finalize_test

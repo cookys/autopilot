@@ -3,6 +3,7 @@
 // equals sha256 of that value. A declared token seat with no token exits non-zero and
 // the stub is not invoked. An ordinary seat (flag unset) is unchanged.
 // The stub writes only the sha256. It never writes the token. No real home path.
+require('./test-tmp').isolateTmp('ts-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

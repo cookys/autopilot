@@ -1,5 +1,5 @@
 {
-  "repo_allowlist_families": ["moonshot", "minimax", "deepseek"],
+  "repo_allowlist_families": ["moonshot", "minimax", "deepseek", "zhipu"],
   "repo_allowlist_slugs": ["cookys/autopilot", "cookys/fleet"],
   "private_lane_code_families": ["minimax", "moonshot"]
 }

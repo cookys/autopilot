@@ -44,14 +44,16 @@ const WHITELIST = {
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
   'hooks/audit-log.js': 0, // tombstoned command logging gone (2026-12-25): a pure host of the PostToolUse legs, no env use
   'hooks/capture-payload.js': 1,
+  'hooks/claude-home-read-guard.js': 2, // Object.keys key-name scan for loader-injection prefixes (values never read or printed); poolsDir() takes it as an in-process argument
   'hooks/cost-tracker.js': 3, // runtime dir, member and attribution readers pick named keys
   'hooks/dirty-protected-paths.js': 1,
-  'hooks/dispatch-model-guard.js': 6,
+  'hooks/dispatch-model-guard.js': 7, // resolveAgentFrontmatterModel() default env; stateDir() in-process reader (three call sites); adviseRoute() and the local fleet-identity-cache alias take it as an in-process argument; seatFromEnv() reads single keys
   'hooks/failure-escalation.js': 1,
   'hooks/intent-capture.js': 0,
   'hooks/lib/ask-guard.js': 2,
   'hooks/lib/owner-question-rules.js': 3,
   'hooks/lib/pm-resume.js': 1,
+  'hooks/lib/subagent-retire.js': 2, // default-param env for envInt()/thresholds() in-process single-key readers
   'hooks/log-error.js': 0, // tombstone (removed 2026-12-25): drains stdin, exits 0, no env use
   'hooks/merge-task-status-lib.js': 1,
   'hooks/native-msg-flush.js': 1, // local `const env = process.env` alias; named reads and the drainer hand-over go through it
@@ -62,8 +64,10 @@ const WHITELIST = {
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
   'hooks/subagent-budget.js': 3, // ticket ledger default env; dispatchUsageLedgerFiles in-process alias reads named keys; infra-seat check default env
+  'hooks/subagent-start-chain.js': 1, // stateDir() in-process reader
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
+  'hooks/waiting-on-remind.js': 2, // detached showcase-handin child env (override and default spawn); the child's stdout/stderr are ignored
   'hooks/_shared/seat-cap.js': 8, // seat lookups read single keys through env || process.env fallbacks (test seams); notifyPatrol()/isNeverAskSeat() take it as an in-process argument; one is the env of the re-exec of the same hook
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
@@ -77,7 +81,7 @@ const WHITELIST = {
   'hooks/_shared/hook-output.js': 3,
   'hooks/_shared/slim-prefix.js': 1,
   'hooks/agent-usage-close.js': 2,
-  'hooks/context-land-gate.js': 4, // git and deferred-clear child env; hasRunningBackgroundWork()/inFlightSource() take it as an in-process argument
+  'hooks/context-land-gate.js': 5, // git and deferred-clear child env; hasRunningBackgroundWork() and both inFlightSource() call sites take it as an in-process argument
   'hooks/lib/pm-seat.js': 7,
   'hooks/lib/rolling-input.js': 4,
   'hooks/lib/seat-auto-restart.js': 2,
@@ -86,12 +90,12 @@ const WHITELIST = {
   'hooks/lib/wake-digest.js': 5,
   'hooks/plan-receipt.js': 6,
   'hooks/seat-test-direct-log.js': 0, // tombstone (removed 2026-12-27): drains stdin, exits 0, no env use
-  'hooks/subagent-refill.js': 16,
+  'hooks/subagent-refill.js': 17, // dispatchUsageLedgerFiles in-process alias; breaker/cachedFleetRead/tri-state hint/seatDispatch/identity-cache/local-terminal-tasks/fleetStateDir in-process args; hub-retry child env
   'hooks/task-boundary-clear.js': 1,
   'hooks/depth0-delegate-gate.js': 2, // classEventsEnv()/liveRoots() take it as an in-process argument (telemetry + live-checkout roots)
   'hooks/fleet-task-now.js': 1, // local `const env = process.env` alias; the AUTOPILOT_FLEET_TASK_NOW read goes through it
   'hooks/lib/deferred-clear.js': 1, // seat-auto-restart hasRunningBackgroundWork() takes it as an in-process argument
-  'hooks/session-start.js': 2, // two pm-resume resolveSeat() calls (recent-hint block + auto-restart seat tracking) take it as an in-process argument
+  'hooks/session-start.js': 4, // runFleetTmuxEnv() and readFleetPmInterim() (pm-interim.sh) child env; two pm-resume resolveSeat() calls (recent-hint block + auto-restart seat tracking) take it as an in-process argument
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.

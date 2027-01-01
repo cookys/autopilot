@@ -2,6 +2,7 @@
 'use strict';
 // The three suite entry points default to the parallel pool and --serial is one at a time.
 // Dry-run only: no suite file is executed.
+require('./lib/test-tmp').isolateTmp('ed-');
 const test = require('node:test');
 const assert = require('node:assert');
 const os = require('os');

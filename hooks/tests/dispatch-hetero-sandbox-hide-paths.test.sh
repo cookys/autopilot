@@ -389,7 +389,7 @@ EOS
   cat > "$REAL_BIN/claude" <<EOS
 #!/usr/bin/env bash
 prompt=\$(cat)
-if printf '%s' "\$prompt" | grep -q 'update repo file'; then echo PROMPT_READ; else echo PROMPT_MISSING; fi > tmpdir-probe.txt
+if grep -q 'update repo file' <<<"\$prompt"; then echo PROMPT_READ; else echo PROMPT_MISSING; fi > tmpdir-probe.txt
 if [ -r "$TMPDIR_HIDE/secret.txt" ]; then echo TMPDIR_LEAK; else echo TMPDIR_HIDDEN; fi >> tmpdir-probe.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
@@ -405,7 +405,7 @@ EOS
   cat > "$REAL_BIN/claude" <<EOS
 #!/usr/bin/env bash
 prompt=\$(cat)
-if printf '%s' "\$prompt" | grep -q 'update repo file'; then echo PROMPT_READ; else echo PROMPT_MISSING; fi > no-hide-probe.txt
+if grep -q 'update repo file' <<<"\$prompt"; then echo PROMPT_READ; else echo PROMPT_MISSING; fi > no-hide-probe.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
   chmod +x "$REAL_BIN/claude"

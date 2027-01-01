@@ -5,6 +5,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { mkTestTmp } = require('./test-tmp');
 const dr = require('./decision-recall.js');
 const emb = require('./decision-recall-embed.js');
 
@@ -40,7 +41,7 @@ function server(handler) {
 }
 const ok = (body, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: body.input.map((t) => ({ embedding: vec(t) })) })); };
 const mkEnv = (url, over = {}) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dre-'));
+  const dir = mkTestTmp('dre-');
   return { dir, env: { AUTOPILOT_RECALL_RECORDS_DIR: '/nonexistent-dre', AUTOPILOT_CONFIG_FILE: '/nonexistent-dre.json', XDG_RUNTIME_DIR: dir, AUTOPILOT_DECISION_RECALL_EMBED_URL: url, ...over } };
 };
 // recall() is synchronous and the fake server lives in this process: run recall in a child so the event loop can serve.

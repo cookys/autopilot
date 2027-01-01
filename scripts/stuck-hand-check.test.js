@@ -8,6 +8,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const CHECK = path.join(__dirname, 'stuck-hand-check.js');
 const MIN = 60000;
@@ -21,7 +22,7 @@ function git(cwd, ...args) {
 }
 
 function fixture(extra = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stuck-hand-'));
+  const root = mkTestTmp('stuck-hand-');
   const f = {
     root,
     runs: path.join(root, 'runs'),

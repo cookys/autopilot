@@ -9,6 +9,7 @@
 // Negative control: before the append existed, the abort case below was red —
 // SIGKILL of the exam on case k left no progress file (0 lines, not k-1),
 // because reviewer-usage.jsonl / exchanges are written only when the cell ends.
+require('./lib/test-tmp').isolateTmp('eqp-');
 
 const assert = require('assert');
 const crypto = require('crypto');

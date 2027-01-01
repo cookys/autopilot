@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
     --range)  MODE="range"; RANGE="${2:-}"; [[ -z "$RANGE" ]] && { echo "error-path-scan: --range requires an argument (A..B)" >&2; exit 2; }; shift 2 ;;
     --files)  MODE="files"; shift; while [[ $# -gt 0 && "$1" != --* ]]; do FILES+=("$1"); shift; done ;;
     -h|--help)
-      sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done

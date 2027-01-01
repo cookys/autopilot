@@ -5,6 +5,12 @@
 # execs the real node). Never calls the real systemctl or the real home.
 set -u
 
+# Everything this file allocates goes under one scratch root that is removed on exit.
+SCRATCH_ROOT="$(mktemp -d)" || exit 1
+RM_BIN="$(command -v rm)"  # resolved now: a case below may narrow PATH
+trap '"$RM_BIN" -rf "$SCRATCH_ROOT"' EXIT
+export TMPDIR="$SCRATCH_ROOT"
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/rollout-quota-mirror.sh"
 REAL_NODE="$(command -v node)"

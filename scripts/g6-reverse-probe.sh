@@ -29,6 +29,8 @@ TMP=
 LIVE=
 cleanup() { rm -rf -- "${TMP:-}" "${LIVE:-}"; }
 trap cleanup EXIT
+# Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
+[ -r "$ROOT/scripts/lib/fast-tmp.sh" ] && . "$ROOT/scripts/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/g6-probe.XXXXXX") || exit 2
 case "$TMP" in /*/g6-probe.*) ;; *) echo "g6-reverse-probe: unexpected temp dir $TMP" >&2; exit 2 ;; esac
 # The live dir must be RAM-backed (live-state rule): a /dev/shm child when present, else a child of TMP.

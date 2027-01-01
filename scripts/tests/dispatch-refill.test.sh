@@ -590,7 +590,9 @@ printf '%s\n' '{"chains":{"implementer":["agy","grok","glm"]}}' > "$TEST_TMP/pin
 out="$(AUTOPILOT_FALLBACK_CHAIN_FILE="$TEST_TMP/pinseat-chain.json" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'pinseat (c): no resolvable engine returns the failed-run rc'
 assert_eq "$(grep -c . "$HOME/ticket-calls" 2>/dev/null || true)" '1' 'pinseat (c): no resolvable engine does not retry'
-assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok glm cursor)' 'pinseat (c): total failure logs one line, not silent'
+# zhipu is a repo-allowlist family (aa82f7c8a2, PM 01MB4ZW4868): this sandbox repo is off the
+# allowlist, so the glm seat is skipped before any resolve and is not among the tried.
+assert_contains "$out" 'a3b fallback: no resolvable engine (tried agy grok cursor)' 'pinseat (c): total failure logs one line, not silent'
 # ============================== --target: the water-level round (lane-pipe-cutover u1) =============================
 # The queue-owner quota state machine is absorbed into dispatch-refill's --target N: strictly
 # single shot (no resident mode, no watch, no sleep loop, and no --once flag exists), ONE
@@ -1869,11 +1871,11 @@ assert_not_contains "$out" "size_requires_plan" 'pin-size(S): a pinned S ticket 
 # Negative control: dropping only the pinned-path application lets the L and 30-minute pins through.
 MUT_PIN_DIR="$TEST_TMP/mutant-pin-scripts"; mkdir -p "$MUT_PIN_DIR"
 for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_PIN_DIR/$(basename "$f")"; done
-rm -f "$MUT_PIN_DIR/dispatch-refill.sh"
-sed 's/PINNED_PICK_SKIP: same size_requires_plan/PINNED_PICK_SKIP_DISABLED: same size_requires_plan/; s/pinned_skip="$(refill_pick_skip_from_show "$pinned_json")"/pinned_skip="ok"/' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_PIN_DIR/dispatch-refill.sh"
-if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_PIN_DIR/dispatch-refill.sh"; then
-  fail 'pin-neg: mutation anchor missed (pinned_skip refill_pick_skip_from_show)'
-fi
+# ownHeld is set by the pinned entry alone, so this drops the pick skips for pins and leaves the queue pick intact.
+rm -f "$MUT_PIN_DIR/lib"; cp -r "$REPO_ROOT/scripts/lib" "$MUT_PIN_DIR/lib"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_PIN_DIR/lib/dispatch-eligibility.js" \
+  's/const skip = refillPickSkip(/const skip = c.ownHeld === true ? null : refillPickSkip(/' \
+  || fail 'pin-neg: mutation anchor missed (pinned pick skip)'
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
@@ -2122,7 +2124,7 @@ case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
-  'task show') echo '{"title":"mark-prop","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
+  'task show') echo '{"title":"mark-prop","repo":"autopilot","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}' ;;
  'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac

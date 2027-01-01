@@ -13,6 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { mkTestTmp } = require('./test-tmp');
 
 const LIB = path.join(__dirname, 'live-state-dir.js');
 const {
@@ -33,7 +34,7 @@ function findVectorFile() {
 }
 
 function mkTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return mkTestTmp(prefix);
 }
 
 // Fake `findmnt` on PATH: a tiny node script reading FSTYPE decisions from an env var

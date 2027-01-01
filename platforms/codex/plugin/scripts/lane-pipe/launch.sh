@@ -64,6 +64,10 @@ done
 [[ $busy == no ]] || { echo "lane_busy $task"; exit 75; }
 brief=$(realpath -e "$brief")
 if [[ $runner == local ]]; then
+  lane_pipe_default_model
+  # A readable model table with no local seat leaves MODEL empty (common.sh); never dispatch
+  # a local run with an empty model — fail loudly instead.
+  [[ -n $MODEL ]] || { echo "launch.sh: MODEL is empty (model table lists no local seat); set MODEL in $LANE_PIPE_CONFIG" >&2; exit 2; }
   engine=$LOCAL_FAMILY selected_model=$MODEL suffix=qwen4 prefix=q
   opts=(--endpoint "$ENDPOINT" --sandbox bwrap --pin-reason 'configured lane endpoint')
 else

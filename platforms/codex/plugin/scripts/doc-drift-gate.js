@@ -105,7 +105,7 @@ function readTextFileNormalized(filePath) {
   try {
     buffer = fs.readFileSync(filePath);
   } catch (err) {
-    console.error(`Error reading file ${filePath}:`, err.message);
+    console.error(`Error reading file ${filePath} (repository root: ${AUDIT_ROOT}):`, err.message);
     process.exit(1); // Fail closed on file read exception
   }
 
@@ -177,7 +177,7 @@ function getMdFiles(roots, excludes) {
     try {
       entries = fs.readdirSync(dirpath, { withFileTypes: true });
     } catch (err) {
-      console.error(`Error reading directory ${dirpath}:`, err.message);
+      console.error(`Error reading directory ${dirpath} (repository root: ${AUDIT_ROOT}):`, err.message);
       process.exit(1); // Fail closed
     }
 
@@ -217,7 +217,7 @@ function getMdFiles(roots, excludes) {
     try {
       stat = fs.statSync(root);
     } catch (err) {
-      console.error(`Error stating root path ${root}:`, err.message);
+      console.error(`Error stating root path ${root} (repository root: ${AUDIT_ROOT}):`, err.message);
       process.exit(2); // Exit with code 2 for usage/CLI errors (invalid root path)
     }
 
@@ -290,8 +290,19 @@ function checkFences(files) {
 }
 
 // The repository being audited, not the repository that installed this gate.
-// main() sets this from --repo-root or the caller's cwd before checks run.
-let AUDIT_ROOT = process.cwd();
+// main() sets this from --repo-root or the git top-level of the caller's cwd before checks run.
+function gitToplevel(dir) {
+  try {
+    return require('child_process').execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+let AUDIT_ROOT = gitToplevel(process.cwd()) || process.cwd();
 
 // Known executable-script extensions a `scripts/...` reference can carry.
 const SCRIPT_EXT_RE = /\.(sh|bash|js|mjs|cjs|ts|py|ps1)$/;
@@ -450,7 +461,7 @@ Usage:
 
   root        one or more paths to scan for .md files (default: ".")
   --repo-root repository against which repo-relative scripts/... refs resolve
-              (default: current working directory)
+              (default: git top-level of the current directory, falling back to cwd)
   --exclude   add a skip entry (repeatable): a bare name matches a whole path segment at any depth; an entry with "/" is a path prefix relative to the scan root or the repo root
 
 Checks:
@@ -478,19 +489,19 @@ function main(argv) {
   }
   const roots = [];
   const excludes = [...DEFAULT_EXCLUDES];
-  let auditRoot = process.cwd();
+  let auditRoot = gitToplevel(process.cwd()) || process.cwd();
   let i = 0;
   while (i < argv.length) {
     if (argv[i] === "--repo-root") {
       if (i + 1 >= argv.length) {
-        console.error("Error: --repo-root requires an argument.");
+        console.error(`Error: --repo-root requires an argument (repository root: ${auditRoot}).`);
         process.exit(2);
       }
       auditRoot = path.resolve(argv[i + 1]);
       i += 2;
     } else if (argv[i] === "--exclude") {
       if (i + 1 >= argv.length) {
-        console.error("Error: --exclude requires an argument.");
+        console.error(`Error: --exclude requires an argument (repository root: ${auditRoot}).`);
         process.exit(2);
       }
       excludes.push(argv[i + 1]);
@@ -543,7 +554,7 @@ function main(argv) {
 
 // Trap any unexpected error to Fail Closed
 process.on('uncaughtException', (err) => {
-  console.error("CRITICAL: Unexpected exception in doc-drift-gate:", err);
+  console.error(`CRITICAL: Unexpected exception in doc-drift-gate (repository root: ${AUDIT_ROOT}):`, err);
   process.exit(1);
 });
 

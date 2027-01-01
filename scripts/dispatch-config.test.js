@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('dc-');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawnSync } = require('child_process');

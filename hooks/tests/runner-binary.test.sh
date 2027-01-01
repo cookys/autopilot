@@ -225,6 +225,19 @@ assert_contains "$RECEIPT_OUT" "RECEIPT_LINE_PARSES" \
 #    it closes that. Every roster runner is an npm-installed CLI that emits
 #    benign notices there on a healthy run.
 # =====================================================================
+# Every resolveRunnerVersion case below injects spawn, so nothing here may shell
+# out. resolveRunnerVersion still resolves the binary on PATH BEFORE it spawns,
+# so on a host where `codex` is absent every case refuses with missing_binary.
+# An inert stub makes the resolution host-independent. Sections 1-5 are above
+# and untouched: each of them either runs the CLI as a subprocess (3a-3g, which
+# prepend their own dir or an isolated PATH) or never resolves a binary. Exit 97
+# marks any accidental call, so a stray execution reads as a failure, not a token.
+CODEX_STUB_DIR="$TEST_TMP/codex-stub"
+mkdir -p "$CODEX_STUB_DIR"
+printf '#!/bin/sh\nexit 97\n' > "$CODEX_STUB_DIR/codex"
+chmod +x "$CODEX_STUB_DIR/codex"
+export PATH="$CODEX_STUB_DIR:$PATH"
+
 SHAPES_OUT="$(node -e '
   const m = require(process.argv[1]);
   const spawn = (out, err, status) => () => ({ stdout: out, stderr: err, status, error: null });

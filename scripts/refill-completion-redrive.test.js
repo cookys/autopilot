@@ -6,6 +6,7 @@
 // falls back to reserve-only: a re-dispatch of a committed/merge-null row reserves
 // (repairs/<task>/ file), then supersedes it once the re-run enqueues a new sha.
 // Negative control: REFILL_COMPLETION_REDRIVE=0 leaves no reservation.
+require('./lib/test-tmp').isolateTmp('rcr-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

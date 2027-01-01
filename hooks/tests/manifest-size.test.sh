@@ -91,12 +91,12 @@ eq "S" "$(mf_size "$TEST_TMP/runs-s")" "hetero manifest: brief Size: S -> S"
 eq "S" "$(json_size < "$TEST_TMP/rec-s.json")" "hetero receipt: brief Size: S -> S"
 
 run_hetero "$TEST_TMP/runs-none" "$BR_NONE" "$TEST_TMP/rec-none.json"
-eq "<null>" "$(mf_size "$TEST_TMP/runs-none")" "hetero manifest: missing Size -> null"
-eq "<null>" "$(json_size < "$TEST_TMP/rec-none.json")" "hetero receipt: missing Size -> null"
+eq "unknown" "$(mf_size "$TEST_TMP/runs-none")" "hetero manifest: missing Size -> unknown"
+eq "unknown" "$(json_size < "$TEST_TMP/rec-none.json")" "hetero receipt: missing Size -> unknown"
 
 run_hetero "$TEST_TMP/runs-huge" "$BR_HUGE" "$TEST_TMP/rec-huge.json"
-eq "<null>" "$(mf_size "$TEST_TMP/runs-huge")" "hetero manifest: Size: huge -> null"
-eq "<null>" "$(json_size < "$TEST_TMP/rec-huge.json")" "hetero receipt: Size: huge -> null"
+eq "unknown" "$(mf_size "$TEST_TMP/runs-huge")" "hetero manifest: Size: huge -> unknown"
+eq "unknown" "$(json_size < "$TEST_TMP/rec-huge.json")" "hetero receipt: Size: huge -> unknown"
 
 run_hetero "$TEST_TMP/runs-flag" "$BR_S" "$TEST_TMP/rec-flag.json" AUTOPILOT_TASK_SIZE=M -- --size L
 eq "L" "$(mf_size "$TEST_TMP/runs-flag")" "hetero manifest: --size L beats AUTOPILOT_TASK_SIZE and brief"
@@ -111,8 +111,8 @@ eq "XL" "$(mf_size "$TEST_TMP/runs-env")" "hetero manifest: AUTOPILOT_TASK_SIZE=
 eq "XL" "$(json_size < "$TEST_TMP/rec-env.json")" "hetero receipt: AUTOPILOT_TASK_SIZE=XL beats brief"
 
 run_hetero "$TEST_TMP/runs-env-bad" "$BR_S" "$TEST_TMP/rec-env-bad.json" AUTOPILOT_TASK_SIZE=huge
-eq "<null>" "$(mf_size "$TEST_TMP/runs-env-bad")" "hetero manifest: AUTOPILOT_TASK_SIZE=huge -> null (no fallthrough)"
-eq "<null>" "$(json_size < "$TEST_TMP/rec-env-bad.json")" "hetero receipt: AUTOPILOT_TASK_SIZE=huge -> null (no fallthrough)"
+eq "unknown" "$(mf_size "$TEST_TMP/runs-env-bad")" "hetero manifest: AUTOPILOT_TASK_SIZE=huge -> unknown (no fallthrough)"
+eq "unknown" "$(json_size < "$TEST_TMP/rec-env-bad.json")" "hetero receipt: AUTOPILOT_TASK_SIZE=huge -> unknown (no fallthrough)"
 
 LEDGER="$TEST_TMP/detach-ledger.jsonl"; touch "$LEDGER"
 run_hetero "$TEST_TMP/runs-detach" "$BR_S" "$TEST_TMP/rec-detach.json" -- --ledger "$LEDGER" --run-id r-det --stage s1

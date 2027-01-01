@@ -251,7 +251,7 @@ git -C "$PRIV" add secret.txt
 git -C "$PRIV" -c user.name=t -c user.email=t commit -q -m base
 git -C "$PRIV" branch -m privmain
 git -C "$PRIV" branch develop
-printf 'Create one file.\n' > "$TEST_TMP/brief.md"
+printf '任務類型：純程式碼\nCreate one file.\n' > "$TEST_TMP/brief.md"
 
 # make_hetero_stub <tag> <observed-file> — a claude stub that records its cwd, the git
 # common dir its environment resolves (the repo the rail judged: the worker worktree
@@ -1591,6 +1591,8 @@ OFFLOAD_TASK="01M9TESTWCFRYB0H3R376TF3PC"
 node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({task_id:process.argv[2],state:"open",title:"hetero offload fixture",body:process.argv[3],progress:"",comments:[]}))' \
   "$TEST_TMP/offload-show.json" "$OFFLOAD_TASK" \
   '{"schema":1,"kind":"hetero_dispatch","branch":"feat/offload-x","base":"develop","brief":"1. do the thing","runner":"cc-shim","model":"test-model"}'
+node -e 'const fs=require("fs");const t=JSON.parse(fs.readFileSync(process.argv[1]));fs.writeFileSync(process.argv[2],JSON.stringify({message_id:t.task_id,content:t.title+"\n\n"+t.body,truncated:false}))' \
+  "$TEST_TMP/offload-show.json" "$TEST_TMP/offload-hub.json"
 OFFLOAD_FLEET="$TEST_TMP/bin-offload-fleet"
 mkdir -p "$OFFLOAD_FLEET"
 cat > "$OFFLOAD_FLEET/fleet" <<STUB
@@ -1599,6 +1601,7 @@ printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
 case "\$1 \$2" in
   "whoami "*) printf '{"address":"testns/build/intake--claude","member":"intake--claude"}\n' ;;
   "task show") cat "$TEST_TMP/offload-show.json" ;;
+  "message verify") cat "$TEST_TMP/offload-hub.json" ;;
   "task update") exit 0 ;;
   "task comment") exit 0 ;;
   "upload "*) sha256sum "\$2" | cut -d' ' -f1 ;;

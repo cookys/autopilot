@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('./lib/test-tmp').isolateTmp('gv-');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/gate-verify.test.js
 //
@@ -22,12 +23,13 @@ const cp = require('child_process');
 const REAL = path.join(__dirname, 'gate-verify.js');
 const SCHEMA = path.join(__dirname, '..', 'schemas', 'gate-rules.schema.json');
 const GV = require('./gate-verify.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 // ---------------------------------------------------------------- fixtures
 
 const dirs = [];
 function mk(prefix) {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const d = fs.realpathSync(mkTestTmp(prefix));
   dirs.push(d);
   return d;
 }

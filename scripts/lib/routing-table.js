@@ -231,6 +231,7 @@ function localRouteForModel(name, opts = {}) {
   if (!engines || typeof engines !== 'object' || Array.isArray(engines)) throw invalid('no implementer_engines object');
   const entry = findImplementerEngine(name, opts);
   if (!entry || entry.local !== true) return null;
+  if (!engineSelectable(entry)) throw invalid(`local engine '${name}' is off (${engineStatus(entry)})`);
   if (typeof entry.endpoint !== 'string' || !entry.endpoint.trim()) throw invalid(`local engine '${name}' has no endpoint`);
   return { runner: 'local', endpoint: entry.endpoint, engine: entry.key || entry.model || '' };
 }

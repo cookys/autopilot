@@ -15,7 +15,7 @@
   "base": "origin/develop",
   "branch_template": "lane/{short}",
   "child_template": "{prefix}/{short}",
-  "timeouts": { "wall": "40m", "idle": "15m", "hard": "3h", "closeout": "10m" },
+  "timeouts": { "wall": "40m", "idle": "15m", "hard": "3h", "closeout": "3h" },
   "dispatch_flags": ["no-campaign"],
   "after_run": "/srv/fleet/projects/autopilot/scripts/lane-pipe/after-run.sh",
   "env": { "LANE_PIPE_CONFIG": "/srv/fleet/tmp/ap-lane/lane-pipe.env" },

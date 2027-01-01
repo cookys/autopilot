@@ -274,6 +274,11 @@ case "$cmd" in
     printf '{"ok":true,"message_id":"%s","task_id":"%s"}\n' "$FAKE_FLEET_TASK_ID" "$FAKE_FLEET_TASK_ID"
     exit 0
     ;;
+  message)
+    # message verify <id> --json: the hub's copy of the dispatched text
+    node -e 'const fs=require("fs");console.log(JSON.stringify({message_id:process.argv[1],content:fs.readFileSync(process.argv[2],"utf8"),truncated:false}))' "${2:-}" "$STATE/task-text.txt"
+    exit 0
+    ;;
   upload)
     # Store the uploaded file by a sha256 ref (the ctl parses a 64-hex ref from
     # the output); `fetch` serves it back. This is how the tip reaches the
@@ -643,6 +648,26 @@ unset SCRIPT_OVERRIDE
 if [ "$EXIT" != "0" ]; then printf '%s\n' "$OUT" >&2; fi
 assert_eq "$EXIT" "0" "push-control copy exits 0"
 assert_neq "$(count_lines "$PUSH_COUNT")" "0" "push-control copy must push at least once (pre-receive count goes red)"
+
+# --- (r) the gate host never started the tests (nested bwrap refused, exit 0 through a
+# pipe): the ctl records "not verified", neither a pass nor a red test ---
+reset_counts
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+cat > "$SBX/.claude/quality-gate-config.md" <<'EOF'
+## Test Command
+```bash
+echo "bwrap: No permissions to create a new namespace" | tail -1
+```
+EOF
+export FLEET_ADDRESS="testns/test-ctl/lane--claude"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case ctl-gate-not-run --gate-host "testns/build/lane--claude"
+assert_eq "$EXIT" "0" "ctl gate not run: exits 0 like a local verify_env_error"
+assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] not_run bwrap: No permissions" "gate host says the tests never started"
+assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=125" "gate host does not answer rc=0"
+assert_contains "$(last_json "$OUT")" '"status":"verify_env_error"' "ctl gate not run: status"
+assert_contains "$(last_json "$OUT")" '"cause":"not_run"' "ctl gate not run: verdict cause"
 
 # restore the default gate config so a later re-run of this file stays deterministic
 restore_gate_config

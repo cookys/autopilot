@@ -746,8 +746,8 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
-   "match": "mktemp -d \"$SANDBOX_TMP/fleet-readonly-XXXXXX\"",
-   "reason": "Allocates fleet-readonly-* inside this dispatch own bwrap scratch dir (registered dispatch-hetero-sandbox-* root); the SANDBOX_TMP rm -rf in the EXIT cleanup path removes it."
+   "match": "mktemp -d \"$_fr_base/fleet-readonly-XXXXXX\"",
+   "reason": "Allocates the registered fleet-readonly-* broker dir under a caller parent (sandbox scratch dir or short sock root) chosen by fleet_readonly_broker_start; the $_fr_base variable root is not prefix-extractable by the gate. Removed by reap_sandbox_config_dir (kills the broker PID, rm -rf the dir) on normal and abort paths."
   },
   {
    "file": "scripts/dispatch-hetero.sh",
@@ -798,6 +798,11 @@
    "file": "scripts/dispatch-refill.sh",
    "match": "mktemp \"$SCRATCH_ROOT/dispatch-refill-wrap-XXXXXX.sh\"",
    "reason": "Allocates the registered dispatch-refill-wrap-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The detached wrapper cleanup trap removes it, age-reaped after a hard kill."
+  },
+  {
+   "file": "scripts/refill-sweep.sh",
+   "match": "mktemp \"$refill_sweep_pending_dir/.refill-sweep-pending.XXXXXX\"",
+   "reason": "Allocates the registered .refill-sweep-pending.* staging prefix under $state_dir/refill-sweep.pending/ (not a TMPDIR literal, so the gate cannot extract the prefix). The file is mv'd into place as the hash-named pending request on success and rm -f'd on write failure; a kill between mktemp and mv leaves a dot-prefixed file that replay ignores."
   },
   {
    "file": "scripts/refill-sweep.sh",
@@ -1046,11 +1051,6 @@
   },
   {
    "file": "scripts/cleanup-orphan-worktrees.py",
-   "match": "os.path.join(tmpdir, \"01MB2027\")",
-   "reason": "Protection prefix only: worktrees under $TMPDIR/01MB2027 belong to a live foreman run and must be kept; allocates nothing."
-  },
-  {
-   "file": "scripts/cleanup-orphan-worktrees.py",
    "match": "protected: $TMPDIR/01MB2027",
    "reason": "Keep-report reason string for the protected live-foreman prefix; allocates nothing."
   },
@@ -1066,13 +1066,38 @@
   },
   {
    "file": "scripts/lib/test-tmp.js",
-   "match": "const dir = fs.mkdtempSync(path.join(base || os.tmpdir(), prefix));",
-   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT and SIGTERM (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+   "match": "const dir = fs.mkdtempSync(path.join(base || tmpBase(), prefix));",
+   "reason": "Shared test-temp allocator: mkTestTmp registers every directory and removes all of them on process exit, SIGINT, SIGTERM and SIGHUP (cleanupTestTmp); the prefix is a caller-supplied literal at each call site, so the gate cannot extract it here. This helper is the guaranteed-cleanup mechanism, not a leak."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "const t = process.env.TMPDIR;",
+   "reason": "tmpBase() resolves the scratch root a caller pointed at; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "if (t && t !== '/tmp' && t !== '/tmp/') return t;",
+   "reason": "tmpBase() skips only the system /tmp so the per-account big disk (lib/big-tmp.js) is used otherwise; the literals are comparison values, not a path in use."
+  },
+  {
+   "file": "scripts/lib/test-tmp.js",
+   "match": "process.env.TMPDIR = isolatedDir;",
+   "reason": "isolateTmp re-points TMPDIR at the directory it just allocated via mkTestTmp, which is removed on every exit path; it allocates nothing itself."
   },
   {
    "file": "scripts/repo-residue-sweep.js",
    "match": "const tmpdir = o.tmpdir || process.env.TMPDIR || os.tmpdir();",
    "reason": "Picks the directory that the tmp sweep lists; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/dispatch-copy-gate.js",
+   "match": "git(os.tmpdir(), ['ls-remote'",
+   "reason": "os.tmpdir() is only the working directory for the ls-remote probe, run outside the clone so it cannot pick up the clone's config; it allocates nothing."
+  },
+  {
+   "file": "scripts/lib/codex-login-renew.js",
+   "match": "cwd: os.tmpdir(),",
+   "reason": "os.tmpdir() is only the working directory for the default codex renewal run (outside any repo, so --skip-git-repo-check holds); it allocates nothing."
   }
  ]
 }

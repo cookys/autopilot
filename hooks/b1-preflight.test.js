@@ -1,4 +1,5 @@
 'use strict';
+require('../scripts/lib/test-tmp').isolateTmp('bp-');
 process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 require('../scripts/lib/test-git-env');

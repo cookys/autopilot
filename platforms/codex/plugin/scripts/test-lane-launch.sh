@@ -336,8 +336,8 @@ run_lane_real() {
     AUTOPILOT_DISK_GUARD_FAKE_STATFS="$w/disk-guard-fake-statfs.json" \
     AUTOPILOT_FLEET_ADDRESS="testns/build/lane-test" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$SCRIPTS/lib/test-gitconfig" \
-    bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
-      --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1 )
+    bash ${LANE_REAL_SCRIPT:-"$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
+      --task "$task" --short "$short" --brief "$w/brief.md"} "$@" 2>&1 )
 }
 
 # write_quota_then_committed_stub <world> — the dispatch stub counts attempts:
@@ -910,6 +910,55 @@ if [ "$rc" = 4 ] && [ "$neg_attempts" = 1 ] && [ -z "$neg_probe" ] && [ "$neg_te
 else
   fail "redispatch-test-stub negative control: rc=$rc attempts=$neg_attempts probe='$neg_probe' terminal='$neg_terminal' out=$out"
 fi
+
+# --- Case 4c (01MAZZKQ): ticket-run rc=5 (hot_path, merge waits for the train) is a
+# deferred closeout — no closeout_failed marker, the next run of the same task and
+# branch is admitted, the implementation worktree stays. rc=1 (red) is the control:
+# closeout_failed, and the next run is refused. Real rail + real adapter.
+for tr_rc in 5 1; do
+  w=$(make_world "trrc$tr_rc")
+  write_config "$w"
+  write_stubs "$w"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    c.engines.alpha = { runner: "grok", model: "grok-4.5-lane-a", prefix: "qa", max_parallel: 1, fallback: [] };
+    c.after_run = "'"$SCRIPTS"'/lane-pipe/after-run.sh";
+    fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+  ' "$w/config.json"
+  printf '#!/usr/bin/env bash\necho shipped > deliverable.txt\nexit 0\n' > "$w/bin/grok"
+  chmod +x "$w/bin/grok"
+  printf '#!/usr/bin/env bash\nexit %s\n' "$tr_rc" > "$w/bin/ticket-run-stub.sh"
+  write_real_dispatch_passthrough "$w" alpha alpha-no-second
+  rc=0
+  out=$(run_lane_real "$w" alpha) || rc=$?
+  run_id=$(ls "$w/runs" | grep '^lane-' | head -1)
+  att=$(find "$w/runs/$run_id" -maxdepth 1 -name 'a[0-9]*' -type d | head -1)
+  receipt_status=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).status||""))}catch{}' "$att/after-run.json")
+  adapter=$(cat "$att/after-run.json.adapter.json" 2>/dev/null || true)
+  impl_wt=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.path||j.worktree||""))}catch{}' "$att/impl.json")
+  rc2=0
+  out2=$(run_lane_real "$w" alpha) || rc2=$?
+  refused=no
+  printf '%s' "$out2" | grep -q 'refusing a new attempt' && refused=yes
+  if [ "$tr_rc" = 5 ]; then
+    if [ "$rc" = 0 ] && [ "$receipt_status" = closeout_ok ] && [ "$refused" = no ] \
+      && printf '%s' "$adapter" | grep -q '"status":"deferred"' \
+      && printf '%s' "$adapter" | grep -q '"reason":"hot_path"' \
+      && [ -n "$impl_wt" ] && [ -d "$impl_wt" ]; then
+      pass "ticket-run rc=5: deferred (hot_path), worktree kept, next dispatch admitted"
+    else
+      fail "ticket-run rc=5: rc=$rc receipt=$receipt_status refused=$refused wt=$impl_wt adapter=$adapter out=$out out2=$out2"
+    fi
+  else
+    if [ "$rc" = 3 ] && [ "$receipt_status" = closeout_failed ] && [ "$refused" = yes ] \
+      && printf '%s' "$adapter" | grep -q '"status":"failed_ticket_run"'; then
+      pass "ticket-run rc=1: still closeout_failed, next dispatch refused"
+    else
+      fail "ticket-run rc=1: rc=$rc receipt=$receipt_status refused=$refused adapter=$adapter out=$out out2=$out2"
+    fi
+  fi
+done
 
 # --- Case 5: config refusal — unknown field refuses before any dispatch.
 w=$(make_world badcfg)
@@ -2173,6 +2222,141 @@ if [ "$rc2" = 2 ] && printf '%s' "$out2" | grep -q 'already has a live lane'; th
 else
   fail "task lock negative control: rc2=$rc2 out2=$out2"
 fi
+
+# --- dead engine swaps once, on both paths (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2) ------------
+# The engines are fake binaries behind the REAL rail; the test kills the engine process itself
+# (kill -KILL on the pid the fake recorded for THIS world, never a process scan).
+# mode per call: die (sleep until killed) | ask (exit 0, no files: a real no-commit answer).
+write_fake_engines() { # <world> <grok-mode> <codex-mode>
+  local w="$1" name mode
+  for name in grok codex; do
+    mode="$2"; [ "$name" = codex ] && mode="$3"
+    cat > "$w/bin/$name" <<FAKE
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "exec --help" ]; then echo "--dangerously-bypass-hook-trust"; exit 0; fi
+case "\${1:-}" in --version|-V|--help|models) echo "$name 9.9.9"; exit 0 ;; esac
+echo "$name" >> "$w/engine-calls"
+if [ "$mode" = die ]; then
+  echo \$\$ > "$w/engine.pid"
+  exec sleep 120
+fi
+echo "Which file should I change?"
+exit 0
+FAKE
+    chmod +x "$w/bin/$name"
+  done
+  : > "$w/engine-calls"
+  : > "$w/killed"
+}
+
+kill_engines() { # <world> <runner-pid>: SIGKILL every engine that announces itself
+  local w="$1" runner="$2" victim
+  while kill -0 "$runner" 2>/dev/null; do
+    if [ -s "$w/engine.pid" ]; then
+      victim="$(cat "$w/engine.pid")"; rm -f "$w/engine.pid"
+      sleep 1
+      # Only our own fake: a sleep whose cwd is inside this world.
+      case "$(cat "/proc/$victim/comm" 2>/dev/null) $(readlink "/proc/$victim/cwd" 2>/dev/null)" in
+        "sleep $(realpath "$w")/"*) kill -KILL "$victim" && echo "$victim" >> "$w/killed" ;;
+      esac
+    fi
+    sleep 0.2
+  done
+}
+
+lane_swap_world() { # <name> <grok-mode> <codex-mode>
+  local w
+  w=$(make_world "$1")
+  write_config "$w"; write_stubs "$w"
+  node -e '
+    const fs = require("fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    c.engines.alpha = { runner: "grok", model: "grok-4.5", prefix: "qa", max_parallel: 1 };
+    c.after_run = process.argv[2];
+    c.timeouts = { wall: "90s", idle: "60s", hard: "150s", closeout: "60s" };
+    fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+  ' "$w/config.json" "$SCRIPTS/lane-pipe/after-run.sh"
+  write_fake_engines "$w" "$2" "$3"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexec bash "%s/dispatch-hetero.sh" "$@"\n' \
+    "$w/rail-calls" "$SCRIPTS" > "$w/bin/dispatch-stub.sh"
+  : > "$w/rail-calls"
+  printf '%s\n' "$w"
+}
+
+calls() { local n; n=$(wc -l < "$1/$2"); printf '%s' "${n// /}"; }
+runners() { grep -o -- '--runner [a-z]*' "$1/rail-calls" | awk '{print $2}' | tr '\n' ' '; }
+
+# Path b: lane-launch, no `fallback` key.
+for spec in "lldie1 die ask 2" "lldie2 die die 2" "llask ask ask 1"; do
+  read -r name gmode cmode want <<< "$spec"
+  w=$(lane_swap_world "$name" "$gmode" "$cmode")
+  run_lane_real "$w" alpha > "$w/out.log" 2>&1 &
+  runner=$!
+  kill_engines "$w" "$runner"
+  wait "$runner" || true
+  dies=0; [ "$gmode" = die ] && dies=$((dies+1)); [ "$want" = 2 ] && [ "$cmode" = die ] && dies=$((dies+1))
+  got="$(calls "$w" rail-calls)"; eng="$(calls "$w" engine-calls)"
+  want_runners="grok "; [ "$want" = 2 ] && want_runners="grok codex "
+  if [ "$got" = "$want" ] && [ "$eng" = "$want" ] && [ "$(calls "$w" killed)" = "$dies" ] && [ "$(runners "$w")" = "$want_runners" ]; then
+    pass "engine-swap lane-launch $name: $got dispatches ($(runners "$w"))"
+  else
+    fail "engine-swap lane-launch $name: dispatches=$got engines=$eng runners=$(runners "$w") $(tail -5 "$w/out.log") $(tail -5 "$w/runs/lane.log")"
+  fi
+done
+
+# The rail's own watchdog killing a hung engine is a timeout, not a dead engine: no swap.
+w=$(lane_swap_world lltmo die die)
+node -e '
+  const fs = require("fs");
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  c.timeouts = { wall: "15s", idle: "10s", hard: "40s", closeout: "60s" };
+  fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+' "$w/config.json"
+run_lane_real "$w" alpha > "$w/out.log" 2>&1 || true
+if ! grep -q codex "$w/engine-calls" && ! grep -q -- '--runner codex' "$w/rail-calls" \
+   && ! grep -q engine-swap "$w/runs/lane.log"; then
+  pass "engine-swap lane-launch timeout: watchdog kill does not swap ($(runners "$w"))"
+else
+  fail "engine-swap lane-launch timeout: runners=$(runners "$w") $(tail -5 "$w/out.log") $(tail -5 "$w/runs/lane.log")"
+fi
+
+# Path a: lane-pipe/launch.sh -> LEGACY after-run.sh. The `local` seat is mapped onto the grok
+# fixture (a real local runner needs an endpoint); everything else is the real rail.
+for spec in "lpdie1 die ask 2" "lpdie2 die die 2" "lpask ask ask 1"; do
+  read -r name gmode cmode want <<< "$spec"
+  w=$(make_world "$name"); write_stubs "$w"
+  write_fake_engines "$w" "$gmode" "$cmode"
+  : > "$w/rail-calls"
+  mkdir -p "$w/ap/scripts" "$w/state/runs"
+  cat > "$w/ap/scripts/dispatch-hetero.sh" <<PASS
+#!/usr/bin/env bash
+args=()
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --runner) if [ "\$2" = local ]; then args+=(--runner grok); else args+=(--runner "\$2"); fi
+              printf -- '--runner %s\n' "\${args[\${#args[@]}-1]}" >> "$w/rail-calls"; shift 2 ;;
+    --model) case "\$2" in gpt-*) args+=(--model "\$2") ;; *) args+=(--model grok-4.5) ;; esac; shift 2 ;;
+    --endpoint|--sandbox|--pin-reason) shift 2 ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+exec bash "$SCRIPTS/dispatch-hetero.sh" "\${args[@]}"
+PASS
+  chmod +x "$w/ap/scripts/dispatch-hetero.sh"
+  printf 'AP=%q\nENDPOINT=fixture\nSESSION=fixture\nMODEL=fixture-local\n' "$w/ap" >> "$w/lane-pipe.env"
+  LANE_REAL_SCRIPT="$SCRIPTS/lane-pipe/launch.sh local 01MA1HY7AEYEPF35RGCFV7XERG $name $w/brief.md" \
+    run_lane_real "$w" unused > "$w/out.log" 2>&1 &
+  runner=$!
+  kill_engines "$w" "$runner"
+  wait "$runner" || true
+  dies=0; [ "$gmode" = die ] && dies=$((dies+1)); [ "$want" = 2 ] && [ "$cmode" = die ] && dies=$((dies+1))
+  got="$(calls "$w" rail-calls)"; eng="$(calls "$w" engine-calls)"
+  if [ "$got" = "$want" ] && [ "$eng" = "$want" ] && [ "$(calls "$w" killed)" = "$dies" ]; then
+    pass "engine-swap launch.sh $name: $got dispatches ($(runners "$w"))"
+  else
+    fail "engine-swap launch.sh $name: dispatches=$got engines=$eng runners=$(runners "$w") $(tail -5 "$w/out.log") $(tail -5 "$w/state/runs/lane.log" 2>/dev/null) $(tail -3 "$w"/state/runs/*.log 2>/dev/null | cut -c1-600)"
+  fi
+done
 
 # --- Case kimi-example-prefix: shipped example configs must name the CLI aliases
 # kimi-code/kimi-for-coding and kimi-code/k3.1-pro (the unprefixed forms are not

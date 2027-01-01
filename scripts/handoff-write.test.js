@@ -5,8 +5,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { isolateTmp } = require('./lib/test-tmp');
+isolateTmp('howr-');
 
 const WRITER = path.join(__dirname, 'handoff-write.js');
+const LEAK = ['', 'home', 'bob'].join('/'); // a path the leak scan rejects, built so the file holds none
 const ID1 = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 
 // Sandbox: handoff root, a fake `fleet` (FLEET_BIN), and a throwaway git repo as cwd. No real fleet is touched.
@@ -320,4 +323,53 @@ test('worker profile reads the real fleet tasks shape (task_id/state), open ones
   const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
   assert.match(t, /### tasks \(status: ok, observed_at: /);
   assert.ok(t.includes(ID1) && !t.includes('01M8Q7AVS0DF2PRNWNXBK7J5H9'), t);
+});
+
+// --- Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6: an automatic write must leave a file; the compaction source is recorded ---
+const lastIndexRow = (sb) => JSON.parse(fs.readFileSync(path.join(sb.seatDir, 'index.jsonl'), 'utf8').trim().split('\n').pop());
+
+test('precompact: a scrub hit in last_operator still writes a content-free handoff, marked missing', () => {
+  const sb = sandbox({ operator: `看 ${LEAK}/secret 的檔` });
+  const r = sb.run(['--trigger', 'precompact', '--compact-trigger', 'auto', '--session-id', 'S1']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const t = sb.read(r);
+  assert.ok(!t.includes(LEAK), 'blocked content must not be written');
+  assert.match(fm(t, 'missing'), /last_operator_scrub/);
+  assert.deepStrictEqual(lastIndexRow(sb).missing, ['last_operator_scrub']);
+  assert.deepStrictEqual(JSON.parse(r.stdout).missing, ['last_operator_scrub']);
+});
+
+test('manual trigger still refuses a scrub hit and writes nothing', () => {
+  const sb = sandbox({ operator: `看 ${LEAK}/secret 的檔` });
+  const r = sb.run(['--trigger', 'manual', '--session-id', 'S1']);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /reason_code=scrub_rejected/);
+  assert.ok(!fs.existsSync(path.join(sb.seatDir, 'index.jsonl')));
+});
+
+test('precompact worker: transcript with no user message writes a handoff marked missing; a failure prints a reason code only', () => {
+  const sb = sandbox();
+  const sidDir = path.join(sb.d, 'S1'); fs.mkdirSync(sidDir);
+  const tp = path.join(sidDir, 'transcript.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'assistant', message: { content: 'ok' } }) + '\n');
+  const args = ['--seat', 'lane--claude', '--role', 'worker', '--cwd', path.join(sb.d, 'repo'), '--session-id', 'S1', '--transcript-path', tp];
+  const run = (trig) => spawnSync(process.execPath, [WRITER, ...args, '--trigger', trig], { env: sb.env, encoding: 'utf8' });
+  const ok = run('precompact');
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.deepStrictEqual(JSON.parse(ok.stdout).missing, ['last_operator_unavailable']);
+  const bad = run('manual');
+  assert.strictEqual(bad.status, 2);
+  assert.match(bad.stderr, /reason_code=last_operator_unavailable/);
+});
+
+test('compact trigger lands in the index row: auto, manual, and unknown when absent or odd', () => {
+  for (const [args, want] of [[['--compact-trigger', 'auto'], 'auto'], [['--compact-trigger', 'manual'], 'manual'], [[], 'unknown'], [['--compact-trigger', 'weird'], 'unknown']]) {
+    const sb = sandbox();
+    const r = sb.run(['--trigger', 'precompact', '--session-id', 'S1', ...args]);
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(lastIndexRow(sb).compact_trigger, want);
+  }
+  const sb = sandbox();
+  sb.run(['--trigger', 'manual', '--session-id', 'S1']);
+  assert.strictEqual('compact_trigger' in lastIndexRow(sb), false, 'only precompact rows carry the column');
 });

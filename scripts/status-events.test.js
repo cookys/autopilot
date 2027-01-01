@@ -17,6 +17,7 @@ const { validateJsonSchema, readJson, canonical } = require('./validate-json-sch
 const { parseInstant, parseInstantMs } = require('../src/status/events/instant');
 const repoLayout = require('./lib/repo-layout');
 const fixtureLib = require('./lib/events-fixture');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const { FIXTURE_COMMITS, FOREIGN_BASE, buildFixture, exampleEvent, goldenEnvelope, goldenEvents, goldenWarnings, normaliseExample, sha256hex } = fixtureLib;
 
@@ -29,7 +30,7 @@ const KINDS = ['dispatch.started', 'dispatch.ended', 'cost.turn', 'review.collec
 const cleanup = [];
 test.after(() => { for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true }); });
 function fresh() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-'));
+  const dir = mkTestTmp('status-events-');
   cleanup.push(dir);
   return buildFixture({ dir });
 }
@@ -217,7 +218,7 @@ test('schema-file-is-supported-by-the-repo-validator', () => {
   assert.equal(isValid(goldenEnvelope(FX)), true);
   assert.equal(SCHEMA.$id.endsWith('/events.schema.json'), true);
   const cli = (documentFile) => spawnSync(process.execPath, [path.join(__dirname, 'validate-json-schema.js'), '--schema', SCHEMA_FILE, '--document', documentFile], { encoding: 'utf8' });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-cli-'));
+  const dir = mkTestTmp('status-events-cli-');
   cleanup.push(dir);
   const good = path.join(dir, 'good.json');
   fs.writeFileSync(good, JSON.stringify(ENVELOPE(GOLDEN)));
@@ -1219,7 +1220,7 @@ test('readonly-binary-exit-codes: usage errors, a bad cursor, a foreign project 
   assert.deepEqual([runBin(fx, ['--since', 'garbage']).status, code(runBin(fx, ['--since', 'garbage']))], [2, 'bad_cursor']);
   assert.deepEqual([runBin(fx, ['--project', 'f'.repeat(16)]).status, code(runBin(fx, ['--project', 'f'.repeat(16)]))], [2, 'project_mismatch']);
   assert.equal(runBin(fx, ['--project', fx.projectKey]).status, 0);
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-nogit-'));
+  const outside = mkTestTmp('status-events-nogit-');
   cleanup.push(outside);
   const r = spawnSync(process.execPath, [BIN, 'status', 'events', '--json'], { cwd: outside, env: { ...fx.env, GIT_CEILING_DIRECTORIES: path.dirname(outside) }, encoding: 'utf8' });
   assert.equal(r.status, 2);
@@ -1353,7 +1354,7 @@ test('readonly-no-write-api: no reader, merge or cli module calls a filesystem w
 
 test('readonly-project-all: reads cost.turn of every project of the host, names each row, hides cwd, resumes with --since', () => {
   const fx = fresh();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'status-events-all-'));
+  const root = mkTestTmp('status-events-all-');
   cleanup.push(root);
   const gitEnv = { ...fx.env };
   const repos = ['alpha', 'beta'].map((name) => {

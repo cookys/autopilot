@@ -173,19 +173,19 @@ fi
 REC="$(cat "$TC_PATH")"
 LINE_N="$(printf '%s\n' "$REC" | grep -c .)"
 eq "4" "$LINE_N" "case1: the record has exactly 4 lines"
-if printf '%s' "$REC" | grep -q "$TOOLREC_SECRET"; then
+if grep -q "$TOOLREC_SECRET" <<<"$REC"; then
   fail "case1: the fake secret leaked into the record"
 else
   eq "0" "0" "case1: the fake secret is not in the record"
 fi
 for marker in TOOLREC-OUT-MARKER-1 TOOLREC-OUT-MARKER-2 TOOLREC-OUT-MARKER-3-abcdef; do
-  if printf '%s' "$REC" | grep -q "$marker"; then
+  if grep -q "$marker" <<<"$REC"; then
     fail "case1: tool output content leaked into the record ($marker)"
   else
     eq "0" "0" "case1: tool output content absent ($marker)"
   fi
 done
-if printf '%s' "$REC" | grep -q 'TOOLREC-PLAIN-CMD'; then
+if grep -q 'TOOLREC-PLAIN-CMD' <<<"$REC"; then
   eq "0" "0" "case1: the plain command text is recorded"
 else
   fail "case1: the plain command text missing from the record"

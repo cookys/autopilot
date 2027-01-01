@@ -6,6 +6,7 @@
 // One fixture per §6 check, plus campaigns the spec calls correct.
 // The b1 instruction-gate assertions (spec Amendment 1) live in
 // hooks/tests/foreman-eval-b1-gap.probe.js and pass. This file must stay green.
+require('./lib/test-tmp').isolateTmp('feg-');
 
 const assert = require('assert');
 const crypto = require('crypto');

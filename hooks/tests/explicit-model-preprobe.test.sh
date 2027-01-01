@@ -79,7 +79,7 @@ node -e 'const j=JSON.parse(process.argv[1]); if (j.served_model!=="other-model"
 for f in scripts/dispatch-hetero.sh platforms/codex/plugin/scripts/dispatch-hetero.sh; do
   grep -q 'endpoint_preprobe "$ENDPOINT" "$MODEL" pin' "$REPO_ROOT/$f" || fail "$f does not pin an explicit model"
   mut="$(sed 's/endpoint_preprobe "\$ENDPOINT" "\$MODEL" pin/endpoint_preprobe "$ENDPOINT" "$MODEL" ""/' "$REPO_ROOT/$f")"
-  printf '%s\n' "$mut" | grep -q 'endpoint_preprobe "$ENDPOINT" "$MODEL" pin' \
+  grep -q 'endpoint_preprobe "$ENDPOINT" "$MODEL" pin' <<<"$mut" \
     && fail "mutant of $f still pins; reverse control is blind"
 done
 

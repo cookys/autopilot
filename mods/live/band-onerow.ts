@@ -78,7 +78,7 @@ export const BAND_SEP_SEG: Seg = { text: ' ' + GLYPHS.structure.bandSep + ' ', c
 
 export function dataStateOf(ageMs: number | null, missing: boolean, staleFlag = false): DataState {
   if (missing) return 'missing'
-  if (staleFlag || (ageMs !== null && ageMs > BAND_STALE_MS)) return 'stale'
+  if (staleFlag) return 'stale'
   return 'normal'
 }
 

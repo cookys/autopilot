@@ -14,6 +14,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { isolateTmp } = require('./lib/test-tmp');
+isolateTmp('g37-');
 
 const SCRIPT = path.join(__dirname, 'check-claude-spawn-sites.js');
 const REPO = path.resolve(__dirname, '..');

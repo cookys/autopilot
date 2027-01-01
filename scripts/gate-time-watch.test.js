@@ -6,12 +6,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { mkTestTmp } = require('./lib/test-tmp');
 
 const JS = path.join(__dirname, 'gate-time-watch.js');
 const DAY = 86400000;
 
 function setup({ runs, kind = 'fast', durations = [], reds = [], list = '[]', listFails = false, extraEnv = {}, dirOverride }) {
-  const d = dirOverride || fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-'));
+  const d = dirOverride || mkTestTmp('gtw-');
   const iso = new Date().toISOString();
   fs.writeFileSync(path.join(d, 'gate-runs.tsv'), runs.map((s) => `${iso}\t${s}\t${kind}\t-\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
@@ -91,7 +92,7 @@ test('listing failure is unknown state: exit 3, nothing opened', () => {
 
 // Real-fleet path with a fake `fleet` on PATH (no *_CMD overrides).
 function fakeFleet({ extraEnv = {}, runsSec = [400, 400, 400], openOut = 'OPENID00000000000000000001 open', commentRc = 0, listJson = '[]', showJson = '{"comments":[]}' }) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-fleet-'));
+  const d = mkTestTmp('gtw-fleet-');
   const bin = path.join(d, 'bin');
   fs.mkdirSync(bin);
   const log = path.join(d, 'calls.log');
@@ -155,7 +156,7 @@ test('14-day review: silent before the date; after it opens once, split by red r
   const reds = [['red.test.js', 2]];
   const before = setup({ runs: [100], durations, reds, extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2999-01-01T00:00:00Z' } });
   assert.strictEqual(before.opened, '');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rv-'));
+  const d = mkTestTmp('gtw-rv-');
   const env = { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' };
   const first = setup({ runs: [100], durations, reds, extraEnv: env, dirOverride: d });
   assert.strictEqual(first.r.status, 0, first.r.stderr);
@@ -169,7 +170,7 @@ test('14-day review: silent before the date; after it opens once, split by red r
 });
 
 test('review task: an existing one (any state) is reused, never duplicated; marker is written', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rv2-'));
+  const d = mkTestTmp('gtw-rv2-');
   const list = JSON.stringify([{ title: '移出 gate 的測試：14 天判定', state: 'done' }]);
   const r = setup({ runs: [100], durations: [['n.test.js', 30]], list, extraEnv: { AUTOPILOT_GATE_REVIEW_AT: '2000-01-01T00:00:00Z' }, dirOverride: d });
   assert.strictEqual(r.r.status, 0, r.r.stderr);
@@ -193,7 +194,7 @@ test('review task: a title-only task from a failed comment gets its body, then t
 
 test('--review-list prints the complete lists past the 3500-byte task cap and has no side effects', () => {
   const durations = Array.from({ length: 150 }, (_, i) => [`suites/long-name-padding-padding-${i}.test.js`, 20 + i]);
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-rl-'));
+  const d = mkTestTmp('gtw-rl-');
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
   const r = spawnSync(process.execPath, [JS, '--review-list'], { env: { ...process.env, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') }, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
@@ -206,7 +207,7 @@ test('--review-list prints the complete lists past the 3500-byte task cap and ha
 // ── --apply-review: landing the 14-day judgment (move-out = the marker line, never deletion) ──
 // The script edits the repo it lives in, so each apply test copies it into a fixture repo first.
 function applyRepo({ durations = [], reds = [], suites = {} } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-apply-'));
+  const root = mkTestTmp('gtw-apply-');
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
   fs.copyFileSync(JS, path.join(root, 'scripts', 'gate-time-watch.js'));
   for (const [p, body] of Object.entries(suites)) {
@@ -214,7 +215,7 @@ function applyRepo({ durations = [], reds = [], suites = {} } = {}) {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, body);
   }
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-apd-'));
+  const d = mkTestTmp('gtw-apd-');
   fs.writeFileSync(path.join(d, 'test-durations.tsv'), durations.map(([p, s]) => `${p}\t${s}\n`).join(''));
   fs.writeFileSync(path.join(d, 'test-reds.tsv'), reds.map(([p, days]) => `${new Date(Date.now() - days * DAY).toISOString()}\t${p}\tfail\t-\n`).join(''));
   const baseEnv = {
@@ -396,7 +397,7 @@ test('automatic apply: a new candidate does not reopen or re-record a path alrea
 });
 
 test('usage: an unknown flag is exit 2 and names all three modes', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gtw-usage-'));
+  const d = mkTestTmp('gtw-usage-');
   const r = spawnSync(process.execPath, [JS, '--bogus'], { env: { ...process.env, AUTOPILOT_TEST_DURATIONS_FILE: path.join(d, 'test-durations.tsv') }, encoding: 'utf8' });
   assert.strictEqual(r.status, 2);
   assert.match(r.stderr, /--selftest \| --review-list \| --apply-review/);

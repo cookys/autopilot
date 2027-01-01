@@ -7,6 +7,7 @@
 // its two fixture files and a throwaway working copy — no live store, no real HOME.
 //
 // Run: node --test scripts/replay-route.test.js
+require('./lib/test-tmp').isolateTmp('rr-');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -129,10 +130,10 @@ test('--summary prints one line: population, excluded, the old/new engine counts
     assert.deepEqual(summary.excluded, {});
     // The old dispatches ran opencode-go/deepseek-v4.1-flash: the old engine maps to deepseek-flash.
     assert.equal(summary.old['deepseek-flash'], 4);
-    // Tier order fills kimi's cap of 2, then glm's cap of 1, then glm-go.
+    // Tier order fills kimi's cap of 2, then glm's cap of 1, then deepseek-flash (general work since 01MB3F41ZC13C0WNHN7XPHD1HY).
     assert.equal(summary.new['kimi'], 2, `kimi picked twice: ${lines[0]}`);
     assert.equal(summary.new['glm'], 1, `then glm once: ${lines[0]}`);
-    assert.equal(summary.new['glm-go'], 1, `then glm-go once: ${lines[0]}`);
+    assert.equal(summary.new['deepseek-flash'], 1, `then deepseek-flash once: ${lines[0]}`);
     assert.equal(Object.values(summary.new).reduce((a, b) => a + b, 0), 4, 'every row is counted');
     // The reasons column: one count per pick reason.
     assert.equal(summary.reasons['paid_subscription_free_slot'], 4, `reasons counted: ${lines[0]}`);
@@ -1000,7 +1001,7 @@ test('route6: readings dated after a row\'s started_at are invisible at that row
     // completion only exists for row 1: row 0 still sees a trusted reading, row 1 sees
     // the frozen gauge and dispatches nothing (agy is not a paid subscription).
     const quota2 = [
-      { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a1', seven_day_pct: 50, last_read_ms: t0 - 10 * 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 - 10 * 60 * 1000 }] },
+      { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a1', seven_day_pct: 50, last_read_ms: t0 - 3 * 3600 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 - 3 * 3600 * 1000 }] },
       { kind: 'harness', harness: 'agy', pool: 'gemini', alias: 'a2', seven_day_pct: 50, last_read_ms: t0 + 5 * 60 * 1000, windows: [{ kind: 'seven_day', used_pct: 50, resets_at_ms: t0 + 24 * 3600 * 1000, seen_at_ms: t0 + 5 * 60 * 1000 }] },
     ];
     const rows2 = [0, 1].map((i) => ({

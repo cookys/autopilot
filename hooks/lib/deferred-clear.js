@@ -105,9 +105,12 @@ function round(ctx) {
   }
   const rc = R.readConfig();
   const cfg = readContextBudget();
+  if (st.clearDefer.machineHandoff) cfg.machineHandoff = true;
+  const pastBackground = require('./seat-auto-restart.js').clearsPastBackground(cfg);
   const background = Number.isFinite(st.clearDefer.backgroundSince);
-  const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000;
-  const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' });
+  const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000
+    && !require('./seat-auto-restart.js').holdsUntilDone(st.clearDefer.backgroundPayload, { pastBackground });
+  const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart', pastBackground });
   const after = st.clearDefer.afterStop;
   const delays = afterStopDelays();
   if (after) {

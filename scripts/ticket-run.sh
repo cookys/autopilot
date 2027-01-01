@@ -46,7 +46,8 @@
 #              the ticket's work); --impl-runner/--impl-model are refused with it.
 #              --branch-only (auto-refill entry, 01MATKAC9X5G9PBB9PMWDXQ44C): after an
 #              impl step that succeeded WITH a commit on the branch, the run ends there —
-#              no review, no tests, no merge, no push, no delivery receipt, no close.
+#              the affected tests run for the report only (the comment says how many ran and
+#              were red, or 沒驗到); no review, no merge, no push, no receipt, no close.
 #              The terminal state is "branch_delivered" carrying the branch and the
 #              commit sha, exit 0, and one [auto-refill] comment names the delivered
 #              branch on the task. An impl step that did not succeed behaves exactly
@@ -222,24 +223,31 @@
 # force-push, no stash, no --no-verify. Every external command carries a timeout
 # (impl 3600s, review 1800s, tests 300s, git 120s).
 #
+# TICKET_RUN_BRANCH_TEST_TIMEOUT (seconds, default 2400) bounds the detached --branch-only test report.
 # TEST SEAMS (script paths, for hooks/tests/ticket-run.test.sh):
 #   TICKET_RUN_HETERO   default <repo>/scripts/dispatch-hetero.sh
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_TEST_GATE_CMD  trusted space-split Bash template (like REGATE_CMD),
 #                       replaces the affected-suites gate when set non-empty: the tests
-#                       step runs `timeout $TIMEOUT_TESTS <cmd> <run-worktree>` inside the
-#                       run worktree with GATE_WORKTREE=<run worktree> and GATE_BASE=<base>
-#                       in env and the worktree path as $1. Fleet target repos run their
-#                       own gate (e.g. `bash deploy/gate-select.sh`); hangar sets its own
-#                       equivalent. The gate's rc is authoritative: the --known-red
+#                       step runs `timeout $TIMEOUT_TEST_GATE <cmd>` inside the run worktree
+#                       with GATE_WORKTREE=<run worktree> and GATE_BASE=<base> in env and
+#                       no argument appended. The template is expanded after both are set,
+#                       so a single-quoted config value may name $GATE_BASE / $GATE_WORKTREE
+#                       (fleet: `bash deploy/gate-select.sh --base "$GATE_BASE"`). The gate's rc is authoritative: the --known-red
 #                       deduction never runs under it, rc!=0 goes red through the generic
-#                       path with the gate's own rc, and an unresolvable first word
+#                       path with the gate's own rc (5 is reserved for hot_path and becomes 1), and an unresolvable first word
 #                       (command -v or an existing executable path) finishes red with
 #                       reason test_gate_cmd_not_found. When no gate is configured and the
 #                       default gate's selection is empty, the run is red (exit 1
 #                       unchanged) and prints one explicit "no test gate configured: ..."
 #                       line on stderr and in the detail.
+#   TICKET_RUN_TEST_GATE_TIMEOUT  seconds the custom gate above may run (positive integer,
+#                       default 900: a repo gate with a 600s budget of its own must fit;
+#                       anything else falls back to 900). Only the custom gate reads it;
+#                       the default affected-suites gate keeps TIMEOUT_TESTS (300s). A
+#                       caller wrapping the whole closeout (lane-launch timeouts.closeout)
+#                       has to be longer than review + this.
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_LAND_HOSTS / TICKET_RUN_LAND_KIND / TICKET_RUN_LAND_NEXT
 #                       when set, forwarded to land-branch as --hosts/--kind/--next for the
@@ -339,6 +347,9 @@ WRITE_OUTBOX_JS="${AUTOPILOT_FLEET_WRITE_OUTBOX_JS:-$SELF_DIR/lib/fleet-write-ou
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
 TIMEOUT_TESTS=300
+# Custom test gate only (TICKET_RUN_TEST_GATE_CMD); see the header.
+TIMEOUT_TEST_GATE="${TICKET_RUN_TEST_GATE_TIMEOUT:-900}"
+[[ "$TIMEOUT_TEST_GATE" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_TEST_GATE" -ge 1 ] || TIMEOUT_TEST_GATE=900
 TIMEOUT_GIT=120
 TIMEOUT_LIVE=300
 
@@ -398,7 +409,9 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
   --branch-only    auto-refill entry: after an impl step that succeeded with a commit on
-                   the branch, end the run there — no review, no tests, no merge, no push,
+                   the branch, run the affected tests for the report only (the [auto-refill]
+                   result comes as its own comment: 測試過（N 題） / 只查了語法 / 沒驗到; a red never
+                   changes the terminal), then end the run — no review, no merge, no push,
                    no delivery receipt, no close. Terminal "branch_delivered" (branch +
                    commit sha in --out), exit 0, one [auto-refill] comment on the task.
                    Refused with --from-branch (a from-branch run has no impl to stop after).
@@ -446,6 +459,7 @@ IMPL_NOOP_EQUIVALENT=0
 WORKTREE_PARENT=""
 KNOWN_RED=""            # --known-red <file>: baseline-red suite paths deducted in the tests step
 OUT="" ; NO_PUSH=0 ; ALLOW_MERGED=0 ; DRY_RUN=0
+IMPL_FIX_ROUND=0  # 1 from the first repair round on: its dispatches pass --allow-merged
 # --branch-only (auto-refill entry): stop after a successful impl step, terminal
 # branch_delivered. Never combined with --from-branch (refused below).
 BRANCH_ONLY=0
@@ -1476,7 +1490,7 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
 # stopped after impl on purpose. Same best-effort rule as the [intake] comments: a failed
 # write is one stderr line and never changes the terminal. AUTOPILOT_TICKET_RUN_NO_COMMENT=1
 # suppresses it, exactly as it suppresses intake_comment.
-branch_delivered_comment() { # <branch> <sha7>
+branch_delivered_comment() { # <branch> <sha7> <what the affected tests did>
   [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
   AUTOPILOT_HUB_BREAKER=0 node -e '
     const res = require(process.argv[1]).seatWrite({
@@ -1484,7 +1498,7 @@ branch_delivered_comment() { # <branch> <sha7>
       purpose: "branch_delivered",
     });
     if (!res.ok) process.stderr.write(`ticket-run: branch_delivered comment failed (${res.error || res.status})\n`);
-  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併" >/dev/null || \
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支已交：${1:-?} ${2:-?}，未審未併；${3:-沒驗到：回報工具沒有回應}" >/dev/null || \
     echo "ticket-run: branch_delivered comment call failed" >&2
   return 0
 }
@@ -2275,6 +2289,9 @@ close_merged_ticket() { # — called with the terminal; fires only on a merged, 
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
+  # Exit 5 means hot_path and nothing else (callers defer on it). A red test gate hands
+  # its own rc through, so a gate that exits 5 is reported as 1; detail keeps tests_rc.
+  if [ "$rc" = 5 ] && [ "$terminal" != "hot_path" ]; then rc=1; fi
   # A --live readback runs on EVERY terminal path (merged, failed, skipped): it reads
   # what is actually live, independent of whether this run's merge succeeded.
   if [ "$LIVE_ENABLED" -eq 1 ] && [ "$LIVE_CHECKED" -eq 0 ]; then
@@ -2315,10 +2332,62 @@ finish() { # terminal exit_code [extra_json_object]
   close_merged_ticket "$terminal"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
+  # The chair wake-up (Fleet-Task 01MB4VD4YYQT2SYS22A3ZNQSYR): the ticket comment above is a
+  # record nobody is paged for, so a FINAL conclusion also sends the chair ONE fleet message.
+  # stdout is already spent (the state JSON went out above) and this must never move rc.
+  wake_chair_after_review "$terminal" || true
   # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:
   # a refill failure must not rewrite rc or the state file.
   trigger_refill_after_terminal || true
   exit "$rc"
+}
+
+# wake_chair_after_review <terminal> — one fleet MESSAGE to the project chair through
+# lib/review-wake.js when this run reached a FINAL review conclusion. The comment is the
+# record; the message is the wake-up. Nothing here merges, pushes or closes.
+#
+# Skipped when: no ticket (FLEET_TASK empty), the run never reviewed anything (LAST_REVIEW is
+# still the "-:-" default and this is not a --from-branch run, which starts AT review), the
+# head is not a 40-hex sha, or AUTOPILOT_TICKET_RUN_NO_COMMENT=1 (the caller already asked
+# for a quiet run — the same switch that suppresses every other comment here).
+#
+# 可收 (accept) only for merged and hot_path; every other terminal is 要人處理 (human). The
+# review receipt path rides as the review file, and the CLI's own JSON goes to /dev/null:
+# finish()'s stdout is exactly the state record and stays that way.
+wake_chair_after_review() { # <terminal>
+  local terminal="$1"
+  [ -n "${FLEET_TASK:-}" ] || return 0
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  # "-:-" is the "nothing was reviewed" default; --from-branch starts at review, so it counts
+  # even before a receipt exists.
+  if [ "${FROM_BRANCH:-0}" -ne 1 ] && [ "${LAST_REVIEW:--:-}" = "-:-" ]; then return 0; fi
+  # resolve_tip sets HEAD_SHA before any review, so it names the reviewed commit; a branch tip
+  # read now could already have moved past it.
+  local head="${HEAD_SHA:-${COMMIT:-}}"
+  if [ "${#head}" -ne 40 ]; then echo "ticket-run: 主席沒叫：查不到提交（task $FLEET_TASK）" >&2; return 0; fi
+  case "$head" in *[!0-9a-fA-F]*) return 0 ;; esac
+  local script="$SELF_DIR/lib/review-wake.js"
+  [ -r "$script" ] || return 0
+  # LAST_REVIEW is "<receipt 路徑>:<verdict>"; the message carries the path, not the verdict.
+  local review="${LAST_REVIEW:--:-}"
+  review="${review%:*}"
+  [ "$review" = "-" ] && review=""
+  local conclusion next
+  case "$terminal" in
+    merged)   conclusion=accept; next="已併入，做讀回驗收" ;;
+    hot_path) conclusion=accept; next="已審過，排班車併" ;;
+    *)        conclusion=human;  next="看審查檔，決定重派或改任務書" ;;
+  esac
+  node "$script" \
+    --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
+    --task "$FLEET_TASK" \
+    --branch "${BRANCH:-}" \
+    --head "$head" \
+    --conclusion "$conclusion" \
+    --verdict "$terminal" \
+    --review-file "$review" \
+    --next "$next" >/dev/null || true
+  return 0
 }
 
 # After a terminal --out write: one setsid background `--target` round when
@@ -2338,6 +2407,114 @@ trigger_refill_after_terminal() {
   _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-100000}"
   case "$_rf_target" in ''|*[!0-9]*) return 0 ;; esac
   setsid bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" --target "$_rf_target" >/dev/null 2>&1 < /dev/null &
+  disown 2>/dev/null || true
+  return 0
+}
+
+# Auto-review on branch delivery (Fleet-Task 01MB4VD4YYQT2SYS22A3ZNQSYR): the --branch-only
+# terminal delivers the branch with NO review — hand it to auto-review.js detached, where an
+# engine from a DIFFERENT family than the implementer reviews it and comments on the ticket
+# (SHIP names the chair to merge; nothing here merges, pushes or closes). Fire-and-forget:
+# never waits, never changes the terminal or stdout — all output rides the run log next to
+# the marker files. AUTOPILOT_AUTO_REVIEW=0 never starts the process (the script itself
+# re-checks the switch and the fleet-repo default, idempotency and every failure mode).
+trigger_auto_review_after_terminal() {
+  [ "${AUTOPILOT_AUTO_REVIEW:-}" != "0" ] || return 0
+  [ -n "${FLEET_TASK:-}" ] || return 0
+  [ -n "${COMMIT:-}" ] || return 0
+  local _ar_script _ar_state
+  _ar_script="${TICKET_RUN_AUTO_REVIEW:-$SELF_DIR/auto-review.js}"
+  [ -r "$_ar_script" ] || return 0
+  _ar_state="${AUTOPILOT_AUTO_REVIEW_STATE_DIR:-$HOME/.local/state/autopilot/auto-review}"
+  mkdir -p "$_ar_state" 2>/dev/null || return 0
+  setsid nohup node "$_ar_script" \
+    --task "$FLEET_TASK" \
+    --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
+    --branch "${BRANCH:-}" \
+    --head "$COMMIT" \
+    --base "${BASE:-origin/develop}" \
+    --impl-model "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
+    --impl-runner "${IMPL_ACTUAL_RUNNER:-${IMPL_RUNNER:-}}" \
+    >>"$_ar_state/run.log" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+  return 0
+}
+
+# Affected tests of a --branch-only delivery (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): report
+# only, detached like auto-review, so the slot is free at once. The code under test is
+# unreviewed: lib/branch-test-report.js runs it inside isolated-run.sh and posts one comment.
+# A TICKET_RUN_SUITES override (tests) runs that selector as given.
+# TICKET_RUN_BRANCH_TEST_WAIT=1 (tests) waits for it.
+#
+# The ticket must not promise a result comment it cannot deliver: before launch the state dir
+# and the result file's directory must be writable (the caller pre-checks); after the report
+# process exits, a missing or empty result (crash before the first line) is patched with one
+# 沒驗到 comment in the same shape. Best effort: the wrapper never changes the terminal.
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
+trigger_branch_tests() {
+  local _bt_args=(
+    "$SELF_DIR/lib/branch-test-report.js" --repo "$REPO_ROOT" --sha "$COMMIT" --base "$BASE"
+    --log "$TESTS_LOG" --suites "$SUITES_SCRIPT" --isolate "$SELF_DIR/isolated-run.sh"
+    --timeout "${TICKET_RUN_BRANCH_TEST_TIMEOUT:-2400}" --branch "${BRANCH:-}"
+  )
+  [ -z "${TICKET_RUN_SUITES:-}" ] || _bt_args+=(--bare-suites)
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] || _bt_args+=(--post "$FLEET_TASK")
+  if [ "${TICKET_RUN_BRANCH_TEST_WAIT:-0}" = "1" ]; then
+    AUTOPILOT_HUB_BREAKER=0 node "${_bt_args[@]}" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+    _bt_ensure_result
+    return 0
+  fi
+  # The WHOLE wrapper — the node run and the post-exit result check — runs in its own
+  # session under nohup, not just node: a wrapper subshell here would die with this run's
+  # process group before _bt_ensure_result could patch a missing result. The child shell has
+  # none of this run's functions or variables, so the wrapper is a one-shot script next to
+  # the log (state dir, pre-checked writable) carrying both helpers, and every value it uses
+  # crosses the launch as an env word — nohup/setsid are external and would treat a bare
+  # VAR=word as the command name — carrying AUTOPILOT_HUB_BREAKER=0 like the WAIT=1 leg. The
+  # wrapper's own stdin/stdout/stderr are redirected at the launch, so the detached tree
+  # holds none of this run's pipes open after it exits.
+  local _bt_wrapper="${TESTS_LOG}.wrapper.sh"
+  if ! cat > "$_bt_wrapper" <<'BT_WRAPPER'
+#!/usr/bin/env bash
+_bt_fallback_comment() { # <branch> <sha7> <why>
+  [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[2], process.argv[3]],
+      purpose: "branch_tests_fallback",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: branch_tests fallback comment failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "[auto-refill] 分支 ${1:-?} ${2:-?} 測試：沒驗到：${3:-測試回報沒有留下結果}" >/dev/null || \
+    echo "ticket-run: branch_tests fallback comment call failed" >&2
+  return 0
+}
+_bt_ensure_result() {
+  [ -s "${TESTS_LOG}.result" ] || _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "測試回報沒有留下結果"
+}
+AUTOPILOT_HUB_BREAKER=0 node "$@" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
+_bt_ensure_result
+BT_WRAPPER
+  then
+    _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "無法寫入測試包裝腳本"
+    return 0
+  fi
+  TESTS_LOG="$TESTS_LOG" BRANCH="${BRANCH:-}" COMMIT="${COMMIT:-}" FLEET_TASK="${FLEET_TASK:-}" \
+    SEAT_WRITE_JS="${SEAT_WRITE_JS:-}" AUTOPILOT_TICKET_RUN_NO_COMMENT="${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" \
+    setsid nohup bash "$_bt_wrapper" "${_bt_args[@]}" </dev/null >/dev/null 2>>"$TESTS_LOG.err" &
   disown 2>/dev/null || true
   return 0
 }
@@ -2418,7 +2595,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$BRANCH_ONLY" -eq 1 ]; then
     {
       echo "[dry-run] impl:    timeout $TIMEOUT_IMPL bash $HETERO_SCRIPT ${IMPL_RUNNER:+--runner $IMPL_RUNNER} ${IMPL_MODEL:+--model $IMPL_MODEL} --fleet-task $FLEET_TASK --branch $BRANCH --base $BASE --prompt-file $BRIEF --repo-root $REPO_ROOT --no-campaign${ALLOW_MERGED:+ --allow-merged}"
-      echo "[dry-run] branch-only: impl 成功即終結 — 不審、不併、不推（terminal branch_delivered，exit 0）"
+      echo "[dry-run] branch-only: impl 成功即終結 — 跑受影響測試只回報；不審、不併、不推（terminal branch_delivered，exit 0）"
     } >&2
     dry_finish
   fi
@@ -2507,8 +2684,9 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   [ -n "$IMPL_MODEL" ] && impl_args+=(--model "$IMPL_MODEL")
   [ -n "$IMPL_ENDPOINT" ] && impl_args+=(--endpoint "$IMPL_ENDPOINT")
   # A ticket that already has a merge commit must still be dispatchable for follow-up
-  # fixes; without this the rail refuses with already_merged.
-  [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
+  # fixes; without this the rail refuses with already_merged. A repair round (and its
+  # no_op / timeout re-dispatches) is such a follow-up; round 1 keeps the refusal.
+  { [ "$ALLOW_MERGED" -eq 1 ] || [ "${IMPL_FIX_ROUND:-0}" -eq 1 ]; } && impl_args+=(--allow-merged)
   IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
   # Lane-busy retry (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still
   # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 75.
@@ -2537,7 +2715,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       [ "$lane_now" -lt "$lane_deadline" ] || break
     fi
     # stdout is the result document; stderr is the log. Never parse stderr.
-    timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
+    AUTOPILOT_REVIEW_BY_CALLER=1 timeout "$TIMEOUT_IMPL" bash "$HETERO_SCRIPT" "${impl_args[@]}" >"$IMPL_STDOUT" 2>"$IMPL_LOG"
     IMPL_RC=$?
     IMPL_ENDED="$(now_iso)"
     # The rail prints one result JSON object on stdout (possibly multi-line); take the LAST that parses.
@@ -2751,34 +2929,63 @@ resolve_next_engine() { # <from-runner> <from-model> <from-endpoint>
 }
 
 # The no_op re-dispatch pair (depth0-E, the operator's wording: 本機換 terra，terra 換本機).
-# A local implementer (qwen4-a3b on the local endpoint) that answers status=no_op has not
-# failed — it judged the work already done or refused it — and the rail already classified
-# why (no_op_kind, dispatch-hetero.sh:2190). Re-dispatching the SAME engine would just ask
-# the same question again, so the seat moves across the family boundary instead:
-# local -> terra (codex gpt-6.1-terra), terra -> the local seat.
-# The pair is LITERAL, not resolved: resolve-dispatch's implementer row IS this local seat
-# (its default answer names the very seat being replaced), so consulting the table would
-# either re-pick it or hand back an unrelated cloud seat the operator did not name. The
-# table stays the second-round ladder's business (resolve_next_engine above); this pair is
-# the no_op lane's own.
-NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
-NOOP_PAIR_LOCAL_RUNNER="cc-shim"
-NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+# A local implementer that answers status=no_op has not failed — it judged the work already
+# done or refused it — and the rail already classified why (no_op_kind, dispatch-hetero.sh:2190).
+# Re-dispatching the SAME engine would just ask the same question again, so the seat moves
+# across the family boundary instead: local -> terra (codex gpt-6.1-terra), terra -> the local
+# seat. The LOCAL side is read from the model table (model-pool.js local-seat, empty name =
+# the table's default seat); the literals below stand in ONLY when the table is unreadable
+# (builtin). The terra side stays literal: resolve-dispatch's implementer row IS the local
+# seat, so consulting the table for the terra side would hand back the seat being replaced.
+# The table stays the second-round ladder's business (resolve_next_engine above); this pair
+# is the no_op lane's own.
+# Read only when the local side is asked for: a model-table read asks fleet, and a run that
+# never takes the terra -> local retry has no reason to.
+noop_pair_read_local_seat() {
+  local NOOP_PAIR_LOCAL_LOOKUP _noop_seat_tag
+  NOOP_PAIR_LOCAL_LOOKUP="$(node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || NOOP_PAIR_LOCAL_LOOKUP="builtin"
+  case "$NOOP_PAIR_LOCAL_LOOKUP" in
+    none)
+      # Table readable but no local seat: the local side of the pair does not exist, and
+      # impl_noop_retry refuses a terra -> local retry (rc 1) instead of printing an empty seat.
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      ;;
+    table*)
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_MODEL=""
+      NOOP_PAIR_LOCAL_ENDPOINT=""
+      IFS=$'\t' read -r _noop_seat_tag NOOP_PAIR_LOCAL_MODEL NOOP_PAIR_LOCAL_ENDPOINT <<< "$NOOP_PAIR_LOCAL_LOOKUP"
+      ;;
+    *)
+      # 只在模型表讀不到時用
+      NOOP_PAIR_LOCAL_MODEL="qwen4-a3b"
+      NOOP_PAIR_LOCAL_RUNNER="cc-shim"
+      NOOP_PAIR_LOCAL_ENDPOINT="qwen4_35b_local"
+      ;;
+  esac
+}
 NOOP_PAIR_TERRA_RUNNER="codex"
 NOOP_PAIR_TERRA_MODEL="gpt-6.1-terra"
 
 # impl_noop_retry <rail-runner> <rail-model> — print "<runner>\t<model>[\t<endpoint>]" for
-# the no_op re-dispatch seat. Always prints a seat: the pair has two sides and either side
-# has a partner, so there is no "no next engine" case here (unlike the findings ladder).
-# The one-retry cap is enforced by the CALLER (NOOP_RETRIED), not here: a second no_op on
-# the partner seat must stay terminal impl_failed, and this function must not be the thing
-# that decides — the decision belongs to the dispatch loop that saw both no_ops.
+# the no_op re-dispatch seat. Prints a seat whenever the pair has one: the local -> terra
+# side always exists, and the terra -> local side prints ONLY when a local seat exists
+# (NOOP_PAIR_LOCAL_MODEL non-empty) — with no local seat at all it returns rc 1, and the
+# caller's `|| NOOP_NEXT=""` turns that into "no partner", not a bad seat. The one-retry
+# cap is enforced by the CALLER (NOOP_RETRIED), not here: a second no_op on the partner
+# seat must stay terminal impl_failed, and this function must not be the thing that
+# decides — the decision belongs to the dispatch loop that saw both no_ops.
 impl_noop_retry() { # <from-runner> <from-model>
   local from_runner="${1:-}" from_model="${2:-}"
   from_runner="$(printf '%s' "$from_runner" | tr '[:upper:]' '[:lower:]')"
   from_model="$(printf '%s' "$from_model" | tr '[:upper:]' '[:lower:]')"
   if [[ "${from_runner}:${from_model}" == "${NOOP_PAIR_TERRA_RUNNER}:${NOOP_PAIR_TERRA_MODEL}" ]]; then
-    # terra -> the local seat.
+    # terra -> the local seat. No local side (table reads no local seat): rc 1, never a
+    # seat with an empty model.
+    noop_pair_read_local_seat
+    [ -n "$NOOP_PAIR_LOCAL_MODEL" ] || return 1
     printf '%s\t%s\t%s' "$NOOP_PAIR_LOCAL_RUNNER" "$NOOP_PAIR_LOCAL_MODEL" "$NOOP_PAIR_LOCAL_ENDPOINT"
     return 0
   fi
@@ -2803,6 +3010,26 @@ escalate_finish() { # detail-json
   record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   finish "escalated" 3 "$1"
+}
+
+# clean_tip_ahead_of_base — print $BRANCH's tip when it holds commits $BASE lacks (the base may
+# have advanced since the branch was cut) and neither the attempt's worktree nor any holding
+# the branch has uncommitted work; rc 1 otherwise, including when git cannot say.
+clean_tip_ahead_of_base() {
+  local tip ahead held wt dirty
+  tip="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || return 1
+  git_t merge-base "$BASE" "$tip" >/dev/null 2>&1 || return 1
+  ahead="$(git_t rev-list --count "$BASE..$tip" 2>/dev/null)" || return 1
+  [ "$ahead" -gt 0 ] || return 1
+  held="$(git_t worktree list --porcelain 2>/dev/null \
+    | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b{print w}')" || return 1
+  while IFS= read -r wt; do
+    [ -n "$wt" ] && [ -d "$wt" ] || continue
+    dirty="$(timeout "$TIMEOUT_GIT" git -C "$wt" status --porcelain --untracked-files=all -- . \
+      ':(exclude).autopilot-worktree' ':(exclude).autopilot-worktree.lock' 2>/dev/null)" || return 1
+    [ -z "$dirty" ] || return 1
+  done <<<"$WORKTREE"$'\n'"$held"
+  printf '%s' "$tip"
 }
 
 retry_noop() { # active brief
@@ -2838,6 +3065,19 @@ retry_noop() { # active brief
   # retry cap requires to stay terminal impl_failed sailed on toward review/tests/merge.
   # Every round-1/round-2 ladder entry clears it before impl/retry (see the reset lines);
   # a flag that survives into the next round is the stale case this guards.
+  # A round-1 re-dispatch on a reused branch that answers already_equivalent while the branch
+  # already holds commits (an earlier attempt died after committing) has that tip as its
+  # delivery: review it now; asking the partner seat could only lose the commit.
+  local tip
+  if [ "$ROUNDS" -eq 1 ] && [ "$IMPL_REDISPATCH" -eq 1 ] && [ "$IMPL_STATUS" = "no_op" ] \
+      && [ "$NOOP_KIND" = "already_equivalent" ] && tip="$(clean_tip_ahead_of_base)"; then
+    IMPL_NOOP_EQUIVALENT=1
+    COMMIT="$tip"
+    completion_open_row "$COMMIT"
+    intake_comment "handin" "${tip:0:12}" "-" "-" "-" "-" "ticket" \
+      --detail "no_op kind=already_equivalent 分支已有提交，拿尖端進審查與合併"
+    return 0
+  fi
   if [ "$IMPL_PROCEEDS" -ne 1 ] && [ "$IMPL_STATUS" = "no_op" ] && [ "$NOOP_RETRIED" -eq 0 ]; then
     NOOP_KIND="${NOOP_KIND:-unclassified}"
     intake_comment "handin" "${HEAD_SHA12:--}" "-" "-" "-" "-" "ticket" \
@@ -2994,20 +3234,41 @@ fi
 
 # ---- --branch-only terminal: impl 成功（分支上有提交）即交分支結束 ----
 # 自動補位的約定（01MATKAC9X5G9PBB9PMWDXQ44C）：refill 自動入口只交分支 — 不審、不併、
-# 不推，不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
+# 不推（受影響測試在背景跑，結果另貼一則，見 lib/branch-test-report.js），不附交付收據、不寫「已合併」、不結單。終態 branch_delivered 帶分支名與提交 sha，
 # exit 0；單上留一則 [auto-refill] 註記。impl 沒成功（或成功但分支上沒有提交——no_op
 # already_equivalent 沒有新 commit）時不走這裡：終結與不加旗標時完全相同。
 if [ "$BRANCH_ONLY" -eq 1 ] && [ -n "${COMMIT:-}" ]; then
   TERMINAL_NOW="branch_delivered"
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  record_step "tests" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  # 只交分支也要跑受影響的測試並回報（report only：紅或沒驗到都照樣交分支、exit 0、不併）。
+  # The tests run DETACHED (trigger_branch_tests): this run holds the dispatch slot, a cold build
+  # does not belong inside it. So the step is "skipped" here and the result is its own comment.
+  # Pre-check the state dir and a write in it first: if the report cannot even start, the ticket
+  # would wait forever for a result comment — say 啟動不了 now, synchronously, instead of
+  # promising 結果下一則 that never arrives.
+  _bt_dir="${AUTOPILOT_BRANCH_TEST_STATE_DIR:-$HOME/.local/state/autopilot/branch-tests}"
+  if mkdir -p "$_bt_dir" 2>/dev/null && : >"$_bt_dir/.write-check" 2>/dev/null; then
+    rm -f "$_bt_dir/.write-check" 2>/dev/null
+    TESTS_LOG="$_bt_dir/${FLEET_TASK:-run}-${COMMIT:0:12}.log"
+    record_step "tests" "skipped" "$COMMIT" "$TESTS_LOG" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試另行在跑，結果下一則"
+  else
+    TESTS_LOG=""
+    record_step "tests" "skipped" "$COMMIT" "" "$(now_iso)" "$(now_iso)"
+    branch_delivered_comment "$BRANCH" "${COMMIT:0:7}" "沒驗到：測試回報啟動不了（狀態目錄不可寫）"
+  fi
   record_step "merge" "skipped" "" "" "$(now_iso)" "$(now_iso)"
-  branch_delivered_comment "$BRANCH" "${COMMIT:0:7}"
   write_state "branch_delivered" "$(node -e '
-    const [b, s] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s } }));
-  ' "$BRANCH" "$COMMIT")"
+    const [b, s, log] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ branch: b, commit: s, detail: { branch: b, commit: s }, branch_tests: { log, result: `${log}.result` } }));
+  ' "$BRANCH" "$COMMIT" "$TESTS_LOG")"
   cat "$STATE_TMP"
+  if [ -n "$TESTS_LOG" ]; then
+    trigger_branch_tests || true
+  fi
+  # Auto-review the delivered branch detached (01MB4VD4YYQT2SYS22A3ZNQSYR): after the
+  # terminal JSON is out, before the refill trigger; never changes this run's terminal.
+  trigger_auto_review_after_terminal || true
   trigger_refill_after_terminal || true
   exit 0
 fi
@@ -3779,6 +4040,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # on load).
   FIXCAP_SPENT_ROUND=""
   fixcap_spend review "${HEAD_SHA:-}"
+  IMPL_FIX_ROUND=1
   AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # This repair round's seat is now ridden too (same reasoning as the round-1 row above).
@@ -3976,17 +4238,17 @@ HEAD_SHA12="${HEAD_SHA:0:12}"
 # ---- step 3: affected suites ----
 # Custom test gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): a fleet or hangar target
 # repo carries its own gate instead of the autopilot affected-suites selection. When
-# TICKET_RUN_TEST_GATE_CMD is set non-empty, the tests step runs that trusted
+# TICKET_RUN_TEST_GATE_CMD is set, the tests step runs that trusted
 # space-split template (like REGATE_CMD) inside the run worktree — GATE_WORKTREE /
-# GATE_BASE in env, the worktree path as $1 — and its rc is authoritative: the
+# GATE_BASE in env, nothing appended to the command — and its rc is authoritative: the
 # --known-red deduction (which parses the affected-suites rc=<n> <path> contract)
 # never applies to its output. Preflight runs AFTER the run worktree exists:
 # a relative first word (e.g. ./deploy/gate-select.sh) resolves against the
 # run worktree, an absolute one against the filesystem, a bare one via
 # command -v; unresolved or empty finishes the run red before anything runs.
-if [ -n "${TICKET_RUN_TEST_GATE_CMD:-}" ]; then
+# Set-but-empty is a configured gate that runs nothing (red), not an unconfigured one.
+if [ -n "${TICKET_RUN_TEST_GATE_CMD+set}" ]; then
   TEST_GATE_ACTIVE=1
-  eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})"
 fi
 # Unit 3 (intent-first): the gate intent is journaled before the suites run, so a kill
 # mid-gate leaves the row carrying a gate intent with no receipt.
@@ -4033,6 +4295,16 @@ if [ -z "$RUN_WT" ]; then
   ' "$TESTS_LOG")"
 fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
+  # Expand the template only now: it may name $GATE_WORKTREE / $GATE_BASE. nounset is
+  # lifted so an unset name expands empty, and a broken template leaves GATE_ARGS empty —
+  # both end in test_gate_cmd_not_found below, never in the default suites.
+  GATE_WORKTREE="$RUN_WT"
+  GATE_BASE="$BASE"
+  GATE_ARGS=()
+  _gate_opts="$-"
+  set +u
+  eval "GATE_ARGS=(${TICKET_RUN_TEST_GATE_CMD})" 2>>"$TESTS_LOG" || GATE_ARGS=()
+  case "$_gate_opts" in *u*) set -u ;; esac
   # Preflight, now that the run worktree exists: a relative first word must
   # resolve inside it (the candidate's own tree, not the caller's checkout —
   # the gate runs with cwd=RUN_WT, so a caller-only relative path would only
@@ -4053,12 +4325,18 @@ if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
     ' "$TICKET_RUN_TEST_GATE_CMD")"
   fi
 fi
+# AUTOPILOT_MODS_REAL_CLAUDE (mods/lib/real-claude-env.sh) is passed through unchanged to the suites;
+# unset or empty keeps the sentinel claude (rc 97) behaviour.
+mods_real_claude="${AUTOPILOT_MODS_REAL_CLAUDE:-}"
+if [ -n "$mods_real_claude" ]; then
+  export AUTOPILOT_MODS_REAL_CLAUDE="$mods_real_claude"
+fi
 if [ "${TEST_GATE_ACTIVE:-0}" = 1 ]; then
   # Custom gate (Fleet-Task 01MAZZKQ19TJE061YNX5QVBPF2): trusted template from
   # TICKET_RUN_TEST_GATE_CMD, run inside the run worktree with GATE_WORKTREE /
-  # GATE_BASE in env and the worktree path as $1. The default suites gate never runs.
+  # GATE_BASE in env. The default suites gate never runs.
   ( cd "$RUN_WT" && GATE_WORKTREE="$RUN_WT" GATE_BASE="$BASE" \
-      timeout "$TIMEOUT_TESTS" "${GATE_ARGS[@]}" "$RUN_WT" ) >>"$TESTS_LOG" 2>&1
+      timeout "$TIMEOUT_TEST_GATE" "${GATE_ARGS[@]}" ) >>"$TESTS_LOG" 2>&1
 else
   ( cd "$RUN_WT" && timeout "$TIMEOUT_TESTS" node "$SUITES_SCRIPT" --root "$RUN_WT" --base "$BASE" --fast --run ) >>"$TESTS_LOG" 2>&1
 fi

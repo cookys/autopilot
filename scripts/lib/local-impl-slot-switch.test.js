@@ -7,6 +7,7 @@
 // Like local-impl-slot-pool.test.js this file runs without the isolate-self
 // re-exec: every child env is built from nothing (host endpoint keys dropped),
 // so nothing host-owned can leak into a run.
+require('./test-tmp').isolateTmp('liss-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

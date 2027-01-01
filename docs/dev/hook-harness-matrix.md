@@ -25,7 +25,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `dispatch-model-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `failure-escalation` | PostToolUse<br>未驗證 | — | — | — |
 | `fleet-task-now` | PreToolUse<br>未驗證 | — | — | — |
-| `knowledge-start` | SubagentStart<br>未驗證 | — | — | — |
+| `knowledge-start` | PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `lease-progress-emit` | PostToolUse, PostToolUseFailure, PreToolUse, SubagentStart<br>未驗證 | — | — | — |
 | `native-msg-flush` | PostToolUse<br>未驗證 | — | — | — |
 | `native-msg-record` | PostToolUse, Stop<br>未驗證 | — | — | — |
@@ -53,6 +53,7 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `subagent-budget` | PostToolUse, PreToolUse, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-fleet-task` | PostToolUse, SessionEnd, SessionStart, SubagentStop<br>未驗證 | — | — | — |
 | `subagent-refill` | PreToolUse, SubagentStart, SubagentStop<br>未驗證 | — | — | — |
+| `subagent-retire` | SubagentStop<br>未驗證 | — | — | — |
 | `task-boundary-clear` | PostToolUse, Stop<br>未驗證 | — | — | — |
 | `unmerged-ship-advisory` | Stop<br>未驗證 | — | — | — |
 | `version-drift-check` | SessionStart<br>未驗證 | — | — | — |

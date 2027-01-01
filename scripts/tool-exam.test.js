@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/test-tmp').isolateTmp('te-');
 
 const assert = require('assert');
 const fs = require('fs');

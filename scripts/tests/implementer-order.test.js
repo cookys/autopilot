@@ -1,4 +1,5 @@
 'use strict';
+require('../lib/test-tmp').isolateTmp('io-');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');

@@ -339,10 +339,12 @@ assert_file_absent "$TEST_TMP/l-agy-ceil/args.bin" "agy over-ceiling prompt neve
 # windows so the TERM lands inside deterministically; a mutated copy without the fallback (old
 # order) must stay red, i.e. leave the just-launched runner alive.
 kill_pids() { # KILL only integer arguments > 1: never `kill 0` (whole process group) on an empty record
-  local p
+  local p c
   for p in "$@"; do
     case "$p" in '' | *[!0-9]*) continue ;; esac
     [ "$p" -gt 1 ] 2>/dev/null || continue
+    # A recorded parent can be the user's systemd, and an unreadable name proves nothing: signal neither.
+    c="$(cat "/proc/$p/comm" 2>/dev/null)" || c=""; [ -n "$c" ] && [ "$c" != systemd ] || continue
     kill -KILL "$p" 2>/dev/null || true
   done
 }

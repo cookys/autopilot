@@ -711,7 +711,7 @@ mk_lock t-merged; rec run-t t-merged "$TEST_TMP/wt-t-merged" "$TK"
 # record match the very merge record the merged fixture created — the ticket judgement is per id.)
 TKU="01MA1SX5R37CNEKBH2T86BMMTA"
 TKU_OK=0
-printf '%s' "$TKU" | grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' && TKU_OK=1
+grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' <<<"$TKU" && TKU_OK=1
 [ "$TKU_OK" = 1 ] || fail "ticket: unmerged-fixture id is not a valid 26-char ULID"
 git -C "$SBX" log --branches --format=%B --grep="$TKU" | grep -q "$TKU" && fail "ticket: unmerged-fixture id must not appear in any commit message" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 mk_wt t-unmerged unintegrated
@@ -743,7 +743,7 @@ mk_lock t-norec
 # re-land IS bound to develop_sha) would release this worktree through the other fixture's landing.
 TKS="01MA1SX5R37CNEKBH2T86BMMTB"
 TKS_OK=0
-printf '%s' "$TKS" | grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' && TKS_OK=1
+grep -qE '^[0-9A-HJKMNP-TV-Z]{26}$' <<<"$TKS" && TKS_OK=1
 [ "$TKS_OK" = 1 ] || fail "ticket: sibling-fixture id is not a valid 26-char ULID"
 git -C "$SBX" log --branches --format=%B --grep="$TKS" | grep -q "$TKS" && fail "ticket: sibling-fixture id must not appear in any commit message" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 mk_wt_at_tip t-sib

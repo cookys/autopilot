@@ -776,21 +776,21 @@ PY
   GB_PLAIN_C="$(gb_norm_counts "$GB_PLAIN")"
   GB_SEC_C="$(gb_norm_counts "$GB_SEC")"
   assert_eq "$GB_SEC_C" "$GB_PLAIN_C" "seccomp record: syscall counts differ from the plain stop"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(mkdir|mkdirat) [1-9]' \
+  grep -Eq '^(mkdir|mkdirat) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: mkdir missing from the trace (list=$GB_TRACE)"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(rename|renameat|renameat2) [1-9]' \
+  grep -Eq '^(rename|renameat|renameat2) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: rename missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(symlink|symlinkat) [1-9]' \
+  grep -Eq '^(symlink|symlinkat) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: symlink missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(link|linkat) [1-9]' \
+  grep -Eq '^(link|linkat) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: link missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(unlink|unlinkat) [1-9]' \
+  grep -Eq '^(unlink|unlinkat) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: unlink missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^chdir [1-9]' \
+  grep -Eq '^chdir [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: chdir missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(open|openat|openat2|creat) [1-9]' \
+  grep -Eq '^(open|openat|openat2|creat) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: open missing"
-  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(clone|clone3|fork|vfork) [1-9]' \
+  grep -Eq '^(clone|clone3|fork|vfork) [1-9]' <<<"$GB_PLAIN_C" \
     || fail "seccomp record: spawn missing"
   fi
 fi
@@ -853,7 +853,7 @@ EOF
   local formal
   formal="$(grep -v -- '--seccomp-bpf' "$log" | head -n 1)"
   [ -n "$formal" ] || fail "seccomp fake $name: no formal strace argv in $log"
-  printf '%s\n' "$formal" | grep -q -- '--seccomp-bpf' && fail "seccomp fake $name: formal argv contains --seccomp-bpf: $formal"
+  grep -q -- '--seccomp-bpf' <<<"$formal" && fail "seccomp fake $name: formal argv contains --seccomp-bpf: $formal"
   # Byte-for-byte with the pre-seccomp prefix, aside from the mktemp -o path.
   local got
   got="$(printf '%s\n' "$formal" | sed -E 's/-o [^ ]+/-o LOG/; s/ -- .*/ --/')"

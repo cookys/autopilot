@@ -88,7 +88,7 @@
 #   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
 #   (2b) auto-refill delivers BRANCHES ONLY (01MATKAC9X5G9PBB9PMWDXQ44C): every automatic
 #   ticket-run call carries --branch-only, so the run ends terminal branch_delivered after
-#   impl — no review, no tests, no merge, no push, no close. A ticket whose last recorded
+#   impl (affected tests run for the report) — no review, no merge, no push, no close. A ticket whose last recorded
 #   run (the --out under the runs dir) ended branch_delivered is held from a fresh dispatch
 #   (reason `branch_delivered`); its next step is a land-branch continuation, not a re-dispatch.
 #   --manual dispatches the full pipeline as before and passes no --branch-only.
@@ -332,12 +332,15 @@ refill_optin_status_line() { # <status> <file>
 # fleet_show_row <id> — prints the parsed `fleet task show` row (object or
 # {task: object}) as one JSON object, or nothing when the read fails.
 fleet_show_row() {
-  timeout 20 "$FLEET" task show "$1" --json 2>/dev/null | node -e '
+  local raw="" fleet_rc=0
+  raw="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || fleet_rc=$?
+  printf '%s' "$raw" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");
       if (start === -1 || end <= start) process.exit(0);
       try { process.stdout.write(JSON.stringify(JSON.parse(s.slice(start, end + 1)))); } catch {}
-    });'
+    });' || return
+  return "$fleet_rc"  # a complete answer is still printed; the caller sees fleet's own exit code
 }
 
 # fleet_approvals_row <id> — prints {"status":"ok","approvals":[...]} or
@@ -373,42 +376,26 @@ fleet_approvals_row() {
 refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on stdin
   node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      const isPinned = process.argv[2] === "1";
       let rows;
       try {
         const j = JSON.parse(s);
-        if (isPinned) {
-          const row = j && j.task && typeof j.task === "object" ? j.task : j;
-          const r = row && typeof row === "object" ? row : {};
-          if (r.task_id === undefined && r.id === undefined && process.argv[3]) r.task_id = process.argv[3];
-          rows = [r];
-        } else {
-          if (!Array.isArray(j)) process.exit(65);
-          rows = j;
-        }
-      } catch { process.exit(isPinned ? 0 : 65); }
-      let isRefillOptedIn, readRefillOkList, refillOkFilePath;
+        if (!Array.isArray(j)) process.exit(65);
+        rows = j;
+      } catch { process.exit(65); }
+      let readRefillOkList, refillOkFilePath, countOptin;
       try {
-        ({ isRefillOptedIn, readRefillOkList, refillOkFilePath } = require(process.argv[1]));
-      } catch { process.exit(isPinned ? 0 : 1); }
+        ({ readRefillOkList, refillOkFilePath } = require(process.argv[1]));
+        ({ countOptin } = require(process.argv[4]));
+        if (typeof readRefillOkList !== "function" || typeof refillOkFilePath !== "function" || typeof countOptin !== "function") throw new Error("missing");
+      } catch { process.exit(1); }
       const listRes = readRefillOkList(refillOkFilePath());
-      const list = listRes.map;
-      let marked = 0, skipped = 0, unmarked = 0;
-      for (const r of rows) {
-        if (!r || typeof r !== "object") continue;
-        const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
-        if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
-        if (isRefillOptedIn(r, list) || require(process.argv[1]).refillMark(r, list) === "unmarked") marked++; else skipped++;
-        try { if (require(process.argv[1]).refillMark(r, list) === "unmarked") unmarked++; } catch {}
-      }
-      // Default-on (01MATKAC9X5G9PBB9PMWDXQ44C): unmarked rows are marked
-      // above; reaching here means every row is an explicit out / weird mark.
-      if (marked === 0) {
-        process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
+      const counts = countOptin(rows, listRes.map);
+      if (counts.marked === 0) {
+        process.stdout.write(counts.skipped + "\t" + (listRes.status || "ok"));
         process.exit(10);
       }
       process.exit(0);
-    });' "$REFILL_OPTIN_JS" "$1" "${2:-}"
+    });' "$REFILL_OPTIN_JS" "$1" "${2:-}" "$REFILL_ELIGIBILITY_JS"
 }
 
 refill_optin_prescan() {
@@ -1119,21 +1106,67 @@ resolve_engine() { # <engine-name>
   [ -n "$impl_runner" ] && [ -n "$impl_model" ]
 }
 
-# The local a3b engine identity refill's default path rides (scripts/lib/routing-table.json
-# implementer_engines qwen4-35b-a3b: model qwen4-a3b, runner cc-shim, endpoint qwen4_35b_local,
-# resolver `local: true`). The engine_unavailable retreat (below) fires ONLY when BOTH hold:
+# The model-table read behind the local-seat identity (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH):
+# ONE `model-pool.js local-seat` read (empty name = the table's default seat) per process.
+#   IMPL_POOL_SEAT_STATUS=table   the table is readable; IMPL_POOL_SEAT_MODEL is its default seat's model
+#   IMPL_POOL_SEAT_STATUS=none    the table is readable but carries no local seat at all
+#   IMPL_POOL_SEAT_STATUS=builtin the table is unreadable — every literal stays exactly as before
+IMPL_POOL_SEAT_STATUS=""
+IMPL_POOL_SEAT_MODEL=""
+IMPL_POOL_SEAT_READ=0
+impl_pool_read_seat_once() {
+  if [ "${IMPL_POOL_SEAT_READ:-0}" -eq 1 ]; then return 0; fi
+  IMPL_POOL_SEAT_READ=1
+  local out
+  out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat 2>/dev/null)" || out="builtin"
+  case "$out" in
+    builtin) IMPL_POOL_SEAT_STATUS="builtin"; IMPL_POOL_SEAT_MODEL="" ;;
+    none)    IMPL_POOL_SEAT_STATUS="none";    IMPL_POOL_SEAT_MODEL="" ;;
+    table*)  IMPL_POOL_SEAT_STATUS="table"
+             IMPL_POOL_SEAT_MODEL="$(printf '%s' "$out" | awk -F'\t' '{print $2}')" ;;
+    *)       IMPL_POOL_SEAT_STATUS="builtin"; IMPL_POOL_SEAT_MODEL="" ;;
+  esac
+}
+
+# The local a3b engine identity refill's default path rides. The engine_unavailable retreat
+# (below) fires ONLY when BOTH hold:
 #   - local execution: the resolver's own `local` flag is not false, and the runner is a local
 #     seat (cc-shim is the fleet's local shim runner; `local`/qwen are the resolver's local
 #     names). A remote runner is never this seat, whatever its model says.
-#   - the resolved A3B identity: the model is EXACTLY one of the engine's served identities.
+#   - the resolved local-seat identity: when the model table is READABLE, "that local seat" is
+#     the table's default seat (local-seat, empty name) or a name riding its row —
+#     `local-seat <impl_model>` must return a row whose model equals the default seat's model.
+#     A readable table with no local seat at all (none) is never this seat. When the table is
+#     UNREADABLE (builtin), the model is EXACTLY one of the engine's served identities below.
 #     A substring match (*a3b*) is too broad — an unrelated engine whose model name happens
 #     to carry a3b must never trigger a remote dispatch — and a bare local-runner match is too
 #     broad too — any cc-shim/local failure (qwen-local, glm) would retreat to the fallback chain.
 impl_is_local_a3b() {
   [ "${impl_local:-}" != "false" ] || return 1
-  case "${impl_model:-}" in
-    qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
-    *) return 1 ;;
+  impl_pool_read_seat_once
+  case "$IMPL_POOL_SEAT_STATUS" in
+    table)
+      [ -n "${impl_model:-}" ] || return 1
+      local seat_out seat_model
+      seat_out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat "${impl_model:-}" 2>/dev/null)" || seat_out="builtin"
+      seat_model=""
+      case "$seat_out" in
+        table*) seat_model="$(printf '%s' "$seat_out" | awk -F'\t' '{print $2}')" ;;
+      esac
+      [ -n "$seat_model" ] || return 1
+      [ "$(printf '%s' "$seat_model" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$IMPL_POOL_SEAT_MODEL" | tr '[:upper:]' '[:lower:]')" ] || return 1
+      ;;
+    none)
+      # Table readable, no local seat: nothing local to retreat from.
+      return 1
+      ;;
+    *)
+      # 只在模型表讀不到時用
+      case "${impl_model:-}" in
+        qwen4-a3b|Qwen4-35B-A3B|qwen4-35b) : ;;
+        *) return 1 ;;
+      esac
+      ;;
   esac
   case "${impl_runner:-}" in
     cc-shim|local|qwen|qwen4) : ;;
@@ -1187,6 +1220,12 @@ a3b_chain_key_alias() {
   esac
 }
 
+# impl_is_takeover_skip — the chain walk must not hand a never-started run back to the same seat
+# (resolve_takeover_engine sets TAKEOVER_SKIP; empty everywhere else).
+impl_is_takeover_skip() {
+  [ -n "${TAKEOVER_SKIP:-}" ] && [ "${impl_runner:-}/${impl_model:-}" = "$TAKEOVER_SKIP" ]
+}
+
 resolve_a3b_fallback() {
   local keys="" key="" chain_json="" alias_key="" tried=""
   chain_json="$(timeout 20 node "$SELF_DIR/lib/fallback-chain.js" 2>/dev/null)" || chain_json=""
@@ -1211,6 +1250,16 @@ resolve_a3b_fallback() {
     case "$key" in
       local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
     esac
+    # The literals above are chain keys and stay; on top of them, a key the model table
+    # resolves to a local row is a local seat too (skipped only when the table is readable).
+    impl_pool_read_seat_once
+    if [ "$IMPL_POOL_SEAT_STATUS" = "table" ]; then
+      local key_seat_out
+      key_seat_out="$(timeout 20 node "$SELF_DIR/lib/model-pool.js" local-seat "$key" 2>/dev/null)" || key_seat_out="builtin"
+      case "$key_seat_out" in
+        table*) continue ;;
+      esac
+    fi
     # Repo-allowlist families (deepseek via opencode, and any later peer) are skipped
     # off cookys/autopilot and cookys/fleet so the rest of the chain still runs.
     if ! timeout 10 node -e '
@@ -1233,14 +1282,14 @@ resolve_a3b_fallback() {
       continue
     fi
     case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac
-    if resolve_engine "$key" && ! impl_is_local_a3b; then
+    if resolve_engine "$key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
     # The key is a family the resolver does not serve as-is: retry it through the routing-table
     # engine key that actually exists (grok -> cursor, the grok-4.7-low seat). An unmapped key
     # (agy, glm) is retired as-is — no other alias is ever injected.
     if alias_key="$(a3b_chain_key_alias "$key")" && [ -n "$alias_key" ] \
-       && resolve_engine "$alias_key" && ! impl_is_local_a3b; then
+       && resolve_engine "$alias_key" && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
       return 0
     fi
   done <<< "$keys"
@@ -1250,7 +1299,7 @@ resolve_a3b_fallback() {
   case " $tried " in
     *" cursor "*) : ;; # already refused through the chain itself; no duplicate resolve
     *) tried="${tried:+$tried }cursor"
-       if resolve_engine cursor && ! impl_is_local_a3b; then
+       if resolve_engine cursor && ! impl_is_local_a3b && ! impl_is_takeover_skip; then
          return 0
        fi ;;
   esac
@@ -1593,36 +1642,6 @@ json_is_array() {
     });'
 }
 
-# Shared size_requires_plan / self_opened_recent verdict on a fleet task show JSON.
-# stdout: ok | size_requires_plan:<L|XL> | self_opened_recent:<n> | unreadable |
-#         defaults_unreadable | pick_skip_unreadable
-# PINNED_PICK_SKIP: queue PICK and pinned admission both call refill-pick-skip.js.
-refill_pick_skip_from_show() { # <show-json>
-  printf '%s' "$1" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
-      if (start === -1 || end <= start) { process.stdout.write("unreadable"); process.exit(0); }
-      let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.stdout.write("unreadable"); process.exit(0); }
-      const task = j && j.task && typeof j.task === "object" ? j.task : j;
-      if (!task || typeof task !== "object") { process.stdout.write("unreadable"); process.exit(0); }
-      let pick;
-      try {
-        pick = require(process.argv[1]);
-        if (typeof pick.refillPickSkip !== "function" || typeof pick.encodeSkip !== "function") throw new Error("missing");
-      } catch {
-        process.stdout.write("pick_skip_unreadable"); process.exit(0);
-      }
-      let mins = NaN;
-      try {
-        const defs = JSON.parse(require("fs").readFileSync(process.argv[3], "utf8"));
-        mins = Number(defs.self_opened_skip_minutes);
-      } catch {}
-      if (!Number.isFinite(mins) || mins < 0) { process.stdout.write("defaults_unreadable"); process.exit(0); }
-      const skip = pick.refillPickSkip(task, process.argv[2], mins);
-      process.stdout.write(skip ? pick.encodeSkip(skip) : "ok");
-    });' "$SELF_DIR/lib/refill-pick-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" 2>/dev/null
-}
-
 # ---- the water-level round (--target N, lane-pipe-cutover u1) ------------------------------------------
 # The queue-owner quota state machine's replacement, and the ONE admission path every auto-refill
 # entry takes: strict single shot (no resident mode, no watch, no sleep loop, no `--once`), one
@@ -1635,7 +1654,7 @@ refill_pick_skip_from_show() { # <show-json>
 # last-slot race honest: two entries racing for the seat's last slot serialize here, and the
 # spawned child re-checks its own ticket before it starts anything.
 # ---- early-exit pre-scan: no opted-in ticket anywhere → end before any scan ----
-# A pinned --task never prescans: it runs its own task show + refill_optin_gate
+# A pinned --task never prescans: it runs its own task show + pinned_verdict_run
 # (which refuses an unmarked pin non-zero). Manual (--task + --manual) never
 # prescans either. A prescan refusal (10) prints the no_refill_optin skip count
 # and does no census, worktree or git work; a queue read failure (3) is an
@@ -1679,100 +1698,56 @@ queue_row_for_id() {
     });' "$id" 2>/dev/null || true
 }
 
-# refill_optin_gate <id> <show-json-or-empty> — the opt-in /
-# approvals / live_service gate for ONE candidate that already passed the shared
-# verdict. Prints "ok" or the refusal reason; prints the stderr line itself.
-# Manual (--task + --manual) callers never reach here. The gate NEVER trusts
-# AUTOPILOT_REFILL_MARK: a parent's propagated decision is stale by the time a
-# spawned child runs, so the gate re-fetches the queue row itself
-# (queue_row_for_id) and re-reads the list, then decides from those current
-# reads alone. When the queue carries no row for the task, the show row is
-# judged instead (its refill_ok / list entry / live_service / default still
-# apply): a queue absence alone never refuses a pinned ticket. An unreadable
-# queue still fails closed. Never an env mark overriding a current
-# refill_ok:false or a current list `no`. The live_service refusal scans BOTH
-# rows (queue row and task show) for marked and unmarked tickets alike.
-# The opt-in list is read in node through refill-optin.js. An unreadable or
-# unparseable show row is refused as show_unreadable.
-refill_optin_gate() {
-  local id="$1" show_json="${2:-}"
-  local result status verdict
-  local gate_queue_row
-  gate_queue_row="$(queue_row_for_id "$id")"
-  result="$(printf '%s' "$show_json" | node -e '
+# pinned_verdict_run <id> <show-json-or-empty> <manual:0|1> — the pin's eligibility, judged by
+# pinnedEligibility (lib/dispatch-eligibility.js). stdout: "ok" or "<reason>\t<extra>".
+# Prints the refill: skip stderr line itself. rc != 0 = the verdict could not be evaluated.
+pinned_verdict_run() {
+  local id="$1" show_json="${2:-}" manual="$3" qrow=""
+  qrow="$(queue_row_for_id "$id")"
+  node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      let status = "ok", list = new Map(), mod;
+      let shownRaw = null;
+      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
+      if (start !== -1 && end > start) { try { shownRaw = JSON.parse(s.slice(start, end + 1)); } catch { shownRaw = null; } }
+      const elig = require(process.argv[1]);
+      if (typeof elig.pinnedEligibility !== "function") throw new Error("pinnedEligibility missing");
+      let selfOpenedSkipMinutes = NaN;
+      try { selfOpenedSkipMinutes = Number(JSON.parse(require("fs").readFileSync(process.argv[6], "utf8")).self_opened_skip_minutes); } catch {}
+      if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) { process.stdout.write("defaults_unreadable"); return; }
+      let queueRow = null; let queueUnreadable = false;
+      if (process.argv[2] === "__QUEUE_UNREADABLE__") {
+        queueUnreadable = true;
+      } else if (process.argv[2]) {
+        try { const qr = JSON.parse(process.argv[2]); if (qr && typeof qr === "object" && !Array.isArray(qr)) queueRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] }; } catch {}
+      }
+      if (shownRaw && typeof shownRaw === "object" && !shownRaw.task_id && !shownRaw.id) shownRaw.task_id = process.argv[3];
+      const om = require(process.argv[7]);
+      const lr = om.readRefillOkList(om.refillOkFilePath());
+      const manual = process.argv[4] === "1";
+      if (!manual) {
+        if (lr.status === "missing") process.stderr.write("refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped\n");
+        else if (lr.status === "unreadable") process.stderr.write("refill: refill-ok list unreadable; unmarked tickets skipped\n");
+        else if (lr.status === "bad_format") process.stderr.write(lr.held ? "refill: refill-ok list holds unmarked tickets on purpose (HOLD-UNMARKED); unmarked tickets skipped\n" : "refill: refill-ok list has malformed lines; unmarked tickets skipped\n");
+      }
+      const history = [];
       try {
-        mod = require(process.argv[1]);
-        const lr = mod.readRefillOkList(mod.refillOkFilePath());
-        status = lr.status || "ok";
-        list = lr.map;
-      } catch { process.stdout.write("unreadable\tshow_unreadable"); return; }
-      let row = null;
-      try { if (typeof mod.normalizeShowRow === "function") row = mod.normalizeShowRow(JSON.parse(s)); } catch {}
-      if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
-      let markRow = null;
-      if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
-        try {
-          const qr = JSON.parse(process.argv[2] || "");
-          if (qr && typeof qr === "object" && !Array.isArray(qr)) {
-            markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
-          }
-        } catch {}
-      }
-      if (!markRow) {
-        if (process.argv[2] === "__QUEUE_UNREADABLE__") {
-          // The queue could not be read at all: the marker cannot be
-          // established, so fail closed even when show says true.
-          process.stdout.write(status + "\tno_refill_optin"); return;
+        for (const line of require("fs").readFileSync(process.argv[9], "utf8").split("\n")) {
+          try { const r = JSON.parse(line); if (r && r.task === process.argv[3] && r.reason) history.push(r.reason); } catch {}
         }
-        // A readable queue carries no row for this task: fall back to the
-        // show row as the mark source instead of failing closed. The gate
-        // is a BLOCKING re-check only: a pinned ticket that was
-        // dispatchable before (queue absent) must not become a refusal.
-        // The show row is still judged in full below — its own
-        // refill_ok:false, a current list `no`, live_service and the
-        // unmarked default all apply; only a propagated
-        // AUTOPILOT_REFILL_MARK is never consulted.
-        markRow = { ...row, task_id: row.task_id || row.id || process.argv[3] };
+      } catch {}
+      const ctx = { refillSeat: process.argv[5], selfOpenedSkipMinutes, manual, repoRoot: process.argv[10] || "", queueUnreadable, history: history.slice(-2), optin: { list: lr.map, listStatus: lr.status || "ok" }, approvals: () => elig.readFleetApprovals(process.argv[8], process.argv[3]), waitShow: (q) => { try { const r = require("child_process").spawnSync(process.argv[8], ["task", "show", q.task_id, "--json"], { encoding: "utf8", timeout: 20000 }); if (!r || r.status !== 0) return null; const out = typeof r.stdout === "string" ? r.stdout : ""; if (!out.trim()) return null; const a = out.indexOf("{"); const b = out.lastIndexOf("}"); if (a === -1 || b <= a) return null; return JSON.parse(out.slice(a, b + 1)); } catch { return null; } } };
+      const v = elig.pinnedEligibility(shownRaw, queueRow, ctx);
+      if (v.ok) { process.stdout.write("ok"); return; }
+      if (v.reason !== "state_waiting" && v.reason !== "state_not_pickable" && v.reason !== "waiting_on") {
+        process.stderr.write(elig.formatSkipLine(process.argv[3], v) + "\n");
       }
-      let mark = "out";
-      try { mark = mod.refillMark(markRow, list); } catch {}
-      if (mod.shownRefillOkDenied(row) || mod.isAutoOpenDenied(markRow, row)) { process.stdout.write(status + "\tno_refill_optin"); return; }
-      const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
-      if (mark === "unmarked") {
-        // Default: cmd done_when + no wait + not live; a broken list
-        // suppresses the default. Live refusal keeps its own reason.
-        // Judged on queue row AND show row so a `cmd` condition carried only
-        // by either row still qualifies.
-        if (liveBoth()) { process.stdout.write(status + "\tlive_service"); return; }
-        let def = false;
-        try { def = mod.defaultRefillEligible(markRow, row, status); } catch {}
-        if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
-      } else if (mark !== "in") { process.stdout.write(status + "\tno_refill_optin"); return; }
-      // Marked (in): live_service on EITHER row refuses, marked or not.
-      process.stdout.write(status + "\t" + (liveBoth() ? "live_service" : "opted_in"));
-    });' "$REFILL_OPTIN_JS" "$gate_queue_row" "$id" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
-  status="${result%%$'\t'*}"
-  verdict="${result#*$'\t'}"
-  case "$status" in
-    missing) echo "refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped" >&2 ;;
-    unreadable) echo "refill: refill-ok list unreadable; unmarked tickets skipped" >&2 ;;
-    bad_format) echo "refill: refill-ok list has malformed lines; unmarked tickets skipped" >&2 ;;
-  esac
-  case "$verdict" in
-    show_unreadable|no_refill_optin|live_service)
-      echo "refill: skip task=$id reason=$verdict" >&2; printf '%s' "$verdict"; return 0 ;;
-    opted_in) : ;;
-    *) echo "refill: skip task=$id reason=show_unreadable" >&2; printf 'show_unreadable'; return 0 ;;
-  esac
-  # Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded
-  # approval is NOT a skip and an unreadable read is NOT a refusal — the gate
-  # is gone. The read is still taken (callers may record it) but its verdict
-  # never gates the ticket; the automatic refusals left are the ones above
-  # (no_refill_optin / live_service) and the show read.
-  fleet_approvals_row "$id" >/dev/null 2>&1 || true
-  printf 'ok'
+      let extra = "";
+      if (v.reason === "state_not_pickable") extra = v.state || "";
+      else if (v.reason === "size_requires_plan") extra = v.size || "";
+      else if (v.reason === "self_opened_recent") extra = v.ageMin || "";
+      else extra = v.detail || "";
+      process.stdout.write(v.reason + "\t" + extra);
+    });' "$REFILL_ELIGIBILITY_JS" "$qrow" "$id" "$manual" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REPO_ROOT" <<<"$show_json"
 }
 
 # A version that already completed or failed confirmed stays settled — the same
@@ -1834,34 +1809,15 @@ if [ -n "$TARGET" ]; then
     # round applies to the pin. size_requires_plan and self_opened_recent still run here: the
     # sweep admits on this round, so an L/XL or recent self-opened pin must not be reserved.
     target_show="$(timeout 20 "$FLEET" task show "$TASK_PIN" --json 2>/dev/null)" || target_show=""
-    target_skip="$(refill_pick_skip_from_show "$target_show")" || target_skip="unreadable"
-    case "$target_skip" in
-      ok)
-        # Opt-in / go-approval / live-service gate (automatic only — --target
-        # rounds are never --manual): an explicit mark propagated from
-        # eligibility wins (no queue re-fetch); otherwise the pin's show row
-        # decides opt-in via the queue row, the list is the fallback.
-        case "${AUTOPILOT_REFILL_MARK:-}" in "$TASK_PIN":*) _qr="" ;; *) _qr="$(queue_row_for_id "$TASK_PIN")" ;; esac
-        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$_qr" "${AUTOPILOT_REFILL_MARK:-}")"
-        if [ "$_optin_gate" = "ok" ]; then
-          target_candidates="$TASK_PIN"
-        else
-          target_reason="$_optin_gate"
-        fi
-        ;;
-      size_requires_plan:*)
-        echo "refill: skip task=$TASK_PIN reason=size_requires_plan size=${target_skip#size_requires_plan:}" >&2
-        target_reason="size_requires_plan"
-        ;;
-      self_opened_recent:*)
-        echo "refill: skip task=$TASK_PIN reason=self_opened_recent age_min=${target_skip#self_opened_recent:}" >&2
-        target_reason="self_opened_recent"
-        ;;
-      *)
-        echo "refill: skip task=$TASK_PIN reason=pick_skip_unreadable" >&2
-        target_reason="pick_skip_unreadable"
-        ;;
-    esac
+    _tv="$(pinned_verdict_run "$TASK_PIN" "$target_show" 0)" || _tv="unreadable"
+    if [ "$_tv" = "ok" ]; then target_candidates="$TASK_PIN"; else
+      case "${_tv%%$'\t'*}" in
+        unreadable|defaults_unreadable)
+          echo "refill: skip task=$TASK_PIN reason=pick_skip_unreadable" >&2
+          target_reason="pick_skip_unreadable" ;;
+        *) target_reason="${_tv%%$'\t'*}" ;;
+      esac
+    fi
   elif list_out="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
   elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
@@ -1932,7 +1888,7 @@ if [ -n "$TARGET" ]; then
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
         // readable, everything else is unreadable.
         const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+        const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1967,7 +1923,7 @@ if [ -n "$TARGET" ]; then
         // id<TAB>mark<TAB>revision: mark first (never empty on an ok verdict)
         // so an EMPTY revision cannot collapse into it under IFS=tab read.
         for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -2198,7 +2154,7 @@ if [ -n "$TARGET" ]; then
       # to the show row) when that fetch fails or omits the task.
       _cid_mark="$(printf '%s\n' "$target_marks" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
       AUTOPILOT_REFILL_MARK="${cid:+$cid:}$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
-        setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
+        setsid nohup env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID bash "$0" --seat "$SEAT" --task "$cid" --foreground \
         --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
       target_started_pid=$!
       disown 2>/dev/null || true
@@ -2266,71 +2222,21 @@ if [ -n "$TASK_PIN" ]; then
   # (fail closed, like a failed merged-check): dispatching a lease whose state cannot be read could
   # double-dispatch or ignore a typed wait the courier registered.
   pinned_json="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || pinned_json=""
-  # Automatic --task pins (adapter, spawned starts) pass the opt-in / go-approval /
-  # live-service gate; only --task + --manual skips it. The gate runs before the
-  # state verdict so an unmarked pin is refused with its own reason.
-  if [ "$MANUAL" -eq 0 ]; then
-    case "${AUTOPILOT_REFILL_MARK:-}" in "$pick_id":*) _pin_qr="" ;; *) _pin_qr="$(queue_row_for_id "$pick_id")" ;; esac
-    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$_pin_qr" "${AUTOPILOT_REFILL_MARK:-}")"
-    if [ "$_pin_gate" != "ok" ]; then
-      pinned_refusal "auto-refill refusal: reason=$_pin_gate"
-    fi
-  fi
-  pinned_verdict="$(printf '%s' "$pinned_json" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
-      if (start === -1 || end <= start) { process.stdout.write("unreadable"); process.exit(0); }
-      let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.stdout.write("unreadable"); process.exit(0); }
-      const task = j && j.task && typeof j.task === "object" ? j.task : j;
-      if (!task || typeof task !== "object") { process.stdout.write("unreadable"); process.exit(0); }
-      const state = String(task.state || "");
-      // open, queued, task_accepted and running are refillable in pinned mode: the hub parks
-      // freshly dispatched tickets in `queued`, and task_accepted/running are the seats OWN
-      // ticket — a seat whose courier accepted the ticket must be able to refill it itself
-      // (fleet 01MA5AK0K3HWX02JVDS3B8V4NF). A LIVE dispatch on a held-state ticket is still
-      // refused by the existing machinery downstream: the per-ticket digest claim refuses
-      // "per-ticket lock held elsewhere" (non-zero), the admission lease refuses "refill:
-      // blocked". The typed-wait check below is unchanged.
-      if (state !== "open" && state !== "queued" && state !== "task_accepted" && state !== "running") { process.stdout.write("state=" + (state || "unknown")); process.exit(0); }
-      try {
-        const { pinnedToOtherSeat } = require(process.argv[1]);
-        if (typeof pinnedToOtherSeat !== "function") throw new Error("dispatch-skip: pinnedToOtherSeat missing");
-        if (pinnedToOtherSeat(task, process.argv[2])) { process.stdout.write("pinned_to_other_seat"); process.exit(0); }
-      } catch {
-        // The seat guard must EVALUATE: a missing/unloadable module (or a broken one) is not an
-        // empty guard — an unavailable guard makes this pin undecidable, and the pin refuses
-        // (fail closed: never dispatch a ticket whose seat pinning cannot be read).
-        process.stdout.write("guard_unreadable"); process.exit(0);
-      }
-      const waiting = task.waiting_on;
-      const raw = waiting && typeof waiting === "object" ? waiting.raw : waiting;
-      if (raw !== null && raw !== undefined && String(raw).trim() !== "") { process.stdout.write("typed_wait"); process.exit(0); }
-      process.stdout.write("ok");
-    });' "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" 2>/dev/null)" || pinned_verdict="unreadable"
-  case "$pinned_verdict" in
+  _pv="$(pinned_verdict_run "$pick_id" "$pinned_json" "$MANUAL")" || _pv="guard_unreadable"
+  _pv_reason="${_pv%%$'\t'*}"; _pv_extra=""; case "$_pv" in *$'\t'*) _pv_extra="${_pv#*$'\t'}" ;; esac
+  case "$_pv_reason" in
     ok) : ;;
-    unreadable) pinned_refusal "state unreadable (fail closed)" ;;
-    guard_unreadable) pinned_refusal "seat guard (dispatch-skip.js) unavailable; pin eligibility undecidable (fail closed)" ;;
-    typed_wait) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
-    pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
-    *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
-  esac
-  # PINNED_PICK_SKIP: same size_requires_plan / self_opened_recent rules as queue PICK,
-  # read from the show row already fetched above. Refuse with the same reason= line.
-  pinned_skip="$(refill_pick_skip_from_show "$pinned_json")" || pinned_skip="unreadable"
-  case "$pinned_skip" in
-    ok) : ;;
-    size_requires_plan:*)
-      echo "refill: skip task=$pick_id reason=size_requires_plan size=${pinned_skip#size_requires_plan:}" >&2
-      pinned_refusal "size_requires_plan size=${pinned_skip#size_requires_plan:}"
-      ;;
-    self_opened_recent:*)
-      echo "refill: skip task=$pick_id reason=self_opened_recent age_min=${pinned_skip#self_opened_recent:}" >&2
-      pinned_refusal "self_opened_recent age_min=${pinned_skip#self_opened_recent:}"
-      ;;
+    show_unreadable)
+      if [ "$MANUAL" -eq 0 ]; then pinned_refusal "auto-refill refusal: reason=show_unreadable"; else pinned_refusal "state unreadable (fail closed)"; fi ;;
+    guard_unreadable|"") pinned_refusal "eligibility verdict (dispatch-eligibility.js) unavailable; pin eligibility undecidable (fail closed)" ;;
     defaults_unreadable) pinned_refusal "refill defaults unreadable; pin eligibility undecidable (fail closed)" ;;
-    pick_skip_unreadable) pinned_refusal "pick skip (refill-pick-skip.js) unavailable; pin eligibility undecidable (fail closed)" ;;
-    *) pinned_refusal "pick skip unreadable (fail closed)" ;;
+    state_waiting) pinned_refusal "state not dispatchable (state=waiting)" ;;
+    state_not_pickable) pinned_refusal "state not dispatchable (state=${_pv_extra:-unknown})" ;;
+    waiting_on) pinned_refusal "carries a typed wait (waiting_on non-empty); only open tickets without a wait are refillable" ;;
+    pinned_to_other_seat) pinned_refusal "pinned_to_other_seat" ;;
+    size_requires_plan) pinned_refusal "size_requires_plan size=$_pv_extra" ;;
+    self_opened_recent) pinned_refusal "self_opened_recent age_min=$_pv_extra" ;;
+    *) pinned_refusal "auto-refill refusal: reason=$_pv_reason" ;;
   esac
   # The "already in flight" gates get their OWN refusal reason on the pinned path (the relay
   # must see WHY the leased ticket was not dispatched — a generic merged-check refusal would
@@ -2450,7 +2356,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
     // readable, everything else is unreadable.
     const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+    const optinCtx = { refillSeat, selfOpenedSkipMinutes, repoRoot: process.argv[8] || "", optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
@@ -2476,7 +2382,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REPO_ROOT")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure
@@ -2600,7 +2506,8 @@ if [ "${classify_action:-}" = "candidate" ]; then
   else
     # No engine_req: the ticket body's 「引擎需求：…」 line, read from the ticket's OWN show row.
     # An unreadable body simply has no engine line and falls to the default seat.
-    engine_body="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null | node -e '
+    engine_raw="$(timeout 20 "$FLEET" task show "$pick_id" --json 2>/dev/null)" || engine_raw=""
+    engine_body="$(printf '%s' "$engine_raw" | node -e '
       let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
         let j; try { j = JSON.parse(s); } catch { process.exit(0); }
         if (!j || typeof j !== "object") process.exit(0);
@@ -2956,6 +2863,35 @@ mkdir -p "$out_dir" 2>/dev/null || { echo "dispatch-refill: cannot create runs d
 out_file="$out_dir/refill-$pick_id.json"
 rm -f "$out_file" || { echo "dispatch-refill: cannot clear old output: $out_file" >&2; exit 1; }
 
+# ---- 6-pre. start evidence + execution lease (Fleet-Task 01MB4S1SCQBH3ESQ6JVSNDS98N) -------------------
+# Switch AUTOPILOT_REFILL_START_LEASE (unset: on only in the fleet repo). On, ticket-run runs under
+# scripts/refill-start-supervise.js: it holds `fleet task exec-lease` while the run is in flight and,
+# when the engine never started (no evidence, old process confirmed stopped), hands the ticket to the
+# next seat of the fallback chain once. Off, both arrays stay empty and the argv below is unchanged.
+# A ticket that named its engine is never handed over.
+sup=()        # first attempt
+sup_retry=()  # the a3b retreat: lease only, no further hand-over
+start_supervisor="$SELF_DIR/refill-start-supervise.js"
+if [ -r "$start_supervisor" ] && node "$start_supervisor" enabled --repo-root "$REPO_ROOT"; then
+  sup_retry=(node "$start_supervisor" run --task "$pick_id" --seat "$SEAT" --repo-root "$REPO_ROOT"
+    --branch "$branch" --out "$out_file" --runs-dir "$out_dir" --fleet "$FLEET" --rotation-fd "$rotation_fd"
+    ${AUTOPILOT_REFILL_START_EVIDENCE_SECS:+--evidence-secs "$AUTOPILOT_REFILL_START_EVIDENCE_SECS"}
+    ${AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS:+--heartbeat-secs "$AUTOPILOT_REFILL_EXEC_HEARTBEAT_SECS"})
+  sup=("${sup_retry[@]}")
+  if [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ]; then
+    _o_runner="$impl_runner" _o_model="$impl_model" _o_endpoint="$impl_endpoint" _o_local="${impl_local:-}"
+    TAKEOVER_SKIP="$impl_runner/$impl_model"
+    if resolve_a3b_fallback; then
+      sup+=(--alt-runner "$impl_runner" --alt-model "$impl_model" ${impl_endpoint:+--alt-endpoint "$impl_endpoint"})
+    fi
+    TAKEOVER_SKIP=""
+    impl_runner="$_o_runner" impl_model="$_o_model" impl_endpoint="$_o_endpoint" impl_local="$_o_local"
+  fi
+  sup+=(--)
+  sup_retry+=(--)
+fi
+rm -f "$out_file.takeover"
+
 if [ "$FOREGROUND" -eq 1 ]; then
   # ---- 6a. foreground dispatch: run ticket-run in-process, wait for it, return its rc --------------
   # The courier-lease transfer layer (scripts/refill-adapter.sh) runs the whole leased ticket in the
@@ -3031,7 +2967,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
   lease_renew_pid=$!
   AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
     AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-    setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+    setsid env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -3046,12 +2982,12 @@ if [ "$FOREGROUND" -eq 1 ]; then
   # fires ONLY on the exact local a3b identity AND a structured engine_unavailable terminal field
   # of the run's --out. A named engine_req stays blocked; do not substitute.
   if [ "$fg_rc" -ne 0 ] && impl_is_local_a3b && [ -z "${REFILL_ENGINE_REQ:-}" ] && [ -z "${engine_name:-}" ] \
-     && out_engine_unavailable "$out_file"; then
+     && [ ! -e "$out_file.takeover" ] && out_engine_unavailable "$out_file"; then
     if resolve_a3b_fallback; then
       rm -f "$out_file"
       AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD="$rotation_fd" \
         AUTOPILOT_SESSION_MODE_DIR="$fg_mode_dir" \
-        setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+        setsid env -u CLAUDE_PID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID ${sup_retry[@]+"${sup_retry[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
         ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
@@ -3086,7 +3022,7 @@ wrapper_file="$(mktemp "$SCRATCH_ROOT/dispatch-refill-wrap-XXXXXX.sh")" || { rm 
 # baked as a literal into the generated wrapper, child-scoped — never exported here.
 bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"; echo "dispatch-refill: mktemp failed" >&2; exit 1; }
 {
-  printf '#!/usr/bin/env bash\nset -u\n'
+  printf '#!/usr/bin/env bash\nset -u\nunset CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID\n'
   # rc defaults to FAILURE before the trap is armed: the EXIT trap reads rc on every exit path,
   # including a signal that kills the wrapper mid-run (rc would be unset under set -u, and an
   # interrupted run must never be recorded as a success). The worker and renewal-loop pids are
@@ -3183,7 +3119,7 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   # kill and the lease outcome would never fire. Run ticket-run as a CHILD, record its pid, wait
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q AUTOPILOT_SESSION_MODE_DIR=%q' "$rotation_fd" "$bg_mode_dir"
-  printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
+  printf ' %q' setsid ${sup[@]+"${sup[@]}"} bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"}
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"

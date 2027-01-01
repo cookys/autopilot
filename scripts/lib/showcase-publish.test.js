@@ -12,16 +12,17 @@ const os = require('os');
 const path = require('path');
 
 const showcase = require('./showcase-publish');
+const { mkTestTmp } = require('./test-tmp');
 
 function fakeBin() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-publish-bin-'));
+  const dir = mkTestTmp('showcase-publish-bin-');
   const bin = path.join(dir, 'showcase-publish');
   fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   return bin;
 }
 
 function tempRepo() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'showcase-publish-test-'));
+  return mkTestTmp('showcase-publish-test-');
 }
 
 test('no showcase/ change -> skipped, publisher never called', () => {

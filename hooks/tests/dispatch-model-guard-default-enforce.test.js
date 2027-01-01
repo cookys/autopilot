@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+require('../../scripts/lib/test-tmp').isolateTmp('dmgde-');
 process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 'use strict';
 

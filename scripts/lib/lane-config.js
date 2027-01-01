@@ -229,7 +229,7 @@ function validateConfig(raw) {
           }
         }
       }
-      effectiveTimeouts[key] = { ...(timeouts || { wall: 1200, idle: 300, hard: 14400, closeout: 600 }) };
+      effectiveTimeouts[key] = { ...(timeouts || { wall: 1200, idle: 300, hard: 14400, closeout: 10800 }) };
       if (eng.timeouts) {
         for (const [k, v] of Object.entries(eng.timeouts)) {
           if (TALLOW.has(k)) effectiveTimeouts[key][k] = parseDuration(v);
@@ -318,7 +318,7 @@ function validateConfig(raw) {
       wall: (timeouts && timeouts.wall) || 1200,
       idle: (timeouts && timeouts.idle) || 300,
       hard: (timeouts && timeouts.hard) || 14400,
-      closeout: (timeouts && timeouts.closeout) || 600,
+      closeout: (timeouts && timeouts.closeout) || 10800,
     },
     engines: {},
   };
@@ -337,6 +337,9 @@ function validateConfig(raw) {
       max_parallel: eng.max_parallel ?? 1,
       stagger_ms: eng.stagger_ms ?? 0,
       fallback: eng.fallback ? [...eng.fallback] : [],
+      // `fallback: []` is the seat's "no fallback"; an absent key lets the launcher
+      // add its one default swap for a dead engine.
+      fallback_set: 'fallback' in eng,
       model_by_size: eng.model_by_size ? { ...eng.model_by_size } : null,
       // Global + engine override resolution; a --profile overlay is merged on
       // top by resolveEngineTimeouts().

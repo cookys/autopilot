@@ -43,7 +43,8 @@ install_cli_sentinels
 # clean it up, then hand back to the standard TEST_TMP cleanup.
 cleanup_mu_private() {
   if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then
-    case "${TMPDIR:-}" in "$MU_PRIVATE_BASE"/mu-tmp-*) rm -rf "$TMPDIR" 2>/dev/null || true ;; esac
+    # $TMPDIR was re-pointed by lib.sh since; remove the directory this file made.
+    case "${MU_TMPDIR:-}" in "$MU_PRIVATE_BASE"/mu-tmp-*) rm -rf "$MU_TMPDIR" 2>/dev/null || true ;; esac
   fi
   cleanup_test_tmp
 }

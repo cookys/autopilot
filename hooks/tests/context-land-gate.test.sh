@@ -105,6 +105,7 @@ rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 has "$err" '/handoff' && has "$err" 'references/knowledge-routing.md' && has "$err" "$HANDOFF" && ok "T2 message: land checklist with routing doc and handoff path" || bad "T2 message lacks checklist: $err"
 has "$err" 'BACKUP' && bad "T2 message still has the old backup wording" || ok "T2 message has no old backup wording"
 has "$err" '交接寫完就結束這一輪，清對話會自動送' && ok "T2 message tells the model to end the turn after the handoff" || bad "T2 message lacks end-the-turn sentence: $err"
+has "$err" '清完對話先收在途單，再補單' && ok "T2 message tells the model to sweep in-flight tickets before adding new ones" || bad "T2 message lacks sweep-in-flight sentence: $err"
 
 # (p) handoff written but the turn is still running: the next PostToolUse reminds once (exit 0, no block); a second one stays silent
 reset; use_context 160000; fire >/dev/null; write_handoff
@@ -137,7 +138,7 @@ stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 stop >/dev/null; e3="$(cat "$TMP/stop.err")"
 stop >/dev/null; e4="$(cat "$TMP/stop.err")"
-printf '%s' "$e1" | grep -q '已觸發' && ok "(c) first stop prompts" || bad "(c) first stop silent: [$e1]"
+grep -q '已觸發' <<<"$e1" && ok "(c) first stop prompts" || bad "(c) first stop silent: [$e1]"
 [ -z "$e2" ] && [ -z "$e3" ] && [ -z "$e4" ] && ok "(c) second and later stops stay silent" || bad "(c) later stops spoke: [$e2] [$e3] [$e4]"
 
 # (c2) same threshold, second fire in the same session: the Stop prompt is NOT repeated
@@ -147,7 +148,7 @@ stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 use_context 160000; fire >/dev/null   # a second fire of the SAME tier in the same session
 stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 stop >/dev/null; e3="$(cat "$TMP/stop.err")"
-printf '%s' "$e1" | grep -q '已觸發' && [ -z "$e2" ] && [ -z "$e3" ] && ok "(c2) same tier re-fires: no second prompt" || bad "(c2) [$e1] [$e2] [$e3]"
+grep -q '已觸發' <<<"$e1" && [ -z "$e2" ] && [ -z "$e3" ] && ok "(c2) same tier re-fires: no second prompt" || bad "(c2) [$e1] [$e2] [$e3]"
 
 # (d) T3 repeats the flow after a T2 handoff
 reset; use_context 160000; fire >/dev/null
@@ -158,7 +159,7 @@ rc="$(fire)"; err="$(cat "$TMP/fire.err")"
 has "$err" 'T3' && ok "(d) T3 fires at 70% of the 1M window" || bad "(d) no T3 (rc=$rc): $err"
 undelivered T3
 stop >/dev/null; out="$(cat "$TMP/stop.err")"
-printf '%s' "$out" | grep -q 'T3' && printf '%s' "$out" | grep -q '已觸發' && ok "(d) T3 fired after a T2 handoff: Stop prompts again (new tier)" || bad "(d) expected a T3 prompt, got: $out"
+grep -q 'T3' <<<"$out" && grep -q '已觸發' <<<"$out" && ok "(d) T3 fired after a T2 handoff: Stop prompts again (new tier)" || bad "(d) expected a T3 prompt, got: $out"
 node -e 'const t=Date.now()/1000+120;require("fs").utimesSync(process.argv[1],t,t)' "$HANDOFF"
 out="$(stop)"
 [ -z "$out" ] && ok "(d) T3 handoff landed: silent, no restart line" || bad "(d) T3 landed was not silent: $out"
@@ -288,7 +289,7 @@ reset; rm -f "$TMP/home/.autopilot/config.json"; use_context 160000; fire >/dev/
 FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; e1="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; e3="$(cat "$TMP/stop.err")"
-printf '%s' "$e1" | grep -q '已觸發' && [ -z "$e2" ] && [ -z "$e3" ] && ok "(k1) PM seat default: one prompt, later stops silent" || bad "(k1) [$e1] [$e2] [$e3]"
+grep -q '已觸發' <<<"$e1" && [ -z "$e2" ] && [ -z "$e3" ] && ok "(k1) PM seat default: one prompt, later stops silent" || bad "(k1) [$e1] [$e2] [$e3]"
 
 reset; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"t2_hard_block":true}}\n' > "$TMP/home/.autopilot/config.json"
@@ -297,13 +298,13 @@ FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; h1="$(cat "$TMP/stop.e
 FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; h2="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="user/testhost/pm--claude" stop >/dev/null; h3="$(cat "$TMP/stop.err")"
 rm -f "$TMP/home/.autopilot/config.json"
-printf '%s' "$h1" | grep -q '已觸發' && [ -z "$h2" ] && [ -z "$h3" ] && ok "(k2) t2_hard_block:true no longer blocks: one prompt, then silent" || bad "(k2) [$h1] [$h2] [$h3]"
+grep -q '已觸發' <<<"$h1" && [ -z "$h2" ] && [ -z "$h3" ] && ok "(k2) t2_hard_block:true no longer blocks: one prompt, then silent" || bad "(k2) [$h1] [$h2] [$h3]"
 
 # (l) seat store gate: content, not mtime. The legacy file at a fresh mtime does not count for a fleet seat.
 PMA="user/testhost/pm--claude"
 reset; use_context 160000; fire >/dev/null; write_handoff; undelivered   # legacy file only, no note
 FLEET_ADDRESS="$PMA" stop >/dev/null; e1="$(cat "$TMP/stop.err")"
-printf '%s' "$e1" | grep -q '已觸發' && printf '%s' "$e1" | grep -q 'handoff-note.js' && ok "(l1) fleet seat with only a fresh legacy file: prompted, told to use handoff-note" || bad "(l1) $e1"
+grep -q '已觸發' <<<"$e1" && grep -q 'handoff-note.js' <<<"$e1" && ok "(l1) fleet seat with only a fresh legacy file: prompted, told to use handoff-note" || bad "(l1) $e1"
 # (l2) prompted once -> every later stop silent (the give-up handoff-write ladder is gone)
 FLEET_ADDRESS="$PMA" stop >/dev/null; e2="$(cat "$TMP/stop.err")"
 FLEET_ADDRESS="$PMA" stop >/dev/null; e3="$(cat "$TMP/stop.err")"
@@ -316,14 +317,14 @@ n="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf
 reset; use_context 160000; fire >/dev/null; write_note pm--claude; undelivered
 node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger precompact --cwd "$PROJ" >/dev/null 2>&1
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
-printf '%s' "$e" | grep -q 'carried' && ok "(l3) carried-over section does not satisfy the gate: prompted" || bad "(l3) $e"
+grep -q 'carried' <<<"$e" && ok "(l3) carried-over section does not satisfy the gate: prompted" || bad "(l3) $e"
 # (l4) open work changed after the note: the note is stale
 reset; use_context 160000; fire >/dev/null; undelivered
 printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H8 working x\n' > "$QUIET_RESUME"; write_note pm--claude
 printf 'IN_FLIGHT (1)\n  01M8Q7AVS0DF2PRNWNXBK7J5H9 working y\n' > "$QUIET_RESUME"
 node "$REPO_ROOT/scripts/handoff-write.js" --seat pm--claude --role pm --trigger manual --cwd "$PROJ" >/dev/null 2>&1
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
-printf '%s' "$e" | grep -q 'open work changed' && ok "(l4) open_ids changed after the note: prompted" || bad "(l4) $e"
+grep -q 'open work changed' <<<"$e" && ok "(l4) open_ids changed after the note: prompted" || bad "(l4) $e"
 write_note pm--claude "換了一張在途單，交接已跟著更新"
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
 [ -z "$e" ] && ok "(l4) fresh note after the change: gate passes silently" || bad "(l4) $e"
@@ -397,7 +398,7 @@ rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 # (o) store freshness: an old valid store note does not land a newer fire (one canonical handoff = the store)
 reset; use_context 160000; write_note pm--claude "舊交接"; sleep 1.1; fire >/dev/null; write_handoff; undelivered   # old note, then fire, then only the session file
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
-printf '%s' "$e" | grep -q '比這次' && printf '%s' "$e" | grep -q 'handoff-note.js' && ! printf '%s' "$e" | grep -q "$(note_path pm--claude)" && ok "(o1) old store note + fire after it + only session file: prompted, no old path printed" || bad "(o1) $e"
+grep -q '比這次' <<<"$e" && grep -q 'handoff-note.js' <<<"$e" && ! grep -q "$(note_path pm--claude)" <<<"$e" && ok "(o1) old store note + fire after it + only session file: prompted, no old path printed" || bad "(o1) $e"
 write_note pm--claude "新交接"
 FLEET_ADDRESS="$PMA" stop >/dev/null; e="$(cat "$TMP/stop.err")"
 [ -z "$e" ] && ok "(o2) fresh store note after the fire: silent, no 接續 line" || bad "(o2) $e"

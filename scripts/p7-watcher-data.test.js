@@ -23,6 +23,7 @@ const { createResiduePublisher, buildResidueFact } = require('../src/status/resi
 const { loadResidueConfig } = require('./lib/residue-config.js');
 const { sumTodayTierSpend, createTierSpendReader, loadCostFuseConfig } = require('./lib/brain-spend');
 const { validateJsonSchema } = require('./validate-json-schema.js');
+const { mkTestTmp } = require('./lib/test-tmp');
 const schemaOf = (n) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'schemas', n), 'utf8'));
 
 // repo-residue-sweep keeps a worktree with activity in the last 24h out of every removal path (33b4a07a3); the residue fixtures here are all
@@ -41,8 +42,8 @@ function git(cwd, ...a) {
 }
 
 function mk() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'p7d-'));
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'autopilot-test-p7d-'));
+  const base = mkTestTmp('p7d-');
+  const live = mkTestTmp('autopilot-test-p7d-', '/dev/shm');
   fs.chmodSync(live, 0o700);
   const repo = path.join(base, 'repo');
   fs.mkdirSync(repo);
@@ -1292,7 +1293,7 @@ test('C spend history: no costs file (null spend) adds no sample and creates no 
 });
 
 test('C spend history: samples older than 48 hours are dropped, the rest kept in order; the count is capped; the write leaves no tmp file', () => {
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'autopilot-test-sh-'));
+  const live = mkTestTmp('autopilot-test-sh-', '/dev/shm');
   try {
     const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', t); fs.renameSync(f + '.tmp', f); };
     const pub = createSpendHistoryPublisher({ live, writeAtomic });
@@ -1312,7 +1313,7 @@ test('C spend history: samples older than 48 hours are dropped, the rest kept in
 });
 
 test('C spend history: a history above MAX_SAMPLES is cut to the newest MAX_SAMPLES on the next write', () => {
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'autopilot-test-shcap-'));
+  const live = mkTestTmp('autopilot-test-shcap-', '/dev/shm');
   try {
     const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
     const pub = createSpendHistoryPublisher({ live, writeAtomic });
@@ -1331,7 +1332,7 @@ test('C spend history: a history above MAX_SAMPLES is cut to the newest MAX_SAMP
 });
 
 test('C spend history: a last sample dated more than 15 minutes in the future is stale: dropped, and sampling resumes', () => {
-  const live = fs.mkdtempSync(path.join('/dev/shm', 'autopilot-test-shfut-'));
+  const live = mkTestTmp('autopilot-test-shfut-', '/dev/shm');
   try {
     const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
     const pub = createSpendHistoryPublisher({ live, writeAtomic });

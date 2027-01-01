@@ -14,6 +14,7 @@
 // (hooks/state-checkpoint-lib.js EMPTY_THINKING): a `<thinking></thinking>` wrapper with no text is dropped
 // from the tail. Its negative control reverts that filter and checks the checkpoint file's tail.
 // Sandbox HOME, mktemp dirs, never the live state.
+require('../../scripts/lib/test-tmp').isolateTmp('ssc2-');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

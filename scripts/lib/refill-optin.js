@@ -70,7 +70,9 @@ const HETERO_OFFLOAD_TITLE_RE = /^\s*hetero[\s_-]+offload\b/i
 const TEST_TICKET_NO_WORK = String.raw`(?:不用做|不需做|不需要做|不要做|請勿做|勿做)`
 const TEST_TICKET_MARK = String.raw`測試[單票]\s*[，,、；;]?\s*${TEST_TICKET_NO_WORK}`
 const TEST_TICKET_BRACKETED = String.raw`(?:（${TEST_TICKET_MARK}）|\(${TEST_TICKET_MARK}\)|【${TEST_TICKET_MARK}】|\[${TEST_TICKET_MARK}\])`
-const TEST_TICKET_TITLE_RE = new RegExp(String.raw`^(?:\[title:\s*)?(?:${TEST_TICKET_BRACKETED}|.*${TEST_TICKET_BRACKETED}\s*\]?\s*$|測試[單票][ \t]*[，,、；;][ \t]*${TEST_TICKET_NO_WORK}(?:\s*。?\s*\]?\s*$))`)
+// The wrapper `]` is accepted only when the `[title: ` prefix opened it.
+const testTicketShapes = (close) => String.raw`(?:${TEST_TICKET_BRACKETED}|.*${TEST_TICKET_BRACKETED}\s*${close}$|測試[單票][ \t]*[，,、；;][ \t]*${TEST_TICKET_NO_WORK}\s*。?\s*${close}$)`
+const TEST_TICKET_TITLE_RE = new RegExp(String.raw`^(?:\[title:\s*${testTicketShapes(String.raw`\]?\s*`)}|(?!\[title:)${testTicketShapes('')})`)
 
 // Whether a row opts in. `list` is the parsed list map (id -> 'yes'|'no'|undefined)
 // or null when the list could not be read / is absent. Returns true only on a

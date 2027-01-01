@@ -401,3 +401,9 @@ test('humanOnlyKind: a title that only mentions testing stays pickable', () => {
   assert.equal(humanOnlyKind({ title: '這張不用做測試' }), null)
   assert.equal(humanOnlyKind({ title: '補測試', body: '（測試單，不用做）' }), null, 'the body is never consulted')
 })
+
+test('humanOnlyKind: a trailing ] without the [title: wrapper is not a test-ticket marker', () => {
+  assert.equal(humanOnlyKind({ title: '測試單，不用做]' }), null)
+  assert.equal(humanOnlyKind({ title: '讀回（測試單，不用做）]' }), null)
+  assert.equal(humanOnlyKind({ title: '[title: 測試單，不用做]' }), 'test_ticket_title')
+})

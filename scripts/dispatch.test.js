@@ -666,6 +666,14 @@ test('--help names the brief requirements and lists each engine once', t => {
   const names = line.slice('可用引擎：'.length).split('、');
   assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
 });
+// First-time users cannot infer the defaults, the invocation shape, or what counts as delivered.
+test('--help states the repo/base defaults, the example, and the committed-only meaning', t => {
+  const r = spawnSync(process.execPath, [entry, '--help'], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /不給 --repo 就用目前目錄所在的 repo/);
+  assert.match(r.stdout, /範例：/);
+  assert.match(r.stdout, /status 是 committed 才算交件/);
+});
 // A cloud-stopped engine stays in the list (marked, last) and the entry never switches to it by itself.
 test('a cloud-stopped engine is marked in the list and is never an automatic choice', t => {
   const f = fixture(t, ['engine_unavailable', 'committed']);

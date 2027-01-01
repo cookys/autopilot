@@ -31,6 +31,13 @@
 // no untracked credential-named files, all tips present on a live-checked
 // remote, no process using the path, no external borrower/reference, and
 // idle past --min-idle-min. See the checks in order in evaluate().
+// A bare repo (test-local remote: HEAD + objects/ + refs/, no work tree)
+// runs the same chain; two checks have no referent for it and are skipped:
+// clean tree (no work tree or index — git status refuses to run) and remote
+// containment (a leaf remote has no origin of its own). A worktree
+// registered in it (worktrees/), state files, dangerous config,
+// credential-named files, a using process, a borrower/reference, or a young
+// mtime still keep it.
 //
 // --remote-dir (tests only): an origin located under a --remote-dir is
 // treated as the true remote directly (ls-remote against it), instead of
@@ -506,6 +513,9 @@ function checkConfig(cand) {
 }
 
 function checkClean(cand) {
+  // A bare repo has no work tree and no index: nothing can be dirty or
+  // untracked, and git status refuses to run outside a work tree (rc 128).
+  if (cand.type === 'bare') return { ok: true };
   const r = runGit(['status', '--porcelain=v1', '-z', '-uall', '--ignored=matching', '--ignore-submodules=none'], cand.path);
   if (!r.ok) return { ok: false, reason: 'unknown:status' };
   const parts = r.stdout.split('\0');
@@ -906,8 +916,14 @@ function checkBorrowed(cand, borrowScan) {
 // ---------- evaluate one candidate ----------
 function evaluate(cand, ctx) {
   const keep = (reason) => ({ verdict: 'keep', reason });
-  if (cand.type === 'bare') return { ...keep('bare'), head: null, remote: null };
   if (cand.type === 'other') return { ...keep(cand.reason || 'unrecognized'), head: null, remote: null };
+  // A bare repo nested inside another candidate is kept: the outer candidate
+  // is what is being judged and the inner bare is part of it (salvaged data),
+  // so it must not be removed while the outer stays.
+  if (cand.type === 'bare') {
+    const parent = (ctx.candidates || []).find((o) => o !== cand && o.path !== cand.path && inside(o.path, cand.path));
+    if (parent) return { ...keep('nested-inside'), head: null, remote: null };
+  }
   let r;
   r = checkPathSafety(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   r = checkDenylist(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
@@ -918,17 +934,24 @@ function evaluate(cand, ctx) {
   r = checkConfig(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   r = checkClean(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
   r = checkCredentials(cand); if (!r.ok) return { ...keep(r.reason), head: null, remote: null };
-  // remote (9)
-  const resolved = resolveRemote(cand, ctx.remoteDirs);
-  if (resolved.kind === 'no-origin') return { ...keep('no-origin'), head: headSha(cand), remote: null };
-  if (resolved.kind === 'no-network-remote') return { ...keep('no-network-remote'), head: headSha(cand), remote: null };
-  if (resolved.kind === 'unknown') return { ...keep('unknown:' + resolved.check), head: headSha(cand), remote: null };
-  r = checkRemoteContainment(cand, resolved.url);
-  if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
-  r = checkInUse(cand); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
-  r = checkBorrowed(cand, ctx.borrowScan); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
-  r = checkIdle(cand, ctx.minIdleMin); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
-  return { verdict: 'delete', reason: 'eligible', head: headSha(cand), remote: resolved.url };
+  // remote (9): a bare repo is the remote itself (a test-local origin) — it
+  // has no origin of its own and nothing external to prove its tips against,
+  // so remote containment does not apply to it. Every other check still must
+  // pass (worktree-registered, in-use, borrowed, idle, ...).
+  let remote = null;
+  if (cand.type !== 'bare') {
+    const resolved = resolveRemote(cand, ctx.remoteDirs);
+    if (resolved.kind === 'no-origin') return { ...keep('no-origin'), head: headSha(cand), remote: null };
+    if (resolved.kind === 'no-network-remote') return { ...keep('no-network-remote'), head: headSha(cand), remote: null };
+    if (resolved.kind === 'unknown') return { ...keep('unknown:' + resolved.check), head: headSha(cand), remote: null };
+    r = checkRemoteContainment(cand, resolved.url);
+    if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote: resolved.url };
+    remote = resolved.url;
+  }
+  r = checkInUse(cand); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
+  r = checkBorrowed(cand, ctx.borrowScan); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
+  r = checkIdle(cand, ctx.minIdleMin); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
+  return { verdict: 'delete', reason: 'eligible', head: headSha(cand), remote };
 }
 
 function appendJsonl(file, obj) {
@@ -981,7 +1004,7 @@ function main() {
   };
   const candidates = incremental ? found.filter((c) => inWindow(c.path)) : found;
 
-  const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null };
+  const ctx = { remoteDirs: opts.remoteDirs, minIdleMin: opts.minIdleMin, borrowScan: null, candidates: found };
   let borrowScan;
   if (incremental) {
     // Borrower scan is minutes long; incremental mode never runs it.
@@ -994,7 +1017,7 @@ function main() {
 
   const results = [];
   for (const cand of candidates) {
-    const err = cand.type !== 'bare' && cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
+    const err = cand.type !== 'other' ? scanErrorFor(cand, scanErrors) : null;
     let ev = err
       ? { verdict: 'keep', reason: 'scan-error', blockedBy: err.path, head: null, remote: null }
       : evaluate(cand, ctx);

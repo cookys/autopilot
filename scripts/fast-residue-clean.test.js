@@ -713,6 +713,83 @@ function lockDirs(t) {
   return (dir) => { fs.mkdirSync(dir, { recursive: true }); dirs.push(dir); fs.chmodSync(dir, 0o000); };
 }
 
+// --- test-local bare repos (01MB2KGMFGYM697YT6RDBG1SCQ) ---
+// A bare repo (HEAD + objects/ + refs/, no work tree) is a leaf test remote.
+// It is judged by the same gate chain as a clone, except the checks that have
+// no referent for it: clean work tree (it has none) and remote containment
+// (it IS the remote). Age and reference rules still keep it.
+function makeStaleBare(base, name) {
+  const bare = path.join(base.scanRoot, name);
+  git(['init', '--bare', '-b', 'main', bare], base.base);
+  // Give it real content. The seed lives outside the scan root, so only the
+  // bare is a candidate.
+  git(['remote', 'add', 'testorigin', bare], base.seed);
+  git(['push', 'testorigin', 'main'], base.seed);
+  return bare;
+}
+
+test('stale test-local bare repo is deleted with --delete', (t) => {
+  const base = makeBase(t);
+  const bare = makeStaleBare(base, 'test-origin.git');
+  const { summary, list } = runCleanDelete(base, [], {}, t);
+  const entry = list.find((e) => e.path === bare);
+  assert.ok(entry, 'the bare repo must be discovered');
+  assert.equal(entry.type, 'bare');
+  assert.equal(entry.verdict, 'delete', JSON.stringify(entry));
+  assert.equal(fs.existsSync(bare), false, 'the stale bare repo must be removed');
+  assert.equal(summary.deleted, 1);
+});
+
+test('bare repo with a registered worktree is kept', (t) => {
+  const base = makeBase(t);
+  const bare = makeStaleBare(base, 'test-origin.git');
+  const wt = path.join(base.scanRoot, 'test-wt');
+  git(['--git-dir', bare, 'worktree', 'add', '-q', wt, 'main'], base.base);
+  const { list } = runCleanDelete(base, [], {}, t);
+  const entry = list.find((e) => e.path === bare);
+  assert.equal(entry.verdict, 'keep', JSON.stringify(entry));
+  assert.equal(entry.reason, 'has-worktrees');
+  assert.equal(fs.existsSync(bare), true, 'a worktree-registered bare must survive');
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('bare repo that is too new is kept (not-idle)', (t) => {
+  const base = makeBase(t);
+  const bare = makeStaleBare(base, 'test-origin.git');
+  const { list } = runCleanDelete(base, ['--min-idle-min', '120'], {}, t);
+  const entry = list.find((e) => e.path === bare);
+  assert.equal(entry.verdict, 'keep', JSON.stringify(entry));
+  assert.equal(entry.reason, 'not-idle');
+  assert.equal(fs.existsSync(bare), true);
+});
+
+test('bare repo borrowed via alternates is kept', (t) => {
+  const base = makeBase(t);
+  const bare = makeStaleBare(base, 'test-origin.git');
+  const borrower = path.join(base.scanRoot, 'borrower');
+  git(['clone', base.remote, borrower], base.base);
+  fs.writeFileSync(path.join(borrower, 'local.txt'), 'keep the borrower alive\n');
+  fs.writeFileSync(path.join(borrower, '.git', 'objects', 'info', 'alternates'), path.join(bare, 'objects') + '\n');
+  const { list } = runCleanDelete(base, [], {}, t);
+  const entry = list.find((e) => e.path === bare);
+  assert.equal(entry.verdict, 'keep', JSON.stringify(entry));
+  assert.equal(entry.reason, 'borrowed');
+  assert.equal(fs.existsSync(bare), true, 'a borrowed bare must survive');
+});
+
+test('an unreadable directory inside a bare repo keeps the bare (scan-error)', { skip: asRoot }, (t) => {
+  const lockDir = lockDirs(t);
+  const base = makeBase(t);
+  const bare = makeStaleBare(base, 'test-origin.git');
+  const locked = path.join(bare, 'objects', 'locked');
+  lockDir(locked);
+  const { list } = runCleanDelete(base, [], {}, t);
+  const entry = list.find((e) => e.path === bare);
+  assert.equal(entry.verdict, 'keep', JSON.stringify(entry));
+  assert.equal(entry.reason, 'scan-error');
+  assert.equal(fs.existsSync(bare), true);
+});
+
 test('an unreadable directory keeps only what it overlaps; the rest is still deleted', { skip: asRoot }, (t) => {
   const lockDir = lockDirs(t);
   const base = makeBase(t);

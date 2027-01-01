@@ -297,6 +297,8 @@ _wt_branch_checked_out|scripts/lib/worktree-reap.sh:743|called only by _wt_finis
 _wt_finish_minimal_reap|scripts/lib/worktree-reap.sh:763|callers local_busy_next_retry (9836) and abort_dispatch (16547) are parent-only
 usage|scripts/dispatch-hetero.sh:2972|prints the script's own header comment; real calls are parent CLI-error paths, the child-run mentions are comments/heredoc tokens (21848)
 _detach_chain_successor_exit_sidecar|scripts/dispatch-hetero.sh:2658|only caller is cleanup (2809), itself parent-only (row above); the child arms no successor-exit sidecar chain
+_gc_mask_creds|scripts/lib/gitconfig-containment.sh:64|emit re-sources the lib at the call site; a background run with a credentialed url key shows it masked and restored, no command-not-found
+maybe_redispatch_cloud_busy|scripts/dispatch-hetero.sh:7887|real calls are the parent relay and the top-level tail after emit; the carried dispatch_residue_closeout mention is a comment
 _gc_lower|scripts/lib/gitconfig-containment.sh:51|emit re-sources the lib at the call site (dispatch-hetero.sh:3796) before the family runs, so the child has it without it crossing
 gitconfig_key_on_denylist|scripts/lib/gitconfig-containment.sh:55|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 _gc_write_projection|scripts/lib/gitconfig-containment.sh:104|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)

@@ -54,6 +54,22 @@ function liveProcessUse(target, procRoot = '/proc') {
   return { value: false, evidence: 'no cwd/fd inside (proc scan)' };
 }
 
+function isRemoteTrackingRef(repo, ref) {
+  if (!ref) return false;
+  // Resolve the way git itself resolves the ref: `origin`, `remotes/origin/develop`,
+  // `corp/origin/develop` (remote names with slashes) and orphaned refs/remotes/*
+  // all resolve under refs/remotes/, while HEAD and local branches never do.
+  const r = git(repo, ['rev-parse', '--symbolic-full-name', ref]);
+  if (r.ok && r.stdout) return r.stdout.startsWith('refs/remotes/');
+  // Unresolvable here: rev-expressions (`origin/develop~1`, `@{0}`) return empty
+  // with rc 0, and unfetched `<remote>/*` refs fail rc 128. Strip the suffix and
+  // fall back to textual remote matching so --no-fetch still fails closed.
+  const base = ref.split(/[@~^:]/)[0];
+  if (base.startsWith('refs/remotes/') || base.startsWith('remotes/')) return true;
+  const remotes = git(repo, ['remote']).stdout.split('\n').filter(Boolean);
+  return remotes.some((rm) => base === rm || base.startsWith(`${rm}/`));
+}
+
 function resolveIntegrationRef(repo, explicit) {
   if (explicit) return explicit;
   for (const ref of ['origin/develop', 'origin/main', 'origin/master']) {
@@ -82,9 +98,12 @@ function scanWorktrees({ repo, integrationRef, procRoot = '/proc', fetch = true,
     if (idx === 0) { entries.push({ path: wt, kind: 'main_checkout', verdict: 'kept', blockers: ['main_checkout'], readings: {}, route_to: null }); return; }
     const head = git(wt, ['rev-parse', 'HEAD']);
     const headSha = head.ok ? head.stdout : null;
-    const ancestor = ref && headSha && fetchOk
+    const staleNoFetch = !fetch && ref && isRemoteTrackingRef(repo, ref);
+    const ancestor = ref && headSha && fetchOk && !staleNoFetch
       ? (() => { const r = git(repo, ['merge-base', '--is-ancestor', headSha, ref]); return r.ok ? { value: true, evidence: `${headSha} is ancestor of ${ref}` } : { value: false, evidence: `${headSha} not ancestor of ${ref}` }; })()
-      : { value: null, evidence: !fetchOk ? fetchEvidence : (ref ? 'no HEAD' : 'no integration ref'), error: true };
+      : staleNoFetch
+        ? { value: null, evidence: `fetch skipped (--no-fetch); remote-tracking ref ${ref} may be stale`, error: true }
+        : { value: null, evidence: !fetchOk ? fetchEvidence : (ref ? 'no HEAD' : 'no integration ref'), error: true };
     const status = git(wt, ['status', '--porcelain', '--ignored=matching', '--untracked-files=all']);
     let clean;
     if (!status.ok) clean = { value: null, evidence: `git status failed: ${status.stderr}`, error: true };

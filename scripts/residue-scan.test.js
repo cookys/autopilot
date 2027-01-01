@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 require('./lib/test-tmp').isolateTmp('residue-scan-');
-const { scanWorktrees, scanTmpRoot, liveProcessUse, evaluateGitCandidate } = require('./residue-scan.js');
+const { scanWorktrees, scanTmpRoot, liveProcessUse, evaluateGitCandidate, buildLiveIndex } = require('./residue-scan.js');
 
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-scan-test-'));
 const HOME = path.join(SANDBOX, 'home'); fs.mkdirSync(HOME, { recursive: true });
@@ -849,7 +849,7 @@ test('list j: lstat failures - only ENOENT is skippable, anything else keeps', (
   const wt = path.join(root, 'wt-j'); git(repo, ['worktree', 'add', '-q', wt, 'HEAD']);
   fs.writeFileSync(path.join(wt, 'note.txt'), 'x\n'); // untracked record
   const cand = { path: wt, kind: 'worktree' };
-  const ctx = () => ({ procRoot: emptyProc(), skipForeignUnder: [], allCands: [cand], borrowed: new Map([[cand.path, 'no']]), reachableCache: new Map() });
+  const ctx = () => ({ live: () => ({ value: false }), holdsCand: new Set(), borrowed: new Map([[cand.path, 'no']]), reachableCache: new Map() });
   const baseLstat = fs.lstatSync;
   const denyFor = (p, code) => function (q, ...rest) {
     if (String(q) === p) { const e = new Error('denied'); e.code = code; throw e; }
@@ -964,6 +964,18 @@ test('list p: content hidden from status (quoted staged path, tag-only commit, a
   assert.equal(by[tagged].verdict, 'ask', JSON.stringify(by[tagged]));
   assert.notEqual(by[hidden].reason, 'contents already in integration ref', JSON.stringify(by[hidden]));
   assert.equal(by[path.join(root, 'plain')].verdict, 'keep', JSON.stringify(by[path.join(root, 'plain')]));
+});
+
+test('buildLiveIndex: agrees with liveProcessUse for an idle tree and a used one', () => {
+  const { scope, tree, gitDir } = oldForeignTree('res-6');
+  const fake = residentFake('54');
+  writeOwnProc(fake, '54', { ppid: '50', comm: 'sleep', cmdline: '/bin/sleep\0' + '30\0' });
+  const both = (skip) => [liveProcessUse(tree, fake, { gitDir, skipForeignUnder: skip }).value, buildLiveIndex(fake, skip)(tree, gitDir).value];
+  withProcDenials(fake, { '54': 'EACCES' }, { '54': 'EACCES' }, () => assert.deepEqual(both([scope]), [null, null]));
+  assert.deepEqual(both([scope]), [false, false]);
+  fs.rmSync(path.join(fake, '54', 'cwd'), { force: true });
+  fs.symlinkSync(tree, path.join(fake, '54', 'cwd'));
+  assert.deepEqual(both([scope]), [true, true]);
 });
 
 test('liveProcessUse: a plain own-account process (sleep) is not a resident (null)', () => {

@@ -100,8 +100,8 @@ function isOwnResident(procRoot, base) {
   } catch { return false; }
 }
 // Everything still readable about another account's process. 'inuse' | 'unknown' | 'clear'.
-function foreignProbe(base, targets, insideLink) {
-  const mentions = (text) => targets.some((t) => containsPathFollowed(text, t));
+function foreignProbe(base, targets, insideLink, collect = null) {
+  const mentions = (text) => { if (collect) collect.push(text); return targets.some((t) => containsPathFollowed(text, t)); };
   const gone = (err) => err.code === 'ENOENT' || err.code === 'ESRCH';
   const skippable = (err) => gone(err) || err.code === 'EACCES';
   try { if (mentions(fs.readFileSync(path.join(base, 'cmdline'), 'utf8'))) return 'inuse'; }
@@ -321,6 +321,106 @@ function scanTmpRoot({ root, minIdleMin = 1440, now = Date.now(), procRoot = '/p
 }
 
 // ---------- list subcommand (read-only TSV, never deletes) ----------
+// Every per-candidate question the list asks (used by a process? borrowed?
+// holds another git dir?) is answered from an index built once: asking each by
+// scanning /proc or every alternate is candidates x entries, hours on /fast.
+function addWithAncestors(set, p) {
+  for (let d = p; !set.has(d); d = path.dirname(d)) { set.add(d); if (d === path.dirname(d)) break; }
+}
+// One /proc pass, same rules as liveProcessUse. Returns (target, gitDir) ->
+// { value } like liveProcessUse.
+function buildLiveIndex(procRoot = '/proc', skipForeignUnder = []) {
+  const cache = new Map();
+  const realOr = (v) => { let r = cache.get(v); if (r === undefined) { r = realOrResolve(v); cache.set(v, r); } return r; };
+  let entries;
+  try { entries = fs.readdirSync(procRoot); } catch { return () => ({ value: null }); }
+  const used = new Set(); const foreignUsed = new Set(); const texts = [];
+  const addLink = (set, link) => {
+    const v = String(link);
+    addWithAncestors(set, realOr(v));
+    if (v.endsWith(' (deleted)')) addWithAncestors(set, realOr(v.slice(0, -' (deleted)'.length)));
+  };
+  let incomplete = false; let needsForeign = false; let foreignUnknown = false; let hostView = null;
+  const isHost = () => (hostView === null ? (hostView = isHostView(procRoot)) : hostView);
+  for (const e of entries) {
+    if (!/^\d+$/.test(e)) continue;
+    const base = path.join(procRoot, e);
+    let probed = false;
+    const excused = (err) => {
+      if (err.code !== 'EACCES' || !isHost()) return false;
+      if (e === '1') return isSystemdComm(base);
+      if (isKernelThread(base)) return true;
+      if (isOwnProc(base) && isDeadZombie(base, e)) return true;
+      if (!skipForeignUnder.length || !(isForeignProc(base) || isOwnResident(procRoot, base))) return false;
+      needsForeign = true;
+      if (!probed) {
+        probed = true;
+        // foreignProbe with no target collects everything readable.
+        const seen = foreignProbe(base, [], (link) => { addLink(foreignUsed, link); return false; }, texts);
+        if (seen === 'unknown') foreignUnknown = true;
+      }
+      return true;
+    };
+    try { addLink(used, fs.readlinkSync(path.join(base, 'cwd'))); }
+    catch (err) { if (err && err.code !== 'ENOENT' && !excused(err)) { incomplete = true; continue; } }
+    let fds;
+    try { fds = fs.readdirSync(path.join(base, 'fd')); }
+    catch (err) { if (err && err.code !== 'ENOENT' && !excused(err)) incomplete = true; continue; }
+    if (fds.length > 256) incomplete = true;
+    for (const fd of fds) {
+      try { addLink(used, fs.readlinkSync(path.join(base, 'fd', fd))); }
+      catch (err) { if (err && err.code !== 'ENOENT') incomplete = true; }
+    }
+  }
+  const mentioned = texts.join('\n');
+  const under = skipForeignUnder.map(realOrResolve);
+  return (target, gitDir = null) => {
+    const real = realOrResolve(target);
+    if (used.has(real)) return { value: true };
+    if (incomplete) return { value: null };
+    if (!needsForeign) return { value: false };
+    if (!gitDir || !foreignSkipEligible({ path: real, gitDir }, under, FOREIGN_MIN_IDLE_MIN)) return { value: null };
+    if (foreignUsed.has(real) || containsPathFollowed(mentioned, real) || containsPathFollowed(mentioned, path.resolve(target))) return { value: true };
+    return { value: foreignUnknown ? null : false };
+  };
+}
+// candidate path -> 'yes' | 'unknown' | 'no'
+function borrowedIndex(candidates, probe) {
+  const paths = new Set(candidates.map((c) => c.path));
+  const yes = new Set(); const realCache = new Map();
+  const realOr = (v) => { let r = realCache.get(v); if (r === undefined) { r = realOrResolve(v); realCache.set(v, r); } return r; };
+  for (const a of probe.alternates || []) {
+    const own = new Set(); addWithAncestors(own, realOr(a.borrower));
+    for (let d = a.targetReal; ; d = path.dirname(d)) {
+      if (paths.has(d) && !own.has(d)) yes.add(d);
+      if (d === path.dirname(d)) break;
+    }
+  }
+  const hasGlobal = (probe.scanErrors || []).some((e) => e.global);
+  const affected = new Set();
+  for (const e of probe.scanErrors || []) if (e.path) addWithAncestors(affected, realOr(e.path));
+  return new Map(candidates.map((c) => [c.path, yes.has(c.path) ? 'yes' : (hasGlobal || affected.has(c.path)) ? 'unknown' : 'no']));
+}
+// One du pass for all roots. path -> KiB; a candidate that is missing or has an
+// unreadable path below it is "du failed".
+function sizeIndex(roots) {
+  const kib = new Map(); const failed = new Set();
+  for (const root of roots) {
+    const real = realOrResolve(root);
+    const r = spawnSync('du', ['-k', '-l', '-0', '--', real], { encoding: 'utf8', timeout: 600000, maxBuffer: GITNL_MAX_BUFFER, env: { ...process.env, LC_ALL: 'C' } });
+    if (r.error || r.signal) continue;
+    for (const rec of (r.stdout || '').split('\0')) {
+      const tab = rec.indexOf('\t');
+      if (tab > 0) kib.set(rec.slice(tab + 1), parseInt(rec.slice(0, tab), 10));
+    }
+    for (const line of (r.stderr || '').split('\n')) {
+      if (!line) continue;
+      const m = line.match(/'(\/.*)'/);
+      addWithAncestors(failed, m ? m[1] : real);
+    }
+  }
+  return (p) => (failed.has(p) || !Number.isInteger(kib.get(p)) ? null : kib.get(p));
+}
 // rev-list --objects of a big repo can exceed spawnSync's default 1MiB
 // maxBuffer, which would fail-close every candidate in such a repo; give the
 // list git calls a 1GiB ceiling and a 5-minute timeout.
@@ -450,11 +550,11 @@ function evaluateGitCandidate(cand, ctx) {
   const branch = branchR.ok ? branchR.stdout : '';
   const ticketM = (cand.path.match(TICKET_RE) || (branch ? branch.match(TICKET_RE) : null));
   const ticket = ticketM ? ticketM[0] : '-';
-  const live = liveProcessUse(cand.path, ctx.procRoot, { gitDir, skipForeignUnder: ctx.skipForeignUnder });
+  const live = ctx.live(cand.path, gitDir);
   if (live.value === true) return { verdict: 'keep', reason: 'in use by live process', head, ticket, gitDir };
   if (live.value === null) return { verdict: 'keep', reason: 'use unknown', head, ticket, gitDir, error: true };
   // main checkout: registered worktrees or nested git inside
-  const nestedCand = ctx.allCands.some((c) => c !== cand && isInside(cand.path, c.path));
+  const nestedCand = ctx.holdsCand.has(cand.path);
   if (cand.kind === 'clone') {
     let hasWt = nestedCand;
     const wl = gitNLTrim(cand.path, ['worktree', 'list', '--porcelain']);
@@ -599,7 +699,7 @@ function evaluateGitCandidate(cand, ctx) {
 }
 
 function evaluateDirCandidate(cand, ctx) {
-  const live = liveProcessUse(cand.path, ctx.procRoot, { skipForeignUnder: ctx.skipForeignUnder });
+  const live = ctx.live(cand.path);
   if (live.value === true) return { verdict: 'keep', reason: 'in use by live process', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
   if (live.value === null) return { verdict: 'keep', reason: 'use unknown', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-', error: true };
   const borrowed = ctx.borrowed.get(cand.path);
@@ -629,7 +729,15 @@ function evaluateDirCandidate(cand, ctx) {
 
 function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeignUnder = [], now = Date.now() }) {
   const allRoots = [...(roots || []), ...borrowRoots];
+  const started = Date.now(); let lastLine = started;
+  // Forced lines mark phases; the others print at most every 30s.
+  const progress = (msg, force = true) => {
+    if (!force && Date.now() - lastLine < 30000) return;
+    lastLine = Date.now();
+    process.stderr.write(`residue-list +${Math.round((lastLine - started) / 1000)}s ${msg}\n`);
+  };
   const candidates = discoverList(roots || []);
+  progress(`discovered ${candidates.length} candidates`);
   // gitDir for borrow probe
   const probeCands = candidates.map((c) => {
     if (c.kind === 'dir') return { ...c, gitDir: null };
@@ -638,31 +746,21 @@ function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeign
   });
   let probe = { alternates: [], refs: [], scanErrors: [] };
   try { probe = collectBorrowAndRefs(allRoots, probeCands); } catch { probe = { alternates: [], refs: [], scanErrors: [{ path: '', error: 'probe failed', global: true }] }; }
-  const borrowed = new Map();
-  for (const c of candidates) {
-    let val = 'no';
-    for (const a of probe.alternates || []) {
-      const borrowerReal = realOrResolve(a.borrower);
-      if (isInside(c.path, a.targetReal) && !isInside(c.path, borrowerReal) && borrowerReal !== c.path) { val = 'yes'; break; }
-    }
-    if (val !== 'yes') {
-      const hasGlobal = (probe.scanErrors || []).some((e) => e.global);
-      const affects = (probe.scanErrors || []).some((e) => e.path && isInside(c.path, realOrResolve(e.path)));
-      if (hasGlobal || affects) val = 'unknown';
-    }
-    borrowed.set(c.path, val);
-  }
-  const ctx = { procRoot, skipForeignUnder, allCands: candidates, borrowed, reachableCache: new Map() };
-  const rows = []; let skipped = 0;
+  progress(`borrow scan done: ${(probe.alternates || []).length} alternates`);
+  const borrowed = borrowedIndex(candidates, probe);
+  const holdsCand = new Set();
+  for (const c of candidates) addWithAncestors(holdsCand, path.dirname(c.path));
+  const live = buildLiveIndex(procRoot, skipForeignUnder);
+  const sizeOf = sizeIndex(roots || []);
+  progress('indexes built');
+  const ctx = { live, holdsCand, borrowed, reachableCache: new Map() };
+  const rows = []; let skipped = 0; let done = 0;
   for (const cand of candidates) {
+    done++;
+    progress(`${done}/${candidates.length} ${cand.path}`, false);
     if (/[\t\n]/.test(cand.path)) { skipped++; continue; }
     const ev = cand.kind === 'dir' ? evaluateDirCandidate(cand, ctx) : evaluateGitCandidate(cand, ctx);
-    let kib = 0; let duFailed = false;
-    try {
-      const r = spawnSync('du', ['-sk', '--', cand.path], { encoding: 'utf8', timeout: 30000 });
-      const n = r.status === 0 ? parseInt((r.stdout || '').split(/\s+/)[0], 10) : NaN;
-      if (Number.isInteger(n)) kib = n; else duFailed = true;
-    } catch { duFailed = true; }
+    const kib = sizeOf(cand.path); const duFailed = kib === null;
     let verdict = ev.verdict; let reason = ev.reason;
     if (duFailed && verdict === 'delete') { verdict = 'keep'; reason = 'size unreadable (du failed)'; }
     reason = String(reason).replace(/[\t\r\n]+/g, ' ');
@@ -725,4 +823,4 @@ if (require.main === module) {
   else for (const e of report.entries) process.stdout.write(`${e.verdict}\t${e.path}\t${(e.blockers || []).join(',')}\n`);
   process.exitCode = report.error ? 3 : 0;
 }
-module.exports = { scanWorktrees, scanTmpRoot, liveProcessUse, parseArgs, runList, parseListArgs, discoverList, evaluateGitCandidate, evaluateDirCandidate };
+module.exports = { buildLiveIndex, scanWorktrees, scanTmpRoot, liveProcessUse, parseArgs, runList, parseListArgs, discoverList, evaluateGitCandidate, evaluateDirCandidate };

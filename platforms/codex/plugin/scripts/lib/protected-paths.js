@@ -41,7 +41,8 @@ function isNonEmptyStringArray(v) {
 // Any problem: { ok: false, error: '<why>' }. Never throws.
 function loadProtectedList(file = DEFAULT_FILE) {
   let txt;
-  try { txt = fs.readFileSync(file, 'utf8'); }
+  // Strict UTF-8: a replacement character would silently change a pattern.
+  try { txt = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file)); }
   catch (e) { return { ok: false, error: `cannot read ${file}: ${(e && (e.code || e.message)) || e}` }; }
   let doc;
   try { doc = JSON.parse(txt); }
@@ -107,8 +108,8 @@ function protectedHit(p, list) {
 }
 
 // The first directory BELOW `dir` (dir itself is out of scope) that is
-// protected. Real directories only: symlinks are never followed, node_modules
-// is skipped. A readdir failure keeps the caller closed ('unreadable'); a
+// protected. Real directories only: symlinks are never followed. node_modules
+// is walked too: deleting `dir` deletes it. A readdir failure keeps the caller closed ('unreadable'); a
 // directory that vanished mid-walk (ENOENT) is skipped. null when none.
 function containsProtected(dir, list) {
   const stack = [dir];
@@ -122,15 +123,13 @@ function containsProtected(dir, list) {
     }
     for (const ent of entries) {
       if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
-      if (ent.name === 'node_modules') continue;
       const p = path.join(d, ent.name);
       // Judged like every other child (protectedHit looks through the link's
       // name and its realpath); never descended into — a link is not walked.
-      // A NAME hit is not a protected directory: name hits on a path stay
-      // denylist matters for that path itself (the denylist check), so a
-      // candidate containing a name-matching subdir is not kept for it.
+      // A name pattern counts when the child's own name matches; a hit that
+      // comes only from a parent's name is the denylist's business for `dir`.
       const hit = protectedHit(p, list);
-      if (hit !== null && hit !== 'name') return p;
+      if (hit !== null && (hit !== 'name' || list.names.some((re) => re.test(ent.name)))) return p;
       if (ent.isSymbolicLink()) continue;
       stack.push(p);
     }

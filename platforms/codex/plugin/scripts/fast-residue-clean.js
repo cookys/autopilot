@@ -662,6 +662,14 @@ function checkBareContainment(cand, remoteDirs) {
     if (!fh.ok) return { ok: false, reason: 'unknown:refs' };
     for (const s of fh.shas) tips.add(s);
   }
+  // A tip that names a tag object (FETCH_HEAD, ORIG_HEAD, a reflog) must be
+  // found as that object: reachability alone peels it to its commit.
+  const typed = runGit(['cat-file', '--batch-check'], cand.path, GIT_TIMEOUT, [...tips].join('\n') + '\n');
+  if (!typed.ok) return { ok: false, reason: 'unknown:object-existence' };
+  for (const line of typed.stdout.split('\n')) {
+    const [sha, type] = line.trim().split(/\s+/);
+    if (HEX40.test(sha || '') && type !== 'commit' && type !== 'missing') objects.add(sha);
+  }
   const origin = getOriginUrl(cand);
   if (!origin.ok) return { ok: false, reason: 'no-origin' };
   // A local origin is the "main repo" to prove the bare's refs against, and
@@ -1407,7 +1415,7 @@ function evaluate(cand, ctx) {
   r = checkIdle(cand, ctx.minIdleMin); if (!r.ok) return { ...keep(r.reason), head: headSha(cand), remote };
   return {
     verdict: 'delete', reason: 'eligible', head: headSha(cand), remote, refs, foundIn,
-    why: `all ${refs.length} ref(s) reachable from ${foundIn}; no protected path, no process, no borrower, idle >= ${ctx.minIdleMin} min`,
+    why: `all ${refs.length} ref(s) reachable from ${stripCred(foundIn)}; no protected path, no process, no borrower, idle >= ${ctx.minIdleMin} min`,
   };
 }
 

@@ -18,11 +18,27 @@ function git(repo, args, opts = {}) {
     { encoding: 'utf8', timeout: opts.timeout || 30000 });
   return { ok: r.status === 0, status: r.status, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
 }
+// Kernel-fixed inode numbers of the initial pid / user namespaces
+// (PROC_PID_INIT_INO, PROC_USER_INIT_INO). Sandboxes and containers get others.
+const INIT_PID_NS = 'pid:[4026531836]';
+const INIT_USER_NS = 'user:[4026531837]';
+
+// True only when pid 1 under procRoot is the host's own systemd, seen from the
+// host's initial namespaces. Any failed reading means false (stays unknown).
+function isHostSystemdInit(procRoot) {
+  try {
+    return fs.readlinkSync(path.join(procRoot, 'self', 'ns', 'pid')) === INIT_PID_NS
+      && fs.readlinkSync(path.join(procRoot, 'self', 'ns', 'user')) === INIT_USER_NS
+      && fs.readFileSync(path.join(procRoot, '1', 'comm'), 'utf8') === 'systemd\n';
+  } catch { return false; }
+}
+
 // Actual-use check: /proc cwd + fd targets inside `target`. Never trusts a
 // recorded pid/marker, so pid reuse and reboot cannot fool it. Any incomplete
 // scan (unreadable proc root, EACCES on cwd/fd, fd list over the 256 cap)
 // returns value:null (unknown), never a false "unused"; only a vanished
-// process (ENOENT) is skipped.
+// process (ENOENT) is skipped. The sole exception is EACCES on the host's own
+// systemd (pid 1) cwd/fd, which is expected for a non-root reader.
 function liveProcessUse(target, procRoot = '/proc') {
   const real = (() => { try { return fs.realpathSync(target); } catch { return path.resolve(target); } })();
   const insideLink = (link) => {
@@ -39,11 +55,13 @@ function liveProcessUse(target, procRoot = '/proc') {
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     const base = path.join(procRoot, e);
+    // Host systemd's cwd/fd are root-only, so EACCES on exactly those is expected.
+    const hostInitDenied = (err) => e === '1' && err.code === 'EACCES' && isHostSystemdInit(procRoot);
     try { if (insideLink(fs.readlinkSync(path.join(base, 'cwd')))) return { value: true, evidence: `pid ${e} cwd inside`, pid: Number(e) }; }
-    catch (err) { if (err && err.code !== 'ENOENT') { incomplete = incomplete || `pid ${e} cwd unreadable: ${err.code}`; continue; } }
+    catch (err) { if (err && err.code !== 'ENOENT' && !hostInitDenied(err)) { incomplete = incomplete || `pid ${e} cwd unreadable: ${err.code}`; continue; } }
     let fds;
     try { fds = fs.readdirSync(path.join(base, 'fd')); }
-    catch (err) { if (err && err.code !== 'ENOENT') incomplete = incomplete || `pid ${e} fd unreadable: ${err.code}`; continue; }
+    catch (err) { if (err && err.code !== 'ENOENT' && !hostInitDenied(err)) incomplete = incomplete || `pid ${e} fd unreadable: ${err.code}`; continue; }
     if (fds.length > 256) { incomplete = incomplete || `pid ${e} fd list over 256 cap (${fds.length})`; continue; }
     for (const fd of fds) {
       try { if (insideLink(fs.readlinkSync(path.join(base, 'fd', fd)))) return { value: true, evidence: `pid ${e} fd ${fd} inside`, pid: Number(e) }; }

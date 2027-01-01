@@ -227,3 +227,125 @@ test('main checkout always kept; unreadable proc root is fail-closed unknown', (
   assert.ok(e2.readings.live.error);
   assert.ok(e2.blockers.includes('use_unknown'), JSON.stringify(e2));
 });
+
+// -- pid 1 host-systemd EACCES exception (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K) --
+// The exception fires only when pid 1 under procRoot is the host's own systemd
+// seen from the host's initial namespaces; every red case below stays null.
+
+// Fresh fake procRoot under SANDBOX per call. pidNs/userNs: self/ns/{pid,user}
+// symlink target or null (not created). comm: 1/comm content or null (not
+// created). pids: { '<pid>': { cwd: <path> } } — <pid>/fd/ is always created as
+// a dir; cwd is a real symlink only when cwd is given (null = absent, so a real
+// read would ENOENT; denials below override per path).
+function makeFakeProc({ pidNs, userNs, comm, pids = {} }) {
+  const fake = path.join(SANDBOX, 'fakehost-proc-' + Math.random().toString(36).slice(2));
+  fs.mkdirSync(fake, { recursive: true });
+  if (pidNs !== null) { fs.mkdirSync(path.join(fake, 'self', 'ns'), { recursive: true }); fs.symlinkSync(pidNs, path.join(fake, 'self', 'ns', 'pid')); }
+  if (userNs !== null) { fs.mkdirSync(path.join(fake, 'self', 'ns'), { recursive: true }); fs.symlinkSync(userNs, path.join(fake, 'self', 'ns', 'user')); }
+  if (comm !== null) { fs.mkdirSync(path.join(fake, '1'), { recursive: true }); fs.writeFileSync(path.join(fake, '1', 'comm'), comm); }
+  for (const [pid, spec] of Object.entries(pids)) {
+    const base = path.join(fake, pid);
+    fs.mkdirSync(path.join(base, 'fd'), { recursive: true });
+    if (spec.cwd) fs.symlinkSync(spec.cwd, path.join(base, 'cwd'));
+  }
+  return fake;
+}
+const HOST_PID_NS = 'pid:[4026531836]';
+const HOST_USER_NS = 'user:[4026531837]';
+const hostOpts = (over = {}) => ({ pidNs: HOST_PID_NS, userNs: HOST_USER_NS, comm: 'systemd\n', ...over });
+// Swap fs.readlinkSync (<fake>/<pid>/cwd) / fs.readdirSync (<fake>/<pid>/fd) to
+// throw Error{code} for the named pids; every other call passes through to the
+// original; both are restored in finally.
+function withProcDenials(fake, cwdCodes, fdCodes, fn) {
+  const origReadlink = fs.readlinkSync;
+  const origReaddir = fs.readdirSync;
+  fs.readlinkSync = function (p, ...rest) {
+    for (const [pid, code] of Object.entries(cwdCodes || {})) {
+      if (String(p) === path.join(fake, pid, 'cwd')) { const e = new Error('denied'); e.code = code; throw e; }
+    }
+    return origReadlink.call(this, p, ...rest);
+  };
+  fs.readdirSync = function (p, ...rest) {
+    for (const [pid, code] of Object.entries(fdCodes || {})) {
+      if (String(p) === path.join(fake, pid, 'fd')) { const e = new Error('denied'); e.code = code; throw e; }
+    }
+    return origReaddir.call(this, p, ...rest);
+  };
+  try { return fn(); }
+  finally { fs.readlinkSync = origReadlink; fs.readdirSync = origReaddir; }
+}
+const freshTarget = (name) => { const t = path.join(SANDBOX, name); fs.mkdirSync(t, { recursive: true }); return t; };
+
+test('liveProcessUse: host systemd pid 1 EACCES on cwd+fd is expected, not unknown', () => {
+  const target = freshTarget('case1-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '1': { cwd: null } } }));
+  withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, false);
+  });
+});
+
+test('liveProcessUse: non-initial pid namespace (bwrap --unshare-pid) keeps pid 1 EACCES unknown', () => {
+  const target = freshTarget('case2-target');
+  const fake = makeFakeProc(hostOpts({ pidNs: 'pid:[4026539797]', pids: { '1': { cwd: null } } }));
+  withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: non-initial user namespace (bwrap sandbox) keeps pid 1 EACCES unknown', () => {
+  const target = freshTarget('case3-target');
+  const fake = makeFakeProc(hostOpts({ userNs: 'user:[4026539797]', pids: { '1': { cwd: null } } }));
+  withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: pid 1 comm is not systemd keeps EACCES unknown', () => {
+  const target = freshTarget('case4-target');
+  const fake = makeFakeProc(hostOpts({ comm: 'bwrap\n', pids: { '1': { cwd: null } } }));
+  withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: a missing host marker (pid ns / user ns / 1 comm) keeps EACCES unknown', () => {
+  const target = freshTarget('case5-target');
+  for (const over of [{ pidNs: null }, { userNs: null }, { comm: null }]) {
+    const fake = makeFakeProc(hostOpts({ ...over, pids: { '1': { cwd: null } } }));
+    withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+      assert.equal(liveProcessUse(target, fake).value, null, JSON.stringify(over));
+    });
+  }
+});
+
+test('liveProcessUse: EACCES on a non-1 pid stays unknown even under host conditions', () => {
+  const target = freshTarget('case6-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '1': { cwd: os.tmpdir() }, '2': { cwd: null } } }));
+  withProcDenials(fake, { '2': 'EACCES' }, { '2': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: non-EACCES code on pid 1 (EIO) stays unknown under host conditions', () => {
+  const target = freshTarget('case7-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '1': { cwd: null } } }));
+  withProcDenials(fake, { '1': 'EIO' }, { '1': 'EIO' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, null);
+  });
+});
+
+test('liveProcessUse: only pid 1 fd EACCES (cwd readable, outside target) is false under host conditions', () => {
+  const target = freshTarget('case8-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '1': { cwd: os.tmpdir() } } }));
+  withProcDenials(fake, {}, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, false);
+  });
+});
+
+test('liveProcessUse: host pid 1 EACCES ignored while another pid cwd inside target is true', () => {
+  const target = freshTarget('case9-target');
+  const fake = makeFakeProc(hostOpts({ pids: { '1': { cwd: null }, '77': { cwd: target } } }));
+  withProcDenials(fake, { '1': 'EACCES' }, { '1': 'EACCES' }, () => {
+    assert.equal(liveProcessUse(target, fake).value, true);
+  });
+});

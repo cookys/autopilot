@@ -1726,6 +1726,13 @@
    "owner": "scripts/fast-residue-clean.js",
    "retention_days": 1,
    "reason": "Per-run shard input/output dir for --jobs parallel evaluation; removed by runShards in all exit paths (success, shard failure, exception)."
+  },
+  {
+   "pattern": "check-js-syntax-test-*",
+   "kind": "scratch",
+   "owner": "scripts/check-js-syntax.test.js",
+   "retention_days": 1,
+   "reason": "Per-test mkdtemp scratch git repos for the check-js-syntax contract suite; removed by the test's after hook (age-sweep fallback only)."
   }
  ]
 }

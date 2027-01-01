@@ -6522,18 +6522,15 @@ sandbox_setup() {
     for _mh_pd in "${_mh_path_dirs[@]+"${_mh_path_dirs[@]}"}"; do
       [[ "$_mh_pd" == /* ]] || continue
       _mh_pd_real="$(readlink -m -- "$_mh_pd" 2>/dev/null || printf '%s' "$_mh_pd")"
-      # Strictly under the resolved HOME: HOME itself never re-enters, nothing outside does.
-      case "$_mh_pd_real" in
-        "$_home_real"/*) ;;
-        *) continue ;;
-      esac
       [ -d "$_mh_pd_real" ] || continue
       # Alias first, independently of every skip below: a PATH entry that is a
-      # symlink under $HOME (~/tools -> ~/.local/bin) would otherwise vanish with
-      # the tmpfs — including when its target is the worktree/scratch (already
-      # mounted at its real path) or a canonical entry was seen earlier.
-      # Dedup by the alias string itself.
-      if [ "$_mh_pd" != "$_mh_pd_real" ]; then
+      # symlink under $HOME (~/tools -> ~/.local/bin, or -> /opt/tools) would
+      # otherwise vanish with the tmpfs — including when its target is the
+      # worktree/scratch (already mounted at its real path), when its target is
+      # outside $HOME, or when a canonical entry was seen earlier. Only the
+      # alias path itself must be under $HOME; the target may live anywhere
+      # except "/" (already visible read-only via the base root bind).
+      if [ "$_mh_pd" != "$_mh_pd_real" ] && [ "$_mh_pd_real" != "/" ]; then
         case "$_mh_pd" in
           "$_home_real"/*)
             _mh_pd_seen=0
@@ -6547,6 +6544,12 @@ sandbox_setup() {
             ;;
         esac
       fi
+      # Canonical re-bind: strictly under the resolved HOME (HOME itself never
+      # re-enters, nothing outside does).
+      case "$_mh_pd_real" in
+        "$_home_real"/*) ;;
+        *) continue ;;
+      esac
       # Already exposed by the WT / SANDBOX_TMP binds above: an ro-bind on top would
       # degrade those writable binds.
       case "$_mh_pd_real" in
@@ -6559,6 +6562,10 @@ sandbox_setup() {
       [ "$_mh_pd_seen" -eq 0 ] || continue
       _mh_rebound+=("$_mh_pd_real")
       SANDBOX_ARGV+=(--ro-bind "$_mh_pd_real" "$_mh_pd_real")
+      # An ancestor of WT / SANDBOX_TMP: the ro-bind above would cover the
+      # writable bind — restore both writable binds on top of it.
+      case "$_mh_wt_real" in "$_mh_pd_real"/*) SANDBOX_ARGV+=(--bind "$WT" "$WT") ;; esac
+      case "$_mh_st_real" in "$_mh_pd_real"/*) SANDBOX_ARGV+=(--bind "$SANDBOX_TMP" "$SANDBOX_TMP") ;; esac
     done
     mkdir -p "$SANDBOX_TMP/home" || return 1
     case "$(current_runner_name)" in
@@ -6585,7 +6592,7 @@ sandbox_setup() {
           _mh_bad_link=""
           while IFS= read -r _mh_link; do
             case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
-              "$_mh_gemini_copy"/*) ;;
+              "$_mh_gemini_copy" | "$_mh_gemini_copy"/*) ;;
               *) _mh_bad_link="$_mh_link"; break ;;
             esac
           done < <(find "$_mh_gemini_copy" -type l -print 2>/dev/null)
@@ -6634,7 +6641,7 @@ sandbox_setup() {
           _mh_bad_link=""
           while IFS= read -r _mh_link; do
             case "$(readlink -m -- "$_mh_link" 2>/dev/null || printf '%s' "$_mh_link")" in
-              "$_mh_cursor_copy"/*) ;;
+              "$_mh_cursor_copy" | "$_mh_cursor_copy"/*) ;;
               *) _mh_bad_link="$_mh_link"; break ;;
             esac
           done < <(find "$_mh_cursor_copy" -type l -print 2>/dev/null)

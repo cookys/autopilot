@@ -372,6 +372,64 @@ printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
   assert.ok(pairs(argv, '--ro-bind').some(p => p.src === path.join(wt, 'bin') && p.dst === alias), 'worktree-target alias re-bound');
 });
 
+test('agy symlink to the copy root itself is allowed', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-agy-rootlink-'));
+  const home = fakeHome(root, 'agy');
+  fs.symlinkSync('.', path.join(home, '.gemini', 'self'));
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(path.join(home, 'bin-probe'))}:/usr/bin:/bin
+sandbox_setup
+`;
+  assert.equal(runBash(script).status, 0, 'symlink resolving to the copy root must not fail setup');
+});
+
+test('PATH alias to a target outside $HOME is still bound at the alias', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-path-outside-'));
+  const home = fakeHome(root, 'agy');
+  const outside = path.join(root, 'opt-tools'); fs.mkdirSync(outside);
+  const alias = path.join(home, 'tools');
+  fs.symlinkSync(outside, alias);
+  const wt = path.join(root, 'wt'); fs.mkdirSync(wt);
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(alias)}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+  assert.ok(pairs(argv, '--ro-bind').some(p => p.src === outside && p.dst === alias), 'outside-target alias re-bound');
+});
+
+test('PATH ancestor of the worktree: ro-bind does not cover the writable WT bind', () => {
+  const root = fs.realpathSync(mkTestTmp('home-hide-path-ancestor-'));
+  const home = fakeHome(root, 'agy');
+  const wt = path.join(home, 'tools', 'project'); fs.mkdirSync(wt, { recursive: true });
+  const argvFile = path.join(root, 'argv');
+  const script = `
+${CURRENT_RUNNER_FN}
+${SANDBOX_SETUP_FN}
+export HOME=${sq(home)} WT=${sq(wt)} RUNNER_RESOLVED=1
+export PATH=${sq(path.join(home, 'tools'))}:/usr/bin:/bin
+sandbox_setup || { echo SETUP_FAILED >&2; exit 3; }
+printf '%s\\0' "\${SANDBOX_ARGV[@]}" > ${sq(argvFile)}
+`;
+  const r = runBash(script);
+  assert.equal(r.status, 0, r.stderr);
+  const argv = fs.readFileSync(argvFile, 'utf8').split('\0').filter(Boolean);
+  const binds = pairs(argv, '--bind').filter(p => p.src === wt && p.dst === wt);
+  assert.ok(binds.length >= 2, 'WT bound again after the ancestor ro-bind');
+  assert.ok(argv.lastIndexOf(wt) > argv.indexOf('--ro-bind', argv.indexOf(path.join(home, 'tools'))), 'final WT bind comes after the ancestor ro-bind');
+});
+
 test('grok .grok parent symlink: no named files copied from outside $HOME', () => {
   const root = fs.realpathSync(mkTestTmp('home-hide-grok-parent-'));
   const home = fakeHome(root, 'grok');

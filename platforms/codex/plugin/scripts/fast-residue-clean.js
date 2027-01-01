@@ -1231,7 +1231,7 @@ function evaluateOnly(candFile, borrowFile, outFile) {
   const borrowScan = JSON.parse(fs.readFileSync(borrowFile, 'utf8'));
   const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan };
   // minIdleMin/remoteDirs travel inside the candidate file's envelope.
-  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; }
+  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; if (Array.isArray(cands.envelope.skipUnder)) foreignProcs.under = cands.envelope.skipUnder; }
   const list = cands.list || cands;
   const lines = [];
   for (const cand of list) {
@@ -1253,7 +1253,7 @@ function runShards(cands, ctx, jobs) {
       const procs = chunks.map((chunk, i) => {
         const candFile = path.join(dir, `cands-${i}.json`);
         const outFile = path.join(dir, `out-${i}.jsonl`);
-        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs }, list: chunk }));
+        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs, skipUnder: foreignProcs.under }, list: chunk }));
         const child = spawn(process.execPath, [__filename, '--evaluate-only', candFile, borrowFile, outFile], { stdio: ['ignore', 'inherit', 'inherit'] });
         return { child, outFile, i };
       });

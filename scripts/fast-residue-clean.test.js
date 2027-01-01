@@ -869,6 +869,20 @@ test('--skip-unreadable-foreign-procs-under: only under that dir, idle 24h, and 
   }
 });
 
+// Parallel shards must receive --skip-unreadable-foreign-procs-under via the
+// envelope: without it every shard fails closed on the foreign process and
+// nothing is eligible (the exact regression seen on the real tmp tree).
+test('parallel --jobs shards keep --skip-unreadable-foreign-procs-under', { skip: asRoot }, (t) => {
+  const uid = process.getuid() + 1;
+  const base = makeBase(t);
+  for (let i = 0; i < 21; i++) ageTree(clone(base, `clone-${i}`), 30);
+  const fix = makeProcFixture(t, { uids: { 4300: uid } });
+  fix.pid(4300, { name: 'job', ppid: 7, cmdline: '/bin/job\x00', cwd: '/', root: '/', exe: '/bin/job', fdMode: 0o000 });
+  const { summary } = runCleanDelete(base, ['--jobs', '4', '--skip-unreadable-foreign-procs-under', base.scanRoot], fix.env, t);
+  assert.equal(summary.deleted, 21, 'all shards must apply the skip-under flag');
+  assert.ok(summary.foreignProcsSkipped >= 1);
+});
+
 
 const DEAD_PID = '2147483647'; // kill(pid, 0) -> ESRCH
 

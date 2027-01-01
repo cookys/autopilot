@@ -29,6 +29,7 @@ const IMPL_RUNNER = 'claude-native';
 const BRANCH = 'feat/x';
 const FLEET_ORIGIN = 'https://fleet.invalid/fleet.git'; // last path component: fleet
 const CHAIR = 'chair-lead'; // the lead of the fake `owners` payload below
+const FAKE_ACK_ID = '01FAKEWAKE0000000000000001'; // the message_id inside the fake send ack
 
 // ---- fakes ---------------------------------------------------------------------------
 
@@ -40,7 +41,12 @@ if [ -n "\${FLEET_ARGV_LOG:-}" ]; then
   node -e 'require("fs").appendFileSync(process.env.FLEET_ARGV_LOG, JSON.stringify(process.argv.slice(1)) + "\\n");' -- "$@"
 fi
 case "\${1:-}" in
-  "send") printf '%s\\n' '{"message_id":"01FAKEWAKE0000000000000001","ok":true}' ;;
+  "send")
+    # FAKE_SEND_JSON shapes the answer: unset or 1 = the JSON ack (the default), 0 = nothing at
+    # all, human = a human line (「已送出 <id>」) printed BEFORE the same JSON ack — which is how
+    # the real fleet answers, so the ack never sits alone on line 1.
+    if [ "\${FAKE_SEND_JSON:-1}" = human ]; then printf '%s\\n' '已送出 fake-msg-human'; fi
+    if [ "\${FAKE_SEND_JSON:-1}" != 0 ]; then printf '%s\\n' '{"message_id":"${FAKE_ACK_ID}","ok":true}'; fi ;;
 esac
 case "\${1:-} \${2:-}" in
   "task show") cat "\${FAKE_TASK_JSON:-/dev/null}" ;;
@@ -306,6 +312,39 @@ test('the same commit twice wakes the chair once; the second run is "already" an
   assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).to, CHAIR);
   // The claim records the courier's message_id so a later readback can cite it.
   assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).message_id, '01FAKEWAKE0000000000000001');
+});
+
+test('a send that acks nothing still wakes the chair, and the claim carries no message_id key', (t) => {
+  const fx = makeFixture(t);
+  const r = runWakeCli(fx, {
+    'repo-root': fx.repo, task: TASK_ID, branch: BRANCH, head: fx.head,
+    conclusion: 'accept', verdict: 'SHIP-AS-IS', 'review-file': '', next: '主席審閱後合併（不自動合併）',
+  }, { FAKE_SEND_JSON: '0' });
+  assert.equal(r.status, 0);
+  assert.equal(r.json.sent, true, `a missing ack id must not block the wake-up: ${JSON.stringify(r.json)}`);
+  assert.equal(sends(fx).length, 1, `exactly one send went out, got ${sends(fx).length}`);
+  const claim = path.join(fx.stateDir, `wake-${TASK_ID}-${fx.head.slice(0, 12)}-accept.json`);
+  assert.ok(fs.existsSync(claim), 'the dedup claim is missing');
+  const doc = JSON.parse(fs.readFileSync(claim, 'utf8'));
+  // No id from the courier means NO key at all: an absent ack is not a recorded null.
+  assert.equal(Object.prototype.hasOwnProperty.call(doc, 'message_id'), false, JSON.stringify(doc));
+  assert.equal(doc.to, CHAIR, 'the rest of the claim is still recorded');
+  assert.equal(doc.task, TASK_ID);
+});
+
+test('a human line before the JSON ack still lands the ack id in the claim', (t) => {
+  const fx = makeFixture(t);
+  const r = runWakeCli(fx, {
+    'repo-root': fx.repo, task: TASK_ID, branch: BRANCH, head: fx.head,
+    conclusion: 'accept', verdict: 'SHIP-AS-IS', 'review-file': '', next: '主席審閱後合併（不自動合併）',
+  }, { FAKE_SEND_JSON: 'human' });
+  assert.equal(r.status, 0);
+  assert.equal(r.json.sent, true, JSON.stringify(r.json));
+  const claim = path.join(fx.stateDir, `wake-${TASK_ID}-${fx.head.slice(0, 12)}-accept.json`);
+  assert.ok(fs.existsSync(claim), 'the dedup claim is missing');
+  const doc = JSON.parse(fs.readFileSync(claim, 'utf8'));
+  // 「已送出 <id>」 is not JSON: the parse must reach the ack line under it, not give up on line 1.
+  assert.equal(doc.message_id, FAKE_ACK_ID, JSON.stringify(doc));
 });
 
 test('the lib CLI against the same state dir does not resend; a different conclusion is its own wake', (t) => {

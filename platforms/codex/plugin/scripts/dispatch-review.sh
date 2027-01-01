@@ -4293,10 +4293,11 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
     # x-fleet-seat: the gateway also records which seat is in use. One shared lib
     # call, listed endpoints only (this branch is exactly the x-lane condition); the
-    # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
-    # header stays byte-identical to the x-lane-only form. The seat name is not
-    # printed, like the lane.
-    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    # lib prints the line or nothing (unknown seat: one stderr warning line naming this
+    # entry point plus one record line in the state dir), and always exits 0. ''
+    # (unknown seat) -> the header stays byte-identical to the x-lane-only form. The
+    # seat name is not printed, like the lane.
+    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-review --seat)"
     if [ -n "$_review_lane_seat" ]; then
       _FT_HEADER="${_FT_HEADER}"$'\n'"$_review_lane_seat"
     fi

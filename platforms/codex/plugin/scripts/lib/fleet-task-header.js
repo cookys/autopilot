@@ -22,7 +22,11 @@
 //   resolveFleetSeat resolves it in the same order scripts/dispatch-board-publish.js ownSeatNames
 //   uses: AUTOPILOT_REQUESTER_MEMBER, then FLEET_ADDRESS, then FLEET_SEAT, and only when none of
 //   those is set the session identity (lib/fleet-task.js ownerAddress, lazy-required: the
-//   X-Fleet-Task path above never loads it). The value is the `@`-suffixed part stripped off,
+//   X-Fleet-Task path above never loads it). The env vars must carry the ADDRESS form
+//   ns/courier/member (a value containing '/' — the same form the ownerAddress whoami path
+//   already required): a single-segment value is an account name (seats-twgame, ink, team),
+//   never a seat, and is read as absent (the scan continues; x-fleet-seat-no-account-fallback).
+//   The value is the `@`-suffixed part stripped off,
 //   then the last `/` segment taken. The result is sent only when it is non-empty, made up
 //   entirely of A-Za-z0-9._- and not `fleet-cli` (the fleet CLI's own whoami member, never a
 //   seat): no guessing, no 'autopilot'-style default. Otherwise '' -> no line.
@@ -31,12 +35,17 @@
 //   stdout: the ANTHROPIC_CUSTOM_HEADERS value (`X-Fleet-Task: V`) or nothing.
 //   stderr: the refusal line above when endpoint is allowlisted and V is set but invalid.
 //   exit 0 in every case — a bad id degrades to no header, never a failed dispatch.
-//   node lib/fleet-task-header.js --seat
-//     stdout: the local-gateway seat line `x-fleet-seat: <seat>` or nothing; stderr stays
-//     empty; exit 0 in every case. The four dispatch entry points (dispatch-hetero.sh,
-//     dispatch-review.sh, dispatch-author.sh, dispatch-readback.sh) call it once where they
-//     already send x-lane and append the line after the x-lane line; an empty answer leaves
-//     the header byte-identical to before the seat line existed.
+//   node lib/fleet-task-header.js --seat [--rail <rail-name>]
+//     stdout: the local-gateway seat line `x-fleet-seat: <seat>` or nothing; exit 0 in every
+//     case. Known seat -> stdout only. Unknown seat -> one stderr line
+//     `<rail>: no fleet seat resolved; x-fleet-seat not sent` (--rail names the entry point,
+//     default dispatch) plus one record line `<ISO time> <rail>` appended to
+//     <stateBase>/fleet-seat-unresolved.log — stateBase is scripts/lib/fleet-hub-breaker.js's
+//     existing state dir (one file in it, no new directory structure); an unsafe or missing
+//     state dir only drops the record line. The four dispatch entry points (dispatch-hetero.sh,
+//     dispatch-review.sh, dispatch-author.sh, dispatch-readback.sh) call it once with their own
+//     --rail where they already send x-lane and append the line after the x-lane line; an empty
+//     answer leaves the header byte-identical to before the seat line existed.
 //
 // API (the Node dispatchers):
 //   parseGatewayAllowlist(raw) -> string[] (trimmed, lowercased, non-empty, deduplicated)
@@ -53,6 +62,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const { configPath } = require('./config-path');
 
 // Crockford base32: digits and letters minus I, L, O, U.
@@ -129,7 +139,13 @@ function resolveFleetSeat(env) {
   let raw = '';
   for (const key of SEAT_SOURCE_ENVS) {
     const v = e[key];
-    if (typeof v === 'string' && v.trim() !== '') { raw = v; break; }
+    if (typeof v !== 'string' || v.trim() === '') continue;
+    // A seat is the ADDRESS form ns/courier/member (the ownerAddress whoami form — the value
+    // contains '/'). A single-segment value is an account name (seats-twgame, ink, team),
+    // never a seat: read it as absent and keep scanning the remaining sources.
+    if (!v.includes('/')) continue;
+    raw = v;
+    break;
   }
   if (raw === '') {
     // Only the last resort touches the session identity: ownerAddress may spawn the fleet
@@ -193,10 +209,26 @@ if (require.main === module) {
     }
   }
   if (seatMode) {
-    // `x-fleet-seat: <seat>` or nothing; exit 0 in every case; nothing on stderr — the seat
-    // name is a header value, never a log line.
     const seatLine = seatHeaderLine(resolveFleetSeat(process.env));
-    if (seatLine) process.stdout.write(`${seatLine}\n`);
+    if (seatLine) {
+      // `x-fleet-seat: <seat>`; exit 0 in every case; nothing on stderr — the seat
+      // name is a header value, never a log line.
+      process.stdout.write(`${seatLine}\n`);
+    } else {
+      // Unknown seat: the entry point (the --rail value, default dispatch) names the miss on
+      // stderr, and one record line (time + entry) lands in the EXISTING state dir — one file
+      // in stateBase (scripts/lib/fleet-hub-breaker.js), no new directory structure — so the
+      // misses are countable. A missing or unsafe state dir never fails the dispatch:
+      // stdout stays empty, exit stays 0.
+      process.stderr.write(`${rail}: no fleet seat resolved; x-fleet-seat not sent\n`);
+      try {
+        const { stateBase } = require('./fleet-hub-breaker'); // eslint-disable-line global-require
+        fs.appendFileSync(
+          path.join(stateBase(process.env), 'fleet-seat-unresolved.log'),
+          `${new Date().toISOString()} ${rail}\n`,
+        );
+      } catch (_) { /* no safe state dir: the stderr line is the whole contract */ }
+    }
     process.exit(0);
   }
   const { ok, id } = resolveFleetTask(process.env[SOURCE_ENV], endpoint);

@@ -265,10 +265,12 @@ LANE="$(printf '%s' "$LANE" | tr 'A-Z' 'a-z')"
 # x-fleet-seat: the gateway also records which seat is in use. The shared lib
 # (lib/fleet-task-header.js --seat, the dispatch-board-publish.js ownSeatNames order)
 # resolves the seat and prints the header line or nothing, always exit 0. ''
-# (unknown seat) -> no line: the model request is byte-identical to before. Only
-# the local path carries x-lane (cloud checkers are refused above), so only it
-# carries the seat line. The seat name is never printed, like the lane.
-SEAT_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --seat)"
+# (unknown seat) -> no line: the model request is byte-identical to before, and the
+# lib reports the miss with one stderr warning line naming this entry point plus
+# one record line in the state dir. Only the local path carries x-lane (cloud
+# checkers are refused above), so only it carries the seat line. The seat name is
+# never printed, like the lane.
+SEAT_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --rail dispatch-readback --seat)"
 
 # ---- turn budget ----------------------------------------------------------------------------------
 now="$(date +%s)"

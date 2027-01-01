@@ -169,20 +169,26 @@ run_het() {
     --worktree-parent "$HET_WTS" --branch "$branch" --prompt-file "$PROMPT" \
     "$@" > "$TEST_TMP/${branch//\//-}.out" 2> "$TEST_TMP/${branch//\//-}.err")
 }
-# (1a) listed local endpoint + a resolvable seat: x-fleet-seat right after x-lane.
-run_het feat/seat-h1 "$TEST_TMP/h1-notes" -u FLEET_ADDRESS FLEET_SEAT=seat-fixture --
+# (1a) listed local endpoint + a resolvable seat (address form ns/courier/member — a
+# single-segment account name is NOT a seat anymore): x-fleet-seat right after x-lane.
+run_het feat/seat-h1 "$TEST_TMP/h1-notes" -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture --
 assert_eq "$?" "0" "hetero local dispatch (seat known) succeeds"
 assert_eq "$(probe_block <(het_commit_body feat/seat-h1))" $'x-lane: fixture-lane\nx-fleet-seat: seat-fixture' \
   "hetero local: x-fleet-seat rides immediately after x-lane"
-# (1b) no seat identity anywhere: x-lane exactly as before, no seat line (byte-identical).
+assert_not_contains "$(cat "$TEST_TMP/feat-seat-h1.err")" 'no fleet seat resolved' \
+  "hetero local: a resolved seat warns nothing"
+# (1b) no seat identity anywhere: x-lane exactly as before, no seat line (byte-identical);
+# the rail's stderr carries the unknown-seat warning naming the entry point.
 run_het feat/seat-h2 "$TEST_TMP/h2-notes" -u FLEET_ADDRESS -u FLEET_SEAT -u CLAUDE_CODE_SESSION_ID --
 assert_eq "$?" "0" "hetero local dispatch (seat unknown) succeeds"
 assert_eq "$(probe_block <(het_commit_body feat/seat-h2))" 'x-lane: fixture-lane' \
   "hetero local: unknown seat sends x-lane only, header byte-identical to before"
+assert_contains "$(cat "$TEST_TMP/feat-seat-h2.err")" 'dispatch-hetero: no fleet seat resolved; x-fleet-seat not sent' \
+  "hetero local: unknown seat warns on the rail's stderr with the entry name"
 # (1c) external (unlisted) endpoint: no x-lane and no x-fleet-seat. Explicit cc-shim (the
 # local shorthand refuses an unlisted endpoint); a seat IS resolvable here, which is exactly
 # the contrast: the endpoint, not the seat, decides.
-run_het feat/seat-h3 "$TEST_TMP/h3-notes" -u FLEET_ADDRESS FLEET_SEAT=seat-fixture \
+run_het feat/seat-h3 "$TEST_TMP/h3-notes" -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture \
   -- --runner cc-shim --endpoint openrouter --model claude-sonnet-4
 assert_eq "$?" "0" "hetero cloud dispatch succeeds"
 assert_eq "$(probe_block <(het_commit_body feat/seat-h3))" "" \
@@ -203,18 +209,22 @@ run_review() {
     --model qwen4-a3b --diff-file "$DIFF" --timeout 90s --bin "$TEST_TMP/bin/review-claude" \
     "$@" > "$TEST_TMP/$tag.out" 2> "$TEST_TMP/$tag.err")
 }
-# (2a) listed local endpoint + a resolvable seat.
-run_review r1 -u FLEET_ADDRESS FLEET_SEAT=seat-fixture --
+# (2a) listed local endpoint + a resolvable seat (address form).
+run_review r1 -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture --
 assert_eq "$?" "0" "review local dispatch (seat known) succeeds"
 assert_eq "$(probe_block "$TEST_TMP/r1-probe")" $'x-lane: fixture-lane\nx-fleet-seat: seat-fixture' \
   "review local: x-fleet-seat rides immediately after x-lane"
+assert_not_contains "$(cat "$TEST_TMP/r1.err")" 'no fleet seat resolved' \
+  "review local: a resolved seat warns nothing"
 # (2b) no seat identity anywhere.
 run_review r2 -u FLEET_ADDRESS -u FLEET_SEAT -u CLAUDE_CODE_SESSION_ID --
 assert_eq "$?" "0" "review local dispatch (seat unknown) succeeds"
 assert_eq "$(probe_block "$TEST_TMP/r2-probe")" 'x-lane: fixture-lane' \
   "review local: unknown seat sends x-lane only, header byte-identical to before"
+assert_contains "$(cat "$TEST_TMP/r2.err")" 'dispatch-review: no fleet seat resolved; x-fleet-seat not sent' \
+  "review local: unknown seat warns on the rail's stderr with the entry name"
 # (2c) external (unlisted) endpoint.
-run_review r3 -u FLEET_ADDRESS FLEET_SEAT=seat-fixture -- --endpoint openrouter --model claude-sonnet-4
+run_review r3 -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture -- --endpoint openrouter --model claude-sonnet-4
 assert_eq "$?" "0" "review cloud dispatch succeeds"
 assert_eq "$(probe_block "$TEST_TMP/r3-probe")" "" \
   "review external: neither x-lane nor x-fleet-seat reaches the child"
@@ -234,18 +244,22 @@ run_author() {
     --model qwen4-a3b --prompt-file "$PROMPT" --bin "$TEST_TMP/bin/author-claude" --timeout 30s \
     "$@" > "$TEST_TMP/$tag.out" 2> "$TEST_TMP/$tag.err")
 }
-# (3a) listed local endpoint + a resolvable seat.
-run_author a1 -u FLEET_ADDRESS FLEET_SEAT=seat-fixture --
+# (3a) listed local endpoint + a resolvable seat (address form).
+run_author a1 -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture --
 assert_eq "$?" "0" "author local dispatch (seat known) succeeds"
 assert_eq "$(probe_block "$TEST_TMP/a1-probe")" $'x-lane: fixture-lane\nx-fleet-seat: seat-fixture' \
   "author local: x-fleet-seat rides immediately after x-lane"
+assert_not_contains "$(cat "$TEST_TMP/a1.err")" 'no fleet seat resolved' \
+  "author local: a resolved seat warns nothing"
 # (3b) no seat identity anywhere.
 run_author a2 -u FLEET_ADDRESS -u FLEET_SEAT -u CLAUDE_CODE_SESSION_ID --
 assert_eq "$?" "0" "author local dispatch (seat unknown) succeeds"
 assert_eq "$(probe_block "$TEST_TMP/a2-probe")" 'x-lane: fixture-lane' \
   "author local: unknown seat sends x-lane only, header byte-identical to before"
+assert_contains "$(cat "$TEST_TMP/a2.err")" 'dispatch-author: no fleet seat resolved; x-fleet-seat not sent' \
+  "author local: unknown seat warns on the rail's stderr with the entry name"
 # (3c) external (unlisted) endpoint.
-run_author a3 -u FLEET_ADDRESS FLEET_SEAT=seat-fixture -- --endpoint openrouter --model claude-sonnet-4
+run_author a3 -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture -- --endpoint openrouter --model claude-sonnet-4
 assert_eq "$?" "0" "author cloud dispatch succeeds"
 assert_eq "$(probe_block "$TEST_TMP/a3-probe")" "" \
   "author external: neither x-lane nor x-fleet-seat reaches the child"
@@ -351,15 +365,19 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
   if (i !== -1 && i + 1 < r.length) process.stdout.write(r[i + 1]);
 });'
 }
-# (4a) local endpoint + a resolvable seat: the seat line rides the wire right after x-lane.
+# (4a) local endpoint + a resolvable seat (address form): the seat line rides the wire right
+# after x-lane.
 : > "$RB_REQ_FILE"
-run_readback rb1 AUTOPILOT_LANE=rb-lane FLEET_SEAT=rb-seat-fixture --
+run_readback rb1 AUTOPILOT_LANE=rb-lane FLEET_SEAT=rb-ns/rb-courier/rb-seat-fixture --
 assert_eq "$?" "0" "readback local run (seat known) reaches a verdict"
 assert_contains "$(cat "$TEST_TMP/rb1.out")" '"status":"verdict"' "readback local (seat known) verdict status"
 assert_eq "$(rb_seat_after_lane "$(tail -n 1 "$RB_REQ_FILE")")" "rb-seat-fixture" \
   "readback local: x-fleet-seat rides the wire immediately after x-lane"
+assert_not_contains "$(cat "$TEST_TMP/rb1.err")" 'no fleet seat resolved' \
+  "readback local: a resolved seat warns nothing"
 # (4b) no seat identity anywhere (env -i clears the rest; the fleet stub's whoami carries no
-# member): x-lane (the rail's own 'autopilot' fallback) exactly as before, no seat line.
+# member): x-lane (the rail's own 'autopilot' fallback) exactly as before, no seat line; the
+# unknown-seat warning names the entry point on the rail's stderr.
 : > "$RB_REQ_FILE"
 run_readback rb2 --
 assert_eq "$?" "0" "readback local run (seat unknown) reaches a verdict"
@@ -367,6 +385,8 @@ assert_eq "$(rb_seat_after_lane "$(tail -n 1 "$RB_REQ_FILE")")" "" \
   "readback local: unknown seat sends x-lane only, request byte-identical to before"
 assert_eq "$(rb_lane_value "$(tail -n 1 "$RB_REQ_FILE")")" "autopilot" \
   "readback local: the rail's own x-lane fallback is unchanged"
+assert_contains "$(cat "$TEST_TMP/rb2.err")" 'dispatch-readback: no fleet seat resolved; x-fleet-seat not sent' \
+  "readback local: unknown seat warns on the rail's stderr with the entry name"
 # (4c) external (cloud) checker: refused before any model call — no x-lane, no seat line.
 : > "$RB_REQ_FILE"
 run_readback rb3 -- --cloud-checker
@@ -394,7 +414,7 @@ assert old in s, 'hetero seat append anchor missing'
 p.write_text(s.replace(old, '      : # negative control: x-fleet-seat append removed\n', 1))
 PY
 bash -n "$MUT_HET/scripts/dispatch-hetero.sh" || fail 'hetero mutant syntax'
-(cd "$SBX" && env -u FLEET_ADDRESS FLEET_SEAT=seat-fixture \
+(cd "$SBX" && env -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture \
   PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LANE=fixture-lane \
   AUTOPILOT_EVIDENCE_NOTES="$TEST_TMP/mh1-notes" \
@@ -415,7 +435,7 @@ python3 - "$MUT_REV/scripts/dispatch-review.sh" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1]); s = p.read_text()
-old = """    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --seat)"
+old = """    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-review --seat)"
     if [ -n "$_review_lane_seat" ]; then
       _FT_HEADER="${_FT_HEADER}"$'\\n'"$_review_lane_seat"
     fi
@@ -425,7 +445,7 @@ assert old in s, 'review seat append anchor missing'
 p.write_text(s.replace(old, '    : # negative control: x-fleet-seat append removed\n', 1))
 PY
 bash -n "$MUT_REV/scripts/dispatch-review.sh" || fail 'review mutant syntax'
-(cd "$TEST_TMP/scratch" && env -u FLEET_ADDRESS FLEET_SEAT=seat-fixture \
+(cd "$TEST_TMP/scratch" && env -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture \
   PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LANE=fixture-lane \
   SEAT_HEADER_PROBE="$TEST_TMP/mr1-probe" \
@@ -445,7 +465,7 @@ from pathlib import Path
 import sys
 p = Path(sys.argv[1]); s = p.read_text()
 old = """  if [ -n "${LOCAL_LANE:-}" ]; then
-    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --seat)"
     if [ -n "$_author_lane_seat" ]; then
       _FT_HEADER="${_FT_HEADER}"$'\\n'"$_author_lane_seat"
     fi
@@ -456,7 +476,7 @@ assert old in s, 'author seat append anchor missing'
 p.write_text(s.replace(old, '  : # negative control: x-fleet-seat append removed\n', 1))
 PY
 bash -n "$MUT_AUTH/scripts/dispatch-author.sh" || fail 'author mutant syntax'
-(cd "$TEST_TMP/scratch" && env -u FLEET_ADDRESS FLEET_SEAT=seat-fixture \
+(cd "$TEST_TMP/scratch" && env -u FLEET_ADDRESS FLEET_SEAT=fixture-ns/fixture-courier/seat-fixture \
   PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LANE=fixture-lane \
   SEAT_HEADER_PROBE="$TEST_TMP/ma1-probe" \
@@ -490,7 +510,7 @@ env -i \
   HOME="$HOME" \
   TMPDIR="$TEST_TMP/tmp" \
   AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN=fixture-rb-token \
-  AUTOPILOT_LANE=rb-lane FLEET_SEAT=rb-seat-fixture \
+  AUTOPILOT_LANE=rb-lane FLEET_SEAT=rb-ns/rb-courier/rb-seat-fixture \
   bash "$MUT_RB/dispatch-readback.sh" --task "$RB_TASK" --repo-root "$RB_REPO" \
   --engine qwen4-a3b --max-turns 2 --timeout 30 \
   > "$TEST_TMP/mrb1.out" 2> "$TEST_TMP/mrb1.err"
@@ -504,10 +524,17 @@ wait "$RB_PID" 2>/dev/null || true
 
 # ── the shared lib itself (the one definition every rail above called) ───────────────────────
 LIB_JS="$REPO_ROOT/scripts/lib/fleet-task-header.js"
+# Pin stateBase (scripts/lib/fleet-hub-breaker.js) to a suite-owned dir so the
+# unknown-seat record line lands where the asserts below can read it — no new directory
+# structure, one FILE in the existing state dir.
+export AUTOPILOT_LIVE_DIR="$TEST_TMP/live-state"
+mkdir -p "$AUTOPILOT_LIVE_DIR"
+SEAT_UNRESOLVED_LOG="$AUTOPILOT_LIVE_DIR/fleet-seat-unresolved.log"
+: > "$SEAT_UNRESOLVED_LOG"
 assert_eq "$(env -u FLEET_ADDRESS -u FLEET_SEAT -u CLAUDE_CODE_SESSION_ID -u AUTOPILOT_REQUESTER_MEMBER node "$LIB_JS" --seat)" \
   '' "lib --seat: no seat identity anywhere prints nothing"
-assert_eq "$(env -u FLEET_ADDRESS FLEET_SEAT=unit-seat node "$LIB_JS" --seat)" 'x-fleet-seat: unit-seat' \
-  "lib --seat: FLEET_SEAT resolves the line"
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=unit-ns/unit-courier/unit-seat node "$LIB_JS" --seat)" \
+  'x-fleet-seat: unit-seat' "lib --seat: an address-form FLEET_SEAT resolves the line"
 assert_eq "$(env -u FLEET_ADDRESS AUTOPILOT_REQUESTER_MEMBER=ns/courier/member@cluster node "$LIB_JS" --seat)" \
   'x-fleet-seat: member' "lib --seat: AUTOPILOT_REQUESTER_MEMBER wins, @ and / stripped"
 assert_eq "$(env -u FLEET_SEAT FLEET_ADDRESS=ns/courier/member@cluster node "$LIB_JS" --seat)" \
@@ -518,9 +545,43 @@ assert_eq "$(env -u FLEET_ADDRESS FLEET_SEAT=fleet-cli node "$LIB_JS" --seat)" '
   "lib --seat: fleet-cli (the CLI's own whoami member) is never a seat"
 assert_eq "$(env -u FLEET_ADDRESS FLEET_SEAT='bad seat!' node "$LIB_JS" --seat)" '' \
   "lib --seat: a name with characters outside A-Za-z0-9._- is refused, not guessed at"
-env -u FLEET_ADDRESS FLEET_SEAT=unit-seat node "$LIB_JS" --seat > /dev/null 2>&1
-assert_eq "$?" "0" "lib --seat: always exit 0"
-env -u FLEET_ADDRESS FLEET_SEAT=unit-seat node "$LIB_JS" --rail dispatch-hetero > /dev/null 2>&1
+assert_eq "$(wc -l < "$SEAT_UNRESOLVED_LOG" | tr -d ' ')" "4" \
+  "lib --seat: each of the four unknown-seat calls above appended exactly one record line"
+# ── x-fleet-seat-no-account-fallback: a single-segment value is an account name, never a seat ──
+# The env-var path now accepts only the address form (ns/courier/member — the value contains
+# '/'), the same form the ownerAddress whoami path already required; a single-segment value
+# (seats-twgame, ink, team) reads as absent. The --seat CLI reports the miss: one stderr line
+# naming the entry point (--rail, default dispatch) and one record line (time + entry) in the
+# existing state dir; stdout stays empty, exit stays 0. A resolved seat warns nothing, logs
+# nothing.
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=seats-twgame node "$LIB_JS" --rail dispatch-hetero --seat)" \
+  '' "lib --seat: a single-segment account name is not a seat (no stdout)"
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=seats-twgame node "$LIB_JS" --rail dispatch-hetero --seat 2>&1 1>/dev/null)" \
+  'dispatch-hetero: no fleet seat resolved; x-fleet-seat not sent' \
+  "lib --seat: the single-segment miss warns on stderr with the entry name"
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=ink node "$LIB_JS" --seat 2>&1 1>/dev/null)" \
+  'dispatch: no fleet seat resolved; x-fleet-seat not sent' \
+  "lib --seat: without --rail the warning uses the default entry name (dispatch)"
+assert_eq "$(wc -l < "$SEAT_UNRESOLVED_LOG" | tr -d ' ')" "7" \
+  "lib --seat: each of the three single-segment misses appended exactly one record line"
+assert_contains "$(tail -n 1 "$SEAT_UNRESOLVED_LOG")" 'dispatch' \
+  "lib --seat: record line names the entry (dispatch for the no-rail call)"
+assert_contains "$(tail -n 2 "$SEAT_UNRESOLVED_LOG" | head -n 1)" 'dispatch-hetero' \
+  "lib --seat: record line names the entry (dispatch-hetero when --rail is given)"
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=seats-twgame node "$LIB_JS" --rail dispatch-hetero --seat > /dev/null 2>&1; echo "$?")" \
+  "0" "lib --seat: unknown seat still exits 0 (a bad seat never fails a dispatch)"
+assert_eq "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=ns/cour/seat-one node "$LIB_JS" --seat)" \
+  'x-fleet-seat: seat-one' "lib --seat: the address form still resolves (ns/cour/seat-one -> seat-one)"
+assert_eq "$(wc -l < "$SEAT_UNRESOLVED_LOG" | tr -d ' ')" "8" \
+  "lib --seat: a resolved seat appends no record line"
+assert_not_contains "$(env -u FLEET_ADDRESS -u AUTOPILOT_REQUESTER_MEMBER FLEET_SEAT=ns/cour/seat-one node "$LIB_JS" --seat 2>&1 1>/dev/null)" \
+  'no fleet seat' "lib --seat: a resolved seat warns nothing"
+# A rejected single-segment value is read as absent, not as a hard stop: a single-segment
+# FLEET_ADDRESS (the middle source) does not mask a later address-form FLEET_SEAT.
+assert_eq "$(env -u AUTOPILOT_REQUESTER_MEMBER FLEET_ADDRESS=ink FLEET_SEAT=ns/cour/seat-one node "$LIB_JS" --seat)" \
+  'x-fleet-seat: seat-one' \
+  "lib --seat: a single-segment value is read as absent, not a hard stop (scan continues)"
+env -u FLEET_ADDRESS FLEET_SEAT=unit-ns/unit-courier/unit-seat node "$LIB_JS" --rail dispatch-hetero > /dev/null 2>&1
 assert_eq "$?" "0" "lib CLI: the pre-existing --rail path still exits 0 (no regression)"
 
 assert_real_strike_store_untouched

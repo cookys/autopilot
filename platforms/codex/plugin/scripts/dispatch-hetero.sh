@@ -20477,9 +20477,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       _local_lane="$LOCAL_LANE"
       # x-fleet-seat: the gateway also records which seat is in use. One shared lib
       # call, local endpoints only (this branch is exactly the x-lane condition); the
-      # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
-      # header below is byte-identical to the x-lane-only form.
-      _local_lane_seat="$(node "$SELF_DIR/lib/fleet-task-header.js" --seat)"
+      # lib prints the line or nothing (unknown seat: one stderr warning line naming this
+      # entry point plus one record line in the state dir), and always exits 0. ''
+      # (unknown seat) -> the header below is byte-identical to the x-lane-only form.
+      _local_lane_seat="$(node "$SELF_DIR/lib/fleet-task-header.js" --rail dispatch-hetero --seat)"
       _local_prior=""
       if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
         _local_prior="${ANTHROPIC_CUSTOM_HEADERS-}"

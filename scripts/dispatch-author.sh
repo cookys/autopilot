@@ -1720,16 +1720,12 @@ CLAUDE_EFFORT_ARG=""
 if [ "$EFFORT_EXPLICIT" -eq 1 ] && [ "$EFFORT" != "default" ]; then
   CLAUDE_EFFORT_ARG="$EFFORT"
 elif [ "$EFFORT_EXPLICIT" -eq 0 ] && [ "$RUNNER" = "cc-shim" ]; then
-  # Model-specific defaults for backends whose CLI default is unsupported.
-  case "$MODEL" in
-    qwen-local) CLAUDE_EFFORT_ARG="medium" ;;
-  esac
-  # Endpoint-based default (01MAHB15Z5J0B876MW1Z67MVT2): the qwen_local backend (Qwen 27B)
-  # rejects the CLI's own default effort (high) whatever model spelling named it. This branch
-  # only runs when no effort was explicit, so an explicit --effort is never overridden here.
-  case "$ENDPOINT" in
-    qwen_local) CLAUDE_EFFORT_ARG="medium" ;;
-  esac
+  # Model-specific defaults come from the model table (lib/model-params.js);
+  # an empty result keeps the CLI default. The CLI prints the builtin effort
+  # when the table is unreadable, so qwen-local keeps medium there.
+  _ccshim_effort="$(node "$_AUTHOR_SELF_DIR/lib/model-params.js" effort --model "$MODEL" --endpoint "$ENDPOINT" 2>/dev/null || true)"
+  [ -n "$_ccshim_effort" ] && CLAUDE_EFFORT_ARG="$_ccshim_effort"
+  unset _ccshim_effort
 fi
 # kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs
 # config.toml's default_effort (max) whatever tier the seat declares (peer report 2026-10-24: 21 exam requests

@@ -417,7 +417,7 @@ if [[ "$ROLE" == "implementer" ]]; then
       if [[ -n "$head_line" ]]; then read -r head_model head_endpoint <<< "$head_line"; fi
     fi
     if [[ -z "${head_model:-}" ]]; then
-      read -r head_model head_endpoint < <(node -e 'const c=require(process.argv[1]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[2]][0]} ${c.switch_order[process.argv[2]][0]}\n`)' "$ROUTING_TABLE_JS_PATH" "$SIZE_VALUE")
+      read -r head_model head_endpoint < <(node -e 'try { const { loadModelPool } = require(process.argv[1]); const { orderForSize } = require(process.argv[2]); const { doc } = loadModelPool({}); const { order } = orderForSize({ size: process.argv[3], poolDoc: doc }); const c = require(process.argv[4]).load().local_first; if (order && order.length) { process.stdout.write(`${order[0]} ${c.switch_order[process.argv[3]][0]}\n`); process.exit(0); } throw new Error("empty"); } catch { const c = require(process.argv[4]).load().local_first; process.stdout.write(`${c.size_model_order[process.argv[3]][0]} ${c.switch_order[process.argv[3]][0]}\n`); }' "$SCRIPT_DIR/lib/model-pool.js" "$SCRIPT_DIR/lib/dispatch-config.js" "$SIZE_VALUE" "$ROUTING_TABLE_JS_PATH" 2>/dev/null || true)
     fi
     switched="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --switch-engine --model "$head_model" --endpoint "$head_endpoint" --size "$SIZE_VALUE")" || switched=""
     route="$(node -e 'try {const r=JSON.parse(process.argv[1]); const to=r.to||(r.detail==="named_free"?r.from:null); if(to) console.log(JSON.stringify({model:to.model,runner:"local",endpoint:to.endpoint,mode:"default",agent:"",source:"local-first"}));} catch {}' "$switched")"

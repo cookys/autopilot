@@ -1134,8 +1134,13 @@ function localEngineRowProblem(row) {
   if (d.aliases != null && !isStringArray(d.aliases)) return 'aliases';
   if (d.context_cap != null && (!Number.isSafeInteger(d.context_cap) || d.context_cap < 1)) return 'context_cap';
   if (d.autocompact_window != null && (!Number.isSafeInteger(d.autocompact_window) || d.autocompact_window < 1)) return 'autocompact_window';
+  if (d.max_tokens != null && (!Number.isSafeInteger(d.max_tokens) || d.max_tokens < 1)) return 'max_tokens';
+  if (d.effort != null && !['low', 'medium', 'high', 'xhigh', 'max'].includes(d.effort)) return 'effort';
+  if (d.timeout_ms != null && (!Number.isSafeInteger(d.timeout_ms) || d.timeout_ms < 1)) return 'timeout_ms';
   // Any other token-flavoured dispatch field is a secret carrier, not a window.
+  // `max_tokens` is an output cap (a number), not a credential: exempt only that exact key.
   for (const key of Object.keys(d)) {
+    if (key === 'max_tokens') continue;
     if (/token/i.test(key)) return 'secret_field';
   }
   return '';
@@ -1154,7 +1159,7 @@ function rowHasSecretField(row) {
       continue;
     }
     for (const [key, value] of Object.entries(cur)) {
-      if (LOCAL_ENGINE_SECRET_FIELD_RE.test(String(key))) return true;
+      if (key !== 'max_tokens' && LOCAL_ENGINE_SECRET_FIELD_RE.test(String(key))) return true;
       if (value && typeof value === 'object') stack.push(value);
     }
   }
@@ -1195,6 +1200,9 @@ function localEngines(role, opts = {}) {
       aliases: Array.isArray(row.dispatch.aliases) ? [...row.dispatch.aliases] : [],
       context_cap: Number.isSafeInteger(row.dispatch.context_cap) ? row.dispatch.context_cap : null,
       autocompact_window: Number.isSafeInteger(row.dispatch.autocompact_window) ? row.dispatch.autocompact_window : null,
+      max_tokens: Number.isSafeInteger(row.dispatch.max_tokens) ? row.dispatch.max_tokens : null,
+      effort: typeof row.dispatch.effort === 'string' ? row.dispatch.effort : null,
+      timeout_ms: Number.isSafeInteger(row.dispatch.timeout_ms) ? row.dispatch.timeout_ms : null,
       max_concurrency: Number.isSafeInteger(row.max_concurrency) ? row.max_concurrency : null,
       state: row.state == null ? '' : row.state,
       free: row.free == null ? null : row.free,

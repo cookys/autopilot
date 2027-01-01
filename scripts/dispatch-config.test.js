@@ -107,3 +107,22 @@ test('S_compile uses its own repo override and size default', t =>
   checkOrder(t, 'engine_by_repo.r.S_compile', { engine_by_size: { S_compile: ['eng-b'] } }, 'S_compile', ['eng-a', 'eng-b', ...sizeOrders.S_compile]));
 test('unset S_compile uses its builtin compile engine, not the S order', t =>
   checkOrder(t, 'engine_by_size.S_compile', {}, 'S_compile', ['eng-a', ...sizeOrders.S_compile]));
+
+// Model-table size ordering (01MB59Z2VY974P9EYPD9DQMZCH): a fake engine named in
+// dispatch_defaults.engine_by_size leads only while a local_engines row serves it;
+// removing the row makes validateValue reject the default and the builtin leads.
+for (const size of ['XS', 'S', 'M', 'S_compile', 'L']) {
+  test(`orderForSize ${size}: fake model first with a row, builtin first without`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-size-'));
+    try {
+      const ctx = { ...env, HOME: home, AUTOPILOT_HOME: home, AUTOPILOT_REPO: 'r' };
+      const defaults = { engine_by_size: { [size]: ['fake-9'] } };
+      const withRow = { schema: 'fleet.model-pool/1', version: 1, local_engines: [{ id: 'fake-9', model: 'fake-9' }], dispatch_defaults: defaults };
+      assert.equal(dc.orderForSize({ env: ctx, size, poolDoc: withRow }).order[0], 'fake-9', `${size} with row`);
+      const withoutRow = { schema: 'fleet.model-pool/1', version: 1, local_engines: [], dispatch_defaults: defaults };
+      const order = dc.orderForSize({ env: ctx, size, poolDoc: withoutRow }).order;
+      assert.ok(order, `${size} without row still has a builtin order`);
+      assert.equal(order[0], sizeOrders[size][0], `${size} without row falls back to builtin`);
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+}

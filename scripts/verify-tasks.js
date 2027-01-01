@@ -26,10 +26,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
+const { BUILTIN_LOCAL_ENGINES } = require('./lib/model-params');
 const ENGINES = {
   grok: { runner: 'grok', model: 'grok-4.7', endpoint: null },
-  qwen4: { runner: 'cc-shim', model: 'qwen4-a3b', endpoint: 'qwen4_35b_local' },
-  '27b': { runner: 'cc-shim', model: 'qwen-local', endpoint: 'qwen_local' },
+  ...Object.fromEntries(Object.entries(BUILTIN_LOCAL_ENGINES).map(([k, v]) => [k, { ...v }])),
 };
 
 // Pool-aware engine resolution (Fleet-Task 01MB59Z2VY974P9EYPD9DQMZCH): when the model
@@ -40,6 +40,7 @@ const ENGINES = {
 // as an engine (runner cc-shim, model and endpoint from its row). When the table is
 // unreadable (builtin), the literals above stand unchanged.
 const { localSeat } = require('./lib/model-pool');
+const { paramsFor } = require('./lib/model-params');
 
 function poolEngineHit(name) {
   // A blank name would ask localSeat for the default seat; it is not an engine name.
@@ -282,6 +283,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
       env: {},
     };
   }
+  const effort = paramsFor(spec.model).params.effort;
   return {
     runner: 'cc-shim',
     endpoint: spec.endpoint,
@@ -290,6 +292,7 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
     args: [
       '-p',
       '--model', spec.model,
+      ...(effort ? ['--effort', effort] : []),
       '--setting-sources', 'project',
       '--strict-mcp-config',
       '--tools', 'Bash',

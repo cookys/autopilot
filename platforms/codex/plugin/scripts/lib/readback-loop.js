@@ -50,6 +50,7 @@ const http = require('http');
 const https = require('https');
 const path = require('path');
 const { parseSeatLine } = require('./fleet-task-header.js');
+const { paramsFor, builtinParams } = require('./model-params.js');
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES = 16 * 1024; // the fed-back reading is bounded; 40 lines is the plan's shape
@@ -149,14 +150,41 @@ function extractText(body) {
 }
 
 // The max_tokens the request carries: AUTOPILOT_READBACK_MAX_TOKENS when it is a safe positive
-// integer, else the default. Resolved per call so a test (or an operator) can pin the value without
-// editing this file.
+// integer, else the model table's max_tokens, else the builtin qwen-local cap, else the
+// default. Resolved per call so a test (or an operator) can pin the value without editing
+// this file.
 function resolveMaxTokens(env = process.env, model = '') {
-  const fallback = model === 'qwen-local' ? 8192 : DEFAULT_MAX_TOKENS;
   const raw = String(env.AUTOPILOT_READBACK_MAX_TOKENS == null ? '' : env.AUTOPILOT_READBACK_MAX_TOKENS).trim();
-  if (!/^[1-9][0-9]*$/.test(raw)) return fallback;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+  if (/^[1-9][0-9]*$/.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n) && n > 0) return n;
+  }
+  try {
+    const { readable, params } = paramsFor(model, { env });
+    if (readable && params.max_tokens) return params.max_tokens;
+  } catch {}
+  const builtin = builtinParams(model);
+  if (builtin && builtin.max_tokens) return builtin.max_tokens;
+  return DEFAULT_MAX_TOKENS;
+}
+
+// Table (readable) or builtin effort for a model, else null: only a set value is sent.
+function modelEffort(env = process.env, model = '') {
+  try {
+    const { readable, params } = paramsFor(model, { env });
+    if (readable) return params.effort || null;
+  } catch {}
+  const builtin = builtinParams(model);
+  return builtin && builtin.effort ? builtin.effort : null;
+}
+
+function resolveTimeoutMs(env = process.env, model = '') {
+  try {
+    const { readable, params } = paramsFor(model, { env });
+    if (readable) return params.timeout_ms || 120000;
+  } catch {}
+  const builtin = builtinParams(model);
+  return builtin && builtin.timeout_ms ? builtin.timeout_ms : 120000;
 }
 
 function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, seatLine, prompt, timeoutMs }) {
@@ -195,10 +223,11 @@ function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, seatLi
     }
   }
   if (tok) headers.authorization = `Bearer ${tok}`;
+  const effort = modelEffort(process.env, model);
   const payload = JSON.stringify({
     model,
     max_tokens: resolveMaxTokens(process.env, model),
-    ...(model === 'qwen-local' ? { output_config: { effort: 'medium' } } : {}),
+    ...(effort ? { output_config: { effort } } : {}),
     // No tools: the rail is the model's only pair of hands, so the reply must be text.
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
   });
@@ -533,6 +562,8 @@ module.exports = {
   buildHandinText,
   deriveHandin,
   resolveMaxTokens,
+  modelEffort,
+  resolveTimeoutMs,
   taskRevisionOf,
   findRun,
   resolveEndpointUrl,
@@ -718,7 +749,7 @@ function main(argv) {
       lane: arg(argv, 'lane'),
       seatLine: arg(argv, 'seat-line'),
       prompt,
-      timeoutMs: arg(argv, 'model') === 'qwen-local' ? 300000 : 120000,
+      timeoutMs: resolveTimeoutMs(process.env, arg(argv, 'model')),
     }).then((body) => {
       const text = extractText(body);
       // A thinking model that spends the whole output budget on thinking blocks answers

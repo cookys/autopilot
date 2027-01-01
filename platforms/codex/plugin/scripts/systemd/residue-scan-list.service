@@ -1,0 +1,12 @@
+# autopilot:residue-scan-list/1
+# Template only: not installed by this repo. Substitute @REPO_PATH@ at installation; a user unit
+# (systemctl --user). Writes the list only (/fast/<user>/residue-scan/latest.tsv); deletes nothing.
+[Unit]
+Description=Autopilot residue list for the external sweeper (list only)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node @REPO_PATH@/scripts/residue-scan.js list --borrow-root %h/projects
+TimeoutStartSec=3600
+Nice=15

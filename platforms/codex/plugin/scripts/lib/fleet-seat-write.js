@@ -141,7 +141,15 @@ function seatWrite(row, opts = {}) {
     return { ok: false, status: null, error: code === 'ETIMEDOUT' ? `timed out after ${timeoutMs}ms` : String((res && res.error && res.error.message) || 'spawn failed') };
   }
   if (res.signal) return { ok: false, status: null, error: `signal ${res.signal}` };
-  if (res.status === 0) return { ok: true, mode: 'direct' };
+  if (res.status === 0) {
+    // Additive: surface the courier's message_id (stdout JSON) so callers can record
+    // evidence without a second lookup; absent/unparseable stdout stays plain success.
+    try {
+      const doc = JSON.parse(String(res.stdout || ''));
+      if (doc && typeof doc.message_id === 'string' && doc.message_id) return { ok: true, mode: 'direct', message_id: doc.message_id };
+    } catch { /* fall through to plain success */ }
+    return { ok: true, mode: 'direct' };
+  }
   const stderr = String(res.stderr || '');
   if (SEAT_REFUSAL_RE.test(stderr)) {
     // No seat identity here: park the row for the seat's own foreground flush. The chain

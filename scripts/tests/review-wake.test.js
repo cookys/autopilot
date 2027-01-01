@@ -39,6 +39,9 @@ const FLEET_STUB = `#!/usr/bin/env bash
 if [ -n "\${FLEET_ARGV_LOG:-}" ]; then
   node -e 'require("fs").appendFileSync(process.env.FLEET_ARGV_LOG, JSON.stringify(process.argv.slice(1)) + "\\n");' -- "$@"
 fi
+case "\${1:-}" in
+  "send") printf '%s\\n' '{"message_id":"01FAKEWAKE0000000000000001","ok":true}' ;;
+esac
 case "\${1:-} \${2:-}" in
   "task show") cat "\${FAKE_TASK_JSON:-/dev/null}" ;;
   "owners "*) cat "\${FAKE_OWNERS_JSON:-/dev/null}" ;;
@@ -301,6 +304,8 @@ test('the same commit twice wakes the chair once; the second run is "already" an
   const claim = path.join(fx.stateDir, `wake-${TASK_ID}-${fx.head.slice(0, 12)}-accept.json`);
   assert.ok(fs.existsSync(claim), 'the dedup claim is missing');
   assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).to, CHAIR);
+  // The claim records the courier's message_id so a later readback can cite it.
+  assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).message_id, '01FAKEWAKE0000000000000001');
 });
 
 test('the lib CLI against the same state dir does not resend; a different conclusion is its own wake', (t) => {

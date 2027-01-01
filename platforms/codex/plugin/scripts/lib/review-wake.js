@@ -219,7 +219,7 @@ function notifyInner(req, env) {
     try {
       fs.writeFileSync(claim, JSON.stringify({
         task, head12, conclusion, verdict: oneLine(req.verdict), branch: oneLine(req.branch),
-        to, from, mode: res.mode || 'direct', sent_ms: Date.now(),
+        to, from, mode: res.mode || 'direct', message_id: res.message_id || null, sent_ms: Date.now(),
       }));
     } catch { /* the claim already exists; recording the send is a nicety */ }
     return { sent: true, mode: res.mode || 'direct', to, from };

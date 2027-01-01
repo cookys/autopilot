@@ -65,6 +65,10 @@ const STATE_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LO
 const EXEMPT_COMMS = new Set(['sshd', 'sshd-session', 'ssh-agent', '(sd-pam)']);
 const HEX40 = /^[0-9a-f]{40}$/;
 const foreignProcs = { under: [], minIdleMin: 24 * 60, skipped: new Set() };
+// PIDs of other cleaner processes (the parent when this process is a
+// --jobs shard) whose own cwd/fds must not count as "in use" for a
+// candidate — the single-process run skipped only its own pid.
+const parentPids = new Set();
 
 function usage() {
   process.stderr.write('Usage: node scripts/fast-residue-clean.js --root <dir> [--borrow-root <dir>]... [--delete] [--min-idle-min 120] [--audit <jsonl>] [--list-out <jsonl>] [--test-temp-out <jsonl>] [--only <file>] [--remote-dir <dir>]... [--skip-unreadable-foreign-procs-under <dir>]... [--since-stamp <file>] [--max-depth <n>]\n');
@@ -893,7 +897,7 @@ function checkInUse(cand) {
   if (procRoot() === '/proc' && procVisibilityRestricted(readTextOrNull('/proc/self/mountinfo'), pids)) return { ok: false, reason: 'unknown:proc' };
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const pid of pids) {
-    if (pid === process.pid) continue;
+    if (pid === process.pid || parentPids.has(pid)) continue;
     const e = procEntry(pid);
     // cmdline check (any user)
     const cmd = cachedRead(e, 'cmdline', () => {
@@ -1230,7 +1234,7 @@ function evaluateOnly(candFile, borrowFile, outFile) {
   const borrowScan = JSON.parse(fs.readFileSync(borrowFile, 'utf8'));
   const ctx = { remoteDirs: [], minIdleMin: 120, borrowScan };
   // minIdleMin/remoteDirs travel inside the candidate file's envelope.
-  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; if (Array.isArray(cands.envelope.skipUnder)) foreignProcs.under = cands.envelope.skipUnder; }
+  if (cands.envelope) { ctx.minIdleMin = cands.envelope.minIdleMin; ctx.remoteDirs = cands.envelope.remoteDirs; if (Array.isArray(cands.envelope.skipUnder)) foreignProcs.under = cands.envelope.skipUnder; if (Number.isInteger(cands.envelope.parentPid)) parentPids.add(cands.envelope.parentPid); }
   const list = cands.list || cands;
   const lines = [];
   for (const cand of list) {
@@ -1252,7 +1256,7 @@ function runShards(cands, ctx, jobs) {
       const procs = chunks.map((chunk, i) => {
         const candFile = path.join(dir, `cands-${i}.json`);
         const outFile = path.join(dir, `out-${i}.jsonl`);
-        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs, skipUnder: foreignProcs.under }, list: chunk }));
+        fs.writeFileSync(candFile, JSON.stringify({ envelope: { minIdleMin: ctx.minIdleMin, remoteDirs: ctx.remoteDirs, skipUnder: foreignProcs.under, parentPid: process.pid }, list: chunk }));
         const child = spawn(process.execPath, [__filename, '--evaluate-only', candFile, borrowFile, outFile], { stdio: ['ignore', 'inherit', 'inherit'] });
         return { child, outFile, i };
       });

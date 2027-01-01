@@ -507,10 +507,13 @@ REPO_TOP="$(git -C "$SBX" rev-parse --show-toplevel)"
 case "$WT_C" in
   "$REPO_TOP"|"$REPO_TOP"/*) fail "c: worktree $WT_C is inside the repo $REPO_TOP" ;;
 esac
-# Under the seal the 0700 parent is the product's own local sandbox parent: the pinned
-# AUTOPILOT_LOCAL_SANDBOX_PARENT (the ambient temp chain on this host is a .git
-# ancestor / tmpfs, so the fixture pins it) — the XDG candidate only when no pin exists.
-PARENT_BASE_C="${AUTOPILOT_LOCAL_SANDBOX_PARENT:-$XDG_RUNTIME_DIR}"
+# Under the seal the 0700 parent is the product's own local sandbox parent. lib.sh
+# exports AUTOPILOT_FAST_ROOT before the dispatch runs, so the product's fast-root
+# candidate — not the ambient XDG chain the sealed fixture saw when it judged its
+# pin — is where the worktree actually lands. Judge by the product's own resolution
+# in the dispatch's env (same AUTOPILOT_FAST_ROOT / pin it ran with), never a re-guess.
+PARENT_BASE_C="$(node "$REPO_ROOT/scripts/lib/local-sandbox-parent.js" "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" 2>/dev/null || true)"
+[ -n "$PARENT_BASE_C" ] || fail "c: could not resolve the product's local sandbox parent (local-sandbox-parent.js)"
 case "$WT_C" in
   "$PARENT_BASE_C"/*) ;;
   *) fail "c: worktree $WT_C is not under the sealed local sandbox parent $PARENT_BASE_C" ;;

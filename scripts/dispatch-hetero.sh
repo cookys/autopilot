@@ -2936,6 +2936,17 @@ _dispatch_drop_inflight() {
 # or could not be archived keeps the marker, so a later dispatch's sweep retries it.
 remove_own_worktree_after_release() {
   local keep=0
+  # gitfile guard (closeout): a worker that repointed this worktree's .git at a hostile
+  # gitdir (core.fsmonitor / core.hooksPath naming commands) must not get ANY closeout git
+  # run against it — the archive sweep's `status`/`add`/`remove` would follow the repoint and
+  # execute the planted commands. Only the tree THIS run owns ($wt == $WT) carries the
+  # recorded expected gitfile; refuse to archive/remove it and run no git (keep the tree).
+  # A foreign tree (a sweep target) has no recorded expectation here and falls through.
+  local wt_early="${OUTCOME_WT:-${WT:-}}"
+  if [ -n "${WT:-}" ] && [ "$wt_early" = "$WT" ] && ! wt_gitfile_check; then
+    printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$wt_early" "${WT_GITFILE_ERROR:-tampered_gitfile}" >&"${HETERO_ORIG_STDERR:-2}"
+    return 1
+  fi
   [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || keep=1
   [ "${WORKTREE_REUSED:-0}" != 1 ] || [ "${AUTOPILOT_DISPATCH_RESUME_OWNS_WT:-0}" = 1 ] || keep=1
   [ -z "${AFTER_RUN_CMD:-}${AFTER_RUN_TICKET_RUN:-}${RETENTION_OWNER:-}${LANE_PIPE_CONFIG:-}" ] || keep=1
@@ -7848,8 +7859,70 @@ NODE
 # Called only after emit returns, so identity restoration and the result row finish first.
 maybe_redispatch_cloud_busy() {
   [ "${1:-}" = "engine_unavailable" ] || return 1
-  [ "${CLASSIFIED_ERROR:-}" = "endpoint_busy" ] || return 1
+  # A busy local seat (endpoint_busy, or the 503 its proxy reports as overloaded) hands the
+  # same task to the cloud default: the seat is temporarily shedding load, not refusing the work.
+  case "${CLASSIFIED_ERROR:-}" in endpoint_busy|overloaded) ;; *) return 1 ;; esac
   redispatch_cloud_default_busy
+}
+
+# context_too_large (suite case g): the local seat's context budget cannot hold the prompt and
+# the run is opt-in to cloud. pace-select has no eligible cloud candidate here (no qualified
+# rows / no pace), so pace_cloud_fallback would land on codex; the oversized run instead takes
+# the cloud default (grok-4.7), the same seat the busy path uses. This is PRE-worker —
+# context_too_large is a pre-lease refusal (local-impl-slot checks it before the slot/lease
+# flow), so no lease was granted and none is released here (the (g) case asserts zero lease
+# traffic). The already-created worktree is reused and the child records the fallback reason
+# from the preset. The no-flag engine_unavailable death is emitted by the caller first.
+redispatch_context_too_large() {
+  [ "${CONTEXT_TOO_LARGE_REDISPATCH:-}" = "1" ] && return 1
+  local -a args=()
+  local i=0 a
+  while [ "$i" -lt "${#ORIG_ARGS[@]}" ]; do
+    a="${ORIG_ARGS[$i]}"
+    case "$a" in
+      --runner|--model|--endpoint|--effort) i=$((i + 2)) ;;
+      --runner=*|--model=*|--endpoint=*|--effort=*) i=$((i + 1)) ;;
+      *) args+=("$a"); i=$((i + 1)) ;;
+    esac
+  done
+  args+=(--runner grok --model grok-4.7)
+  # The local probe already owns a worktree; reuse it so the child does not start a second
+  # branch. (context_too_large is pre-lease, so there is no retention lease to carry over.)
+  if [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then
+    if [ -n "${WT_LOCK_FD:-}" ]; then
+      exec {WT_LOCK_FD}>&- || true
+      WT_LOCK_FD=""
+    fi
+    if [ -n "${WT_BUDGET_LOCK_FD:-}" ]; then
+      exec {WT_BUDGET_LOCK_FD}>&- || true
+      WT_BUDGET_LOCK_FD=""
+    fi
+    local _inst=""
+    _inst="$(node - "$WT" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(),
+  device: stat.dev.toString(),
+  inode: stat.ino.toString(),
+  schema: 1,
+  worktree,
+})).digest('hex'));
+NODE
+)" || true
+    args+=(--reuse-worktree "$WT")
+    [ -n "$_inst" ] && args+=(--expected-worktree-instance "$_inst")
+    [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
+  fi
+  unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+  export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
+  export CONTEXT_TOO_LARGE_REDISPATCH=1
+  export AUTOPILOT_LOCAL_FALLBACK_PRESET="$LOCAL_FALLBACK_JSON"
+  printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason context_too_large)\n' "$(current_runner_name)" "${MODEL:-}"
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Worktree filesystem-instance hash: the same digest --expected-worktree-instance carries.
@@ -11302,22 +11375,27 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       : # switched in-process to the selected cloud seat; the result carries fell_back
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
-      if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
-      if [ "$_slot_fb_reason" = "context_too_large" ] && [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
-        # The oversized-context refusal is an engine_unavailable death like every other
-        # fallback: without the opt-in flag the run stops here with the stated reason,
-        # it never silently dispatches a cloud seat (suite case g-deny).
-        printf 'engine_unavailable: %s/%s reason pace_cloud_fallback\n' "${RUNNER:-auto}" "${MODEL:-}"
-        printf '%s\n' "${LOCAL_FALLBACK_JSON:-pace_cloud_fallback}"
-        exit 1
-      fi
-      if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
-        if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
-        printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
-          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
-          "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
-          "$RUNNER" >&2
-        LOCAL_CTX_CODEX_FALLBACK=1
+      if [ "$_slot_fb_reason" = "context_too_large" ]; then
+        # Oversized local context (suite case g): the local seat's budget cannot hold the
+        # prompt. pace-select has no eligible cloud candidate here (no qualified rows / no
+        # pace), so it is not the routing path; the oversized run takes the cloud default
+        # (grok-4.7) directly. No opt-in flag -> the engine_unavailable death (case g-deny).
+        if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+          printf 'engine_unavailable: %s/%s reason context_too_large\n' "${RUNNER:-auto}" "${MODEL:-}"
+          printf '%s\n' "${LOCAL_FALLBACK_JSON}"
+          exit 1
+        fi
+        redispatch_context_too_large
+      else
+        if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
+        if [ "$_slot_fb_reason" = "local_ctx_over" ]; then
+          if [ "$RUNNER" = "auto" ]; then pace_cloud_fallback || true; fi
+          printf 'local-slot: local_ctx_over est_tokens=%s limit=%s -> %s\n' \
+            "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.est_tokens))' "$LOCAL_FALLBACK_JSON")" \
+            "$(node -e 'const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.limit))' "$LOCAL_FALLBACK_JSON")" \
+            "$RUNNER" >&2
+          LOCAL_CTX_CODEX_FALLBACK=1
+        fi
       fi
     fi
     unset _slot_fb_reason _slot_fb_detail

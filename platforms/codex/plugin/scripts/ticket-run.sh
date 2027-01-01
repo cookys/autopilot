@@ -2488,7 +2488,7 @@ trigger_branch_tests() {
   # wrapper's own stdin/stdout/stderr are redirected at the launch, so the detached tree
   # holds none of this run's pipes open after it exits.
   local _bt_wrapper="${TESTS_LOG}.wrapper.sh"
-  cat > "$_bt_wrapper" <<'BT_WRAPPER'
+  if ! cat > "$_bt_wrapper" <<'BT_WRAPPER'
 #!/usr/bin/env bash
 _bt_fallback_comment() { # <branch> <sha7> <why>
   [ "${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" = "1" ] && return 0
@@ -2508,6 +2508,10 @@ _bt_ensure_result() {
 AUTOPILOT_HUB_BREAKER=0 node "$@" >"$TESTS_LOG.result" 2>>"$TESTS_LOG.err" </dev/null
 _bt_ensure_result
 BT_WRAPPER
+  then
+    _bt_fallback_comment "${BRANCH:-?}" "${COMMIT:0:7}" "無法寫入測試包裝腳本"
+    return 0
+  fi
   TESTS_LOG="$TESTS_LOG" BRANCH="${BRANCH:-}" COMMIT="${COMMIT:-}" FLEET_TASK="${FLEET_TASK:-}" \
     SEAT_WRITE_JS="${SEAT_WRITE_JS:-}" AUTOPILOT_TICKET_RUN_NO_COMMENT="${AUTOPILOT_TICKET_RUN_NO_COMMENT:-0}" \
     setsid nohup bash "$_bt_wrapper" "${_bt_args[@]}" </dev/null >/dev/null 2>>"$TESTS_LOG.err" &

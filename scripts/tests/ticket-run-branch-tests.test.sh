@@ -14,6 +14,8 @@
 #   suites-base-budget   底版重播有超預算沒跑（skipped_for_budget>0）：不完整，不判定新舊
 #   suites-syntax-timeout  共享預算在語法檢查前用盡：「沒驗到：逾時」，不是「只查了語法」
 #   state-dir-unwritable 狀態目錄不可寫：同步貼「啟動不了」，不許諾永遠不來的下一則
+#   wrapper-write-fail   包裝腳本寫入失敗（路徑先被佔成目錄）：父程序同步貼一則
+#                        「沒驗到：無法寫入測試包裝腳本」，不啟動殘缺包裝；仍 exit 0、交分支
 #   fleet-shaped         courier-test.sh 在隔離裡跑：家目錄、席位變數讀不到；新增紅／既有紅／
 #                        編不起來／逾時／底版逾時
 #   hangar-shaped        走 bin/tests-affected.sh；沒有 bats 就是「沒驗到」；全 SKIP 不算過；
@@ -232,6 +234,26 @@ assert_eq "$TICKET_RC" '0' 'unwritable state dir: still exits 0 (report only)'
 assert_contains "$TICKET_OUT" '"terminal": "branch_delivered"' 'unwritable state dir: the branch is still delivered'
 assert_contains "$(fleet_log)" '沒驗到：測試回報啟動不了' 'unwritable state dir: says the report cannot start'
 assert_not_contains "$(fleet_log)" '結果下一則' 'unwritable state dir: does not promise a result comment'
+
+# The wrapper write itself is checked (re-verify of 01MATKAC9X5G9PBB9PMWDXQ44C): a wrapper
+# that cannot be written must not be launched missing/empty — that would drop the post-exit
+# result check (_bt_ensure_result) with no comment at all. The parent posts one 沒驗到
+# comment synchronously, still exits 0 and delivers the branch. The write fails for real:
+# a baseline detached run writes the wrapper, then its path becomes a DIRECTORY before the
+# second run (same repo, so the same commit, so the same path), and `cat >` hits
+# "Is a directory" — not a string-level simulation.
+_btwf_state="$TEST_TMP/bt-wfail"
+AUTOPILOT_BRANCH_TEST_STATE_DIR="$_btwf_state" WAIT=0 run_mode sw green
+assert_eq "$TICKET_RC" '0' 'wrapper-wfail baseline: a healthy run writes the wrapper and exits 0'
+_btwf="$(find "$_btwf_state" -type f -name '*.log.wrapper.sh' 2>/dev/null | head -1)"
+assert_neq "$_btwf" '' 'wrapper-wfail baseline: the wrapper file exists on disk'
+rm -rf "$_btwf" && mkdir "$_btwf"
+AUTOPILOT_BRANCH_TEST_STATE_DIR="$_btwf_state" WAIT=0 run_ticket "$WORK" "$TEST_TMP/sw2-out.json" --branch-only
+assert_eq "$TICKET_RC" '0' 'wrapper-wfail: a failed wrapper write still exits 0 (report only)'
+assert_contains "$TICKET_OUT" '"terminal": "branch_delivered"' 'wrapper-wfail: the branch is still delivered'
+assert_contains "$(fleet_log)" '測試：沒驗到：無法寫入測試包裝腳本' 'wrapper-wfail: the parent posts the 沒驗到 comment synchronously'
+assert_not_contains "$(fleet_log)" '測試回報沒有留下結果' 'wrapper-wfail: the comment names the write, not a missing result'
+assert_eq "$(find "$_btwf_state" -type d -name '*.log.wrapper.sh' 2>/dev/null | wc -l | tr -d ' ')" '1' 'wrapper-wfail: the failing write left the obstacle untouched (nothing to launch)'
 
 # The shared deadline runs out before the syntax loop can finish its checks: the answer is
 # 沒驗到：逾時, never 只查了語法 (a spent budget may not be claimed as a syntax pass).

@@ -189,6 +189,12 @@ test('(b) same row with a public --base-url stays refused', () => {
   assert.equal(r.status, 3, r.stderr);
 });
 
+test('(b2) same row, --runner local, public --base-url stays refused (grok dc01)', () => {
+  const env = novaEnv([novaRow(`http://${ip(10, 7, 3, 9)}:8781`)]);
+  const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep', '--runner', 'local', '--base-url', 'http://93.184.216.34:8781']);
+  assert.equal(r.status, 3, r.stderr);
+});
+
 test('(c) no published row for the unknown family stays refused', () => {
   const env = novaEnv([]);
   const r = checkLane(env, novaRepo(env), ['--engine', 'novafam-9', '--endpoint', 'novafam_ep']);

@@ -86,6 +86,17 @@ function privateFamilyOk(fam) {
   return registryRows().some((r) => r.private_lane === true && String(r.operator) === fam);
 }
 
+// A non-empty caller --base-url must itself be a private-range address
+// (published-local parseBaseUrl + classifyHost) for any local-runner release
+// below; a public/loopback/link-local/unparseable caller address never rides
+// on the row's private base_url (grok dc01 FIX-THEN-SHIP).
+function callerUrlPrivate(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return true;
+  const parsed = publishedLocal.parseBaseUrl(raw);
+  return Boolean(parsed) && publishedLocal.classifyHost(parsed.host) === 'private';
+}
+
 // True when the central model table (modelPool.localEngines) has a row matching
 // <name> by model/id/alias or <endpoint> by dispatch.endpoint, and the address
 // is a private range by published-local's parseBaseUrl + classifyHost. A
@@ -513,10 +524,10 @@ function checkLaneStrict({ lane, engine, model, endpoint, url = '', dataClass, r
       // A published model of an unknown family on a private address is local
       // self-hosted hardware; known families never take this path.
       if (fam === 'unknown' && publishedPrivateModelOk(n, { endpoint, url, env: process.env })) continue;
-      if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner)) continue;
+      if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner) && callerUrlPrivate(url)) continue;
       // A model published on an in-code endpoint (llmgw + kestrel-2) is the
       // same local-hardware release, same local-runner condition.
-      if (fam === 'unknown' && isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)) continue;
+      if (fam === 'unknown' && isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner) && callerUrlPrivate(url)) continue;
       return {
         ok: false,
         data_class: 'private',

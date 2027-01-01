@@ -11,7 +11,7 @@ const { spawnSync, spawn } = require('node:child_process');
 
 const SCRIPT = path.join(__dirname, 'fast-residue-clean.js');
 // Unit-level seams of the script (see the require.main guard at its bottom).
-const { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes } = require(SCRIPT);
+const { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches } = require(SCRIPT);
 
 function tmpRoot() {
   const scratch = path.join(__dirname, '..', '.scratch');
@@ -1133,4 +1133,31 @@ test('origin/remote/head caches keep same-origin candidates consistent', (t) => 
   assert.match(ea.head, /^[0-9a-f]{40}$/);
   assert.deepEqual([ed.verdict, ed.reason], ['keep', 'unpushed'], 'per-candidate state must not leak across the cache');
   assert.equal(fs.existsSync(a), true, 'list-only deletes nothing');
+});
+
+// procCache TTL: within the TTL a cached entry is returned without
+// re-stat'ing /proc/<pid> (the per-candidate-per-pid statSync was the
+// dominant cost of a full run); clearLiveCaches() forces a fresh entry.
+test('procEntry trusts the cache within the TTL and rebuilds after clearLiveCaches', (t) => {
+  const root = fs.mkdtempSync(path.join(tmpRoot(), 'frc-proc-ttl-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pidDir = path.join(root, '4242');
+  fs.mkdirSync(pidDir);
+  const prev = process.env.FRC_PROC_ROOT;
+  process.env.FRC_PROC_ROOT = root;
+  clearLiveCaches();
+  try {
+    const first = procEntry(4242);
+    assert.equal(first.valid, true);
+    fs.renameSync(pidDir, pidDir + '.gone');
+    const second = procEntry(4242);
+    assert.equal(second, first, 'within the TTL the cached entry is returned even though the pid dir vanished');
+    clearLiveCaches();
+    const third = procEntry(4242);
+    assert.notEqual(third, first, 'after clearLiveCaches the entry is rebuilt fresh');
+    assert.equal(third.valid, false, 'vanished pid dir is not trusted');
+  } finally {
+    if (prev === undefined) delete process.env.FRC_PROC_ROOT; else process.env.FRC_PROC_ROOT = prev;
+    clearLiveCaches();
+  }
 });

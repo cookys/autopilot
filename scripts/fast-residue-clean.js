@@ -767,17 +767,25 @@ function commOf(pid) {
 // cached (valid: false) — its reads are the fresh ENOENT/ESRCH skips.
 // Cached error outcomes matter as much as cached content: a cached EACCES
 // fails closed exactly like a fresh one would.
-const procCache = new Map(); // pid -> { valid, dev, ino, r: {} }
+// Re-validating every entry with statSync on every call cost one syscall
+// per pid per candidate (millions per run). Instead, trust an entry for
+// PROC_CACHE_TTL_MS and only then re-check dev+ino: a dead pid reused within
+// the TTL may be judged from its predecessor's reads for at most 30 s, which
+// is acceptable for a first pass — the pre-delete re-check calls
+// clearLiveCaches() and re-reads everything fresh before anything is removed.
+const PROC_CACHE_TTL_MS = 30000;
+const procCache = new Map(); // pid -> { valid, dev, ino, cachedAt, r: {} }
 function procEntry(pid) {
   let e = procCache.get(pid);
+  if (e && e.valid && Date.now() - e.cachedAt <= PROC_CACHE_TTL_MS) return e;
   if (e && e.valid) {
     try {
       const st = fs.statSync(procPid(pid));
-      if (st.dev === e.dev && st.ino === e.ino) return e;
+      if (st.dev === e.dev && st.ino === e.ino) { e.cachedAt = Date.now(); return e; }
     } catch { /* pid gone (or unreadable): fall through and re-read */ }
     procCache.delete(pid);
   }
-  e = { valid: false, dev: 0, ino: 0, r: {} };
+  e = { valid: false, dev: 0, ino: 0, cachedAt: Date.now(), r: {} };
   try {
     const st = fs.statSync(procPid(pid));
     e.valid = true; e.dev = st.dev; e.ino = st.ino;
@@ -1385,4 +1393,4 @@ function main() {
 // Running the script directly is unchanged: main() runs. Requiring it as a
 // module (node --test) exposes the helpers below without starting a run.
 if (require.main === module) main();
-module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes };
+module.exports = { acquireLock, checkInUse, isProcVisibilityOk, procVisibilityRestricted, fastBytes, procEntry, procCache, clearLiveCaches };

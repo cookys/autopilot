@@ -64,7 +64,7 @@ function partialNotRun(output, cmd) {
   if (said) return said;
   const m = NOT_RUN_LINES.exec(text);
   if (!m || FAILURE_MARKS.test(text) || SKIP_REPORT.test(text) || !evidence(text, cmd).ran) return '';
-  return m[0].trim().slice(0, 300);
+  return withNestedNote(m[0], '這部分沒有跑');
 }
 // The line saying a red command could not run for want of a program, else ''. Any failure mark, or a
 // wrapper entry red for another reason than 127, keeps it a red. `bare`: a plain "command not found"
@@ -96,11 +96,20 @@ function evidence(output, cmd) {
 // The line that says the command never ran its tests, else ''. A failure mark or any sign that a
 // test ran wins. A wrapper's non-zero `rc=N path` line is no such sign: it is printed for a suite
 // that never started too.
+// The host already runs acceptances inside its own sandbox; a namespace-permission refusal most likely means
+// the test's own nested bwrap was the layer that failed, not the host. Name that explicitly.
+// Every bwrap wording NOT_RUN_LINES knows as a namespace-permission refusal gets the same note.
+const NESTED_BWRAP_LINE = /^bwrap: (?:No permissions to create (?:a )?new namespace|Creating new namespace failed|setting up uid map: Permission denied)/;
+const withNestedNote = (raw, what) => {
+  const line = raw.trim().slice(0, 300);
+  return NESTED_BWRAP_LINE.test(line) ? `bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，${what}；${line}` : line;
+};
 function notRunLine(output) {
   const text = String(output || '');
   const m = NOT_RUN_LINES.exec(text);
   if (!m || FAILURE_MARKS.test(text)) return '';
-  return evidence(text.replace(/^rc=[1-9]\d* \S+[^\n]*/gm, '')).ran ? '' : m[0].trim().slice(0, 300);
+  if (evidence(text.replace(/^rc=[1-9]\d* \S+[^\n]*/gm, '')).ran) return '';
+  return withNestedNote(m[0], '測試沒有跑');
 }
 const oneLine = (s) => String(s || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
 const unchecked = (cause, why) => ({ kind: 'not_verified', cause, count: null, text: `沒驗到：${oneLine(why)}` });

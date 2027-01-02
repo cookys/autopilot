@@ -118,8 +118,8 @@ expect_not_run() { # <label>
   assert_eq "$EXIT" "0" "$1: exits 0"
   assert_eq "$(jget "$J" status)" "verify_env_error" "$1: status"
   assert_eq "$(jget "$J" verify_verdict.cause)" "not_run" "$1: cause"
-  assert_contains "$(jget "$J" verify_verdict.text)" "沒驗到：bwrap: No permissions" "$1: sentence"
-  assert_contains "$(jget "$J" error)" "沒驗到：bwrap" "$1: result error"
+  assert_contains "$(jget "$J" verify_verdict.text)" "沒驗到：bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，測試沒有跑；bwrap: No permissions" "$1: sentence"
+  assert_contains "$(jget "$J" error)" "沒驗到：bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，測試沒有跑；bwrap" "$1: result error"
 }
 
 # --- the tip's test command never started ---
@@ -187,7 +187,7 @@ expect_partial "rc 0, one part declared not run" "沒驗到：mods: claude is no
 run_case vv-part-baseline --verify-cmd 'echo "ok 1 a"; echo "not ok 2 old"; echo "$DECL" >&2; exit 1'
 expect_partial "red as the base, one part declared not run" "沒驗到：mods: claude is not on PATH"
 run_case vv-part-bwrap --verify-cmd 'echo "ok 1 a"; echo "$NS" >&2'
-expect_partial "rc 0, a nested sandbox refused beside a test that ran" "沒驗到：bwrap: No permissions"
+expect_partial "rc 0, a nested sandbox refused beside a test that ran" "沒驗到：bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，這部分沒有跑；bwrap: No permissions"
 run_case vv-own-skip --verify-cmd 'printf "1..2\nok 1 a\nok 2 b # skip no sandbox\n"; echo "$NS" >&2'
 assert_eq "$(jget "$J" status)" "committed" "a skip the framework reports is not a lost test"
 

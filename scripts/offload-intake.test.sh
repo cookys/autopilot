@@ -913,7 +913,7 @@ vg_case() { # vg_case <name> <commands-json> <expected rc> <not_run: yes|no>
   write_task "$s" "$p"
   run_intake "$REPO_KNOWN" "$s" "$s/rail-args.txt"
   local said=no
-  grep -qE "^\[ctl-gate\] not_run ${5:-bwrap: No permissions}" "$s/comments.jsonl" && said=yes
+  grep -qE "^\[ctl-gate\] not_run ${5:-bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，測試沒有跑；bwrap: No permissions}" "$s/comments.jsonl" && said=yes
   if [ "$RC" -eq 0 ] && grep -q "^\[ctl-gate\] rc=$3\$" "$s/comments.jsonl" && [ "$said" = "$4" ]; then
     pass "vg-$1: rc=$3 not_run=$4"
   else
@@ -925,7 +925,7 @@ vg_case piped "[\"$NS_CMD | tail -1\",\"true\"]" 125 yes
 vg_case nonzero "[\"$NS_CMD; exit 1\"]" 1 yes
 vg_case later-real-red "[\"$NS_CMD\",\"exit 3\"]" 3 no
 # some tests ran and some did not; a program the gate host does not have
-vg_case partial "[\"echo ok 1 a; $NS_CMD\"]" 125 yes
+vg_case partial "[\"echo ok 1 a; $NS_CMD\"]" 125 yes 'bwrap 開不了隔離，多半是驗收已在隔離裡、測試自己又包一層，這部分沒有跑；bwrap: No permissions'
 vg_case own-skip "[\"echo ok 1 a; echo ok 2 b '#' skip no sandbox; $NS_CMD\"]" 0 no
 vg_case no-program '["no-such-program-xyz"]' 127 yes '.*no-such-program-xyz'
 vg_case red-and-127 '["echo FAIL: real; no-such-program-xyz"]' 127 no '.*no-such-program-xyz'

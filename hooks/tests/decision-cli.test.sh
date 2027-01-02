@@ -6,6 +6,10 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export AUTOPILOT_RUNS_WATCH_AUTOSTART=0 AUTOPILOT_CARD_NOTIFY=off AUTOPILOT_CLAIM_RETRY_MS=0
+# the stub changes mode through $STUB/mode without touching the binary, but the probe verdict is cached
+# on disk (10 min, keyed by the binary path+mtime+size): a cached 'unsupported' from ok/fail mode would mask
+# courier mode and the CLI would silently fall back to a local answer id. Keep the probe live (decision-claim.test.sh).
+export AUTOPILOT_PROBE_CACHE=0
 OD="$REPO_ROOT/scripts/open-decision.js"; BIN="$REPO_ROOT/bin/autopilot.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 R="$TEST_TMP/repo"; mkdir -p "$R"; $GIT -C "$R" init -q; $GIT -C "$R" commit -q --allow-empty -m base

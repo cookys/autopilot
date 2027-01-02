@@ -2298,9 +2298,9 @@ function ownCwdInsideTarget(procRoot, dir) {
 //     hours still fails the test; what is lost is the "an entry was removed
 //     from the root recently" signal, which only matters for an untracked
 //     root-level file in a tree that is otherwise clean and remote-backed.
-//   - the tool's own root lifecycle files, matched exactly the way
-//     statusPathExempt matches them: a directory or symlink planted under
-//     one of those names is not exempt and is still judged.
+//   - the tool's own lock file in the root, and only while it is a regular
+//     file: a directory or symlink under that name, and every other
+//     lifecycle file, is judged like any entry.
 const IDLE_REMOTE_BACKED_MS = 24 * 60 * 60 * 1000;
 
 function idleRemoteBacked(wt) {
@@ -2312,14 +2312,15 @@ function idleRemoteBacked(wt) {
     const [cur, judgeMtime] = pending.pop();
     let st;
     try { st = fs.lstatSync(cur); } catch { return false; }
-    if (judgeMtime && st.mtimeMs > deadline) return false;
+    const exempt = !judgeMtime && (cur === wt ? st.isDirectory() : st.isFile());
+    if (!exempt && st.mtimeMs > deadline) return false;
     if (!st.isDirectory()) continue;
     let names;
     try { names = fs.readdirSync(cur); } catch { return false; }
     const atRoot = cur === wt;
     for (const name of names) {
       const child = path.join(cur, name);
-      if (atRoot && ROOT_WHITELIST.has(name)) {
+      if (atRoot && name === '.autopilot-worktree.lock') {
         pending.push([child, false]);
         continue;
       }
@@ -2970,14 +2971,21 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
       },
     };
   }
+  // A waived judgment rests on the tree being idle, so ask again whatever the process table
+  // says now: the unreadable root process may have written and exited during the gap.
+  if (judgment.root_query_waived === true && !idleRemoteBacked(wt)) {
+    return {
+      ok: false,
+      result: { ...judgment, deletable: false, reasons: dedupeReasons([...judgment.reasons, 'use_unknown']) },
+    };
+  }
   const usage = processUsesDir(wt, freshCtx.procSnapshot, freshCtx);
   if (usage.pids.length > 0 || usage.unknown) {
     // 01MB8ZEW5W0N2PQ6699VC4N3CH: the first judgment waived the retired root
     // query because the tree was idle and remote-backed. The re-scan still
     // sees the unreadable root process and nothing answers for it, so when
-    // that is the ONLY use reason left, re-run the idle test on the tree as
-    // it is NOW: a file written during the gap makes it false and keeps the
-    // target. The reason set is read back through checkUse — the same
+    // that is the ONLY use reason left the waiver still holds (the idle
+    // test was just re-run above). The reason set is read back through checkUse — the same
     // function judgeWorktree used — so "only needs_root_query" means exactly
     // that across all three of its legs (lock, mountinfo, process table),
     // not just the process table. Any other shape (a live pid, an unknown
@@ -2985,8 +2993,7 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
     // exactly as before.
     const useNow = checkUse(wt, freshCtx);
     const waived = judgment.root_query_waived === true
-      && useNow.reasons.length === 1 && useNow.reasons[0] === 'needs_root_query'
-      && idleRemoteBacked(wt);
+      && useNow.reasons.length === 1 && useNow.reasons[0] === 'needs_root_query';
     if (!waived) {
       return {
         ok: false,

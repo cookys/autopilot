@@ -6236,6 +6236,38 @@ test('01MB8ZEW5W must-keep: a file written after the first judgment and before t
   assert.equal(fs.existsSync(wtB), true);
 });
 
+test('01MB8ZEW5W must-keep: the root process writes and exits before the re-check', (t) => {
+  const fx = fixture(t, 'rqw-gone');
+  const wt = addWorktree(fx, 'rqw-gone', 'feat/rqw-gone');
+  const proc = fakeProc(fx.base, 'rqw-gone', [unreadableRoot(8112)]);
+  ageTree(wt, 25);
+  const ctx = ctxWith(proc);
+  ctx.recheckDelay = () => {
+    const now = new Date();
+    fs.utimesSync(path.join(wt, 'base.txt'), now, now);
+    fs.rmSync(path.join(proc, '8112'), { recursive: true, force: true });
+  };
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('01MB8ZEW5W must-keep: a fresh lifecycle entry other than the lock file counts as a write', (t) => {
+  const plant = {
+    marker: (wt) => fs.writeFileSync(path.join(wt, '.autopilot-worktree'), '{}\n'),
+    lockdir: (wt) => fs.mkdirSync(path.join(wt, '.autopilot-worktree.lock')),
+  };
+  for (const [name, put] of Object.entries(plant)) {
+    const fx = fixture(t, `rqw-${name}`);
+    const wt = addWorktree(fx, `rqw-${name}`, `feat/rqw-${name}`);
+    const proc = fakeProc(fx.base, `rqw-${name}`, [unreadableRoot(8113)]);
+    ageTree(wt, 25);
+    put(wt);
+    const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+    assert.equal(j.deletable, false, `${name}: ${JSON.stringify(j)}`);
+  }
+});
+
 test('01MB8ZEW5W: a missing directory whose only use reason is an unreadable root process is pruned', (t) => {
   const fx = fixture(t, 'rqw-missing');
   const { wt, admin } = addMissingDir(fx, 'rqw-missing');
@@ -6261,7 +6293,7 @@ test('01MB8ZEW5W negative control: an always-idle waiver deletes the freshly wri
   assert.deepEqual(real.reasons, ['needs_root_query'], JSON.stringify(real));
 
   const mutant = mutantSafeDelete(t, 'rqw-always-idle',
-    '    if (judgeMtime && st.mtimeMs > deadline) return false;',
+    '    if (!exempt && st.mtimeMs > deadline) return false;',
     '    if (false) return false;');
   const jm = mutant.judgeWorktree({
     path: wt, repo: fx.repo,
@@ -6277,9 +6309,8 @@ test('01MB8ZEW5W negative control: an always-idle waiver deletes the freshly wri
 // judgment and the removal slip through, so sub-case (b) above must go red.
 test('01MB8ZEW5W negative control: dropping the recheck idle test lets a late write through', (t) => {
   const mutant = mutantSafeDelete(t, 'rqw-recheck-no-idle',
-    '      && useNow.reasons.length === 1 && useNow.reasons[0] === \'needs_root_query\'\n'
-    + '      && idleRemoteBacked(wt);',
-    '      && useNow.reasons.length === 1 && useNow.reasons[0] === \'needs_root_query\';');
+    '  if (judgment.root_query_waived === true && !idleRemoteBacked(wt)) {',
+    '  if (false) {');
   const mctx = (procRoot) => mutant.createContext({
     procRoot, configFile: path.join(SANDBOX, 'no-such-config.json'),
   });

@@ -441,6 +441,7 @@ hooks/tests/resolve-review-loop-pins-per-role.test.sh|two-role pin fixture confi
 hooks/tests/resolve-review-loop-standing-pin.test.sh|partial roster fixture, resolves consult/discuss via the default
 hooks/tests/review-loop-runner.test.sh|partial roster fixture, resolves consult/discuss via the default
 hooks/tests/cloud-fallback.test.sh|reviewer-seat config fixtures for the cloud-fallback rung; consult/discuss not involved
+hooks/tests/cloud-optin-gate.test.sh|consult_dispatch pinned on inside a single-line printf (the anchored POP_B_PINNED grep cannot see it); discuss_dispatch rides the off default; cloud-fallback opt-in fixture whose own subject is the cloud opt-in gate
 hooks/tests/dispatch-git-env.test.sh|heredoc roster fixture pinned to two fixture seats (reviewer/implementer only); consult/discuss not involved
 hooks/tests/resolve-review-loop-agy-carbon-default.test.sh|reviewer-seat roster fixtures testing the default carbon-high pick and its fallback rung; consult/discuss not involved
 hooks/tests/resolve-review-loop-agy-carbon-policy.test.sh|reviewer-seat config fixtures for the carbon reviewer policy default; consult/discuss not involved
@@ -528,8 +529,10 @@ const propertyKeys = new Set(Object.keys(schema.properties));
 const fieldOrder = new Set(schema['x-field-order']);
 const required = new Set(schema.required);
 const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
-// Declared in properties only, emitted solely when set to deny (same set as scripts/check-contract-schema.js).
-const CONDITIONAL_PROPERTIES = new Set(['cn_models']);
+// Declared in properties only, emitted conditionally (cn_models: only when set
+// to deny; model_source: only when a hub route-table override/default rerouted
+// the reviewer) — same set as scripts/check-contract-schema.js.
+const CONDITIONAL_PROPERTIES = new Set(['cn_models', 'model_source']);
 const problems = [];
 for (const k of propertyKeys) if (!fieldOrder.has(k) && !CONDITIONAL_PROPERTIES.has(k)) problems.push(`props-not-in-order:${k}`);
 for (const k of CONDITIONAL_PROPERTIES) if (!propertyKeys.has(k) || fieldOrder.has(k) || required.has(k)) problems.push(`conditional-field-misplaced:${k}`);

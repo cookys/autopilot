@@ -493,6 +493,44 @@ function reviewReport(state, reason) {
     next: '沒審成，重送審查',
   };
 }
+// Author engine for a fix commit: the impl* step whose sha is the commit, and the last
+// single-line JSON in its log carrying string runner and model. Never git author.
+function fixEngine(sha, steps) {
+  const step = (Array.isArray(steps) ? steps : []).find(s => s && String(s.step || '').startsWith('impl') && s.sha === sha);
+  if (!step || !step.log) return '不明';
+  let text; try { text = fs.readFileSync(step.log, 'utf8'); } catch { return '不明'; }
+  let engine = '不明';
+  for (const line of text.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    try { const j = JSON.parse(line); if (j && typeof j.runner === 'string' && typeof j.model === 'string' && j.runner && j.model) engine = `${j.runner}:${j.model}`; } catch {}
+  }
+  return engine;
+}
+// After a chained review the branch may have moved past the first delivered commit. Return
+// { tip, fixes } only when a descendant tip is proven (branch ref, else last impl* step when
+// the ref is gone); otherwise null and the original commit stands.
+function reviewTip(repo, usedBranch, orig, steps) {
+  if (!/^[0-9a-f]{40}$/.test(String(orig || ''))) return null;
+  const isDescendant = sha => sha && sha !== orig && /^[0-9a-f]{40}$/.test(sha) && git(repo, 'merge-base', '--is-ancestor', orig, sha).status === 0;
+  const ref = git(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${usedBranch}^{commit}`);
+  let tip = '';
+  if (ref.status === 0) {
+    const sha = ref.stdout.trim();
+    if (isDescendant(sha)) tip = sha;
+  } else {
+    const candidates = (Array.isArray(steps) ? steps : []).filter(s => s && String(s.step || '').startsWith('impl') && /^[0-9a-f]{40}$/.test(String(s.sha || '')));
+    const last = candidates.at(-1);
+    if (last && isDescendant(last.sha)) tip = last.sha;
+  }
+  if (!tip) return null;
+  const log = git(repo, 'log', '--reverse', '--format=%H%x00%s', `${orig}..${tip}`);
+  if (log.status !== 0) return null;
+  const fixes = log.stdout.split('\n').filter(Boolean).map(line => {
+    const [sha, ...rest] = line.split('\x00');
+    return { sha, subject: rest.join('\x00'), engine: fixEngine(sha, steps) };
+  }).filter(f => /^[0-9a-f]{40}$/.test(f.sha));
+  return fixes.length ? { tip, fixes } : null;
+}
 function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   const command = reviewCommand(o, repo, base, usedBranch, briefPath);
@@ -504,17 +542,18 @@ function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch, ...(outFile ? ['--out', outFile] : [])], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
   if (p.error) {
     const reason = p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message);
-    return { status: 'failed', exit: null, command, reason, report: reviewReport(ticketRunState(p.stdout, outFile), reason) };
+    const state = ticketRunState(p.stdout, outFile);
+    return { status: 'failed', exit: null, command, reason, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), report: reviewReport(state, reason) };
   }
   if (p.status === 0) {
     const state = ticketRunState(p.stdout, outFile);
-    return { status: 'ok', exit: 0, command, report: reviewReport(state, '') };
+    return { status: 'ok', exit: 0, command, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), report: reviewReport(state, '') };
   }
   // ticket-run prints its state JSON last when it got far enough to reach a verdict.
   const state = ticketRunState(p.stdout, outFile);
   const stopped = String(state?.terminal || '');
   const reason = oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出');
-  return { status: 'failed', exit: p.status, command, ...(stopped ? { terminal: stopped } : {}), reason, report: reviewReport(state, reason) };
+  return { status: 'failed', exit: p.status, command, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), ...(stopped ? { terminal: stopped } : {}), reason, report: reviewReport(state, reason) };
 }
 // Where this host forwards a run to. The rail makes the decision; this only says it up front.
 function forwardTarget() {
@@ -667,9 +706,16 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   localBranchForForwarded(repo, usedBranch, last.result);
   whereLines(repo, usedBranch, last.result);
   let review;
+  let tipInfo = null;
   const forwarded = Boolean(last.result?.offload);
   if (!forwarded && last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
     review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last, logDir);
+    tipInfo = review?.steps ? reviewTip(repo, usedBranch, last.result.commit, review.steps) : null;
+    if (tipInfo) {
+      console.log(`審查後又有 ${tipInfo.fixes.length} 個修補提交，以尖端為準：${tipInfo.tip}`);
+      for (const f of tipInfo.fixes) console.log(`  ${f.sha.slice(0, 12)} ${f.subject}（作者引擎：${f.engine}）`);
+      whereLines(repo, usedBranch, { ...last.result, commit: tipInfo.tip });
+    }
     // The report already says what to do next. 「下一步（審查）」 is the rerun instruction, and
     // after a chained review it is only the answer when the review never concluded at all —
     // printing it next to 「審查已過」 is what told a person to go re-dispatch a branch that had
@@ -708,8 +754,8 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   // The report rides as its own field: leaving it inside `review` as well would print the same
   // object twice on one line. Every field `review` had before is still there.
   const reportOut = review?.report || null;
-  const reviewOut = reportOut ? Object.fromEntries(Object.entries(review).filter(([k]) => k !== 'report')) : review;
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(reviewOut ? { review: reviewOut } : {}), ...(reportOut ? { report: reportOut } : {}), tests, ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
+  const reviewOut = reportOut ? Object.fromEntries(Object.entries(review).filter(([k]) => k !== 'report' && k !== 'steps')) : review;
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: (tipInfo ? tipInfo.tip : last.result.commit) || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), ...(tipInfo ? { impl_commit: last.result.commit, fix_commits: tipInfo.fixes } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(reviewOut ? { review: reviewOut } : {}), ...(reportOut ? { report: reportOut } : {}), tests, ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

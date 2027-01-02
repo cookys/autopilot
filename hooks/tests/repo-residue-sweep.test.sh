@@ -6,7 +6,7 @@
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 # Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
 # ambient host value would send the reaper's records into the live runtime log. Clear it so the
-# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+# documented $HOME/.autopilot fallback applies.
 export XDG_RUNTIME_DIR=""
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
@@ -53,24 +53,30 @@ assert_contains "$OUT" '"dirty_lines":3' "scan: dirty inventory counts staged+un
 # scan touched nothing
 assert_eq "$(G worktree list | wc -l)" "6" "scan is read-only (worktrees)"
 
-# ---------------------------------------------------------------- reap without preserve: dirty/live/unintegrated stay
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes)"; RC=$?
-assert_eq "$RC" "0" "reap exit 0 (nothing it was asked to remove was left)"
+# ---------------------------------------------------------------- named reap: only the --worktree trees are judged
+# Whole-repo reap was removed: without --worktree it is a usage error that touches nothing.
+ERR="$(node "$SCRIPT" reap --repo "$SBX" --yes 2>&1 >/dev/null)"; RC=$?
+assert_eq "$RC" "2" "reap without --worktree → 2 (whole-repo sweep removed)"
+assert_contains "$ERR" 'reap requires --worktree' "reap without --worktree names the requirement"
+assert_eq "$(G worktree list | wc -l)" "6" "reap without --worktree touches nothing"
+# Named reap removes only what it can prove: clean-integrated + missing-dir;
+# dirty/live/unintegrated stay, and every branch stays (reap has no branch phase).
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes \
+  --worktree "$TEST_TMP/wt-integrated-clean" \
+  --worktree "$TEST_TMP/wt-unintegrated-clean" \
+  --worktree "$TEST_TMP/wt-dirty-one" \
+  --worktree "$TEST_TMP/wt-live-one" \
+  --worktree "$TEST_TMP/wt-gone-one")"; RC=$?
+assert_eq "$RC" "0" "named reap exit 0 (nothing it was asked to remove was left)"
 [ -d "$TEST_TMP/wt-integrated-clean" ] && fail "reap: clean-integrated removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 [ -d "$TEST_TMP/wt-unintegrated-clean" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: clean-unintegrated kept"
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: dirty kept without preserve record"
 [ -d "$TEST_TMP/wt-live-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: live kept"
 assert_contains "$OUT" '"why":"no verified preserve record under --preserve-dir"' "reap: dirty kept names the reason"
-G rev-parse --verify --quiet refs/heads/merged-branch >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: integrated branch stays without --delete-branches"
+G rev-parse --verify --quiet refs/heads/merged-branch >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: branch phase is gone — every branch stays"
 G rev-parse --verify --quiet refs/heads/ahead-branch >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: unintegrated branch kept"
-G rev-parse --verify --quiet refs/heads/integrated-clean >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: branch of a removed worktree is only deleted when integrated AND not checked out — it IS integrated, so it goes on the next pass or now"
+G rev-parse --verify --quiet refs/heads/integrated-clean >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: branch of a removed worktree stays (no branch phase)"
 assert_contains "$(field "$OUT" actions.worktrees_removed)" 'wt-gone-one' "reap: missing-dir pruned"
-assert_contains "$(field "$OUT" actions.branches_kept)" "\"branch\":\"merged-branch\",\"class\":\"integrated\",\"why\":\"delete_branches_off\",\"tip\":\"$BASE\"" "reap: integrated branch listed with its tip, not deleted"
-# the removed worktree's branch was class checked-out on the pass above, so it stayed; opt in now
-OUTD="$(node "$SCRIPT" reap --repo "$SBX" --yes --delete-branches 2>"$TEST_TMP/reap-del.err")"; assert_eq "$?" "0" "reap --delete-branches exit 0"
-assert_contains "$(cat "$TEST_TMP/reap-del.err")" "merged-branch $BASE" "reap --delete-branches prints merged-branch and its tip before deleting"
-G rev-parse --verify --quiet refs/heads/merged-branch >/dev/null && fail "reap --delete-branches deletes merged-branch" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
-assert_contains "$(field "$OUTD" actions.branches_deleted)" 'merged-branch' "reap --delete-branches lists merged-branch"
 
 # ---------------------------------------------------------------- preserve dirty, verify, then reap it
 PRES="$TEST_TMP/preserve"
@@ -89,25 +95,25 @@ assert_eq "$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv
 
 # tamper: change the worktree after preserving → record invalid → kept
 echo more >> "$TEST_TMP/wt-dirty-one/a.txt"
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES" --worktree "$TEST_TMP/wt-dirty-one")"
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: changed-since-preserve worktree kept"
 assert_contains "$OUT" 'worktree changed since it was preserved' "reap: names the drift"
 # a NEW untracked file after preserve (invisible to `git diff HEAD` and to the tar's sha256) → kept
 node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" >/dev/null
 echo late > "$TEST_TMP/wt-dirty-one/late.txt"
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES" --worktree "$TEST_TMP/wt-dirty-one")"
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: new untracked file after preserve → kept"
 assert_contains "$OUT" 'untracked files changed since it was preserved' "reap: names the untracked drift"
 # an EDITED untracked file after preserve → kept
 node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" >/dev/null
 echo edited > "$TEST_TMP/wt-dirty-one/late.txt"
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES" --worktree "$TEST_TMP/wt-dirty-one")"
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: edited untracked file after preserve → kept"
 # re-preserve, then reap: dirty worktrees are LISTED ONLY (residued2-1224 A) — a fresh verified
 # preserve record does not re-enable removal. 期望改了：本題原本期待「有備份的髒樹會被刪」，
 # 規則改後髒樹一律只列不刪，改期待保留，且保留列帶備份目錄。
 node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" >/dev/null
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"; RC=$?
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES" --worktree "$TEST_TMP/wt-dirty-one")"; RC=$?
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: preserved dirty worktree kept (dirty is list-only)"
 assert_contains "$(field "$OUT" actions.worktrees_kept)" '"preserve_record"' "reap: the kept dirty row cites the preserve record"
 assert_contains "$(field "$OUT" actions.worktrees_kept)" '髒工作樹只列不刪，備份已驗過' "reap: the kept dirty row names the list-only rule"
@@ -116,7 +122,7 @@ assert_contains "$(field "$OUT" actions.worktrees_kept)" '髒工作樹只列不�
 mk_wt dirty-two; echo x > "$TEST_TMP/wt-dirty-two/x.txt"
 node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" --worktree "$TEST_TMP/wt-dirty-two" >/dev/null
 P2="$(ls -d "$PRES"/wt-dirty-two-* | head -1)"; echo corrupt >> "$P2/untracked.tar"
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES" --worktree "$TEST_TMP/wt-dirty-two")"
 [ -d "$TEST_TMP/wt-dirty-two" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: tampered preserve record refused"
 assert_contains "$OUT" 'sha256 mismatch' "reap: names the tamper"
 
@@ -165,7 +171,7 @@ cmp -s "$TEST_TMP/dc-unmerged.before" <(sha256sum "$DCWT/s.txt" "$DCWT/a.txt" "$
 
 # ---------------------------------------------------------------- --older-than-days narrows
 mk_wt young-clean
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --older-than-days 30)"
+OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --worktree "$TEST_TMP/wt-young-clean" --older-than-days 30)"
 [ -d "$TEST_TMP/wt-young-clean" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "older-than: young clean-integrated kept"
 assert_contains "$OUT" 'younger than 30 days' "older-than: reason named"
 
@@ -193,7 +199,7 @@ assert_eq "$(field "$OUT" summary.worktrees.clean-unintegrated)" "1" "stale deve
 assert_eq "$(field "$OUT" summary.worktrees.dirty)" "1" "stale develop: dirty stays dirty"
 OUT="$(node "$SCRIPT" scan --repo "$UP" --integration-ref develop)"
 assert_eq "$(field "$OUT" summary.worktrees.clean-integrated)" "<undef>" "explicit --integration-ref develop is literal (stale, not widened)"
-node "$SCRIPT" reap --repo "$UP" --yes >/dev/null
+node "$SCRIPT" reap --repo "$UP" --yes --worktree "$TEST_TMP/up-wt-remote" --worktree "$TEST_TMP/up-wt-dirty" --worktree "$TEST_TMP/up-wt-neither" >/dev/null
 [ -d "$TEST_TMP/up-wt-remote" ] && fail "stale develop: origin-only integrated worktree removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 [ -d "$TEST_TMP/up-wt-dirty" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "stale develop: dirty worktree kept"
 [ -d "$TEST_TMP/up-wt-neither" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "stale develop: unintegrated worktree kept"
@@ -210,7 +216,6 @@ L() { git -C "$LP" -c user.email=t@t -c user.name=t "$@"; }
 L init -q -b develop; echo a > "$LP/a.txt"; L add a.txt; L commit -q -m base
 L checkout -q -b hands/x; L commit -q --allow-empty -m only-on-hands; L checkout -q develop
 L branch --set-upstream-to=hands/x develop >/dev/null 2>&1
-node "$SCRIPT" reap --repo "$LP" --yes >/dev/null
 L rev-parse --verify --quiet refs/heads/hands/x >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "local-branch upstream: hands/x deleted"
 OUT="$(node "$SCRIPT" scan --repo "$LP")"
 assert_eq "$(field "$OUT" summary.branches.unintegrated)" "1" "local-branch upstream: hands/x stays unintegrated"
@@ -220,6 +225,8 @@ node "$SCRIPT" reap --repo "$SBX" >/dev/null 2>&1; assert_eq "$?" "2" "reap with
 node "$SCRIPT" preserve --repo "$SBX" >/dev/null 2>&1; assert_eq "$?" "2" "preserve without --out → 2"
 node "$SCRIPT" scan >/dev/null 2>&1; assert_eq "$?" "2" "no --repo → 2"
 node "$SCRIPT" scan --repo "$TEST_TMP" >/dev/null 2>&1; assert_eq "$?" "2" "non-repo → 2"
+node "$SCRIPT" reap --repo "$SBX" --yes --auto >/dev/null 2>&1; assert_eq "$?" "2" "reap --auto → 2 (auto mode removed)"
+node "$SCRIPT" reap --repo "$SBX" --yes --worktree "$TEST_TMP/wt-dirty-one" --delete-branches >/dev/null 2>&1; assert_eq "$?" "2" "reap --delete-branches → 2 (belongs to close-session)"
 
 # ---------------------------------------------------------------- orphan_worktree_dir (parent repo deleted)
 OR="$TEST_TMP/orphan-root"; mkdir -p "$OR"
@@ -236,14 +243,15 @@ assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "2" "orphan scan: 2 orpha
 assert_eq "$(field "$OUT" orphan_worktree_dirs.reapable)" "0" "orphan scan: listed orphans are never reapable"
 assert_not_contains "$OUT" '/orphan-root/healthy"' "orphan scan negative control: healthy worktree absent"
 assert_eq "$(ls "$OR" | wc -l)" "3" "orphan scan is read-only"
-OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$OR" 2>"$TEST_TMP/orphan-audit.err")"
-assert_eq "$([ -d "$OR/old-orphan" ] && echo y || echo n)" "y" "orphan reap: missing parent repo idle 10 days still on disk"
-assert_contains "$OUT" "\"path\":\"$OR/old-orphan\"" "orphan reap: idle dir is in orphan_worktree_dirs_kept"
-assert_contains "$OUT" '"why":"orphan_listed_gitdir_missing_idle_3d"' "orphan reap: idle why names the list-only threshold"
-assert_contains "$OUT" '"orphan_worktree_dirs_removed":[]' "orphan reap: removed list stays empty"
-assert_eq "$([ -d "$OR/new-orphan" ] && echo y || echo n)" "y" "orphan reap: recent orphan kept"
-assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan reap: healthy worktree kept"
-assert_contains "$OUT" '"why":"recent_activity"' "orphan reap: keep reason reported"
+# Orphan flags are scan-only (the reap orphan phase went with the whole-repo sweep):
+node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$OR" >/dev/null 2>&1; assert_eq "$?" "2" "orphan: reap --orphan-root is scan-only → 2"
+OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$OR")"
+assert_eq "$([ -d "$OR/old-orphan" ] && echo y || echo n)" "y" "orphan scan: missing parent repo idle 10 days still on disk"
+assert_contains "$OUT" "\"path\":\"$OR/old-orphan\"" "orphan scan: idle dir listed"
+assert_contains "$OUT" '"why":"orphan_listed_gitdir_missing_idle_3d"' "orphan scan: idle why names the list-only threshold"
+assert_eq "$([ -d "$OR/new-orphan" ] && echo y || echo n)" "y" "orphan scan: recent orphan listed, on disk"
+assert_eq "$([ -d "$OR/healthy" ] && echo y || echo n)" "y" "orphan scan: healthy worktree untouched"
+assert_contains "$OUT" '"why":"recent_activity"' "orphan scan: keep reason reported"
 
 # relative gitdir under a symlinked orphan-root: healthy worktree must not be listed or reaped
 mkdir -p "$TEST_TMP/elsewhere/deep/root/rel" "$TEST_TMP/elsewhere/deep/target"
@@ -252,105 +260,11 @@ find "$TEST_TMP/elsewhere/deep/root/rel" -exec touch -h -d '10 days ago' {} +
 ln -s "$TEST_TMP/elsewhere/deep/root" "$TEST_TMP/lnk"
 OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
 assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "0" "symlinked orphan-root + relative gitdir: healthy not listed"
-node "$SCRIPT" reap --repo "$SBX" --yes --orphan-root "$TEST_TMP/lnk" >/dev/null 2>&1
-assert_eq "$([ -d "$TEST_TMP/elsewhere/deep/root/rel" ] && echo y || echo n)" "y" "symlinked orphan-root: healthy relative-gitdir worktree survives reap"
+assert_eq "$([ -d "$TEST_TMP/elsewhere/deep/root/rel" ] && echo y || echo n)" "y" "symlinked orphan-root: healthy relative-gitdir worktree survives the scan"
 # negative control: relative gitdir to a truly missing target is still an orphan
 printf 'gitdir: ../../missing\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
 OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
 assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "1" "symlinked orphan-root: missing relative target still listed"
-
-# --- autoreapc1222: ignored-file exemption is whole top-level dirs only (item 1) ---
-# RED BEFORE GREEN: reverting the slash+single-segment guard in autoCleanStatus (back to the
-# old top-segment check) makes the build/README and ignored-file-named-build cases below delete.
-# The auto run needs an explicit opt-in and a hermetic empty seat table, like repo-residue-auto.
-export AUTOPILOT_RESIDUE_AUTO_REAP=1
-mkdir -p "$TEST_TMP/ac-bin"; printf '#!/bin/sh\necho '\''{"members":[]}'\''\n' > "$TEST_TMP/ac-bin/fleet"; chmod +x "$TEST_TMP/ac-bin/fleet"
-export AUTOPILOT_FLEET_BIN="$TEST_TMP/ac-bin/fleet"
-AC="$TEST_TMP/ac-repo"; mkdir -p "$AC"
-git -C "$AC" init -q -b develop; git -C "$AC" config user.email t@t; git -C "$AC" config user.name t
-git -C "$AC" config receive.denyCurrentBranch updateInstead
-printf 'x\n' > "$AC/a.txt"; git -C "$AC" add a.txt; git -C "$AC" commit -q -m base
-ACBASE_OLD="$(git -C "$AC" rev-parse HEAD)"
-mkdir -p "$AC/build"; printf 'r\n' > "$AC/build/README"; git -C "$AC" add build/README; git -C "$AC" commit -q -m 'track build/README'
-git -C "$AC" remote add origin "$AC"
-git -C "$AC" config autopilot.identityRemote origin
-git -C "$AC" config autopilot.identityRemoteUrl "$AC"
-git -C "$AC" push -q -u origin develop 2>/dev/null
-ACBASE="$(git -C "$AC" rev-parse HEAD)"
-git -C "$AC" worktree add -q "$TEST_TMP/ac-buildreadme" -b ac-buildreadme "$ACBASE" 2>/dev/null
-git -C "$AC" worktree add -q "$TEST_TMP/ac-plainfile" -b ac-plainfile "$ACBASE_OLD" 2>/dev/null
-git -C "$AC" worktree add -q "$TEST_TMP/ac-node" -b ac-node "$ACBASE" 2>/dev/null
-git -C "$AC" worktree add -q "$TEST_TMP/ac-control" -b ac-control "$ACBASE" 2>/dev/null
-# Marker fixtures: the unmarked path is gated by recent-activity (lib.sh sets it 0), so the
-# ignored-dir exemption only gets judged through the marked path below.
-NOW_AC="$(date +%s)"
-ac_marker() { # <dir> <branch> <run> — expired lease, marker + lock + dead residue record
-  { printf 'created_at=%s\nbranch=%s\nbase_sha=%s\nrun_id=%s\nroot_run_id=%s\nloop_id=%s\nretention_reason=failure\nretention_expires_at=%s\nschema=2\n' \
-    "$((NOW_AC - 3600))" "$2" "$ACBASE" "$3" "$3" "$3" "$((NOW_AC - 100))"; } > "$1/.autopilot-worktree"
-  : > "$1/.autopilot-worktree.lock"
-  mkdir -p "$AC/.git/autopilot/residue"
-  printf '{"run_id":"%s","branch":"%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$3" "$2" "$1" > "$AC/.git/autopilot/residue/$3.json"
-}
-ac_marker "$TEST_TMP/ac-buildreadme" ac-buildreadme ac-run-br
-ac_marker "$TEST_TMP/ac-plainfile" ac-plainfile ac-run-pf
-ac_marker "$TEST_TMP/ac-node" ac-node ac-run-nd
-ac_marker "$TEST_TMP/ac-control" ac-control ac-run-ct
-mkdir -p "$TEST_TMP/ac-node/node_modules"
-printf 'j\n' > "$TEST_TMP/ac-node/node_modules/pkg.json"
-printf 'b\n' > "$TEST_TMP/ac-plainfile/build"
-# Only the WHOLE ignored top-level dir (node_modules/) may be exempt; a tracked build/ with an
-# ignored file inside it and an ignored plain file named `build` are dirt.
-printf 'build/*\n' > "$AC/.git/info/exclude"
-printf 'build\n' >> "$AC/.git/info/exclude"
-printf 'node_modules/\n' >> "$AC/.git/info/exclude"
-printf 'i\n' > "$TEST_TMP/ac-buildreadme/build/ignored.log"
-git -C "$AC" worktree add -q "$TEST_TMP/ac-node2" -b ac-node2 "$ACBASE" 2>/dev/null
-# --- autoreapc1222: locked registration is kept, relative gitdir resolved from the admin dir (item 4) ---
-# RED BEFORE GREEN: dropping the `locked` check in removeWorktreeRegistration deletes the
-# registration below; resolving a relative gitdir against the cwd instead of the admin dir
-# misses this fixture's registration entirely.
-git -C "$AC" worktree add -q "$TEST_TMP/ac-gone" -b ac-gone "$ACBASE" 2>/dev/null
-rm -rf "$TEST_TMP/ac-gone"
-git -C "$AC" worktree lock "$TEST_TMP/ac-gone"
-ADMIN="$(git -C "$AC" rev-parse --path-format=absolute --git-common-dir)/worktrees/ac-gone"
-# git's admin gitdir file holds the raw worktree .git path (no `gitdir: ` prefix); a relative
-# value is resolved against the admin dir, not the process cwd.
-printf '%s/.git\n' "$(realpath -m --relative-to="$ADMIN" "$TEST_TMP/ac-gone")" > "$ADMIN/gitdir"
-# an UNLOCKED missing-dir registration with a relative gitdir must be removed
-git -C "$AC" worktree add -q "$TEST_TMP/ac-gone-unlocked" -b ac-gone-unlocked "$ACBASE" 2>/dev/null
-rm -rf "$TEST_TMP/ac-gone-unlocked"
-ADMIN2="$(git -C "$AC" rev-parse --path-format=absolute --git-common-dir)/worktrees/ac-gone-unlocked"
-printf '%s/.git\n' "$(realpath -m --relative-to="$ADMIN2" "$TEST_TMP/ac-gone-unlocked")" > "$ADMIN2/gitdir"
-AC_OUT="$(node "$SCRIPT" reap --repo "$AC" --auto --yes --json 2>/dev/null || true)"
-[ -d "$TEST_TMP/ac-buildreadme" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: tracked build/ with ignored file inside must be kept"
-assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-buildreadme"));process.stdout.write(k?String(k.why):"<missing>")})')" "unmerged_content" "item1: tracked build/ with ignored file is kept as dirty, not for ancestry"
-[ -d "$TEST_TMP/ac-plainfile" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: ignored plain file named build must be kept"
-[ ! -d "$TEST_TMP/ac-node" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: whole ignored node_modules/ dir may be removed"
-[ ! -d "$TEST_TMP/ac-control" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: clean control worktree removed (case is not vacuous)"
-[ -f "$ADMIN/locked" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: locked registration must stay locked"
-assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone$' || true)" "1" "item4: locked missing-dir registration stays listed"
-assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-gone"));process.stdout.write(k?String(k.why):"<missing>")})')" "pruneMissingWorktree did not drop the entry (locked?)" "item4: locked registration stays because it is locked"
-assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone-unlocked$' || true)" "0" "item4: unlocked missing-dir registration with relative gitdir is removed"
-[ ! -d "$ADMIN2" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: unlocked missing-dir admin dir is removed"
-
-# ---------------------------------------------------------------- residuec2: a branch merged only into the LOCAL mainline stays until it is pushed
-# The shared deletion rule judges against the remote trunk ("commits live on the
-# remote"): a local-only merge is kept and listed, and goes once the mainline is pushed.
-LM="$TEST_TMP/lm"; mkdir -p "$LM"
-LMG() { git -C "$LM" -c user.email=t@t -c user.name=t "$@"; }
-LMG init -q -b develop; echo a > "$LM/a.txt"; LMG add a.txt; LMG commit -q -m base
-git init -q --bare "$TEST_TMP/lm-origin.git" -b develop
-LMG remote add origin "$TEST_TMP/lm-origin.git"
-LMG push -q origin HEAD:refs/heads/develop
-LMG checkout -q -b lm-branch; echo c > "$LM/c.txt"; LMG add c.txt; LMG commit -q -m c
-LMG checkout -q develop; LMG merge -q --no-ff -m "local merge" lm-branch
-OUT="$(node "$SCRIPT" reap --repo "$LM" --yes --delete-branches)"; assert_eq "$?" "0" "local-merged-unpushed: reap exit 0"
-LMG rev-parse --verify -q refs/heads/lm-branch >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "local-merged-unpushed: the branch stays (commits must be on the remote)"
-assert_contains "$(field "$OUT" actions.branches_kept)" 'lm-branch' "local-merged-unpushed: the kept row names the branch"
-LMG push -q origin HEAD:refs/heads/develop
-OUT="$(node "$SCRIPT" reap --repo "$LM" --yes --delete-branches 2>"$TEST_TMP/lm-del.err")"; assert_eq "$?" "0" "pushed: reap --delete-branches exit 0"
-LMG rev-parse --verify -q refs/heads/lm-branch >/dev/null && fail "pushed: the branch is deleted" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
-assert_contains "$(cat "$TEST_TMP/lm-del.err")" "lm-branch" "pushed: the delete prints the branch tip"
 
 # ---------------------------------------------------------------- residuec2: post-merge advisory prints the scratch residue list (list only)
 PM="$TEST_TMP/pm-repo"; mkdir -p "$PM"

@@ -1061,7 +1061,7 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
   (lock free, no process cwd/exe/fd/maps inside), re-judged before `git worktree remove`
   without `--force`; kept worktrees are listed with reasons and an existing git worktree
   keeps its manifest for retry. Unparseable manifests are never deleted. Worktree residue is reclaimed by
-  `repo-residue-sweep.js reap --auto --yes` (SessionStart hook); `dispatch-hetero.sh --gc` was removed at 3.0.0.
+  `repo-residue-sweep.js reap --worktree <path>` for a named tree (there is no automatic reaper); `dispatch-hetero.sh --gc` was removed at 3.0.0.
 
 ## `--runner local`
 

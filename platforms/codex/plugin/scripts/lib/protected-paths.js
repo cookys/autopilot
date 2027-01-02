@@ -1,6 +1,6 @@
 'use strict';
 // scripts/lib/protected-paths.js — the do-not-touch list shared by
-// fast-residue-clean.js and repo-residue-sweep.js (01MB8ZEW5W0N2PQ6699VC4N3CH).
+// residue-scan.js and repo-residue-sweep.js (01MB8ZEW5W0N2PQ6699VC4N3CH).
 //
 // The list (protected-paths.json, schema protected-paths/1) has two kinds of
 // entries:

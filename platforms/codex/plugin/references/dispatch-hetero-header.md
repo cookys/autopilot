@@ -471,7 +471,7 @@
 #       [--expected-worktree-instance <sha256>] # required identity fence for retained reuse
 #       [--resume-session <uuid>]               # Grok repair: resume the exact prior session
 #   (`--gc`, `--reap-unmarked`, `--yes` and the `stale_reaper_age_days` setting were removed at 3.0.0;
-#    the automatic residue time-points are list-only (`scripts/repo-residue-sweep.js reap --auto --dry-run` via scripts/residue-list-only.js).)
+#    the dispatch end step only lists this dispatch's worktree (`scripts/residue-scan.js list`); nothing is reaped automatically.)
 #   ⏳ TIMEOUT: the implementer run can take MANY minutes. Under Claude Code's Bash tool,
 #   pass a generous `timeout` — the 120s tool default SIGTERMs long runs (exit 143). Persist
 #   once with BASH_DEFAULT_TIMEOUT_MS (and BASH_MAX_TIMEOUT_MS) in ~/.claude/settings.json `env`.
@@ -548,7 +548,7 @@
 #           A kept worktree's marker carries `retention_reason=<token>` and
 #           `retention_expires_at=<now + residue.lease_hours (default 72 h)>` (also on boundary_rejected,
 #           main_checkout_mutated and the detach-forced keep); an explicit --keep-worktree lease keeps its own
-#           expiry. repo-residue-sweep.js reap --auto reads these.
+#           expiry. repo-residue-sweep.js scan reports these.
 #       2 = precondition failure (nothing was created)
 #       6 = capability refusal (nothing was created)
 #       75 = lane_busy: the ticket/digest lock is held by another live dispatch

@@ -2334,7 +2334,7 @@
         "AUTOPILOT_RESIDUE_AUTO_REAP",
         "hooks.<stem>"
       ],
-      "summary": "Opt-in automatic reaping of finished dispatch worktrees, including dispatch-hetero.sh's end-sweep child (default false; set true to enable). Does not delete branches (see residue.delete_branches).",
+      "summary": "Opt-in removal of dead test-run temp directories by scripts/affected-suites.js (default false; set true to enable). There is no automatic worktree reaper.",
       "type": "boolean"
     },
     {
@@ -13940,19 +13940,6 @@
         "AUTOPILOT_REFILL_CLASSIFY"
       ],
       "note": "Test seam overriding the classifier command (and the runner of it) with a literal fixture script path, so the decision is the fixture's and never the environment's. Production leaves it empty."
-    },
-    {
-      "name": "AUTOPILOT_RESIDUE_TICKET_RECLAIM",
-      "kind": "env",
-      "audience": "internal",
-      "class": "experiment_flag",
-      "default": "0",
-      "readers": [
-        "scripts/repo-residue-sweep.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Set to 1 to let the automatic residue sweep also reclaim this run's own ticket once it has a merge record and nothing uses the worktree (the repo-wide ticket release reads the same opt-in); off by default — the automatic ticket remove stays off until asked for."
     },
     {
       "name": "AUTOPILOT_SH_EARLY_EXIT",

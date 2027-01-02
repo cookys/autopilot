@@ -1,0 +1,9 @@
+# autopilot:residue-scan-list/1
+[Unit]
+Description=Nightly autopilot residue list
+
+[Timer]
+OnCalendar=*-*-* 23:40
+
+[Install]
+WantedBy=timers.target

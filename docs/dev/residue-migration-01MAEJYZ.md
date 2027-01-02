@@ -46,3 +46,8 @@
 ## 已知問題
 
 實跑發現：pid 1 的 cwd 讀取 `EACCES` 會讓 `liveProcessUse` 全部判未知（`use_unknown`），這是 fail-closed 的副作用——大量本可判定的工作樹會被 kept。本單不改 `liveProcessUse` 語義（任務紅線），是否放寬由 PM 定。本機探測（`node -e` 直呼 `liveProcessUse`）時 pid 1 cwd 讀得到、回 `value:true`，表示 EACCES 依執行環境而異；不影響第一部分 ancestor 修法與測試（測試用空 fake procRoot 隔離）。
+
+## 整庫自動模式拿掉之後的兩件附屬工作
+
+- `autopilot-residue-auto.json`：只有非 dry-run 的 `reap --auto` 會寫；主幹上的自動時間點早已是 dry-run（不寫），本分支拿掉該模式後沒有寫入端。讀取端還在（`src/status/residue.js`、`mods/live` 無專案時的 `wt N`、`repo-residue-sweep.js scan` 的大小快取），格式不改、不另產；檔案不存在時視為 0。升級前留下的舊檔會繼續被讀，數字不會再更新。
+- 派工分支帳（`autopilot/dispatch-branches.jsonl`）精簡：原本同樣只在非 dry-run 的 `reap --auto` 裡做，主幹上也沒在跑。現在沒有接手者，帳只增不減（本 repo 約 200 KB）；`close-session` 讀得到已不存在分支的列，照現有的分支比對略過。

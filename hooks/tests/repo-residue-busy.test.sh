@@ -1,8 +1,8 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # repo-residue-busy.test.sh — a worktree a process is using (cwd, exe or a mapped file inside it;
-# /proc unreadable counts as in use) is class `busy`: never listed as removable, kept by manual and
-# auto reap, re-checked right before the deletion. Incident: the fleet hub's detached worktree was
+# /proc unreadable counts as in use) is class `busy`: never listed as removable, kept by the named
+# reap, re-checked right before the deletion. Incident: the fleet hub's detached worktree was
 # offered for removal while its node process ran from it.
 # All deletions happen on mktemp repos; test processes are started here and killed by recorded pid.
 # RED at 102c3c6be (no busy class, no in-use check on reap): busy_cwd class expected busy got clean-integrated; needs_human listed the path; manual reap removed the directory (reap_cwd); exe/maps/unreadable-/proc cases likewise removed. Fixed: all assertions green.
@@ -13,11 +13,10 @@ export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.autopilot"
 # Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
 # ambient host value would send the reaper's records into the live runtime log. Clear it so the
-# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+# documented $HOME/.autopilot fallback applies.
 export XDG_RUNTIME_DIR=""
 export AUTOPILOT_RESIDUE_RECENT_HOURS=0
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_PROC_ROOT
-export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 
 # The shared deletion rule judges merged against the remote trunk; a bare
 # origin gives it one (without it the manual reap keeps every tree as
@@ -25,8 +24,7 @@ export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by defa
 export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
 export GIT_ALLOW_PROTOCOL=file
 
-# The auto reap refuses every delete while the seat table is unreadable
-# (seat_table_unavailable); a fake fleet answers `peers --json` with none.
+# The sweep reads the seat table for its report; a fake fleet answers `peers --json` with none.
 FAKE_FLEET="$TEST_TMP/fake-fleet"
 cat > "$FAKE_FLEET" <<'SH'
 #!/bin/sh
@@ -203,7 +201,7 @@ R="$(reap_one)"
 assert_contains "$R" "needs_root_query" "mystery: the keep reason needs a root query"
 unset AUTOPILOT_RESIDUE_PROC_ROOT
 
-# --- 5d. auto reap: branch + valid schema=2 marker + expired lease; control reaps, then in use by cwd/exe/maps/node-arg keeps ---
+# --- 5d. marked worktree: branch + valid schema=2 marker + expired lease; idle control reaps, then in use by cwd/exe/maps/node-arg keeps ---
 auto_case() { # <name> <starter fn>
   new_case "$1"
   git -C "$REPO" worktree remove --force "$WT"; git -C "$REPO" worktree add -q -b "br-$1" "$WT" HEAD
@@ -228,21 +226,21 @@ auto_case() { # <name> <starter fn>
   export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
   [ -n "${2:-}" ] && { "$2"; fake_proc_add_row "${STARTED[${#STARTED[@]}-1]}" "$WT"; } # 假行程表：被啟動真行程的可讀列（cwd → 工作樹）
   sleep 0.4
-  (cd "$TEST_TMP" && AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$SCRIPT" reap --repo "$REPO" --auto --yes --integration-ref develop > "$TEST_TMP/auto.out" 2>&1)
+  (cd "$TEST_TMP" && AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$SCRIPT" reap --repo "$REPO" --yes --json --worktree "$WT" --integration-ref develop > "$TEST_TMP/auto.out" 2>&1)
 }
 st_cwd() { (cd "$WT" && exec sleep 300 >/dev/null 2>&1) & track $!; }
 st_exe() { cp "$(command -v sleep)" "$WT/mysleep"; (cd "$TEST_TMP" && exec "$WT/mysleep" 300 >/dev/null 2>&1) & track $!; }
 st_maps() { cp "$LIB" "$WT/libz.so.1"; (cd "$TEST_TMP" && LD_PRELOAD="$WT/libz.so.1" exec sleep 300 >/dev/null 2>&1) & track $!; }
 st_node() { printf 'setTimeout(()=>{}, 300000)\n' > "$WT/x.js"; (cd "$TEST_TMP" && exec node "$WT/x.js" >/dev/null 2>&1) & track $!; }
 auto_case actl ""; OUT="$(cat "$TEST_TMP/auto.out")"; WT="$TEST_TMP/wt-actl"
-[ -d "$WT" ] && fail "auto control: an idle expired-lease integrated marker worktree must be removed ($OUT)" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+[ -d "$WT" ] && fail "marker control: an idle expired-lease integrated marker worktree must be removed ($OUT)" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 N0=${#STARTED[@]}
 for kind in cwd exe maps node; do
   auto_case "a$kind" "st_$kind"; OUT="$(cat "$TEST_TMP/auto.out")"; WT="$TEST_TMP/wt-a$kind"
-  [ -d "$WT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "auto $kind: directory must be kept"
-  assert_contains "$OUT" "process_" "auto $kind: reported kept with a process_* reason"
+  [ -d "$WT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "marker $kind: directory must be kept"
+  assert_contains "$OUT" '"class":"busy"' "marker $kind: reported kept as busy (live_pids names the process)"
 done
-assert_eq "$(( ${#STARTED[@]} - N0 ))" "4" "auto: the four starter pids are tracked in the parent shell"
+assert_eq "$(( ${#STARTED[@]} - N0 ))" "4" "marker: the four starter pids are tracked in the parent shell"
 cleanup_pids; PIDS=()
 unset AUTOPILOT_RESIDUE_PROC_ROOT FAKE_PROC # 之後的案例回到真 /proc（掃描）或各案新表（reap_one_fake）
 

@@ -17,7 +17,7 @@
 // missing/unreadable/malformed config or a non-boolean config value stays false. Env values other than
 // 0/1 are ignored and fall back to the config value, so turning off an enabled config value requires
 // AUTOPILOT_RESIDUE_TMP_PRUNE=0.
-// auto_reap: opt-in automatic worktree/tmp reaping (`reap --auto`). Default false: only
+// auto_reap: opt-in removal of dead test-run temp directories (affected-suites.js). Default false: only
 // residue.auto_reap=true in config.json or AUTOPILOT_RESIDUE_AUTO_REAP=1 turns it on; same fallback rules
 // (env other than 0/1 is ignored and falls back to config; use AUTOPILOT_RESIDUE_AUTO_REAP=0 to turn off
 // an enabled config value).

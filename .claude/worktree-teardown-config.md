@@ -3,8 +3,8 @@
 Repo-local override of [`project-config-template/worktree-teardown-config.md`](../project-config-template/worktree-teardown-config.md),
 resolved by [`scripts/resolve-worktree-teardown.sh`](../scripts/resolve-worktree-teardown.sh).
 
-Autopilot dogfoods its own dispatch rails; stale worktrees are reclaimed by the SessionStart
-`repo-residue-sweep.js reap --auto --yes` hook (the former `--gc` / `stale_reaper_age_days`
+Autopilot dogfoods its own dispatch rails; stale worktrees are listed by `residue-scan.js list`
+and removed by name with `repo-residue-sweep.js reap --yes --worktree <path>` (the former `--gc` / `stale_reaper_age_days`
 rail-local reaper was removed at 3.0.0).
 
 ## Settings (one `key: value` per line; first match wins)

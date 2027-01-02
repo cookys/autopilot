@@ -11,6 +11,8 @@ tools: Bash, Read, Write, Edit, Grep, Glob, Monitor, TaskStop, mcp__fleet__task_
 - 只向主線回報，用最後一段回覆。需要別的子代理的東西，寫在回報裡，由主線轉。
 - 一次交件做完就結束。等編譯槽、等別人、等時間時不要掛著：寫下分支、40 碼提交、下一步指令，然後結束，時間到由主線開新的接。
 - 自己的背景工作還沒完成又沒別的事可做，就直接停下等通知，不要輪詢。
+- 只是在等自己的背景工作而停下時，回覆第一行寫「[等待]」。
+- 要主線處理（要決定、被擋、交件）時，回覆第一行寫「[要處理]」。
 - 對話到 20 萬 token 就寫交接（分支、提交、在跑的派工、下一步）並結束。
 - 測試、編譯在哪台跑，照本 repo CLAUDE.md；commit 帶 `Fleet-Task:`。
 - 暫存與驗證副本一律放 `$TMPDIR`（本席為 /fast/seats-twgame/seat-tmp/autopilot--claude），禁止把倉庫整份 clone 或複製到 /tmp；驗證用 `git worktree`，收工自己刪 worktree 與副本。

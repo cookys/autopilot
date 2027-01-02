@@ -10,6 +10,11 @@
     "reason": "Console check helper: calls a fleet helper (cached read), PM console only"
   },
   {
+    "file": "_shared/quiet-wait.js",
+    "sites": 1,
+    "reason": "UserPromptSubmit: seat lookup through _shared/fleet-seat.js (identity file cache), only after the whole prompt parsed as a subagent wait notice"
+  },
+  {
     "file": "_shared/slim-prefix.js",
     "sites": 1,
     "reason": "SessionStart, switch on only: resolveFleetSeat (identity cache) to tell member seats from pm/lead; not a tool call"
@@ -108,6 +113,11 @@
     "file": "plan-receipt.js",
     "sites": 6,
     "reason": "PostToolUse task_accept: `task show` read (immutable-only snapshot read first, fresh read only for plan tasks; same budget: 2 per accept, both via hubSpawn: breaker + shared 1 s budget) + `task comment` write (sync fallback after outbox enqueue)"
+  },
+  {
+    "file": "quiet-wait-wake.js",
+    "sites": 2,
+    "reason": "UserPromptSubmit: one `watch --at` alarm 60 min out per stash, armed only before the first block (3s cap, write) + `watch --cancel` when the stash is consumed or dropped (1s cap, ignored); the two are mutually exclusive in one run and the whole hook only runs on a subagent wait notice, so at most one connection per prompt"
   },
   {
     "file": "redo-on-reject.js",

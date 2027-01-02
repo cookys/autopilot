@@ -8642,6 +8642,19 @@
       "summary": "A matching, unexpired override that lets a dispatch use a seat whose qualification would otherwise refuse it."
     },
     {
+      "name": "AUTOPILOT_QUIET_WAIT",
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "default": "on",
+      "readers": [
+        "hooks/_shared/quiet-wait.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to \"off\" to turn off the quiet-wait-wake UserPromptSubmit hook that holds a subagent prompt that is only waiting on its own background work and stashes it until the next wake."
+    },
+    {
       "name": "AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS",
       "kind": "env",
       "audience": "user",

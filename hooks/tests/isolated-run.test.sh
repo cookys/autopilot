@@ -2432,7 +2432,7 @@ if [ -n "$_sg_names" ] && grep -qvxE 'sg|newgrp' <<<"$_sg_names"; then
   echo "SKIP [isolated-run] sg: served by $_sg_names here, left visible on purpose"
 elif [ -n "$_sg_names" ]; then
   assert_eq "$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
-    'for f in /usr/bin/sg /bin/sg; do [ -f "$f" ] && echo "file $f"; done; command -v sg; echo end' 2>&1)" "end" \
+    'for f in /usr/bin/sg /bin/sg; do [ -f "$f" ] && echo "file $f"; done; PATH=/usr/bin:/bin command -v sg; echo end' 2>&1)" "end" \
     "sg is not a regular file and not on PATH inside"
 else
   echo "SKIP [isolated-run] sg: not installed here"

@@ -20,8 +20,8 @@
 // (evals/skill-onoff/lib/p1w-markers.sh, lib-r4/p1w-markers.sh, archaeology-scan.js, prereg/**) and the suites pinning
 // them (hooks/tests/skill-onoff-p1w-markers.test.sh, skill-onoff-markers.test.sh), the negative eval assertion
 // evals/engine-capabilities/no-skill-claim.expected.txt, the backlog-effort suites whose fixtures ARE the old values
-// (hooks/tests/check-backlog-entries.test.sh, migrate-backlog-entries.test.sh), and skill-creator-workspace/**
-// (recorded 2026-03/05 eval runs).
+// (hooks/tests/check-backlog-entries.test.sh, migrate-backlog-entries.test.sh), and evals/description-triggers/**
+// (frozen description-trigger corpora recorded 2026-03/05; their queries quote old stage ids on purpose).
 //
 // Categories and patterns (case-sensitive):
 //   old_stage_id    L-1..L-5 with optional .N (`L-5.7`), H-9 with optional .N, `S-scope-gate`; and
@@ -86,7 +86,7 @@ function configureLayout(root) {
     'evals/engine-capabilities/no-skill-claim.expected.txt',
     'hooks/tests/check-backlog-entries.test.sh',
     'hooks/tests/migrate-backlog-entries.test.sh',
-    'skill-creator-workspace/',
+    'evals/description-triggers/',
   ];
   U4_EXCLUDE_PATHS = [LAYOUT.pathFor(root, 'backlog_file'), 'hooks/tests/mission-convergence.test.sh'];
 }

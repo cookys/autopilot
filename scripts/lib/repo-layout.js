@@ -106,7 +106,7 @@ const DEFAULT_REGISTRY = {
       active_from: 'P3',
       match: {
         include: ['\\.test\\.(js|cjs|mjs|ts|tsx|sh|py)$', '^hooks/tests/', '^scripts/tests/'],
-        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^skill-creator-workspace/', '^docs/plans/evidence/', '^evidence/'],
+        exclude: ['^tests/', '^mods/', '^website/', '^platforms/', '^\\.opencode/', '^evals/', '^docs/plans/evidence/', '^evidence/'],
       },
     },
     {
@@ -195,7 +195,6 @@ const DEFAULT_REGISTRY = {
       { name: 'references', purpose: 'cross-skill reference documents' },
       { name: 'schemas', purpose: 'JSON schemas' },
       { name: 'scripts', purpose: 'deterministic tooling (runtime and dev, split up in P4)' },
-      { name: 'skill-creator-workspace', purpose: 'baseline skill-eval definitions and results (May 2026)' },
       { name: 'skills', purpose: 'skills' },
       { name: 'src', purpose: 'engine and runners' },
       { name: 'tests', purpose: 'test tree; rule 1 destination tests/unit/ (populated ahead of the P3 activation)' },
@@ -222,10 +221,6 @@ const DEFAULT_REGISTRY = {
       { name: 'SECURITY.md', purpose: 'security policy and leak-guard exemption record' },
       { name: 'settings.example.json', purpose: 'example Claude Code settings referenced by the install docs' },
       { name: 'tsconfig.json', purpose: 'root TypeScript config extending the plugin types config' },
-      { name: 'lane-refill.py', purpose: 'lane refill entry point merged into develop 1dffe235146; root-file allowlist omission fixed here' },
-      { name: 'lane-refill-review.md', purpose: 'lane refill review note merged into develop 1dffe235146; root-file allowlist omission fixed here' },
-      { name: 'test_lane_refill.py', purpose: 'lane refill test merged into develop 1dffe235146; root-file allowlist omission fixed here' },
-      { name: 'lane-refill-fix.md', purpose: 'lane refill fix note merged into develop 1dffe235146; root-file allowlist omission fixed here' },
     ],
   },
 

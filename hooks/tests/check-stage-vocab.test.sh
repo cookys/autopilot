@@ -59,7 +59,7 @@ printf '{"phase_set_at": 1}\n' > "$R/hooks/tests/fixtures/session-marker/valid-o
 for f in profiles/p0-sources/abc.txt profiles/guided-baseline-dispositions.json evals/skill-onoff/lib-r4/p1w-markers.sh \
          evals/skill-onoff/archaeology-scan.js evals/skill-onoff/prereg/p.md hooks/tests/skill-onoff-markers.test.sh \
          evals/engine-capabilities/no-skill-claim.expected.txt hooks/tests/migrate-backlog-entries.test.sh \
-         skill-creator-workspace/results/r.md "$PROJ_INDEX"; do
+         evals/description-triggers/r.md "$PROJ_INDEX"; do
   mkdir -p "$R/$(dirname "$f")" "$R/platforms/codex/plugin/$(dirname "$f")"
   printf 'L-5.2 and H-9\n' > "$R/$f"; printf 'L-5.2 and H-9\n' > "$R/platforms/codex/plugin/$f"
 done
@@ -103,7 +103,7 @@ for n in 1 2 3 4; do chk "U4 negative fixture $n not flagged" "!f.some((x) => x.
 chk "U4 experiment not flagged" '!f.some((x) => x.file === "scripts/u4-experiment.md")'
 chk "U4 path exclusion (mission-convergence.test.sh)" '!f.some((x) => x.file === "hooks/tests/mission-convergence.test.sh")'
 chk "excluded paths ignored" '!f.some((x) => /^(CHANGELOG\.md|'"$PLANS_RE"'\/|'"$PROJ_ARCHIVE_RE"'\/|evals\/skill-onoff\/packs\/|node_modules\/)/.test(x.file))'
-chk "history/frozen paths and codex mirrors excluded" '!f.some((x) => /^(platforms\/codex\/plugin\/)?(profiles\/p0-sources\/|profiles\/guided-baseline-dispositions\.json$|evals\/skill-onoff\/(lib-r4|prereg)\/|evals\/skill-onoff\/archaeology-scan|hooks\/tests\/(skill-onoff-markers|migrate-backlog)|evals\/engine-capabilities\/|skill-creator-workspace\/|'"$PROJECTS_RE"'\/|'"$PLANS_RE"'\/)/.test(x.file))'
+chk "history/frozen paths and codex mirrors excluded" '!f.some((x) => /^(platforms\/codex\/plugin\/)?(profiles\/p0-sources\/|profiles\/guided-baseline-dispositions\.json$|evals\/skill-onoff\/(lib-r4|prereg)\/|evals\/skill-onoff\/archaeology-scan|hooks\/tests\/(skill-onoff-markers|migrate-backlog)|evals\/engine-capabilities\/|evals\/description-triggers\/|'"$PROJECTS_RE"'\/|'"$PLANS_RE"'\/)/.test(x.file))'
 chk "sibling of an excluded file still scanned" 'has("old_stage_id","profiles/p0-sources-extra/x.txt","L-5.2")'
 chk "counts present per category" '["old_stage_id","old_size_enum","marker_phase","owner_u4"].every((k) => Number.isInteger(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).counts[k]))'
 

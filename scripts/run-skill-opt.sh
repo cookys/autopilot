@@ -67,14 +67,14 @@ print(f'Token valid for {remaining:.0f} more minutes', file=sys.stderr)
 "
 fi
 
-EVAL_FILE="$AUTOPILOT_DIR/skill-creator-workspace/evals/${SKILL_NAME}-evals.json"
+EVAL_FILE="$AUTOPILOT_DIR/evals/description-triggers/${SKILL_NAME}-evals.json"
 SKILL_PATH="$AUTOPILOT_DIR/skills/$SKILL_NAME"
-RESULTS_DIR="$AUTOPILOT_DIR/skill-creator-workspace/results/$SKILL_NAME"
+RESULTS_DIR="$AUTOPILOT_DIR/evals/description-triggers/results/$SKILL_NAME"
 
 if [[ ! -f "$EVAL_FILE" ]]; then
   echo "ERROR: Eval file not found: $EVAL_FILE" >&2
   echo "Available:" >&2
-  ls "$AUTOPILOT_DIR/skill-creator-workspace/evals/"*.json 2>/dev/null | sed 's/.*\//  /' >&2
+  ls "$AUTOPILOT_DIR/evals/description-triggers/"*.json 2>/dev/null | sed 's/.*\//  /' >&2
   exit 1
 fi
 

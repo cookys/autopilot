@@ -341,7 +341,7 @@ function packContentSuites(changed, headTree) {
   return out;
 }
 // Prose cannot break a suite; mirrors are covered by the always-run codex-plugin-package suite.
-const PURE_DOC = new RegExp(`^(${PROSE_ROOTS.map(reEsc).join('|')}|website|skill-creator-workspace)\\/|^[^/]+\\.(md|txt)$`);
+const PURE_DOC = new RegExp(`^(${PROSE_ROOTS.map(reEsc).join('|')}|website)\\/|^[^/]+\\.(md|txt)$`);
 const MIRROR = /^platforms\//;
 // A script under docs/ is code, not prose (a suite may scan it).
 const isProse = (p) => PURE_DOC.test(p) && !isCode(p);
@@ -609,7 +609,7 @@ const PROSE_DIR_SKIP = new Set([path.posix.basename(PLANS_DIR), path.posix.basen
 // A non-suite .sh directly under hooks/tests/: shared helper, not a suite.
 const isSharedTestHelper = (p) => new RegExp(`^${reEsc(HOOK_TESTS_DIR)}/[^/]+\\.sh$`).test(p) && !isSuite(p);
 // Mirrors, eval fixtures and docs are copies or prose: they never propagate a change to a suite.
-const NOT_PROPAGATING = new RegExp(`^(platforms|${reEsc(EVALS_DIR)}|${PROSE_ROOTS.map(reEsc).join('|')}|website|skill-creator-workspace|\\.opencode)/`);
+const NOT_PROPAGATING = new RegExp(`^(platforms|${reEsc(EVALS_DIR)}|${PROSE_ROOTS.map(reEsc).join('|')}|website|\\.opencode)/`);
 // Full-line # and //, plus a trailing // through end of line, so a slash-star inside that comment
 // is never a block start. A slash-star starts a block only when it is the first non-blank on its
 // line. Anywhere else, including a regexp, it stays text. A star line is dropped only inside a block.

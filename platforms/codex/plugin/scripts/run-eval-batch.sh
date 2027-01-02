@@ -282,12 +282,12 @@ EOF
   exit 0
 fi
 SKILL_CREATOR_DIR="$HOME/.claude/plugins/marketplaces/claude-plugins-official/plugins/skill-creator/skills/skill-creator"
-RESULTS_BASE="$AUTOPILOT_DIR/skill-creator-workspace/results"
+RESULTS_BASE="$AUTOPILOT_DIR/evals/description-triggers/results"
 TIMESTAMP=$(date +%Y-%m-%d_%H%M%S)
 
 # Derive the runnable set from which skills actually have an eval set, and track
 # the rest so coverage gaps are reported, not silently dropped (no-silent-caps).
-EVALS_DIR="$AUTOPILOT_DIR/skill-creator-workspace/evals"
+EVALS_DIR="$AUTOPILOT_DIR/evals/description-triggers"
 SKILLS=()
 UNCOVERED=()
 for skill_dir in "$AUTOPILOT_DIR"/skills/*/; do
@@ -322,7 +322,7 @@ CREATED_CMDS=()
 declare -A SCORES
 
 for skill in "${SKILLS[@]}"; do
-  EVAL_FILE="$AUTOPILOT_DIR/skill-creator-workspace/evals/${skill}-evals.json"
+  EVAL_FILE="$AUTOPILOT_DIR/evals/description-triggers/${skill}-evals.json"
   SKILL_PATH="$AUTOPILOT_DIR/skills/$skill"
   RESULT_DIR="$RESULTS_BASE/$skill/$TIMESTAMP"
   mkdir -p "$RESULT_DIR"

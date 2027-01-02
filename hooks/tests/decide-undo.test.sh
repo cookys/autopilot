@@ -52,6 +52,9 @@ const world = () => {
   w.deps = {
     now: async () => w.t, read: async () => w.st, update: async fn => { w.st = fn(w.st) }, pool: st => B.actionable(CARDS, w.batch ?? B.NO_BATCH, st),
     post: async text => { w.posts.push(text) },
+    // sendNow (current code) registers every first-answer job before composing the prompt;
+    // a successful claim with an answer_id, as decision-claim would return on a courier host
+    register: async () => ({ ok: true, answer_id: 'a1b2c3d4e5f60718293a4b5c', reason: null }),
   }
   return w
 }
@@ -85,7 +88,7 @@ for (const surface of ['terminal', 'desktop']) {
   exp(surface + ' (b) the window ends at DECIDE_UNDO_MS', w.st.hold, { 'd-aaaaaaa1': M.DECIDE_UNDO_MS })
   w.t = 4000
   ls = lines(w, surface)
-  exp(surface + ' (b) the card shows the undo button with the seconds left', ls.some(l => l.text.includes('撤回（剩 6 秒）')), true)
+  exp(surface + ' (b) the card shows the undo button with the seconds left', ls.some(l => l.text.includes('6 秒後送出，按 u 收回')), true)
   exp(surface + ' (b) the card takes no option press while it waits', presses(ls).filter(p => p.startsWith('pick:d-aaaaaaa1')), [])
   exp(surface + ' (b) a pick landing in the window is refused', U.applyPick(w.st, 'd-aaaaaaa1', 0), w.st)
   await U.tickHold(w.deps, ids => U.sendNow({ ...w.deps }, ids))
@@ -171,12 +174,12 @@ red() { # <label> <file under mods/live> <sed command>
   [ "$c" -gt 0 ]; assert_eq "$?" 0 "control $1: caught ($c expectations red)"
 }
 red a-press-marks-sent decideundo.ts 's/  return { ...s, picks }/  return { ...s, picks, sent: { ...s.sent, [id]: 1 } }/'
-red b-undo-keeps-window decideundo.ts 's/{ ...s, hold: dropIds(s.hold, \[id\]) }/s/'
-red c-window-zero decideundo.ts 's/const until = (await d.now()) + DECIDE_UNDO_MS/const until = (await d.now()) + 0/'
-red c-hold-not-dropped decideundo.ts 's/await d.update(s => ({ ...s, hold: dropIds(s.hold, due) }))/await d.update(s => s)/'
-red f-send-awaits-prompt decideundo.ts 's/      void d.post(reply.text).catch(async (err: unknown) => {/      await d.post(reply.text).catch(async (err: unknown) => {/'
+red b-undo-keeps-window decideundo.ts 's/{ ...s, hold: dropIds(s.hold, \[id\]), pending }/s/'
+red c-window-zero decideundo.ts 's/const until = now + DECIDE_UNDO_MS/const until = now + 0/'
+red c-hold-not-dropped decideundo.ts 's/hold: dropIds(s.hold, flipped.map(j => j.id))/hold: s.hold/'
+red f-send-awaits-prompt decideundo.ts 's/fire(\[DECIDE_REPLY_HEAD/await d.post([DECIDE_REPLY_HEAD/'
 red d-head-changed model.ts 's/\[待決回覆\\u00b7更正\]/[待決回覆-更正]/'
-red d-pick-not-needed-for-send tabs.ts "s/const answered = open.filter(d => !decideHeld(d, dv) \&\& decideLine(d, dv) !== null).length/const answered = 1/"
+red d-pick-not-needed-for-send tabs.ts "s/const answeredIds = open.filter(d => !decideHeld(d, dv) && decideLine(d, dv) !== null).map(d => d.id as string)/const answeredIds = open.map(d => d.id as string)/"
 
 # --- (d) the receiving hook: the REAL advisory-relay.js on a seeded decision store
 OD="$REPO_ROOT/scripts/open-decision.js"

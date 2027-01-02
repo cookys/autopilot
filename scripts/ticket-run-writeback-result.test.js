@@ -633,6 +633,7 @@ test('wake (shipped review, red gate): the message says 審查過 and 不用重�
   assert.ok(r.sends[0].includes('審查過（SHIP-AS-IS）'), r.sends[0]);
   assert.ok(r.sends[0].includes('關卡紅：scripts/alpha.test.js'), r.sends[0]);
   assert.ok(r.sends[0].includes('不用重派'), r.sends[0]);
+  assert.ok(r.sends[0].includes('結論 red；審查過'), r.sends[0]);
   assert.ok(!r.sends[0].includes('重派或改任務書'), `a red gate is not a reason to re-dispatch:\n${r.sends[0]}`);
   const state = lastState(r.stdout);
   assert.equal(state.terminal, 'red', 'the terminal judgement is unchanged');

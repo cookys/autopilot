@@ -249,3 +249,18 @@ test('(g) report never throws on a state it cannot read', () => {
   assert.equal(r.gate.status, 'red');
   assert.equal(r.gate.first_error, '', 'an unreadable log has no first error line');
 });
+// Whether anything ran is read from the contract lines, not from a phrase in the output.
+test('(h) a red suite that quotes the empty-selection sentence stays red; 0 run with rc 0 is not a pass', () => {
+  const dir = mkTestTmp('run-report-h-');
+  try {
+    const log = path.join(dir, 'tests.log');
+    fs.writeFileSync(log, 'empty suites is not a pass: quoted by an assertion\nrc=1 scripts/x.test.js\nsummary: 1 run, 1 failed\n');
+    const red = report({ steps: [{ step: 'tests', status: 'rc=1', log }], detail: { tests_log: log, no_test_gate: 'x' } });
+    assert.equal(red.gate.status, 'red');
+    assert.equal(red.gate.item, 'scripts/x.test.js');
+    fs.writeFileSync(log, 'summary: 0 run, 0 failed\n');
+    assert.equal(report({ steps: [{ step: 'tests', status: 'ok', log }] }).gate.status, 'not_run');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -2391,7 +2391,7 @@ wake_chair_after_review() { # <terminal>
   # GATE on a SHIPped review used to read as 「決定重派或改任務書」 and cost a re-dispatch of
   # work that had already shipped. The conclusion is untouched, and a record without the report
   # (or an unreadable one) keeps the words above — the wake-up never depends on the report.
-  local verdict="$terminal" summary="" report_next="" report_file=""
+  local verdict="$terminal" summary="" report_next="" report_gate="" report_file=""
   if [ -n "${STATE_TMP:-}" ] && [ -r "${STATE_TMP:-}" ]; then
     local report_line=""
     report_line="$(node -e '
@@ -2399,16 +2399,15 @@ wake_chair_after_review() { # <terminal>
         const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).report;
         if (!r || typeof r !== "object") process.exit(0);
         const one = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-        process.stdout.write([one(r.summary), one(r.next), one(r.review && r.review.file)].join("\t"));
+        process.stdout.write([one(r.summary), one(r.next), one(r.gate && r.gate.status), one(r.review && r.review.file)].join("\t"));
       } catch {}
     ' "$STATE_TMP" 2>/dev/null)" || report_line=""
     if [ -n "$report_line" ]; then
-      IFS=$'\t' read -r summary report_next report_file <<<"$report_line"
-      # A `red` terminal is not prefixed: the summary already says which gate item is red,
-      # and unrun tests must not read as red.
+      IFS=$'\t' read -r summary report_next report_gate report_file <<<"$report_line"
+      # Unrun tests must not read as red: that `red` terminal is not prefixed.
       if [ -n "$summary" ]; then
         verdict="${terminal}；${summary}"
-        [ "$terminal" = "red" ] && verdict="$summary"
+        [ "$terminal" = "red" ] && [ "$report_gate" = "not_run" ] && verdict="$summary"
       fi
       [ -n "$report_next" ] && next="$report_next"
       [ -n "$report_file" ] && review="$report_file"

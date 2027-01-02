@@ -175,12 +175,20 @@ function gateOf(state) {
   if (!tests || status === 'skipped') {
     return { status: 'not_run', item: '', first_error: firstError, log, reason: NOT_REACHED };
   }
-  if (status === 'ok') return { status: 'pass', item: '', first_error: '', log, reason: '' };
-  if (oneLine(detail.no_test_gate)) {
+  const text = readText(log);
+  // Whether anything ran is read from the contract lines, never from a phrase anywhere in the
+  // output: a failing suite may well print 「empty suites is not a pass」 in its own assertion.
+  const ranRed = text.split('\n').some((line) => RC_LINE.test(line.trim()));
+  const selectedNone = !/^rc=\d+\s+\S/m.test(text) && (/^empty suites is not a pass\b/m.test(text) || /^summary: 0 run\b/m.test(text));
+  if (status === 'ok') {
+    if (selectedNone) return { status: 'not_run', item: '', first_error: '', log, reason: '選到 0 支測試' };
+    return { status: 'pass', item: '', first_error: '', log, reason: '' };
+  }
+  if (!ranRed && oneLine(detail.no_test_gate)) {
     return { status: 'not_run', item: '', first_error: firstError, log, reason: NO_GATE_REASON };
   }
   // A custom gate that selected nothing says so in its log: nothing ran, so nothing is red.
-  if (/empty suites is not a pass/.test(readText(log))) {
+  if (selectedNone) {
     return { status: 'not_run', item: '', first_error: firstError, log, reason: '選到 0 支測試' };
   }
   const why = oneLine(detail.reason);
@@ -206,6 +214,7 @@ function nextOf(review, gate, terminal) {
   if (review.status === 'fail') return oneLine(`審查沒過，看審查檔 ${review.file}`);
   if (review.status === 'none') return '沒審成，重送審查';
   if (gate.status === 'red') return oneLine(`審查已過，看關卡紀錄 ${gate.log}；不用重派`);
+  if (gate.status === 'not_run' && terminal === 'merged') return '已併入（測試沒跑），做讀回驗收';
   if (gate.status === 'not_run') {
     return oneLine(`審查已過、測試沒跑：${gate.reason}；先跑受影響測試，綠了再合併`);
   }

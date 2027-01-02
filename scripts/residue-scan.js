@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const { foreignSkipEligible, containsPathFollowed, collectBorrowAndRefs } = require('./lib/residue-probe.js');
 
 function git(repo, args, opts = {}) {
@@ -813,7 +814,60 @@ function evaluateDirCandidate(cand, ctx) {
   return { verdict: 'delete', reason: 'idle over 24h with no code files', head: '-', ticket: cand.path.match(TICKET_RE)?.[0] || '-' };
 }
 
-function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeignUnder = [], now = Date.now() }) {
+// The verdict of one candidate (the slow part: git and content comparison).
+// Runs in the main thread or in a worker; everything it reads is in ctx.
+function evaluateCandidate(cand, ctx) {
+  return cand.kind === 'dir' ? evaluateDirCandidate(cand, ctx) : evaluateGitCandidate(cand, ctx);
+}
+
+// Evaluate candidates on `jobs` worker threads; results come back by index, so
+// row order never depends on which worker finished first. Each worker keeps its
+// own reachable-object cache. The live-process index stays in the main thread:
+// its answer is taken at dispatch time and sent along. A worker that fails
+// rejects the whole run, so no partial list is ever written.
+function evaluateParallel(items, { live, borrowed, holdsCand }, jobs, onResult) {
+  return new Promise((resolve, reject) => {
+    const results = new Array(items.length);
+    const workers = []; let next = 0; let done = 0; let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      Promise.all(workers.map((w) => w.terminate())).then(() => (err ? reject(err) : resolve(results)));
+    };
+    const feed = (w) => {
+      if (next >= items.length) return;
+      const idx = next++; const { cand, gitDir } = items[idx];
+      w.postMessage({ idx, cand, live: live(cand.path, gitDir) });
+    };
+    if (!items.length) { resolve(results); return; }
+    for (let i = 0; i < Math.min(jobs, items.length); i++) {
+      const w = new Worker(__filename, { workerData: { residueListWorker: true, borrowed, holdsCand } });
+      workers.push(w);
+      w.on('error', finish);
+      w.on('exit', (code) => { if (!settled) finish(new Error(`list worker exited early (${code})`)); });
+      w.on('message', ({ idx, ev }) => {
+        if (settled) return;
+        results[idx] = ev; done++;
+        onResult(done, items[idx].cand);
+        if (done === items.length) { finish(); return; }
+        try { feed(w); } catch (e) { finish(e); }
+      });
+      try { feed(w); } catch (e) { finish(e); break; }
+    }
+  });
+}
+
+function runListWorker({ borrowed, holdsCand }) {
+  const reachableCache = new Map();
+  parentPort.on('message', ({ idx, cand, live }) => {
+    const ctx = { live: () => live, borrowed, holdsCand, reachableCache };
+    parentPort.postMessage({ idx, ev: evaluateCandidate(cand, ctx) });
+  });
+}
+
+const DEFAULT_LIST_JOBS = 4;
+
+async function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeignUnder = [], now = Date.now(), jobs = DEFAULT_LIST_JOBS }) {
   const allRoots = [...(roots || []), ...borrowRoots];
   const started = Date.now(); let lastLine = started;
   // Forced lines mark phases; the others print at most every 30s.
@@ -841,20 +895,28 @@ function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeign
   progress('indexes built');
   if (live.blocked.length) progress(`unreadable after retries, every row stays unknown: ${live.blocked.join(', ')}`);
   if (live.rootProcs.length) progress(`${live.rootProcs.length} unreadable root processes: ${[...new Set(live.rootProcs.map((p) => p.replace(/^\d+ /, '')))].join(', ')}`);
-  const ctx = { live, holdsCand, borrowed, reachableCache: new Map() };
-  const rows = []; let skipped = 0; let done = 0;
-  for (const cand of candidates) {
-    done++;
-    progress(`${done}/${candidates.length} ${cand.path}`, false);
-    if (/[\t\n]/.test(cand.path)) { skipped++; continue; }
-    const ev = cand.kind === 'dir' ? evaluateDirCandidate(cand, ctx) : evaluateGitCandidate(cand, ctx);
+  const rows = []; let skipped = 0;
+  const items = [];
+  probeCands.forEach((c) => {
+    if (/[\t\n]/.test(c.path)) { skipped++; return; }
+    items.push({ cand: { path: c.path, kind: c.kind }, gitDir: c.gitDir });
+  });
+  const onResult = (done, cand) => progress(`${done}/${items.length} ${cand.path}`, false);
+  let results;
+  if (jobs > 1) results = await evaluateParallel(items, { live, borrowed, holdsCand }, jobs, onResult);
+  else {
+    const ctx = { live, holdsCand, borrowed, reachableCache: new Map() };
+    results = items.map(({ cand }, i) => { const ev = evaluateCandidate(cand, ctx); onResult(i + 1, cand); return ev; });
+  }
+  items.forEach(({ cand }, i) => {
+    const ev = results[i];
     const kib = sizeOf(cand.path); const duFailed = kib === null;
     let verdict = ev.verdict; let reason = ev.reason;
     if (duFailed && verdict === 'delete') { verdict = 'keep'; reason = 'size unreadable (du failed)'; }
     reason = String(reason).replace(/[\t\r\n]+/g, ' ');
     const sizeMb = duFailed ? 0 : Math.ceil(kib / 1024);
     rows.push([cand.path, cand.kind, verdict, reason, ev.head || '-', ev.ticket || '-', String(sizeMb)].join('\t'));
-  }
+  });
   const content = rows.map((r) => r + '\n').join('') + `#end ${rows.length} ${new Date(now).toISOString()}\n`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const tmp = `${out}.tmp-${process.pid}`;
@@ -866,19 +928,23 @@ function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipForeign
 
 function parseListArgs(argv) {
   const roots = []; const borrowRoots = []; const skipForeignUnder = [];
-  let out = null; let procRoot = '/proc';
+  let out = null; let procRoot = '/proc'; let jobs = DEFAULT_LIST_JOBS;
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === '--root') roots.push(argv[++i]);
     else if (argv[i] === '--out') out = argv[++i];
     else if (argv[i] === '--proc-root') procRoot = argv[++i];
     else if (argv[i] === '--borrow-root') borrowRoots.push(argv[++i]);
+    else if (argv[i] === '--jobs') {
+      jobs = Number(argv[++i]);
+      if (!Number.isInteger(jobs) || jobs < 1 || jobs > 32) throw new Error('--jobs needs an integer from 1 to 32');
+    }
     else if (argv[i] === '--skip-unreadable-foreign-procs-under') skipForeignUnder.push(path.resolve(argv[++i]));
     else throw new Error(`unknown arg ${argv[i]}`);
   }
   const user = os.userInfo().username;
   if (!roots.length) roots.push(`/fast/${user}`);
   if (!out) out = `/fast/${user}/residue-scan/latest.tsv`;
-  return { roots, out, procRoot, borrowRoots, skipForeignUnder };
+  return { roots, out, procRoot, borrowRoots, skipForeignUnder, jobs };
 }
 
 function parseArgs(argv) {
@@ -897,10 +963,17 @@ function parseArgs(argv) {
   return o;
 }
 
-if (require.main === module) {
+if (!isMainThread && workerData && workerData.residueListWorker) {
+  runListWorker(workerData);
+} else if (require.main === module) {
   if (process.argv[2] === 'list') {
-    try { const o = parseListArgs(process.argv.slice(2)); runList(o); }
-    catch (e) { process.stderr.write(`residue-scan: ${e.message}\n`); process.exitCode = 2; }
+    const fail = (e) => { process.stderr.write(`residue-scan: ${e.message}\n`); process.exitCode = 2; };
+    try {
+      const o = parseListArgs(process.argv.slice(2));
+      // The list is background work: run it (and the git children) at low priority.
+      try { os.setPriority(0, Math.max(os.getPriority(), 10)); } catch { /* keep the current priority */ }
+      runList(o).catch(fail);
+    } catch (e) { fail(e); }
     return;
   }
   let o;

@@ -1059,3 +1059,16 @@ test('liveProcessUse: a plain own-account process (sleep) is not a resident (nul
     assert.equal(liveProcessUse(tree, fake, { gitDir, skipForeignUnder: [scope] }).value, null);
   });
 });
+
+test('list: parallel jobs give the same rows, in the same order, as one job', () => {
+  const root = path.join(SANDBOX, 'list-par-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  for (let i = 0; i < 6; i++) {
+    const repo = listRootRepo(root, `repo-${i}`);
+    if (i % 2) fs.writeFileSync(path.join(repo, 'only-here.js'), `x${i}\n`);
+  }
+  fs.mkdirSync(path.join(root, 'plain', 'sub'), { recursive: true });
+  const one = runList(root, ['--jobs', '1']);
+  const four = runList(root, ['--jobs', '4']);
+  assert.deepEqual(four.lines.slice(0, -1), one.lines.slice(0, -1));
+  assert.equal(one.rows.filter((r) => r.verdict === 'ask').length, 3);
+});

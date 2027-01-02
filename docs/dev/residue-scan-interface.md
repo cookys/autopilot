@@ -7,7 +7,7 @@
 ## 用法
 
 ```sh
-node scripts/residue-scan.js list [--root <dir>]... [--out <file>] [--proc-root <dir>] [--borrow-root <dir>]... [--skip-unreadable-foreign-procs-under <dir>]...
+node scripts/residue-scan.js list [--root <dir>]... [--out <file>] [--proc-root <dir>] [--borrow-root <dir>]... [--skip-unreadable-foreign-procs-under <dir>]... [--jobs <n>]
 ```
 
 - `--root`：要掃描的根目錄（可重複）。預設 `/fast/<使用者>`（`os.userInfo().username`）。
@@ -15,6 +15,7 @@ node scripts/residue-scan.js list [--root <dir>]... [--out <file>] [--proc-root 
 - `--proc-root`：`/proc` 的替代根目錄（測試用空目錄）。預設 `/proc`。
 - `--borrow-root`：額外納入借用（alternates）探測的根目錄（可重複）；借用探測的 roots 包含所有 `--root` 與 `--borrow-root`。
 - `--skip-unreadable-foreign-procs-under`：傳給既有 `liveProcessUse` 的既有選項（可重複）。
+- `--jobs`：內容比對的平行路數，1–32，預設 4。列的順序與判定不隨路數改變；整支以 nice 10 以上執行。任一路失敗整趟失敗（rc 2），不寫半份清單。
 
 ## 列什麼
 

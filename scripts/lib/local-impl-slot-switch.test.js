@@ -14,7 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { switchEngineFor, runSlotsCmd, freeFromSlotsDoc } = require('./local-impl-slot');
+const { switchEngineFor, runSlotsCmd, freeFromSlotsDoc, switchCandidate } = require('./local-impl-slot');
 
 let rrSeq = 0;
 function switchEnv(slotsDocOrCmd, extra = {}) {
@@ -60,13 +60,26 @@ test('a3b full switches to Glimmer', async () => {
   } finally { cleanup(env); }
 });
 
-test('a3b and Glimmer full switch to GLM', async () => {
-  const { env, cfg } = switchEnv(gatewayDoc({ a3b: 0, glimmer: 0, glm: 3 }));
+test('a3b and Glimmer full switch to qwen_local (next free in the current S order)', async () => {
+  const { env, cfg } = switchEnv(gatewayDoc({ a3b: 0, glimmer: 0, qwen27: 3 }));
   try {
     const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg });
     assert.equal(r.switch, true);
-    assert.equal(r.to.endpoint, 'glm_local');
-    assert.equal(r.to.model, 'GLM-5.3-Flash');
+    assert.equal(r.to.endpoint, 'qwen_local');
+    assert.equal(r.to.model, switchCandidate('qwen_local').model);
+    assert.equal(r.to.sandbox, switchCandidate('qwen_local').sandbox);
+  } finally { cleanup(env); }
+});
+
+test('glm_local is never picked even when it has a free slot', async () => {
+  // a3b and Glimmer full, qwen_local full, only the retired glm_local backend free.
+  const { env, cfg } = switchEnv(gatewayDoc({ a3b: 0, glimmer: 0, glm: 12, qwen27: 0 }));
+  try {
+    const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg });
+    assert.equal(r.switch, false);
+    assert.equal(r.detail, 'all_full');
+    assert.equal(r.to, null);
+    assert.ok(!('glm_local' in r.states), 'retired endpoint is not a chain candidate');
   } finally { cleanup(env); }
 });
 
@@ -113,13 +126,13 @@ test('concurrent picks rotate through the shared round-robin state file', async 
   try {
     const rrFile = path.join(dir, 'rr.json');
     fs.writeFileSync(rrFile, `${JSON.stringify({ family: 'llmgw' })}\n`);
-    const { env, cfg } = switchEnv(gatewayDoc({ a3b: 0, glimmer: 38, glm: 12 }), {});
+    const { env, cfg } = switchEnv(gatewayDoc({ a3b: 0, glimmer: 38, qwen27: 13 }), {});
     env.AUTOPILOT_LOCAL_SLOT_RR_FILE = rrFile;
     const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg });
-    // llmgw was the previous pick: the rotation moves GLM ahead of it.
+    // llmgw was the previous pick: the rotation moves qwen_local ahead of it.
     assert.equal(r.switch, true);
-    assert.equal(r.to.endpoint, 'glm_local');
-    assert.equal(JSON.parse(fs.readFileSync(rrFile, 'utf8')).family, 'glm_local');
+    assert.equal(r.to.endpoint, 'qwen_local');
+    assert.equal(JSON.parse(fs.readFileSync(rrFile, 'utf8')).family, 'qwen_local');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -196,24 +209,24 @@ test('a named engine the slots answer does not list counts as unusable and switc
 });
 
 test('paused chain engines are skipped for the first free one', async () => {
-  const { env, cfg } = switchEnv(gatewayStates({ a3b: 'paused', glimmer: 'paused', glm: 'up' }));
+  const { env, cfg } = switchEnv(gatewayStates({ a3b: 'paused', glimmer: 'paused', qwen27: 'up' }));
   try {
     const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg });
     assert.equal(r.switch, true);
-    assert.equal(r.to.endpoint, 'glm_local');
+    assert.equal(r.to.endpoint, 'qwen_local');
   } finally { cleanup(env); }
 });
 
 test('every engine paused: no switch, the record names each engine state', async () => {
-  const { env, cfg } = switchEnv(gatewayStates({ a3b: 'paused', glimmer: 'down', glm: 'draining', qwen27: 'paused' }));
+  const { env, cfg } = switchEnv(gatewayStates({ a3b: 'paused', glimmer: 'down', qwen27: 'paused' }));
   try {
     const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg });
     assert.equal(r.switch, false);
     assert.equal(r.detail, 'all_unavailable');
     assert.equal(r.states.qwen4_35b_local, 'paused');
     assert.equal(r.states.llmgw, 'down');
-    assert.equal(r.states.glm_local, 'draining');
     assert.equal(r.states.qwen_local, 'paused');
+    assert.ok(!('glm_local' in r.states));
   } finally { cleanup(env); }
 });
 
@@ -231,7 +244,7 @@ test('assumeDead never picks an engine the chain already tried', async () => {
   try {
     const r = await switchEngineFor({ ...NAMED_A3B, size: 'S', env, cfg, assumeDead: true, skipEndpoints: ['llmgw'] });
     assert.equal(r.switch, true);
-    assert.equal(r.to.endpoint, 'glm_local');
+    assert.equal(r.to.endpoint, 'qwen_local');
     assert.equal(r.states.llmgw, 'tried');
   } finally { cleanup(env); }
 });
@@ -297,7 +310,7 @@ test('shell: mid-run pause hands the task to the next free local engine on the S
     execFileSync('git', ['-C', wt, 'commit', '--allow-empty', '-q', '-m', 'base']);
     fs.writeFileSync(path.join(wt, 'half-done.txt'), 'edits from the dead engine\n');
     const { r, argsFile, envFile, failLineFile } = runPausedRetry({
-      slotsDoc: gatewayStates({ a3b: 'paused', glimmer: 'paused', glm: 'up', free: { a3b: 0, glimmer: 0, glm: 3, qwen27: 13 } }),
+      slotsDoc: gatewayStates({ a3b: 'paused', glimmer: 'paused', qwen27: 'up', free: { a3b: 0, glimmer: 0, glm: 3, qwen27: 13 } }),
       vars: [
         'OUTCOME_STATUS=engine_unavailable',
         'CLASSIFIED_ERROR=endpoint_busy',
@@ -318,8 +331,8 @@ test('shell: mid-run pause hands the task to the next free local engine on the S
     const args = fs.readFileSync(argsFile, 'utf8');
     assert.match(args, new RegExp(`--reuse-worktree\\n${wt}`));
     assert.match(args, /--expected-worktree-instance\n[0-9a-f]{64}/);
-    assert.match(args, /--model\nGLM-5.3-Flash/);
-    assert.match(args, /--endpoint\nglm_local/);
+    assert.match(args, new RegExp(`--model\\n${switchCandidate('qwen_local').model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(args, /--endpoint\nqwen_local/);
     assert.match(args, /--branch\nfeat\/x/);
     // The original engine stays in argv only via --runner local; its dead model is gone.
     assert.doesNotMatch(args, /glimmer-1\.5/);
@@ -335,10 +348,10 @@ test('shell: mid-run pause hands the task to the next free local engine on the S
     assert.match(preset.error, /503 paused/);
     assert.ok(preset.error.length <= 200);
     assert.match(preset.from, /glimmer-1\.5@llmgw/);
-    assert.match(preset.to, /GLM-5\.3-Flash@glm_local/);
+    assert.match(preset.to, new RegExp(`${switchCandidate('qwen_local').model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@qwen_local`));
     // The ticket line names the three things: original engine, error, who took over.
     const failLine = fs.readFileSync(failLineFile, 'utf8');
-    assert.match(failLine, /engine_unavailable\|\|local paused-switch: glimmer-1\.5@llmgw endpoint_busy.*-> GLM-5\.3-Flash@glm_local/);
+    assert.match(failLine, new RegExp(`engine_unavailable\\|\\|local paused-switch: glimmer-1\\.5@llmgw endpoint_busy.*-> ${switchCandidate('qwen_local').model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@qwen_local`));
   } finally { fs.rmSync(path.join(wt, '..'), { recursive: true, force: true }); }
 });
 
@@ -359,8 +372,8 @@ test('shell: the next engine\'s registered sandbox replaces the caller\'s --sand
         'LOCAL_FALLBACK_JSON=null',
         `WT="${wt}"`,
         'WT_LOCK_FD="" WT_BUDGET_LOCK_FD="" WORKTREE_ROOT_RUN_ID=""',
-        // The caller's --sandbox belongs to the engine that just died; glm_local's
-        // registered sandbox (real routing table / registry: bwrap) must win.
+        // The caller's --sandbox belongs to the engine that just died; qwen_local's
+        // registered sandbox (real routing table / registry) must win.
         'ORIG_ARGS=(--runner local --model glimmer-1.5 --endpoint llmgw --sandbox off --branch feat/x)',
         'HETERO_FLEET_TASK_ID=01MAQ031YN7KN6CV80WHQQY7DN',
       ].join('\n'),
@@ -369,9 +382,9 @@ test('shell: the next engine\'s registered sandbox replaces the caller\'s --sand
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /rc=0/);
     const args = fs.readFileSync(argsFile, 'utf8');
-    assert.match(args, /--model\nGLM-5\.3-Flash/);
-    assert.match(args, /--endpoint\nglm_local/);
-    assert.match(args, /--sandbox\nbwrap/);
+    assert.match(args, new RegExp(`--model\\n${switchCandidate('qwen_local').model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(args, /--endpoint\nqwen_local/);
+    assert.match(args, new RegExp(`--sandbox\\n${switchCandidate('qwen_local').sandbox}`));
     assert.doesNotMatch(args, /--sandbox\noff/);
   } finally { fs.rmSync(path.join(wt, '..'), { recursive: true, force: true }); }
 });
@@ -385,7 +398,7 @@ test('shell: no sandbox registered for the next engine keeps the caller\'s --san
   const fakeSelf = path.join(base, 'self');
   fs.mkdirSync(path.join(fakeSelf, 'lib'), { recursive: true });
   fs.writeFileSync(path.join(fakeSelf, 'lib', 'local-impl-slot.js'),
-    'process.stdout.write(JSON.stringify({switch:true,to:{model:"GLM-5.3-Flash",endpoint:"glm_local"}}))\n');
+    `process.stdout.write(JSON.stringify({switch:true,to:{model:${JSON.stringify(switchCandidate('qwen_local').model)},endpoint:"qwen_local"}}))\n`);
   try {
     const { r, argsFile } = runPausedRetry({
       slotsDoc: gatewayStates({ a3b: 'paused', glimmer: 'paused', glm: 'up', free: { a3b: 0, glimmer: 0, glm: 3, qwen27: 13 } }),
@@ -408,8 +421,8 @@ test('shell: no sandbox registered for the next engine keeps the caller\'s --san
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /rc=0/);
     const args = fs.readFileSync(argsFile, 'utf8');
-    assert.match(args, /--model\nGLM-5\.3-Flash/);
-    assert.match(args, /--endpoint\nglm_local/);
+    assert.match(args, new RegExp(`--model\\n${switchCandidate('qwen_local').model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(args, /--endpoint\nqwen_local/);
     assert.match(args, /--sandbox\noff/);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
@@ -418,7 +431,7 @@ test('shell: every local engine paused ends the round naming each engine state, 
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-shell-'));
   try {
     const { r, argsFile, envFile } = runPausedRetry({
-      slotsDoc: gatewayStates({ a3b: 'paused', glimmer: 'down', glm: 'draining', qwen27: 'paused' }),
+      slotsDoc: gatewayStates({ a3b: 'paused', glimmer: 'down', qwen27: 'paused' }),
       vars: [
         'OUTCOME_STATUS=engine_unavailable',
         'CLASSIFIED_ERROR=overloaded',
@@ -438,7 +451,6 @@ test('shell: every local engine paused ends the round naming each engine state, 
     assert.ok(!fs.existsSync(argsFile), 'no re-exec when the whole chain is paused');
     assert.match(r.stdout, /err=.*qwen4_35b_local=paused/);
     assert.match(r.stdout, /llmgw=down/);
-    assert.match(r.stdout, /glm_local=draining/);
     assert.match(r.stdout, /qwen_local=paused/);
   } finally { fs.rmSync(wt, { recursive: true, force: true }); }
 });
@@ -484,7 +496,7 @@ test('CLI --assume-dead with --skip-endpoint', () => {
   }).trim();
   const o = JSON.parse(stdout.split('\n').pop());
   assert.equal(o.switch, true);
-  assert.equal(o.to.endpoint, 'glm_local');
+  assert.equal(o.to.endpoint, 'qwen_local');
 });
 
 test('CLI --switch-engine prints the decision JSON on one line', () => {

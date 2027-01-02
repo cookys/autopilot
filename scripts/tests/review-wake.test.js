@@ -286,7 +286,9 @@ test('human: FIX-THEN-SHIP wakes the chair with 要人處理 and the findings fi
   assert.ok(body.includes('要人處理'), `not_ship is 要人處理:\n${body}`);
   assert.ok(body.includes('FIX-THEN-SHIP'), `verdict missing:\n${body}`);
   assert.ok(body.includes(TASK_ID) && body.includes(BRANCH), body);
-  assert.ok(body.includes('看審查意見，決定重派或改任務書'), `next step missing:\n${body}`);
+  // Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E: a review that came back FIX-THEN-SHIP has an opinion
+  // to act on, so the next step points at it — not at re-dispatching the branch.
+  assert.ok(body.includes('審查沒過，看審查檔'), `next step missing:\n${body}`);
   const reviewFile = path.join(fx.stateDir, `${TASK_ID}-${fx.head.slice(0, 12)}.review.txt`);
   assert.ok(body.includes(reviewFile), `body must name the review file:\n${body}`);
   // The comment still carries the collapsed findings, exactly as before.
@@ -393,7 +395,10 @@ test('a run that never got a verdict wakes the chair as 要人處理 with no rev
   const body = sent[0].body;
   assertBodyShape(body, fx.head.slice(0, 12));
   assert.ok(body.includes('要人處理'), body);
-  assert.ok(body.includes('看審查意見，決定重派或改任務書'), body);
+  // Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E: nothing was reviewed, so the message says 沒審成 and
+  // why — it does not send the chair to weigh an opinion that was never formed.
+  assert.ok(body.includes('沒審成，重送審查'), body);
+  assert.ok(body.includes('沒審成（no cross-family reviewer available）'), `the verdict must say why nothing was concluded:\n${body}`);
   assert.ok(body.includes('審查檔 -'), `nothing was reviewed, so the review file reads -:\n${body}`);
   assert.equal(fs.existsSync(fx.reviewLog), false, 'the review script must never run');
 });

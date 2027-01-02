@@ -10,6 +10,10 @@ const config = require('./lib/dispatch-config');
 const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
+// The report reader and the test-count reader (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): a
+// chained review's conclusion and its gate result are said apart, so a red gate on a branch
+// that already SHIPped never reads as a reason to re-dispatch.
+const { report: readRunReport, testCounts } = require('./lib/run-report.js');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const usage = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 // The error message keeps only the two-line usage; the brief requirements below go to --help alone.
@@ -403,18 +407,62 @@ function reviewCommand(o, repo, base, usedBranch, briefPath) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   return `bash ${shellQuote(reviewScript)} --brief ${shellQuote(briefPath)} --fleet-task ${shellQuote(o.id)} --branch ${shellQuote(usedBranch)} --repo-root ${shellQuote(repo)} --base ${shellQuote(base)} --from-branch ${shellQuote(usedBranch)}`;
 }
-function chainReview(o, repo, base, usedBranch, briefPath, last) {
+// ticket-run prints its state JSON last on stdout; a run killed on the timeout printed nothing,
+// so the --out file it writes after every step is the fallback. null when neither carries one.
+// The LAST JSON object on stdout wins: a pretty-printed state record spans many lines, and any
+// single-line JSON printed before it must not swallow the record.
+function ticketRunState(stdoutText, outFile) {
+  const text = String(stdoutText || '');
+  const starts = [];
+  text.split('\n').forEach((line, i) => { if (line.startsWith('{')) starts.push(i); });
+  const lines = text.split('\n');
+  for (let k = starts.length - 1; k >= 0; k -= 1) {
+    try {
+      const j = JSON.parse(lines.slice(starts[k]).join('\n'));
+      if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+    } catch { /* not this one: try an earlier start */ }
+  }
+  try {
+    const j = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+    if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+  } catch { /* no --out file, or one still being written */ }
+  return null;
+}
+// The report a chained review always carries. ticket-run's own when its record has one, else a
+// reading of the record we did get, else the one line that says the review never concluded —
+// with the run's own failure reason, so 「沒審成」 never hides WHY.
+function reviewReport(state, reason) {
+  if (state) return state.report || readRunReport(state);
+  const why = oneLine(reason) || '沒有狀態紀錄';
+  return {
+    review: { status: 'none', verdict: '', file: '', reason: why },
+    gate: { status: 'not_run', item: '', first_error: '', log: '', reason: '流程沒走到關卡' },
+    summary: oneLine(`沒審成（${why}）；測試沒跑（流程沒走到關卡）`),
+    next: '沒審成，重送審查',
+  };
+}
+function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   const command = reviewCommand(o, repo, base, usedBranch, briefPath);
   if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
-  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error) return { status: 'failed', exit: null, command, reason: p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message) };
-  if (p.status === 0) return { status: 'ok', exit: 0, command };
+  // --out is how a review killed on the timeout still leaves its record behind: ticket-run
+  // writes it after every step. The PRINTED command stays without --out (it is the rerun
+  // instruction for a person, and a stale --out path would mislead).
+  const outFile = logDir ? path.join(logDir, 'ticket-run-state.json') : '';
+  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch, ...(outFile ? ['--out', outFile] : [])], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
+  if (p.error) {
+    const reason = p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message);
+    return { status: 'failed', exit: null, command, reason, report: reviewReport(ticketRunState(p.stdout, outFile), reason) };
+  }
+  if (p.status === 0) {
+    const state = ticketRunState(p.stdout, outFile);
+    return { status: 'ok', exit: 0, command, report: reviewReport(state, '') };
+  }
   // ticket-run prints its state JSON last when it got far enough to reach a verdict.
-  let stopped = '';
-  const start = String(p.stdout || '').search(/^\{/m);
-  try { stopped = String(JSON.parse(p.stdout.slice(start)).terminal || ''); } catch {}
-  return { status: 'failed', exit: p.status, command, ...(stopped ? { terminal: stopped } : {}), reason: oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出') };
+  const state = ticketRunState(p.stdout, outFile);
+  const stopped = String(state?.terminal || '');
+  const reason = oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出');
+  return { status: 'failed', exit: p.status, command, ...(stopped ? { terminal: stopped } : {}), reason, report: reviewReport(state, reason) };
 }
 // Where this host forwards a run to. The rail makes the decision; this only says it up front.
 function forwardTarget() {
@@ -550,7 +598,15 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
     }
   } finally { finish(); release(); }
   const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
-  if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
+  // What the acceptance actually ran, with its counts: 「測試通過」 alone hides a run that never
+  // executed a single test. tests[] is the same reading as JSON, nulls where the counts are not
+  // readable. Nothing ran → 「沒跑」 and [].
+  const cmds = Array.isArray(last.result?.tip_verify?.commands) ? last.result.tip_verify.commands : [];
+  const counts = cmds.map(c => testCounts(c?.tail));
+  const tests = cmds.map((c, i) => ({ cmd: String(c?.cmd ?? ''), rc: c?.rc ?? null, passed: counts[i] ? counts[i].passed : null, failed: counts[i] ? counts[i].failed : null }));
+  const shown = i => String(cmds[i]?.cmd ?? '').replace(/\s+/g, ' ').trim();
+  const ranWhat = cmds.length ? cmds.map((c, i) => counts[i] ? `跑了 ${shown(i)} ${counts[i].passed} 過 ${counts[i].failed} 紅` : `${shown(i)} 題數讀不到（rc=${c?.rc}）`).join('、') : '沒跑';
+  if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}：${ranWhat}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
   // The rail reports a commit that never reached origin as publish_unpublished (the auto-push
   // path keeps status=committed, so the summary line alone would hide it).
@@ -561,8 +617,12 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   let review;
   const forwarded = Boolean(last.result?.offload);
   if (!forwarded && last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
-    review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
-    if (review.status !== 'ok') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+    review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last, logDir);
+    // The report already says what to do next. 「下一步（審查）」 is the rerun instruction, and
+    // after a chained review it is only the answer when the review never concluded at all —
+    // printing it next to 「審查已過」 is what told a person to go re-dispatch a branch that had
+    // already SHIPped. A skipped review is not a chained one and keeps printing it as before.
+    if (review.status === 'skipped' || review.report?.review?.status === 'none') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
   } else if (last.status === 'committed') {
     // Committed but tip_verify did not pass, or the run was forwarded: no chained review (ticket-run
     // runs the suites and merges on this host). auto-review.js reads the sha and never merges.
@@ -576,14 +636,28 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   let modelSource = rt.describe(rtRes || {});
   if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
   console.log(`紀錄：${logDir}（在本機 ${os.hostname()}${last.result.offload?.target ? `；引擎自己的紀錄在 ${last.result.offload.target} 那台` : ''}）`);
-  // Last thing a person reads before the JSON line: delivered, but nobody has reviewed it.
-  if (review?.status === 'failed') {
-    console.log(`已交件，自動審查${review.terminal ? '沒走完' : '沒跑成'}：${review.reason}${review.exit === null ? '' : `（rc=${review.exit}）`}`);
-    console.log(`補跑：${review.command}`);
+  // Last thing a person reads before the JSON line. The review's CONCLUSION and its GATE result
+  // are said apart: a branch that already SHIPped and then stopped at a gate that selected zero
+  // suites is not a reason to go re-dispatch it, and the old one-line 「自動審查沒跑成／決定重派
+  // 或改任務書」 said exactly that. Nothing about the verdict, the exit code or the gate rules
+  // changed — only how the same record is spoken.
+  if (review && review.status !== 'skipped' && review.report) {
+    const rep = review.report;
+    console.log(`已交件，${rep.summary}${review.status === 'failed' && review.exit !== null ? `（rc=${review.exit}）` : ''}`);
+    if (rep.gate.status === 'red') console.log(`關卡紅：${rep.gate.item}；第一行錯誤：${rep.gate.first_error}；紀錄：${rep.gate.log}`);
+    if (rep.review.status === 'pass' || rep.review.status === 'fail') console.log(`審查檔：${rep.review.file}`);
+    console.log(`下一步：${rep.next}`);
+    // 補跑 re-sends the review, so it is only the answer when the review never concluded.
+    // A failed review, a red gate and unrun tests each have their own next step above.
+    if (rep.review.status === 'none') console.log(`補跑：${review.command}`);
   }
   const unreviewedForwarded = Boolean(last.result?.offload && last.result?.commit);
   if (unreviewedForwarded) console.log(`沒審過、不可併：轉派回來的提交 ${last.result.commit} 沒有審查收據`);
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}), ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
+  // The report rides as its own field: leaving it inside `review` as well would print the same
+  // object twice on one line. Every field `review` had before is still there.
+  const reportOut = review?.report || null;
+  const reviewOut = reportOut ? Object.fromEntries(Object.entries(review).filter(([k]) => k !== 'report')) : review;
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(reviewOut ? { review: reviewOut } : {}), ...(reportOut ? { report: reportOut } : {}), tests, ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {

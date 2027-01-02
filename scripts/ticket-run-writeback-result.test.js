@@ -620,3 +620,74 @@ test('wake (repair rounds spent): one message for the whole ladder, 要人處理
   assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
   assert.ok(r.sends[0].includes('要人處理'), r.sends[0]);
 });
+
+// Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E: a review that SHIPPED behind a red GATE used to reach
+// the chair as 「看審查檔，決定重派或改任務書」, which sent it to redo work that had already
+// shipped. The wake-up now names the half that actually failed. The judgement is untouched: the
+// run is still terminal red and still exits non-zero.
+test('wake (shipped review, red gate): the message says 審查過 and 不用重派, never 重派', { timeout: 180000 }, () => {
+  const w = makeWorld('wake-gate-red-');
+  const r = wakeRun(w, { STUB_SUITES_RC: '1', STUB_RED_TEST: 'scripts/alpha.test.js' });
+  assert.notEqual(r.rc, 0, 'a red gate is still terminal red');
+  assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
+  assert.ok(r.sends[0].includes('審查過（SHIP-AS-IS）'), r.sends[0]);
+  assert.ok(r.sends[0].includes('關卡紅：scripts/alpha.test.js'), r.sends[0]);
+  assert.ok(r.sends[0].includes('不用重派'), r.sends[0]);
+  assert.ok(!r.sends[0].includes('重派或改任務書'), `a red gate is not a reason to re-dispatch:\n${r.sends[0]}`);
+  const state = lastState(r.stdout);
+  assert.equal(state.terminal, 'red', 'the terminal judgement is unchanged');
+  assert.equal(state.report.review.status, 'pass');
+  assert.equal(state.report.review.verdict, 'SHIP-AS-IS');
+  assert.equal(state.report.gate.status, 'red');
+  assert.equal(state.report.gate.item, 'scripts/alpha.test.js');
+  // The three fields agree with each other, and the message carried the record's own summary.
+  assert.ok(state.report.summary.includes('審查過（SHIP-AS-IS）') && state.report.summary.includes('關卡紅：scripts/alpha.test.js'), state.report.summary);
+  assert.ok(state.report.next.includes('不用重派'), state.report.next);
+  assert.ok(r.sends[0].includes(state.report.summary), `the message and the record must say the same thing:\n${r.sends[0]}\n${state.report.summary}`);
+});
+
+// A git that refuses `worktree remove` and logs the attempt, so the test can prove the failure
+// path was actually walked rather than silently skipped. Every other git call is the real one.
+function refusingWorktreeRemoveGit(w) {
+  const bin = path.join(w.root, 'fakebin');
+  const log = path.join(w.root, 'worktree-remove.log');
+  fs.mkdirSync(bin, { recursive: true });
+  const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(real, 'this test needs a real git on PATH to delegate every other call to');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/usr/bin/env bash\ncase " $* " in\n  *" worktree remove "*) printf '%s\\n' "$*" >> '${log}'; exit 1;;\nesac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  return { bin, log };
+}
+
+// The cleanup runs in the EXIT trap and already falls back to `rm -rf`; the record is written
+// before it. A worktree that will not remove therefore changes nothing about the conclusion.
+test('wake (merged) with a worktree cleanup that fails: terminal and report unchanged', { timeout: 180000 }, () => {
+  const w = makeWorld('wake-cleanup-fail-');
+  const { bin, log } = refusingWorktreeRemoveGit(w);
+  const r = wakeRun(w, { PATH: `${bin}:${process.env.PATH}` });
+  assert.ok(fs.existsSync(log) && fs.readFileSync(log, 'utf8').trim(), 'the refusal was never exercised, so this test would prove nothing');
+  assert.equal(r.rc, 0, r.stderr);
+  const state = lastState(r.stdout);
+  assert.equal(state.terminal, 'merged');
+  assert.equal(state.report.review.status, 'pass');
+  assert.equal(state.report.gate.status, 'pass');
+  assert.equal(state.report.next, '已併入，做讀回驗收');
+  assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
+  assert.ok(r.sends[0].includes('可收'), r.sends[0]);
+});
+
+// Nothing selected is neither red nor passed: the wake-up says the tests did not run, and the
+// terminal and exit code stay what they were (no merge).
+test('wake (shipped review, zero suites selected): 測試沒跑, no red, no merge, no 重派', { timeout: 180000 }, () => {
+  const w = makeWorld('wake-gate-empty-');
+  const suites = path.join(w.rails, 'suites-empty.js');
+  fs.writeFileSync(suites, "console.log('empty suites is not a pass: not every changed file is documentation');\nconsole.log('summary: 0 run, 1 failed');\nprocess.exit(1);\n");
+  const r = wakeRun(w, { TICKET_RUN_SUITES: suites });
+  assert.notEqual(r.rc, 0, 'unrun tests still do not merge');
+  const state = lastState(r.stdout);
+  assert.equal(state.terminal, 'red');
+  assert.equal(state.report.gate.status, 'not_run');
+  assert.equal(r.sends.length, 1, `${r.sends.join('|')}\n${r.stderr}`);
+  assert.ok(r.sends[0].includes(state.report.summary) && r.sends[0].includes('測試沒跑'), r.sends[0]);
+  assert.ok(r.sends[0].includes('先跑受影響測試，綠了再合併'), r.sends[0]);
+  assert.doesNotMatch(r.sends[0], /\bred\b|關卡紅|可以合併|重派/);
+});

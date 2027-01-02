@@ -180,8 +180,11 @@ function gateOf(state) {
   // output: a failing suite may well print 「empty suites is not a pass」 in its own assertion.
   const ranRed = text.split('\n').some((line) => RC_LINE.test(line.trim()));
   const selectedNone = !/^rc=\d+\s+\S/m.test(text) && (/^empty suites is not a pass\b/m.test(text) || /^summary: 0 run\b/m.test(text));
+  // A custom gate that calls a runner directly writes no contract line: its own 「0 pass, 0 fail」 says the same.
+  const ownCounts = testCounts(text);
+  const ranZero = !/^rc=\d+\s+\S/m.test(text) && ownCounts !== null && ownCounts.passed + ownCounts.failed === 0;
   if (status === 'ok') {
-    if (selectedNone) return { status: 'not_run', item: '', first_error: '', log, reason: '選到 0 支測試' };
+    if (selectedNone || ranZero) return { status: 'not_run', item: '', first_error: '', log, reason: '選到 0 支測試' };
     return { status: 'pass', item: '', first_error: '', log, reason: '' };
   }
   if (!ranRed && oneLine(detail.no_test_gate)) {

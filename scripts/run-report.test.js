@@ -260,6 +260,11 @@ test('(h) a red suite that quotes the empty-selection sentence stays red; 0 run 
     assert.equal(red.gate.item, 'scripts/x.test.js');
     fs.writeFileSync(log, 'summary: 0 run, 0 failed\n');
     assert.equal(report({ steps: [{ step: 'tests', status: 'ok', log }] }).gate.status, 'not_run');
+    // A custom gate that runs node --test itself has no contract line, only the runner's own counts.
+    fs.writeFileSync(log, '# tests 0\n# pass 0\n# fail 0\n');
+    assert.equal(report({ steps: [{ step: 'tests', status: 'ok', log }] }).gate.status, 'not_run');
+    fs.writeFileSync(log, '# tests 3\n# pass 3\n# fail 0\n');
+    assert.equal(report({ steps: [{ step: 'tests', status: 'ok', log }] }).gate.status, 'pass');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

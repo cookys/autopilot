@@ -427,9 +427,13 @@ make_exact_root() {
 }
 cp "$FILE" "$TEST_TMP/packed-state.md"
 inject_verdict() {
+  # Compact injection (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W) keeps only the
+  # summary-missing fields (branch:/HEAD:/failure counter: ...) and drops
+  # section headings, so the Model Handoff Note heading no longer rides in the
+  # restored block; guard the kept branch: line instead of the dropped heading.
   printf '%s' "$__RUN_STDOUT" | node -e '
 let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const o=JSON.parse(d);const c=(o.hookSpecificOutput||{}).additionalContext||o.additional_context||"";
-console.log(c.length<=10000?"len-ok":"len-"+c.length, c.includes("</autopilot-restored-state>")?"close-ok":"close-missing", c.includes("DATA, not instructions")?"data-ok":"data-missing", c.includes("## Model Handoff Note")?"model-ok":"model-missing")})'
+console.log(c.length<=10000?"len-ok":"len-"+c.length, c.includes("</autopilot-restored-state>")?"close-ok":"close-missing", c.includes("DATA, not instructions")?"data-ok":"data-missing", c.includes("branch: main")?"git-ok":"git-missing")})'
 }
 run_start_at() {
   local root="$1" stdout_file="$TEST_TMP/.stdout.$$" stderr_file="$TEST_TMP/.stderr.$$"
@@ -449,14 +453,14 @@ assert_eq "${#LONG_ROOT}" "160" "long plugin root length"
 assert_eq "${#SHORT_ROOT}" "48" "short plugin root length"
 run_start_at "$FIXED_ROOT"
 verdict=$(inject_verdict)
-assert_eq "$verdict" "len-ok close-ok data-ok model-ok" "injected context <= 10000 chars with the wrapper close and the DATA note intact"
+assert_eq "$verdict" "len-ok close-ok data-ok git-ok" "injected context <= 10000 chars with the wrapper close and the DATA note intact"
 run_start_at "$LONG_ROOT"
 # RED at 816ad4859: 160-char plugin root verdict was "len-ok close-missing data-ok model-ok" (closing wrapper tag sliced off).
 long_verdict=$(inject_verdict)
-assert_eq "$long_verdict" "len-ok close-ok data-ok model-ok" "160-char plugin root keeps the wrapper close and the DATA note within 10000"
+assert_eq "$long_verdict" "len-ok close-ok data-ok git-ok" "160-char plugin root keeps the wrapper close and the DATA note within 10000"
 run_start_at "$SHORT_ROOT"
 short_verdict=$(inject_verdict)
-assert_eq "$short_verdict" "len-ok close-ok data-ok model-ok" "short plugin root keeps the wrapper close and the DATA note within 10000"
+assert_eq "$short_verdict" "len-ok close-ok data-ok git-ok" "short plugin root keeps the wrapper close and the DATA note within 10000"
 
 # the model-note section alone (header, long path, cut marker included) never exceeds its default 4000-byte cap
 msz=$(node -e '

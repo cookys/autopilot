@@ -6,7 +6,7 @@ Campaign: PM 01M78GBW, D8c part A. The live skill `skills/finish-flow/SKILL.md` 
 
 The existing finish-flow behavioral runner is `evals/skill-onoff/run-skill-onoff-eval.sh`. Its `--runner` flag accepts `cc` or `stub`. `cc` is Claude (`claude -p`). `stub` is a deterministic stand-in, not a qualified model seat. Its markers (`c_status_input`, `g7_close`) score tool order in a transcript. They do not read checklist item 7.
 
-The description-trigger pack is `skill-creator-workspace/evals/finish-flow-evals.json` (10 queries). `scripts/run-skill-opt.sh` runs it through `claude -p`.
+The description-trigger pack is `evals/description-triggers/finish-flow-evals.json` (10 queries). `scripts/run-skill-opt.sh` runs it through `claude -p`.
 
 The scorecard harness `evals/orchestration/run-orchestration-eval.sh` accepts `--runner agy` and a qualified non-Claude model. Its tasks are coding oracles, and the agy branch commits the cell. Those tasks do not load finish-flow step 7. This pack does not call that runner.
 

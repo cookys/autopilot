@@ -37,7 +37,7 @@ function fixture() {
     'hooks/tests/ht.sh': 'ht', 'skills/a/fixtures/f.txt': 'f', 'skills/a/run.jsonl': 'j', 'scripts/.env': 'SECRET=1',
     'docs/plans/private.md': 'priv', 'unlisted.txt': 'u', 'CLAUDE.md': 'cm',
     // ruled not exported
-    '.hippo/r.md': 'h', '.qc/v.json': '{}', 'tools/t.js': 't', 'skill-creator-workspace/s.json': '{}', 'website/index.md': 'w',
+    '.hippo/r.md': 'h', '.qc/v.json': '{}', 'tools/t.js': 't', 'website/index.md': 'w',
     'AGENTS.md': 'am', '.mailmap': 'mm', '.github/workflows/w.yml': 'w', 'docs/mission-x.json': '{}',
     '.autopilot/mech-receipts/r.json': '{}', '.gitleaksignore': 'g',
     // ruled exported
@@ -85,7 +85,7 @@ test('write: allowlisted tracked files appear, nothing else does (negative contr
   // negative control: tracked-but-not-allowlisted and untracked files are absent
   for (const bad of ['tests/t.test.js', 'evals/e.json', 'evidence/x.md', 'project/p.md', '.claude/settings.json',
     'hooks/tests/ht.sh', 'skills/a/fixtures/f.txt', 'skills/a/run.jsonl', 'scripts/.env', 'docs/plans/private.md',
-    'unlisted.txt', 'CLAUDE.md', '.hippo/r.md', '.qc/v.json', 'tools/t.js', 'skill-creator-workspace/s.json',
+    'unlisted.txt', 'CLAUDE.md', '.hippo/r.md', '.qc/v.json', 'tools/t.js',
     'website/index.md', 'AGENTS.md', '.mailmap', '.github/workflows/w.yml', 'docs/mission-x.json', 'skills/a/untracked.md', 'README-untracked.md']) {
     assert.ok(!fs.existsSync(path.join(target, bad)), `${bad} must not be exported`);
   }

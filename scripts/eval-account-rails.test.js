@@ -382,11 +382,11 @@ function ebWorld(mode, shimCtl) {
 }
 function ebLayout(w, mutate, extra) {
   const L = mkLayout(w.fx.root, [EB, ...(extra || [])], mutate);
-  for (const d of ['skills', 'skill-creator-workspace']) { try { fs.unlinkSync(path.join(L, d)); } catch (_) { /* absent */ } }
+  for (const d of ['skills', 'evals']) { try { fs.unlinkSync(path.join(L, d)); } catch (_) { /* absent */ } }
   fs.mkdirSync(path.join(L, 'skills', 'alpha'), { recursive: true });
   fs.mkdirSync(path.join(L, 'skills', 'beta'), { recursive: true });
-  fs.mkdirSync(path.join(L, 'skill-creator-workspace', 'evals'), { recursive: true });
-  for (const s of ['alpha', 'beta']) fs.writeFileSync(path.join(L, 'skill-creator-workspace', 'evals', `${s}-evals.json`), '[]');
+  fs.mkdirSync(path.join(L, 'evals', 'description-triggers'), { recursive: true });
+  for (const s of ['alpha', 'beta']) fs.writeFileSync(path.join(L, 'evals', 'description-triggers', `${s}-evals.json`), '[]');
   const fake = path.join(L, 'fake-run-eval');
   fs.writeFileSync(fake, `#!/bin/sh\nclaude -p q --model m >/dev/null 2>&1\necho '{"summary":{"passed":1,"total":1}}'\n`, { mode: 0o755 });
   return L;
@@ -478,10 +478,10 @@ function soWorld(mode) {
 }
 function soLayout(w, mutate, extra) {
   const L = mkLayout(w.fx.root, [SO, ...(extra || [])], mutate);
-  for (const d of ['skills', 'skill-creator-workspace']) { try { fs.unlinkSync(path.join(L, d)); } catch (_) { /* absent */ } }
+  for (const d of ['skills', 'evals']) { try { fs.unlinkSync(path.join(L, d)); } catch (_) { /* absent */ } }
   fs.mkdirSync(path.join(L, 'skills', 'alpha'), { recursive: true });
-  fs.mkdirSync(path.join(L, 'skill-creator-workspace', 'evals'), { recursive: true });
-  fs.writeFileSync(path.join(L, 'skill-creator-workspace', 'evals', 'alpha-evals.json'), '[]');
+  fs.mkdirSync(path.join(L, 'evals', 'description-triggers'), { recursive: true });
+  fs.writeFileSync(path.join(L, 'evals', 'description-triggers', 'alpha-evals.json'), '[]');
   return L;
 }
 function soRun(L, w) {

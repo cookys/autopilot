@@ -19,8 +19,8 @@ SENT_SHA="$(printf '%s' "$SENTINEL" | sha256sum | awk '{print $1}')"
 EMPTY_SHA="$(printf '%s' "" | sha256sum | awk '{print $1}')"
 
 LAYOUT="$TEST_TMP/layout"
-mkdir -p "$LAYOUT/scripts/lib" "$LAYOUT/skills/xs" "$LAYOUT/skill-creator-workspace/evals"
-printf '%s\n' '{}' > "$LAYOUT/skill-creator-workspace/evals/xs-evals.json"
+mkdir -p "$LAYOUT/scripts/lib" "$LAYOUT/skills/xs" "$LAYOUT/evals/description-triggers"
+printf '%s\n' '{}' > "$LAYOUT/evals/description-triggers/xs-evals.json"
 cp "$REPO_ROOT/scripts/run-skill-opt.sh" "$LAYOUT/scripts/"
 cp "$REPO_ROOT/scripts/lib/repo-identity.sh" \
   "$REPO_ROOT/scripts/lib/auth-stop.sh" "$REPO_ROOT/scripts/lib/auth-stop.js" \

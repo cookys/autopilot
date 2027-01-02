@@ -127,14 +127,14 @@ d="$DUMPS/psf.env"; rm -f "$d" "$d.argv"
 assert_contains "$(cat "$d.argv" 2>/dev/null)" "--bare" "probe-skill-frontmatter: the dump is the claude --bare exec"
 check "probe-skill-frontmatter-portability" probe "$d"
 # run-skill-opt.sh: the external run_loop (not in this repo) starts bare `claude -p` children from PATH; the script's PATH wrapper must append --strict-mcp-config
-hopt="$TEST_TMP/hopt"; mkdir -p "$hopt/ap/scripts/lib" "$hopt/ap/skills/xs" "$hopt/ap/skill-creator-workspace/evals" "$hopt/home/.claude" "$hopt/bin" \
+hopt="$TEST_TMP/hopt"; mkdir -p "$hopt/ap/scripts/lib" "$hopt/ap/skills/xs" "$hopt/ap/evals/description-triggers" "$hopt/home/.claude" "$hopt/bin" \
   "$hopt/home/.claude/plugins/marketplaces/claude-plugins-official/plugins/skill-creator/skills/skill-creator"
 cp "$REPO_ROOT/scripts/run-skill-opt.sh" "$hopt/ap/scripts/"; cp "$REPO_ROOT/scripts/lib/repo-identity.sh" "$REPO_ROOT"/scripts/lib/auth-stop.* "$REPO_ROOT"/scripts/lib/claude-call-capture* "$REPO_ROOT"/scripts/lib/token-seat.* "$hopt/ap/scripts/lib/"
 # G37 W5: the eval runners fail closed without their account-layer helper (exit 2), so a minimal layout carries it and the
 # account CLI with its libs; the registry location points at an empty dir (no registry = the legacy path).
 . "$(dirname "$0")/lib/account-layer.sh"
 cp_account_layer "$hopt/ap/scripts"; mkdir -p "$TEST_TMP/no-accounts"; export AUTOPILOT_ACCOUNTS_DIR="$TEST_TMP/no-accounts"
-echo '{}' > "$hopt/ap/skill-creator-workspace/evals/xs-evals.json"
+echo '{}' > "$hopt/ap/evals/description-triggers/xs-evals.json"
 printf '{"claudeAiOauth":{"accessToken":"tok","expiresAt":99999999999999}}' > "$hopt/home/.claude/.credentials.json"
 REAL_PY="$(command -v python3)"
 cat > "$hopt/bin/python3" <<EOS

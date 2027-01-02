@@ -72,10 +72,10 @@ count() { wc -l < "$1" | tr -d ' '; }
 # outputs of a paid call: run_eval stdout JSON (eval-output.json) and stderr (eval-log.txt)
 eb_run() {
   local L="$1" mode="$2" H="$1/home"
-  rm -rf "$H" "$L/skills" "$L/skill-creator-workspace" "$L/calls"; : > "$L/calls"
+  rm -rf "$H" "$L/skills" "$L/evals/description-triggers" "$L/calls"; : > "$L/calls"
   mkdir -p "$H/.claude/plugins/marketplaces/claude-plugins-official/plugins/skill-creator/skills/skill-creator" "$L/tmp"
   for s in alpha beta gamma; do
-    mkdir -p "$L/skills/$s" "$L/skill-creator-workspace/evals"; : > "$L/skill-creator-workspace/evals/$s-evals.json"
+    mkdir -p "$L/skills/$s" "$L/evals/description-triggers"; : > "$L/evals/description-triggers/$s-evals.json"
   done
   cat > "$L/fake-run-eval" <<'EOS'
 #!/usr/bin/env bash
@@ -113,7 +113,7 @@ procs_left() { # number of claude fakes / mirror processes of this layout still 
   local n=0 p
   for p in $(cat "$1/pids" 2>/dev/null); do [ -d "/proc/$p" ] && ! grep -q '^State:.*Z' "/proc/$p/status" 2>/dev/null && n=$((n + 1)); done
   # allow-full-ps: one-off test residue count — a stand-in's workspace path only appears in argv, which /proc/<pid> reads of KNOWN pids cannot see
-  n=$(( n + $(ps -eo args | awk -v pat="$1/skill-creator-workspace" '$1 != "awk" && index($0, pat) > 0' | wc -l) ))
+  n=$(( n + $(ps -eo args | awk -v pat="$1/evals/description-triggers" '$1 != "awk" && index($0, pat) > 0' | wc -l) ))
   echo "$n"
 }
 kill_grandchildren() { for p in $(cat "$1/pids2" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; for p in $(cat "$1/pids" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; }
@@ -204,10 +204,10 @@ EOS
 }
 ebw_run() {   # <layout> <mode> [standin file] [grace seconds]
   local L="$1" mode="$2" H="$1/home" standin="${3:-standin_run_eval.py}" grace="${4:-0}"
-  rm -rf "$H" "$L/skills" "$L/skill-creator-workspace" "$L/calls" "$L/fb" "$L/pids" "$L/pids2"; : > "$L/calls"; : > "$L/pids"; : > "$L/pids2"
+  rm -rf "$H" "$L/skills" "$L/evals/description-triggers" "$L/calls" "$L/fb" "$L/pids" "$L/pids2"; : > "$L/calls"; : > "$L/pids"; : > "$L/pids2"
   mkdir -p "$H/.claude/plugins/marketplaces/claude-plugins-official/plugins/skill-creator/skills/skill-creator" "$L/tmp"
   for sk in alpha beta gamma; do
-    mkdir -p "$L/skills/$sk" "$L/skill-creator-workspace/evals"; : > "$L/skill-creator-workspace/evals/$sk-evals.json"
+    mkdir -p "$L/skills/$sk" "$L/evals/description-triggers"; : > "$L/evals/description-triggers/$sk-evals.json"
   done
   write_standins "$L"; write_fake_claude "$L"
   OUT="$(cd "$L" && "${ENVX[@]}" HOME="$H" TMPDIR="$L/tmp" PATH="$L/fb:$PATH" PYTHONPATH="$L" FAKE_CALLS="$L/calls" FAKE_PIDS="$L/pids" FAKE_PIDS2="$L/pids2" FAKE_MODE="$mode" \
@@ -783,10 +783,10 @@ mk_layout "$TEST_TMP/bh-mut" mutant; bh_run "$TEST_TMP/bh-mut" auth; mutant_red 
 # first result line, exit codes never read. The anthropic SDK is stubbed. HOME is a throwaway dir with fake credentials.
 so_run() {   # <layout> <mode>
   local L="$1" mode="$2" H="$1/home" SC
-  rm -rf "$H" "$L/skills" "$L/skill-creator-workspace" "$L/calls" "$L/fb" "$L/pids" "$L/pids2"; : > "$L/calls"; : > "$L/pids"; : > "$L/pids2"
+  rm -rf "$H" "$L/skills" "$L/evals/description-triggers" "$L/calls" "$L/fb" "$L/pids" "$L/pids2"; : > "$L/calls"; : > "$L/pids"; : > "$L/pids2"
   SC="$H/.claude/plugins/marketplaces/claude-plugins-official/plugins/skill-creator/skills/skill-creator"
-  mkdir -p "$SC/scripts" "$L/skills/alpha" "$L/skill-creator-workspace/evals" "$L/tmp"
-  : > "$L/skill-creator-workspace/evals/alpha-evals.json"
+  mkdir -p "$SC/scripts" "$L/skills/alpha" "$L/evals/description-triggers" "$L/tmp"
+  : > "$L/evals/description-triggers/alpha-evals.json"
   node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({claudeAiOauth:{accessToken:"tok",expiresAt:Date.now()+36e5*5}}))' "$H/.claude/.credentials.json"
   write_standins "$L"; write_fake_claude "$L"
   : > "$SC/scripts/__init__.py"

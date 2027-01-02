@@ -388,7 +388,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
   const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1', AUTOPILOT_ENTRY_STATE_FILE: stateFile } });
   fs.closeSync(fd);
-  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null, startedAt = Date.now();
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   // Every trapped interrupt is relayed to the child and remembered as this attempt's cause.
@@ -409,8 +409,27 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
       idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));
+  // A heartbeat only: the idle stop above is untouched, and nothing here may fail the dispatch.
+  const progress = setInterval(() => {
+    try {
+      const state = readState();
+      try { const file = manifestIn(state); if (file) worktree = worktreeOf(file) || worktree; } catch {}
+      const elapsed = Math.floor((Date.now() - startedAt) / 60000);
+      let line;
+      if (state.includes('offloaded')) line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，在遠端跑`;
+      else if (!worktree) line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，工作樹還沒建好`;
+      else {
+        let count = 0;
+        try { count = (run('git', ['-C', worktree, 'status', '--porcelain'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).stdout || '').split('\n').filter(Boolean).length; } catch {}
+        line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，工作樹改了 ${count} 個檔，最近一次變化 ${Math.floor((Date.now() - changed) / 60000)} 分鐘前`;
+      }
+      const until = state.map(l => /^verify_until=(\d+)$/.exec(l)).find(Boolean);
+      if (until && Date.now() < Number(until[1]) * 1000) line += '，驗收中';
+      console.log(line);
+    } catch {}
+  }, Number(process.env.DISPATCH_ENTRY_PROGRESS_MS || 60000));
   await new Promise(resolve => { child.on('error', resolve); child.on('close', resolve); });
-  clearInterval(poll); clearTimeout(killTimer); for (const sig of SIGNALS) process.off(sig, handlers[sig]);
+  clearInterval(poll); clearInterval(progress); clearTimeout(killTimer); for (const sig of SIGNALS) process.off(sig, handlers[sig]);
   const lines = output.trim().split('\n'); let result;
   for (const line of lines) { try { const obj = JSON.parse(line); if (obj && typeof obj === 'object' && !Array.isArray(obj)) result = obj; } catch {} }
   const logText = fs.readFileSync(log, 'utf8');

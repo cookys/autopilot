@@ -607,13 +607,17 @@ test('negative controls: removing each of the three checks makes its keep case d
   const proc = fakeProc(fxUse.base, 'nc-use', [{ pid: 6001, cwd: wtUse }]);
   const ctxUse = ctxFor(proc);
   assert.equal(SD.judgeWorktree({ path: wtUse, repo: fxUse.repo, ctx: ctxUse }).deletable, false);
-  // judgeWorktree's use leg, not judgeMissingDir's (the first occurrence of
-  // the same two lines, which String.replace would hit): anchor on the
-  // following result.blockers assignment, unique to judgeWorktree.
+  // judgeWorktree's use leg, not judgeMissingDir's or pruneMissingWorktree's
+  // (all three call checkUse and push its reasons): anchor on the push as
+  // judgeWorktree writes it — inside the waiver's else branch, at four
+  // spaces, followed by the needs_root_query carry-over — which no other
+  // leg produces. 01MB8ZEW5W0N2PQ6699VC4N3CH moved these lines under that
+  // branch, so the old three-line anchor no longer matched.
   const useMutant = mutant(
     t, 'use',
-    '  const use = checkUse(wt, c);\n  reasons.push(...use.reasons);\n  result.blockers = use.blockers;',
-    '  const use = { reasons: [], blockers: [] };\n  reasons.push(...use.reasons);\n  result.blockers = use.blockers;',
+    '    reasons.push(...use.reasons);\n'
+    + '    if (use.needs_root_query) result.needs_root_query = use.needs_root_query;',
+    '    void use;',
   );
   assert.equal(
     useMutant.judgeWorktree({ path: wtUse, repo: fxUse.repo, ctx: ctxUse }).deletable,
@@ -6081,4 +6085,226 @@ test('01MAW5KDN must-keep: deleteBranch refuses a blob-tipped branch with commit
   assert.equal(res.removed, false, JSON.stringify(res));
   assert.ok(res.reasons.includes('commit_unreadable_in_main_repo'), JSON.stringify(res));
   assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/blobtip-del']), blobSha);
+});
+
+// ---- 01MB8ZEW5W0N2PQ6699VC4N3CH: root-query waiver for idle remote-backed trees ----
+
+// The root query command is retired, so `needs_root_query` as the only
+// reason would keep every tree forever. A tree whose newest write is older
+// than 24 hours is waived instead.
+
+// Age every entry in a tree — the directory itself included — so the newest
+// mtime in it is `hours` old. Bottom-up: utimes on a child never touches the
+// parent's mtime, and the directory is aged last so no fresher parent is
+// left behind by the walk.
+function ageTree(dir, hours) {
+  const when = new Date(Date.now() - hours * 60 * 60 * 1000);
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d)) {
+      const p = path.join(d, name);
+      let st;
+      try { st = fs.lstatSync(p); } catch { continue; }
+      if (st.isDirectory()) walk(p);
+      fs.utimesSync(p, when, when);
+    }
+    fs.utimesSync(d, when, when);
+  };
+  walk(dir);
+}
+
+// One unreadable root-account process — the shape that used to keep every
+// tree forever once the query command was retired.
+function unreadableRoot(pid) {
+  return {
+    pid, stat: { flags: 0 }, status: { real: 0, eff: 0 }, errs: { cwd: 'EACCES' },
+    mountinfo: DEFAULT_SELF_MOUNTINFO,
+  };
+}
+
+test('01MB8ZEW5W must-delete: an idle remote-backed tree deletes with no root query installed', (t) => {
+  const fx = fixture(t, 'rqw-idle');
+  const wt = addWorktree(fx, 'rqw-idle', 'feat/rqw-idle');
+  const proc = fakeProc(fx.base, 'rqw-idle', [unreadableRoot(8101)]);
+  ageTree(wt, 25);
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.deepEqual(j.reasons, [], JSON.stringify(j));
+  assert.equal(j.root_query_waived, true, JSON.stringify(j));
+  assert.equal(j.needs_root_query, undefined, JSON.stringify(j));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false);
+});
+
+test('01MB8ZEW5W must-keep: a tree written an hour ago still reports needs_root_query', (t) => {
+  // No new commit: a worktree branched from develop already sits on the
+  // remote mainline, so the only thing that differs from the must-delete
+  // case is the age of the write inside it.
+  const fx = fixture(t, 'rqw-fresh');
+  const wt = addWorktree(fx, 'rqw-fresh', 'feat/rqw-fresh');
+  const proc = fakeProc(fx.base, 'rqw-fresh', [unreadableRoot(8102)]);
+  ageTree(wt, 1);
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.deepEqual(j.reasons, ['needs_root_query'], JSON.stringify(j));
+  assert.equal(j.root_query_waived, undefined, JSON.stringify(j));
+  assert.ok(Array.isArray(j.needs_root_query), JSON.stringify(j));
+  assert.equal(fs.existsSync(wt), true, 'judge never deletes');
+});
+
+test('01MB8ZEW5W must-keep: an untracked file keeps the idle tree', (t) => {
+  const fx = fixture(t, 'rqw-untracked');
+  const wt = addWorktree(fx, 'rqw-untracked', 'feat/rqw-untracked');
+  fs.writeFileSync(path.join(wt, 'untracked.txt'), 'untracked\n');
+  const proc = fakeProc(fx.base, 'rqw-untracked', [unreadableRoot(8103)]);
+  ageTree(wt, 25);
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
+  assert.equal(j.root_query_waived, undefined, JSON.stringify(j));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('01MB8ZEW5W must-keep: a commit that is not on the remote mainline keeps the idle tree', (t) => {
+  const fx = fixture(t, 'rqw-unmerged');
+  const wt = addWorktree(fx, 'rqw-unmerged', 'feat/rqw-unmerged');
+  commitFile(wt, 'local-only.txt', 'local only\n');
+  const proc = fakeProc(fx.base, 'rqw-unmerged', [unreadableRoot(8104)]);
+  ageTree(wt, 25);
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('not_merged'), JSON.stringify(j));
+  assert.equal(j.root_query_waived, undefined, JSON.stringify(j));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('01MB8ZEW5W must-keep: an own-account process in use keeps the idle tree as in_use', (t) => {
+  const fx = fixture(t, 'rqw-ownuse');
+  const wt = addWorktree(fx, 'rqw-ownuse', 'feat/rqw-ownuse');
+  const proc = fakeProc(fx.base, 'rqw-ownuse', [
+    { pid: 8105, cwd: wt, stat: { flags: 0 }, status: { real: MY_UID, eff: MY_UID } },
+  ]);
+  ageTree(wt, 25);
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('in_use'), JSON.stringify(j));
+  assert.ok(!j.reasons.includes('needs_root_query'), JSON.stringify(j));
+  assert.equal(j.root_query_waived, undefined, JSON.stringify(j));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('01MB8ZEW5W must-keep: a file written after the first judgment and before the removal keeps the tree', (t) => {
+  // (a) A real write during the gap makes the tree dirty: the pre-delete
+  // re-check keeps it on the cleanliness leg.
+  const fxA = fixture(t, 'rqw-late');
+  const wtA = addWorktree(fxA, 'rqw-late', 'feat/rqw-late');
+  const procA = fakeProc(fxA.base, 'rqw-late', [unreadableRoot(8106)]);
+  ageTree(wtA, 25);
+  const ctxA = ctxWith(procA);
+  ctxA.recheckDelay = () => { fs.writeFileSync(path.join(wtA, 'late.txt'), 'late\n'); };
+  const firstA = SD.judgeWorktree({ path: wtA, repo: fxA.repo, ctx: ctxWith(procA) });
+  assert.equal(firstA.deletable, true, JSON.stringify(firstA));
+  const resA = SD.deleteWorktree({ path: wtA, repo: fxA.repo, ctx: ctxA });
+  assert.equal(resA.removed, false, JSON.stringify(resA));
+  assert.ok(resA.reasons.includes('dirty'), JSON.stringify(resA));
+  assert.equal(fs.existsSync(wtA), true);
+
+  // (b) A write that changes only the mtime leaves the tree clean, so the
+  // cleanliness leg cannot catch it: the waived judgment must re-run the
+  // idle test in the pre-delete re-check and keep on that instead.
+  const fxB = fixture(t, 'rqw-late-touch');
+  const wtB = addWorktree(fxB, 'rqw-late-touch', 'feat/rqw-late-touch');
+  const procB = fakeProc(fxB.base, 'rqw-late-touch', [unreadableRoot(8107)]);
+  ageTree(wtB, 25);
+  const ctxB = ctxWith(procB);
+  ctxB.recheckDelay = () => {
+    const now = new Date();
+    fs.utimesSync(path.join(wtB, 'base.txt'), now, now);
+  };
+  const firstB = SD.judgeWorktree({ path: wtB, repo: fxB.repo, ctx: ctxWith(procB) });
+  assert.equal(firstB.deletable, true, JSON.stringify(firstB));
+  assert.equal(firstB.root_query_waived, true, JSON.stringify(firstB));
+  const resB = SD.deleteWorktree({ path: wtB, repo: fxB.repo, ctx: ctxB });
+  assert.equal(resB.removed, false, JSON.stringify(resB));
+  assert.ok(resB.reasons.includes('use_unknown'), JSON.stringify(resB));
+  assert.equal(fs.existsSync(wtB), true);
+});
+
+test('01MB8ZEW5W: a missing directory whose only use reason is an unreadable root process is pruned', (t) => {
+  const fx = fixture(t, 'rqw-missing');
+  const { wt, admin } = addMissingDir(fx, 'rqw-missing');
+  const proc = fakeProc(fx.base, 'rqw-missing', [unreadableRoot(8108)]);
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(proc) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.deepEqual(res.reasons, []);
+  assert.equal(fs.existsSync(admin), false);
+  assert.ok(!git(fx.repo, ['worktree', 'list', '--porcelain']).includes(wt));
+});
+
+// 01MB8ZEW5W negative control: the idle test is what keeps a freshly
+// written tree. Making idleRemoteBacked answer true unconditionally turns
+// the 1-hour-old case above deletable, so that case must go red.
+test('01MB8ZEW5W negative control: an always-idle waiver deletes the freshly written tree', (t) => {
+  const fx = fixture(t, 'rqw-mutant');
+  const wt = addWorktree(fx, 'rqw-mutant', 'feat/rqw-mutant');
+  const proc = fakeProc(fx.base, 'rqw-mutant', [unreadableRoot(8109)]);
+  ageTree(wt, 1);
+
+  const real = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc) });
+  assert.equal(real.deletable, false, 'control: the real rule keeps a freshly written tree');
+  assert.deepEqual(real.reasons, ['needs_root_query'], JSON.stringify(real));
+
+  const mutant = mutantSafeDelete(t, 'rqw-always-idle',
+    '    if (judgeMtime && st.mtimeMs > deadline) return false;',
+    '    if (false) return false;');
+  const jm = mutant.judgeWorktree({
+    path: wt, repo: fx.repo,
+    ctx: mutant.createContext({ procRoot: proc, configFile: path.join(SANDBOX, 'no-such-config.json') }),
+  });
+  assert.equal(jm.deletable, true, 'mutant: with the idle test defeated the waiver fires');
+  assert.equal(jm.root_query_waived, true, JSON.stringify(jm));
+  assert.equal(fs.existsSync(wt), true, 'judge never deletes');
+});
+
+// 01MB8ZEW5W negative control #2: the pre-delete re-check must re-run the
+// idle test. Dropping that call lets a write that lands between the first
+// judgment and the removal slip through, so sub-case (b) above must go red.
+test('01MB8ZEW5W negative control: dropping the recheck idle test lets a late write through', (t) => {
+  const mutant = mutantSafeDelete(t, 'rqw-recheck-no-idle',
+    '      && useNow.reasons.length === 1 && useNow.reasons[0] === \'needs_root_query\'\n'
+    + '      && idleRemoteBacked(wt);',
+    '      && useNow.reasons.length === 1 && useNow.reasons[0] === \'needs_root_query\';');
+  const mctx = (procRoot) => mutant.createContext({
+    procRoot, configFile: path.join(SANDBOX, 'no-such-config.json'),
+  });
+
+  // Sanity: the mutant is on the waiver path at all — an idle tree goes.
+  const fxClean = fixture(t, 'rqw-rc-idle');
+  const wtClean = addWorktree(fxClean, 'rqw-rc-idle', 'feat/rqw-rc-idle');
+  ageTree(wtClean, 25);
+  const clean = mutant.deleteWorktree({
+    path: wtClean, repo: fxClean.repo,
+    ctx: mctx(fakeProc(fxClean.base, 'rqw-rc-idle', [unreadableRoot(8110)])),
+  });
+  assert.equal(clean.removed, true, `control: the mutant removes an idle tree\n${JSON.stringify(clean)}`);
+
+  // The point: a write during the gap is no longer caught.
+  const fx = fixture(t, 'rqw-recheck-mut');
+  const wt = addWorktree(fx, 'rqw-recheck-mut', 'feat/rqw-recheck-mut');
+  ageTree(wt, 25);
+  const ctx = mctx(fakeProc(fx.base, 'rqw-recheck-mut', [unreadableRoot(8111)]));
+  ctx.recheckDelay = () => {
+    const now = new Date();
+    fs.utimesSync(path.join(wt, 'base.txt'), now, now);
+  };
+  const res = mutant.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(res.removed, true,
+    `mutant: without the recheck idle test the late write is not caught\n${JSON.stringify(res)}`);
+  assert.equal(fs.existsSync(wt), false);
 });

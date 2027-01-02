@@ -40,7 +40,19 @@
 //      incomplete coverage all keep it unknown, with needsRootQuery so the
 //      reason reports `needs_root_query`); when the only blocker is such an
 //      unreadable process, reasons report `needs_root_query` and the output
-//      carries `needs_root_query` with the target's full path. The root query
+//      carries `needs_root_query` with the target's full path. Exception
+//      (01MB8ZEW5W0N2PQ6699VC4N3CH): the root query command is retired and
+//      will not be installed, so `needs_root_query` on its own would keep
+//      every tree forever. A tree that is clean, whose commits are on a
+//      remote mainline and whose ONLY use reason is `needs_root_query` needs
+//      no root process scan: when nothing in it has been written for 24 hours
+//      (see idleRemoteBacked) the query is waived — reasons stay empty, the
+//      output carries `root_query_waived` instead of `needs_root_query`,
+//      deleteWorktree re-runs the same idle test before removing, and a
+//      missing-directory registration whose only use reason is
+//      `needs_root_query` is pruned as before (no content is left to lose).
+//      in_use, use_unknown, a live own-account process and an unreadable
+//      mountinfo all keep exactly as before. The root query
 //      is one batch per judgment: the command named by the
 //      `safe_delete.root_query_command` config key receives the target's
 //      symlink-resolved absolute path NUL-separated on stdin (at most 200
@@ -613,8 +625,14 @@ function pruneMissingWorktree({ repo: repoArg, path: worktreePath, ctx } = {}) {
   // Leg 4: no process may have its working directory or an open file
   // under the (absent) path. checkUse on a missing path reads only the
   // process table, the lock file and mounts; any use or unknown keeps.
+  // 01MB8ZEW5W0N2PQ6699VC4N3CH: the directory is already gone, so no
+  // content can be lost by dropping the registration — an unreadable root
+  // process that is the ONLY use reason no longer keeps it. Every other
+  // reason (in_use, use_unknown, the merge legs, the lock) keeps exactly
+  // as before.
   const use = checkUse(wt, c);
-  if (use.reasons.length > 0) reasons.push(...use.reasons);
+  const onlyRootQuery = use.reasons.length === 1 && use.reasons[0] === 'needs_root_query';
+  if (use.reasons.length > 0 && !onlyRootQuery) reasons.push(...use.reasons);
   if (reasons.length > 0) {
     return {
       ...result,
@@ -2258,6 +2276,59 @@ function ownCwdInsideTarget(procRoot, dir) {
   return false;
 }
 
+// 01MB8ZEW5W0N2PQ6699VC4N3CH: the idle test behind the root-query waiver.
+// A tree nothing has written to for IDLE_REMOTE_BACKED_MS has no live
+// writer for an unreadable root process to be hiding, so the retired root
+// query no longer has to keep it. The answer is the NEWEST mtime over the
+// whole tree — every entry below it at any depth and the `.git` pointer
+// file — each read with lstat so a symlink inside the tree is judged by its
+// own mtime and its target is never followed. Any entry that cannot be read
+// makes the whole answer false — unreadable is never idle.
+//
+// Two things are deliberately NOT judged by their own mtime, both because
+// this tool writes them itself moments before the test runs and a "recently
+// written" answer from them would be a false alarm:
+//   - the worktree ROOT directory's own mtime. Creating an entry bumps the
+//     parent directory's mtime, and deleteWorktree creates
+//     `.autopilot-worktree.lock` in the root immediately before every
+//     judgment and again before the pre-delete recheck. Judging it would
+//     make the waiver unreachable from deleteWorktree — the only caller
+//     that actually removes anything. The root's CONTENTS are still all
+//     judged entry by entry below, so a file written there in the last 24
+//     hours still fails the test; what is lost is the "an entry was removed
+//     from the root recently" signal, which only matters for an untracked
+//     root-level file in a tree that is otherwise clean and remote-backed.
+//   - the tool's own root lifecycle files, matched exactly the way
+//     statusPathExempt matches them: a directory or symlink planted under
+//     one of those names is not exempt and is still judged.
+const IDLE_REMOTE_BACKED_MS = 24 * 60 * 60 * 1000;
+
+function idleRemoteBacked(wt) {
+  const deadline = Date.now() - IDLE_REMOTE_BACKED_MS;
+  // Each pending item is [path, judgeMtime]; the worktree root is pushed
+  // with judgeMtime false for the reason documented above.
+  const pending = [[wt, false]];
+  while (pending.length > 0) {
+    const [cur, judgeMtime] = pending.pop();
+    let st;
+    try { st = fs.lstatSync(cur); } catch { return false; }
+    if (judgeMtime && st.mtimeMs > deadline) return false;
+    if (!st.isDirectory()) continue;
+    let names;
+    try { names = fs.readdirSync(cur); } catch { return false; }
+    const atRoot = cur === wt;
+    for (const name of names) {
+      const child = path.join(cur, name);
+      if (atRoot && ROOT_WHITELIST.has(name)) {
+        pending.push([child, false]);
+        continue;
+      }
+      pending.push([child, true]);
+    }
+  }
+  return true;
+}
+
 function checkUse(worktree, ctx) {
   const reasons = [];
   const lock = checkLock(worktree, ctx);
@@ -2599,10 +2670,30 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, registeredMode 
   }
 
   const use = checkUse(wt, c);
-  reasons.push(...use.reasons);
+  // 01MB8ZEW5W0N2PQ6699VC4N3CH: the root-query waiver. The root query
+  // command is retired, so `needs_root_query` as the ONLY reason would keep
+  // every tree forever. When this tree is otherwise deletable — not
+  // registered-list mode, no other reason yet (clean, HEAD readable,
+  // commits on a remote mainline), the one use reason is exactly
+  // `needs_root_query`, and nothing in it has been written for 24 hours —
+  // the content is remote-backed and recoverable, so the query is waived:
+  // reasons stay empty and the output carries `root_query_waived` instead of
+  // `needs_root_query`. Everything else is untouched: in_use, use_unknown,
+  // a live own-account process and an unreadable mountinfo all keep as
+  // before, and any second reason collapses needs_root_query to
+  // use_unknown exactly as finish() always did.
+  const waivedRootQuery = !registeredMode
+    && reasons.length === 0
+    && use.reasons.length === 1 && use.reasons[0] === 'needs_root_query'
+    && idleRemoteBacked(wt);
+  if (waivedRootQuery) {
+    result.root_query_waived = true;
+  } else {
+    reasons.push(...use.reasons);
+    if (use.needs_root_query) result.needs_root_query = use.needs_root_query;
+  }
   result.blockers = use.blockers;
   result.blocker_total = use.blockerTotal;
-  if (use.needs_root_query) result.needs_root_query = use.needs_root_query;
   return finish(result, reasons);
 }
 
@@ -2881,20 +2972,37 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
   }
   const usage = processUsesDir(wt, freshCtx.procSnapshot, freshCtx);
   if (usage.pids.length > 0 || usage.unknown) {
-    return {
-      ok: false,
-      result: {
-        ...judgment,
-        deletable: false,
-        reasons: dedupeReasons([
-          ...judgment.reasons,
-          ...(usage.pids.length > 0 ? ['in_use'] : []),
-          ...(usage.unknown ? ['use_unknown'] : []),
-        ]),
-        blockers: usage.blockers || [],
-        blocker_total: usage.total || 0,
-      },
-    };
+    // 01MB8ZEW5W0N2PQ6699VC4N3CH: the first judgment waived the retired root
+    // query because the tree was idle and remote-backed. The re-scan still
+    // sees the unreadable root process and nothing answers for it, so when
+    // that is the ONLY use reason left, re-run the idle test on the tree as
+    // it is NOW: a file written during the gap makes it false and keeps the
+    // target. The reason set is read back through checkUse — the same
+    // function judgeWorktree used — so "only needs_root_query" means exactly
+    // that across all three of its legs (lock, mountinfo, process table),
+    // not just the process table. Any other shape (a live pid, an unknown
+    // that is not root-query, a mount that reads in_use or unknown) keeps
+    // exactly as before.
+    const useNow = checkUse(wt, freshCtx);
+    const waived = judgment.root_query_waived === true
+      && useNow.reasons.length === 1 && useNow.reasons[0] === 'needs_root_query'
+      && idleRemoteBacked(wt);
+    if (!waived) {
+      return {
+        ok: false,
+        result: {
+          ...judgment,
+          deletable: false,
+          reasons: dedupeReasons([
+            ...judgment.reasons,
+            ...(usage.pids.length > 0 ? ['in_use'] : []),
+            ...(usage.unknown ? ['use_unknown'] : []),
+          ]),
+          blockers: usage.blockers || [],
+          blocker_total: usage.total || 0,
+        },
+      };
+    }
   }
   // A root or own-uid unreadable process that only the re-scan sees keeps
   // the target: identity is pid + start time (residued12-1224), so a pid

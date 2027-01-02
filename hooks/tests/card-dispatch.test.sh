@@ -15,6 +15,7 @@ export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
 export XDG_RUNTIME_DIR="$TEST_TMP/xdg"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"; chmod 700 "$AUTOPILOT_LIVE_DIR"
 export AUTOPILOT_CLAIM_RETRY_MS=0
+export AUTOPILOT_PROBE_CACHE=0 # setmode changes the stub's mode between scenarios; a cached probe verdict would mask it (same as decision-verify.test.sh)
 export FLEET_AS_CLI=1 FLEET_FYI=1   # NC1: the sender must strip both
 OD="$REPO_ROOT/scripts/open-decision.js"; HOOK="$REPO_ROOT/hooks/advisory-relay.js"; FD="$REPO_ROOT/scripts/lib/fleet-decision.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"

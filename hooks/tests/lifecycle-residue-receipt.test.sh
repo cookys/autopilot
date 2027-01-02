@@ -24,6 +24,17 @@ COMMON="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"
 IDENTITY="git-common-dir:$(realpath "$COMMON")"
 mkdir -p "$COMMON/info"
 printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$COMMON/info/exclude"
+# safe-delete now keeps any worktree whose tip is not backed up on a remote
+# mainline (no_remote_backup): publish develop (BASE) to a local bare origin
+# so the exact clean leaves are remotely backed before any reap judges them.
+publish_origin() {
+  local repo="$1" bare="$2" format="${3:-sha1}"
+  git init -q --bare --object-format="$format" "$bare"
+  git -C "$bare" symbolic-ref HEAD refs/heads/develop
+  git -C "$repo" remote add origin "$bare"
+  git -C "$repo" -c protocol.file.allow=always push -q origin develop
+}
+publish_origin "$REPO" "$TEST_TMP/repo.origin.git"
 
 git -C "$REPO" worktree add -q -b hetero/p3-custom "$WT" develop
 {
@@ -127,6 +138,7 @@ ORPHAN_KEY="$(
     | sha256sum | awk '{print $1}'
 )"
 ORPHAN_DIR="$COMMON/autopilot-branch-dispositions"
+mkdir -p "$ORPHAN_DIR"
 printf \
   '{"schema":1,"repo_identity":"%s","root_run_id":"%s","branch":"%s","tip":"%s","disposition":"failed","bundle":null,"acknowledged":false,"inventory_digest":"%s","recorded_at":1}\n' \
   "$IDENTITY" "$ROOT_ID" "$ORPHAN_BRANCH" "$BASE" \
@@ -366,6 +378,7 @@ LOSS_COMMON="$(git -C "$LOSS_REPO" rev-parse --path-format=absolute --git-common
 mkdir -p "$LOSS_COMMON/info"
 printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" \
   >> "$LOSS_COMMON/info/exclude"
+publish_origin "$LOSS_REPO" "$TEST_TMP/journal-loss-repo.origin.git"
 git -C "$LOSS_REPO" worktree add -q -b hetero/p3-journal-loss "$LOSS_WT" develop
 {
   printf 'created_at=1\n'
@@ -512,6 +525,7 @@ SHA_BASE="$(git -C "$SHA_REPO" rev-parse HEAD)"
 SHA_COMMON="$(git -C "$SHA_REPO" rev-parse --path-format=absolute --git-common-dir)"
 mkdir -p "$SHA_COMMON/info"
 printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$SHA_COMMON/info/exclude"
+publish_origin "$SHA_REPO" "$TEST_TMP/sha256-receipt-repo.origin.git" sha256
 git -C "$SHA_REPO" worktree add -q -b hetero/p3-sha256 "$SHA_WT" develop
 {
   printf 'created_at=%s\n' "$(date +%s)"

@@ -816,7 +816,42 @@ SR_CALLS="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || 
 assert_eq "3" "${SR_CALLS:-0}" "case4k(b): the cap is spent — round 1's two no_op rounds plus round 2's two, never a fifth"
 # Negative control (RED before the fix): drop the round-2 entry reset (the while loop's
 # IMPL_NOOP_EQUIVALENT=0) and the stale round-1 flag must let round 2's guard sail on —
-# round 2 reviews its own tip and the run merges.
+# round 2 reviews its own tip and the run merges. The shipped no_op_r2_refused fixture
+# cannot expose this: round 2's refused attempts commit nothing, so even a guard-skipping
+# mutant dies at the empty-delta escalate (no change over the reviewed head) before any
+# review. The local stub below leaves a stray candidate commit before answering refused,
+# so the flag reset is the only defense between the stale flag and a wrong merge (the
+# same shape as case4k(a)'s watchdog kill, which also commits before failing).
+# Local stub for the negative control only (see above): mirrors no_op_r2_refused,
+# except round 2's refused attempt leaves a stray candidate commit first.
+FAKE_HETERO_R2_STRAY="$TEST_TMP/fake-hetero-r2-stray.sh"
+cat > "$FAKE_HETERO_R2_STRAY" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+printf '%s\n' "${AUTOPILOT_HETERO_REUSE_BRANCH:-unset}" >> "$TICKET_RUN_FAKE_ARGS_FILE.reuse"
+_m="$TICKET_RUN_FAKE_MODE_DIR/hetero-calls"
+_n="$(cat "$_m" 2>/dev/null || echo 0)"
+_n="$((_n + 1))"
+printf '%s' "$_n" > "$_m"
+cd "$TICKET_RUN_REPO" || exit 1
+git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+case "$_n" in
+  1) printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+     exit 1 ;;
+  2) printf '{"status":"no_op","runner":"codex","model":"gpt-6.1-terra","no_op_kind":"already_equivalent","commit":null}\n'
+     exit 1 ;;
+  3) # Round 2's impl: a stray candidate lands on the branch, then the attempt
+     # answers refused — IMPL_PROCEEDS stays 0, but the delta is non-empty.
+     echo stray > stray.txt
+     git add stray.txt
+     git commit -qm "stray: $TICKET_RUN_FLEET"
+     printf '{"status":"no_op","runner":"grok","model":"grok-4.7","no_op_kind":"refused","commit":null}\n'
+     exit 1 ;;
+  *) printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","no_op_kind":"refused","commit":null}\n'
+     exit 1 ;;
+esac
+EOF
+chmod +x "$FAKE_HETERO_R2_STRAY"
 SR_MUT_DIR="$TEST_TMP/mutant-scripts-sticky-r2"; mkdir -p "$SR_MUT_DIR"
 sed 's|^  IMPL_NOOP_EQUIVALENT=0$|  : # MUTANT: the round-2 reset is gone|' "$SCRIPT" > "$SR_MUT_DIR/ticket-run.sh"
 if cmp -s "$SCRIPT" "$SR_MUT_DIR/ticket-run.sh"; then
@@ -830,7 +865,7 @@ else
     cd "$WORK" || exit 99
     FLEET_BIN="$FAKE_FLEET" \
     TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
-    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_HETERO="$FAKE_HETERO_R2_STRAY" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
     TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
     TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt.sr" \
     TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \

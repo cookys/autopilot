@@ -38,8 +38,16 @@ MERGE_SHA="$(jfield "$TICKET_OUT" merge_sha)"
 assert_neq "" "$MERGE_SHA" "merge_sha present"
 # The merged terminal writes ONLY the [stage:merged] stage line through the stage event
 # (scripts/lib/stage-event.js) — no typed release wait is parked on merge any more: the
-# close judgment decides auto-close vs rollout-readback wait.
-assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA" "merged writes the stage line"
+# close judgment decides auto-close vs rollout-readback wait. The sha rides SHORTENED to its
+# first 16 hex characters: the shared seat-write entry (scripts/lib/fleet-seat-write.js,
+# obsfold-1224 M1) shortens every 32+ hex run in argv text BEFORE the queue decision, because
+# fleet refuses a task write carrying a long hex run — the same shortened form the sibling
+# suite pins (hooks/tests/stage-events-from-scripts.test.sh). Pinned as the EXACT log line,
+# not a contains-check: the 16-char prefix is also a substring of the full 40-char sha, so a
+# contains could never tell "shortened at the entry" from "never shortened".
+assert_eq "$(fleet_log | grep -F "task update $FLEET_ID [stage:merged]" || true)" \
+  "task update $FLEET_ID [stage:merged] ${MERGE_SHA:0:16}" \
+  "merged writes the [stage:merged] line with the shortened sha (exact)"
 assert_not_contains "$(fleet_log)" "--waiting-on release:" "merged writes no --waiting-on release:"
 # the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
 assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
@@ -326,20 +334,34 @@ assert_eq "2" "${IMPL_CALLS2:-0}" "two-round cap: implementer dispatched exactly
 FLEET_LOG2="$(fleet_log)"
 assert_contains "$FLEET_LOG2" "step=handin" "escalated writes a handin comment"
 assert_contains "$FLEET_LOG2" "退回重寫 brief 或換引擎" "the escalated handin line carries the rewrite/switch note"
+# WHY the ladder stopped at two: this fixture's resolver answers ONE implementer row, so the
+# round-3 climb walks from the seat round 2 rode, the resolver answers that same seat, and
+# resolve_next_engine refuses it — the walk starves and the run escalates on the resolver,
+# not on a round counter (MAX_ROUNDS=3 still leaves the ladder open for two repairs).
+assert_eq "$(detail_field "$LADDER2_OUT" reason)" "no next implementer engine from resolve-dispatch" \
+  "the escalation names the starved engine walk, not the round bound"
 
-# ---- 4d. negative control: removing the cap dispatches a third time (mutant is RED) ----
-# Mutate the script: MAX_ROUNDS=3 — the two-round bound lifted. With review still answering
-# fix, the mutant must dispatch the implementer a THIRD time; the real script refuses to.
-# If the mutation did not apply, this control proves nothing.
+# ---- 4d. negative control: un-recording the repair seat re-dispatches it (mutant is RED) ----
+# What stops 4c's ladder is no longer a round counter: MAX_ROUNDS=3 leaves the ladder open
+# for TWO repairs (round 1 + at most two repair dispatches, 01MAGKNZE7THCFNBPGSJGBTV01), and
+# this fixture's resolver answers one implementer row only. The bound that actually stops the
+# third dispatch is the ridden-seat record: every repair round appends its seat to
+# IMPL_SEATS_RIDDEN, the next climb walks from the LAST recorded row, and a resolver answer
+# identical to the from-seat is refused (resolve_next_engine) — the walk starves and the run
+# escalates. Mutate the script: comment out the repair round's record — the climb then still
+# walks from round 1's seat, the resolver's grok answer reads as "different" from it, and the
+# mutant dispatches the implementer a THIRD time on the very engine round 2 just rode. The
+# real script recorded the seat and refuses to. If the mutation did not apply, this control
+# proves nothing.
 MUT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUT_DIR"
-sed 's|^MAX_ROUNDS=2$|MAX_ROUNDS=3|' "$SCRIPT" > "$MUT_DIR/ticket-run.sh"
+sed 's@^  IMPL_SEATS_RIDDEN="\${IMPL_SEATS_RIDDEN@  # IMPL_SEATS_RIDDEN="${IMPL_SEATS_RIDDEN@' "$SCRIPT" > "$MUT_DIR/ticket-run.sh"
 if cmp -s "$SCRIPT" "$MUT_DIR/ticket-run.sh"; then
-  fail "case4d: mutant identical to the real script (cap anchor missed)"
+  fail "case4d: mutant identical to the real script (ridden-record anchor missed)"
 else
   ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_DIR/lib"
   # The mutant's SELF_DIR is the mutant dir: ticket-run.sh resolves the claim helper as
   # "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393), and without a copy here the mutant
-  # dies "claim version failed; nothing started" (exit 4) before any dispatch — the cap
+  # dies "claim version failed; nothing started" (exit 4) before any dispatch — the dispatch
   # assertions below would then go red for the wrong reason.
   cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_DIR/refill-claim.sh"
   : > "$TEST_TMP/fake-args.txt"
@@ -357,10 +379,14 @@ else
   ) >"$TEST_TMP/ticket-run.out" 2>/dev/null
   MUT_RC=$?
   IMPL_CALLS_MUT="$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
-  # Cap removed: the mutant dispatches a THIRD time (exactly three — round 3 is the last
-  # bound now, so it escalates after round 3). What matters: the REAL script stopped at two.
-  assert_eq "3" "${IMPL_CALLS_MUT:-0}" "case4d: GREEN — cap removed, mutant dispatches a third time"
-  assert_eq "escalated" "$(jfield "$(cat "$TEST_TMP/ticket-run.out" 2>/dev/null)" terminal)" "case4d: mutant escalates after the (now three-round) cap"
+  MUT_OUT="$(cat "$TEST_TMP/ticket-run.out" 2>/dev/null)"
+  # Record gone: the mutant dispatches a THIRD time (exactly three — round 3 is the MAX_ROUNDS
+  # bound, so it escalates after round 3's review fails). What matters: the REAL script
+  # recorded the seat and stopped at two.
+  assert_eq "3" "${IMPL_CALLS_MUT:-0}" "case4d: GREEN — repair seat un-recorded, mutant re-dispatches the ridden engine a third time"
+  assert_eq "3" "$MUT_RC" "case4d: the mutant still escalates cleanly (exit 3) after round 3"
+  assert_eq "3" "$(jfield "$MUT_OUT" rounds)" "case4d: the mutant climbed to round 3 (the bound its mutation opened)"
+  assert_eq "escalated" "$(jfield "$MUT_OUT" terminal)" "case4d: mutant terminal escalated after the third review failed"
   assert_eq "2" "${IMPL_CALLS2:-0}" "case4d: the real script still stopped at exactly two dispatches"
 fi
 rm -f "$TEST_TMP/fake-args.txt"

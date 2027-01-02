@@ -28,13 +28,22 @@ mutant() {
   echo "$d"
 }
 
-CLEAN='{"config_schema_version":2,"context_budget":{"t1":100000,"t2":150000,"gap":50000,"mode":"warn"},"update_check":true,"hooks":{"exec-boundary":true},"AUTOPILOT_TASKS":"off","foreman_guard":{"mode":"warn","role_caps":{"foreman":10}},"dirty_tree_reminder":false}'
+# No foreman_guard block here on purpose: hooks/foreman-guard.js is a tombstone (deleted 2026-12-20) and its knobs left
+# scripts/lib/config-keys.json, so the audit now reports them as ignored. The retired block is pinned below instead.
+CLEAN='{"config_schema_version":2,"context_budget":{"t1":100000,"t2":150000,"gap":50000,"mode":"warn"},"update_check":true,"hooks":{"exec-boundary":true},"AUTOPILOT_TASKS":"off","dirty_tree_reminder":false}'
 
 set_window 250000
 cfg "$CLEAN"
 assert_eq "$(rules_of "$LIBDIR")" "" "clean config: no findings"
 node "$LIBDIR/config-audit.js" --config "$TEST_TMP/cfg.json" >/dev/null; assert_eq "$?" "0" "clean config: CLI exit 0"
 assert_eq "$(rules_of "$LIBDIR")" "" "clean config: stays silent on a second run"
+
+# The block the clean config used to carry: retired knobs must be reported, not silently accepted.
+RETIRED='{"config_schema_version":2,"foreman_guard":{"mode":"warn","role_caps":{"foreman":10}}}'
+cfg "$RETIRED"
+OUT="$(node "$LIBDIR/config-audit.js" --config "$TEST_TMP/cfg.json")"; assert_eq "$?" "1" "retired foreman_guard block: CLI exit 1"
+assert_contains "$OUT" "unknown_key" "retired foreman_guard block reports unknown_key"
+assert_contains "$OUT" "foreman_guard" "the finding names the retired foreman_guard block"
 
 # case table: rule | window | config
 KILLED=0; TOTAL=0

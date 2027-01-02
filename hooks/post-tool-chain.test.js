@@ -760,7 +760,16 @@ function asyncHits(stem, root = HOOKS) {
         // runs, so skipping it let async code behind it pass as synchronous.
         // Libraries with async code on paths a member never takes are judged
         // behaviourally instead — those members are in FOLDED_MEMBERS below.
-        const t = require.resolve(path.resolve(path.dirname(f), m[1]));
+        // evals/impl-eval-generator.js carries exam-repo files as string templates; their unresolved
+        // requires name files of the materialized exam repo, not ours.
+        // Only that one file's requires that resolve nowhere are skipped; any other file still throws.
+        let t;
+        try {
+          t = require.resolve(path.resolve(path.dirname(f), m[1]));
+        } catch (err) {
+          if (err && err.code === 'MODULE_NOT_FOUND' && path.relative(path.dirname(root), f) === path.join('evals', 'impl-eval-generator.js')) continue;
+          throw err;
+        }
         if (t.endsWith('.js')) todo.push(t);
       }
     }

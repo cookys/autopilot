@@ -385,7 +385,11 @@ function buildLiveIndex(procRoot = '/proc', skipForeignUnder = [], { retryMs = 5
   const blocked = []; const rootProcs = [];
   let entries;
   try { entries = fs.readdirSync(procRoot); }
-  catch { return Object.assign(() => ({ value: null }), { blocked: [`${procRoot} unreadable`], rootProcs }); }
+  catch {
+    const none = { any: false, unknown: false, used: new Set(), text: '' };
+    const data = { used: new Set(), ownText: '', rootSeen: none, otherSeen: none, blocked: [`${procRoot} unreadable`], under: [] };
+    return Object.assign(liveQuery(data), { blocked: data.blocked, rootProcs, data });
+  }
   const used = new Set(); const texts = [];
   // [root, other account]: paths they hold, and whether a probe came back unknown.
   const rootSeen = { any: false, unknown: false, used: new Set(), texts: [] };
@@ -455,8 +459,13 @@ function buildLiveIndex(procRoot = '/proc', skipForeignUnder = [], { retryMs = 5
   for (const p of pending) blocked.push(`${procLabel(path.join(procRoot, p.pid), p.pid)} alive ${procAge(procRoot, p.start)}`);
   for (const s of [rootSeen, otherSeen]) s.text = s.texts.join('\n');
   const ownText = texts.join('\n');
-  const under = skipForeignUnder.map(realOrResolve);
-  const live = (target, gitDir = null) => {
+  const data = { used, ownText, rootSeen, otherSeen, blocked, under: skipForeignUnder.map(realOrResolve) };
+  return Object.assign(liveQuery(data), { blocked, rootProcs, data });
+}
+// The question half of the live index. data is plain (cloneable) and complete,
+// so a worker thread rebuilds the same query and does its own idle walk.
+function liveQuery({ used, ownText, rootSeen, otherSeen, blocked, under }) {
+  return (target, gitDir = null) => {
     const real = realOrResolve(target);
     const forms = [real, path.resolve(target)];
     const mentions = (text) => forms.some((t) => containsPathFollowed(text, t));
@@ -470,7 +479,6 @@ function buildLiveIndex(procRoot = '/proc', skipForeignUnder = [], { retryMs = 5
     if (!gitDir || !foreignSkipEligible({ path: real, gitDir }, under, FOREIGN_MIN_IDLE_MIN)) return { value: null };
     return { value: needed.some((s) => s.unknown) ? null : false };
   };
-  return Object.assign(live, { blocked, rootProcs });
 }
 // candidate path -> 'yes' | 'unknown' | 'no'
 function borrowedIndex(candidates, probe) {
@@ -526,9 +534,9 @@ const realOrResolve = (p) => { try { return fs.realpathSync(p); } catch { return
 function isInside(parent, child) { const rel = path.relative(parent, child); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); }
 
 function classifyGitDir(dir) {
-  let st; try { st = fs.lstatSync(path.join(dir, '.git')); } catch { return null; }
-  if (st.isDirectory()) return 'clone';
-  if (st.isFile()) {
+  let st = null; try { st = fs.lstatSync(path.join(dir, '.git')); } catch (e) { if (e.code !== 'ENOENT') return null; }
+  if (st && st.isDirectory()) return 'clone';
+  if (st && st.isFile()) {
     let txt = null; try { txt = fs.readFileSync(path.join(dir, '.git'), 'utf8'); } catch { return 'clone'; }
     const m = txt.trim().match(/^gitdir:\s*(\S+)\s*$/);
     if (m && /(?:^|\/)worktrees\/[^\/]+$/.test(m[1])) return 'worktree';
@@ -570,20 +578,22 @@ function discoverList(roots) {
 }
 
 // The set of object shas reachable from the mainline. Cached by mainline sha:
-// a commit reaches the same objects in every clone that holds it (a shallow
-// clone reaches fewer, which only makes a verdict more careful), so the many
-// clones of one repo share one rev-list --objects.
+// a commit reaches the same objects in every full clone that holds it, so the
+// many full clones of one repo share one rev-list --objects.
 function reachableObjects(ctx, repo, ref) {
   const shaR = gitNLTrim(repo, ['rev-parse', '--verify', '--quiet', ref]);
   if (!shaR.ok || !/^[0-9a-f]{40}$/.test(shaR.stdout)) return null;
-  const key = shaR.stdout;
-  const hit = ctx.reachableCache.get(key);
+  // A shallow clone reaches less than a full one at the same sha: it gets its
+  // own entry, so a verdict never depends on which clone filled the cache.
+  const shallow = gitNLTrim(repo, ['rev-parse', '--is-shallow-repository']);
+  const cacheId = shallow.ok && shallow.stdout === 'false' ? shaR.stdout : `${shaR.stdout}\n${repo}`;
+  const hit = ctx.reachableCache.get(cacheId);
   if (hit) return hit;
   const r = gitNLTrim(repo, ['rev-list', '--objects', ref]);
   if (!r.ok) return null;
   const set = new Set();
   for (const line of r.stdout.split('\n')) { if (!line.trim()) continue; set.add(line.split(' ')[0]); }
-  ctx.reachableCache.set(key, set);
+  ctx.reachableCache.set(cacheId, set);
   return set;
 }
 // Count commits in ref..tip whose changed blobs are not reachable from ref.
@@ -591,16 +601,16 @@ function uniqueCommitCount(repo, ref, tip, reachable) {
   const anc = gitNLTrim(repo, ['merge-base', '--is-ancestor', tip, ref]);
   if (!anc.ok && anc.status !== 1) return { error: true };
   if (anc.ok) return { count: 0 };
-  const log = gitNL(repo, ['log', '-m', '--first-parent', '--raw', '--no-abbrev', '--no-renames', '--format=%H', `${ref}..${tip}`]);
+  const log = gitNL(repo, ['log', '-m', '--raw', '--no-abbrev', '--no-renames', '--format=%H', `${ref}..${tip}`]);
   if (!log.ok) return { error: true };
-  let count = 0; let currentUnique = false; let currentSeen = false;
+  // -m repeats a merge once per parent: count each commit once.
+  const unique = new Set(); let commit = null;
   for (const line of log.stdout.split('\n')) {
-    if (/^[0-9a-f]{40}$/.test(line)) { if (currentSeen && currentUnique) count++; currentUnique = false; currentSeen = true; continue; }
+    if (/^[0-9a-f]{40}$/.test(line)) { commit = line; continue; }
     const m = line.match(/^:\d+\s+\d+\s+[0-9a-f]+\s+([0-9a-f]+)\s+[A-Z]\t/);
-    if (m && m[1] !== '0000000000000000000000000000000000000000' && !reachable.has(m[1])) currentUnique = true;
+    if (commit && m && m[1] !== '0000000000000000000000000000000000000000' && !reachable.has(m[1])) unique.add(commit);
   }
-  if (currentSeen && currentUnique) count++;
-  return { count };
+  return { count: unique.size };
 }
 
 // Batch `git hash-object --stdin-paths`: one spawn per file list, newline
@@ -654,6 +664,17 @@ function evaluateGitCandidate(cand, ctx) {
     if (hasWt) return { verdict: 'keep', reason: 'main checkout with registered worktrees', head, ticket, gitDir };
   }
   if (cand.kind === 'worktree' && nestedCand) return { verdict: 'keep', reason: 'contains another git directory', head, ticket, gitDir };
+  // An initialized submodule has its own refs, no status entry when clean, and
+  // may sit below the discovery depth.
+  const index = gitNL(cand.path, ['ls-files', '-s', '-z']);
+  if (index.ok) {
+    for (const rec of index.stdout.split('\0')) {
+      if (!rec.startsWith('160000 ')) continue;
+      const dotGit = path.join(cand.path, rec.slice(rec.indexOf('\t') + 1), '.git');
+      try { fs.lstatSync(dotGit); } catch (e) { if (e.code === 'ENOENT') continue; }
+      return { verdict: 'keep', reason: 'contains another git directory', head, ticket, gitDir };
+    }
+  }
   const borrowed = ctx.borrowed.get(cand.path);
   if (borrowed === 'yes') return { verdict: 'keep', reason: 'borrowed objects from outside', head, ticket, gitDir };
   if (borrowed === 'unknown') return { verdict: 'keep', reason: 'borrow status unknown', head, ticket, gitDir, error: true };
@@ -822,9 +843,9 @@ function evaluateCandidate(cand, ctx) {
 
 // Evaluate candidates on `jobs` worker threads; results come back by index, so
 // row order never depends on which worker finished first. Each worker keeps its
-// own reachable-object cache. The live-process index stays in the main thread:
-// its answer is taken at dispatch time and sent along. A worker that fails
-// rejects the whole run, so no partial list is ever written.
+// own reachable-object cache and asks its own copy of the live-process index
+// (the idle walk behind that answer is a large part of the run). A worker that
+// fails rejects the whole run, so no partial list is ever written.
 function evaluateParallel(items, { live, borrowed, holdsCand }, jobs, onResult) {
   return new Promise((resolve, reject) => {
     const results = new Array(items.length);
@@ -836,12 +857,14 @@ function evaluateParallel(items, { live, borrowed, holdsCand }, jobs, onResult) 
     };
     const feed = (w) => {
       if (next >= items.length) return;
-      const idx = next++; const { cand, gitDir } = items[idx];
-      w.postMessage({ idx, cand, live: live(cand.path, gitDir) });
+      const idx = next++;
+      w.postMessage({ idx, cand: items[idx].cand });
     };
     if (!items.length) { resolve(results); return; }
     for (let i = 0; i < Math.min(jobs, items.length); i++) {
-      const w = new Worker(__filename, { workerData: { residueListWorker: true, borrowed, holdsCand } });
+      let w;
+      try { w = new Worker(__filename, { workerData: { residueListWorker: true, liveData: live.data, borrowed, holdsCand } }); }
+      catch (e) { finish(e); break; }
       workers.push(w);
       w.on('error', finish);
       w.on('exit', (code) => { if (!settled) finish(new Error(`list worker exited early (${code})`)); });
@@ -857,10 +880,9 @@ function evaluateParallel(items, { live, borrowed, holdsCand }, jobs, onResult) 
   });
 }
 
-function runListWorker({ borrowed, holdsCand }) {
-  const reachableCache = new Map();
-  parentPort.on('message', ({ idx, cand, live }) => {
-    const ctx = { live: () => live, borrowed, holdsCand, reachableCache };
+function runListWorker({ liveData, borrowed, holdsCand }) {
+  const ctx = { live: liveQuery(liveData), borrowed, holdsCand, reachableCache: new Map() };
+  parentPort.on('message', ({ idx, cand }) => {
     parentPort.postMessage({ idx, ev: evaluateCandidate(cand, ctx) });
   });
 }
@@ -897,9 +919,9 @@ async function runList({ roots, out, procRoot = '/proc', borrowRoots = [], skipF
   if (live.rootProcs.length) progress(`${live.rootProcs.length} unreadable root processes: ${[...new Set(live.rootProcs.map((p) => p.replace(/^\d+ /, '')))].join(', ')}`);
   const rows = []; let skipped = 0;
   const items = [];
-  probeCands.forEach((c) => {
+  candidates.forEach((c) => {
     if (/[\t\n]/.test(c.path)) { skipped++; return; }
-    items.push({ cand: { path: c.path, kind: c.kind }, gitDir: c.gitDir });
+    items.push({ cand: c });
   });
   const onResult = (done, cand) => progress(`${done}/${items.length} ${cand.path}`, false);
   let results;

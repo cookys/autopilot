@@ -1072,3 +1072,37 @@ test('list: parallel jobs give the same rows, in the same order, as one job', ()
   assert.deepEqual(four.lines.slice(0, -1), one.lines.slice(0, -1));
   assert.equal(one.rows.filter((r) => r.verdict === 'ask').length, 3);
 });
+
+test('list: an idle bare repository is listed as a clone, never as a plain dir', () => {
+  const root = path.join(SANDBOX, 'list-bare-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const bare = path.join(root, 'kept.git'); fs.mkdirSync(bare);
+  git(bare, ['init', '-q', '--bare', '-b', 'develop']);
+  const old = new Date(Date.now() - 48 * 3600 * 1000);
+  const age = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) age(p); else fs.utimesSync(p, old, old); } fs.utimesSync(d, old, old); };
+  age(bare);
+  const row = runList(root).rows.find((r) => r.path === fs.realpathSync(bare));
+  assert.equal(row.kind, 'clone');
+  assert.notEqual(row.verdict, 'delete');
+});
+
+test('list: a side commit whose content a merge discarded is still unique', () => {
+  const root = path.join(SANDBOX, 'list-ours-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  git(repo, ['checkout', '-qb', 'side']);
+  fs.writeFileSync(path.join(repo, 'only.js'), 'only here\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'side']);
+  git(repo, ['checkout', '-q', 'develop']);
+  git(repo, ['merge', '-q', '--no-ff', '-s', 'ours', '-m', 'discard', 'side']);
+  git(repo, ['branch', '-qD', 'side']);
+  assert.equal(runList(root).rows.find((r) => r.path === fs.realpathSync(repo)).verdict, 'ask');
+});
+
+test('list: a clean initialized submodule below the discovery depth keeps the tree', () => {
+  const root = path.join(SANDBOX, 'list-subm-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const lib = listRootRepo(path.join(SANDBOX, 'subm-lib-' + Math.random().toString(36).slice(2)));
+  const repo = listRootRepo(root);
+  git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'a/b/c/d/e/f/g/lib']);
+  git(repo, ['commit', '-qm', 'submodule']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  const row = runList(root).rows.find((r) => r.path === fs.realpathSync(repo));
+  assert.equal(row.verdict, 'keep', row.reason);
+});

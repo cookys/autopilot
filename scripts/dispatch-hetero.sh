@@ -3034,6 +3034,250 @@ _repo_root_common_git_dir() {
   esac
 }
 
+# _wt_git: git against $WT with the config-driven command hooks off: core.fsmonitor can name any command and a
+# relative core.hooksPath resolves inside the writable worktree. The rail's wrapper commit never relied on a
+# hook (it already passes --no-verify, and its boundary gates are rail code, not git hooks).
+_wt_safe_run() {
+  local count="${GIT_CONFIG_COUNT:-0}"
+  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  # _WT_PRESERVE_INDEX_FILE (archive path only): keep a caller-set GIT_INDEX_FILE
+  # (the temp archive index after read-tree HEAD) so _wt_git sees HEAD-only
+  # tracked state and staged worker files still count as untracked. Default
+  # clears it, as before.
+  if [ -n "${_WT_PRESERVE_INDEX_FILE:-}" ] && [ -n "${GIT_INDEX_FILE:-}" ]; then
+    env GIT_INDEX_FILE="$GIT_INDEX_FILE" GIT_CONFIG_NOSYSTEM=1 "GIT_DIR=$WT_GITFILE_EXPECTED" "GIT_WORK_TREE=$WT" "GIT_CONFIG_COUNT=$((count + 2))" \
+      "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
+      "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=false" "$@"
+  else
+    env -u GIT_INDEX_FILE GIT_CONFIG_NOSYSTEM=1 "GIT_DIR=$WT_GITFILE_EXPECTED" "GIT_WORK_TREE=$WT" "GIT_CONFIG_COUNT=$((count + 2))" \
+      "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
+      "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=false" "$@"
+  fi
+}
+# Build-junk directories never enter a wrapper commit (fleet 01MA5P31X7ZBGZS5WVABSE8FGR): untracked
+# target/ .target-local/ .scratch/ node_modules/ at any depth are excluded for every wrapper git call
+# (core.excludesFile = a file under the worktree's own gitdir, so no shared repo exclude is touched
+# and the tree stays "clean" for the dirty check). Already-tracked files are unaffected.
+# .local/state/ is runtime HOME state that lands in the worktree when HOME points there
+# (fleet 01MA6R0SP4); only that prefix is excluded.
+_wt_junk_excludes_file() {
+  local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev="" pattern
+  [ -n "${WT_GITFILE_EXPECTED:-}" ] && [ -d "$WT_GITFILE_EXPECTED" ] || return 1
+  if [ ! -f "$f" ]; then
+    prev="$(git config --get core.excludesFile 2>/dev/null || true)"
+    case "$prev" in "~/"*) prev="${HOME:-}/${prev#\~/}" ;; esac
+    { if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
+    } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
+  fi
+  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && printf '\n' >> "$f" 2>/dev/null
+  for pattern in 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/' '.tmp/' '__pycache__/' '*.pyc' '.pytest_cache/'; do
+    grep -qxF -- "$pattern" "$f" 2>/dev/null || printf '%s\n' "$pattern" >> "$f" 2>/dev/null || true
+  done
+  printf '%s' "$f"
+}
+_wt_git() {
+  local _jx=""
+  _jx="$(_wt_junk_excludes_file 2>/dev/null || true)"
+  _wt_safe_run git --git-dir="$WT_GITFILE_EXPECTED" --work-tree="$WT" -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor=false ${_jx:+-c "core.excludesFile=$_jx"} "$@"
+}
+
+# compute_scratch_skips — Four kinds of NOT-YET-TRACKED paths stay out of the
+# wrapper `git add -A` (a toolchain under a scratch dir once grew a target repo
+# by ~6 GB, unrecoverable from history):
+#   a. any directory named `.*-scratch` (any level),
+#   b. any directory directly holding a CACHEDIR.TAG (cargo's cache marker),
+#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names),
+#   d. any build-output directory (`node_modules`, `target`, `dist`, `build`, `.venv`,
+#      `__pycache__`, `.pytest_cache`, `.next`, `coverage`) holding no tracked files
+#      (lifted when the brief's SCOPE line names the directory or a path under it).
+# Skipped paths are left in place, never deleted, and tracked files under them still
+# commit as usual (add -u runs unfiltered; the add -A sweep carries the exclusions).
+# SCRATCH_SKIP_ARGS is computed ONCE per run and shared by every "is the worktree clean"
+# check that feeds the wrapper commit, so a tree holding only skip items classifies
+# exactly like a clean tree; the result JSON gains `skipped_untracked` (max 20 entries)
+# only when something was actually skipped. Status/exit never change because of this.
+SCRATCH_SKIP_ARGS=()   # git pathspec args: ':(exclude,literal)<path>' per skipped dir/file
+SCRATCH_SKIP_FIELDS="" # ', "skipped_untracked": [...]' — empty when nothing was skipped
+SCRATCH_SKIP_ROWS=()   # one element per skip: reason<TAB>bytes<TAB>path (a path may hold newlines) — archive reporting (local-shadowed there)
+SCRATCH_SKIPS_COMPUTED=0
+compute_scratch_skips() {
+  [ "${SCRATCH_SKIPS_COMPUTED:-0}" -eq 0 ] || return 0
+  SCRATCH_SKIPS_COMPUTED=1
+  SCRATCH_SKIP_ARGS=()
+  SCRATCH_SKIP_FIELDS=""
+  SCRATCH_SKIP_ROWS=()
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  local -A _untracked=() _dir_checked=() _dir_cached=() _dir_tracked=() _excl=() _bytes=()
+  local -a _scope_paths=()
+  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv _tracked_loaded=0 _tf _tcomp _trest _tcur
+  # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
+  # junk excludesFile _wt_git injects applies here too, same as to the add.
+  while IFS= read -r -d '' _p; do
+    _untracked["$_p"]=1
+  done < <(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)
+  [ "${#_untracked[@]}" -gt 0 ] || return 0
+  # Resolve the brief's SCOPE paths once, up front: rule d (build dirs) and rule c
+  # (large files) both exempt SCOPE-named paths. Same sources as before: an explicit
+  # WRITE_SCOPE_* override, else the PROMPT_FILE's SCOPE line via lib/write-scope.js.
+  if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
+    _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
+  elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
+    local -a _scope_raw=()
+    IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
+    for _sp in "${_scope_raw[@]}"; do
+      _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
+      [ -n "$_sp" ] && _scope_paths+=("$_sp")
+    done
+  elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
+    _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
+    if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
+  fi
+  _scope_resolved=1
+  # Rules a+b+d, shallowest directory wins so the exclusion list stays one entry per
+  # directory, never one per file. Pure string work plus one cached test per unique dir.
+  for _p in "${!_untracked[@]}"; do
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""; _reason=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "$_hit" ] && continue
+      if [[ "$_comp" == .*-scratch ]]; then
+        _hit="$_cur"; _reason="scratch_dir"
+      elif [ -z "${_dir_checked[$_cur]:-}" ]; then
+        _dir_checked[$_cur]=1
+        [ -f "$WT/$_cur/CACHEDIR.TAG" ] && _dir_cached[$_cur]=1
+      fi
+      if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
+        _hit="$_cur"; _reason="cachedir"
+      fi
+      # Rule d (build dirs) only sees paths in the ls-files listing above:
+      # node_modules/ and target/ are excluded by _wt_junk_excludes_file, so
+      # they never appear here and are never listed in skipped_untracked.
+      # Rule d covers the remaining non-ignored build dirs (dist, build, ...).
+      if [ -z "$_hit" ]; then
+        case "$_comp" in
+          node_modules|target|dist|build|.venv|__pycache__|.pytest_cache|.next|coverage)
+            _in_scope=0
+            if [ "${#_scope_paths[@]}" -gt 0 ]; then
+              for _sp in "${_scope_paths[@]}"; do
+                if [ "$_sp" = "$_cur" ] || [ "$_sp" = "$_cur/" ] || [[ "$_sp" == "$_cur"/* ]]; then
+                  _in_scope=1; break
+                fi
+              done
+            fi
+            if [ "$_in_scope" -eq 0 ]; then
+              # One `ls-files -z` for every build-dir decision: mark every
+              # ancestor directory of every tracked file (NUL-safe, literal
+              # names — spaces, newlines, brackets, colons included), then
+              # only consult the array. Loaded lazily, only if a build dir
+              # outside SCOPE is ever seen.
+              if [ "$_tracked_loaded" -eq 0 ]; then
+                _tracked_loaded=1
+                while IFS= read -r -d '' _tf; do
+                  _trest="$_tf"; _tcur=""
+                  while [ -n "$_trest" ]; do
+                    _tcomp="${_trest%%/*}"
+                    if [ "$_tcomp" = "$_trest" ]; then _trest=""; else _trest="${_trest#*/}"; fi
+                    _tcur="$_tcur${_tcur:+/}$_tcomp"
+                    _dir_tracked[$_tcur]=1
+                  done
+                done < <(_wt_git ls-files -z 2>/dev/null)
+              fi
+              [ -z "${_dir_tracked[$_cur]:-}" ] && { _hit="$_cur"; _reason="build_dir"; }
+            fi
+            ;;
+        esac
+      fi
+    done
+    [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
+  done
+  # Rule c in one traversal (no per-file process): untracked files over 20 MiB whose tree
+  # is not already covered by a directory exclusion. The brief's SCOPE paths commit as
+  # usual, so they are exempt here (exact-path match, same as lib/write-scope.js).
+  while IFS= read -r -d '' _rec; do
+    _sz="${_rec%%$'\t'*}"
+    _p="${_rec#*$'\t'}"
+    case "$_p" in "$WT"/*) _p="${_p#"$WT"/}" ;; *) continue ;; esac
+    [ -n "${_untracked[$_p]:-}" ] || continue
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "${_excl[$_cur]:-}" ] && { _hit="$_cur"; break; }
+    done
+    [ -z "$_hit" ] || continue
+    # _scope_paths was resolved once before the a+b+d loop above.
+    if [ "${#_scope_paths[@]}" -gt 0 ]; then
+      _in_scope=0
+      for _sp in "${_scope_paths[@]}"; do [ "$_sp" = "$_p" ] && { _in_scope=1; break; }; done
+      [ "$_in_scope" -eq 0 ] || continue
+    fi
+    _excl["$_p"]="large_file"
+    _bytes["$_p"]="$_sz"
+  done < <(find "$WT" -name .git -prune -o -type f -size +20971520c -printf '%s\t%p\0' 2>/dev/null)
+  [ "${#_excl[@]}" -gt 0 ] || return 0
+  # One du over every skipped directory (NUL-safe): the byte total the result JSON reports.
+  local -a _dir_excl=()
+  for _p in "${!_excl[@]}"; do
+    [ "${_excl[$_p]}" = "large_file" ] || _dir_excl+=("$_p")
+  done
+  if [ "${#_dir_excl[@]}" -gt 0 ]; then
+    # One du over every skipped directory (the byte total the result JSON reports). NUL
+    # output when the du supports --zero; plain line output as the portable fallback
+    # (a newline inside a directory name then degrades that one entry to bytes=0).
+    local -a _du_dirs=("${_dir_excl[@]/#/"$WT/"}")
+    local _du_nul=0
+    while IFS= read -r -d '' _rec; do
+      _du_nul=1
+      [ -n "$_rec" ] || continue
+      _sz="${_rec%%$'\t'*}"
+      _p="${_rec#*$'\t'}"
+      _bytes["${_p#"$WT"/}"]="$_sz"
+    done < <(du -sb --zero "${_du_dirs[@]}" 2>/dev/null)
+    if [ "$_du_nul" -eq 0 ]; then
+      while IFS=$'\t' read -r _sz _p; do
+        [ -n "${_p:-}" ] || continue
+        _bytes["${_p#"$WT"/}"]="$_sz"
+      done < <(du -sb "${_du_dirs[@]}" 2>/dev/null)
+    fi
+  fi
+  for _p in "${!_excl[@]}"; do
+    SCRATCH_SKIP_ARGS+=(":(exclude,literal)$_p")
+    SCRATCH_SKIP_ROWS+=("${_excl[$_p]}"$'\t'"${_bytes[$_p]:-0}"$'\t'"$_p")
+  done
+  local _json=""
+  _json="$( { for _p in "${!_excl[@]}"; do
+                printf '%s\n%s\n%s\0' "${_excl[$_p]}" "${_bytes[$_p]:-0}" "$_p"
+              done; } | node -e '
+    let raw = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      const rows = [];
+      for (const rec of raw.split("\0")) {
+        if (!rec) continue;
+        const a = rec.indexOf("\n"); const b = rec.indexOf("\n", a + 1);
+        if (a < 0 || b < 0) continue;
+        rows.push({ path: rec.slice(b + 1), reason: rec.slice(0, a), bytes: Number(rec.slice(a + 1, b)) || 0 });
+      }
+      if (rows.length === 0) return;
+      rows.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+      process.stdout.write(JSON.stringify(rows.slice(0, 20)));
+      const counts = {};
+      for (const r of rows) counts[r.reason] = (counts[r.reason] || 0) + 1;
+      const tally = Object.keys(counts).sort().map((k) => `${k}=${counts[k]}`).join(" ");
+      const first = rows.slice(0, 3).map((r) => r.path.replace(/\n/g, "\\n")).join(", ");
+      process.stderr.write(`dispatch-hetero: wrapper commit skips ${rows.length} untracked path(s) (${tally}); first: ${first}\n`);
+    });
+  ' || true)"
+  [ -n "$_json" ] && SCRATCH_SKIP_FIELDS=", \"skipped_untracked\": $_json"
+  return 0
+}
+
 # preserve_committed_in_main_repo — Fleet-Task 01MAW5KDN37R35MB6QM8S6RJ79:
 # _dispatch_archive_remove writes refs/archive/dispatch/<run_id> into the tree's OWN
 # common dir; when the tree belongs to a throwaway clone, its commits die with the
@@ -3109,14 +3353,89 @@ _dispatch_archive_remove() {
   ! grep -qE '^[12u] [^ ]+ S(C?M|.?.?U|.M)' <<<"$sub" || return 1
   _DISPATCH_REMOVE_REASON=archive_failed
   commit="$head"
+  local large_kept=0
   if [ -n "$dirty" ]; then
     # The throwaway index lives in the tree's own git admin dir: it goes away with the tree.
-    index="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)/autopilot-archive-index" || return 1
+    local gitdir=""
+    gitdir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)" || return 1
+    index="$gitdir/autopilot-archive-index" || return 1
     rm -f -- "$index" || return 1
-    if ! GIT_INDEX_FILE="$index" git -C "$wt" read-tree HEAD || ! GIT_INDEX_FILE="$index" git -C "$wt" add -A -- . || ! GIT_INDEX_FILE="$index" git -C "$wt" rm -q --cached --ignore-unmatch -- .autopilot-worktree .autopilot-worktree.lock || ! tree="$(GIT_INDEX_FILE="$index" git -C "$wt" write-tree)" || ! commit="$(git -C "$wt" -c user.name=dispatch-hetero -c user.email=dispatch-hetero@localhost commit-tree "$tree" -p "$head" -m "WIP dispatch $run_id")"; then
-      rm -f -- "$index"; return 1
+    GIT_INDEX_FILE="$index" git -C "$wt" read-tree HEAD || { rm -f -- "$index"; return 1; }
+    # Filter against the temp index (HEAD only), so worker-staged large/cached
+    # files are still seen as untracked. Shadow the wrapper-commit globals
+    # with locals: compute_scratch_skips / _wt_git read WT and
+    # WT_GITFILE_EXPECTED and write SCRATCH_SKIP_*; the live dispatch's
+    # values must survive this call. _wt_safe_run honours
+    # _WT_PRESERVE_INDEX_FILE so GIT_INDEX_FILE reaches _wt_git.
+    local WT="$wt" WT_GITFILE_EXPECTED="$gitdir" SCRATCH_SKIPS_COMPUTED=0 _WT_PRESERVE_INDEX_FILE=1
+    local -a SCRATCH_SKIP_ARGS=()
+    local SCRATCH_SKIP_FIELDS=""
+    local -a SCRATCH_SKIP_ROWS=()
+    # No brief SCOPE here: its large-file / build-dir exemptions belong to the
+    # wrapper commit of the current run, never to an archive before removal.
+    local -a WRITE_SCOPE_PATHS=()
+    local WRITE_SCOPE_ARG="" PROMPT_FILE=""
+    GIT_INDEX_FILE="$index" compute_scratch_skips || { _WT_PRESERVE_INDEX_FILE=""; rm -f -- "$index"; return 1; }
+    # Junk-excluded paths _wt_git drops but the repo's own ignore does not:
+    # raw (no excludesFile) vs junk-filtered untracked sets, both against
+    # the temp index. Repo-ignored paths appear in neither, so stay silent.
+    local -A _raw_paths=() _junk_paths=() _seen_skip=() _candidates=() _ignored=()
+    local _p _sr _sb _sp _rest _cur _comp _hit
+    while IFS= read -r -d '' _p; do _raw_paths["$_p"]=1; done < <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR GIT_INDEX_FILE="$index" git --git-dir="$gitdir" --work-tree="$wt" -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false ls-files --others -z --exclude-standard -- . 2>/dev/null)
+    while IFS= read -r -d '' _p; do _junk_paths["$_p"]=1; done < <(GIT_INDEX_FILE="$index" _wt_git ls-files --others -z --exclude-standard -- . 2>/dev/null)
+    local _row
+    for _row in ${SCRATCH_SKIP_ROWS[@]+"${SCRATCH_SKIP_ROWS[@]}"}; do _sp="${_row#*$'\t'*$'\t'}"; _seen_skip["$_sp"]=1; done
+    for _p in "${!_raw_paths[@]}"; do
+      [ -z "${_junk_paths[$_p]:-}" ] || continue
+      _rest="$_p"; _cur=""
+      while [[ "$_rest" == */* ]]; do
+        _comp="${_rest%%/*}"; _rest="${_rest#*/}"
+        _cur="$_cur${_cur:+/}$_comp"
+        _candidates["$_cur/"]=1
+      done
+      _candidates["$_p"]=1
+    done
+    while IFS= read -r -d '' _p; do _ignored["${_p%/}"]=1; done < <(
+      for _p in "${!_candidates[@]}"; do printf '%s\0' "$_p"; done |
+        GIT_INDEX_FILE="$index" _wt_git check-ignore --no-index -z --stdin
+    )
+    for _p in "${!_raw_paths[@]}"; do
+      [ -z "${_junk_paths[$_p]:-}" ] || continue
+      _rest="$_p"; _cur=""; _hit=""
+      while [ -n "$_rest" ]; do
+        _comp="${_rest%%/*}"
+        if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+        _cur="$_cur${_cur:+/}$_comp"
+        if [ -n "${_seen_skip[$_cur]:-}" ]; then _hit=""; break; fi
+        if [ -n "${_ignored[$_cur]:-}" ]; then _hit="$_cur"; break; fi
+      done
+      [ -n "$_hit" ] || continue
+      _seen_skip["$_hit"]=1
+      SCRATCH_SKIP_ROWS+=("junk"$'\t'"0"$'\t'"$_hit")
+    done
+    local -a _skip_body=()
+    for _row in ${SCRATCH_SKIP_ROWS[@]+"${SCRATCH_SKIP_ROWS[@]}"}; do
+      _sr="${_row%%$'\t'*}"; _sb="${_row#*$'\t'}"; _sb="${_sb%%$'\t'*}"
+      _sp="${_row#*$'\t'*$'\t'}"; _sp="${_sp//$'\n'/\\n}"
+      if [ "$_sr" = "large_file" ]; then
+        large_kept=1
+        printf 'dispatch-hetero: archive skipped (large_file): %s (%s bytes)\n' "$_sp" "${_sb:-0}" >&"${HETERO_ORIG_STDERR:-2}"
+        _skip_body+=("archive skipped (large_file): $_sp (${_sb:-0} bytes)")
+      else
+        printf 'dispatch-hetero: archive skipped (%s): %s\n' "$_sr" "$_sp" >&"${HETERO_ORIG_STDERR:-2}"
+        _skip_body+=("archive skipped ($_sr): $_sp")
+      fi
+    done
+    if ! GIT_INDEX_FILE="$index" _wt_git add -u || ! GIT_INDEX_FILE="$index" _wt_git add -A -- . ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} || ! GIT_INDEX_FILE="$index" _wt_git rm -q --cached --ignore-unmatch -- .autopilot-worktree .autopilot-worktree.lock || ! tree="$(GIT_INDEX_FILE="$index" git -C "$wt" write-tree)"; then
+      _WT_PRESERVE_INDEX_FILE=""; rm -f -- "$index"; return 1
     fi
+    _WT_PRESERVE_INDEX_FILE=""
     rm -f -- "$index"
+    if [ "${#_skip_body[@]}" -gt 0 ]; then
+      commit="$(printf 'WIP dispatch %s\n\n%s\n' "$run_id" "$(printf '%s\n' "${_skip_body[@]}")" | git -C "$wt" -c user.name=dispatch-hetero -c user.email=dispatch-hetero@localhost commit-tree "$tree" -p "$head")" || return 1
+    else
+      commit="$(git -C "$wt" -c user.name=dispatch-hetero -c user.email=dispatch-hetero@localhost commit-tree "$tree" -p "$head" -m "WIP dispatch $run_id")" || return 1
+    fi
   fi
   ref="refs/archive/dispatch/$run_id"
   git -C "$wt" update-ref "$ref" "$commit" || return 1
@@ -3126,6 +3445,10 @@ _dispatch_archive_remove() {
   # common dir; before the tree goes, prove the archived commit is readable in the
   # main repo (a throwaway clone's commits die with the clone). Failure keeps it.
   preserve_committed_in_main_repo "$wt" "$commit" "$ref" "$common" || return 1
+  if [ "$large_kept" -ne 0 ]; then
+    _DISPATCH_REMOVE_REASON=large_untracked_kept
+    return 1
+  fi
   _DISPATCH_REMOVE_REASON=remove_failed
   git --git-dir="$common" worktree remove --force "$wt" || return 1
   WORKTREE_ARCHIVE_REF="$ref"
@@ -7147,43 +7470,6 @@ wt_record_gitfile_from_registry() {
   done
   return 1
 }
-# _wt_git: git against $WT with the config-driven command hooks off: core.fsmonitor can name any command and a
-# relative core.hooksPath resolves inside the writable worktree. The rail's wrapper commit never relied on a
-# hook (it already passes --no-verify, and its boundary gates are rail code, not git hooks).
-_wt_safe_run() {
-  local count="${GIT_CONFIG_COUNT:-0}"
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
-  env -u GIT_INDEX_FILE GIT_CONFIG_NOSYSTEM=1 "GIT_DIR=$WT_GITFILE_EXPECTED" "GIT_WORK_TREE=$WT" "GIT_CONFIG_COUNT=$((count + 2))" \
-    "GIT_CONFIG_KEY_${count}=core.hooksPath" "GIT_CONFIG_VALUE_${count}=/dev/null" \
-    "GIT_CONFIG_KEY_$((count + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((count + 1))=false" "$@"
-}
-# Build-junk directories never enter a wrapper commit (fleet 01MA5P31X7ZBGZS5WVABSE8FGR): untracked
-# target/ .target-local/ .scratch/ node_modules/ at any depth are excluded for every wrapper git call
-# (core.excludesFile = a file under the worktree's own gitdir, so no shared repo exclude is touched
-# and the tree stays "clean" for the dirty check). Already-tracked files are unaffected.
-# .local/state/ is runtime HOME state that lands in the worktree when HOME points there
-# (fleet 01MA6R0SP4); only that prefix is excluded.
-_wt_junk_excludes_file() {
-  local f="${WT_GITFILE_EXPECTED:-}/autopilot-build-junk-exclude" prev="" pattern
-  [ -n "${WT_GITFILE_EXPECTED:-}" ] && [ -d "$WT_GITFILE_EXPECTED" ] || return 1
-  if [ ! -f "$f" ]; then
-    prev="$(git config --get core.excludesFile 2>/dev/null || true)"
-    case "$prev" in "~/"*) prev="${HOME:-}/${prev#\~/}" ;; esac
-    { if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
-    } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
-  fi
-  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && printf '\n' >> "$f" 2>/dev/null
-  for pattern in 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/' '.tmp/' '__pycache__/' '*.pyc' '.pytest_cache/'; do
-    grep -qxF -- "$pattern" "$f" 2>/dev/null || printf '%s\n' "$pattern" >> "$f" 2>/dev/null || true
-  done
-  printf '%s' "$f"
-}
-_wt_git() {
-  local _jx=""
-  _jx="$(_wt_junk_excludes_file 2>/dev/null || true)"
-  _wt_safe_run git --git-dir="$WT_GITFILE_EXPECTED" --work-tree="$WT" -C "$WT" -c core.hooksPath=/dev/null -c core.fsmonitor=false ${_jx:+-c "core.excludesFile=$_jx"} "$@"
-}
-
 target_precommit_setting() { # key env-name default
   local key="$1" env_name="$2" default="$3" value="${!2-}" config_file="${AUTOPILOT_CONFIG_FILE:-${HOME:-}/.autopilot/config.json}"
   if [ -n "$value" ]; then printf '%s' "$value"; return 0; fi
@@ -21921,199 +22207,6 @@ _sparse_staged_deletion_dir() {
 
 # --- untracked scratch/cache/large skip (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) ---
 # The wrapper commit must not sweep the worker's throwaway residue into history (a Rust
-# toolchain under a scratch dir once grew a target repo by ~6 GB, unrecoverable from
-# history). Four kinds of NOT-YET-TRACKED paths stay out of the wrapper `git add -A`:
-#   a. any directory named `.*-scratch` (any level),
-#   b. any directory directly holding a CACHEDIR.TAG (cargo's cache marker),
-#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names),
-#   d. any build-output directory (`node_modules`, `target`, `dist`, `build`, `.venv`,
-#      `__pycache__`, `.pytest_cache`, `.next`, `coverage`) holding no tracked files
-#      (lifted when the brief's SCOPE line names the directory or a path under it).
-# Skipped paths are left in place, never deleted, and tracked files under them still
-# commit as usual (add -u runs unfiltered; the add -A sweep carries the exclusions).
-# SCRATCH_SKIP_ARGS is computed ONCE per run and shared by every "is the worktree clean"
-# check that feeds the wrapper commit, so a tree holding only skip items classifies
-# exactly like a clean tree; the result JSON gains `skipped_untracked` (max 20 entries)
-# only when something was actually skipped. Status/exit never change because of this.
-SCRATCH_SKIP_ARGS=()   # git pathspec args: ':(exclude,literal)<path>' per skipped dir/file
-SCRATCH_SKIP_FIELDS="" # ', "skipped_untracked": [...]' — empty when nothing was skipped
-SCRATCH_SKIPS_COMPUTED=0
-compute_scratch_skips() {
-  [ "${SCRATCH_SKIPS_COMPUTED:-0}" -eq 0 ] || return 0
-  SCRATCH_SKIPS_COMPUTED=1
-  SCRATCH_SKIP_ARGS=()
-  SCRATCH_SKIP_FIELDS=""
-  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
-  local -A _untracked=() _dir_checked=() _dir_cached=() _dir_tracked=() _excl=() _bytes=()
-  local -a _scope_paths=()
-  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv _tracked_loaded=0 _tf _tcomp _trest _tcur
-  # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
-  # junk excludesFile _wt_git injects applies here too, same as to the add.
-  while IFS= read -r -d '' _p; do
-    _untracked["$_p"]=1
-  done < <(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)
-  [ "${#_untracked[@]}" -gt 0 ] || return 0
-  # Resolve the brief's SCOPE paths once, up front: rule d (build dirs) and rule c
-  # (large files) both exempt SCOPE-named paths. Same sources as before: an explicit
-  # WRITE_SCOPE_* override, else the PROMPT_FILE's SCOPE line via lib/write-scope.js.
-  if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
-    _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
-  elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
-    local -a _scope_raw=()
-    IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
-    for _sp in "${_scope_raw[@]}"; do
-      _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
-      [ -n "$_sp" ] && _scope_paths+=("$_sp")
-    done
-  elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
-    _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
-    if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
-  fi
-  _scope_resolved=1
-  # Rules a+b+d, shallowest directory wins so the exclusion list stays one entry per
-  # directory, never one per file. Pure string work plus one cached test per unique dir.
-  for _p in "${!_untracked[@]}"; do
-    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
-    _rest="$_dir"; _cur=""; _hit=""; _reason=""
-    while [ -n "$_rest" ]; do
-      _comp="${_rest%%/*}"
-      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
-      _cur="$_cur${_cur:+/}$_comp"
-      [ -n "$_hit" ] && continue
-      if [[ "$_comp" == .*-scratch ]]; then
-        _hit="$_cur"; _reason="scratch_dir"
-      elif [ -z "${_dir_checked[$_cur]:-}" ]; then
-        _dir_checked[$_cur]=1
-        [ -f "$WT/$_cur/CACHEDIR.TAG" ] && _dir_cached[$_cur]=1
-      fi
-      if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
-        _hit="$_cur"; _reason="cachedir"
-      fi
-      # Rule d (build dirs) only sees paths in the ls-files listing above:
-      # node_modules/ and target/ are excluded by _wt_junk_excludes_file, so
-      # they never appear here and are never listed in skipped_untracked.
-      # Rule d covers the remaining non-ignored build dirs (dist, build, ...).
-      if [ -z "$_hit" ]; then
-        case "$_comp" in
-          node_modules|target|dist|build|.venv|__pycache__|.pytest_cache|.next|coverage)
-            _in_scope=0
-            if [ "${#_scope_paths[@]}" -gt 0 ]; then
-              for _sp in "${_scope_paths[@]}"; do
-                if [ "$_sp" = "$_cur" ] || [ "$_sp" = "$_cur/" ] || [[ "$_sp" == "$_cur"/* ]]; then
-                  _in_scope=1; break
-                fi
-              done
-            fi
-            if [ "$_in_scope" -eq 0 ]; then
-              # One `ls-files -z` for every build-dir decision: mark every
-              # ancestor directory of every tracked file (NUL-safe, literal
-              # names — spaces, newlines, brackets, colons included), then
-              # only consult the array. Loaded lazily, only if a build dir
-              # outside SCOPE is ever seen.
-              if [ "$_tracked_loaded" -eq 0 ]; then
-                _tracked_loaded=1
-                while IFS= read -r -d '' _tf; do
-                  _trest="$_tf"; _tcur=""
-                  while [ -n "$_trest" ]; do
-                    _tcomp="${_trest%%/*}"
-                    if [ "$_tcomp" = "$_trest" ]; then _trest=""; else _trest="${_trest#*/}"; fi
-                    _tcur="$_tcur${_tcur:+/}$_tcomp"
-                    _dir_tracked[$_tcur]=1
-                  done
-                done < <(_wt_git ls-files -z 2>/dev/null)
-              fi
-              [ -z "${_dir_tracked[$_cur]:-}" ] && { _hit="$_cur"; _reason="build_dir"; }
-            fi
-            ;;
-        esac
-      fi
-    done
-    [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
-  done
-  # Rule c in one traversal (no per-file process): untracked files over 20 MiB whose tree
-  # is not already covered by a directory exclusion. The brief's SCOPE paths commit as
-  # usual, so they are exempt here (exact-path match, same as lib/write-scope.js).
-  while IFS= read -r -d '' _rec; do
-    _sz="${_rec%%$'\t'*}"
-    _p="${_rec#*$'\t'}"
-    case "$_p" in "$WT"/*) _p="${_p#"$WT"/}" ;; *) continue ;; esac
-    [ -n "${_untracked[$_p]:-}" ] || continue
-    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
-    _rest="$_dir"; _cur=""; _hit=""
-    while [ -n "$_rest" ]; do
-      _comp="${_rest%%/*}"
-      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
-      _cur="$_cur${_cur:+/}$_comp"
-      [ -n "${_excl[$_cur]:-}" ] && { _hit="$_cur"; break; }
-    done
-    [ -z "$_hit" ] || continue
-    # _scope_paths was resolved once before the a+b+d loop above.
-    if [ "${#_scope_paths[@]}" -gt 0 ]; then
-      _in_scope=0
-      for _sp in "${_scope_paths[@]}"; do [ "$_sp" = "$_p" ] && { _in_scope=1; break; }; done
-      [ "$_in_scope" -eq 0 ] || continue
-    fi
-    _excl["$_p"]="large_file"
-    _bytes["$_p"]="$_sz"
-  done < <(find "$WT" -name .git -prune -o -type f -size +20971520c -printf '%s\t%p\0' 2>/dev/null)
-  [ "${#_excl[@]}" -gt 0 ] || return 0
-  # One du over every skipped directory (NUL-safe): the byte total the result JSON reports.
-  local -a _dir_excl=()
-  for _p in "${!_excl[@]}"; do
-    [ "${_excl[$_p]}" = "large_file" ] || _dir_excl+=("$_p")
-  done
-  if [ "${#_dir_excl[@]}" -gt 0 ]; then
-    # One du over every skipped directory (the byte total the result JSON reports). NUL
-    # output when the du supports --zero; plain line output as the portable fallback
-    # (a newline inside a directory name then degrades that one entry to bytes=0).
-    local -a _du_dirs=("${_dir_excl[@]/#/"$WT/"}")
-    local _du_nul=0
-    while IFS= read -r -d '' _rec; do
-      _du_nul=1
-      [ -n "$_rec" ] || continue
-      _sz="${_rec%%$'\t'*}"
-      _p="${_rec#*$'\t'}"
-      _bytes["${_p#"$WT"/}"]="$_sz"
-    done < <(du -sb --zero "${_du_dirs[@]}" 2>/dev/null)
-    if [ "$_du_nul" -eq 0 ]; then
-      while IFS=$'\t' read -r _sz _p; do
-        [ -n "${_p:-}" ] || continue
-        _bytes["${_p#"$WT"/}"]="$_sz"
-      done < <(du -sb "${_du_dirs[@]}" 2>/dev/null)
-    fi
-  fi
-  for _p in "${!_excl[@]}"; do
-    SCRATCH_SKIP_ARGS+=(":(exclude,literal)$_p")
-  done
-  local _json=""
-  _json="$( { for _p in "${!_excl[@]}"; do
-                printf '%s\n%s\n%s\0' "${_excl[$_p]}" "${_bytes[$_p]:-0}" "$_p"
-              done; } | node -e '
-    let raw = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (d) => { raw += d; });
-    process.stdin.on("end", () => {
-      const rows = [];
-      for (const rec of raw.split("\0")) {
-        if (!rec) continue;
-        const a = rec.indexOf("\n"); const b = rec.indexOf("\n", a + 1);
-        if (a < 0 || b < 0) continue;
-        rows.push({ path: rec.slice(b + 1), reason: rec.slice(0, a), bytes: Number(rec.slice(a + 1, b)) || 0 });
-      }
-      if (rows.length === 0) return;
-      rows.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
-      process.stdout.write(JSON.stringify(rows.slice(0, 20)));
-      const counts = {};
-      for (const r of rows) counts[r.reason] = (counts[r.reason] || 0) + 1;
-      const tally = Object.keys(counts).sort().map((k) => `${k}=${counts[k]}`).join(" ");
-      const first = rows.slice(0, 3).map((r) => r.path.replace(/\n/g, "\\n")).join(", ");
-      process.stderr.write(`dispatch-hetero: wrapper commit skips ${rows.length} untracked path(s) (${tally}); first: ${first}\n`);
-    });
-  ' || true)"
-  [ -n "$_json" ] && SCRATCH_SKIP_FIELDS=", \"skipped_untracked\": $_json"
-  return 0
-}
-
 compute_artifacts() {
 # agy/grok/codex run edit-only → the wrapper makes the commit (deterministic). It fires
 # whenever the worker left edits but did NOT move HEAD (HEAD==DIFF_BASE && dirty),

@@ -288,13 +288,17 @@ assert_eq "$(committed_files "$REPO" "$RES")" "normal.txt" "build residue: commi
 assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path+":"+e.reason).sort().join("|")')" \
   "dist:build_dir|sub/build:build_dir" "build residue: only dist and sub/build reported as build_dir"
 # Since bcf78499e82 (dispatch removes its own worktree at closeout), the
-# residue is preserved in the archive commit under refs/archive/dispatch/<run>,
-# not left on disk in a surviving worktree. Verify the archive instead.
+# tree is archived under refs/archive/dispatch/<run> and removed. The archive
+# applies the same skip rules as the wrapper commit (01MAZ2KH), so build residue
+# goes with the tree and is listed in the archive commit message.
 assert_eq "$(json_field "$RES" 'o.worktree_removed === true')" "true" "build residue: worktree removed at closeout"
 ARC7="$(json_field "$RES" 'o.worktree_archive_commit')"
 [ -n "$ARC7" ] && [ "$ARC7" != "null" ]; assert_eq "0" "$?" "build residue: archive commit recorded"
 for f in node_modules/x/index.js sub/target/a.o dist/a.js sub/build/b.o; do
-  git -C "$REPO" cat-file -e "$ARC7:$f" 2>/dev/null && pass "build residue: $f preserved in archive" || fail "build residue: $f preserved in archive"
+  git -C "$REPO" cat-file -e "$ARC7:$f" 2>/dev/null && fail "build residue: $f left out of archive" || pass "build residue: $f left out of archive"
+done
+for d in node_modules sub/target dist sub/build; do
+  git -C "$REPO" log -1 --format=%B "$ARC7" | grep -q "^archive skipped ([a-z_]*): $d" && pass "build residue: $d listed in archive message" || fail "build residue: $d listed in archive message"
 done
 
 # ---- case 8: a build-named dir with tracked files is source, not residue ----------

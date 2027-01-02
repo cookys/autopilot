@@ -763,8 +763,13 @@ function asyncHits(stem, root = HOOKS) {
         // evals/impl-eval-generator.js carries exam-repo files as string templates; their unresolved
         // requires name files of the materialized exam repo, not ours.
         // Only that one file's requires that resolve nowhere are skipped; any other file still throws.
-        if (path.relative(path.dirname(root), f) === path.join('evals', 'impl-eval-generator.js') && !fs.existsSync(path.resolve(path.dirname(f), m[1]))) continue;
-        const t = require.resolve(path.resolve(path.dirname(f), m[1]));
+        let t;
+        try {
+          t = require.resolve(path.resolve(path.dirname(f), m[1]));
+        } catch (err) {
+          if (err && err.code === 'MODULE_NOT_FOUND' && path.relative(path.dirname(root), f) === path.join('evals', 'impl-eval-generator.js')) continue;
+          throw err;
+        }
         if (t.endsWith('.js')) todo.push(t);
       }
     }

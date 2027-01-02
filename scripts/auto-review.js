@@ -233,11 +233,15 @@ const ctx = { markerPath: null, markerCreated: false, commentFailed: null, revie
 
 // What each terminal outcome owes the chair. SHIP is 可收 (the merge stays the chair's); every
 // other terminal result is 要人處理. `off` owes nothing — nothing was decided.
+// The two halves are named apart (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): a review that came
+// back FIX-THEN-SHIP has an opinion to act on, so the chair is pointed at it; a review that
+// never concluded has no opinion at all, and telling it to 「決定重派或改任務書」 there reads as
+// a judgement that was never made.
 const WAKE = {
   ship: { conclusion: 'accept', next: '主席審閱後合併（不自動合併）' },
-  not_ship: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
-  no_reviewer: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
-  no_verdict: { conclusion: 'human', next: '看審查意見，決定重派或改任務書' },
+  not_ship: { conclusion: 'human', next: '審查沒過，看審查檔' },
+  no_reviewer: { conclusion: 'human', next: '沒審成，重送審查' },
+  no_verdict: { conclusion: 'human', next: '沒審成，重送審查' },
 };
 
 function stateDir() {
@@ -300,10 +304,15 @@ function resendComment(task, markerPath) {
 }
 
 // Record what an outcome owes the chair. main() sends it once the marker is final.
-function setWake(outcome, verdict) {
+// A review that never concluded has no verdict to report, so the verdict field carries
+// 「沒審成（<reason>）」: the four-line message then says WHY nothing was concluded instead of
+// leaving a blank where a verdict word belongs. ship / not_ship keep the reviewer's own verdict.
+function setWake(outcome, verdict, reason) {
   const w = WAKE[outcome];
   if (!w) return;
-  ctx.wake = { conclusion: w.conclusion, verdict: verdict || '', reviewFile: ctx.reviewFile, next: w.next };
+  const unreviewed = outcome === 'no_reviewer' || outcome === 'no_verdict';
+  const said = unreviewed ? (collapse(reason, 200) ? `沒審成（${collapse(reason, 200)}）` : '沒審成') : (verdict || '');
+  ctx.wake = { conclusion: w.conclusion, verdict: said, reviewFile: ctx.reviewFile, next: w.next };
 }
 
 // The wake-up an EXISTING marker owes, read back off that marker. A marker with no terminal
@@ -317,14 +326,16 @@ function setWakeFromMarker(markerPath) {
   ctx.reviewFile = typeof marker.review_file === 'string' ? marker.review_file : '';
   // The conclusion belongs to the branch it was reached on, not to whatever this rerun names.
   ctx.branch = typeof marker.branch === 'string' ? marker.branch : '';
-  setWake(marker.outcome, typeof marker.verdict === 'string' ? marker.verdict : '');
+  // The marker carries the same `reason` the run returned, so a wake-up re-sent from it says
+  // 「沒審成（<reason>）」 exactly as the run that wrote it would have.
+  setWake(marker.outcome, typeof marker.verdict === 'string' ? marker.verdict : '', typeof marker.reason === 'string' ? marker.reason : '');
 }
 
 function run(args) {
   const sha12 = args.head.slice(0, 12);
   const finish = (outcome, text, extra = {}) => {
     if (text) taskComment(args.task, text);
-    setWake(outcome, extra.verdict);
+    setWake(outcome, extra.verdict, extra.reason);
     return { outcome, task: args.task, branch: args.branch, head12: sha12, ...extra };
   };
 
@@ -471,7 +482,7 @@ function main() {
     const reason = String((e && e.message) || e);
     result = { outcome: 'no_verdict', task: args.task, branch: args.branch, head12: args.head.slice(0, 12), reason };
     taskComment(args.task, `[auto-review] 未審 ${args.branch} ${args.head.slice(0, 12)}：${collapse(reason, 200)}。`);
-    setWake('no_verdict', '');
+    setWake('no_verdict', '', reason);
   }
   if (ctx.commentFailed) result.write_failed = ctx.commentFailed.error;
   if (ctx.markerCreated && ctx.markerPath) {

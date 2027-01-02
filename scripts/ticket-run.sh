@@ -1507,7 +1507,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,seatWriteJs,closeGapJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,seatWriteJs,closeGapJson,runReportJs] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -1522,6 +1522,14 @@ write_state() { # terminal [extra_json_object]
     // Verified writeback (deliverable 3): the terminal result record rides the state JSON.
     // An absent or unparseable value stays absent — the state never invents a writeback.
     if (writebackJson) { try { doc.writeback = JSON.parse(writebackJson); } catch {} }
+    // The report (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): review conclusion and gate result
+    // said APART, so a wake-up never reads a red GATE as a failed review. It is a reading of
+    // this same record — terminal, the exit code, review_passed and the gate rules are all
+    // untouched by it. A run still going has no conclusion yet, so it carries no report; the
+    // lib is optional (a checkout without it keeps every field it had), hence the try/catch.
+    if (terminal !== "running") {
+      try { doc.report = require(runReportJs).report(doc); } catch { /* no lib: no report field */ }
+    }
     // Queued writes (ticket 01M9TH43500T3NVNW7517GKB3V): rows this run parked in the seat
     // write outbox because fleet refused them seat_mismatch/unattributed. The list is read
     // from the outbox itself (id + purpose + after), so it is the truth at --out write time.
@@ -1551,7 +1559,7 @@ write_state() { # terminal [extra_json_object]
       } catch {}
     }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" "$SELF_DIR/lib/run-report.js" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -2378,13 +2386,40 @@ wake_chair_after_review() { # <terminal>
     hot_path) conclusion=accept; next="已審過，排班車併" ;;
     *)        conclusion=human;  next="看審查檔，決定重派或改任務書" ;;
   esac
+  # The report (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): the state record written just above
+  # carries review and gate APART, so the message can name the half that actually failed. A red
+  # GATE on a SHIPped review used to read as 「決定重派或改任務書」 and cost a re-dispatch of
+  # work that had already shipped. The conclusion is untouched, and a record without the report
+  # (or an unreadable one) keeps the words above — the wake-up never depends on the report.
+  local verdict="$terminal" summary="" report_next="" report_gate="" report_file=""
+  if [ -n "${STATE_TMP:-}" ] && [ -r "${STATE_TMP:-}" ]; then
+    local report_line=""
+    report_line="$(node -e '
+      try {
+        const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).report;
+        if (!r || typeof r !== "object") process.exit(0);
+        const one = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+        process.stdout.write([one(r.summary), one(r.next), one(r.gate && r.gate.status), one(r.review && r.review.file)].join("\t"));
+      } catch {}
+    ' "$STATE_TMP" 2>/dev/null)" || report_line=""
+    if [ -n "$report_line" ]; then
+      IFS=$'\t' read -r summary report_next report_gate report_file <<<"$report_line"
+      # Unrun tests must not read as red: that `red` terminal is not prefixed.
+      if [ -n "$summary" ]; then
+        verdict="${terminal}；${summary}"
+        [ "$terminal" = "red" ] && [ "$report_gate" = "not_run" ] && verdict="$summary"
+      fi
+      [ -n "$report_next" ] && next="$report_next"
+      [ -n "$report_file" ] && review="$report_file"
+    fi
+  fi
   node "$script" \
     --repo-root "${REPO_ROOT:-$SELF_DIR/..}" \
     --task "$FLEET_TASK" \
     --branch "${BRANCH:-}" \
     --head "$head" \
     --conclusion "$conclusion" \
-    --verdict "$terminal" \
+    --verdict "$verdict" \
     --review-file "$review" \
     --next "$next" >/dev/null || true
   return 0

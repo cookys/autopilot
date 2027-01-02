@@ -103,7 +103,7 @@ test('expired override: back to the current order', t => {
   const s = f.result(r);
   assert.equal(s.attempts[0].engine, 'qwen4-a3b');
   assert.equal('model_source' in s, false);
-  assert.match(r.stderr, /模型來源=備援（改派 r1 已過期，到 \S+，hub 要換）/);
+  assert.ok(!/已過期|模型來源/.test(r.stdout + r.stderr), 'an expired override prints no route line on either stream');
 });
 
 test('--engine without Engine-Reason: the table still goes first', t => {

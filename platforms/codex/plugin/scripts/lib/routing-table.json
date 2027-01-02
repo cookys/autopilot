@@ -353,13 +353,13 @@
     "endpoints": ["glm_local", "qwen_local"],
     "size_model_order": { "XS": ["qwen4-a3b", "qwen-local", "glimmer-1.5"], "S": ["qwen4-a3b", "qwen-local", "glimmer-1.5"], "M": ["qwen-local", "glimmer-1.5"], "S_compile": ["qwen-local"], "L": ["glimmer-1.5"], "XL": ["glimmer-1.5"] },
     "switch_order": {
-      "_why": "明寫本機引擎滿載時的換引擎順序（單 01MAQ031YN7KN6CV80WHQQY7DN；PM 2026-12-30 分流）：S a3b → Glimmer → GLM → 27B；M 27B → Glimmer → GLM；L/XL Glimmer → 27B → GLM。M 以上不落到 a3b。鍵是端點名，模型/沙箱照各引擎登記值解析。",
-      "XS": ["qwen4_35b_local", "llmgw", "glm_local", "qwen_local"],
-      "S": ["qwen4_35b_local", "llmgw", "glm_local", "qwen_local"],
-      "M": ["qwen_local", "llmgw", "glm_local"],
+      "_why": "明寫本機引擎滿載時的換引擎順序（單 01MAQ031YN7KN6CV80WHQQY7DN；PM 2026-12-30 分流）：S a3b → Glimmer → 27B；M 27B → Glimmer；L/XL Glimmer → 27B。M 以上不落到 a3b。鍵是端點名，模型/沙箱照各引擎登記值解析。",
+      "XS": ["qwen4_35b_local", "llmgw", "qwen_local"],
+      "S": ["qwen4_35b_local", "llmgw", "qwen_local"],
+      "M": ["qwen_local", "llmgw"],
       "S_compile": ["qwen_local"],
-      "L": ["llmgw", "qwen_local", "glm_local"],
-      "XL": ["llmgw", "qwen_local", "glm_local"]
+      "L": ["llmgw", "qwen_local"],
+      "XL": ["llmgw", "qwen_local"]
     }
   },
   "pool_mech_route": {

@@ -10,17 +10,21 @@ const config = require('./lib/dispatch-config');
 const { tmpBase } = require('./lib/test-tmp');
 const { cnLimitReason, isCodeBrief } = require('./lib/implementer-order');
 const routing = require('./lib/routing-table');
+// The report reader and the test-count reader (Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E): a
+// chained review's conclusion and its gate result are said apart, so a red gate on a branch
+// that already SHIPped never reads as a reason to re-dispatch.
+const { report: readRunReport, testCounts } = require('./lib/run-report.js');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const usage = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 // The error message keeps only the two-line usage; the brief requirements below go to --help alone.
-const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n注意：一般情況下 --check 會在本機真的執行 Acceptance 的指令（拋棄式工作樹，bwrap 沙箱：檔案系統唯讀、沒網路、合計 20 秒；沒有 bwrap 就不跑）；不加 --check 的派工開工前也跑同一次。唯一例外是設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）：--check 和正式派工都只做語法和必填檢查、本機不執行，驗收指令會在轉送目標跑；轉派結果也不在本機跑 ticket-run\n沒有選項可以關掉它：不想在這台跑，就到別台下這個指令，也別把重的或有副作用的指令寫進 Acceptance\n設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時，引擎在那台跑，開工會印一行\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
+const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n注意：一般情況下 --check 會在本機真的執行 Acceptance 的指令（拋棄式工作樹，bwrap 沙箱：檔案系統唯讀、沒網路、合計 20 秒；沒有 bwrap 就不跑）；不加 --check 的派工開工前也跑同一次。唯一例外是設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）：--check 和正式派工都只做語法和必填檢查、本機不執行，驗收指令會在轉送目標跑；轉派結果也不在本機跑 ticket-run\n沒有選項可以關掉它：不想在這台跑，就到別台下這個指令，也別把重的或有副作用的指令寫進 Acceptance\n設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時，引擎在那台跑，開工會印一行\n給 --engine 時，指定的引擎若 15 分鐘沒有任何改動，會停掉它自動換下一個引擎\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
 function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
 function parse(args) {
-  if (args.length === 1 && args[0] === '--help') { console.log(help); try { console.log(`可用引擎：${engineList()}`); } catch {} process.exit(0); }
+  if (args.length === 1 && args[0] === '--help') { console.log(help); try { const list = engineList(); console.log('可用引擎（一行一個）：'); console.log(list); } catch {} process.exit(0); }
   const positional = [], options = {};
   while (args.length) {
     const a = args.shift();
@@ -172,8 +176,17 @@ function hasFile(text, repo, base) {
 }
 // The stop list and the local-destination judgment live in lib/route-table; this only asks it.
 const cloudStop = e => require('./lib/route-table').cloudStopReason(e);
+// Retired engine names (case-insensitive): the bare name, or the model part of
+// `runner:<name>`. Returns the retired token as supplied, else null.
+const RETIRED_ENGINES = new Set(['glm-5.3-flash', 'glm_local', 'glm-5.3-flash-nvfp4']);
+function retiredEngineName(name) {
+  const token = typeof name === 'string' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name;
+  return typeof token === 'string' && RETIRED_ENGINES.has(token.toLowerCase()) ? token : null;
+}
 function engineList() {
-  // One entry per name; a row switched off in the table is refused by resolveEngine, so it is not listed.
+  // One line per engine (runner + model); every name resolving to it folds into
+  // that line as an alias. A row switched off in the table is refused by
+  // resolveEngine, so it is not listed. Retired names are never listed.
   // A cloud-stopped one stays listed, marked and last, so that nobody picks it without seeing why not.
   const engines = routing.implementerEngines();
   const off = new Set();
@@ -182,12 +195,36 @@ function engineList() {
     off.add(name);
     for (const alias of row.aliases || []) off.add(alias);
   }
-  const names = new Set([...Object.keys(engines), ...Object.values(endpoints).flatMap(e => [...(e.models || []), ...(e.aliases || [])])].filter(name => !off.has(name)));
-  const stopped = name => { try { return Boolean(cloudStop(resolveEngine(name))); } catch { return false; } };
-  const listed = [...names].filter(name => !stopped(name)), last = [...names].filter(stopped).map(name => `${name}（停派中）`);
-  return [...listed, 'gpt-*', 'runner:model', ...last].join('、');
+  const candidates = [];
+  for (const [name, row] of Object.entries(engines)) {
+    candidates.push(name, ...(row.aliases || []));
+  }
+  for (const row of Object.values(endpoints)) candidates.push(...(row.models || []), ...(row.aliases || []));
+  const groups = new Map();
+  for (const name of candidates) {
+    if (!name || retiredEngineName(name) || off.has(name)) continue;
+    // Group by the routing row's runner + model when there is one; the endpoint
+    // fallthrough in resolveEngine maps every llmgw alias to its first model.
+    const listed = routing.findImplementerEngine(name);
+    let key;
+    if (listed && routing.engineSelectable(listed)) key = `${listed.local ? 'local' : listed.runner}:${listed.model}`;
+    else { let resolved; try { resolved = resolveEngine(name); } catch { continue; } key = `${resolved.runner}:${resolved.model}`; }
+    let group = groups.get(key);
+    if (!group) { group = { primary: name, aliases: [] }; groups.set(key, group); }
+    if (name !== group.primary && !group.aliases.includes(name)) group.aliases.push(name);
+  }
+  const format = g => `  ${g.primary}${g.aliases.length ? `（別名：${g.aliases.join('、')}）` : ''}`;
+  const active = [], stopped = [];
+  for (const g of groups.values()) {
+    let isStopped = false;
+    try { isStopped = Boolean(cloudStop(resolveEngine(g.primary))); } catch {}
+    (isStopped ? stopped : active).push(`${format(g)}${isStopped ? '（停派中）' : ''}`);
+  }
+  return [...active, '  gpt-*', '  runner:model', ...stopped].join('\n');
 }
 function resolveEngine(name) {
+  const retired = retiredEngineName(name);
+  if (retired) throw Error(`引擎 ${retired} 已撤名，改用 glimmer-1.5`);
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const listed = routing.findImplementerEngine(name);
   // A row switched off in the table must not fall through to the endpoint roster below.
@@ -351,7 +388,7 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
   // refused receipt, while the auto path keeps `committed` and reports the unpublished sha.
   const child = spawn('bash', args, { cwd: repo, detached: true, stdio: ['ignore', 'pipe', fd], env: { ...process.env, AUTOPILOT_ENTRY_AUTO_PUBLISH: '1', AUTOPILOT_ENTRY_STATE_FILE: stateFile } });
   fs.closeSync(fd);
-  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  let output = '', idle = false, remote = '', worktree = '', last = '', changed = Date.now(), killTimer, signal = null, startedAt = Date.now();
   child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
   const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
   // Every trapped interrupt is relayed to the child and remembered as this attempt's cause.
@@ -372,8 +409,27 @@ async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
       idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
     }
   }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));
+  // A heartbeat only: the idle stop above is untouched, and nothing here may fail the dispatch.
+  const progress = setInterval(() => {
+    try {
+      const state = readState();
+      try { const file = manifestIn(state); if (file) worktree = worktreeOf(file) || worktree; } catch {}
+      const elapsed = Math.floor((Date.now() - startedAt) / 60000);
+      let line;
+      if (state.includes('offloaded')) line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，在遠端跑`;
+      else if (!worktree) line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，工作樹還沒建好`;
+      else {
+        let count = 0;
+        try { count = (run('git', ['-C', worktree, 'status', '--porcelain'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).stdout || '').split('\n').filter(Boolean).length; } catch {}
+        line = `進行中：${engine.name} 已跑 ${elapsed} 分鐘，工作樹改了 ${count} 個檔，最近一次變化 ${Math.floor((Date.now() - changed) / 60000)} 分鐘前`;
+      }
+      const until = state.map(l => /^verify_until=(\d+)$/.exec(l)).find(Boolean);
+      if (until && Date.now() < Number(until[1]) * 1000) line += '，驗收中';
+      console.log(line);
+    } catch {}
+  }, Number(process.env.DISPATCH_ENTRY_PROGRESS_MS || 60000));
   await new Promise(resolve => { child.on('error', resolve); child.on('close', resolve); });
-  clearInterval(poll); clearTimeout(killTimer); for (const sig of SIGNALS) process.off(sig, handlers[sig]);
+  clearInterval(poll); clearInterval(progress); clearTimeout(killTimer); for (const sig of SIGNALS) process.off(sig, handlers[sig]);
   const lines = output.trim().split('\n'); let result;
   for (const line of lines) { try { const obj = JSON.parse(line); if (obj && typeof obj === 'object' && !Array.isArray(obj)) result = obj; } catch {} }
   const logText = fs.readFileSync(log, 'utf8');
@@ -403,18 +459,121 @@ function reviewCommand(o, repo, base, usedBranch, briefPath) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   return `bash ${shellQuote(reviewScript)} --brief ${shellQuote(briefPath)} --fleet-task ${shellQuote(o.id)} --branch ${shellQuote(usedBranch)} --repo-root ${shellQuote(repo)} --base ${shellQuote(base)} --from-branch ${shellQuote(usedBranch)}`;
 }
-function chainReview(o, repo, base, usedBranch, briefPath, last) {
+// ticket-run prints its state JSON last on stdout; a run killed on the timeout printed nothing,
+// so the --out file it writes after every step is the fallback. null when neither carries one.
+// The LAST JSON object on stdout wins: a pretty-printed state record spans many lines, and any
+// single-line JSON printed before it must not swallow the record.
+function ticketRunState(stdoutText, outFile) {
+  const text = String(stdoutText || '');
+  const starts = [];
+  text.split('\n').forEach((line, i) => { if (line.startsWith('{')) starts.push(i); });
+  const lines = text.split('\n');
+  for (let k = starts.length - 1; k >= 0; k -= 1) {
+    try {
+      const j = JSON.parse(lines.slice(starts[k]).join('\n'));
+      if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+    } catch { /* not this one: try an earlier start */ }
+  }
+  try {
+    const j = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+    if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+  } catch { /* no --out file, or one still being written */ }
+  return null;
+}
+// The report a chained review always carries. ticket-run's own when its record has one, else a
+// reading of the record we did get, else the one line that says the review never concluded —
+// with the run's own failure reason, so 「沒審成」 never hides WHY.
+function reviewReport(state, reason) {
+  if (state) return state.report || readRunReport(state);
+  const why = oneLine(reason) || '沒有狀態紀錄';
+  return {
+    review: { status: 'none', verdict: '', file: '', reason: why },
+    gate: { status: 'not_run', item: '', first_error: '', log: '', reason: '流程沒走到關卡' },
+    summary: oneLine(`沒審成（${why}）；測試沒跑（流程沒走到關卡）`),
+    next: '沒審成，重送審查',
+  };
+}
+// Author engine for a fix commit: the impl* step whose sha is the commit, and the last
+// single-line JSON in its log carrying string runner and model. Never git author.
+function fixEngine(sha, steps) {
+  const step = (Array.isArray(steps) ? steps : []).find(s => s && String(s.step || '').startsWith('impl') && s.sha === sha);
+  if (!step || !step.log) return '不明';
+  let text; try { text = fs.readFileSync(step.log, 'utf8'); } catch { return '不明'; }
+  let engine = '不明';
+  for (const line of text.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    try { const j = JSON.parse(line); if (j && typeof j.runner === 'string' && typeof j.model === 'string' && j.runner && j.model) engine = `${j.runner}:${j.model}`; } catch {}
+  }
+  return engine;
+}
+// After a chained review the branch may have moved past the first delivered commit. Return
+// { tip, fixes } only when a descendant tip is proven (branch ref, else last impl* step when
+// the ref is gone); otherwise null and the original commit stands.
+function reviewTip(repo, usedBranch, orig, steps) {
+  if (!/^[0-9a-f]{40}$/.test(String(orig || ''))) return null;
+  const isDescendant = sha => sha && sha !== orig && /^[0-9a-f]{40}$/.test(sha) && git(repo, 'merge-base', '--is-ancestor', orig, sha).status === 0;
+  const ref = git(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${usedBranch}^{commit}`);
+  let tip = '';
+  if (ref.status === 0) {
+    const sha = ref.stdout.trim();
+    if (isDescendant(sha)) tip = sha;
+  } else {
+    const candidates = (Array.isArray(steps) ? steps : []).filter(s => s && String(s.step || '').startsWith('impl') && /^[0-9a-f]{40}$/.test(String(s.sha || '')));
+    const last = candidates.at(-1);
+    if (last && isDescendant(last.sha)) tip = last.sha;
+  }
+  if (!tip) return null;
+  const log = git(repo, 'log', '--reverse', '--format=%H%x00%s', `${orig}..${tip}`);
+  if (log.status !== 0) return null;
+  const fixes = log.stdout.split('\n').filter(Boolean).map(line => {
+    const [sha, ...rest] = line.split('\x00');
+    return { sha, subject: rest.join('\x00'), engine: fixEngine(sha, steps) };
+  }).filter(f => /^[0-9a-f]{40}$/.test(f.sha));
+  return fixes.length ? { tip, fixes } : null;
+}
+async function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   const command = reviewCommand(o, repo, base, usedBranch, briefPath);
   if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
-  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error) return { status: 'failed', exit: null, command, reason: p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message) };
-  if (p.status === 0) return { status: 'ok', exit: 0, command };
+  // --out is how a review killed on the timeout still leaves its record behind: ticket-run
+  // writes it after every step. The PRINTED command stays without --out (it is the rerun
+  // instruction for a person, and a stale --out path would mislead).
+  const outFile = logDir ? path.join(logDir, 'ticket-run-state.json') : '';
+  // Async like runAsync() (no maxBuffer cap: stdout is accumulated in full), so a trapped
+  // signal is delivered while ticket-run runs and progress can print. The signal is relayed
+  // to the child's process group and remembered; once the child is gone it is raised again
+  // on this process, as sandbox() does, so dispatch()'s exit handler retains the log dir.
+  // dispatch() holds inFlight for this call, so its own onSignal defers to this relay.
+  let live = null, caught = null;
+  const startedAt = Date.now();
+  const onSignal = sig => { caught = caught || sig; if (live) { try { process.kill(-live.pid, sig); } catch {} } };
+  for (const sig of SIGNALS) process.on(sig, onSignal);
+  const progress = setInterval(() => {
+    try { console.log(`進行中：審查與關卡 已跑 ${Math.floor((Date.now() - startedAt) / 60000)} 分鐘`); } catch {}
+  }, Number(process.env.DISPATCH_ENTRY_PROGRESS_MS || 60000));
+  const p = await runAsync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch, ...(outFile ? ['--out', outFile] : [])], { timeout: 3600000, onChild: c => { live = c; } });
+  clearInterval(progress);
+  for (const sig of SIGNALS) process.off(sig, onSignal);
+  if (caught) {
+    process.kill(process.pid, caught);
+    await new Promise(resolve => setTimeout(() => process.exit(128 + (os.constants.signals[caught] || 15)), 1000));
+  }
+  if (p.error) {
+    const reason = p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message);
+    const state = ticketRunState(p.stdout, outFile);
+    return { status: 'failed', exit: null, command, reason, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), report: reviewReport(state, reason) };
+  }
+  if (p.status === 0) {
+    const state = ticketRunState(p.stdout, outFile);
+    return { status: 'ok', exit: 0, command, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), report: reviewReport(state, '') };
+  }
   // ticket-run prints its state JSON last when it got far enough to reach a verdict.
-  let stopped = '';
-  const start = String(p.stdout || '').search(/^\{/m);
-  try { stopped = String(JSON.parse(p.stdout.slice(start)).terminal || ''); } catch {}
-  return { status: 'failed', exit: p.status, command, ...(stopped ? { terminal: stopped } : {}), reason: oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出') };
+  const state = ticketRunState(p.stdout, outFile);
+  const stopped = String(state?.terminal || '');
+  const detail = state?.detail;
+  const cause = oneLine(typeof detail === 'string' ? detail : detail?.impl_reason || detail?.reason || '') || '紀錄沒寫原因';
+  const reason = oneLine(stopped ? `ticket-run 停在 ${stopped}：${cause}` : p.stderr || p.stdout || '沒有輸出');
+  return { status: 'failed', exit: p.status, command, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), ...(stopped ? { terminal: stopped } : {}), reason, report: reviewReport(state, reason) };
 }
 // Where this host forwards a run to. The rail makes the decision; this only says it up front.
 function forwardTarget() {
@@ -549,8 +708,18 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
       if (last.signal || !retry.includes(last.status)) break;
     }
   } finally { finish(); release(); }
-  const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
-  if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
+  // What the acceptance actually ran, with its counts: 「測試通過」 alone hides a run that never
+  // executed a single test. tests[] is the same reading as JSON, nulls where the counts are not
+  // readable. Nothing ran → 「沒跑」 and [].
+  const cmds = Array.isArray(last.result?.tip_verify?.commands) ? last.result.tip_verify.commands : [];
+  const counts = cmds.map(c => testCounts(c?.tail));
+  // A green verify that ran nothing (no command, or every command selected 0 tests) is not 「測試通過」.
+  const ranNone = Array.isArray(last.result?.tip_verify?.commands) && counts.every(c => c && c.passed + c.failed === 0);
+  const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? (ranNone ? '測試沒跑（選到 0 支）' : '測試通過（沙箱外補跑）') : last.status === 'verify_failed' ? '測試紅' : '沒測到';
+  const tests = cmds.map((c, i) => ({ cmd: String(c?.cmd ?? ''), rc: c?.rc ?? null, passed: counts[i] ? counts[i].passed : null, failed: counts[i] ? counts[i].failed : null }));
+  const shown = i => String(cmds[i]?.cmd ?? '').replace(/\s+/g, ' ').trim();
+  const ranWhat = cmds.length ? cmds.map((c, i) => counts[i] ? `跑了 ${shown(i)} ${counts[i].passed} 過 ${counts[i].failed} 紅` : `${shown(i)} 題數讀不到（rc=${c?.rc}）`).join('、') : Array.isArray(last.result?.tip_verify?.commands) ? '沒跑' : '題數讀不到';
+  if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}：${ranWhat}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
   // The rail reports a commit that never reached origin as publish_unpublished (the auto-push
   // path keeps status=committed, so the summary line alone would hide it).
@@ -559,10 +728,22 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   localBranchForForwarded(repo, usedBranch, last.result);
   whereLines(repo, usedBranch, last.result);
   let review;
+  let tipInfo = null;
   const forwarded = Boolean(last.result?.offload);
   if (!forwarded && last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
-    review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last);
-    if (review.status !== 'ok') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+    inFlight = true;
+    try { review = await chainReview(o, repo, base, usedBranch, briefPath || o.brief, last, logDir); } finally { inFlight = false; }
+    tipInfo = review?.status !== 'skipped' ? reviewTip(repo, usedBranch, last.result.commit, review.steps) : null;
+    if (tipInfo) {
+      console.log(`審查後又有 ${tipInfo.fixes.length} 個修補提交，以尖端為準：${tipInfo.tip}`);
+      for (const f of tipInfo.fixes) console.log(`  ${f.sha.slice(0, 12)} ${f.subject}（作者引擎：${f.engine}）`);
+      whereLines(repo, usedBranch, { ...last.result, commit: tipInfo.tip });
+    }
+    // The report already says what to do next. 「下一步（審查）」 is the rerun instruction, and
+    // after a chained review it is only the answer when the review never concluded at all —
+    // printing it next to 「審查已過」 is what told a person to go re-dispatch a branch that had
+    // already SHIPped. A skipped review is not a chained one and keeps printing it as before.
+    if (review.status === 'skipped' || review.report?.review?.status === 'none') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, tipInfo ? { ...last, result: { ...last.result, commit: tipInfo.tip } } : last);
   } else if (last.status === 'committed') {
     // Committed but tip_verify did not pass, or the run was forwarded: no chained review (ticket-run
     // runs the suites and merges on this host). auto-review.js reads the sha and never merges.
@@ -576,14 +757,29 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   let modelSource = rt.describe(rtRes || {});
   if (rtRes && rtRes.source !== 'fallback' && !(rtRes.keys || []).includes(`${last.runner}:${last.model}`)) modelSource = `模型來源=備援（改派引擎沒用上：實際 ${last.engine}）`;
   console.log(`紀錄：${logDir}（在本機 ${os.hostname()}${last.result.offload?.target ? `；引擎自己的紀錄在 ${last.result.offload.target} 那台` : ''}）`);
-  // Last thing a person reads before the JSON line: delivered, but nobody has reviewed it.
-  if (review?.status === 'failed') {
-    console.log(`已交件，自動審查${review.terminal ? '沒走完' : '沒跑成'}：${review.reason}${review.exit === null ? '' : `（rc=${review.exit}）`}`);
-    console.log(`補跑：${review.command}`);
+  // Last thing a person reads before the JSON line. The review's CONCLUSION and its GATE result
+  // are said apart: a branch that already SHIPped and then stopped at a gate that selected zero
+  // suites is not a reason to go re-dispatch it, and the old one-line 「自動審查沒跑成／決定重派
+  // 或改任務書」 said exactly that. Nothing about the verdict, the exit code or the gate rules
+  // changed — only how the same record is spoken.
+  if (review && review.status !== 'skipped' && review.report) {
+    const rep = review.report;
+    console.log(`已交件，${rep.summary}${review.status === 'failed' && review.exit !== null ? `（rc=${review.exit}）` : ''}`);
+    if (rep.gate.status === 'red') console.log(`關卡紅：${rep.gate.item}；第一行錯誤：${rep.gate.first_error}；紀錄：${rep.gate.log}`);
+    if (rep.review.status === 'pass' || rep.review.status === 'fail') console.log(`審查檔：${rep.review.file}`);
+    if (review.status === 'failed' && review.terminal) console.log(`停下原因：${review.reason}`);
+    console.log(`下一步：${rep.next}`);
+    // 補跑 re-sends the review, so it is only the answer when the review never concluded.
+    // A failed review, a red gate and unrun tests each have their own next step above.
+    if (rep.review.status === 'none') console.log(`補跑：${review.command}`);
   }
   const unreviewedForwarded = Boolean(last.result?.offload && last.result?.commit);
   if (unreviewedForwarded) console.log(`沒審過、不可併：轉派回來的提交 ${last.result.commit} 沒有審查收據`);
-  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(review ? { review } : {}), ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
+  // The report rides as its own field: leaving it inside `review` as well would print the same
+  // object twice on one line. Every field `review` had before is still there.
+  const reportOut = review?.report || null;
+  const reviewOut = reportOut ? Object.fromEntries(Object.entries(review).filter(([k]) => k !== 'report' && k !== 'steps')) : review;
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: (tipInfo ? tipInfo.tip : last.result.commit) || null, engine: last.engine, ...(rtRes && rtRes.source !== 'fallback' && Array.isArray(rtRes.engines) && rtRes.engines.length > 0 ? { model_source: modelSource } : {}), ...(tipInfo ? { impl_commit: last.result.commit, fix_commits: tipInfo.fixes } : {}), tested, attempts, log_dir: logDir, ...(publishUnpublished ? { publish_unpublished: true } : {}), ...(reviewOut ? { review: reviewOut } : {}), ...(reportOut ? { report: reportOut } : {}), tests, ...(unreviewedForwarded ? { reviewed: false, mergeable: false } : {}) }));
   return last.signal ? ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[last.signal] ?? 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
 }
 async function main() {
@@ -599,6 +795,7 @@ async function main() {
   else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
   const forward = forwardTarget();
+  if (o.engine && !forward.target) console.log(`提醒：指定的引擎 ${o.engine} 若 ${Number((Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000) / 60000).toFixed(2))} 分鐘沒有任何改動，會停掉它自動換下一個引擎`);
   if (forward.target) console.log(`這次引擎在 ${forward.target} 跑，不在本機：這台設了轉送目標（${forward.source === 'env' ? '環境變數 FLEET_TRAIN_BUILD_HOST' : '設定鍵 dispatch.train_build_host'}）；${'log 仍在本機'} ${os.hostname()}`);
   if (o.size === undefined) o.size = fillSize(o.id, text);
   const commands = acceptance(text);
@@ -606,7 +803,7 @@ async function main() {
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
   const rt = require('./lib/route-table');
   const rtRes = routeChoice(o);
-  (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
+  if (rtRes.note !== '過期') (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
   let engines = [];
   try {
     const tableNames = rtRes.engines.map(e => `${e.runner}:${e.model}`);
@@ -628,7 +825,7 @@ async function main() {
     const resolved = [], resolvedNames = [];
     for (const n of names) {
       try { resolved.push(resolveEngine(n)); resolvedNames.push(n); }
-      catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
+      catch (e) { if (retiredEngineName(n) && n !== o.engine) { console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); continue; } if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
     }
     rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
     // A cloud-stopped engine is never a default or a switch target. One the caller named with

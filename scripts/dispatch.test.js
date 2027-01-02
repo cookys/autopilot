@@ -661,10 +661,12 @@ test('--help names the brief requirements and lists each engine once', t => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /任務書要有/);
   assert.match(r.stdout, /引擎不用指定/);
-  const line = r.stdout.split('\n').find(l => l.startsWith('可用引擎：'));
-  assert.ok(line, r.stdout);
-  const names = line.slice('可用引擎：'.length).split('、');
+  const lines = r.stdout.split('\n');
+  const head = lines.indexOf('可用引擎（一行一個）：');
+  assert.ok(head >= 0, r.stdout);
+  const names = lines.slice(head + 1).filter(Boolean).map(l => l.trim().split('（')[0]);
   assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
+  assert.ok(names.includes('glimmer-1.5'));
 });
 // First-time users cannot infer the defaults, the invocation shape, or what counts as delivered.
 test('--help states the repo/base defaults, the example, and the committed-only meaning', t => {
@@ -682,9 +684,12 @@ test('a cloud-stopped engine is marked in the list and is never an automatic cho
   table.implementer_order.tiers = [{ seats: [{ key: '[REDACTED]', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }, { key: '[REDACTED]', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
   fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
   const help = spawnSync(process.execPath, [entry, '--help'], { env: f.env, encoding: 'utf8', timeout: 15000 });
-  const names = help.stdout.split('\n').find(l => l.startsWith('可用引擎：')).slice('可用引擎：'.length).split('、');
+  const helpLines = help.stdout.split('\n');
+  const helpHead = helpLines.indexOf('可用引擎（一行一個）：');
+  assert.ok(helpHead >= 0, help.stdout);
+  const names = helpLines.slice(helpHead + 1).filter(Boolean);
   const marked = names.filter(n => n.endsWith('（停派中）'));
-  assert.ok(marked.includes('opencode-deepseek-v4.1-flash（停派中）'), help.stdout);
+  assert.ok(marked.some(n => n.includes('opencode-deepseek-v4.1-flash')), help.stdout);
   assert.deepEqual(names.slice(-marked.length), marked, 'stopped engines come last');
   const r = f.run();
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -746,21 +751,141 @@ test('a forwarded delivery says where it ran, gets a local branch and says origi
   assert.match(r.stdout, /推送：沒推。這是本機分支，遠端沒有這個提交。取用：git -C /);
   assert.match(r.stdout, /紀錄：.*（在本機 .*；引擎自己的紀錄在 ns\/build\/seat 那台）/);
 });
-test('a failed review is spelled out just above the result line, with the reason and the rerun command', t => {
+// Fleet-Task 01MAZ2KH0M8PA7RWEECFH80R8E: a review stub that behaves like ticket-run — it leaves
+// the receipt and the gate log the state points at, then prints the state JSON it would have
+// written. `build.state(paths)` states ONE situation in the record itself, so each test below
+// reads as the situation it names.
+function reviewStateFixture(t, { receipt, gateLog, state, exit }) {
   const f = fixture(t, ['committed']);
-  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\necho "ticket-run: boom https://u:p@example.invalid/x" >&2\nexit 2\n');
+  const paths = { root: f.root, receipt: path.join(f.root, 'review-receipt.json'), gateLog: path.join(f.root, 'gate.log') };
+  fs.writeFileSync(paths.receipt, receipt);
+  if (gateLog != null) fs.writeFileSync(paths.gateLog, gateLog);
+  const stateFile = path.join(f.root, 'review-state.json');
+  fs.writeFileSync(stateFile, JSON.stringify(state(paths), null, 2));
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, `#!/bin/bash\necho "$*" >> "$REVIEW_CALLS"\ncat '${stateFile}'\nexit ${exit}\n`);
+  return { f, ...paths };
+}
+// The ticket's own situation: the review SHIPPED, and the gate that came after it came up red.
+// The old wording folded both halves into one sentence that read as 「重派或改任務書」, which sent
+// the chair to redo work that had already shipped.
+test('a shipped review behind a red gate is reported as a gate problem, never as a reason to re-dispatch', t => {
+  const { f, receipt, gateLog } = reviewStateFixture(t, {
+    // The receipt carries the noise dispatch-review leaves around its JSON: the reader must
+    // still find the verdict through it.
+    receipt: 'sh: 0: getcwd() failed\n{"status":"reviewed","verdict":"SHIP-AS-IS"}\n',
+    gateLog: 'rc=1 scripts/alpha.test.js\nFAIL scripts/alpha.test.js\n',
+    state: p => ({
+      task: id, branch: 'lane/case', base: 'HEAD', repo_root: p.root, terminal: 'red',
+      steps: [{ step: 'review', status: 'ok', log: p.receipt }, { step: 'tests', status: 'fail', log: p.gateLog }],
+      detail: { tests_log: p.gateLog },
+      writeback: { review: `${p.receipt}:SHIP-AS-IS` },
+    }),
+    exit: 1,
+  });
   const r = f.run('--name', 'case');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const lines = r.stdout.trim().split('\n');
-  assert.equal(lines.at(-3), '已交件，自動審查沒跑成：ticket-run: boom https://example.invalid/x（rc=2）', r.stdout);
-  assert.match(lines.at(-2), /^補跑：bash .*--from-branch 'lane\/case'/);
-  assert.equal(JSON.parse(lines.at(-1)).status, 'committed');
+  assert.ok(lines.includes('已交件，審查過（SHIP-AS-IS）；關卡紅：scripts/alpha.test.js，第一行錯誤：FAIL scripts/alpha.test.js（rc=1）'), r.stdout);
+  assert.ok(lines.includes(`關卡紅：scripts/alpha.test.js；第一行錯誤：FAIL scripts/alpha.test.js；紀錄：${gateLog}`), r.stdout);
+  assert.ok(lines.includes(`審查檔：${receipt}`), r.stdout);
+  assert.ok(lines.includes(`下一步：審查已過，看關卡紀錄 ${gateLog}；不用重派`), r.stdout);
+  // A red gate is not fixed by dispatching the branch again, so no rerun is offered.
+  assert.ok(!lines.some(l => l.startsWith('補跑：')), `a red gate must not print a rerun command:\n${r.stdout}`);
+  // The review concluded, so handing back the review rerun instruction would misread it.
+  assert.ok(!lines.some(l => l.startsWith('下一步（審查）')), `a concluded review must not print the review rerun:\n${r.stdout}`);
+  assert.ok(!/重派或改任務書/.test(r.stdout), r.stdout);
+  const summary = JSON.parse(lines.at(-1));
+  assert.equal(summary.report.review.status, 'pass');
+  assert.equal(summary.report.review.verdict, 'SHIP-AS-IS');
+  assert.equal(summary.report.gate.status, 'red');
+  assert.equal(summary.report.gate.item, 'scripts/alpha.test.js');
+  // The report rides BESIDE review, not inside it: one copy on the line.
+  assert.equal(summary.review.report, undefined);
+  assert.equal(summary.review.status, 'failed');
+  assert.equal(summary.review.exit, 1);
 });
-test('a review that stopped at a verdict is not reported as never run', t => {
+// The other half of the split: the review never concluded, so here a rerun IS the answer.
+test('a review that never concluded says so and hands back the rerun command', t => {
+  const { f } = reviewStateFixture(t, {
+    receipt: 'sh: 0: getcwd() failed\n',
+    gateLog: null,
+    state: p => ({
+      task: id, branch: 'lane/case', base: 'HEAD', repo_root: p.root, terminal: 'no_verdict',
+      steps: [{ step: 'review', status: 'fail', log: p.receipt }],
+      detail: { reason: 'reviewer endpoint refused' },
+      writeback: { review: `${p.receipt}:` },
+    }),
+    exit: 1,
+  });
+  const r = f.run('--name', 'case');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.ok(lines.includes('已交件，沒審成（審查檔裡沒有判定 JSON）；測試沒跑（流程沒走到關卡）（rc=1）'), r.stdout);
+  assert.ok(lines.includes('下一步：沒審成，重送審查'), r.stdout);
+  assert.ok(lines.some(l => /^補跑：bash .*--from-branch 'lane\/case'/.test(l)), r.stdout);
+  // The review never concluded, so the review rerun instruction is still the answer.
+  assert.ok(lines.some(l => l.startsWith('下一步（審查）：bash ')), r.stdout);
+  const summary = JSON.parse(lines.at(-1));
+  assert.equal(summary.report.review.status, 'none');
+  assert.equal(summary.report.gate.status, 'not_run');
+});
+// The judgement is untouched: a review that stopped at a verdict keeps that terminal in the
+// report's own reason, and the run still exits 0 with review.status failed as before.
+test('a review that stopped at a verdict keeps that terminal in the report, not a bare failure', t => {
   const f = fixture(t, ['committed']);
   fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\nprintf \'{\\n  "terminal": "needs_fix"\\n}\\n\'\nexit 1\n');
   const r = f.run('--name', 'case');
-  assert.match(r.stdout, /已交件，自動審查沒走完：ticket-run 停在 needs_fix（rc=1）/);
+  assert.match(r.stdout, /已交件，沒審成（審查檔讀不到：needs_fix）；測試沒跑（流程沒走到關卡）（rc=1）/);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.review.terminal, 'needs_fix');
+  assert.equal(summary.report.review.status, 'none');
+  assert.equal(summary.report.gate.status, 'not_run');
+});
+// 「測試通過」 alone hides a run that never executed a single test; the delivery line now names
+// what ran and how many it counted. The rail's JSON is built in JS and echoed with %s so the
+// tails keep their real newlines instead of being eaten by printf's format string.
+function countsRail(t, commands) {
+  const f = fixture(t, ['committed']);
+  const rail = path.join(f.root, 'rail-counts.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nprintf '%s\\n' '${JSON.stringify({ status: 'committed', error: 'test reason', tip_verify: { status: 'pass', commands } })}'\n`);
+  f.env.DISPATCH_ENTRY_RAIL = rail;
+  return f;
+}
+test('the delivery line names what the acceptance ran, with its counts', t => {
+  const f = countsRail(t, [
+    { cmd: 'node --test', rc: 0, duration_s: 3, tail: '# pass 12\n# fail 0\n' },
+    { cmd: 'cargo test', rc: 1, duration_s: 9, tail: 'test result: ok. 4 passed; 0 failed\ntest result: FAILED. 1 passed; 2 failed\n' },
+  ]);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /交件：committed；測試通過（沙箱外補跑）：跑了 node --test 12 過 0 紅、跑了 cargo test 5 過 2 紅/);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)).tests, [
+    { cmd: 'node --test', rc: 0, passed: 12, failed: 0 },
+    { cmd: 'cargo test', rc: 1, passed: 5, failed: 2 },
+  ]);
+});
+test('a green acceptance that ran nothing, or selected 0 tests, is not reported as passed', t => {
+  for (const commands of ['[]', '[{"cmd":"node --test","rc":0,"tail":"ℹ pass 0\\nℹ fail 0"}]']) {
+    const f = fixture(t, ['committed']);
+    fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, `#!/bin/bash\ncat <<'J'\n{"status":"committed","tip_verify":{"status":"pass","commands":${commands}}}\nJ\n`);
+    const r = f.run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /交件：committed；測試沒跑（選到 0 支）/);
+    assert.doesNotMatch(r.stdout, /測試通過/);
+    assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).tested, '測試沒跑（選到 0 支）');
+  }
+});
+test('a green verify that names no command list keeps its verdict and says the count is unreadable', t => {
+  const f = fixture(t, ['committed']);
+  const r = f.run();
+  assert.match(r.stdout, /交件：committed；測試通過（沙箱外補跑）：題數讀不到/);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)).tests, []);
+});
+test('a delivery whose acceptance output carries no counts says so instead of guessing', t => {
+  const f = countsRail(t, [{ cmd: 'make test', rc: 0, duration_s: 4, tail: 'all good' }]);
+  const r = f.run();
+  assert.match(r.stdout, /交件：committed；測試通過（沙箱外補跑）：make test 題數讀不到（rc=0）/);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)).tests, [{ cmd: 'make test', rc: 0, passed: null, failed: null }]);
 });
 test('--help says --check runs the acceptance commands on this host', t => {
   const r = spawnSync(process.execPath, [entry, '--help'], { env: fixture(t).env, encoding: 'utf8', timeout: 15000 });

@@ -24,7 +24,7 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
 function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
 function parse(args) {
-  if (args.length === 1 && args[0] === '--help') { console.log(help); try { console.log(`可用引擎：${engineList()}`); } catch {} process.exit(0); }
+  if (args.length === 1 && args[0] === '--help') { console.log(help); try { const list = engineList(); console.log('可用引擎（一行一個）：'); console.log(list); } catch {} process.exit(0); }
   const positional = [], options = {};
   while (args.length) {
     const a = args.shift();
@@ -176,8 +176,17 @@ function hasFile(text, repo, base) {
 }
 // The stop list and the local-destination judgment live in lib/route-table; this only asks it.
 const cloudStop = e => require('./lib/route-table').cloudStopReason(e);
+// Retired engine names (case-insensitive): the bare name, or the model part of
+// `runner:<name>`. Returns the retired token as supplied, else null.
+const RETIRED_ENGINES = new Set(['glm-5.3-flash', 'glm_local', 'glm-5.3-flash-nvfp4']);
+function retiredEngineName(name) {
+  const token = typeof name === 'string' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name;
+  return typeof token === 'string' && RETIRED_ENGINES.has(token.toLowerCase()) ? token : null;
+}
 function engineList() {
-  // One entry per name; a row switched off in the table is refused by resolveEngine, so it is not listed.
+  // One line per engine (runner + model); every name resolving to it folds into
+  // that line as an alias. A row switched off in the table is refused by
+  // resolveEngine, so it is not listed. Retired names are never listed.
   // A cloud-stopped one stays listed, marked and last, so that nobody picks it without seeing why not.
   const engines = routing.implementerEngines();
   const off = new Set();
@@ -186,12 +195,36 @@ function engineList() {
     off.add(name);
     for (const alias of row.aliases || []) off.add(alias);
   }
-  const names = new Set([...Object.keys(engines), ...Object.values(endpoints).flatMap(e => [...(e.models || []), ...(e.aliases || [])])].filter(name => !off.has(name)));
-  const stopped = name => { try { return Boolean(cloudStop(resolveEngine(name))); } catch { return false; } };
-  const listed = [...names].filter(name => !stopped(name)), last = [...names].filter(stopped).map(name => `${name}（停派中）`);
-  return [...listed, 'gpt-*', 'runner:model', ...last].join('、');
+  const candidates = [];
+  for (const [name, row] of Object.entries(engines)) {
+    candidates.push(name, ...(row.aliases || []));
+  }
+  for (const row of Object.values(endpoints)) candidates.push(...(row.models || []), ...(row.aliases || []));
+  const groups = new Map();
+  for (const name of candidates) {
+    if (!name || retiredEngineName(name) || off.has(name)) continue;
+    // Group by the routing row's runner + model when there is one; the endpoint
+    // fallthrough in resolveEngine maps every llmgw alias to its first model.
+    const listed = routing.findImplementerEngine(name);
+    let key;
+    if (listed && routing.engineSelectable(listed)) key = `${listed.local ? 'local' : listed.runner}:${listed.model}`;
+    else { let resolved; try { resolved = resolveEngine(name); } catch { continue; } key = `${resolved.runner}:${resolved.model}`; }
+    let group = groups.get(key);
+    if (!group) { group = { primary: name, aliases: [] }; groups.set(key, group); }
+    if (name !== group.primary && !group.aliases.includes(name)) group.aliases.push(name);
+  }
+  const format = g => `  ${g.primary}${g.aliases.length ? `（別名：${g.aliases.join('、')}）` : ''}`;
+  const active = [], stopped = [];
+  for (const g of groups.values()) {
+    let isStopped = false;
+    try { isStopped = Boolean(cloudStop(resolveEngine(g.primary))); } catch {}
+    (isStopped ? stopped : active).push(`${format(g)}${isStopped ? '（停派中）' : ''}`);
+  }
+  return [...active, '  gpt-*', '  runner:model', ...stopped].join('\n');
 }
 function resolveEngine(name) {
+  const retired = retiredEngineName(name);
+  if (retired) throw Error(`引擎 ${retired} 已撤名，改用 glimmer-1.5`);
   if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } const seat = require('./lib/implementer-order').readOrder().flatMap(t => t.seats).find(s => s.runner === runner && s.model === model); return { name, runner, model, ...(seat?.endpoint ? { endpoint: seat.endpoint } : {}), ...(seat?.effort ? { effort: seat.effort } : {}) }; }
   const listed = routing.findImplementerEngine(name);
   // A row switched off in the table must not fall through to the endpoint roster below.
@@ -702,7 +735,7 @@ async function main() {
     const resolved = [], resolvedNames = [];
     for (const n of names) {
       try { resolved.push(resolveEngine(n)); resolvedNames.push(n); }
-      catch (e) { if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
+      catch (e) { if (retiredEngineName(n) && n !== o.engine) { console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); continue; } if (!isTable.has(n)) throw e; console.log(`警告：改派引擎 ${n} 跳過：${e.message}`); }
     }
     rtRes.keys = resolved.filter((_, i) => isTable.has(resolvedNames[i])).map(e => `${e.runner}:${e.model}`);
     // A cloud-stopped engine is never a default or a switch target. One the caller named with

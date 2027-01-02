@@ -181,7 +181,7 @@ so routing economy is auditable, not assumed.
 | **Fable escalation triggers** | — | ONLY: top-fork adjudication, panel-dissent arbitration, DOA setting/changes, Board interface. Everything else never reaches Fable |
 | **Sub-orchestrator** (depth 1) | opus/sonnet-class | Absorbs sub-decisions; DOA-bounded |
 | **Planner / researcher** | sonnet-class | Existing routing default unchanged (see Default Routing Table above) |
-| **Implementer** | glimmer-1.5 (local llmgw) | Unset engine (legacy and --tree). Size order (local_first.size_model_order): S qwen4-a3b, M glimmer-1.5, L GLM-5.3-Flash; when no local endpoint answers the implementer retreats to gpt-6.1-terra (codex). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
+| **Implementer** | glimmer-1.5 (local llmgw) | Unset engine (legacy and --tree). Size order (local_first.size_model_order): S qwen4-a3b, M glimmer-1.5, L glimmer-1.5; when no local endpoint answers the implementer retreats to gpt-6.1-terra (codex). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
 | **QC panel judges** | flash/haiku-class, cross-family | PoLL evidence: panels of small judges beat a single large judge at ~1/7 cost — cheap judges are the design, not a compromise |
 | **Synthesizer** | deterministic script + haiku-class pass | Merge is mechanical; judgment already happened upstream |
 

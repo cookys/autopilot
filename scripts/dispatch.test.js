@@ -661,10 +661,12 @@ test('--help names the brief requirements and lists each engine once', t => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /任務書要有/);
   assert.match(r.stdout, /引擎不用指定/);
-  const line = r.stdout.split('\n').find(l => l.startsWith('可用引擎：'));
-  assert.ok(line, r.stdout);
-  const names = line.slice('可用引擎：'.length).split('、');
+  const lines = r.stdout.split('\n');
+  const head = lines.indexOf('可用引擎（一行一個）：');
+  assert.ok(head >= 0, r.stdout);
+  const names = lines.slice(head + 1).filter(Boolean).map(l => l.trim().split('（')[0]);
   assert.equal(new Set(names).size, names.length, `duplicate engine names: ${names.join('、')}`);
+  assert.ok(names.includes('glimmer-1.5'));
 });
 // First-time users cannot infer the defaults, the invocation shape, or what counts as delivered.
 test('--help states the repo/base defaults, the example, and the committed-only meaning', t => {
@@ -682,9 +684,12 @@ test('a cloud-stopped engine is marked in the list and is never an automatic cho
   table.implementer_order.tiers = [{ seats: [{ key: '[REDACTED]', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }, { key: '[REDACTED]', runner: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }] }];
   fs.writeFileSync(f.env.AUTOPILOT_ROUTING_TABLE_PATH, JSON.stringify(table));
   const help = spawnSync(process.execPath, [entry, '--help'], { env: f.env, encoding: 'utf8', timeout: 15000 });
-  const names = help.stdout.split('\n').find(l => l.startsWith('可用引擎：')).slice('可用引擎：'.length).split('、');
+  const helpLines = help.stdout.split('\n');
+  const helpHead = helpLines.indexOf('可用引擎（一行一個）：');
+  assert.ok(helpHead >= 0, help.stdout);
+  const names = helpLines.slice(helpHead + 1).filter(Boolean);
   const marked = names.filter(n => n.endsWith('（停派中）'));
-  assert.ok(marked.includes('opencode-deepseek-v4.1-flash（停派中）'), help.stdout);
+  assert.ok(marked.some(n => n.includes('opencode-deepseek-v4.1-flash')), help.stdout);
   assert.deepEqual(names.slice(-marked.length), marked, 'stopped engines come last');
   const r = f.run();
   assert.equal(r.status, 0, r.stdout + r.stderr);

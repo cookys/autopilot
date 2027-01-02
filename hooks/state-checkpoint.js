@@ -368,44 +368,53 @@ const LOCAL_COMPACT_INSTRUCTION =
   'Keep only the in-flight ticket numbers, the next step for each ticket, and decisions not yet written into their tickets.\n';
 
 // The model field of the LAST assistant record in the transcript, or null when there is none or it
-// is missing. One synchronous streaming pass (same 1 MiB-buffer strategy as readTranscript): the
-// transcript can outgrow available memory and the model is at the tail. Line splitting is by the
-// newline BYTE, which cannot occur inside a multi-byte UTF-8 sequence, so a character split across
-// a chunk boundary stays intact. A last assistant record without a model is "unresolvable" (no
-// instruction), not a reason to walk further back.
+// is missing. The model sits at the tail, so read a tail window and scan it BACKWARD, stopping at the
+// first assistant record met (the newest one): the same answer as a full forward pass, but the common
+// case reads one window instead of the whole transcript (which can run to tens of MB and grows every
+// session). The window starts at 1 MiB and grows x4 until a record is found or byte 0 is reached (then
+// "no assistant record", exactly what a full pass reports). Line splitting is by the newline BYTE, which
+// cannot occur inside a multi-byte UTF-8 sequence; a window that does not start at byte 0 drops its
+// first (partial) line. A last assistant record without a model is "unresolvable" (no instruction), not
+// a reason to walk further back.
+const LAST_ASSISTANT_WINDOW_BYTES = 1024 * 1024; // 1 MiB start window; grows x4 up to the file size
 function lastAssistantModel(transcriptPath) {
   try {
     if (typeof transcriptPath !== 'string' || !transcriptPath || !fs.existsSync(transcriptPath)) return null;
     const fd = fs.openSync(transcriptPath, 'r');
     try {
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
-      let rest = Buffer.alloc(0);
-      let model = null;
-      const consider = (line) => {
+      const size = fs.fstatSync(fd).size;
+      // null = not an assistant record (keep scanning back); '' = an assistant record without a model.
+      const assistantModelOf = (line) => {
         const t = line.trim();
-        if (!t) return;
+        if (!t) return null;
         let rec;
-        try { rec = JSON.parse(t); } catch { return; }
-        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+        try { rec = JSON.parse(t); } catch { return null; }
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
         const msg = rec.message;
-        if (!msg || typeof msg !== 'object') return;
-        if (rec.type !== 'assistant' && msg.role !== 'assistant') return;
-        model = typeof msg.model === 'string' && msg.model.trim() ? msg.model.trim() : '';
+        if (!msg || typeof msg !== 'object') return null;
+        if (rec.type !== 'assistant' && msg.role !== 'assistant') return null;
+        return typeof msg.model === 'string' && msg.model.trim() ? msg.model.trim() : '';
       };
+      let window = Math.min(size, LAST_ASSISTANT_WINDOW_BYTES);
       for (;;) {
-        const n = fs.readSync(fd, buffer, 0, buffer.length);
-        if (n === 0) break;
-        const data = rest.length ? Buffer.concat([rest, Buffer.from(buffer, 0, n)]) : Buffer.from(buffer, 0, n);
-        let lastNl = -1;
-        for (let i = data.length - 1; i >= 0; i -= 1) {
-          if (data[i] === 10) { lastNl = i; break; }
+        const start = size > window ? size - window : 0;
+        const len = size - start;
+        const buf = Buffer.allocUnsafe(len);
+        let got = 0;
+        while (got < len) {
+          const n = fs.readSync(fd, buf, got, len - got, start + got);
+          if (n === 0) break;
+          got += n;
         }
-        if (lastNl < 0) { rest = data; continue; }
-        for (const line of data.toString('utf8', 0, lastNl).split('\n')) consider(line);
-        rest = data.slice(lastNl + 1);
+        const lines = buf.toString('utf8', 0, got).split('\n');
+        // Scan newest-first; when the window does not start at byte 0 its first line is partial: drop it.
+        for (let i = lines.length - 1; i >= (start > 0 ? 1 : 0); i -= 1) {
+          const model = assistantModelOf(lines[i]);
+          if (model !== null) return model || null;
+        }
+        if (start === 0) return null; // whole file covered: no assistant record
+        window = Math.min(size, window * 4);
       }
-      if (rest.length) consider(rest.toString('utf8'));
-      return model || null;
     } finally {
       fs.closeSync(fd);
     }

@@ -17,7 +17,7 @@ const { report: readRunReport, testCounts } = require('./lib/run-report.js');
 const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
 const usage = 'node scripts/dispatch.js <單號> <任務書> [大小]\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
 // The error message keeps only the two-line usage; the brief requirements below go to --help alone.
-const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n注意：一般情況下 --check 會在本機真的執行 Acceptance 的指令（拋棄式工作樹，bwrap 沙箱：檔案系統唯讀、沒網路、合計 20 秒；沒有 bwrap 就不跑）；不加 --check 的派工開工前也跑同一次。唯一例外是設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）：--check 和正式派工都只做語法和必填檢查、本機不執行，驗收指令會在轉送目標跑；轉派結果也不在本機跑 ticket-run\n沒有選項可以關掉它：不想在這台跑，就到別台下這個指令，也別把重的或有副作用的指令寫進 Acceptance\n設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時，引擎在那台跑，開工會印一行\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
+const help = `${usage}\n任務書要有：要改的檔（repo 裡現有的路徑，新增的在同一行寫「新增」）、怎麼改、「## Acceptance」段裡的 \`\`\`bash 驗收指令\n大小：XS S S_compile M L XL（不給就讀任務書開頭的 Size: 行或任務單）\n引擎不用指定，照表自動選；--check 只做開工前檢查、不花 token\n不給 --repo 就用目前目錄所在的 repo，不給 --base 就用 origin/develop（沒有就 origin/HEAD）；單號是 26 碼\n注意：一般情況下 --check 會在本機真的執行 Acceptance 的指令（拋棄式工作樹，bwrap 沙箱：檔案系統唯讀、沒網路、合計 20 秒；沒有 bwrap 就不跑）；不加 --check 的派工開工前也跑同一次。唯一例外是設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）：--check 和正式派工都只做語法和必填檢查、本機不執行，驗收指令會在轉送目標跑；轉派結果也不在本機跑 ticket-run\n沒有選項可以關掉它：不想在這台跑，就到別台下這個指令，也別把重的或有副作用的指令寫進 Acceptance\n設了轉送目標（FLEET_TRAIN_BUILD_HOST 或 dispatch.train_build_host）時，引擎在那台跑，開工會印一行\n給 --engine 時，指定的引擎若 15 分鐘沒有任何改動，會停掉它自動換下一個引擎\n範例：cd <你的 repo> && node <本工具路徑>/scripts/dispatch.js <26碼單號> /path/任務書.md S\n結果看最後一行 JSON：status 是 committed 才算交件（還沒併，照「下一步（審查）」那行做）；其他看上面的「補法」`;
 const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 // The interrupts this entry traps so its scratch directory does not outlive the run.
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -552,7 +552,9 @@ function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   // ticket-run prints its state JSON last when it got far enough to reach a verdict.
   const state = ticketRunState(p.stdout, outFile);
   const stopped = String(state?.terminal || '');
-  const reason = oneLine(stopped ? `ticket-run 停在 ${stopped}` : p.stderr || p.stdout || '沒有輸出');
+  const detail = state?.detail;
+  const cause = oneLine(typeof detail === 'string' ? detail : detail?.impl_reason || detail?.reason || '') || '紀錄沒寫原因';
+  const reason = oneLine(stopped ? `ticket-run 停在 ${stopped}：${cause}` : p.stderr || p.stdout || '沒有輸出');
   return { status: 'failed', exit: p.status, command, ...(Array.isArray(state?.steps) ? { steps: state.steps } : {}), ...(stopped ? { terminal: stopped } : {}), reason, report: reviewReport(state, reason) };
 }
 // Where this host forwards a run to. The rail makes the decision; this only says it up front.
@@ -720,7 +722,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
     // after a chained review it is only the answer when the review never concluded at all —
     // printing it next to 「審查已過」 is what told a person to go re-dispatch a branch that had
     // already SHIPped. A skipped review is not a chained one and keeps printing it as before.
-    if (review.status === 'skipped' || review.report?.review?.status === 'none') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, last);
+    if (review.status === 'skipped' || review.report?.review?.status === 'none') reviewNextLine(o, repo, base, usedBranch, briefPath || o.brief, tipInfo ? { ...last, result: { ...last.result, commit: tipInfo.tip } } : last);
   } else if (last.status === 'committed') {
     // Committed but tip_verify did not pass, or the run was forwarded: no chained review (ticket-run
     // runs the suites and merges on this host). auto-review.js reads the sha and never merges.
@@ -744,6 +746,7 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
     console.log(`已交件，${rep.summary}${review.status === 'failed' && review.exit !== null ? `（rc=${review.exit}）` : ''}`);
     if (rep.gate.status === 'red') console.log(`關卡紅：${rep.gate.item}；第一行錯誤：${rep.gate.first_error}；紀錄：${rep.gate.log}`);
     if (rep.review.status === 'pass' || rep.review.status === 'fail') console.log(`審查檔：${rep.review.file}`);
+    if (review.status === 'failed' && review.terminal) console.log(`停下原因：${review.reason}`);
     console.log(`下一步：${rep.next}`);
     // 補跑 re-sends the review, so it is only the answer when the review never concluded.
     // A failed review, a red gate and unrun tests each have their own next step above.
@@ -771,6 +774,7 @@ async function main() {
   else if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
   if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
   const forward = forwardTarget();
+  if (o.engine && !forward.target) console.log(`提醒：指定的引擎 ${o.engine} 若 ${Number((Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000) / 60000).toFixed(2))} 分鐘沒有任何改動，會停掉它自動換下一個引擎`);
   if (forward.target) console.log(`這次引擎在 ${forward.target} 跑，不在本機：這台設了轉送目標（${forward.source === 'env' ? '環境變數 FLEET_TRAIN_BUILD_HOST' : '設定鍵 dispatch.train_build_host'}）；${'log 仍在本機'} ${os.hostname()}`);
   if (o.size === undefined) o.size = fillSize(o.id, text);
   const commands = acceptance(text);
@@ -778,7 +782,7 @@ async function main() {
   if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
   const rt = require('./lib/route-table');
   const rtRes = routeChoice(o);
-  (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
+  if (rtRes.note !== '過期') (rtRes.source === 'fallback' ? console.error : console.log)(rt.describe(rtRes));
   let engines = [];
   try {
     const tableNames = rtRes.engines.map(e => `${e.runner}:${e.model}`);

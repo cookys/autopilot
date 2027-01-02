@@ -63,3 +63,17 @@ test('progress marks an unexpired verify_until as verifying', t => {
   assert.match(r.stdout, /^進行中：.+ 已跑 0 分鐘，工作樹還沒建好，驗收中$/m);
   assert.equal(lastJson(r.stdout).status, 'committed');
 });
+test('a signal during the chained review reaches ticket-run and ends the entry by that same signal', async t => {
+  const f = fixture(t, done);
+  const got = path.join(f.root, 'got-term'), up = path.join(f.root, 'review-up');
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, `#!/bin/bash\ntrap 'touch "${got}"; exit 1' TERM\ntouch "${up}"\nfor i in $(seq 1 100); do sleep 0.1; done\n`);
+  const child = require('node:child_process').spawn(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: f.root, env: f.env, stdio: 'ignore' });
+  const ended = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  for (let i = 0; i < 200 && !fs.existsSync(up); i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(fs.existsSync(up), 'the chained review never started');
+  child.kill('SIGTERM');
+  assert.deepEqual(await ended, { code: null, signal: 'SIGTERM' });
+  assert.ok(fs.existsSync(got), 'ticket-run did not get the signal');
+  const logs = path.join(f.env.XDG_STATE_HOME, 'autopilot', 'dispatch-entry-logs');
+  assert.ok(fs.readdirSync(logs).length > 0, 'the run log is kept');
+});

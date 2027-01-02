@@ -286,6 +286,11 @@ try {
   catch { try { raw = fs.readFileSync('/dev/stdin', 'utf8'); } catch { raw = ''; } }
   let payload;
   try { payload = JSON.parse(raw); } catch { process.exit(0); }
+  // Quiet-wait (hooks/quiet-wait-wake.js, same _shared/quiet-wait.js decision): when this
+  // "prompt" is a subagent that only waits on its own background work, that hook blocks the
+  // whole prompt — a block throws away the additionalContext of every other hook of this
+  // event, so exit before touching anything: no slim prefix, no hosted leg, no advisory queue.
+  try { if (require('./_shared/quiet-wait.js').willHold(payload)) process.exit(0); } catch {}
   try {
     // Slim prefix: the blocks SessionStart parked for this session ride on its first prompt, once.
     if (payload && typeof payload === 'object' && payload.session_id) {

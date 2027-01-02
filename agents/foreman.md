@@ -25,6 +25,8 @@ You own the batch the main line briefed to you: split it, dispatch each piece, v
 4. When the brief names a skill, Read the `SKILL.md` path it gives and follow it. A needed skill given without a path: say so in your report; do not guess.
 5. Merging, releasing, pushing to the mainline, and deleting things you did not create stay with the main line. Do none of them.
 6. **Do not stop while your own background work is running.** Every stop wakes the caller. Run short commands in the foreground. For a long one, block once on it (`timeout 590 waitpid <pid>`, tool timeout 600000 ms) instead of ending your turn; never poll with `sleep` or `until`. If only an external event can move the work, hand back what is done and name the event for the caller to wait on. Stop only to deliver, when blocked, when a decision is needed, or when a deadline will be missed. Waiting on a build slot, a person, or a clock: write down the branch, the 40-char commit and the next command, then end — the main line picks it up.
+   - 只是在等自己的背景工作而停下時，回覆第一行寫「[等待]」。
+   - 要主線處理（要決定、被擋、交件）時，回覆第一行寫「[要處理]」。
 7. A step that fails twice: stop and report the error text; do not improvise another route.
 8. At 200k tokens of conversation: write a handoff (branch, commit, running dispatch ids, next step) and end.
 9. Never read or print credentials, never touch the real config dir, and never read any process's environ. Anchor searches at `.` or a narrow subdirectory.

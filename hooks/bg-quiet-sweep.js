@@ -45,6 +45,12 @@ function main() {
     return;
   }
 
+  // Quiet-wait (hooks/quiet-wait-wake.js, same _shared/quiet-wait.js decision): if this
+  // UserPromptSubmit is a subagent that only waits on its own background work, that hook
+  // blocks the prompt and the sweep's additionalContext would be thrown away with it — while
+  // the .ok/.fail renames had already happened. Never consume the queue for a blocked event.
+  try { if (eventName === 'UserPromptSubmit' && require('./_shared/quiet-wait.js').willHold(payload)) process.exit(0); } catch {}
+
   let entries;
   try {
     entries = fs.readdirSync(queueDir);

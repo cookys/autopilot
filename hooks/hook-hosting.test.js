@@ -147,7 +147,7 @@ test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), rolling-input
   const scriptOf = (c) => path.basename(c.split(' ').find((t) => !t.startsWith('--') && /\.js$|\.sh$/.test(t)) || '');
   assert.deepStrictEqual(ups.map(scriptOf), [
     'advisory-relay.js', 'rolling-input-record.js', 'past-reference-recall.js',
-    'bg-quiet-sweep.js', 'session-mode-refresh.js',
+    'bg-quiet-sweep.js', 'fleet-hook-run.sh', 'session-mode-refresh.js',
   ]);
   const g = HOOKS.UserPromptSubmit.find((x) => x.hooks.some((h) => h.command.includes('/hooks/advisory-relay.js')));
   const relay = g.hooks.find((h) => h.command.includes('/hooks/advisory-relay.js'));

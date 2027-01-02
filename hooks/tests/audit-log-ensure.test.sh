@@ -33,6 +33,15 @@ mkdir -p "$REPO/.claude"; printf '# dispatch\n' > "$REPO/.claude/dispatch-config
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"
 LOCK="$LIVE/runs/$KEY.lock"
 ENV_FILE="$LIVE/runs/$KEY.json"
+# A watcher with no confirmed-live run exits on its first tick ("nothing to watch"), so the
+# "watcher alive" cases below would race its exit instead of exercising the fast path. Hold one
+# live run for this project: a flock-holding sleeper whose lock the manifest names makes
+# dispatch-status probe it alive, which keeps the real watcher up for the whole section 2/2b.
+HOLD_LOCK="$SB/hold.lock"
+flock "$HOLD_LOCK" sleep 300 & HOLD_PID=$!
+KILL_PIDS="$KILL_PIDS $HOLD_PID"
+IDENT="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).repo_identity)' "$REPO_ROOT/src/status/project-key.js")"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ run_id: "ale-live-1", role: "implementer", runner: "cc-shim", model: "test", started_at: new Date().toISOString(), repo_identity: process.argv[2], pid: Number(process.argv[3]), lock_path: process.argv[4] }))' "$RUNS/ale-live-1.manifest.json" "$IDENT" "$HOLD_PID" "$HOLD_LOCK"
 
 # fake git: counts calls, then runs the real one
 REALGIT="$(command -v git)"
@@ -147,7 +156,7 @@ printf '{"cwd":"%s","project_key":"%s","pid":%s,"plugin_root":"/elsewhere","plug
 run_ptu "$REPO"
 eq "yes" "$([ "$(sget plugin_root)" != "/elsewhere" ] && echo yes || echo no)" "plugin_root mismatch: the full path ran and rewrote the stamp"
 
-kill -9 "$FIRST_PID" 2> /dev/null
+kill -9 "$FIRST_PID" "$HOLD_PID" 2> /dev/null
 eq "0" "$(lock_free_within 3)" "lock free after killing the watcher"
 rm -f "$ENV_FILE"
 

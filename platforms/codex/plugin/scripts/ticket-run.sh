@@ -301,10 +301,6 @@ LAND_SCRIPT="${TICKET_RUN_LAND:-$SELF_DIR/land-branch.js}"
 # The direct merge path's [land] writeback (the shared rail land-branch uses).
 LAND_WRITEBACK_SCRIPT="${TICKET_RUN_LAND_WRITEBACK:-$SELF_DIR/lib/land-writeback.js}"
 HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
-# The judge runs after the branch is checked out in repo-root; when this script lives
-# inside that checkout, the branch's own hot-path.js would judge itself. Snapshot it now.
-HOT_JUDGE_COPY="$(mktemp -t ticket-run-hot-judge-XXXXXX.js)"
-cp "$HOT_PATH_SCRIPT" "$HOT_JUDGE_COPY"
 PINS_JSON_BIN="${TICKET_RUN_PINS_JSON_BIN:-$HOME/projects/hangar/bin/pins-json}"
 # Second-round engine resolution (Q2b) AND the reviewer seat (--review-runner absent).
 # AUTOPILOT_RESOLVE_DISPATCH wins when set, the same precedence dispatch-hetero.sh's
@@ -1372,6 +1368,11 @@ cleanup_run_wt() {
   RUN_WT=""
 }
 trap 'rm -f "$STATE_TMP" ${DIFF_FILE:+"$DIFF_FILE"} ${MSG_FILE:+"$MSG_FILE"} ${IMPL_STDOUT:+"$IMPL_STDOUT"} ${REVIEW_STDOUT:+"$REVIEW_STDOUT"} ${REVIEW_STDOUT_NV:+"$REVIEW_STDOUT_NV"} ${HOT_JSON:+"$HOT_JSON"} ${HOT_JUDGE_COPY:+"$HOT_JUDGE_COPY"}; cleanup_review_cwd; cleanup_run_wt; completion_close_attempt' EXIT
+# The judge runs after the branch is checked out in repo-root; when this script lives
+# inside that checkout, the branch's own hot-path.js would judge itself. Snapshot it now
+# (after the EXIT trap: an early exit must not leave the copy behind).
+HOT_JUDGE_COPY="$(mktemp -t ticket-run-hot-judge-XXXXXX.js)"
+cp "$HOT_PATH_SCRIPT" "$HOT_JUDGE_COPY"
 
 json_escape() {
   node -e 'const s=process.argv[1]||"";process.stdout.write(JSON.stringify(s))' "$1"

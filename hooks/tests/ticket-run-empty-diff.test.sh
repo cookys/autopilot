@@ -86,4 +86,13 @@ assert_eq "0" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "git diff 
 assert_eq "$(step_field "$TICKET_OUT" merge status)" "skipped" "git diff failure: merge step skipped"
 assert_eq "$BASE_BEFORE" "$(git -C "$WORK" rev-parse refs/heads/develop)" "git diff failure: develop not merged"
 
+# ---- 4. an exit before the run starts leaves nothing in TMPDIR ----
+LEAK_TMP="$TEST_TMP/leak-tmp"
+mkdir -p "$LEAK_TMP"
+for bad in --help --no-such-flag; do
+  TMPDIR="$LEAK_TMP" AUTOPILOT_FAST_ROOT=off bash "$SCRIPT" "$bad" >/dev/null 2>&1
+  assert_neq "$?" "0" "early exit ($bad): refused"
+done
+assert_eq "$(find "$LEAK_TMP" -mindepth 1 | wc -l | tr -d ' ')" "0" "early exit: no temp file left behind"
+
 finalize_test

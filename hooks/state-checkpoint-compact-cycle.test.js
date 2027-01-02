@@ -162,3 +162,53 @@ test('an unreadable routing table means no instruction (fail-open to cloud behav
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.stdout.includes('3000 words'), r.stdout);
 });
+
+// Fleet-Task 01MBB9GFFG98CMNZCZ2TWT0GFH: lastAssistantModel reads the transcript tail BACKWARD (a 1 MiB
+// window that grows x4) instead of scanning the whole file forward, so the local-engine instruction still
+// names the LAST assistant record. These pin that the backward pick is the newest assistant record: an
+// older assistant with another model must not win, a trailing user message must not stop the search, and
+// a record pushed past the first window must still be found after the window grows.
+function tailBox(rows) {
+  const d = mkTestTmp('ckpt-tail-');
+  const home = path.join(d, 'home'); fs.mkdirSync(home);
+  const budget = path.join(d, 'budget'); fs.mkdirSync(budget);
+  const sid = 'sess-tail';
+  const sidDir = path.join(d, sid); fs.mkdirSync(sidDir);
+  const tp = path.join(sidDir, 'transcript.jsonl');
+  fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const stub = path.join(d, 'fleet'); fs.writeFileSync(stub, '#!/bin/sh\necho ""\n', { mode: 0o755 });
+  const rtFile = path.join(d, 'routing-table.json'); fs.writeFileSync(rtFile, JSON.stringify(FAKE_TABLE));
+  const env = { ...process.env, HOME: home, TMPDIR: '/tmp', AUTOPILOT_CONTEXT_BUDGET_DIR: budget, AUTOPILOT_HANDOFF_ROOT: path.join(d, 'root'), FLEET_BIN: stub, FLEET_SEAT: 'lane--claude', AUTOPILOT_LIVE_DIR: path.join(d, 'live'), AUTOPILOT_SCRUB_HOSTS: 'fakebox', AUTOPILOT_ROUTING_TABLE_PATH: rtFile };
+  delete env.FLEET_ADDRESS; delete env.AUTOPILOT_FLEET_ADDRESS;
+  delete env.AUTOPILOT_PRECOMPACT_STDOUT;
+  const run = () => spawnSync(process.execPath, [HOOK], { env, cwd: d, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreCompact', session_id: sid, transcript_path: tp, cwd: d, trigger: 'auto' }) });
+  return { run };
+}
+const asst = (model) => ({ type: 'assistant', message: { model, content: 'a', usage: { input_tokens: 1, cache_read_input_tokens: 1, cache_creation_input_tokens: 1, output_tokens: 1 } } });
+const usr = (text) => ({ type: 'user', message: { content: text } });
+
+test('backward tail pick: the LAST assistant record wins over older ones and a trailing user message', () => {
+  // Older assistant is cloud, the newest is local, a user message follows: the instruction must fire.
+  const b = tailBox([asst('cb-model'), asst('cb-model'), asst('localbox'), usr('trailing user')]);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes('3000 words'), `expected the newest assistant (localbox) to win:\n${r.stdout}`);
+});
+
+test('backward tail pick: a cloud LAST assistant is not overridden by an older local one', () => {
+  // Older assistant is local, the newest is cloud: walking further back would wrongly fire the instruction.
+  const b = tailBox([asst('localbox'), asst('cb-model'), usr('trailing')]);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('3000 words'), r.stdout);
+});
+
+test('backward tail pick: a record past the first 1 MiB window is found after the window grows', () => {
+  // ~1.6 MB of user filler AFTER the only (local) assistant record pushes it beyond the first window.
+  const rows = [asst('localbox')];
+  for (let i = 0; i < 1600; i++) rows.push(usr('y'.repeat(1000)));
+  const b = tailBox(rows);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes('3000 words'), 'the grown window should still find the record');
+});

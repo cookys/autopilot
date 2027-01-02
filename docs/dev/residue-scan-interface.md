@@ -62,6 +62,9 @@ verdict 一律 `keep`，原因寫進 `reason`（`borrowed objects from outside` 
 2. **git 目錄**：主線 = 該 repo 的 `origin/develop`、`origin/main`、`origin/master` 第一個存在者（既有 `resolveIntegrationRef`）；沒有主線 → `ask`。
    - 提交：HEAD 是主線祖先 → 無獨有提交。否則看 `git rev-list <主線>..HEAD` 每個提交改到的 blob（`git log -m --raw --no-abbrev --no-renames`）是否全部存在於主線可達物件（`git rev-list --objects <主線>`，依主線 sha 快取，同一庫的多個完整 clone 共用，shallow clone 自己算）；有不在的 → 有獨有提交。clone 另外要看所有本地分支、tag 與其他本地 ref(refs/remotes 除外)、**整個 stash reflog**（不只 tip；每個 stash 的 `^2` 索引提交、`^3` untracked 提交也比對）。
    - 未提交檔（`git status --porcelain -z --untracked-files=all --ignored=matching`）：目錄項（`?? dir/`、`!! dir/`）要展開比對底下每個檔；項目本身或底下名為 `node_modules` 的略過；展開遇到任何名為 `.git` 的項目（巢狀 repo）→ 整列 keep。檔案的 git blob sha（`git hash-object --stdin-paths` 批次、含換行路徑個別做，不寫入物件）在主線可達物件裡 → 不算獨有。否則副檔名符合程式副檔名清單、或大於 8MiB、或是符號連結 → 獨有程式；其他（紀錄、測試輸出）→ 只剩紀錄。
+     - 子模組索引（`git ls-files -s -z`）讀取失敗 → 整列 keep（reason `index unreadable`），不得略過該檢查。
+     - status `-z` 紀錄不依長度預先濾除：長度 ≤ 3 的紀錄在迴圈內 `continue`，改名／複製紀錄才跳過下一筆來源路徑，短來源路徑不得吞掉後續紀錄。
+     - `--untracked-files=all` 把未追蹤裸庫展開成個別檔案：檔案紀錄的 basename 為 `HEAD` 且其父目錄經 `classifyGitDir` 判定為 git 目錄 → 巢狀 git，整列 keep。
    - 另外比對 assume-unchanged／skip-worktree 檔的磁碟內容；暫存區有未解衝突 → keep；裸庫形狀的子目錄同巢狀 repo → keep。
    - 只在暫存區的內容（`git add` 後工作檔被刪掉或改回）：`git diff --cached --raw --no-abbrev --no-renames HEAD` 的新 blob 不在主線可達物件 → 算獨有（依副檔名分程式／紀錄）；指令失敗 → keep。
    - 有獨有提交或獨有程式 → `ask`（reason 寫出幾個提交、幾個檔）。否則 `delete`（reason 說明：內容都在主線，或只剩紀錄）。

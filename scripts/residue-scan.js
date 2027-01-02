@@ -667,13 +667,12 @@ function evaluateGitCandidate(cand, ctx) {
   // An initialized submodule has its own refs, no status entry when clean, and
   // may sit below the discovery depth.
   const index = gitNL(cand.path, ['ls-files', '-s', '-z']);
-  if (index.ok) {
-    for (const rec of index.stdout.split('\0')) {
-      if (!rec.startsWith('160000 ')) continue;
-      const dotGit = path.join(cand.path, rec.slice(rec.indexOf('\t') + 1), '.git');
-      try { fs.lstatSync(dotGit); } catch (e) { if (e.code === 'ENOENT') continue; }
-      return { verdict: 'keep', reason: 'contains another git directory', head, ticket, gitDir };
-    }
+  if (!index.ok) return { verdict: 'keep', reason: 'index unreadable', head, ticket, gitDir, error: true };
+  for (const rec of index.stdout.split('\0')) {
+    if (!rec.startsWith('160000 ')) continue;
+    const dotGit = path.join(cand.path, rec.slice(rec.indexOf('\t') + 1), '.git');
+    try { fs.lstatSync(dotGit); } catch (e) { if (e.code === 'ENOENT') continue; }
+    return { verdict: 'keep', reason: 'contains another git directory', head, ticket, gitDir };
   }
   const borrowed = ctx.borrowed.get(cand.path);
   if (borrowed === 'yes') return { verdict: 'keep', reason: 'borrowed objects from outside', head, ticket, gitDir };
@@ -721,7 +720,7 @@ function evaluateGitCandidate(cand, ctx) {
   // uncommitted files
   const status = gitNL(cand.path, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored=matching']);
   if (!status.ok) return { verdict: 'keep', reason: 'git status failed', head, ticket, gitDir, error: true };
-  const records = status.stdout.split('\0').filter((s) => s.length > 3);
+  const records = status.stdout.split('\0');
   let uniqueCode = 0; let recordOnly = 0; let errBox = false; let nestedGit = false;
   const toHash = []; // { abs, size }
   // A directory record ('?? dir/' / '!! dir/') is expanded: every file under
@@ -746,7 +745,9 @@ function evaluateGitCandidate(cand, ctx) {
     }
   };
   for (let i = 0; i < records.length; i++) {
-    const rec = records[i]; const code = rec.slice(0, 2); const filePath = rec.slice(3);
+    const rec = records[i];
+    if (rec.length <= 3) continue;
+    const code = rec.slice(0, 2); const filePath = rec.slice(3);
     if ((code.includes('R') || code.includes('C'))) i++; // skip source path of rename/copy
     if (!filePath) continue;
     if (filePath.endsWith('/')) {
@@ -756,6 +757,7 @@ function evaluateGitCandidate(cand, ctx) {
       continue;
     }
     const abs = path.isAbsolute(filePath) ? filePath : path.join(cand.path, filePath);
+    if (path.basename(abs) === 'HEAD' && classifyGitDir(path.dirname(abs))) { nestedGit = true; break; }
     let stt;
     try { stt = fs.lstatSync(abs); }
     catch (e) { if (e && e.code === 'ENOENT') continue; errBox = true; break; } // gone: skip; unreadable: keep

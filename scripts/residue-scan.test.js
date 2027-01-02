@@ -1106,3 +1106,36 @@ test('list: a clean initialized submodule below the discovery depth keeps the tr
   const row = runList(root).rows.find((r) => r.path === fs.realpathSync(repo));
   assert.equal(row.verdict, 'keep', row.reason);
 });
+
+test('list: ls-files -s failure keeps the row (index unreadable)', () => {
+  const root = path.join(SANDBOX, 'list-indexfail-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'real git not found');
+  const bin = path.join(SANDBOX, 'fakegit-index-' + Math.random().toString(36).slice(2)); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" ls-files -s "*) exit 1;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const row = runList(root, [], { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }).rows.find((x) => x.path === fs.realpathSync(repo));
+  assert.equal(row.verdict, 'keep', JSON.stringify(row));
+  assert.match(row.reason, /index unreadable/);
+});
+
+test('list: short rename source does not swallow the next untracked code file', () => {
+  const root = path.join(SANDBOX, 'list-shortrename-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  fs.writeFileSync(path.join(repo, 'a.c'), 'int a;\n'); git(repo, ['add', 'a.c']); git(repo, ['commit', '-qm', 'a.c']);
+  git(repo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD']);
+  git(repo, ['mv', 'a.c', 'renamed.c']);
+  fs.writeFileSync(path.join(repo, 'secret.js'), 'secret\n');
+  const row = runList(root).rows.find((x) => x.path === fs.realpathSync(repo));
+  assert.notEqual(row.verdict, 'delete', JSON.stringify(row));
+  assert.equal(row.verdict, 'ask', JSON.stringify(row));
+});
+
+test('list: untracked bare repo below the discovery depth keeps the row', () => {
+  const root = path.join(SANDBOX, 'list-deepbare-' + Math.random().toString(36).slice(2)); fs.mkdirSync(root, { recursive: true });
+  const repo = listRootRepo(root);
+  const deep = path.join(repo, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'bare.git'); fs.mkdirSync(deep, { recursive: true });
+  git(deep, ['init', '-q', '--bare']);
+  const row = runList(root).rows.find((x) => x.path === fs.realpathSync(repo));
+  assert.equal(row.verdict, 'keep', JSON.stringify(row));
+});

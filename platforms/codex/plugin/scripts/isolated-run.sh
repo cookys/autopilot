@@ -1022,9 +1022,11 @@ for _h in "${_iso_homes[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
 # sg cannot change groups inside the user namespace ("setgid() failed"); covered, callers that
-# look for it as a regular file take their "no sg" path. It is often a symlink to newgrp.
+# look for it as a regular file take their "no sg" path. It is often a symlink to newgrp; only a file of either name is covered.
 for _h in /usr/bin/sg /bin/sg; do
-  [ -f "$_h" ] && _h="$(_iso_realpath "$_h")" && _iso_args+=(--ro-bind /dev/null "$_h")
+  [ -f "$_h" ] && _h="$(_iso_realpath "$_h")" || continue
+  # A multicall binary (busybox) also serves sh: never cover that.
+  case "${_h##*/}" in sg|newgrp) _iso_args+=(--ro-bind /dev/null "$_h") ;; esac
 done
 if [ -n "${_iso_outside_tmpdir:-}" ]; then
   case "$_iso_outside_tmpdir" in

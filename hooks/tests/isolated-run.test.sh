@@ -2426,6 +2426,18 @@ assert_eq "$(FAKE_HOME="$_CS/mine/home"; _cv_run)" "writable" "a HOME inside sea
 chmod 0755 "$_CV/homes/shut"
 assert_file_exists "$_CS/other/f" "covering leaves the real files alone"
 
+# --- sg is not usable inside, so it must not look usable ----------------------
+_sg_names="$(for f in /usr/bin/sg /bin/sg; do [ -f "$f" ] && basename "$(readlink -f "$f")"; done | sort -u)"
+if [ -n "$_sg_names" ] && grep -qvxE 'sg|newgrp' <<<"$_sg_names"; then
+  echo "SKIP [isolated-run] sg: served by $_sg_names here, left visible on purpose"
+elif [ -n "$_sg_names" ]; then
+  assert_eq "$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+    'for f in /usr/bin/sg /bin/sg; do [ -f "$f" ] && echo "file $f"; done; PATH=/usr/bin:/bin command -v sg; echo end' 2>&1)" "end" \
+    "sg is not a regular file and not on PATH inside"
+else
+  echo "SKIP [isolated-run] sg: not installed here"
+fi
+
 # --- Still required: cargo runs inside ---------------------------------------
 # Use the real home (not FAKE_HOME): rustup cannot find its default toolchain
 # under the fake home even outside isolation. Only `cargo --version` runs and

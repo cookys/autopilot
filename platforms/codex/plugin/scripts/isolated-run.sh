@@ -38,6 +38,7 @@
 #     paths outside the workdir. /run is emptied (resolv.conf target under
 #     /run restored RO); TMUX_TMPDIR outside /tmp and
 #     AUTOPILOT_ISO_TEST_HIDE_CHANNELS dirs are covered.
+#   - /usr/bin/sg and /bin/sg (and the newgrp they link to) are covered: they cannot work here.
 #   - Other seats' shared temp (a seat-tmp directory above TMPDIR or under /fast/*) and
 #     other accounts' reachable homes under /home are covered; an explicit --ro/--rw wins.
 #   - Private /tmp under $AUTOPILOT_ISO_TMP_PARENT, else $TMPDIR, else /tmp;
@@ -1019,6 +1020,13 @@ for _h in "${_iso_fleet_files[@]+"${_iso_fleet_files[@]}"}"; do
 done
 for _h in "${_iso_homes[@]}"; do
   _iso_args+=(--tmpfs "$_h")
+done
+# sg cannot change groups inside the user namespace ("setgid() failed"); covered, callers that
+# look for it as a regular file take their "no sg" path. It is often a symlink to newgrp; only a file of either name is covered.
+for _h in /usr/bin/sg /bin/sg; do
+  [ -f "$_h" ] && _h="$(_iso_realpath "$_h")" || continue
+  # A multicall binary (busybox) also serves sh: never cover that.
+  case "${_h##*/}" in sg|newgrp) _iso_args+=(--ro-bind /dev/null "$_h") ;; esac
 done
 if [ -n "${_iso_outside_tmpdir:-}" ]; then
   case "$_iso_outside_tmpdir" in

@@ -53,6 +53,19 @@ test('review fix commit moves the returned commit to the branch tip with its eng
   const wh = r.stdout.split('\n').filter(l => l.startsWith('分支位置：'));
   assert.equal(wh.at(-1).includes(tip), true, wh.join('\n'));
 });
+test('review fix commit without steps still moves the returned commit to the branch tip', t => {
+  const f = base(t);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, `#!/bin/bash\nwhile [ "$#" -gt 0 ]; do case "$1" in --branch) b="$2" ;; --repo-root) r="$2" ;; esac; shift; done\ncur=$(git -C "$r" rev-parse "refs/heads/$b")\nfix=$(git -C "$r" commit-tree -m '修補提交' -p "$cur" 'HEAD^{tree}')\ngit -C "$r" update-ref "refs/heads/$b" "$fix"\norig=$(cat '${f.origFile}')\nprintf '{"terminal":"ok","report":${reportJson}}\\n' "$orig"\n`);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const orig = fs.readFileSync(f.origFile, 'utf8').trim();
+  const tip = f.git('rev-parse', 'refs/heads/lane/case').stdout.trim();
+  assert.notEqual(tip, orig);
+  const summary = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(summary.commit, tip);
+  assert.equal(summary.impl_commit, orig);
+  assert.deepEqual(summary.fix_commits, [{ sha: tip, subject: '修補提交', engine: '不明' }]);
+});
 test('no fix commit leaves the JSON exactly as before', t => {
   const f = base(t); stateOnlyReview(f);
   const r = f.run();

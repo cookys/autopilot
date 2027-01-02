@@ -34,6 +34,14 @@ test('progress prints while the rail runs and the last line is still JSON', t =>
   assert.match(r.stdout, /^進行中：.+ 已跑 0 分鐘，工作樹還沒建好$/m);
   assert.equal(lastJson(r.stdout).status, 'committed');
 });
+test('progress prints while the chained review runs and the last line is still JSON', t => {
+  const f = fixture(t, done);
+  fs.writeFileSync(f.env.DISPATCH_ENTRY_REVIEW, '#!/bin/bash\nsleep 1\nexit 0\n');
+  const r = f.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^進行中：審查與關卡 已跑 0 分鐘$/m);
+  assert.equal(lastJson(r.stdout).status, 'committed');
+});
 test('progress counts changed files in the manifest worktree', t => {
   const f = fixture(t, `git init -q "$PWD/wt"\nprintf '{"worktree":"%s"}\\n' "$PWD/wt" > "$PWD/wt.manifest.json"\n echo "dispatch-hetero: run_id=x manifest=$PWD/wt.manifest.json log=x" >&2\n printf 'manifest=%s\\n' "$PWD/wt.manifest.json" > "$AUTOPILOT_ENTRY_STATE_FILE"\n echo a > "$PWD/wt/a"; echo b > "$PWD/wt/b"\n sleep 1; ${done}`);
   const r = f.run();

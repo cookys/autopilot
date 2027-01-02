@@ -531,7 +531,7 @@ function reviewTip(repo, usedBranch, orig, steps) {
   }).filter(f => /^[0-9a-f]{40}$/.test(f.sha));
   return fixes.length ? { tip, fixes } : null;
 }
-function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
+async function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   const reviewScript = process.env.DISPATCH_ENTRY_REVIEW || path.join(__dirname, 'ticket-run.sh');
   const command = reviewCommand(o, repo, base, usedBranch, briefPath);
   if (process.env.DISPATCH_ENTRY_CHAIN_REVIEW === 'off') return { status: 'skipped', exit: null, command };
@@ -539,7 +539,25 @@ function chainReview(o, repo, base, usedBranch, briefPath, last, logDir) {
   // writes it after every step. The PRINTED command stays without --out (it is the rerun
   // instruction for a person, and a stale --out path would mislead).
   const outFile = logDir ? path.join(logDir, 'ticket-run-state.json') : '';
-  const p = spawnSync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch, ...(outFile ? ['--out', outFile] : [])], { encoding: 'utf8', timeout: 3600000, maxBuffer: 64 * 1024 * 1024 });
+  // Async like runAsync() (no maxBuffer cap: stdout is accumulated in full), so a trapped
+  // signal is delivered while ticket-run runs and progress can print. The signal is relayed
+  // to the child's process group and remembered; once the child is gone it is raised again
+  // on this process, as sandbox() does, so dispatch()'s exit handler retains the log dir.
+  // dispatch() holds inFlight for this call, so its own onSignal defers to this relay.
+  let live = null, caught = null;
+  const startedAt = Date.now();
+  const onSignal = sig => { caught = caught || sig; if (live) { try { process.kill(-live.pid, sig); } catch {} } };
+  for (const sig of SIGNALS) process.on(sig, onSignal);
+  const progress = setInterval(() => {
+    try { console.log(`進行中：審查與關卡 已跑 ${Math.floor((Date.now() - startedAt) / 60000)} 分鐘`); } catch {}
+  }, Number(process.env.DISPATCH_ENTRY_PROGRESS_MS || 60000));
+  const p = await runAsync('bash', [reviewScript, '--brief', briefPath, '--fleet-task', o.id, '--branch', usedBranch, '--repo-root', repo, '--base', base, '--from-branch', usedBranch, ...(outFile ? ['--out', outFile] : [])], { timeout: 3600000, onChild: c => { live = c; } });
+  clearInterval(progress);
+  for (const sig of SIGNALS) process.off(sig, onSignal);
+  if (caught) {
+    process.kill(process.pid, caught);
+    await new Promise(resolve => setTimeout(() => process.exit(128 + (os.constants.signals[caught] || 15)), 1000));
+  }
   if (p.error) {
     const reason = p.error.code === 'ETIMEDOUT' ? '超過一小時沒跑完' : oneLine(p.error.message);
     const state = ticketRunState(p.stdout, outFile);
@@ -711,8 +729,9 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
   let tipInfo = null;
   const forwarded = Boolean(last.result?.offload);
   if (!forwarded && last.status === 'committed' && last.result?.tip_verify?.status === 'pass') {
-    review = chainReview(o, repo, base, usedBranch, briefPath || o.brief, last, logDir);
-    tipInfo = review?.steps ? reviewTip(repo, usedBranch, last.result.commit, review.steps) : null;
+    inFlight = true;
+    try { review = await chainReview(o, repo, base, usedBranch, briefPath || o.brief, last, logDir); } finally { inFlight = false; }
+    tipInfo = review?.status !== 'skipped' ? reviewTip(repo, usedBranch, last.result.commit, review.steps) : null;
     if (tipInfo) {
       console.log(`審查後又有 ${tipInfo.fixes.length} 個修補提交，以尖端為準：${tipInfo.tip}`);
       for (const f of tipInfo.fixes) console.log(`  ${f.sha.slice(0, 12)} ${f.subject}（作者引擎：${f.engine}）`);

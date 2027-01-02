@@ -708,15 +708,17 @@ async function dispatch(o, repo, base, text, engines, redFile, briefPath, rtRes)
       if (last.signal || !retry.includes(last.status)) break;
     }
   } finally { finish(); release(); }
-  const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   // What the acceptance actually ran, with its counts: 「測試通過」 alone hides a run that never
   // executed a single test. tests[] is the same reading as JSON, nulls where the counts are not
   // readable. Nothing ran → 「沒跑」 and [].
   const cmds = Array.isArray(last.result?.tip_verify?.commands) ? last.result.tip_verify.commands : [];
   const counts = cmds.map(c => testCounts(c?.tail));
+  // A green verify that ran nothing (no command, or every command selected 0 tests) is not 「測試通過」.
+  const ranNone = Array.isArray(last.result?.tip_verify?.commands) && counts.every(c => c && c.passed + c.failed === 0);
+  const tested = last.status === 'committed' && last.result.tip_verify?.status === 'pass' ? (ranNone ? '測試沒跑（選到 0 支）' : '測試通過（沙箱外補跑）') : last.status === 'verify_failed' ? '測試紅' : '沒測到';
   const tests = cmds.map((c, i) => ({ cmd: String(c?.cmd ?? ''), rc: c?.rc ?? null, passed: counts[i] ? counts[i].passed : null, failed: counts[i] ? counts[i].failed : null }));
   const shown = i => String(cmds[i]?.cmd ?? '').replace(/\s+/g, ' ').trim();
-  const ranWhat = cmds.length ? cmds.map((c, i) => counts[i] ? `跑了 ${shown(i)} ${counts[i].passed} 過 ${counts[i].failed} 紅` : `${shown(i)} 題數讀不到（rc=${c?.rc}）`).join('、') : '沒跑';
+  const ranWhat = cmds.length ? cmds.map((c, i) => counts[i] ? `跑了 ${shown(i)} ${counts[i].passed} 過 ${counts[i].failed} 紅` : `${shown(i)} 題數讀不到（rc=${c?.rc}）`).join('、') : Array.isArray(last.result?.tip_verify?.commands) ? '沒跑' : '題數讀不到';
   if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}：${ranWhat}`);
   else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
   // The rail reports a commit that never reached origin as publish_unpublished (the auto-push

@@ -864,10 +864,21 @@ test('the delivery line names what the acceptance ran, with its counts', t => {
     { cmd: 'cargo test', rc: 1, passed: 5, failed: 2 },
   ]);
 });
-test('a delivery whose acceptance ran nothing says 沒跑, not a count', t => {
+test('a green acceptance that ran nothing, or selected 0 tests, is not reported as passed', t => {
+  for (const commands of ['[]', '[{"cmd":"node --test","rc":0,"tail":"ℹ pass 0\\nℹ fail 0"}]']) {
+    const f = fixture(t, ['committed']);
+    fs.writeFileSync(f.env.DISPATCH_ENTRY_RAIL, `#!/bin/bash\ncat <<'J'\n{"status":"committed","tip_verify":{"status":"pass","commands":${commands}}}\nJ\n`);
+    const r = f.run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /交件：committed；測試沒跑（選到 0 支）/);
+    assert.doesNotMatch(r.stdout, /測試通過/);
+    assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).tested, '測試沒跑（選到 0 支）');
+  }
+});
+test('a green verify that names no command list keeps its verdict and says the count is unreadable', t => {
   const f = fixture(t, ['committed']);
   const r = f.run();
-  assert.match(r.stdout, /交件：committed；測試通過（沙箱外補跑）：沒跑/);
+  assert.match(r.stdout, /交件：committed；測試通過（沙箱外補跑）：題數讀不到/);
   assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)).tests, []);
 });
 test('a delivery whose acceptance output carries no counts says so instead of guessing', t => {
